@@ -1255,6 +1255,151 @@ fn refuse_staged_move(conn: &Connection, prepared: &PreparedJob) -> Result<(), J
     Ok(())
 }
 
+/// Move a form's files folder and answers sidecars from `from` to `to`,
+/// recording every successful rename as a `(destination, source)` pair
+/// in forward order. The record is built here, while this mover holds
+/// the form write lock, instead of by snapshotting companion paths
+/// before the call: a submission already holding that lock can create
+/// the answers database after a caller snapshot but before this mover
+/// acquires the lock, and only a rename recorded under the lock proves
+/// this call carried that database to `to`, so a failed commit can
+/// return exactly those companions. Compensation inside this mover
+/// removes a pair from the record when it puts the companion back; a
+/// companion it could not return stays recorded so the caller can
+/// retry. Folder naming mirrors
+/// `crate::api::forms::repath_form_files_named_checked`: this call
+/// cannot use that checked mover, which returns no record and would
+/// re-take the write lock already held here.
+fn repath_form_companions_checked_recording(
+    from_root: &Path,
+    from: &Path,
+    from_name: &str,
+    to_root: &Path,
+    to: &Path,
+    to_name: &str,
+) -> (Vec<(PathBuf, PathBuf)>, std::io::Result<()>) {
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    if !crate::api::forms::is_form_path(from_name) {
+        return (moved, Ok(()));
+    }
+    let leaf_name = |path: &Path| -> Option<String> {
+        let name = path.file_name()?.to_str()?;
+        if crate::drives::layout::Layout::is_luna_name(name) {
+            crate::private::name_for_disk(name)
+        } else {
+            Some(name.to_string())
+        }
+    };
+    let folder_name = |path: &Path, fallback: &str| -> String {
+        let disk = path.file_name().and_then(|n| n.to_str());
+        if disk.is_some_and(crate::drives::layout::Layout::is_luna_name) {
+            leaf_name(path).unwrap_or_else(|| fallback.to_string())
+        } else {
+            fallback.to_string()
+        }
+    };
+    let files_dir_named = |root: &Path, form_path: &Path, name: &str| -> Option<PathBuf> {
+        let layout = crate::drives::layout::Layout::detect(root)?;
+        Some(form_path.parent()?.join(format!(
+            "{}-form-{}",
+            layout.prefix(),
+            crate::api::forms::form_files_dir_hash(name)
+        )))
+    };
+    let from_folder = folder_name(from, from_name);
+    let to_folder = folder_name(to, to_name);
+    let lock = crate::api::forms::form_write_lock(from);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let mut moved_files: Option<(PathBuf, PathBuf)> = None;
+    if let (Some(a), Some(b)) = (
+        files_dir_named(from_root, from, &from_folder),
+        files_dir_named(to_root, to, &to_folder),
+    ) && a != b
+    {
+        match std::fs::symlink_metadata(&a) {
+            Ok(_) => match files::rename_noreplace(&a, &b) {
+                Ok(()) => {
+                    moved.push((b.clone(), a.clone()));
+                    moved_files = Some((a, b));
+                }
+                Err(e) => return (moved, Err(e)),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return (moved, Err(e)),
+        }
+    }
+    let mut sidecar_error: Option<std::io::Error> = None;
+    if let (Some(a), Some(b)) = (
+        crate::api::forms::store::db_path_for_root(from_root, from),
+        crate::api::forms::store::db_path_for_root(to_root, to),
+    ) {
+        let db_moved_start = moved.len();
+        for suffix in ["", "-journal", "-wal", "-shm", ".bak"] {
+            let mut src_sidecar = a.as_os_str().to_os_string();
+            src_sidecar.push(suffix);
+            let src_sidecar = PathBuf::from(src_sidecar);
+            let mut dest_sidecar = b.as_os_str().to_os_string();
+            dest_sidecar.push(suffix);
+            let dest_sidecar = PathBuf::from(dest_sidecar);
+            if src_sidecar == dest_sidecar {
+                continue;
+            }
+            match std::fs::symlink_metadata(&src_sidecar) {
+                Ok(_) => match files::rename_noreplace(&src_sidecar, &dest_sidecar) {
+                    Ok(()) => moved.push((dest_sidecar, src_sidecar)),
+                    Err(e) => {
+                        sidecar_error = Some(e);
+                        break;
+                    }
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    sidecar_error = Some(e);
+                    break;
+                }
+            }
+        }
+        if sidecar_error.is_some() {
+            // Return every answers sidecar this call landed. A pair
+            // leaves the record only when its companion is back at the
+            // source; one that could not be returned stays recorded.
+            let landed: Vec<(PathBuf, PathBuf)> = moved.drain(db_moved_start..).collect();
+            let mut stranded: Vec<(PathBuf, PathBuf)> = Vec::new();
+            for (dest_sidecar, src_sidecar) in landed.into_iter().rev() {
+                if let Err(e) = files::rename_noreplace(&dest_sidecar, &src_sidecar) {
+                    tracing::warn!(
+                        error = %e,
+                        from = %dest_sidecar.display(),
+                        to = %src_sidecar.display(),
+                        "could not return a form answers sidecar"
+                    );
+                    stranded.push((dest_sidecar, src_sidecar));
+                }
+            }
+            moved.extend(stranded.into_iter().rev());
+        }
+    }
+    if let Some(e) = sidecar_error {
+        if let Some((source, destination)) = &moved_files {
+            match files::rename_noreplace(destination, source) {
+                Ok(()) => {
+                    moved.retain(|(dest_companion, src_companion)| {
+                        dest_companion != destination || src_companion != source
+                    });
+                }
+                Err(undo) => {
+                    tracing::warn!(
+                        error = %undo,
+                        "could not return form uploads after a failed answers move"
+                    );
+                }
+            }
+        }
+        return (moved, Err(e));
+    }
+    (moved, Ok(()))
+}
+
 /// Record `companion` as this job's companion at its path, replacing any
 /// earlier record for that same path (a commit-time refresh supersedes
 /// the copy-time snapshot).
@@ -1473,225 +1618,173 @@ fn run_job(
         } else {
             (None, None)
         };
-        match files::try_rename_move(&prepared.src, &prepared.dest) {
-            Ok(true) => {
-                // Reuse the guard held since the final check when there is
-                // one (the rename-in-place path); a rename that landed
-                // without it still commits under a fresh lock here.
-                let fallback_conn;
-                let conn: &Connection = match held_conn.as_ref() {
-                    Some(guard) => guard,
-                    None => match db.lock() {
-                        Ok(guard) => {
-                            fallback_conn = Some(guard);
-                            fallback_conn.as_ref().expect("just stored")
-                        }
-                        Err(_) => {
-                            notify_job_photos(&photos, &prepared, true);
-                            return;
-                        }
-                    },
-                };
-                {
-                    // A form's files folder and answers database follow it.
-                    // Keep both roots: if the grant update below fails, the
-                    // rollback must carry the companions back on these same
-                    // roots, not leave them at the destination.
-                    let roots = match (
-                        files::drive_root(&conn, &prepared.row.from_drive),
-                        files::drive_root(&conn, &prepared.row.to_drive),
-                    ) {
-                        (Ok(from), Ok(to)) => Some((
-                            PathBuf::from(from.mount_point),
-                            PathBuf::from(to.mount_point),
-                        )),
-                        _ => None,
-                    };
-                    // Record every companion standing at the source before
-                    // the forward move. Only a companion recorded here and
-                    // gone from the source afterwards was moved by this
-                    // job: a rollback may undo exactly those moves, never
-                    // whatever happens to stand at the destination (an
-                    // orphaned answers database there, left by some other
-                    // form, must not be pulled beside the restored source).
-                    let mut companion_candidates: Vec<(PathBuf, PathBuf)> = Vec::new();
-                    if let Some((from_root, to_root)) = roots.as_ref() {
-                        if let (Some(src_dir), Some(dest_dir)) = (
-                            crate::api::forms::files_dir_for(from_root, &prepared.src),
-                            crate::api::forms::files_dir_for(to_root, &prepared.dest),
+        // A move whose device-ID precheck predicts a cross-device rename
+        // never attempts the rename at all. The precheck can disagree
+        // with the kernel (OverlayFS can report different device IDs for
+        // a file and its destination directory on one mount), so
+        // attempting it without the locks above could land a rename
+        // that bypassed the final permission check. Skipping it falls
+        // through to copy-then-trash, which takes both drive locks
+        // before its first byte and rechecks caps before its commit.
+        if rename_in_place {
+            match files::try_rename_move(&prepared.src, &prepared.dest) {
+                Ok(true) => {
+                    // The rename was attempted only under the guard held
+                    // since the final check above, so that guard commits it.
+                    let conn: &Connection = held_conn
+                        .as_ref()
+                        .expect("rename attempted only while holding the database lock");
+                    {
+                        // A form's files folder and answers database follow it.
+                        // Keep both roots: if the grant update below fails, the
+                        // rollback must carry the companions back on these same
+                        // roots, not leave them at the destination.
+                        let roots = match (
+                            files::drive_root(&conn, &prepared.row.from_drive),
+                            files::drive_root(&conn, &prepared.row.to_drive),
                         ) {
-                            companion_candidates.push((src_dir, dest_dir));
-                        }
-                        if let (Some(src_db), Some(dest_db)) = (
-                            crate::api::forms::responses_db_for(from_root, &prepared.src),
-                            crate::api::forms::responses_db_for(to_root, &prepared.dest),
-                        ) {
-                            for suffix in ["", "-journal", "-wal", "-shm", ".bak"] {
-                                let mut src_sidecar = src_db.as_os_str().to_os_string();
-                                src_sidecar.push(suffix);
-                                let mut dest_sidecar = dest_db.as_os_str().to_os_string();
-                                dest_sidecar.push(suffix);
-                                companion_candidates.push((
-                                    PathBuf::from(src_sidecar),
-                                    PathBuf::from(dest_sidecar),
-                                ));
+                            (Ok(from), Ok(to)) => Some((
+                                PathBuf::from(from.mount_point),
+                                PathBuf::from(to.mount_point),
+                            )),
+                            _ => None,
+                        };
+                        // The mover records each successful companion rename
+                        // while it holds the form write lock, as
+                        // (destination, source) pairs in forward order. A
+                        // submission that created the answers database after
+                        // any snapshot taken here but before the mover took
+                        // the lock is therefore still in the record when a
+                        // failed commit below must return it, while whatever
+                        // already stood at the destination (an orphaned
+                        // answers database from some other form) is never
+                        // recorded and must not be pulled beside the
+                        // restored source. Compensation the mover already
+                        // made is out of the record; anything it could not
+                        // return stays in it and is undone below.
+                        let (moved_companions, companion_result) = match roots.as_ref() {
+                            Some((from_root, to_root)) => {
+                                let (moved, result) = repath_form_companions_checked_recording(
+                                    from_root,
+                                    &prepared.src,
+                                    prepared.from_real.rsplit('/').next().unwrap_or(""),
+                                    to_root,
+                                    &prepared.dest,
+                                    prepared.dest_rel.rsplit('/').next().unwrap_or(""),
+                                );
+                                (moved, result.map_err(JobError::Io))
                             }
+                            None => (Vec::new(), Ok(())),
+                        };
+                        // Shares follow the file: subject rows point at the new
+                        // drive/path before the job reports done.
+                        let new_rel = prepared.dest_rel.clone();
+                        // A companion move that failed stops the commit before
+                        // any grant row moves; the error propagates instead of
+                        // being logged and forgotten while the job reports
+                        // done with answers or uploads left at the source.
+                        let companion_error = companion_result.err();
+                        let grant_attempted = companion_error.is_none();
+                        let grant_error = if grant_attempted {
+                            repath_rows(conn, &prepared, false)
+                                .and_then(|()| {
+                                    crate::access::repath_subjects_move(
+                                        conn,
+                                        &prepared.row.from_drive,
+                                        &prepared.row.from_path,
+                                        &prepared.row.to_drive,
+                                        &new_rel,
+                                    )
+                                })
+                                .err()
+                                .map(JobError::Db)
+                        } else {
+                            None
+                        };
+                        if let Some(err) = companion_error.or(grant_error) {
+                            if grant_attempted {
+                                let _ = repath_rows(conn, &prepared, true);
+                            }
+                            // The rename already landed but the commit failed --
+                            // put the tree back so the share rows stay truthful,
+                            // then report the failure. The form companions this
+                            // job moved to the destination above must come back
+                            // too, in reverse order, and only those: moving only
+                            // the document would strand the answers and uploads
+                            // beside a form that is no longer there, while a
+                            // blind reverse repath would attach whatever stands
+                            // at the destination to the restored source.
+                            for (dest_companion, src_companion) in moved_companions.iter().rev() {
+                                if let Err(e) =
+                                    files::rename_noreplace(dest_companion, src_companion)
+                                {
+                                    tracing::warn!(error = %e, from = %dest_companion.display(), to = %src_companion.display(), "could not return a form companion after a failed move");
+                                }
+                            }
+                            let _ = files::try_rename_move(&prepared.dest, &prepared.src);
+                            let _ = db::set_job_state(
+                                conn,
+                                &prepared.row.id,
+                                "error",
+                                &plain_job_error(&err),
+                            );
+                        } else {
+                            // An item dragged out of trash loses its origin
+                            // metadata - it is no longer trashed.
+                            files::forget_trash_entry(
+                                &conn,
+                                &prepared.row.from_drive,
+                                &prepared.row.from_path,
+                            );
+                            files::note_write(
+                                &conn,
+                                &prepared.row.from_drive,
+                                &prepared.row.from_path,
+                            );
+                            files::note_write(&conn, &prepared.row.to_drive, &prepared.row.to_path);
+                            let _ = db::update_job_progress(
+                                &conn,
+                                &prepared.row.id,
+                                prepared.total,
+                                prepared.total,
+                            );
+                            let _ = db::set_job_state(&conn, &prepared.row.id, "done", "");
                         }
                     }
-                    let present_before: Vec<bool> = companion_candidates
-                        .iter()
-                        .map(|(src_companion, _)| std::fs::symlink_metadata(src_companion).is_ok())
-                        .collect();
-                    let companion_result: Result<(), JobError> = match roots.as_ref() {
-                        Some((from_root, to_root)) => {
-                            crate::api::forms::repath_form_files_named_checked(
-                                from_root,
-                                &prepared.src,
-                                prepared.from_real.rsplit('/').next().unwrap_or(""),
-                                to_root,
-                                &prepared.dest,
-                                prepared.dest_rel.rsplit('/').next().unwrap_or(""),
-                            )
-                            .map_err(JobError::Io)
-                        }
-                        None => Ok(()),
-                    };
-                    // Each successful companion move still standing at the
-                    // destination, as (destination, source) pairs in
-                    // forward order. A failed forward move leaves the
-                    // checked mover's own compensation in charge of what
-                    // it already returned; anything it could not return
-                    // is still standing here and is undone below.
-                    let moved_companions: Vec<(PathBuf, PathBuf)> = companion_candidates
-                        .iter()
-                        .zip(present_before.iter())
-                        .filter(|((src_companion, dest_companion), was_present)| {
-                            **was_present
-                                && std::fs::symlink_metadata(src_companion).is_err()
-                                && std::fs::symlink_metadata(dest_companion).is_ok()
-                        })
-                        .map(|((src_companion, dest_companion), _)| {
-                            (dest_companion.clone(), src_companion.clone())
-                        })
-                        .collect();
-                    // Shares follow the file: subject rows point at the new
-                    // drive/path before the job reports done.
-                    let new_rel = prepared.dest_rel.clone();
-                    // A companion move that failed stops the commit before
-                    // any grant row moves; the error propagates instead of
-                    // being logged and forgotten while the job reports
-                    // done with answers or uploads left at the source.
-                    let companion_error = companion_result.err();
-                    let grant_attempted = companion_error.is_none();
-                    let grant_error = if grant_attempted {
-                        repath_rows(conn, &prepared, false)
-                            .and_then(|()| {
-                                crate::access::repath_subjects_move(
-                                    conn,
-                                    &prepared.row.from_drive,
-                                    &prepared.row.from_path,
-                                    &prepared.row.to_drive,
-                                    &new_rel,
-                                )
-                            })
-                            .err()
-                            .map(JobError::Db)
-                    } else {
-                        None
-                    };
-                    if let Some(err) = companion_error.or(grant_error) {
-                        if grant_attempted {
-                            let _ = repath_rows(conn, &prepared, true);
-                        }
-                        // The rename already landed but the commit failed --
-                        // put the tree back so the share rows stay truthful,
-                        // then report the failure. The form companions this
-                        // job moved to the destination above must come back
-                        // too, in reverse order, and only those: moving only
-                        // the document would strand the answers and uploads
-                        // beside a form that is no longer there, while a
-                        // blind reverse repath would attach whatever stands
-                        // at the destination to the restored source.
-                        for (dest_companion, src_companion) in moved_companions.iter().rev() {
-                            if let Err(e) = files::rename_noreplace(dest_companion, src_companion) {
-                                tracing::warn!(error = %e, from = %dest_companion.display(), to = %src_companion.display(), "could not return a form companion after a failed move");
-                            }
-                        }
-                        let _ = files::try_rename_move(&prepared.dest, &prepared.src);
-                        let _ = db::set_job_state(
-                            conn,
-                            &prepared.row.id,
-                            "error",
-                            &plain_job_error(&err),
-                        );
-                    } else {
-                        // An item dragged out of trash loses its origin
-                        // metadata — it is no longer trashed.
-                        files::forget_trash_entry(
-                            &conn,
-                            &prepared.row.from_drive,
-                            &prepared.row.from_path,
-                        );
-                        files::note_write(&conn, &prepared.row.from_drive, &prepared.row.from_path);
-                        files::note_write(&conn, &prepared.row.to_drive, &prepared.row.to_path);
-                        let _ = db::update_job_progress(
-                            &conn,
-                            &prepared.row.id,
-                            prepared.total,
-                            prepared.total,
-                        );
-                        let _ = db::set_job_state(&conn, &prepared.row.id, "done", "");
-                    }
+                    notify_job_photos(&photos, &prepared, true);
+                    return;
                 }
-                notify_job_photos(&photos, &prepared, true);
-                return;
-            }
-            Ok(false) => {
-                // Cross-device: fall through to copy-then-trash. Release the
-                // drive locks here; that path takes the same locks again
-                // before its first copied byte.
-            }
-            Err(FilesError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                // Reuse the guard held since the final check when there is
-                // one; locking again on this thread would deadlock.
-                let fallback_conn;
-                let conn: &Connection = match held_conn.as_ref() {
-                    Some(guard) => guard,
-                    None => match db.lock() {
-                        Ok(guard) => {
-                            fallback_conn = Some(guard);
-                            fallback_conn.as_ref().expect("just stored")
-                        }
-                        Err(_) => return,
-                    },
-                };
-                let _ = db::set_job_state(
-                    conn,
-                    &prepared.row.id,
-                    "error",
-                    &plain_job_error(&JobError::Conflict),
-                );
-                return;
-            }
-            Err(e) => {
-                let fallback_conn;
-                let conn: &Connection = match held_conn.as_ref() {
-                    Some(guard) => guard,
-                    None => match db.lock() {
-                        Ok(guard) => {
-                            fallback_conn = Some(guard);
-                            fallback_conn.as_ref().expect("just stored")
-                        }
-                        Err(_) => return,
-                    },
-                };
-                let _ = db::set_job_state(
-                    conn,
-                    &prepared.row.id,
-                    "error",
-                    &plain_job_error(&JobError::from(e)),
-                );
-                return;
+                Ok(false) => {
+                    // Cross-device: fall through to copy-then-trash. Release the
+                    // drive locks here; that path takes the same locks again
+                    // before its first copied byte.
+                }
+                Err(FilesError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    // Reuse the guard held since the final check; locking
+                    // again on this thread would deadlock.
+                    let conn: &Connection = held_conn
+                        .as_ref()
+                        .expect("rename attempted only while holding the database lock");
+                    let _ = db::set_job_state(
+                        conn,
+                        &prepared.row.id,
+                        "error",
+                        &plain_job_error(&JobError::Conflict),
+                    );
+                    return;
+                }
+                Err(e) => {
+                    let conn: &Connection = held_conn
+                        .as_ref()
+                        .expect("rename attempted only while holding the database lock");
+                    let _ = db::set_job_state(
+                        conn,
+                        &prepared.row.id,
+                        "error",
+                        &plain_job_error(&JobError::from(e)),
+                    );
+                    return;
+                }
             }
         }
         // The cross-device fall-through re-acquires both locks below:
@@ -3837,6 +3930,120 @@ mod rollback_tests {
             b"answers",
             "no captured identity means no pathname delete"
         );
+    }
+
+    /// An answers database created by a submission that took the form
+    /// write lock before the mover did must be in the mover record: the
+    /// caller snapshots nothing, so the rename recorded under the lock
+    /// is the only proof this mover carried it. Without the record a
+    /// failed commit would restore the document and strand these
+    /// answers at the destination.
+    #[test]
+    fn a_companion_created_under_the_form_lock_is_recorded_by_the_mover() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let prefix = luna_core::marker::pick_prefix(root).unwrap();
+        crate::drives::drive_db::create(
+            root,
+            &luna_core::marker::Marker::new("photos", "Photos"),
+            &prefix,
+        )
+        .unwrap();
+        let src_root = root.join("forms");
+        let dest_root = root.join("moved");
+        std::fs::create_dir_all(&src_root).unwrap();
+        std::fs::create_dir_all(&dest_root).unwrap();
+        let src = src_root.join("rsvp.lunaform");
+        let dest = dest_root.join("rsvp.lunaform");
+        std::fs::write(&src, b"{}").unwrap();
+        std::fs::write(&dest, b"{}").unwrap();
+        let src_db = crate::api::forms::responses_db_for(root, &src).unwrap();
+        let dest_db = crate::api::forms::responses_db_for(root, &dest).unwrap();
+        assert!(
+            !src_db.exists(),
+            "no answers database before the submission"
+        );
+
+        // Hold the form write lock as a submission in progress would,
+        // start the mover against it, then save the answers and let
+        // the mover in: the database did not exist before the lock was
+        // taken, yet the mover carries it and must record it.
+        let lock = crate::api::forms::form_write_lock(&src);
+        let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let mover = std::thread::spawn({
+            let root = root.to_path_buf();
+            let src = src.clone();
+            let dest = dest.clone();
+            move || {
+                repath_form_companions_checked_recording(
+                    &root,
+                    &src,
+                    "rsvp.lunaform",
+                    &root,
+                    &dest,
+                    "rsvp.lunaform",
+                )
+            }
+        });
+        std::fs::write(&src_db, b"new answers").unwrap();
+        drop(guard);
+
+        let (moved, result) = mover.join().unwrap();
+        result.unwrap();
+        assert_eq!(
+            moved,
+            vec![(dest_db.clone(), src_db.clone())],
+            "the rename recorded under the lock is the rollback record"
+        );
+        assert_eq!(std::fs::read(&dest_db).unwrap(), b"new answers");
+        assert!(!src_db.exists(), "the answers followed the form");
+    }
+
+    /// A database already standing at the destination was never renamed
+    /// by this mover, so it stays out of the record and untouched: a
+    /// failed commit must not pull an orphan beside the restored form.
+    #[test]
+    fn a_preexisting_destination_answers_database_is_never_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let prefix = luna_core::marker::pick_prefix(root).unwrap();
+        crate::drives::drive_db::create(
+            root,
+            &luna_core::marker::Marker::new("photos", "Photos"),
+            &prefix,
+        )
+        .unwrap();
+        let src_root = root.join("forms");
+        let dest_root = root.join("moved");
+        std::fs::create_dir_all(&src_root).unwrap();
+        std::fs::create_dir_all(&dest_root).unwrap();
+        let src = src_root.join("rsvp.lunaform");
+        let dest = dest_root.join("rsvp.lunaform");
+        std::fs::write(&src, b"{}").unwrap();
+        std::fs::write(&dest, b"{}").unwrap();
+        let src_db = crate::api::forms::responses_db_for(root, &src).unwrap();
+        let dest_db = crate::api::forms::responses_db_for(root, &dest).unwrap();
+        std::fs::write(&src_db, b"source answers").unwrap();
+        std::fs::write(&dest_db, b"orphan answers").unwrap();
+
+        let (moved, result) = repath_form_companions_checked_recording(
+            root,
+            &src,
+            "rsvp.lunaform",
+            root,
+            &dest,
+            "rsvp.lunaform",
+        );
+        assert!(
+            result.is_err(),
+            "the no-replace move refuses the occupied destination"
+        );
+        assert!(
+            moved.is_empty(),
+            "a rename this mover never made is not recorded"
+        );
+        assert_eq!(std::fs::read(&src_db).unwrap(), b"source answers");
+        assert_eq!(std::fs::read(&dest_db).unwrap(), b"orphan answers");
     }
 }
 

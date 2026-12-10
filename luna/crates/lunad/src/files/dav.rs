@@ -998,17 +998,18 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        assert!(staged_seen, "the PUT reached its staged body write");
-
         request.abort();
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), &mut request).await;
-        // Capture the result and release the body stream before asserting:
-        // if the guard had dropped early, an assertion panic here would
-        // leave the block_in_place task parked on a body that never
-        // arrives, and the runtime would wait for it instead of failing.
+        // Capture both results and release the body stream before
+        // asserting either: a staging poll that timed out, or a guard
+        // that had dropped early, would otherwise panic with the
+        // detached block_in_place task still parked on a body that
+        // never arrives, and runtime shutdown would wait for it
+        // indefinitely instead of failing the test.
         let lock_held = state.db.drive_lock("photos").try_lock_owned().is_err();
 
         notify.notify_one();
+        assert!(staged_seen, "the PUT reached its staged body write");
         assert!(
             lock_held,
             "the detached task still holds the drive lock after the request future is dropped"
