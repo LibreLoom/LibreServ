@@ -27,13 +27,14 @@ trap 'cd /; rm -rf "$W"' EXIT
 D=/src/luna/desktop
 sed -e "s|path: ../../../../keys|path: /src/keys|" \
 	-e "s|path: ../../../crates|path: /src/luna/crates|" \
+	-e "s|path: ../../../vendor|path: /src/luna/vendor|" \
 	-e "s|path: ../\.\.\$|path: $D|" \
 	-e "s|CARGO_HOME: .*|CARGO_HOME: $CACHE_IN/home\n        CARGO_TARGET_DIR: $CACHE_IN/target\n        LUNA_DESKTOP_VERSION_PATCH: \"1\"|" \
 	-e "s|      build-args:|      build-args:\n        - --bind-mount=$CACHE_IN=$CACHE|" \
 	-e "s|luna/desktop/target/release/luna-desktop|$CACHE_IN/target/release/luna-desktop|" \
 	-e "s|^\( *\)- install -Dm755 .*|&\n\1- python3 luna/desktop/packaging/patch-version.py /app/bin/luna-desktop \"\$(cat luna/desktop/VERSION)\"|" \
 	"$M" >manifest.yml
-for want in "path: $D\$" "path: /src/luna/crates/luna-feed" "path: /src/keys/" "CARGO_TARGET_DIR" "bind-mount" "LUNA_DESKTOP_VERSION_PATCH" "patch-version.py /app/bin/luna-desktop" "install -Dm755 $CACHE_IN"; do
+for want in "path: $D\$" "path: /src/luna/crates/luna-feed" "path: /src/luna/vendor/ureq" "path: /src/keys/" "CARGO_TARGET_DIR" "bind-mount" "LUNA_DESKTOP_VERSION_PATCH" "patch-version.py /app/bin/luna-desktop" "install -Dm755 $CACHE_IN"; do
 	grep -q -- "$want" manifest.yml || { echo "manifest rewrite failed: no '$want'" >&2; exit 1; }
 done
 M=$PWD/manifest.yml

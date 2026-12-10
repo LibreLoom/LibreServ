@@ -35,8 +35,9 @@ modules:
       env:
         CARGO_HOME: /run/build/luna-desktop/cargo
     # The build tree mirrors the repo layout (luna/desktop, luna/crates/luna-feed,
-    # keys/), because Cargo.toml and update.rs reach their neighbours by relative
-    # path. Only the three pieces the app needs are copied, never all of luna/.
+    # luna/vendor/ureq, keys/), because Cargo.toml and update.rs reach their
+    # neighbours by relative path (including the `[patch.crates-io]` for ureq).
+    # Only the pieces the app needs are copied, never all of luna/.
     build-commands:
       - cargo fetch --manifest-path luna/desktop/Cargo.toml
       - cargo build --release --manifest-path luna/desktop/Cargo.toml
@@ -61,6 +62,9 @@ modules:
         dest: luna/crates/luna-feed
         skip:
           - target
+      - type: dir
+        path: ../../../vendor/ureq
+        dest: luna/vendor/ureq
       - type: file
         path: ../../../../keys/luna-feed.pub
         dest: keys
