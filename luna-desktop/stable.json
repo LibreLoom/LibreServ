@@ -2,19 +2,21 @@
   "format": 1,
   "unit": "luna-desktop",
   "channel": "stable",
-  "version": "0.0.2",
-  "published": "2026-11-29T05:13:49Z",
-  "notes": "Minor updates.\n\n- feat(luna-desktop): show the display name in the sidebar and window title\n- feat(luna-desktop): polish the rest of the app around the new dialogs\n- feat(luna-desktop): rebuild the editor dialogs around a header-bar form and a folder page\n- fix(luna-desktop): drop the address hint while the field is focused\n- fix(luna-desktop): collapse to the tray in the Flatpak\n- fix(luna-desktop): title the Luna address row\n- fix(luna-desktop): label the Luna URL row instead of duplicating the hint\n",
+  "version": "0.0.3",
+  "published": "2026-12-10T06:43:59Z",
+  "seq": 1,
+  "prev": "1325b389989509859f5bda61559f4eab4c0dce46aefa2d75030b40f23a966b59",
+  "notes": "- fix(luna-desktop): give the Flatpak its vendored ureq source\n- feat(luna): post-quantum feed signing, 24-word phrases, hedged signatures\n- fix(luna-desktop): ship MSYS2's MinGW runtime and pixbuf cache on Windows\n- feat(luna): switch TLS to aws-lc-rs and require TLS 1.3\n",
   "parts": [
     {
       "name": "flatpak",
       "os": "linux",
       "arch": "amd64",
-      "file": "luna-desktop-x86_64.flatpak",
-      "size": 2358320,
-      "sha256": "689b9e3fa3a13ea2548522b09c823b7b37d5f8e2fc47dce451ade8b8ad38b1c4",
+      "file": "luna-desktop-server-input-x86_64.flatpak",
+      "size": 2744992,
+      "sha256": "f8d94f049df5b344a8badb6f8ccdabc28abbda1c1a967af4d03f956714e71d07",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-desktop/0.0.2/luna-desktop-x86_64.flatpak"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-desktop/0.0.3/luna-desktop-server-input-x86_64.flatpak"
       ]
     },
     {
@@ -22,10 +24,10 @@
       "os": "windows",
       "arch": "amd64",
       "file": "Luna-Desktop-Setup-x86_64.exe",
-      "size": 26125962,
-      "sha256": "9aef3f03161d4185bba90d89b28429abd70c74203471189979aa5f37676ec41d",
+      "size": 22145822,
+      "sha256": "173e144f372a6ca2dcb648f45b4efb2eb2e8601fca88aa4a8b8826aa9b972773",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-desktop/0.0.2/Luna-Desktop-Setup-x86_64.exe"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-desktop/0.0.3/Luna-Desktop-Setup-x86_64.exe"
       ]
     }
   ]
