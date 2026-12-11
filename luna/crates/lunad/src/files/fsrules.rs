@@ -33,6 +33,33 @@ pub const FAT32_MAX_FILE: u64 = 4 * 1024 * 1024 * 1024 - 1;
 /// filesystem allows, and control characters, handled separately).
 pub const RESERVED_CHARS: [char; 9] = [':', '*', '?', '"', '<', '>', '|', '\\', '/'];
 
+/// The one character `chars` holds, or `fallback` when it holds none or
+/// more than one.
+fn single_char_or(chars: impl Iterator<Item = char>, fallback: char) -> char {
+    let mut chars = chars;
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => c,
+        _ => fallback,
+    }
+}
+
+/// Fold a name or path for case-insensitive comparison, one character at
+/// a time: take a character's uppercase only when that is exactly one
+/// character (else keep the character), then its lowercase only when
+/// that is exactly one character (else keep the uppercase). This
+/// matches exFAT's per-code-unit upcase table: the Greek sigma variants
+/// (U+03C3 and U+03C2) fold together, but sharp-s (U+00DF, whose
+/// uppercase expands to SS) does not fold to `ss`.
+pub fn simple_case_fold(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            let upper = single_char_or(c.to_uppercase(), c);
+            single_char_or(upper.to_lowercase(), upper)
+        })
+        .collect()
+}
+
 impl FsRules {
     /// No limits: ext4 and friends.
     pub const NONE: FsRules = FsRules {
@@ -111,15 +138,13 @@ impl FsRules {
     /// The key two names must differ by to be different on this filesystem.
     pub fn name_key(&self, name: &str) -> String {
         if self.case_insensitive {
-            // Uppercase first, then lowercase, character by character:
-            // plain lowercase leaves Greek sigma (U+03C3) and final sigma
-            // (U+03C2) distinct, but the exFAT uppercase table maps both
-            // to Sigma (U+03A3), so the kernel treats them as one name.
-            // Going through uppercase folds both to U+03C3.
-            name.chars()
-                .flat_map(|c| c.to_uppercase())
-                .flat_map(|c| c.to_lowercase())
-                .collect()
+            // The simple 1:1 fold: plain lowercase leaves Greek sigma
+            // (U+03C3) and final sigma (U+03C2) distinct, but the exFAT
+            // uppercase table maps both to Sigma (U+03A3), so the kernel
+            // treats them as one name. Going through uppercase, one
+            // character at a time, folds both to U+03C3 without equating
+            // names whose uppercase expands (sharp-s and `ss` stay apart).
+            simple_case_fold(name)
         } else {
             name.to_string()
         }
@@ -285,7 +310,7 @@ pub fn is_case_only_change(from: &Path, to: &Path) -> bool {
     ) else {
         return false;
     };
-    if a.to_lowercase() != b.to_lowercase() {
+    if simple_case_fold(a) != simple_case_fold(b) {
         return false;
     }
     let (Ok(from_parent), Ok(to_parent)) = (
@@ -518,6 +543,20 @@ mod tests {
         // Sibling clash detection inherits the fold.
         let err = check_siblings(&EXFAT, ["\u{3c3}ecret", "\u{3c2}ecret"]).unwrap_err();
         assert_eq!(err.code(), "name_case_clash");
+        // Sharp-s (U+00DF) uppercases to two characters, so the 1:1 fold
+        // keeps it as itself: it does not fold to `ss`, and exFAT permits
+        // the two names side by side.
+        assert_eq!(EXFAT.name_key("\u{df}"), "\u{df}");
+        assert_eq!(EXFAT.name_key("SS"), "ss");
+        assert_ne!(EXFAT.name_key("\u{df}"), EXFAT.name_key("ss"));
+        assert_ne!(EXFAT.name_key("\u{df}"), EXFAT.name_key("SS"));
+        assert_ne!(
+            EXFAT.name_key("\u{df}tra\u{df}e"),
+            EXFAT.name_key("sstrasse")
+        );
+        assert!(check_siblings(&EXFAT, ["\u{df}tra\u{df}e.txt", "sstrasse.txt"]).is_ok());
+        assert_eq!(simple_case_fold("\u{df}"), "\u{df}");
+        assert_eq!(simple_case_fold("SS"), "ss");
     }
 
     #[test]

@@ -3690,21 +3690,20 @@ pub fn form_delete_staging_pending(
     }
     let except = except_op.unwrap_or("");
     // A path names the same entry whatever capitals it uses on a drive whose
-    // format ignores case. Compare with the drive's own rules, so a MOVE,
-    // DELETE or overwrite that only changes capitalization cannot reach a form
-    // whose answers are staged. A drive missing from the index (or unplugged)
-    // keeps the exact match.
-    let case_insensitive = db::get_drive(conn, drive_id)
+    // format ignores case. Compare with the drive's own name fold
+    // (`FsRules::name_key`, so the Greek sigma spellings fold together the
+    // way exFAT treats them as one name), so a MOVE, DELETE or overwrite
+    // that only changes capitalization cannot reach a form whose answers
+    // are staged. A drive missing from the index (or unplugged) keeps the
+    // exact match.
+    let rules = db::get_drive(conn, drive_id)
         .ok()
         .flatten()
         .filter(|drive| !drive.mount_point.is_empty())
-        .is_some_and(|drive| fsrules::rules_at(Path::new(&drive.mount_point)).case_insensitive);
-    let key = |s: &str| {
-        if case_insensitive {
-            s.to_lowercase()
-        } else {
-            s.to_string()
-        }
+        .map(|drive| fsrules::rules_at(Path::new(&drive.mount_point)));
+    let key = |s: &str| match &rules {
+        Some(rules) => rules.name_key(s),
+        None => s.to_string(),
     };
     // A form can also be staged *inside* a folder someone now wants to trash.
     // Moving that folder would strand the answers at the earlier Trash entry,
@@ -4549,6 +4548,15 @@ fn capture_trash_subjects(
             && subject_resolves_under_target(root, &subject, &stored)
         {
             return true;
+        }
+        // A subject that resolves live to an entry outside the trashed
+        // item is a different live entry, even when its name folds to the
+        // stored path: never capture it by name fold. The folded fallback
+        // below is only for subjects that do not resolve live at all.
+        if let Some(resolved) = actual_logical_rel(root, &subject)
+            && !crate::access::path_contains(&stored, &resolved)
+        {
+            return false;
         }
         rules.case_insensitive && path_contains_by_rules(&stored, &subject, &rules)
     };
@@ -8531,6 +8539,18 @@ mod restore_folder_tests {
                 .unwrap(),
             "the owning operation can retry its own form"
         );
+        // The drive's name fold merges the Greek sigma spellings (U+03C3
+        // and U+03C2) plain lowercase keeps apart, so a sigma-spelled
+        // request still finds a form staged under final sigma.
+        stage("op-sigma", &id, "docs/\u{3c2}ecret.lunaform", &conn);
+        assert!(
+            form_delete_staging_pending(&conn, &id, "Docs/\u{3c3}ecret.lunaform", None).unwrap(),
+            "a sigma spelling is the same entry as final sigma on exFAT"
+        );
+        assert!(
+            form_delete_staging_pending(&conn, &id, "DOCS", None).unwrap(),
+            "the parent folder still covers staged answers under either sigma"
+        );
     }
 
     #[test]
@@ -8600,6 +8620,48 @@ mod restore_folder_tests {
             captured.links.contains(&"l-alias".to_string()),
             "the short-name spelling captures its share link: {:?}",
             captured.links
+        );
+    }
+
+    /// A subject that resolves live to a different entry is not captured
+    /// by the name fold, even when the fold equates its name with the
+    /// trashed item's stored path (the Greek sigma spellings). The fold
+    /// fallback is only for subjects that do not resolve live.
+    #[test]
+    fn trash_capture_does_not_take_a_different_live_entry_by_name_fold() {
+        let (_dir, conn, id, root) = exfat_drive();
+        std::fs::write(root.join("\u{3c2}ecret.txt"), b"trashed").unwrap();
+        std::fs::write(root.join("\u{3c3}ecret.txt"), b"live").unwrap();
+        for (grant_id, path) in [
+            ("g-trashed", "\u{3c2}ecret.txt"),
+            ("g-live", "\u{3c3}ecret.txt"),
+        ] {
+            db::insert_access_member(
+                &conn,
+                &db::AccessMemberRow {
+                    id: grant_id.into(),
+                    subject_kind: crate::access::KIND_PATH.into(),
+                    drive_id: id.clone(),
+                    path: path.into(),
+                    album_id: String::new(),
+                    user_id: "sam".into(),
+                    caps: crate::access::CAP_VIEW,
+                    created_by: "test".into(),
+                },
+            )
+            .unwrap();
+        }
+
+        let captured = capture_trash_subjects(&conn, &id, &root, "\u{3c2}ecret.txt").unwrap();
+        assert!(
+            captured.members.contains(&"g-trashed".to_string()),
+            "the trashed entry's own grant is captured: {:?}",
+            captured.members
+        );
+        assert!(
+            !captured.members.contains(&"g-live".to_string()),
+            "a different live entry is not captured by name fold: {:?}",
+            captured.members
         );
     }
 

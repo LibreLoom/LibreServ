@@ -488,8 +488,13 @@ impl JailedFs {
         // whenever they differ only in capitals. A request that only
         // respells an ancestor lands here too, with both sides resolving
         // to the stored path, and is a no-op rename of that same entry.
-        let logical_case_only = case_insensitive_at(&self.root)
-            && logical_from.to_lowercase() == logical_to.to_lowercase()
+        // Compare through the drive's name fold, not plain lowercase: on
+        // exFAT the Greek sigma spellings are one name, so a sigma-only
+        // respelling takes this case-only path instead of a plain rename
+        // onto itself.
+        let logical_rules = crate::files::fsrules::rules_at(&self.root);
+        let logical_case_only = logical_rules.case_insensitive
+            && logical_rules.name_key(&logical_from) == logical_rules.name_key(&logical_to)
             && (logical_from != logical_to || from_real != to_real)
             && dest_stored.as_deref() == Some(src_stored.as_path());
         if logical_case_only
@@ -2862,15 +2867,23 @@ impl GrantFs {
     async fn move_checked(&self, from: &DavPath, to: &DavPath) -> FsResult<()> {
         let from_rel = Self::rel(from)?;
         let to_rel = Self::rel(to)?;
-        let case_insensitive = case_insensitive_at(&self.inner.root);
+        let rules = crate::files::fsrules::rules_at(&self.inner.root);
+        let case_insensitive = rules.case_insensitive;
         // A capitals-only rename on exFAT names the very entry being moved:
         // it is not an overlap, and must keep working. Every other overlap
         // would clear the destination and trash the source with it, so refuse
         // before any buffered remove is committed. Compare with the drive's
-        // rules so `/A/b` cannot slip past as a differently spelled `/a`.
+        // rules so `/A/b` cannot slip past as a differently spelled `/a`,
+        // and decide sameness of the endpoints before any destination
+        // flush: the drive name fold merges the Greek sigma spellings
+        // plain lowercase keeps apart, and the identity check is the
+        // safety net for alias spellings the fold misses (a VFAT short
+        // name). A sigma-only rename that missed this test would take
+        // the overwrite path and trash the source before the rename.
         let case_only = case_insensitive
             && from_rel != to_rel
-            && from_rel.to_lowercase() == to_rel.to_lowercase();
+            && (rules.name_key(&from_rel) == rules.name_key(&to_rel)
+                || same_entry_endpoints(&self.inner.root, &from_rel, &to_rel));
         if !case_only && paths_overlap(&from_rel, &to_rel, case_insensitive) {
             return Err(FsError::Forbidden);
         }
@@ -2889,26 +2902,29 @@ impl GrantFs {
         // deletes the destination first, which is the very file being
         // renamed. Drop those pending deletes and rename in place.
         let real_from = crate::files::real_rel(&self.inner.root, &from_rel).into_owned();
-        // Shares key on stored spellings: resolve both endpoints to the
-        // spelling actually on disk before anything moves, so retargeting
-        // them after the rename finds the rows this request's capitals
-        // may differ from. Both endpoints come from the identity-verified
-        // stored entries, as in the rename itself, so a kernel alias the
-        // listing lookup misses still keys on the stored spelling.
-        let stored_from = resolve_child_nofollow(&self.inner.root, &from_rel)
-            .ok()
-            .and_then(|src| verified_stored_disk_path(&self.inner.root, &from_rel, &src))
-            .and_then(|disk| logical_path_for_stored_disk(&self.inner.root, &disk))
-            .or_else(|| crate::files::actual_logical_rel(&self.inner.root, &from_rel))
-            .unwrap_or_else(|| from_rel.clone());
-        let stored_to = resolve_for_create_nofollow(&self.inner.root, &to_rel)
-            .ok()
-            .and_then(|dest| logical_dest_path(&self.inner.root, &to_rel, &dest))
-            .unwrap_or_else(|| crate::files::actual_logical_dest(&self.inner.root, &to_rel));
         {
             let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
-            if crate::files::form_delete_staging_pending(&conn, &self.drive_id, &real_from, None)
-                .map_err(files_to_fs)?
+            // Check against the identity-verified stored source path,
+            // relative to the drive root (translated back to its logical
+            // spelling, as staging rows and private rows key on it),
+            // inside this lock and before any destination flush: the
+            // request spelling alone can miss a staging row recorded
+            // under another spelling of the same entry (for example a
+            // Greek sigma variant on exFAT). Fall back to the request
+            // spelling only when the stored path cannot be resolved.
+            let stored_real_from = resolve_child_nofollow(&self.inner.root, &from_rel)
+                .ok()
+                .and_then(|src| verified_stored_disk_path(&self.inner.root, &from_rel, &src))
+                .and_then(|disk| logical_path_for_stored_disk(&self.inner.root, &disk))
+                .map(|logical| crate::files::real_rel(&self.inner.root, &logical).into_owned())
+                .unwrap_or_else(|| real_from.clone());
+            if crate::files::form_delete_staging_pending(
+                &conn,
+                &self.drive_id,
+                &stored_real_from,
+                None,
+            )
+            .map_err(files_to_fs)?
             {
                 return Err(FsError::Forbidden);
             }
@@ -3012,12 +3028,19 @@ impl GrantFs {
                         self.revoke_replaced_destination(&conn, &moved)
                             .map_err(files_to_fs)?;
                     }
+                    // Repath from the completed rename's own record, not
+                    // endpoints computed before the lock: a concurrent
+                    // respelling of the destination parent between a
+                    // precomputation and the rename would otherwise
+                    // commit the grants under the old spelling while
+                    // the rename records the new one. Every successful
+                    // rename branch returns a record, case-only included.
                     let (_, ids) = crate::access::repath_subjects_move_deferring_manifests(
                         &conn,
                         &self.drive_id,
-                        &stored_from,
+                        &rename_record.logical_from,
                         &self.drive_id,
-                        &stored_to,
+                        &rename_record.logical_to,
                     )
                     .map_err(|_| FsError::GeneralFailure)?;
                     deferred_ids = ids;
@@ -3390,11 +3413,45 @@ fn note_landed(
 /// though the two spellings differ in capitals.
 fn paths_overlap(a: &str, b: &str, case_insensitive: bool) -> bool {
     if case_insensitive {
-        let a = a.to_lowercase();
-        let b = b.to_lowercase();
+        let a = crate::files::fsrules::simple_case_fold(a);
+        let b = crate::files::fsrules::simple_case_fold(b);
         crate::access::path_contains(&a, &b) || crate::access::path_contains(&b, &a)
     } else {
         crate::access::path_contains(a, b) || crate::access::path_contains(b, a)
+    }
+}
+
+/// Whether both endpoints resolve to the very entry, under the same
+/// canonical parent: the safety net for a same-entry MOVE whose
+/// spellings the name fold does not equate (a kernel alias such as a
+/// VFAT short name). Both endpoints go through
+/// `resolve_child_nofollow`, so a symlink at the leaf is its own entry
+/// here, never the entry it points at.
+fn same_entry_endpoints(root: &Path, from_rel: &str, to_rel: &str) -> bool {
+    let (Ok(src), Ok(dst)) = (
+        resolve_child_nofollow(root, from_rel),
+        resolve_child_nofollow(root, to_rel),
+    ) else {
+        return false;
+    };
+    let (Some(src_parent), Some(dst_parent)) = (src.parent(), dst.parent()) else {
+        return false;
+    };
+    let (Ok(src_parent), Ok(dst_parent)) = (src_parent.canonicalize(), dst_parent.canonicalize())
+    else {
+        return false;
+    };
+    if src_parent != dst_parent {
+        return false;
+    }
+    match (
+        std::fs::symlink_metadata(&src),
+        std::fs::symlink_metadata(&dst),
+    ) {
+        (Ok(src_meta), Ok(dst_meta)) => {
+            crate::files::entry_identity(&src_meta) == crate::files::entry_identity(&dst_meta)
+        }
+        _ => false,
     }
 }
 
@@ -3635,23 +3692,64 @@ fn same_stored_entry(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The stored path of the entry at the already-validated `src` path,
-/// found by identity: canonicalizing the source's parent resolves alias
-/// spellings in the parent to stored names, and the listing entry whose
-/// `symlink_metadata` identity matches the source's carries the stored
-/// leaf name (the final component is never followed). `None` when no
-/// listing entry matches.
-fn stored_entry_for_resolved(src: &Path) -> Option<PathBuf> {
-    let canon_parent = src.parent()?.canonicalize().ok()?;
-    let expected = crate::files::entry_identity(&std::fs::symlink_metadata(src).ok()?);
-    for entry in std::fs::read_dir(&canon_parent).ok()? {
-        let entry = entry.ok()?;
-        let meta = std::fs::symlink_metadata(entry.path()).ok()?;
-        if crate::files::entry_identity(&meta) == expected {
-            return Some(entry.path());
+/// The stored path of the entry at the already-validated `validated`
+/// path under `root`, found by identity component by component: from
+/// the canonical drive root, each component of the validated path
+/// relative to the root is looked up in the current directory's
+/// listing by `symlink_metadata` identity (the candidate is the
+/// current directory joined with the component; the kernel resolves
+/// an alias spelling to the entry, and the listing entry with the
+/// matching identity carries the stored name). Canonicalizing only
+/// the parent is not enough: on Linux it can preserve a
+/// kernel-accepted alias spelling (such as a VFAT short name) in an
+/// ancestor, leaving private descendants keyed under the old path.
+/// Any failed step gives `None` (callers keep their fallbacks). A
+/// symlink component before the leaf whose target sits in the same
+/// listing under its stored name resolves to that stored name; the
+/// final component is never followed.
+fn stored_entry_for_resolved(root: &Path, validated: &Path) -> Option<PathBuf> {
+    let canon_root = root.canonicalize().ok()?;
+    let relative = validated
+        .strip_prefix(&canon_root)
+        .or_else(|_| validated.strip_prefix(root))
+        .ok()?
+        .to_path_buf();
+    let components: Vec<_> = relative.components().collect();
+    let mut current = canon_root;
+    for (index, component) in components.iter().enumerate() {
+        let std::path::Component::Normal(name) = component else {
+            return None;
+        };
+        let candidate = current.join(name);
+        let expected = crate::files::entry_identity(&std::fs::symlink_metadata(&candidate).ok()?);
+        let mut found = None;
+        for entry in std::fs::read_dir(&current).ok()? {
+            let entry = entry.ok()?;
+            let meta = std::fs::symlink_metadata(entry.path()).ok()?;
+            if crate::files::entry_identity(&meta) == expected {
+                found = Some(entry.path());
+                break;
+            }
         }
+        let mut stored = found?;
+        let is_leaf = index + 1 == components.len();
+        if !is_leaf
+            && std::fs::symlink_metadata(&stored).is_ok_and(|meta| meta.file_type().is_symlink())
+            && let Ok(target_meta) = std::fs::metadata(&stored)
+        {
+            let target = crate::files::entry_identity(&target_meta);
+            for entry in std::fs::read_dir(&current).ok()? {
+                let entry = entry.ok()?;
+                let meta = std::fs::symlink_metadata(entry.path()).ok()?;
+                if !meta.file_type().is_symlink() && crate::files::entry_identity(&meta) == target {
+                    stored = entry.path();
+                    break;
+                }
+            }
+        }
+        current = stored;
     }
-    None
+    Some(current)
 }
 
 /// Identity of the entry at `path` itself, without following a symlink.
@@ -3676,7 +3774,7 @@ fn verified_stored_disk_path(root: &Path, rel: &str, validated: &Path) -> Option
     {
         return Some(candidate);
     }
-    stored_entry_for_resolved(validated)
+    stored_entry_for_resolved(root, validated)
 }
 
 /// The logical path of a stored disk path under the drive root: each disk
@@ -3742,13 +3840,6 @@ fn logical_dest_from_parent_disk(
     } else {
         Some(format!("{logical_parent}/{leaf}"))
     }
-}
-
-/// [`logical_dest_from_parent_disk`] with the stored parent resolved from
-/// the already-resolved destination path.
-fn logical_dest_path(root: &Path, to_real: &str, resolved_dest: &Path) -> Option<String> {
-    let stored_parent = stored_dest_parent_disk(root, to_real, resolved_dest)?;
-    logical_dest_from_parent_disk(root, to_real, &stored_parent)
 }
 
 /// Do two paths name the same entry (or not exist in the same way)?
@@ -6403,9 +6494,9 @@ mod tests {
         assert!(!same_stored_entry(&entry, &other));
     }
 
-    /// [`stored_entry_for_resolved`] finds the entry as stored by
-    /// listing the canonicalized parent: an alias spelling of the
-    /// parent still yields the stored leaf name.
+    /// [`stored_entry_for_resolved`] resolves each component by
+    /// identity from the drive root: an alias spelling of the parent
+    /// still yields the stored leaf name.
     #[test]
     fn stored_entry_for_resolved_finds_stored_leaf_through_alias_parent() {
         let dir = tempfile::tempdir().unwrap();
@@ -6417,8 +6508,32 @@ mod tests {
         let via_alias = dir.path().join("alias").join("Diary.txt");
 
         assert_eq!(
-            stored_entry_for_resolved(&via_alias),
+            stored_entry_for_resolved(dir.path(), &via_alias),
             Some(stored_dir.canonicalize().unwrap().join("Diary.txt"))
+        );
+    }
+
+    /// An aliased middle component resolves to its stored name too,
+    /// not just the leaf: the walk replaces every alias component on
+    /// the way down from the drive root.
+    #[test]
+    fn stored_entry_for_resolved_finds_stored_path_through_alias_middle() {
+        let dir = tempfile::tempdir().unwrap();
+        let stored_dir = dir.path().join("docs").join("Sub");
+        std::fs::create_dir_all(&stored_dir).unwrap();
+        let stored = stored_dir.join("Diary.txt");
+        std::fs::write(&stored, b"dear diary").unwrap();
+        symlink(dir.path().join("docs"), dir.path().join("alias")).unwrap();
+        let via_alias_middle = dir.path().join("alias/Sub/Diary.txt");
+
+        assert_eq!(
+            stored_entry_for_resolved(dir.path(), &via_alias_middle),
+            Some(stored_dir.canonicalize().unwrap().join("Diary.txt"))
+        );
+        assert_eq!(
+            stored_entry_for_resolved(dir.path(), &dir.path().join("alias/missing.txt")),
+            None,
+            "a component with no matching entry fails the whole walk"
         );
     }
 
