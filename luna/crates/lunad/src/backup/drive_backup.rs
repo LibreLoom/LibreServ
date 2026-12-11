@@ -19,7 +19,8 @@ use crate::files;
 mod ops;
 pub use ops::{
     PAUSED_REASON, delete, finish_moved_manifests, on_grants_changed, on_moved, on_moved_deferred,
-    on_private_owner_changed, rebuild_for_drive, rebuild_from_manifests, resume, state, visible_to,
+    on_moved_deferred_checked, on_private_owner_changed, rebuild_for_drive, rebuild_from_manifests,
+    resume, state, visible_to,
 };
 
 /// A test hook that runs once, against the database, at a fixed point in a run.

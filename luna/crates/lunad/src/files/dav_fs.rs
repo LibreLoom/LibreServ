@@ -64,6 +64,44 @@ pub struct JailedFs {
     walk_identities: Option<Arc<Mutex<BTreeMap<String, Option<(u64, u64)>>>>>,
 }
 
+/// How a rename moved its document on disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum RenameDiskMove {
+    /// A plain no-replace move (`try_rename_move`).
+    Plain,
+    /// A capitals-only respelling (`rename_case_only`).
+    CaseOnly,
+    /// The entry never moved on disk (a private item's opaque disk name,
+    /// or a same-folder private rename onto that same name).
+    #[default]
+    StayedPut,
+}
+
+/// What a landed rename did, so a caller whose later commit step fails
+/// can undo it directly from this record instead of re-running the
+/// rename in reverse (a reverse rename re-decides companionship at the
+/// restored name and can refuse on a sidecar the forward move left
+/// behind). Meaningful only on success; on failure the rename has
+/// already undone itself and the caller disregards the record.
+#[derive(Debug, Default)]
+struct RenameRecord {
+    /// Companions the strict form mover carried, as `(dest, src)` pairs
+    /// in forward order.
+    moved_companions: Vec<(PathBuf, PathBuf)>,
+    /// Disk path the document moved from, spelled as stored.
+    src_disk: PathBuf,
+    /// Disk path the document moved to (the same path when it stayed put).
+    dest_disk: PathBuf,
+    /// How the document moved on disk.
+    disk_move: RenameDiskMove,
+    /// Logical source path, for reversing the private row repath.
+    logical_from: String,
+    /// Logical destination path, for reversing the private row repath.
+    logical_to: String,
+    /// Whether the private row repath landed (and so is due back).
+    private_repathed: bool,
+}
+
 impl JailedFs {
     #[allow(dead_code)] // kept for unit tests / simple jail without photos hooks
     pub fn new(root: impl AsRef<Path>) -> Self {
@@ -371,6 +409,20 @@ impl JailedFs {
     /// while holding the DB lock so a form cannot be staged between its
     /// staging check and the disk move.
     fn rename_rel(&self, from_rel: &str, to_rel: &str) -> FsResult<()> {
+        self.rename_rel_recording(from_rel, to_rel).0
+    }
+
+    /// [`Self::rename_rel`] plus the undo record of a landed rename, for
+    /// the caller (`GrantFs::move_checked`) whose grant commit runs
+    /// after the rename and must be able to undo it directly.
+    fn rename_rel_recording(&self, from_rel: &str, to_rel: &str) -> (FsResult<()>, RenameRecord) {
+        match self.rename_rel_inner(from_rel, to_rel) {
+            Ok(record) => (Ok(()), record),
+            Err(e) => (Err(e), RenameRecord::default()),
+        }
+    }
+
+    fn rename_rel_inner(&self, from_rel: &str, to_rel: &str) -> FsResult<RenameRecord> {
         if self.reserved_blocked(from_rel) || self.reserved_blocked(to_rel) {
             return Err(FsError::Forbidden);
         }
@@ -379,6 +431,12 @@ impl JailedFs {
         let dest = resolve_for_create_nofollow(&self.root, to_rel).map_err(Self::map_err)?;
         let from_real = from_rel.trim_matches('/');
         let to_real = to_rel.trim_matches('/');
+        // The source disk path spelled as stored, once, for every move
+        // and rollback below: on a case-insensitive drive the resolved
+        // `src` carries the request's capitals, and moving back to that
+        // spelling would recreate the entry under the wrong name.
+        let src_stored =
+            crate::files::actual_disk_path(&self.root, from_real).unwrap_or_else(|| src.clone());
         // Resolve the actual spelling of both endpoints first. Private
         // rows are keyed on logical paths, but a private parent sits on
         // disk under an opaque `.luna-` name: booking the on-disk path
@@ -427,8 +485,6 @@ impl JailedFs {
             || (case_insensitive_at(&self.root)
                 && crate::files::fsrules::is_case_only_change(&src, &dest))
         {
-            let src_actual = crate::files::actual_disk_path(&self.root, from_real)
-                .unwrap_or_else(|| src.clone());
             if crate::private::item_at(&self.root, &logical_from).is_some() {
                 // The item itself is private: its disk name carries no
                 // logical spelling to recapitalize, so the entry stays put
@@ -442,10 +498,10 @@ impl JailedFs {
                 let (moved_companions, companion_result) =
                     crate::api::forms::repath_form_files_named_checked_strict_recording(
                         &self.root,
-                        &src_actual,
+                        &src_stored,
                         logical_from.rsplit('/').next().unwrap_or(&logical_from),
                         &self.root,
-                        &src_actual,
+                        &src_stored,
                         logical_to.rsplit('/').next().unwrap_or(&logical_to),
                     );
                 if let Err(e) = companion_result {
@@ -457,7 +513,15 @@ impl JailedFs {
                     undo_companions(&moved_companions);
                     return Err(FsError::GeneralFailure);
                 }
-                return Ok(());
+                return Ok(RenameRecord {
+                    moved_companions,
+                    src_disk: src_stored.clone(),
+                    dest_disk: src_stored.clone(),
+                    disk_move: RenameDiskMove::StayedPut,
+                    logical_from,
+                    logical_to,
+                    private_repathed: true,
+                });
             }
             let dest_parent = match to_real.rsplit_once('/') {
                 Some((parent, _)) if !parent.is_empty() => {
@@ -477,7 +541,7 @@ impl JailedFs {
                     .ok_or(FsError::GeneralFailure)?
                     .to_os_string(),
             );
-            crate::files::fsrules::rename_case_only(&src_actual, &disk_dest).map_err(io_to_fs)?;
+            crate::files::fsrules::rename_case_only(&src_stored, &disk_dest).map_err(io_to_fs)?;
             // Checked companion move, as on the plain rename below: it
             // runs before the private row is repathed, so source
             // companion paths are captured while that row still names
@@ -487,7 +551,7 @@ impl JailedFs {
             let undo_disk = |moved_companions: &[(PathBuf, PathBuf)]| {
                 undo_companions(moved_companions);
                 if let Err(move_err) =
-                    crate::files::fsrules::rename_case_only(&disk_dest, &src_actual)
+                    crate::files::fsrules::rename_case_only(&disk_dest, &src_stored)
                 {
                     tracing::warn!(error = ?move_err, from = %logical_from, to = %logical_to, "could not move a case-renamed entry back after a failed rename step");
                 }
@@ -495,7 +559,7 @@ impl JailedFs {
             let (moved_companions, companion_result) =
                 crate::api::forms::repath_form_files_named_checked_strict_recording(
                     &self.root,
-                    &src_actual,
+                    &src_stored,
                     logical_from.rsplit('/').next().unwrap_or(&logical_from),
                     &self.root,
                     &disk_dest,
@@ -512,7 +576,15 @@ impl JailedFs {
                 undo_disk(&moved_companions);
                 return Err(FsError::GeneralFailure);
             }
-            return Ok(());
+            return Ok(RenameRecord {
+                moved_companions,
+                src_disk: src_stored.clone(),
+                dest_disk: disk_dest.clone(),
+                disk_move: RenameDiskMove::CaseOnly,
+                logical_from,
+                logical_to,
+                private_repathed: true,
+            });
         }
         // A private item keeps its `.luna-` disk name; its real name
         // must be free of plain and private items alike. Both endpoints
@@ -529,7 +601,9 @@ impl JailedFs {
         } else {
             dest
         };
-        let dest = match crate::private::disk_leaf(&self.root, &logical_from) {
+        let private_leaf = crate::private::disk_leaf(&self.root, &logical_from);
+        let private_leaf_substituted = private_leaf.is_some();
+        let dest = match private_leaf {
             Some(leaf) => {
                 if resolve_child_nofollow(&self.root, to_real).is_ok() {
                     return Err(FsError::Exists);
@@ -541,11 +615,46 @@ impl JailedFs {
         if crate::private::item_at(&self.root, to_real).is_some() {
             return Err(FsError::Exists);
         }
+        // Same-folder rename of a private item: the substituted leaf
+        // makes `dest` the very disk entry the source already occupies
+        // (same parent, same opaque leaf), so a disk rename would
+        // refuse itself. The logical destination freedom was checked
+        // just above; skip the disk move and go straight to the checked
+        // companion move and the private row repath.
+        if private_leaf_substituted && disk_paths_equal(&src_stored, &dest) {
+            let (moved_companions, companion_result) =
+                crate::api::forms::repath_form_files_named_checked_strict_recording(
+                    &self.root,
+                    &src_stored,
+                    logical_from.rsplit('/').next().unwrap_or(&logical_from),
+                    &self.root,
+                    &dest,
+                    logical_to.rsplit('/').next().unwrap_or(&logical_to),
+                );
+            if let Err(e) = companion_result {
+                undo_companions(&moved_companions);
+                return Err(io_to_fs(e));
+            }
+            if let Err(e) = crate::private::repath(&self.root, &logical_from, &logical_to) {
+                tracing::warn!(error = ?e, from = %logical_from, to = %logical_to, "could not re-key a private item after a same-folder rename; returning its form companions");
+                undo_companions(&moved_companions);
+                return Err(FsError::GeneralFailure);
+            }
+            return Ok(RenameRecord {
+                moved_companions,
+                src_disk: src_stored.clone(),
+                dest_disk: dest.clone(),
+                disk_move: RenameDiskMove::StayedPut,
+                logical_from,
+                logical_to,
+                private_repathed: true,
+            });
+        }
         // Never clobber: an atomic no-replace move closes the window
         // between the caller's existence check and the rename, where a
         // plain rename(2) would silently replace a just-created file.
         // dav-server deletes an overwritten destination first anyway.
-        match crate::files::try_rename_move(&src, &dest).map_err(files_to_fs)? {
+        match crate::files::try_rename_move(&src_stored, &dest).map_err(files_to_fs)? {
             true => {
                 // The disk move already landed, so the source now sits
                 // at the destination address. Roll it back before the
@@ -554,8 +663,8 @@ impl JailedFs {
                 // restoration and strand the original entry there.
                 let undo_disk = |moved_companions: &[(PathBuf, PathBuf)]| {
                     undo_companions(moved_companions);
-                    if !disk_paths_equal(&src, &dest) {
-                        match crate::files::try_rename_move(&dest, &src) {
+                    if !disk_paths_equal(&src_stored, &dest) {
+                        match crate::files::try_rename_move(&dest, &src_stored) {
                             Ok(true) => {}
                             Ok(false) => {
                                 tracing::warn!(from = %logical_from, to = %logical_to, "rename rollback is on another filesystem; the entry could not be moved back");
@@ -580,7 +689,7 @@ impl JailedFs {
                 let (moved_companions, companion_result) =
                     crate::api::forms::repath_form_files_named_checked_strict_recording(
                         &self.root,
-                        &src,
+                        &src_stored,
                         logical_from.rsplit('/').next().unwrap_or(&logical_from),
                         &self.root,
                         &dest,
@@ -595,7 +704,15 @@ impl JailedFs {
                     undo_disk(&moved_companions);
                     return Err(FsError::GeneralFailure);
                 }
-                Ok(())
+                Ok(RenameRecord {
+                    moved_companions,
+                    src_disk: src_stored.clone(),
+                    dest_disk: dest.clone(),
+                    disk_move: RenameDiskMove::Plain,
+                    logical_from,
+                    logical_to,
+                    private_repathed: true,
+                })
             }
             // A move inside one jail root cannot be cross-device.
             false => Err(FsError::GeneralFailure),
@@ -2826,7 +2943,9 @@ impl GrantFs {
                 self.restore_or_revoke_replaced(&conn, &moved);
                 return Err(e);
             }
-            if let Err(e) = self.inner.rename_rel(&from_rel, &to_rel) {
+            let (rename_result, rename_record) =
+                self.inner.rename_rel_recording(&from_rel, &to_rel);
+            if let Err(e) = rename_result {
                 // The flush already trashed the destination. Putting it back
                 // here keeps a failed MOVE from destroying it: the rename can
                 // still refuse a bad name, a private clash or a concurrent
@@ -2898,18 +3017,54 @@ impl GrantFs {
                 // restore the replaced destination from Trash (its
                 // grants are back with it), and refuse.
                 tracing::warn!(error = ?e, "could not commit a MOVE's grants; rolling the MOVE back");
-                // Roll back to the stored spellings captured before the
-                // rename, not this request's spellings: on a
-                // case-insensitive drive the request's capitals would
-                // restore the source under a different name than the
-                // grants (rolled back to `stored_from`) point at. The
-                // stored forms carry no leading slash; trimming is
-                // defensive, as elsewhere in this rename path.
-                if let Err(back) = self
-                    .inner
-                    .rename_rel(stored_to.trim_matches('/'), stored_from.trim_matches('/'))
+                // Undo the forward rename from its own record, in the
+                // order `files::rename`'s undo uses. Re-running the
+                // rename in reverse would re-decide companionship at
+                // the restored name: a form moved to a non-form name
+                // left its sidecar at the source, and the reverse
+                // rename would refuse on that standing sidecar,
+                // stranding the document at the destination.
+                for (dest_companion, src_companion) in rename_record.moved_companions.iter().rev() {
+                    if let Err(undo_err) = crate::files::rename_noreplace_with_checked_fallback(
+                        dest_companion,
+                        src_companion,
+                    ) {
+                        tracing::warn!(error = %undo_err, from = %dest_companion.display(), to = %src_companion.display(), "could not return a form companion after a failed MOVE grant commit");
+                    }
+                }
+                if rename_record.private_repathed
+                    && let Err(undo_err) = crate::private::repath(
+                        &self.inner.root,
+                        &rename_record.logical_to,
+                        &rename_record.logical_from,
+                    )
                 {
-                    tracing::warn!(error = ?back, "could not move a MOVE's source back after a failed grant commit");
+                    tracing::warn!(error = %undo_err, "could not return a private row after a failed MOVE grant commit");
+                }
+                match rename_record.disk_move {
+                    RenameDiskMove::Plain => {
+                        match crate::files::try_rename_move(
+                            &rename_record.dest_disk,
+                            &rename_record.src_disk,
+                        ) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                tracing::warn!(from = %rename_record.logical_from, to = %rename_record.logical_to, "MOVE rollback is on another filesystem; the entry could not be moved back");
+                            }
+                            Err(move_err) => {
+                                tracing::warn!(error = ?move_err, from = %rename_record.logical_from, to = %rename_record.logical_to, "could not move a renamed entry back after a failed MOVE grant commit");
+                            }
+                        }
+                    }
+                    RenameDiskMove::CaseOnly => {
+                        if let Err(move_err) = crate::files::fsrules::rename_case_only(
+                            &rename_record.dest_disk,
+                            &rename_record.src_disk,
+                        ) {
+                            tracing::warn!(error = ?move_err, from = %rename_record.logical_from, to = %rename_record.logical_to, "could not move a case-renamed entry back after a failed MOVE grant commit");
+                        }
+                    }
+                    RenameDiskMove::StayedPut => {}
                 }
                 self.restore_or_revoke_replaced(&conn, &moved);
                 return Err(e);
@@ -5936,6 +6091,44 @@ mod tests {
         assert!(fx.root.join("elsewhere").join(&disk).exists());
     }
 
+    /// A same-folder rename of a private item keeps its one disk entry:
+    /// the substituted destination leaf is the source's own opaque
+    /// name, so there is no disk move to make, only the row to re-key.
+    #[tokio::test]
+    async fn grantfs_private_item_renames_within_its_folder() {
+        let fx = fixture();
+        {
+            let conn = fx.db.lock().unwrap();
+            crate::db::insert_user(&conn, "admin-1", "admin", "Admin", "hash", "admin").unwrap();
+            crate::db::insert_user(&conn, "sam", "sam", "Sam", "hash", "user").unwrap();
+            std::fs::create_dir_all(fx.root.join("docs")).unwrap();
+            crate::files::mkdir_as(&conn, &fx.drive_id, "docs/Diary", Some("sam")).unwrap();
+        }
+        let disk = crate::private::disk_leaf(&fx.root, "docs/Diary").unwrap();
+        std::fs::write(
+            fx.root.join("docs").join(&disk).join("entry.txt"),
+            b"dear diary",
+        )
+        .unwrap();
+        grant(&fx, "sam", "docs", crate::access::CAP_ALL);
+        let sam_fs = GrantFs::new(&fx.root, member("sam"), fx.drive_id.clone(), fx.db.clone());
+
+        sam_fs
+            .rename(&davpath("docs/Diary"), &davpath("docs/Journal"))
+            .await
+            .unwrap();
+
+        assert!(crate::private::item_at(&fx.root, "docs/Diary").is_none());
+        assert_eq!(
+            crate::private::item_at(&fx.root, "docs/Journal").map(|i| i.owner),
+            Some("sam".to_string())
+        );
+        assert_eq!(
+            std::fs::read(fx.root.join("docs").join(&disk).join("entry.txt")).unwrap(),
+            b"dear diary"
+        );
+    }
+
     /// DAV copies a folder as a create plus its children; a private folder
     /// must still come out private, children and nested private items too.
     #[tokio::test]
@@ -7531,6 +7724,78 @@ mod tests {
             trash_entries(&fx.root).is_empty(),
             "a refused MOVE must not leave the destination in Trash"
         );
+    }
+
+    /// A MOVE of a public form to a non-form name carries no sidecar
+    /// (the destination has no form answers path, so the sidecar stays
+    /// at the source). If the grant commit then fails, the rollback
+    /// must undo the forward rename from its record: re-running it in
+    /// reverse would refuse on the sidecar still standing at the
+    /// restored form name and strand the document at the destination.
+    #[tokio::test]
+    async fn grantfs_move_of_a_form_to_a_plain_name_rolls_back_when_the_grant_commit_fails() {
+        let fx = fixture();
+        {
+            let conn = fx.db.lock().unwrap();
+            crate::db::insert_user(&conn, "admin-1", "admin", "Admin", "hash", "admin").unwrap();
+            crate::db::insert_user(&conn, "sam", "sam", "Sam", "hash", "user").unwrap();
+        }
+        std::fs::create_dir_all(fx.root.join("docs")).unwrap();
+        std::fs::write(fx.root.join("docs/rsvp.lunaform"), b"original").unwrap();
+        std::fs::write(
+            fx.root.join("docs/.rsvp.lunaform.responses.sqlite"),
+            b"answers",
+        )
+        .unwrap();
+        link(&fx, "source-form-link", "docs/rsvp.lunaform");
+        let fs =
+            GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone()).with_method("MOVE");
+
+        fs.symlink_metadata(&davpath("docs/rsvp.lunaform"))
+            .await
+            .unwrap();
+        {
+            let conn = fx.db.lock().unwrap();
+            conn.execute(
+                "CREATE TRIGGER fail_link_repath BEFORE UPDATE ON access_links \
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+                [],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            fs.rename(&davpath("docs/rsvp.lunaform"), &davpath("docs/moved.txt"))
+                .await
+                .unwrap_err(),
+            FsError::GeneralFailure
+        );
+        drop(fs);
+
+        assert_eq!(
+            std::fs::read(fx.root.join("docs/rsvp.lunaform")).unwrap(),
+            b"original",
+            "the form document is back at its source name"
+        );
+        assert_eq!(
+            std::fs::read(fx.root.join("docs/.rsvp.lunaform.responses.sqlite")).unwrap(),
+            b"answers",
+            "its answers sidecar never moved"
+        );
+        assert!(
+            !fx.root.join("docs/moved.txt").exists(),
+            "no part of the form stays at the destination"
+        );
+        {
+            let conn = fx.db.lock().unwrap();
+            assert_eq!(
+                crate::db::get_access_link(&conn, "source-form-link")
+                    .unwrap()
+                    .unwrap()
+                    .path,
+                "docs/rsvp.lunaform",
+                "the source link stayed at the source path"
+            );
+        }
     }
 
     /// A COPY that fails after dav-server cleared its destination must put

@@ -430,9 +430,14 @@ fn repath_subjects_move_inner(
     // them with the grants) and finishes the on-disk manifests itself
     // once that savepoint commits; every other caller finishes now.
     if defer_manifests {
-        let ids = crate::backup::drive_backup::on_moved_deferred(
+        // Checked: this caller runs inside an outer savepoint that can
+        // still roll back after the disk move landed, so a retarget
+        // error must reach it (the `?` below lands the failure inside
+        // that savepoint's rollback) instead of committing half the
+        // backup rows at the destination.
+        let ids = crate::backup::drive_backup::on_moved_deferred_checked(
             conn, old_drive, &old_path, new_drive, &new_path,
-        );
+        )?;
         Ok((moved, ids))
     } else {
         crate::backup::drive_backup::on_moved(conn, old_drive, &old_path, new_drive, &new_path);

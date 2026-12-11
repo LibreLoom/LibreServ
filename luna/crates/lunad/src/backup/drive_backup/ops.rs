@@ -153,6 +153,22 @@ pub fn on_moved(
     finish_moved_manifests(conn, &ids);
 }
 
+/// [`on_moved_deferred`] for a caller whose move has not landed yet and
+/// runs inside an outer savepoint: a retarget error is returned, so the
+/// caller can roll that savepoint back (undoing any rows the retarget
+/// already moved, and the grants beside them) and undo the disk move.
+/// Callers whose move already happened keep the logged, never-fails
+/// [`on_moved_deferred`] instead.
+pub fn on_moved_deferred_checked(
+    conn: &Connection,
+    from_drive: &str,
+    old_path: &str,
+    to_drive: &str,
+    new_path: &str,
+) -> anyhow::Result<Vec<String>> {
+    move_inner(conn, from_drive, old_path, to_drive, new_path)
+}
+
 /// The database half of a move follow: retarget every backup row of the
 /// moved folder (and of anything inside it) to its new source, and
 /// return the ids whose on-disk manifests still need the same update.
@@ -170,7 +186,7 @@ pub fn on_moved_deferred(
     to_drive: &str,
     new_path: &str,
 ) -> Vec<String> {
-    match move_inner(conn, from_drive, old_path, to_drive, new_path) {
+    match on_moved_deferred_checked(conn, from_drive, old_path, to_drive, new_path) {
         Ok(ids) => ids,
         Err(err) => {
             tracing::warn!(error = %err, "could not update backups after a move");
@@ -683,6 +699,30 @@ mod tests {
         let after = store.read_manifest().unwrap().unwrap();
         assert_eq!(after.source_path, renamed.source_path);
         assert_eq!(after.source_drive_id, src);
+    }
+
+    /// Moving a protected folder onto another protected folder for the
+    /// same target drive breaks the protections uniqueness rule
+    /// (`kind, source_drive, source_path, target_drive`) partway through
+    /// the retarget. The checked variant surfaces that error so a
+    /// WebDAV MOVE's savepoint can roll the whole commit back; the
+    /// logged variant keeps swallowing it and returns no ids.
+    #[test]
+    fn checked_deferred_move_returns_err_on_a_retarget_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        let (src, _, _) = new_drive(dir.path(), &conn);
+        let (target, _, _) = new_drive(dir.path(), &conn);
+        let row = protect(&conn, &src, "/Photos", &target);
+        protect(&conn, &src, "/Pictures", &target);
+
+        let result = on_moved_deferred_checked(&conn, &src, "/Photos", &src, "/Pictures");
+        assert!(result.is_err(), "the retarget conflict must surface");
+        let after = db::get_protection(&conn, &row.id).unwrap().unwrap();
+        assert_eq!(after.source_path, "Photos");
+
+        let ids = on_moved_deferred(&conn, &src, "/Photos", &src, "/Pictures");
+        assert!(ids.is_empty(), "the logged variant returns no ids");
     }
 
     #[test]
