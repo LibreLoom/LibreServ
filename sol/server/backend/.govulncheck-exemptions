@@ -18,5 +18,7 @@ GO-2026-4883
 GO-2026-4479
 
 # The Go stdlib advisories previously listed here (GO-2026-4986, 4982, 4980,
-# 4977, 4971, 4918) are resolved by the pinned toolchain go1.27.4 in go.mod and
-# no longer need exemptions. GO-2026-6859 is fixed in go1.27.4 as well.
+# 4977, 4971, 4918) are resolved by the pinned toolchain in go.mod and no longer
+# need exemptions. GO-2026-6859 is fixed in go1.27.4. The pinned toolchain is
+# now go1.27.5, which fixes the stdlib issues in GO-2026-7051 and GO-2026-7052
+# (net/http IDNA CPU use and ReverseProxy trailer CPU use).
