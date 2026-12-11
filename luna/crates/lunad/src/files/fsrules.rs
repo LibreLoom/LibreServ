@@ -111,7 +111,15 @@ impl FsRules {
     /// The key two names must differ by to be different on this filesystem.
     pub fn name_key(&self, name: &str) -> String {
         if self.case_insensitive {
-            name.to_lowercase()
+            // Uppercase first, then lowercase, character by character:
+            // plain lowercase leaves Greek sigma (U+03C3) and final sigma
+            // (U+03C2) distinct, but the exFAT uppercase table maps both
+            // to Sigma (U+03A3), so the kernel treats them as one name.
+            // Going through uppercase folds both to U+03C3.
+            name.chars()
+                .flat_map(|c| c.to_uppercase())
+                .flat_map(|c| c.to_lowercase())
+                .collect()
         } else {
             name.to_string()
         }
@@ -490,6 +498,26 @@ mod tests {
         assert!(err.to_string().contains("photo.jpg"));
         assert!(check_siblings(&FsRules::NONE, ["Photo.jpg", "photo.jpg"]).is_ok());
         assert!(check_siblings(&EXFAT, ["a.txt", "b.txt"]).is_ok());
+    }
+
+    #[test]
+    fn name_key_folds_greek_sigma_variants_together_on_case_insensitive() {
+        // U+03C3 (sigma) and U+03C2 (final sigma) are distinct under plain
+        // lowercase, but both uppercase to U+03A3, and exFAT's table treats
+        // them as the same name. The fold must merge them.
+        assert_eq!(EXFAT.name_key("\u{3c3}"), EXFAT.name_key("\u{3c2}"));
+        assert_eq!(EXFAT.name_key("\u{3c3}"), "\u{3c3}");
+        assert_eq!(EXFAT.name_key("\u{3c2}"), "\u{3c3}");
+        assert_eq!(EXFAT.name_key("A\u{3c2}B"), EXFAT.name_key("a\u{3c3}b"));
+        assert_eq!(EXFAT.name_key("Photo.JPG"), "photo.jpg");
+        // A case-sensitive filesystem keeps the two spellings apart.
+        assert_ne!(
+            FsRules::NONE.name_key("\u{3c3}"),
+            FsRules::NONE.name_key("\u{3c2}")
+        );
+        // Sibling clash detection inherits the fold.
+        let err = check_siblings(&EXFAT, ["\u{3c3}ecret", "\u{3c2}ecret"]).unwrap_err();
+        assert_eq!(err.code(), "name_case_clash");
     }
 
     #[test]

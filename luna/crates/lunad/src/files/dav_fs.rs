@@ -439,19 +439,31 @@ impl JailedFs {
         // short name, a non-ASCII case variant), the stored entry is
         // resolved by identity from the already-validated source path
         // instead of falling back to the request spelling.
-        let src_stored = crate::files::actual_disk_path(&self.root, from_real)
-            .or_else(|| stored_entry_for_resolved(&src))
-            .unwrap_or_else(|| src.clone());
-        // Resolve the actual spelling of both endpoints first. Private
-        // rows are keyed on logical paths, but a private parent sits on
-        // disk under an opaque `.luna-` name: booking the on-disk path
-        // would key every descendant under that opaque name, and a
-        // listing by logical path would lose them. Translating the
-        // resolved disk paths back to logical paths keeps the rows (and
-        // a private child renamed here) findable by their real names.
-        let logical_from = crate::files::actual_logical_rel(&self.root, from_real)
+        let src_stored =
+            verified_stored_disk_path(&self.root, from_real, &src).unwrap_or_else(|| src.clone());
+        // Resolve the actual spelling of both endpoints first, from the
+        // validated stored entries. Private rows are keyed on logical
+        // paths, but a private parent sits on disk under an opaque
+        // `.luna-` name: booking the on-disk path would key every
+        // descendant under that opaque name, and a listing by logical path
+        // would lose them. Translating the resolved disk paths back to
+        // logical paths keeps the rows (and a private child renamed here)
+        // findable by their real names. The listing lookup alone misses
+        // kernel aliases it never shows (a VFAT short name, a non-ASCII
+        // case variant), so both endpoints come from the stored entries
+        // above, falling back to the listing spellings only when a stored
+        // entry cannot be translated.
+        let logical_from = logical_path_for_stored_disk(&self.root, &src_stored)
+            .or_else(|| crate::files::actual_logical_rel(&self.root, from_real))
             .unwrap_or_else(|| from_real.to_string());
-        let logical_to = crate::files::actual_logical_dest(&self.root, to_real);
+        let stored_dest_parent = stored_dest_parent_disk(&self.root, to_real, &dest);
+        let logical_to = stored_dest_parent
+            .as_deref()
+            .and_then(|parent| logical_dest_from_parent_disk(&self.root, to_real, parent))
+            .unwrap_or_else(|| crate::files::actual_logical_dest(&self.root, to_real));
+        let dest_stored = resolve_child_nofollow(&self.root, to_real)
+            .ok()
+            .and_then(|resolved| verified_stored_disk_path(&self.root, to_real, &resolved));
         // Return any companions the checked form move below carried to
         // their source paths, newest first. A later step that refuses
         // (a companion path already taken, or the private re-key
@@ -479,13 +491,7 @@ impl JailedFs {
         let logical_case_only = case_insensitive_at(&self.root)
             && logical_from.to_lowercase() == logical_to.to_lowercase()
             && (logical_from != logical_to || from_real != to_real)
-            && matches!(
-                (
-                    crate::files::actual_disk_path(&self.root, from_real),
-                    crate::files::actual_disk_path(&self.root, to_real)
-                ),
-                (Some(from_disk), Some(to_disk)) if from_disk == to_disk
-            );
+            && dest_stored.as_deref() == Some(src_stored.as_path());
         if logical_case_only
             || (case_insensitive_at(&self.root)
                 && crate::files::fsrules::is_case_only_change(&src, &dest))
@@ -528,19 +534,11 @@ impl JailedFs {
                     private_repathed: true,
                 });
             }
-            let dest_parent = match to_real.rsplit_once('/') {
-                Some((parent, _)) if !parent.is_empty() => {
-                    crate::files::actual_disk_path(&self.root, parent).unwrap_or_else(|| {
-                        dest.parent()
-                            .map(Path::to_path_buf)
-                            .unwrap_or_else(|| self.root.clone())
-                    })
-                }
-                _ => self
-                    .root
-                    .canonicalize()
-                    .unwrap_or_else(|_| self.root.clone()),
-            };
+            let dest_parent = stored_dest_parent.clone().unwrap_or_else(|| {
+                dest.parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| self.root.clone())
+            });
             let disk_dest = dest_parent.join(
                 dest.file_name()
                     .ok_or(FsError::GeneralFailure)?
@@ -620,11 +618,15 @@ impl JailedFs {
                 if case_insensitive_at(&self.root) {
                     let dest_leaf = logical_to.rsplit('/').next().unwrap_or(&logical_to);
                     let dest_parent = logical_to.rsplit_once('/').map_or("", |(parent, _)| parent);
-                    let folded = dest_leaf.to_lowercase();
+                    // Compare through the drive's own name fold, not plain
+                    // lowercase: exFAT maps both Greek sigma spellings to
+                    // one name, so a sibling under either spelling blocks.
+                    let rules = crate::files::fsrules::rules_at(&self.root);
+                    let folded = rules.name_key(dest_leaf);
                     if crate::private::children_of(&self.root, dest_parent)
                         .values()
                         .any(|item| {
-                            item.path != logical_from && item.name().to_lowercase() == folded
+                            item.path != logical_from && rules.name_key(item.name()) == folded
                         })
                     {
                         return Err(FsError::Exists);
@@ -2890,10 +2892,19 @@ impl GrantFs {
         // Shares key on stored spellings: resolve both endpoints to the
         // spelling actually on disk before anything moves, so retargeting
         // them after the rename finds the rows this request's capitals
-        // may differ from.
-        let stored_from = crate::files::actual_logical_rel(&self.inner.root, &from_rel)
+        // may differ from. Both endpoints come from the identity-verified
+        // stored entries, as in the rename itself, so a kernel alias the
+        // listing lookup misses still keys on the stored spelling.
+        let stored_from = resolve_child_nofollow(&self.inner.root, &from_rel)
+            .ok()
+            .and_then(|src| verified_stored_disk_path(&self.inner.root, &from_rel, &src))
+            .and_then(|disk| logical_path_for_stored_disk(&self.inner.root, &disk))
+            .or_else(|| crate::files::actual_logical_rel(&self.inner.root, &from_rel))
             .unwrap_or_else(|| from_rel.clone());
-        let stored_to = crate::files::actual_logical_dest(&self.inner.root, &to_rel);
+        let stored_to = resolve_for_create_nofollow(&self.inner.root, &to_rel)
+            .ok()
+            .and_then(|dest| logical_dest_path(&self.inner.root, &to_rel, &dest))
+            .unwrap_or_else(|| crate::files::actual_logical_dest(&self.inner.root, &to_rel));
         {
             let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
             if crate::files::form_delete_staging_pending(&conn, &self.drive_id, &real_from, None)
@@ -3641,6 +3652,103 @@ fn stored_entry_for_resolved(src: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Identity of the entry at `path` itself, without following a symlink.
+fn identity_of_path(path: &Path) -> Option<(u64, u64)> {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| crate::files::entry_identity(&meta))
+}
+
+/// The stored disk path of the entry `rel` names, verified against the
+/// already-validated `validated` path: the listing lookup
+/// (`actual_disk_path`) may pick a different entry when a plain entry and
+/// a private item share a logical name in one folder, or miss a kernel
+/// alias entirely, so its result is used only when its identity matches
+/// the validated entry's. Otherwise the stored entry is found by
+/// identity from `validated` itself.
+fn verified_stored_disk_path(root: &Path, rel: &str, validated: &Path) -> Option<PathBuf> {
+    let expected = identity_of_path(validated);
+    if let Some(candidate) = crate::files::actual_disk_path(root, rel)
+        && expected.is_some()
+        && identity_of_path(&candidate) == expected
+    {
+        return Some(candidate);
+    }
+    stored_entry_for_resolved(validated)
+}
+
+/// The logical path of a stored disk path under the drive root: each disk
+/// segment is mapped back through the private item sitting at that disk
+/// name in the logical parent so far, or kept as itself when no private
+/// item owns it. Segments keep their stored spelling, so a kernel alias
+/// (a VFAT short name, a non-ASCII case variant) that no listing shows
+/// still translates to the spelling private rows and shares key on.
+fn logical_path_for_stored_disk(root: &Path, stored: &Path) -> Option<String> {
+    let canon_root = root.canonicalize().ok()?;
+    let stripped = stored.strip_prefix(&canon_root).ok()?;
+    let mut logical = String::new();
+    for component in stripped.components() {
+        let std::path::Component::Normal(name) = component else {
+            return None;
+        };
+        let disk_name = name.to_str()?;
+        let shown = crate::private::children_of(root, &logical)
+            .get(disk_name)
+            .map(|item| item.name().to_string())
+            .unwrap_or_else(|| disk_name.to_string());
+        if logical.is_empty() {
+            logical = shown;
+        } else {
+            logical = format!("{logical}/{shown}");
+        }
+    }
+    Some(logical)
+}
+
+/// The stored disk path of the destination parent folder: identity-verified
+/// against `resolve_child_nofollow` on the parent when it exists, else
+/// resolved by identity from the destination parent that
+/// `resolve_for_create_nofollow` produced. The drive root itself when the
+/// destination sits at the top level.
+fn stored_dest_parent_disk(root: &Path, to_real: &str, resolved_dest: &Path) -> Option<PathBuf> {
+    let to_real = to_real.trim_matches('/');
+    let parent = match to_real.rsplit_once('/') {
+        Some((parent, _)) if !parent.is_empty() => parent,
+        _ => return root.canonicalize().ok(),
+    };
+    let validated = resolve_child_nofollow(root, parent)
+        .ok()
+        .or_else(|| resolved_dest.parent().map(Path::to_path_buf))?;
+    verified_stored_disk_path(root, parent, &validated)
+}
+
+/// Logical destination path from its stored parent folder: the parent's
+/// logical spelling plus the requested leaf name.
+fn logical_dest_from_parent_disk(
+    root: &Path,
+    to_real: &str,
+    stored_parent: &Path,
+) -> Option<String> {
+    let to_real = to_real.trim_matches('/');
+    let leaf = to_real.rsplit('/').next()?;
+    if leaf.is_empty() {
+        return None;
+    }
+    let logical_parent = logical_path_for_stored_disk(root, stored_parent)?;
+    if logical_parent.is_empty() {
+        Some(leaf.to_string())
+    } else {
+        Some(format!("{logical_parent}/{leaf}"))
+    }
+}
+
+/// [`logical_dest_from_parent_disk`] with the stored parent resolved from
+/// the already-resolved destination path.
+fn logical_dest_path(root: &Path, to_real: &str, resolved_dest: &Path) -> Option<String> {
+    let stored_parent = stored_dest_parent_disk(root, to_real, resolved_dest)?;
+    logical_dest_from_parent_disk(root, to_real, &stored_parent)
 }
 
 /// Do two paths name the same entry (or not exist in the same way)?
@@ -6214,6 +6322,7 @@ mod tests {
             std::fs::create_dir_all(fx.root.join("docs")).unwrap();
             crate::files::mkdir_as(&conn, &fx.drive_id, "docs/Diary", Some("sam")).unwrap();
             crate::files::mkdir_as(&conn, &fx.drive_id, "docs/Journal", Some("sam")).unwrap();
+            crate::files::mkdir_as(&conn, &fx.drive_id, "docs/\u{3c2}ecret", Some("sam")).unwrap();
         }
         let fs = JailedFs::new(&fx.root);
 
@@ -6221,10 +6330,19 @@ mod tests {
             fs.rename_rel("docs/Diary", "docs/JOURNAL"),
             Err(FsError::Exists)
         );
+        // The Greek sigma pair collides the same way on exFAT: U+03C3 and
+        // U+03C2 uppercase to the same letter, so a sibling under either
+        // spelling blocks a rename to the other.
+        assert_eq!(
+            fs.rename_rel("docs/Diary", "docs/\u{3c3}ecret"),
+            Err(FsError::Exists)
+        );
 
         assert!(crate::private::item_at(&fx.root, "docs/Diary").is_some());
         assert!(crate::private::item_at(&fx.root, "docs/Journal").is_some());
         assert!(crate::private::item_at(&fx.root, "docs/JOURNAL").is_none());
+        assert!(crate::private::item_at(&fx.root, "docs/\u{3c2}ecret").is_some());
+        assert!(crate::private::item_at(&fx.root, "docs/\u{3c3}ecret").is_none());
     }
 
     /// A symlink standing in another folder under the private item's
