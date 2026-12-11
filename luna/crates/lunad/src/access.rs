@@ -321,10 +321,39 @@ pub fn repath_subjects_move(
     new_drive: &str,
     new_path: &str,
 ) -> anyhow::Result<usize> {
+    Ok(repath_subjects_move_inner(conn, old_drive, old_path, new_drive, new_path, false)?.0)
+}
+
+/// [`repath_subjects_move`] for a caller whose move runs inside an outer
+/// savepoint that can still roll back after this returns (a WebDAV MOVE
+/// inside its `dav_move_grants` savepoint): the backup rows are
+/// retargeted inside that outer savepoint, but their on-disk manifests
+/// are not written yet. Returns the grant rows moved together with the
+/// backup ids whose manifests are owed; the caller passes those ids to
+/// `crate::backup::drive_backup::finish_moved_manifests` only after the
+/// outer savepoint commits, and drops them if it rolls back.
+pub fn repath_subjects_move_deferring_manifests(
+    conn: &Connection,
+    old_drive: &str,
+    old_path: &str,
+    new_drive: &str,
+    new_path: &str,
+) -> anyhow::Result<(usize, Vec<String>)> {
+    repath_subjects_move_inner(conn, old_drive, old_path, new_drive, new_path, true)
+}
+
+fn repath_subjects_move_inner(
+    conn: &Connection,
+    old_drive: &str,
+    old_path: &str,
+    new_drive: &str,
+    new_path: &str,
+    defer_manifests: bool,
+) -> anyhow::Result<(usize, Vec<String>)> {
     let old_path = normalize_subject_path(old_path);
     let new_path = normalize_subject_path(new_path);
     if old_path.is_empty() {
-        return Ok(0);
+        return Ok((0, Vec::new()));
     }
     // Every Luna move and rename passes through here, so this is also where
     // in-app links get their forwarding address and recents update. The
@@ -396,8 +425,19 @@ pub fn repath_subjects_move(
         }
     };
     // Backups follow the folder too, whether or not any grant moved.
-    crate::backup::drive_backup::on_moved(conn, old_drive, &old_path, new_drive, &new_path);
-    Ok(moved)
+    // A caller deferring manifests gets the backup rows retargeted here
+    // (inside any outer savepoint it opened, so a rollback there undoes
+    // them with the grants) and finishes the on-disk manifests itself
+    // once that savepoint commits; every other caller finishes now.
+    if defer_manifests {
+        let ids = crate::backup::drive_backup::on_moved_deferred(
+            conn, old_drive, &old_path, new_drive, &new_path,
+        );
+        Ok((moved, ids))
+    } else {
+        crate::backup::drive_backup::on_moved(conn, old_drive, &old_path, new_drive, &new_path);
+        Ok((moved, Vec::new()))
+    }
 }
 
 /// Revoke every path-subject grant at or under `path` — the subject went to

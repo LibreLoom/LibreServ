@@ -149,9 +149,68 @@ pub fn on_moved(
     to_drive: &str,
     new_path: &str,
 ) {
-    if let Err(err) = move_inner(conn, from_drive, old_path, to_drive, new_path) {
-        tracing::warn!(error = %err, "could not update backups after a move");
+    let ids = on_moved_deferred(conn, from_drive, old_path, to_drive, new_path);
+    finish_moved_manifests(conn, &ids);
+}
+
+/// The database half of a move follow: retarget every backup row of the
+/// moved folder (and of anything inside it) to its new source, and
+/// return the ids whose on-disk manifests still need the same update.
+/// Callers whose move runs inside a savepoint that can still roll back
+/// after this returns must hold the ids and pass them to
+/// [`finish_moved_manifests`] only once that savepoint has committed;
+/// if the savepoint rolls back, the rows return to the old source and
+/// the ids must be dropped instead, so no manifest ever points at a
+/// destination the move did not land on. Never fails: errors are
+/// logged and no ids are returned, because the move already happened.
+pub fn on_moved_deferred(
+    conn: &Connection,
+    from_drive: &str,
+    old_path: &str,
+    to_drive: &str,
+    new_path: &str,
+) -> Vec<String> {
+    match move_inner(conn, from_drive, old_path, to_drive, new_path) {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::warn!(error = %err, "could not update backups after a move");
+            Vec::new()
+        }
     }
+}
+
+/// The on-disk half of a move follow, for the ids
+/// [`on_moved_deferred`] returned: rewrite each moved backup's manifest
+/// from its (already retargeted) row, then stop any backup whose source
+/// now sits somewhere it must not. Run this only after the transaction
+/// or savepoint holding the row retarget commits. Never fails: errors
+/// are logged per backup, because the move already happened.
+pub fn finish_moved_manifests(conn: &Connection, ids: &[String]) {
+    for id in ids {
+        if let Err(err) = finish_moved_one(conn, id) {
+            tracing::warn!(error = %err, id = %id, "could not update a backup manifest after a move");
+        }
+    }
+}
+
+fn finish_moved_one(conn: &Connection, id: &str) -> anyhow::Result<()> {
+    let Some(row) = db::get_protection(conn, id)? else {
+        return Ok(());
+    };
+    // Keep the copy's own record of where its source is in step.
+    if let Some((root, layout)) = connected_target(conn, &row.target_drive)
+        && let Some(store) = Store::existing(&root, &layout, &row.id)
+        && let Some(mut manifest) = store.read_manifest()?
+    {
+        manifest.source_drive_id = row.source_drive.clone();
+        manifest.source_drive_label = db::get_drive(conn, &row.source_drive)?
+            .map(|d| d.label)
+            .unwrap_or_default();
+        manifest.source_path = row.source_path.clone();
+        store.write_manifest(&manifest)?;
+    }
+    check_stop(conn, &row)?;
+    Ok(())
 }
 
 fn move_inner(
@@ -160,7 +219,7 @@ fn move_inner(
     old_path: &str,
     to_drive: &str,
     new_path: &str,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<String>> {
     let old_norm = crate::access::normalize_subject_path(old_path);
     let moved_ids: Vec<String> = db::list_protections(conn)?
         .into_iter()
@@ -174,28 +233,10 @@ fn move_inner(
         .map(|r| r.id)
         .collect();
     if moved_ids.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     db::repath_protections_move(conn, from_drive, old_path, to_drive, new_path)?;
-    for id in &moved_ids {
-        let Some(row) = db::get_protection(conn, id)? else {
-            continue;
-        };
-        // Keep the copy's own record of where its source is in step.
-        if let Some((root, layout)) = connected_target(conn, &row.target_drive)
-            && let Some(store) = Store::existing(&root, &layout, &row.id)
-            && let Some(mut manifest) = store.read_manifest()?
-        {
-            manifest.source_drive_id = row.source_drive.clone();
-            manifest.source_drive_label = db::get_drive(conn, &row.source_drive)?
-                .map(|d| d.label)
-                .unwrap_or_default();
-            manifest.source_path = row.source_path.clone();
-            store.write_manifest(&manifest)?;
-        }
-        check_stop(conn, &row)?;
-    }
-    Ok(())
+    Ok(moved_ids)
 }
 
 /// Access to a folder changed. Re-saves the access list of every active
@@ -611,6 +652,37 @@ mod tests {
         let moved = db::get_protection(&conn, &row.id).unwrap().unwrap();
         assert_eq!(moved.source_drive, other);
         assert_eq!(moved.state, "active");
+    }
+
+    #[test]
+    fn deferred_move_updates_the_manifest_only_when_finished() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        let (src, _, _) = new_drive(dir.path(), &conn);
+        let (target, root, layout) = new_drive(dir.path(), &conn);
+        let row = protect(&conn, &src, "/Photos", &target);
+        let store = Store::open(&root, &layout, &row.id).unwrap();
+        store
+            .write_manifest(&manifest(&row.id, &src, "/Photos", NOW - 5))
+            .unwrap();
+
+        let ids = on_moved_deferred(&conn, &src, "/Photos", &src, "/Pictures");
+        assert_eq!(ids, vec![row.id.clone()]);
+        let renamed = db::get_protection(&conn, &row.id).unwrap().unwrap();
+        assert!(
+            renamed.source_path.ends_with("Pictures"),
+            "{}",
+            renamed.source_path
+        );
+        // The database row followed the move at once; the manifest on
+        // disk still names the old source until the caller finishes.
+        let before = store.read_manifest().unwrap().unwrap();
+        assert_eq!(before.source_path, "/Photos");
+
+        finish_moved_manifests(&conn, &ids);
+        let after = store.read_manifest().unwrap().unwrap();
+        assert_eq!(after.source_path, renamed.source_path);
+        assert_eq!(after.source_drive_id, src);
     }
 
     #[test]

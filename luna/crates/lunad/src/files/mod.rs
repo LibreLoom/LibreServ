@@ -2446,32 +2446,70 @@ pub(crate) fn rename_noreplace_with_checked_fallback(
     }
 }
 
-/// The resolved path of one directory entry, for comparing two spellings
-/// of it. Canonicalizing gives the on-disk spelling on a case-insensitive
-/// drive and resolves directory aliases. A dangling symlink has no
-/// canonical target, so its entry resolves through its canonical parent
-/// plus its folded name instead.
-fn resolved_directory_entry(path: &Path) -> Option<PathBuf> {
-    if let Ok(canonical) = std::fs::canonicalize(path) {
-        return Some(canonical);
-    }
+/// The parent identity and actual entry name of one directory entry, for
+/// comparing two spellings of it. The parent is canonicalized (which
+/// resolves directory aliases above the leaf, without following a
+/// symlink at the leaf) and compared by device and inode, because a
+/// canonicalized spelling can keep the requested capitals on Linux: two
+/// spellings of one parent on a case-insensitive drive can canonicalize
+/// to different strings for the same folder. The entry name is read back
+/// from that parent's listing, so it is the name the drive actually
+/// stores, never the requested capitals and never a symlink target's
+/// name (canonicalizing the entry itself would follow a final symlink
+/// and equate hard links to one target). A folded (capitals-insensitive)
+/// listing match counts only when that listing entry's own
+/// `symlink_metadata` identity is the identity of the entry `path`
+/// names; on a case-sensitive drive a differently capitalized neighbour
+/// folds equal but is a different entry.
+fn directory_entry_key(path: &Path) -> Option<((u64, u64), std::ffi::OsString)> {
     let parent = path.parent()?;
-    let mut folded = path.file_name()?.to_string_lossy().into_owned();
-    folded.make_ascii_lowercase();
-    Some(std::fs::canonicalize(parent).ok()?.join(folded))
+    let leaf = path.file_name()?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let resolved_parent = std::fs::canonicalize(parent).ok()?;
+    let parent_identity = entry_identity(&std::fs::symlink_metadata(&resolved_parent).ok()?);
+    let wanted_folded = leaf.to_string_lossy().to_lowercase();
+    let mut folded: Option<std::ffi::OsString> = None;
+    for entry in std::fs::read_dir(&resolved_parent).ok()? {
+        let entry = entry.ok()?;
+        let name = entry.file_name();
+        if name == leaf {
+            return Some((parent_identity, name));
+        }
+        if folded.is_none() && name.to_string_lossy().to_lowercase() == wanted_folded {
+            let candidate_identity = entry
+                .path()
+                .symlink_metadata()
+                .ok()
+                .map(|meta| entry_identity(&meta));
+            let path_identity = path
+                .symlink_metadata()
+                .ok()
+                .map(|meta| entry_identity(&meta));
+            if candidate_identity.is_some() && candidate_identity == path_identity {
+                folded = Some(name);
+            }
+        }
+    }
+    folded.map(|name| (parent_identity, name))
 }
 
 /// Whether two spellings name the same directory entry: the same device
-/// and inode, and the same resolved path. Device and inode alone would
-/// also match two distinct hard links to one file, which are different
-/// directory entries under different names. Treating those as one entry
-/// would skip a companion conflict check at the destination and leave
-/// the source companion behind for a later file at the old name to
-/// inherit. A missing spelling names nothing, so a present path beside
-/// an absent case-variant is never the same entry. On a
-/// case-insensitive drive both spellings resolve to the one entry and
-/// this holds; on a case-sensitive drive distinct entries never match,
-/// and neither do hard links under distinct names.
+/// and inode, in the same parent, under the same actual entry name.
+/// Device and inode alone would also match two distinct hard links to
+/// one file (or to one symlink), which are different directory entries
+/// under different names. Treating those as one entry would skip a
+/// companion conflict check at the destination and leave the source
+/// companion behind for a later file at the old name to inherit. A
+/// missing spelling names nothing, so a present path beside an absent
+/// case-variant is never the same entry. On a case-insensitive drive
+/// both spellings resolve to the one entry, read back from its parent
+/// under its one stored name, and this holds whatever capitals either
+/// spelling used; on a case-sensitive drive distinct entries never
+/// match, and neither do hard links under distinct names.
 pub(crate) fn same_directory_entry(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
@@ -2482,9 +2520,60 @@ pub(crate) fn same_directory_entry(a: &Path, b: &Path) -> bool {
     if entry_identity(&left) != entry_identity(&right) {
         return false;
     }
-    match (resolved_directory_entry(a), resolved_directory_entry(b)) {
+    match (directory_entry_key(a), directory_entry_key(b)) {
         (Some(left), Some(right)) => left == right,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod same_directory_entry_tests {
+    use super::*;
+
+    #[test]
+    fn hard_links_to_a_symlink_target_are_distinct_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        std::fs::write(&target, b"x").unwrap();
+        let link = dir.path().join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let alias = dir.path().join("alias.txt");
+        std::fs::hard_link(&link, &alias).unwrap();
+        // One inode (the link's, or its target's where resolving the
+        // link when hard-linking follows it), but two directory
+        // entries under two names in one parent: never the same entry.
+        assert!(!same_directory_entry(&link, &alias));
+        assert!(same_directory_entry(&link, &dir.path().join("./link.txt")));
+    }
+
+    #[test]
+    fn hard_links_under_distinct_names_are_distinct_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let stored = dir.path().join("stored.txt");
+        std::fs::write(&stored, b"x").unwrap();
+        let link = dir.path().join("linked.txt");
+        std::fs::hard_link(&stored, &link).unwrap();
+        assert!(!same_directory_entry(&stored, &link));
+    }
+
+    #[test]
+    fn case_variant_spelling_counts_only_when_it_resolves() {
+        let dir = tempfile::tempdir().unwrap();
+        let stored = dir.path().join("Answers.sqlite");
+        std::fs::write(&stored, b"x").unwrap();
+        let variant = dir.path().join("answers.sqlite");
+        if variant.symlink_metadata().is_ok() {
+            // Case-insensitive drive: both spellings name the one
+            // stored entry, under its one actual name.
+            assert!(same_directory_entry(&stored, &variant));
+        } else {
+            // Case-sensitive drive: the variant names nothing here.
+            assert!(!same_directory_entry(&stored, &variant));
+        }
+        assert!(!same_directory_entry(
+            &stored,
+            &dir.path().join("missing.sqlite")
+        ));
     }
 }
 
