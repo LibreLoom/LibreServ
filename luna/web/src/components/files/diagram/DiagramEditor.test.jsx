@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import DiagramEditor from "./DiagramEditor.jsx";
 
 vi.mock("@libreloom/ui/hooks/useTheme.jsx", () => ({
@@ -330,7 +330,11 @@ describe("DiagramEditor collaboration", () => {
         }),
       );
     });
-    expect(posted.some((msg) => msg.action === "export")).toBe(true);
+    // The save drains the patch queue on real timers before it posts the
+    // export, so under load the export lands after the act() above returns.
+    await waitFor(() => {
+      expect(posted.some((msg) => msg.action === "export")).toBe(true);
+    });
 
     await act(async () => {
       lastSocket().onMessage?.({
