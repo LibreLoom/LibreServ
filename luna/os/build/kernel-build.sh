@@ -97,6 +97,15 @@ cp "$_cfg" .config
 # initramfs is built, so compiling them is pure waste — the GPU, media and sound
 # trees are most of the build.
 #
+# One deliberate exception below: the DRM core with simpledrm stays built in.
+# It is not a GPU driver — it binds the firmware-provided GOP framebuffer
+# (sysfb registers a simple-framebuffer device when SYSFB_SIMPLEFB parses the
+# mode, and simpledrm is the only x86 driver for it). Without it a UEFI box
+# boots with no console at all: GRUB prints "Booting 'Luna'" and the screen
+# never changes, while lunad actually serves. BIOS boots were unaffected
+# (vgacon), which hid this in the QEMU e2e (BIOS only). Every real GPU driver
+# (i915, amdgpu, radeon, nouveau) stays pruned.
+#
 # Storage is deliberately absent from this list. The slot's initramfs is built
 # from this module tree and keeps every root-disk controller (scsi, ata, nvme,
 # mmc, usb, virtio, block, firewire), so a card the installer can put Luna on
@@ -142,6 +151,7 @@ sed 's/^/-d /' "$w/off.syms" | xargs -r -n 400 ./scripts/config --file .config
 	-e MMC -e MMC_BLOCK -e MMC_SDHCI -e MMC_SDHCI_PCI -e MMC_SDHCI_ACPI \
 	-e EXT4_FS \
 	-e USB -e USB_XHCI_HCD -e USB_EHCI_HCD -e USB_STORAGE -e USB_UAS \
+	-e DRM -e DRM_SIMPLEDRM -e DRM_FBDEV_EMULATION \
 	--set-str MODULE_SIG_KEY certs/signing_key.pem
 # Nothing in the image reads debug data: the crash path is lunad's own log, not
 # a symbolized backtrace, and build/validate-rootfs.sh refuses to ship a
@@ -152,14 +162,20 @@ sed 's/^/-d /' "$w/off.syms" | xargs -r -n 400 ./scripts/config --file .config
 make -s ARCH=x86_64 olddefconfig
 
 # The whole point of this build: prove the boot path is not a module.
+# DRM_SIMPLEDRM is on the list for the same reason as the storage drivers:
+# with SYSFB_SIMPLEFB, sysfb registers only a simple-framebuffer device on
+# UEFI, and simpledrm is the only driver that binds it.
 for _s in SCSI BLK_DEV_SD ATA SATA_AHCI EXT4_FS VIRTIO_BLK VIRTIO_PCI \
-	BLK_DEV_NVME NVME_CORE MMC_BLOCK USB_STORAGE USB_XHCI_HCD; do
+	BLK_DEV_NVME NVME_CORE MMC_BLOCK USB_STORAGE USB_XHCI_HCD \
+	DRM DRM_SIMPLEDRM DRM_FBDEV_EMULATION; do
 	grep -q "^CONFIG_$_s=y$" .config \
 		|| { echo "error: CONFIG_$_s is not built into the kernel" >&2; exit 1; }
 done
 # And that the prune still holds: a Kconfig dependency that selects one of these
 # back would quietly add an hour to every build and megabytes to the image.
-for _s in DRM SOUND MEDIA_SUPPORT INFINIBAND BT CFG80211; do
+# DRM itself is exempt (core + simpledrm above); the GPU drivers are not.
+for _s in DRM_I915 DRM_AMDGPU DRM_RADEON DRM_NOUVEAU \
+	SOUND MEDIA_SUPPORT INFINIBAND BT CFG80211; do
 	if grep -q "^CONFIG_$_s=[ym]$" .config; then
 		echo "error: CONFIG_$_s is still on after the prune in kernel-build.sh; find what selects it and add that to PRUNE_DIRS" >&2
 		exit 1

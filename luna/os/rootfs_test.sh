@@ -259,6 +259,13 @@ for _d in drivers/scsi drivers/block drivers/ata drivers/nvme drivers/mmc \
 done
 assert_file_has "$KERNEL" 'KERNEL_BUILD_DIR' \
 	"the kernel build must keep its source and object tree between builds"
+# drivers/gpu is pruned, but the DRM core with simpledrm must come back on:
+# it binds the UEFI GOP framebuffer, and without it a UEFI box boots with no
+# console (GRUB stops at "Booting 'Luna'" on screen while lunad serves).
+assert_file_has "$KERNEL" '-e DRM -e DRM_SIMPLEDRM' \
+	"the kernel build must build the DRM core and simpledrm in for the UEFI console"
+assert_file_has "$KERNEL" 'DRM DRM_SIMPLEDRM DRM_FBDEV_EMULATION; do' \
+	"the kernel build must prove simpledrm is built in, not a module"
 
 # cloudflared must be checked against its pinned SHA-256, on download and on
 # every cache hit; a bad cache entry is deleted.
