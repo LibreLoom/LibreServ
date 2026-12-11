@@ -627,4 +627,18 @@ mod tests {
         std::fs::hard_link(&a, &link).unwrap();
         assert!(!is_case_only_change(&a, &link));
     }
+
+    #[test]
+    fn case_only_detection_rejects_a_distinct_deseret_twin() {
+        // The fold merges the Deseret pair, but exFAT's table keeps them
+        // distinct entries: a move between two existing Deseret twins is
+        // an overwrite of a different entry, never a case-only rename.
+        let dir = tempfile::tempdir().unwrap();
+        let capital = dir.path().join("\u{10400}.txt");
+        let small = dir.path().join("\u{10428}.txt");
+        std::fs::write(&capital, b"1").unwrap();
+        std::fs::write(&small, b"2").unwrap();
+        assert_eq!(simple_case_fold("\u{10400}"), simple_case_fold("\u{10428}"));
+        assert!(!is_case_only_change(&capital, &small));
+    }
 }

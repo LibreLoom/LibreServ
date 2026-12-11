@@ -299,6 +299,89 @@ pub fn clean_subject_path(raw: &str) -> Option<String> {
 /// subjects follow files, not albums.
 const SUBJECT_TABLES: [&str; 2] = ["access_members", "access_links"];
 
+/// One path-subject row captured before a move, to be retargeted by id
+/// after the rename lands: `suffix` is what followed the source path in
+/// the row ("" or "/rest"), so the new path is `new_path + suffix`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedSubjectMove {
+    pub table: String,
+    pub id: String,
+    pub suffix: String,
+}
+
+/// Capture the path-subject rows a move of `stored_from` must retarget,
+/// while the source still sits at `stored_from` under `root`. A row
+/// matches when, in order: (i) its stored logical path (resolved by
+/// identity, so kernel aliases count) is at or under `stored_from`,
+/// with the suffix taken from that resolved path; (ii) its normalized
+/// path is at or under `stored_from` exactly, suffix as in
+/// [`repath_subjects_move_inner`]'s matching today; or (iii) on a
+/// case-insensitive drive, its path matches `stored_from` segment by
+/// segment under the drive's name fold, with the suffix taken from the
+/// path's own segments after `stored_from`'s segment count. Rows are
+/// deduplicated by (table, id).
+pub fn capture_subjects_under(
+    conn: &Connection,
+    drive_id: &str,
+    root: &Path,
+    stored_from: &str,
+) -> anyhow::Result<Vec<CapturedSubjectMove>> {
+    let stored_from = normalize_subject_path(stored_from);
+    if stored_from.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rules = crate::files::fsrules::rules_at(root);
+    let stored_segments: Vec<&str> = stored_from.split('/').collect();
+    let mut captured: Vec<CapturedSubjectMove> = Vec::new();
+    let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    for table in SUBJECT_TABLES {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, path FROM {table} WHERE subject_kind = ?1 AND drive_id = ?2"
+        ))?;
+        let rows = stmt
+            .query_map(rusqlite::params![KIND_PATH, drive_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        for (id, raw_path) in rows {
+            if !seen.insert((table.to_string(), id.clone())) {
+                continue;
+            }
+            let path = normalize_subject_path(&raw_path);
+            let suffix = match crate::files::resolve_stored_logical(root, &path) {
+                Some(resolved) if path_contains(&stored_from, &resolved) => {
+                    resolved[stored_from.len()..].to_string()
+                }
+                _ if path_contains(&stored_from, &path) => path[stored_from.len()..].to_string(),
+                _ if rules.case_insensitive => {
+                    let segments: Vec<&str> = path.split('/').collect();
+                    let fold_matches = segments.len() >= stored_segments.len()
+                        && stored_segments
+                            .iter()
+                            .zip(&segments)
+                            .all(|(want, got)| rules.name_key(want) == rules.name_key(got));
+                    if !fold_matches {
+                        continue;
+                    }
+                    if segments.len() == stored_segments.len() {
+                        String::new()
+                    } else {
+                        format!("/{}", segments[stored_segments.len()..].join("/"))
+                    }
+                }
+                _ => continue,
+            };
+            captured.push(CapturedSubjectMove {
+                table: table.to_string(),
+                id,
+                suffix,
+            });
+        }
+    }
+    Ok(captured)
+}
+
 /// Retarget path-subject rows after a rename or move inside one drive: rows
 /// on `old_path` and on anything under it keep their suffix beneath
 /// `new_path`. An empty `old_path` means the whole drive — drive renames are
@@ -321,7 +404,7 @@ pub fn repath_subjects_move(
     new_drive: &str,
     new_path: &str,
 ) -> anyhow::Result<usize> {
-    Ok(repath_subjects_move_inner(conn, old_drive, old_path, new_drive, new_path, false)?.0)
+    Ok(repath_subjects_move_inner(conn, old_drive, old_path, new_drive, new_path, false, None)?.0)
 }
 
 /// [`repath_subjects_move`] for a caller whose move runs inside an outer
@@ -339,7 +422,32 @@ pub fn repath_subjects_move_deferring_manifests(
     new_drive: &str,
     new_path: &str,
 ) -> anyhow::Result<(usize, Vec<String>)> {
-    repath_subjects_move_inner(conn, old_drive, old_path, new_drive, new_path, true)
+    repath_subjects_move_inner(conn, old_drive, old_path, new_drive, new_path, true, None)
+}
+
+/// [`repath_subjects_move_deferring_manifests`] retargeting exactly the
+/// rows in `captured` (see [`capture_subjects_under`], taken before the
+/// rename) instead of matching grant paths against `old_path`: a grant
+/// stored under another valid spelling of the source would miss the
+/// path match but is in the capture. `old_path`/`new_path` still drive
+/// the forwarding, recents and backup retargets as usual.
+pub fn repath_subjects_move_deferring_manifests_captured(
+    conn: &Connection,
+    old_drive: &str,
+    old_path: &str,
+    new_drive: &str,
+    new_path: &str,
+    captured: &[CapturedSubjectMove],
+) -> anyhow::Result<(usize, Vec<String>)> {
+    repath_subjects_move_inner(
+        conn,
+        old_drive,
+        old_path,
+        new_drive,
+        new_path,
+        true,
+        Some(captured),
+    )
 }
 
 fn repath_subjects_move_inner(
@@ -349,6 +457,7 @@ fn repath_subjects_move_inner(
     new_drive: &str,
     new_path: &str,
     defer_manifests: bool,
+    captured: Option<&[CapturedSubjectMove]>,
 ) -> anyhow::Result<(usize, Vec<String>)> {
     let old_path = normalize_subject_path(old_path);
     let new_path = normalize_subject_path(new_path);
@@ -366,30 +475,48 @@ fn repath_subjects_move_inner(
         crate::files::forwarding::record(conn, old_drive, &old_path, new_drive, &new_path)?;
         crate::files::recents::repath(conn, old_drive, &old_path, new_drive, &new_path)?;
         let mut moved = 0usize;
-        for table in SUBJECT_TABLES {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT id, path FROM {table} WHERE subject_kind = ?1 AND drive_id = ?2"
-            ))?;
-            let rows = stmt
-                .query_map(rusqlite::params![KIND_PATH, old_drive], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            for (id, path) in rows {
-                // Rows are stored canonical, but an old or hand-edited row is
-                // compared normalized so one spelling can never drift out of
-                // a move's reach.
-                let path = normalize_subject_path(&path);
-                if !path_contains(&old_path, &path) {
-                    continue;
-                }
-                let suffix = &path[old_path.len()..];
-                let retargeted = format!("{new_path}{suffix}");
-                conn.execute(
-                    &format!("UPDATE {table} SET drive_id = ?1, path = ?2 WHERE id = ?3"),
-                    rusqlite::params![new_drive, retargeted, id],
+        if let Some(captured) = captured {
+            // Exactly the captured rows move, each to `new_path` plus the
+            // suffix captured beside the source spelling: a grant stored
+            // under another valid spelling is in the capture even though
+            // its path would not match `old_path` here.
+            for cap in captured {
+                let retargeted = format!("{new_path}{}", cap.suffix);
+                moved += conn.execute(
+                    &format!(
+                        "UPDATE {} SET drive_id = ?1, path = ?2 WHERE id = ?3",
+                        cap.table
+                    ),
+                    rusqlite::params![new_drive, retargeted, cap.id],
                 )?;
-                moved += 1;
+            }
+        } else {
+            for table in SUBJECT_TABLES {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT id, path FROM {table} WHERE subject_kind = ?1 AND drive_id = ?2"
+                ))?;
+                let rows = stmt
+                    .query_map(rusqlite::params![KIND_PATH, old_drive], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                drop(stmt);
+                for (id, path) in rows {
+                    // Rows are stored canonical, but an old or hand-edited row is
+                    // compared normalized so one spelling can never drift out of
+                    // a move's reach.
+                    let path = normalize_subject_path(&path);
+                    if !path_contains(&old_path, &path) {
+                        continue;
+                    }
+                    let suffix = &path[old_path.len()..];
+                    let retargeted = format!("{new_path}{suffix}");
+                    conn.execute(
+                        &format!("UPDATE {table} SET drive_id = ?1, path = ?2 WHERE id = ?3"),
+                        rusqlite::params![new_drive, retargeted, id],
+                    )?;
+                    moved += 1;
+                }
             }
         }
         Ok(moved)
@@ -761,6 +888,50 @@ mod tests {
             rows.collect::<Result<Vec<_>, _>>().unwrap()
         };
         assert_eq!(recents, vec!["family/kids".to_string()]);
+    }
+
+    #[test]
+    fn captured_subjects_follow_a_grant_stored_under_the_caller_spelling() {
+        // A grant created with the caller's capitals (`docs/...`) for an
+        // entry stored as `Docs/...` must still be captured by a move
+        // retargeted from the stored spelling, and must land under the
+        // destination plus its own suffix.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("Docs")).unwrap();
+        std::fs::write(dir.path().join("Docs/report.txt"), b"r").unwrap();
+        crate::files::fsrules::force_rules_for_tests(
+            dir.path(),
+            crate::files::fsrules::FsRules {
+                reserved_chars: true,
+                case_insensitive: true,
+                max_file: None,
+            },
+        );
+        let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        db::insert_access_member(&conn, &member_row("m1", "d", "docs/report.txt")).unwrap();
+        db::insert_access_member(&conn, &member_row("m2", "d", "other/report.txt")).unwrap();
+        db::insert_access_link(&conn, &link_row("l1", "d", "docs/report.txt")).unwrap();
+
+        let captured = capture_subjects_under(&conn, "d", dir.path(), "Docs").unwrap();
+        assert_eq!(captured.len(), 2, "{captured:?}");
+        assert!(
+            captured
+                .iter()
+                .any(|c| c.id == "m1" && c.suffix == "/report.txt"),
+            "{captured:?}"
+        );
+
+        let (moved, _) = repath_subjects_move_deferring_manifests_captured(
+            &conn, "d", "Docs", "d", "Moved", &captured,
+        )
+        .unwrap();
+        assert_eq!(moved, 2);
+        let m1 = db::get_access_member(&conn, "m1").unwrap().unwrap();
+        assert_eq!(m1.path, "Moved/report.txt");
+        let l1 = db::get_access_link(&conn, "l1").unwrap().unwrap();
+        assert_eq!(l1.path, "Moved/report.txt");
+        let m2 = db::get_access_member(&conn, "m2").unwrap().unwrap();
+        assert_eq!(m2.path, "other/report.txt", "an unrelated grant stays put");
     }
 
     #[test]

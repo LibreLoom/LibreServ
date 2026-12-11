@@ -499,7 +499,8 @@ impl JailedFs {
             && dest_stored.as_deref() == Some(src_stored.as_path());
         if logical_case_only
             || (case_insensitive_at(&self.root)
-                && crate::files::fsrules::is_case_only_change(&src, &dest))
+                && crate::files::fsrules::is_case_only_change(&src, &dest)
+                && (dest_stored.is_none() || dest_stored.as_deref() == Some(src_stored.as_path())))
         {
             if crate::private::item_at(&self.root, &logical_from).is_some() {
                 // The item itself is private: its disk name carries no
@@ -1807,8 +1808,12 @@ impl GrantFs {
             // a case-insensitive drive the request may spell the same entry
             // with different capitals than the grants and share links store,
             // and revoking under the request spelling would miss them.
-            let stored =
-                crate::files::actual_logical_rel(&self.inner.root, &t).unwrap_or_else(|| t.clone());
+            let stored = resolve_child_nofollow(&self.inner.root, &t)
+                .ok()
+                .and_then(|resolved| verified_stored_disk_path(&self.inner.root, &t, &resolved))
+                .and_then(|disk| logical_path_for_stored_disk(&self.inner.root, &disk))
+                .or_else(|| crate::files::actual_logical_rel(&self.inner.root, &t))
+                .unwrap_or_else(|| t.clone());
             let (trash, captured) =
                 match self.delete_to_trash_with_conn_inner(conn, &stored, defer_revoke) {
                     Ok(moved) => moved,
@@ -2880,11 +2885,28 @@ impl GrantFs {
         // safety net for alias spellings the fold misses (a VFAT short
         // name). A sigma-only rename that missed this test would take
         // the overwrite path and trash the source before the rename.
+        // The fold alone is not proof of a case-only rename: it merges
+        // name pairs (the Deseret capitals) that exFAT's own table keeps
+        // as distinct entries, and treating a move onto such a distinct
+        // destination as case-only would drop its buffered removal and
+        // fail the no-replace rename instead of overwriting. Case-only
+        // needs the endpoints verified as the same entry, or a
+        // destination that does not resolve at all under a fold-equal
+        // spelling.
+        let endpoints_same = same_entry_endpoints(&self.inner.root, &from_rel, &to_rel);
+        let dest_resolves = resolve_child_nofollow(&self.inner.root, &to_rel).is_ok();
+        let fold_equal = rules.name_key(&from_rel) == rules.name_key(&to_rel);
         let case_only = case_insensitive
             && from_rel != to_rel
-            && (rules.name_key(&from_rel) == rules.name_key(&to_rel)
-                || same_entry_endpoints(&self.inner.root, &from_rel, &to_rel));
-        if !case_only && paths_overlap(&from_rel, &to_rel, case_insensitive) {
+            && (endpoints_same || (!dest_resolves && fold_equal));
+        // A fold-equal destination that resolves to a different entry
+        // (the Deseret twin) is an overwrite, not a self-overlap: the
+        // string check reads the folded names as one path, so it must
+        // not refuse here. The resolved-path overlap check under the
+        // lock below is the authority for that case.
+        let distinct_fold_twin = fold_equal && dest_resolves && !endpoints_same;
+        if !case_only && !distinct_fold_twin && paths_overlap(&from_rel, &to_rel, case_insensitive)
+        {
             return Err(FsError::Forbidden);
         }
         self.note_mutation();
@@ -2912,10 +2934,16 @@ impl GrantFs {
             // under another spelling of the same entry (for example a
             // Greek sigma variant on exFAT). Fall back to the request
             // spelling only when the stored path cannot be resolved.
-            let stored_real_from = resolve_child_nofollow(&self.inner.root, &from_rel)
+            let src_stored_disk = resolve_child_nofollow(&self.inner.root, &from_rel)
                 .ok()
-                .and_then(|src| verified_stored_disk_path(&self.inner.root, &from_rel, &src))
-                .and_then(|disk| logical_path_for_stored_disk(&self.inner.root, &disk))
+                .and_then(|src| verified_stored_disk_path(&self.inner.root, &from_rel, &src));
+            let stored_from_logical = src_stored_disk
+                .as_deref()
+                .and_then(|disk| logical_path_for_stored_disk(&self.inner.root, disk))
+                .unwrap_or_else(|| from_rel.trim_matches('/').to_string());
+            let stored_real_from = src_stored_disk
+                .as_deref()
+                .and_then(|disk| logical_path_for_stored_disk(&self.inner.root, disk))
                 .map(|logical| crate::files::real_rel(&self.inner.root, &logical).into_owned())
                 .unwrap_or_else(|| real_from.clone());
             if crate::files::form_delete_staging_pending(
@@ -2967,6 +2995,50 @@ impl GrantFs {
                     }
                 }
             }
+            // The request-string overlap check cannot see a destination
+            // ancestor spelled through a kernel alias (a VFAT short
+            // name): flushing it would trash the source folder itself,
+            // and a failed rename would then try to restore under the
+            // request spelling. Refuse here, under the lock and before
+            // any flush, when either resolved stored path sits inside
+            // the other. A verified case-only rename names the same
+            // entry on purpose and is exempt.
+            if !case_only {
+                let dest_stored_disk = resolve_child_nofollow(&self.inner.root, &to_rel)
+                    .ok()
+                    .and_then(|resolved| {
+                        verified_stored_disk_path(&self.inner.root, &to_rel, &resolved)
+                    })
+                    .or_else(|| {
+                        let dest_for_create =
+                            resolve_for_create_nofollow(&self.inner.root, &to_rel).ok()?;
+                        let parent =
+                            stored_dest_parent_disk(&self.inner.root, &to_rel, &dest_for_create)?;
+                        let to_trimmed = to_rel.trim_matches('/');
+                        let leaf = to_trimmed.rsplit('/').next()?;
+                        if leaf.is_empty() {
+                            None
+                        } else {
+                            Some(parent.join(leaf))
+                        }
+                    });
+                if let (Some(src), Some(dest)) = (&src_stored_disk, &dest_stored_disk)
+                    && (src.starts_with(dest) || dest.starts_with(src))
+                {
+                    return Err(FsError::Forbidden);
+                }
+            }
+            // Capture the source's grants under the stored spelling
+            // while it still sits there: a grant created under another
+            // valid spelling of the source (the caller's capitals)
+            // would miss a path match made after the rename.
+            let captured_subjects = crate::access::capture_subjects_under(
+                &conn,
+                &self.drive_id,
+                &self.inner.root,
+                &stored_from_logical,
+            )
+            .map_err(|_| FsError::GeneralFailure)?;
             let moved = if case_only {
                 // dav-server deletes the destination first, which is the very
                 // entry being renamed. Drop those buffered removes so the
@@ -3035,14 +3107,16 @@ impl GrantFs {
                     // commit the grants under the old spelling while
                     // the rename records the new one. Every successful
                     // rename branch returns a record, case-only included.
-                    let (_, ids) = crate::access::repath_subjects_move_deferring_manifests(
-                        &conn,
-                        &self.drive_id,
-                        &rename_record.logical_from,
-                        &self.drive_id,
-                        &rename_record.logical_to,
-                    )
-                    .map_err(|_| FsError::GeneralFailure)?;
+                    let (_, ids) =
+                        crate::access::repath_subjects_move_deferring_manifests_captured(
+                            &conn,
+                            &self.drive_id,
+                            &rename_record.logical_from,
+                            &self.drive_id,
+                            &rename_record.logical_to,
+                            &captured_subjects,
+                        )
+                        .map_err(|_| FsError::GeneralFailure)?;
                     deferred_ids = ids;
                     Ok(())
                 })();
@@ -3708,48 +3782,7 @@ fn same_stored_entry(a: &Path, b: &Path) -> bool {
 /// listing under its stored name resolves to that stored name; the
 /// final component is never followed.
 fn stored_entry_for_resolved(root: &Path, validated: &Path) -> Option<PathBuf> {
-    let canon_root = root.canonicalize().ok()?;
-    let relative = validated
-        .strip_prefix(&canon_root)
-        .or_else(|_| validated.strip_prefix(root))
-        .ok()?
-        .to_path_buf();
-    let components: Vec<_> = relative.components().collect();
-    let mut current = canon_root;
-    for (index, component) in components.iter().enumerate() {
-        let std::path::Component::Normal(name) = component else {
-            return None;
-        };
-        let candidate = current.join(name);
-        let expected = crate::files::entry_identity(&std::fs::symlink_metadata(&candidate).ok()?);
-        let mut found = None;
-        for entry in std::fs::read_dir(&current).ok()? {
-            let entry = entry.ok()?;
-            let meta = std::fs::symlink_metadata(entry.path()).ok()?;
-            if crate::files::entry_identity(&meta) == expected {
-                found = Some(entry.path());
-                break;
-            }
-        }
-        let mut stored = found?;
-        let is_leaf = index + 1 == components.len();
-        if !is_leaf
-            && std::fs::symlink_metadata(&stored).is_ok_and(|meta| meta.file_type().is_symlink())
-            && let Ok(target_meta) = std::fs::metadata(&stored)
-        {
-            let target = crate::files::entry_identity(&target_meta);
-            for entry in std::fs::read_dir(&current).ok()? {
-                let entry = entry.ok()?;
-                let meta = std::fs::symlink_metadata(entry.path()).ok()?;
-                if !meta.file_type().is_symlink() && crate::files::entry_identity(&meta) == target {
-                    stored = entry.path();
-                    break;
-                }
-            }
-        }
-        current = stored;
-    }
-    Some(current)
+    crate::files::stored_disk_path_for_validated(root, validated)
 }
 
 /// Identity of the entry at `path` itself, without following a symlink.
@@ -3784,25 +3817,7 @@ fn verified_stored_disk_path(root: &Path, rel: &str, validated: &Path) -> Option
 /// (a VFAT short name, a non-ASCII case variant) that no listing shows
 /// still translates to the spelling private rows and shares key on.
 fn logical_path_for_stored_disk(root: &Path, stored: &Path) -> Option<String> {
-    let canon_root = root.canonicalize().ok()?;
-    let stripped = stored.strip_prefix(&canon_root).ok()?;
-    let mut logical = String::new();
-    for component in stripped.components() {
-        let std::path::Component::Normal(name) = component else {
-            return None;
-        };
-        let disk_name = name.to_str()?;
-        let shown = crate::private::children_of(root, &logical)
-            .get(disk_name)
-            .map(|item| item.name().to_string())
-            .unwrap_or_else(|| disk_name.to_string());
-        if logical.is_empty() {
-            logical = shown;
-        } else {
-            logical = format!("{logical}/{shown}");
-        }
-    }
-    Some(logical)
+    crate::files::logical_rel_for_stored_disk(root, stored)
 }
 
 /// The stored disk path of the destination parent folder: identity-verified
@@ -9155,6 +9170,43 @@ mod tests {
         assert!(
             trash_entries(&fx.root).is_empty(),
             "the replaced folder went back from Trash"
+        );
+    }
+
+    /// The fold merges the Deseret capitals, but exFAT keeps the pair as
+    /// distinct entries: a MOVE from one existing Deseret twin onto the
+    /// other is an overwrite of a different entry, not a case-only
+    /// rename. The buffered destination removal must land and the
+    /// source must take the destination name, instead of the move
+    /// dropping the removal and failing at the no-replace rename.
+    #[tokio::test]
+    async fn grantfs_move_overwrites_a_distinct_deseret_twin_on_exfat() {
+        let fx = fixture();
+        force_exfat(&fx);
+        let src_name = "\u{10400}.txt";
+        let dest_name = "\u{10428}.txt";
+        // DavPath only takes printable ASCII, so the names travel
+        // percent-encoded and decode to the Deseret spellings.
+        let src_uri = "%F0%90%90%80.txt";
+        let dest_uri = "%F0%90%90%A8.txt";
+        std::fs::write(fx.root.join(src_name), b"new").unwrap();
+        std::fs::write(fx.root.join(dest_name), b"old").unwrap();
+        let fs =
+            GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone()).with_method("MOVE");
+
+        fs.symlink_metadata(&davpath(src_uri)).await.unwrap();
+        fs.remove_file(&davpath(dest_uri)).await.unwrap();
+        fs.rename(&davpath(src_uri), &davpath(dest_uri))
+            .await
+            .unwrap();
+        drop(fs);
+
+        assert_eq!(std::fs::read(fx.root.join(dest_name)).unwrap(), b"new");
+        assert!(!fx.root.join(src_name).exists());
+        assert_eq!(
+            trash_entries(&fx.root).len(),
+            1,
+            "the replaced twin went to Trash"
         );
     }
 

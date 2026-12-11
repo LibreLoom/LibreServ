@@ -2006,6 +2006,103 @@ pub(crate) fn actual_disk_path(root: &Path, rel: &str) -> Option<PathBuf> {
     actual_path_parts(root, rel).map(|(disk, _)| disk)
 }
 
+/// The stored path of the entry at the already-validated `validated`
+/// path under `root`, found by identity component by component: from
+/// the canonical drive root, each component of the validated path
+/// relative to the root is looked up in the current directory's
+/// listing by `symlink_metadata` identity (the candidate is the
+/// current directory joined with the component; the kernel resolves
+/// an alias spelling to the entry, and the listing entry with the
+/// matching identity carries the stored name). Canonicalizing only
+/// the parent is not enough: on Linux it can preserve a
+/// kernel-accepted alias spelling (such as a VFAT short name) in an
+/// ancestor. Any failed step gives `None` (callers keep their
+/// fallbacks). A symlink component before the leaf whose target sits
+/// in the same listing under its stored name resolves to that stored
+/// name; the final component is never followed.
+pub(crate) fn stored_disk_path_for_validated(root: &Path, validated: &Path) -> Option<PathBuf> {
+    let canon_root = root.canonicalize().ok()?;
+    let relative = validated
+        .strip_prefix(&canon_root)
+        .or_else(|_| validated.strip_prefix(root))
+        .ok()?
+        .to_path_buf();
+    let components: Vec<_> = relative.components().collect();
+    let mut current = canon_root;
+    for (index, component) in components.iter().enumerate() {
+        let std::path::Component::Normal(name) = component else {
+            return None;
+        };
+        let candidate = current.join(name);
+        let expected = entry_identity(&std::fs::symlink_metadata(&candidate).ok()?);
+        let mut found = None;
+        for entry in std::fs::read_dir(&current).ok()? {
+            let entry = entry.ok()?;
+            let meta = std::fs::symlink_metadata(entry.path()).ok()?;
+            if entry_identity(&meta) == expected {
+                found = Some(entry.path());
+                break;
+            }
+        }
+        let mut stored = found?;
+        let is_leaf = index + 1 == components.len();
+        if !is_leaf
+            && std::fs::symlink_metadata(&stored).is_ok_and(|meta| meta.file_type().is_symlink())
+            && let Ok(target_meta) = std::fs::metadata(&stored)
+        {
+            let target = entry_identity(&target_meta);
+            for entry in std::fs::read_dir(&current).ok()? {
+                let entry = entry.ok()?;
+                let meta = std::fs::symlink_metadata(entry.path()).ok()?;
+                if !meta.file_type().is_symlink() && entry_identity(&meta) == target {
+                    stored = entry.path();
+                    break;
+                }
+            }
+        }
+        current = stored;
+    }
+    Some(current)
+}
+
+/// The logical path of a stored disk path under the drive root: each
+/// disk segment is mapped back through the private item sitting at
+/// that disk name in the logical parent so far, or kept as itself
+/// when no private item owns it.
+pub(crate) fn logical_rel_for_stored_disk(root: &Path, stored: &Path) -> Option<String> {
+    let canon_root = root.canonicalize().ok()?;
+    let stripped = stored.strip_prefix(&canon_root).ok()?;
+    let mut logical = String::new();
+    for component in stripped.components() {
+        let std::path::Component::Normal(name) = component else {
+            return None;
+        };
+        let disk_name = name.to_str()?;
+        let shown = crate::private::children_of(root, &logical)
+            .get(disk_name)
+            .map(|item| item.name().to_string())
+            .unwrap_or_else(|| disk_name.to_string());
+        if logical.is_empty() {
+            logical = shown;
+        } else {
+            logical = format!("{logical}/{shown}");
+        }
+    }
+    Some(logical)
+}
+
+/// The stored logical path `rel` names: `rel` is resolved without
+/// following symlinks, the stored disk entry is found by identity
+/// (so a kernel alias such as a VFAT short name in an ancestor
+/// resolves to the stored spelling), and the stored disk path is
+/// translated segment by segment back to logical names. `None` when
+/// any step fails.
+pub(crate) fn resolve_stored_logical(root: &Path, rel: &str) -> Option<String> {
+    let validated = resolve_child_nofollow(root, rel).ok()?;
+    let stored = stored_disk_path_for_validated(root, &validated)?;
+    logical_rel_for_stored_disk(root, &stored)
+}
+
 /// The logical path a create or rename to `rel` will occupy: the parent's
 /// stored spelling (resolved segment by segment as in
 /// [`actual_logical_rel`]) plus the requested leaf name. Falls back to
@@ -3696,11 +3793,12 @@ pub fn form_delete_staging_pending(
     // that only changes capitalization cannot reach a form whose answers
     // are staged. A drive missing from the index (or unplugged) keeps the
     // exact match.
-    let rules = db::get_drive(conn, drive_id)
+    let root = db::get_drive(conn, drive_id)
         .ok()
         .flatten()
         .filter(|drive| !drive.mount_point.is_empty())
-        .map(|drive| fsrules::rules_at(Path::new(&drive.mount_point)));
+        .map(|drive| PathBuf::from(drive.mount_point));
+    let rules = root.as_deref().map(fsrules::rules_at);
     let key = |s: &str| match &rules {
         Some(rules) => rules.name_key(s),
         None => s.to_string(),
@@ -3709,8 +3807,16 @@ pub fn form_delete_staging_pending(
     // Moving that folder would strand the answers at the earlier Trash entry,
     // just as moving the form itself would, so compare every staged path as a
     // path prefix rather than by exact equality. Compare in Rust: a SQL LIKE
-    // would treat `%` and `_` in a file name as wildcards.
-    let rel = key(rel.trim_end_matches('/'));
+    // would treat `%` and `_` in a file name as wildcards. When both sides
+    // resolve to a stored logical path by identity, compare those exactly:
+    // a staged path recorded under a kernel alias (a VFAT short name in an
+    // ancestor) folds to a different string than the stored spelling, so
+    // the folded comparison alone would miss it.
+    let rel_raw = rel.trim_end_matches('/');
+    let resolved_rel = root
+        .as_deref()
+        .and_then(|root| resolve_stored_logical(root, rel_raw));
+    let rel = key(rel_raw);
     let prefix = if rel.is_empty() {
         String::new()
     } else {
@@ -3728,11 +3834,25 @@ pub fn form_delete_staging_pending(
         .map_err(|e| FilesError::Db(e.into()))?;
     drop(stmt);
     Ok(staged.into_iter().any(|(op, path)| {
-        let path = key(path.trim_end_matches('/'));
-        let descendant = !prefix.is_empty() && path.starts_with(&prefix);
-        // The owning operation may retry its own form, but no operation may
-        // move a parent folder out from under staged answers.
-        descendant || (op != except && path == rel)
+        let path_raw = path.trim_end_matches('/');
+        if let (Some(resolved_rel), Some(resolved_path)) = (
+            &resolved_rel,
+            root.as_deref()
+                .and_then(|root| resolve_stored_logical(root, path_raw)),
+        ) {
+            let descendant = !resolved_rel.is_empty()
+                && resolved_path != *resolved_rel
+                && crate::access::path_contains(resolved_rel, &resolved_path);
+            // The owning operation may retry its own form, but no operation
+            // may move a parent folder out from under staged answers.
+            descendant || (op != except && resolved_path == *resolved_rel)
+        } else {
+            let path = key(path_raw);
+            let descendant = !prefix.is_empty() && path.starts_with(&prefix);
+            // The owning operation may retry its own form, but no operation
+            // may move a parent folder out from under staged answers.
+            descendant || (op != except && path == rel)
+        }
     }))
 }
 

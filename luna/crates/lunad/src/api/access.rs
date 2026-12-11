@@ -324,11 +324,21 @@ fn resolve_subject(
                 // management reaches in until it can be read again.
                 PrivateAt::Unknown => (None, String::new(), true),
             };
+            // Persist the stored spelling when the entry exists on a
+            // mounted drive: a grant saved under the caller's capitals
+            // would miss a later move retargeted from the stored path.
+            // Any lookup failure keeps the caller's spelling.
+            let stored_path = if mounted && exists {
+                files::actual_logical_rel(FsPath::new(&drive.mount_point), &rel)
+                    .unwrap_or_else(|| rel.clone())
+            } else {
+                rel.clone()
+            };
             Ok(Subject {
                 wall,
                 kind,
                 drive_id,
-                path: rel,
+                path: stored_path,
                 album_id: String::new(),
                 is_file,
                 exists,
