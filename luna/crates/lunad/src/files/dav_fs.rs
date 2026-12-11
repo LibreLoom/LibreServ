@@ -434,9 +434,14 @@ impl JailedFs {
         // The source disk path spelled as stored, once, for every move
         // and rollback below: on a case-insensitive drive the resolved
         // `src` carries the request's capitals, and moving back to that
-        // spelling would recreate the entry under the wrong name.
-        let src_stored =
-            crate::files::actual_disk_path(&self.root, from_real).unwrap_or_else(|| src.clone());
+        // spelling would recreate the entry under the wrong name. When
+        // the listing lookup misses an alias the kernel accepts (a VFAT
+        // short name, a non-ASCII case variant), the stored entry is
+        // resolved by identity from the already-validated source path
+        // instead of falling back to the request spelling.
+        let src_stored = crate::files::actual_disk_path(&self.root, from_real)
+            .or_else(|| stored_entry_for_resolved(&src))
+            .unwrap_or_else(|| src.clone());
         // Resolve the actual spelling of both endpoints first. Private
         // rows are keyed on logical paths, but a private parent sits on
         // disk under an opaque `.luna-` name: booking the on-disk path
@@ -608,6 +613,23 @@ impl JailedFs {
                 if resolve_child_nofollow(&self.root, to_real).is_ok() {
                     return Err(FsError::Exists);
                 }
+                // On a case-insensitive drive a private sibling whose
+                // name folds to the destination leaf blocks this rename
+                // too: private items sit on disk under opaque names, so
+                // neither check above can see the collision.
+                if case_insensitive_at(&self.root) {
+                    let dest_leaf = logical_to.rsplit('/').next().unwrap_or(&logical_to);
+                    let dest_parent = logical_to.rsplit_once('/').map_or("", |(parent, _)| parent);
+                    let folded = dest_leaf.to_lowercase();
+                    if crate::private::children_of(&self.root, dest_parent)
+                        .values()
+                        .any(|item| {
+                            item.path != logical_from && item.name().to_lowercase() == folded
+                        })
+                    {
+                        return Err(FsError::Exists);
+                    }
+                }
                 dest.with_file_name(leaf)
             }
             None => dest,
@@ -621,7 +643,7 @@ impl JailedFs {
         // refuse itself. The logical destination freedom was checked
         // just above; skip the disk move and go straight to the checked
         // companion move and the private row repath.
-        if private_leaf_substituted && disk_paths_equal(&src_stored, &dest) {
+        if private_leaf_substituted && same_stored_entry(&src_stored, &dest) {
             let (moved_companions, companion_result) =
                 crate::api::forms::repath_form_files_named_checked_strict_recording(
                     &self.root,
@@ -3573,6 +3595,54 @@ fn remove_private_row_by_id(root: &Path, id: &str) {
     let _ = crate::private::remove_by_id(root, id);
 }
 
+/// Whether `a` and `b` are the very same stored entry: canonicalized
+/// parents equal, leaf names equal, and `symlink_metadata` identities
+/// equal. Unlike [`disk_paths_equal`], a symlink at either leaf is its
+/// own entry here, never the entry it points at, so a symlink standing
+/// in another folder under the same leaf name does not pass.
+fn same_stored_entry(a: &Path, b: &Path) -> bool {
+    let (Some(a_leaf), Some(b_leaf)) = (a.file_name(), b.file_name()) else {
+        return false;
+    };
+    if a_leaf != b_leaf {
+        return false;
+    }
+    let (Some(a_parent), Some(b_parent)) = (a.parent(), b.parent()) else {
+        return false;
+    };
+    let (Ok(a_parent), Ok(b_parent)) = (a_parent.canonicalize(), b_parent.canonicalize()) else {
+        return false;
+    };
+    if a_parent != b_parent {
+        return false;
+    }
+    match (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) {
+        (Ok(a_meta), Ok(b_meta)) => {
+            crate::files::entry_identity(&a_meta) == crate::files::entry_identity(&b_meta)
+        }
+        _ => false,
+    }
+}
+
+/// The stored path of the entry at the already-validated `src` path,
+/// found by identity: canonicalizing the source's parent resolves alias
+/// spellings in the parent to stored names, and the listing entry whose
+/// `symlink_metadata` identity matches the source's carries the stored
+/// leaf name (the final component is never followed). `None` when no
+/// listing entry matches.
+fn stored_entry_for_resolved(src: &Path) -> Option<PathBuf> {
+    let canon_parent = src.parent()?.canonicalize().ok()?;
+    let expected = crate::files::entry_identity(&std::fs::symlink_metadata(src).ok()?);
+    for entry in std::fs::read_dir(&canon_parent).ok()? {
+        let entry = entry.ok()?;
+        let meta = std::fs::symlink_metadata(entry.path()).ok()?;
+        if crate::files::entry_identity(&meta) == expected {
+            return Some(entry.path());
+        }
+    }
+    None
+}
+
 /// Do two paths name the same entry (or not exist in the same way)?
 fn disk_paths_equal(a: &Path, b: &Path) -> bool {
     if a == b {
@@ -6126,6 +6196,111 @@ mod tests {
         assert_eq!(
             std::fs::read(fx.root.join("docs").join(&disk).join("entry.txt")).unwrap(),
             b"dear diary"
+        );
+    }
+
+    /// On a case-insensitive drive, renaming a private item to a name
+    /// that folds to a different private sibling's name must refuse:
+    /// private items sit on disk under opaque names, so the plain
+    /// filesystem checks cannot see the collision.
+    #[test]
+    fn private_rename_to_case_variant_of_private_sibling_refused_on_exfat() {
+        let fx = fixture();
+        force_exfat(&fx);
+        {
+            let conn = fx.db.lock().unwrap();
+            crate::db::insert_user(&conn, "admin-1", "admin", "Admin", "hash", "admin").unwrap();
+            crate::db::insert_user(&conn, "sam", "sam", "Sam", "hash", "user").unwrap();
+            std::fs::create_dir_all(fx.root.join("docs")).unwrap();
+            crate::files::mkdir_as(&conn, &fx.drive_id, "docs/Diary", Some("sam")).unwrap();
+            crate::files::mkdir_as(&conn, &fx.drive_id, "docs/Journal", Some("sam")).unwrap();
+        }
+        let fs = JailedFs::new(&fx.root);
+
+        assert_eq!(
+            fs.rename_rel("docs/Diary", "docs/JOURNAL"),
+            Err(FsError::Exists)
+        );
+
+        assert!(crate::private::item_at(&fx.root, "docs/Diary").is_some());
+        assert!(crate::private::item_at(&fx.root, "docs/Journal").is_some());
+        assert!(crate::private::item_at(&fx.root, "docs/JOURNAL").is_none());
+    }
+
+    /// A symlink standing in another folder under the private item's
+    /// opaque disk name, pointing at the item itself, must not satisfy
+    /// the same-folder shortcut: the rename refuses instead of silently
+    /// re-keying the row while the entry stays where it was.
+    #[test]
+    fn private_rename_with_symlink_at_destination_disk_entry_refused() {
+        let fx = fixture();
+        {
+            let conn = fx.db.lock().unwrap();
+            crate::db::insert_user(&conn, "admin-1", "admin", "Admin", "hash", "admin").unwrap();
+            crate::db::insert_user(&conn, "sam", "sam", "Sam", "hash", "user").unwrap();
+            std::fs::create_dir_all(fx.root.join("docs")).unwrap();
+            std::fs::create_dir_all(fx.root.join("elsewhere")).unwrap();
+            crate::files::mkdir_as(&conn, &fx.drive_id, "docs/Diary", Some("sam")).unwrap();
+        }
+        let disk = crate::private::disk_leaf(&fx.root, "docs/Diary").unwrap();
+        let source_disk = fx.root.join("docs").join(&disk);
+        symlink(&source_disk, fx.root.join("elsewhere").join(&disk)).unwrap();
+        let fs = JailedFs::new(&fx.root);
+
+        assert_eq!(
+            fs.rename_rel("docs/Diary", "elsewhere/Journal"),
+            Err(FsError::Exists)
+        );
+
+        assert!(crate::private::item_at(&fx.root, "docs/Diary").is_some());
+        assert!(crate::private::item_at(&fx.root, "elsewhere/Journal").is_none());
+        assert!(source_disk.is_dir());
+        assert!(
+            std::fs::symlink_metadata(fx.root.join("elsewhere").join(&disk))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    /// [`same_stored_entry`] follows no symlink at the leaf: only the
+    /// same parent, the same leaf name and the same entry identity pass.
+    #[test]
+    fn same_stored_entry_requires_same_parent_leaf_and_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one");
+        let two = dir.path().join("two");
+        std::fs::create_dir(&one).unwrap();
+        std::fs::create_dir(&two).unwrap();
+        let entry = one.join("entry");
+        std::fs::create_dir(&entry).unwrap();
+        symlink(&entry, two.join("entry")).unwrap();
+        symlink(&entry, one.join("link")).unwrap();
+        let other = one.join("other");
+        std::fs::create_dir(&other).unwrap();
+
+        assert!(same_stored_entry(&entry, &entry));
+        assert!(!same_stored_entry(&entry, &two.join("entry")));
+        assert!(!same_stored_entry(&entry, &one.join("link")));
+        assert!(!same_stored_entry(&entry, &other));
+    }
+
+    /// [`stored_entry_for_resolved`] finds the entry as stored by
+    /// listing the canonicalized parent: an alias spelling of the
+    /// parent still yields the stored leaf name.
+    #[test]
+    fn stored_entry_for_resolved_finds_stored_leaf_through_alias_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let stored_dir = dir.path().join("docs");
+        std::fs::create_dir(&stored_dir).unwrap();
+        let stored = stored_dir.join("Diary.txt");
+        std::fs::write(&stored, b"dear diary").unwrap();
+        symlink(&stored_dir, dir.path().join("alias")).unwrap();
+        let via_alias = dir.path().join("alias").join("Diary.txt");
+
+        assert_eq!(
+            stored_entry_for_resolved(&via_alias),
+            Some(stored_dir.canonicalize().unwrap().join("Diary.txt"))
         );
     }
 
