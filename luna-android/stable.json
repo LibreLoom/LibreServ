@@ -2,11 +2,11 @@
   "format": 1,
   "unit": "luna-android",
   "channel": "stable",
-  "version": "0.0.4",
-  "published": "2026-12-10T06:23:33Z",
-  "seq": 1,
-  "prev": "b966c238b9e5aa66198d079526e9e91afcbb839404c70d533d94583c9d7f4439",
-  "notes": "- feat(luna): contacts backup and restore in the Android app\n- feat(luna-android): back up picked-only photos and say so\n- fix(luna-android): call it media backup and say what actually stopped an upload\n- fix(luna-android): setup waits for the background-use prompt\n- feat(luna): show the person's display name in the mobile app\n- feat(luna-android): create private folders in the folder picker\n- feat(luna): rename the mobile photo upload tab to Backup\n",
+  "version": "0.0.5",
+  "published": "2026-12-11T00:07:23Z",
+  "seq": 2,
+  "prev": "7da120490630797f2e8202f698b127bb0ed301e639d8232e4d8cd07c1f3482cb",
+  "notes": "- fix(luna-android): sign in right after confirming a QR code or pairing link\n",
   "parts": [
     {
       "name": "apk",
@@ -14,9 +14,9 @@
       "arch": "any",
       "file": "luna-android.apk",
       "size": 7449988,
-      "sha256": "b691df8a782c7c6890f59d8ab677d0583e847a7db19e9a4e116625a1a74b1b15",
+      "sha256": "a4bb479e37bd722888dfc8ecd1d5e65879f4640a44f73d090b5e481a038b71f3",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-android/0.0.4/luna-android.apk"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-android/0.0.5/luna-android.apk"
       ]
     }
   ]
