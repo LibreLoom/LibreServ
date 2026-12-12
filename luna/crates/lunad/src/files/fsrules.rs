@@ -285,14 +285,17 @@ pub fn resolve_case_alias(path: &Path) -> std::io::Result<PathBuf> {
 /// Do two spellings find the same directory entry on a case-insensitive
 /// filesystem? Resolving both sides through [`resolve_case_alias`] also covers
 /// a differently spelled ancestor (`Docs/child` against `docs/child`).
+/// Device and inode alone are not enough: two fold-equal names can be
+/// distinct hard links to one file (a POSIX namespace on a `fuseblk`
+/// drive), and a rename between them must never take the case-only path
+/// and retarget grants and companions onto the other entry. The resolved
+/// paths must therefore name the same stored directory entry: same
+/// parent, same actual entry name in that parent's listing.
 fn same_entry(from: &Path, to: &Path) -> bool {
     let (Ok(a), Ok(b)) = (resolve_case_alias(from), resolve_case_alias(to)) else {
         return false;
     };
-    let (Ok(x), Ok(y)) = (a.symlink_metadata(), b.symlink_metadata()) else {
-        return false;
-    };
-    x.dev() == y.dev() && x.ino() == y.ino()
+    super::same_directory_entry(&a, &b)
 }
 
 /// Case-only rename: is `to` the very entry `from` already is, spelled with
@@ -626,6 +629,20 @@ mod tests {
         let link = dir.path().join("b.txt");
         std::fs::hard_link(&a, &link).unwrap();
         assert!(!is_case_only_change(&a, &link));
+    }
+
+    #[test]
+    fn case_only_detection_rejects_fold_equal_hard_link_twins() {
+        let dir = tempfile::tempdir().unwrap();
+        let lower = dir.path().join("photo.jpg");
+        let upper = dir.path().join("Photo.jpg");
+        std::fs::write(&lower, b"same").unwrap();
+        std::fs::hard_link(&lower, &upper).unwrap();
+        // One inode under two fold-equal names: distinct directory
+        // entries, so renaming one onto the other is an overwrite of
+        // a different entry, never a case-only respelling.
+        assert!(!is_case_only_change(&lower, &upper));
+        assert!(!is_case_only_change(&upper, &lower));
     }
 
     #[test]

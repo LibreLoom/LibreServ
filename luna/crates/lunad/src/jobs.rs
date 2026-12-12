@@ -1728,21 +1728,72 @@ fn rename_paths_same_device(src: &Path, dest: &Path) -> bool {
     }
 }
 
-/// The stored API path of a move's source, resolved by identity
+/// The stored real path of a move's source, resolved by identity
 /// first, then by listing, then by following to the stored spelling
 /// (the copy and rename both follow a symlink source to its entry).
-/// Grant rows store API paths, so a trash source goes back through
-/// the `.luna-trash` alias. Falls back to the submitted real path
-/// when the source resolves to none of these. Capturing and
-/// repathing from this spelling, instead of the submitted source
-/// string, is what lets a move submitted through a kernel alias
-/// (a VFAT short name, another casing) retarget grants stored under
-/// the stored name.
-fn stored_api_source_path(root: &Path, prepared: &PreparedJob) -> String {
-    let stored_real = files::resolve_stored_logical(root, &prepared.from_real)
+/// Falls back to the submitted real path when the source resolves
+/// to none of these. Capturing and repathing from this spelling,
+/// instead of the submitted source string, is what lets a move
+/// submitted through a kernel alias (a VFAT short name, another
+/// casing) retarget rows stored under the stored name.
+fn stored_real_source_path(root: &Path, prepared: &PreparedJob) -> String {
+    files::resolve_stored_logical(root, &prepared.from_real)
         .or_else(|| files::actual_logical_rel(root, &prepared.from_real))
         .or_else(|| files::resolve_stored_logical_following(root, &prepared.from_real))
-        .unwrap_or_else(|| prepared.from_real.clone());
+        .unwrap_or_else(|| prepared.from_real.clone())
+}
+
+/// The stored logical destination of a move: the destination entry's
+/// own stored spelling once it exists, otherwise before the rename
+/// the stored spelling of its parent folder (found by identity from
+/// the prepared destination disk path, so a VFAT short name or a
+/// differently capitalized ancestor resolves to the stored parent)
+/// plus the requested leaf. Falls back to the submitted destination
+/// spelling when neither resolves. Private rows and grants key on
+/// stored spellings, so repathing to the submitted spelling would
+/// strand descendants under a folder the listing never shows.
+fn stored_dest_rel_path(root: &Path, prepared: &PreparedJob, dest_rel: &str) -> String {
+    if let Some(stored) = files::resolve_stored_logical(root, dest_rel) {
+        return stored;
+    }
+    if let Some(stored) = files::resolve_stored_logical_following(root, dest_rel) {
+        return stored;
+    }
+    if let Some(parent) = prepared.dest.parent()
+        && let Some(stored_parent) = files::stored_disk_path_for_validated(root, parent)
+        && let Some(logical_parent) = files::logical_rel_for_stored_disk(root, &stored_parent)
+    {
+        let leaf = dest_rel.rsplit('/').next().unwrap_or(dest_rel);
+        return if logical_parent.is_empty() {
+            leaf.to_string()
+        } else {
+            format!("{logical_parent}/{leaf}")
+        };
+    }
+    files::actual_logical_dest(root, dest_rel)
+}
+
+/// The real (non-API) form of a stored source path, for private rows:
+/// identical outside Trash, and inside Trash the API alias segment
+/// goes back to the real trash directory segment of the submitted
+/// real path. Purely string based, so it also works after the rename
+/// has vacated the source and nothing resolves there any more.
+fn private_real_from_api(prepared: &PreparedJob, stored_api: &str) -> String {
+    if files::is_trash_api(stored_api)
+        && let Some(rest) = stored_api.split_once('/').map(|(_, rest)| rest)
+        && let Some(trash_dir) = prepared.from_real.split('/').next()
+        && !trash_dir.is_empty()
+    {
+        return format!("{trash_dir}/{rest}");
+    }
+    stored_api.to_string()
+}
+
+/// [`stored_real_source_path`] in API spelling: grant rows store
+/// API paths, so a trash source goes back through the
+/// `.luna-trash` alias.
+fn stored_api_source_path(root: &Path, prepared: &PreparedJob) -> String {
+    let stored_real = stored_real_source_path(root, prepared);
     if files::is_trash_api(&prepared.row.from_path) {
         match stored_real.split_once('/') {
             Some((_, rest)) => format!("{}/{rest}", files::TRASH_API_ALIAS),
@@ -1773,7 +1824,12 @@ fn repath_move_grants(
     captured: &[crate::access::CapturedSubjectMove],
 ) -> anyhow::Result<()> {
     conn.execute("SAVEPOINT job_move_grants", rusqlite::params![])?;
-    let result = repath_rows(conn, prepared, false).and_then(|()| {
+    // Private rows key on stored real paths: the source endpoint is
+    // the stored spelling captured from `stored_from`, never the
+    // submitted `prepared.from_real` alias, and the destination
+    // endpoint resolves from `new_rel` inside `repath_rows`.
+    let stored_from_real = private_real_from_api(prepared, stored_from);
+    let result = repath_rows(conn, prepared, false, &stored_from_real, new_rel).and_then(|()| {
         crate::access::repath_subjects_move_captured(
             conn,
             &prepared.row.from_drive,
@@ -1933,6 +1989,20 @@ fn run_job(
                 // through a kernel alias, stranding them at the
                 // vacated path.
                 let stored_api_from = stored_api_source_path(&from_root, &prepared);
+                // The stored endpoints for every commit step below,
+                // captured while the source still sits at its stored
+                // path: the stored real source (private rows), the
+                // stored source disk path and name (form companions,
+                // whose `.lunaform` suffix a VFAT short name lacks),
+                // and the stored logical destination. After the
+                // rename lands none of the source spellings resolves
+                // any more, so deriving them then would fall back to
+                // the submitted alias and strand private descendants,
+                // grants and companions under the vacated name.
+                let stored_real_from = stored_real_source_path(&from_root, &prepared);
+                let stored_source_disk = files::stored_disk_path_for_validated(&from_root, &src)
+                    .unwrap_or_else(|| src.clone());
+                let stored_dest_rel = stored_dest_rel_path(&to_root, &prepared, &prepared.dest_rel);
                 let captured_subjects = match crate::access::capture_subjects_under(
                     &conn,
                     &prepared.row.from_drive,
@@ -1974,19 +2044,28 @@ fn run_job(
                             // restored source. Compensation the mover already
                             // made is out of the record; anything it could not
                             // return stays in it and is undone below.
+                            // The source endpoint is the stored disk
+                            // path and stored source name captured
+                            // above, not the submitted spelling: a
+                            // VFAT short name for a form lacks the
+                            // `.lunaform` suffix, so deciding
+                            // companionship from it reported success
+                            // while leaving answers and uploads behind.
                             let (moved, result) = repath_form_companions_checked_recording(
                                 &from_root,
-                                &src,
-                                prepared.from_real.rsplit('/').next().unwrap_or(""),
+                                &stored_source_disk,
+                                stored_real_from.rsplit('/').next().unwrap_or(""),
                                 &to_root,
                                 &dest,
-                                prepared.dest_rel.rsplit('/').next().unwrap_or(""),
+                                stored_dest_rel.rsplit('/').next().unwrap_or(""),
                             );
                             let moved_companions = moved;
                             let companion_result = result.map_err(JobError::Io);
                             // Shares follow the file: subject rows point at the new
-                            // drive/path before the job reports done.
-                            let new_rel = prepared.dest_rel.clone();
+                            // drive/path before the job reports done. The
+                            // destination is the stored logical spelling
+                            // captured above, matching the stored source.
+                            let new_rel = stored_dest_rel.clone();
                             // A companion move that failed stops the commit before
                             // any grant row moves; the error propagates instead of
                             // being logged and forgotten while the job reports
@@ -2012,7 +2091,13 @@ fn run_job(
                             };
                             if let Some(err) = companion_error.or(grant_error) {
                                 if grant_attempted {
-                                    let _ = repath_rows(conn, &prepared, true);
+                                    let _ = repath_rows(
+                                        conn,
+                                        &prepared,
+                                        true,
+                                        &stored_real_from,
+                                        &stored_dest_rel,
+                                    );
                                 }
                                 // The rename already landed but the commit failed --
                                 // put the tree back so the share rows stay truthful,
@@ -2032,7 +2117,12 @@ fn run_job(
                                         tracing::warn!(error = %e, from = %dest_companion.display(), to = %src_companion.display(), "could not return a form companion after a failed move");
                                     }
                                 }
-                                let _ = files::try_rename_move(&dest, &src);
+                                // Back to the stored source disk path, not the
+                                // submitted alias spelling in `src`: restoring
+                                // to the alias leaf would create a literal
+                                // short-name entry while the rows point at
+                                // the stored long name.
+                                let _ = files::try_rename_move(&dest, &stored_source_disk);
                                 let _ = db::set_job_state(
                                     conn,
                                     &prepared.row.id,
@@ -2569,7 +2659,20 @@ fn run_job(
 }
 
 /// Re-key private-item rows after a same-drive rename landed (or undo it).
-fn repath_rows(conn: &Connection, prepared: &PreparedJob, undo: bool) -> anyhow::Result<()> {
+/// Both endpoints are the stored logical spellings captured before
+/// the rename (`stored_from`, and `dest_hint` resolved through
+/// [`stored_dest_rel_path`]): repathing from the submitted
+/// `prepared.from_real` spelling would miss every row stored under
+/// the long stored name when the job named the source through a
+/// kernel alias (a VFAT short name), leaving private descendants
+/// keyed under the vacated path while their disk entries moved.
+fn repath_rows(
+    conn: &Connection,
+    prepared: &PreparedJob,
+    undo: bool,
+    stored_from: &str,
+    dest_hint: &str,
+) -> anyhow::Result<()> {
     if prepared.row.from_drive != prepared.row.to_drive {
         return Ok(());
     }
@@ -2578,11 +2681,11 @@ fn repath_rows(conn: &Connection, prepared: &PreparedJob, undo: bool) -> anyhow:
             .map_err(|e| anyhow::anyhow!(e.to_string()))?
             .mount_point,
     );
-    let (from, to) = (&prepared.from_real, &prepared.dest_rel);
+    let stored_to = stored_dest_rel_path(&root, prepared, dest_hint);
     if undo {
-        crate::private::repath(&root, to, from)
+        crate::private::repath(&root, &stored_to, stored_from)
     } else {
-        crate::private::repath(&root, from, to)
+        crate::private::repath(&root, stored_from, &stored_to)
     }
 }
 
@@ -5277,6 +5380,212 @@ mod rollback_tests {
             ("a", "renamed.txt"),
             "the stored-name link followed the alias move"
         );
+    }
+
+    /// A same-filesystem folder move submitted through a folder alias
+    /// must re-key private descendants from the stored logical
+    /// endpoints, forward and on rollback: repathing from the
+    /// submitted alias spelling misses rows stored under the long
+    /// folder name, stranding them at the vacated path while their
+    /// disk entries moved with the folder. The symlink stands in for
+    /// the folder short name on this host, as in the REST alias tests.
+    #[test]
+    fn a_folder_move_through_an_alias_repaths_private_descendants_both_ways() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        adopt_test_root(&root);
+        std::fs::create_dir_all(root.join("longfoldername")).unwrap();
+        std::os::unix::fs::symlink(root.join("longfoldername"), root.join("LONGFO~1")).unwrap();
+        crate::files::fsrules::force_rules_for_tests(
+            &root,
+            crate::files::fsrules::FsRules::for_fs("vfat"),
+        );
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        db::upsert_drive(
+            &conn,
+            "a",
+            "A",
+            "as_is",
+            "vfat",
+            "sda",
+            root.to_str().unwrap(),
+        )
+        .unwrap();
+        db::insert_user(&conn, "user-1", "user-1", "user-1", "hash", "admin").unwrap();
+        files::mkdir_as(&conn, "a", "longfoldername/Mine", Some("alice")).unwrap();
+        assert_eq!(
+            crate::private::item_at(&root, "longfoldername/Mine").map(|i| i.owner),
+            Some("alice".to_string()),
+            "the private descendant starts under the stored folder name"
+        );
+        db::insert_job(
+            &conn, "job-1", "move", "a", "LONGFO~1", "a", "", 0, "user-1",
+        )
+        .unwrap();
+        let db = Arc::new(crate::Db::new(conn));
+        let prepared = PreparedJob {
+            row: JobRow {
+                id: "job-1".into(),
+                kind: "move".into(),
+                state: "running".into(),
+                from_drive: "a".into(),
+                from_path: "LONGFO~1".into(),
+                to_drive: "a".into(),
+                to_path: String::new(),
+                progress: 0,
+                total: 0,
+                error: String::new(),
+                user_id: "user-1".into(),
+                from_private: false,
+                to_private: false,
+            },
+            src: root.join("LONGFO~1"),
+            dest: root.join("papers"),
+            total: 0,
+            from_real: "LONGFO~1".into(),
+            dest_rel: "papers".into(),
+            private_root: None,
+        };
+        let stored_real_from = stored_real_source_path(&root, &prepared);
+        assert_eq!(
+            stored_real_from, "longfoldername",
+            "the alias resolves to the stored folder name before the move"
+        );
+        let prepared_for_undo = prepared.clone();
+        run_job(
+            db.clone(),
+            PhotosIndexer::start(),
+            prepared,
+            Arc::new(AtomicBool::new(false)),
+        );
+        {
+            let conn = db.lock().unwrap();
+            let done = db::get_job(&conn, "job-1").unwrap().unwrap();
+            assert_eq!(done.state, "done", "{}", done.error);
+        }
+        assert!(root.join("papers").is_dir(), "the folder moved");
+        assert_eq!(
+            crate::private::item_at(&root, "papers/Mine").map(|i| i.owner),
+            Some("alice".to_string()),
+            "the private descendant row followed the folder to its stored destination"
+        );
+        assert!(
+            crate::private::item_at(&root, "longfoldername/Mine").is_none(),
+            "no private row stayed under the vacated stored path"
+        );
+        // The rollback direction re-keys from the same stored
+        // endpoints the move captured before its rename.
+        let conn = db.lock().unwrap();
+        repath_rows(&conn, &prepared_for_undo, true, &stored_real_from, "papers").unwrap();
+        assert_eq!(
+            crate::private::item_at(&root, "longfoldername/Mine").map(|i| i.owner),
+            Some("alice".to_string()),
+            "the rollback returns the private descendant to the stored source"
+        );
+        assert!(crate::private::item_at(&root, "papers/Mine").is_none());
+    }
+
+    /// A same-filesystem form move submitted through its VFAT short
+    /// name must move its answers and uploads: the short name lacks
+    /// the `.lunaform` suffix, so deriving companionship from the
+    /// submitted source leaf reported success while both companions
+    /// stayed beside the long name. The hard link stands in for the
+    /// short name on this host, as in the REST alias tests; the long
+    /// form entry it leaves behind is that stand-in only.
+    #[test]
+    fn a_form_move_through_a_short_name_moves_its_companions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        adopt_test_root(&root);
+        std::fs::create_dir_all(root.join("forms")).unwrap();
+        std::fs::create_dir_all(root.join("inbox")).unwrap();
+        let form = root.join("forms/surveyform.lunaform");
+        std::fs::write(&form, b"{}").unwrap();
+        std::fs::hard_link(&form, root.join("forms/SURVEY~1.LUN")).unwrap();
+        crate::files::fsrules::force_rules_for_tests(
+            &root,
+            crate::files::fsrules::FsRules::for_fs("vfat"),
+        );
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        db::upsert_drive(
+            &conn,
+            "a",
+            "A",
+            "as_is",
+            "vfat",
+            "sda",
+            root.to_str().unwrap(),
+        )
+        .unwrap();
+        db::insert_user(&conn, "user-1", "user-1", "user-1", "hash", "admin").unwrap();
+        let answers = crate::api::forms::responses_db_for(&root, &form).unwrap();
+        std::fs::write(&answers, b"answers").unwrap();
+        let uploads = crate::api::forms::files_dir_for(&root, &form).unwrap();
+        std::fs::create_dir_all(&uploads).unwrap();
+        std::fs::write(uploads.join("note.txt"), b"upload").unwrap();
+        db::insert_job(
+            &conn,
+            "job-1",
+            "move",
+            "a",
+            "forms/SURVEY~1.LUN",
+            "a",
+            "inbox",
+            0,
+            "user-1",
+        )
+        .unwrap();
+        let db = Arc::new(crate::Db::new(conn));
+        let prepared = PreparedJob {
+            row: JobRow {
+                id: "job-1".into(),
+                kind: "move".into(),
+                state: "running".into(),
+                from_drive: "a".into(),
+                from_path: "forms/SURVEY~1.LUN".into(),
+                to_drive: "a".into(),
+                to_path: "inbox".into(),
+                progress: 0,
+                total: 0,
+                error: String::new(),
+                user_id: "user-1".into(),
+                from_private: false,
+                to_private: false,
+            },
+            src: root.join("forms/SURVEY~1.LUN"),
+            dest: root.join("inbox/surveyform.lunaform"),
+            total: 0,
+            from_real: "forms/SURVEY~1.LUN".into(),
+            dest_rel: "inbox/surveyform.lunaform".into(),
+            private_root: None,
+        };
+        run_job(
+            db.clone(),
+            PhotosIndexer::start(),
+            prepared,
+            Arc::new(AtomicBool::new(false)),
+        );
+        {
+            let conn = db.lock().unwrap();
+            let done = db::get_job(&conn, "job-1").unwrap().unwrap();
+            assert_eq!(done.state, "done", "{}", done.error);
+        }
+        let dest_form = root.join("inbox/surveyform.lunaform");
+        assert!(dest_form.exists(), "the form moved through the short name");
+        let dest_answers = crate::api::forms::responses_db_for(&root, &dest_form).unwrap();
+        assert_eq!(
+            std::fs::read(&dest_answers).unwrap(),
+            b"answers",
+            "the answers followed the move through the short name"
+        );
+        let dest_uploads = crate::api::forms::files_dir_for(&root, &dest_form).unwrap();
+        assert_eq!(
+            std::fs::read(dest_uploads.join("note.txt")).unwrap(),
+            b"upload",
+            "the uploads followed the move through the short name"
+        );
+        assert!(!answers.exists(), "no answers stayed at the old name");
+        assert!(!uploads.exists(), "no uploads stayed at the old name");
     }
 }
 

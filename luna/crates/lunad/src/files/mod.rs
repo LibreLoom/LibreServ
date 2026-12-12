@@ -8532,6 +8532,23 @@ pub fn rename(
     }
     let rules = fsrules::rules_at(&root);
     rules.check_name(&new_name).map_err(FilesError::from)?;
+    // On a case-insensitive drive a private sibling whose name folds
+    // to the destination leaf blocks this rename too: private items
+    // sit on disk under opaque names, so the exact-spelling item
+    // check above (and the disk move below) can never see the
+    // collision, and the rename would create a logical name folding
+    // onto the sibling. Compare through the drive's own name fold,
+    // as WebDAV does; the source item itself is excluded so a
+    // capitals-only rename of a private leaf is not its own collision.
+    if rules.case_insensitive {
+        let folded = rules.name_key(&dest_name);
+        if crate::private::children_of(&root, &parent_real)
+            .values()
+            .any(|item| item.path != stored_rel && rules.name_key(item.name()) == folded)
+        {
+            return Err(already_exists());
+        }
+    }
     let dest = parent.join(private_leaf.as_deref().unwrap_or(&dest_name));
     let mut case_only_rename = false;
     if private_leaf.is_none()
@@ -8572,10 +8589,14 @@ pub fn rename(
         if private_leaf.is_some() {
             // A private item never moved on disk; only its row did.
         } else if case_only_rename {
-            if let Err(e) = fsrules::rename_case_only(&dest, &path) {
+            // Back to the stored source disk path, not the request
+            // spelling in `path`: a short-name alias there would
+            // recreate the entry under the literal alias name while
+            // the rows point at the stored long name.
+            if let Err(e) = fsrules::rename_case_only(&dest, &stored_source_disk) {
                 tracing::warn!(error = %e, "could not return a renamed form after a failed rename");
             }
-        } else if let Err(e) = rename_noreplace_with_checked_fallback(&dest, &path) {
+        } else if let Err(e) = rename_noreplace_with_checked_fallback(&dest, &stored_source_disk) {
             tracing::warn!(error = %e, "could not return a renamed form after a failed rename");
         }
     };

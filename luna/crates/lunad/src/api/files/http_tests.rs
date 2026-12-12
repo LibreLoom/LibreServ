@@ -3099,6 +3099,133 @@ fn a_rename_through_a_vfat_short_name_moves_a_forms_companions() {
     assert!(!uploads.exists(), "no uploads stayed at the old name");
 }
 
+/// On a `fuseblk` drive the guessed exFAT rules treat two fold-equal
+/// names as one, but a POSIX namespace can hold both as distinct
+/// hard links to one file. Renaming one onto the other must refuse
+/// as an overwrite of a different entry, not take the case-only path
+/// and retarget rows onto the twin while both entries stand.
+#[test]
+fn a_rename_onto_a_fold_equal_hard_link_twin_is_refused() {
+    let mount = tempfile::tempdir().unwrap();
+    let lower = mount.path().join("photo.jpg");
+    let upper = mount.path().join("Photo.jpg");
+    std::fs::write(&lower, b"same").unwrap();
+    std::fs::hard_link(&lower, &upper).unwrap();
+    crate::files::fsrules::force_rules_for_tests(
+        mount.path(),
+        crate::files::fsrules::FsRules::for_fs("fuseblk"),
+    );
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+
+    let result = files::rename(&conn, "photos", "photo.jpg", "Photo.jpg");
+    assert!(
+        result.is_err(),
+        "renaming onto the distinct fold-equal twin refuses: {result:?}"
+    );
+    assert_eq!(std::fs::read(&lower).unwrap(), b"same");
+    assert_eq!(std::fs::read(&upper).unwrap(), b"same");
+    let mut names: Vec<String> = std::fs::read_dir(mount.path())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.eq_ignore_ascii_case("photo.jpg"))
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec!["Photo.jpg".to_string(), "photo.jpg".to_string()],
+        "both distinct entries stayed put"
+    );
+}
+
+/// A rename through an alias whose grant repath then fails must
+/// restore the document under its stored long name, the spelling
+/// the restored grant and private rows point at, never under the
+/// alias spelling the request carried. The symlink stands in for
+/// the folder short name on this host, as in the alias tests above.
+#[test]
+fn a_failed_rename_through_a_folder_alias_restores_the_stored_name() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("longfoldername")).unwrap();
+    std::os::unix::fs::symlink(
+        mount.path().join("longfoldername"),
+        mount.path().join("LONGFO~1"),
+    )
+    .unwrap();
+    crate::files::fsrules::force_rules_for_tests(
+        mount.path(),
+        crate::files::fsrules::FsRules::for_fs("vfat"),
+    );
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    files::mkdir_as(&conn, "photos", "longfoldername/Mine", Some("alice")).unwrap();
+    insert_link_and_fail_its_repath(&conn, "link-alias-rollback", "longfoldername");
+
+    let result = files::rename(&conn, "photos", "LONGFO~1", "papers");
+    assert!(
+        matches!(result, Err(FilesError::Db(_))),
+        "the refused grant repath fails the rename: {result:?}"
+    );
+    assert!(
+        mount.path().join("longfoldername").is_dir(),
+        "the folder went back under its stored long name"
+    );
+    assert!(
+        !mount.path().join("papers").exists(),
+        "nothing stayed at the new name"
+    );
+    assert_eq!(
+        crate::private::item_at(mount.path(), "longfoldername/Mine").map(|i| i.owner),
+        Some("alice".to_string()),
+        "the private descendant row went back under the stored name"
+    );
+    assert!(crate::private::item_at(mount.path(), "papers/Mine").is_none());
+    let link = crate::db::get_access_link(&conn, "link-alias-rollback")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        link.path, "longfoldername",
+        "the grant stayed at the stored path"
+    );
+}
+
+/// On a case-insensitive drive a rename must refuse a destination
+/// leaf that folds onto a private sibling: the private item sits on
+/// disk under an opaque name, so neither the exact item check nor
+/// the disk move can see that the new logical name collides.
+#[test]
+fn a_rename_onto_a_private_sibling_capitals_variant_is_refused() {
+    let mount = tempfile::tempdir().unwrap();
+    crate::files::fsrules::force_rules_for_tests(
+        mount.path(),
+        crate::files::fsrules::FsRules::for_fs("exfat"),
+    );
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    files::mkdir_as(&conn, "photos", "Vault", Some("alice")).unwrap();
+    files::create(&conn, "photos", "note.txt").unwrap();
+
+    let result = files::rename(&conn, "photos", "note.txt", "vault");
+    assert!(
+        result.is_err(),
+        "a leaf folding onto the private sibling refuses: {result:?}"
+    );
+    assert!(
+        mount.path().join("note.txt").exists(),
+        "the source stayed put"
+    );
+    assert!(
+        !mount.path().join("vault").exists(),
+        "no entry was created under the folded spelling"
+    );
+    assert_eq!(
+        crate::private::item_at(mount.path(), "Vault").map(|i| i.owner),
+        Some("alice".to_string()),
+        "the private sibling is untouched"
+    );
+}
+
 #[tokio::test]
 async fn summary_space_follows_view_grants() {
     let mount = tempfile::tempdir().unwrap();
