@@ -85,6 +85,41 @@ function lastSocket() {
   return sockets[sockets.length - 1];
 }
 
+/** A message event the editor receives from its iframe. */
+function editorMessage(iframe, data) {
+  return new MessageEvent("message", {
+    origin: window.location.origin,
+    source: iframe.contentWindow,
+    data: JSON.stringify(data),
+  });
+}
+
+/**
+ * Render the editor and wait until its window listener is attached.
+ *
+ * The iframe mounts when the file fetch finishes, but the listener is added
+ * in a passive effect after that commit. Under load a test can reach for the
+ * first message before that effect has run; the event then has no listener
+ * and disappears. Probe with the editor's own init/load handshake (the
+ * listener answers init with a load action) so no test message races it.
+ *
+ * @returns {Promise<{ iframe: HTMLIFrameElement, posted: PostedMessage[] }>}
+ */
+async function mountEditor() {
+  render(<DiagramEditor {...PROPS} />);
+  const iframe = /** @type {HTMLIFrameElement} */ (await screen.findByTitle(/Diagram editor/));
+  /** @type {PostedMessage[]} */
+  const posted = [];
+  iframe.contentWindow.postMessage = (data) => {
+    posted.push(JSON.parse(String(data)));
+  };
+  await waitFor(() => {
+    window.dispatchEvent(editorMessage(iframe, { event: "init" }));
+    expect(posted.some((msg) => msg.action === "load")).toBe(true);
+  });
+  return { iframe, posted };
+}
+
 afterEach(() => {
   sockets.length = 0;
   vi.unstubAllGlobals();
@@ -145,8 +180,7 @@ describe("DiagramEditor collaboration", () => {
 
   it("sends a draw.io diff patch to the room when the editor reports a change", async () => {
     stubLuna();
-    render(<DiagramEditor {...PROPS} />);
-    const iframe = /** @type {HTMLIFrameElement} */ (await screen.findByTitle(/Diagram editor/));
+    const { iframe } = await mountEditor();
     await act(async () => {
       lastSocket().onMessage?.({
         type: "welcome",
@@ -159,13 +193,7 @@ describe("DiagramEditor collaboration", () => {
 
     const patch = { u: { page: { cells: { i: [{ id: "n1" }] } } } };
     await act(async () => {
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          origin: window.location.origin,
-          source: iframe.contentWindow,
-          data: JSON.stringify({ event: "autosave", patch, checksum: "abc" }),
-        }),
-      );
+      window.dispatchEvent(editorMessage(iframe, { event: "autosave", patch, checksum: "abc" }));
     });
     expect(lastSocket().sent).toContainEqual({
       kind: "patch",
@@ -176,17 +204,11 @@ describe("DiagramEditor collaboration", () => {
 
   it("retries a rejected remote patch, and replays it after giving up", async () => {
     stubLuna();
-    render(<DiagramEditor {...PROPS} />);
-    const iframe = /** @type {HTMLIFrameElement} */ (await screen.findByTitle(/Diagram editor/));
+    const { iframe, posted } = await mountEditor();
     // Patch timeouts are real timers; on a busy machine the steps below can
     // take longer than the timeout and add retries nobody asked for. Freeze
     // setTimeout from here on (timers made after this line are the patch ones).
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    /** @type {PostedMessage[]} */
-    const posted = [];
-    iframe.contentWindow.postMessage = (data) => {
-      posted.push(JSON.parse(String(data)));
-    };
 
     await act(async () => {
       lastSocket().onMessage?.({
@@ -198,20 +220,7 @@ describe("DiagramEditor collaboration", () => {
           { type: "op", seq: 3, peer_id: 2, payload: { kind: "patch", patch: { n: 1 } } },
         ],
       });
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          origin: window.location.origin,
-          source: iframe.contentWindow,
-          data: JSON.stringify({ event: "init" }),
-        }),
-      );
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          origin: window.location.origin,
-          source: iframe.contentWindow,
-          data: JSON.stringify({ event: "load" }),
-        }),
-      );
+      window.dispatchEvent(editorMessage(iframe, { event: "load" }));
     });
 
     const patchPosts = () => posted.filter((msg) => msg.action === "patch");
@@ -278,13 +287,7 @@ describe("DiagramEditor collaboration", () => {
         return jsonResponse(200, {});
       }),
     );
-    render(<DiagramEditor {...PROPS} />);
-    const iframe = /** @type {HTMLIFrameElement} */ (await screen.findByTitle(/Diagram editor/));
-    /** @type {PostedMessage[]} */
-    const posted = [];
-    iframe.contentWindow.postMessage = (data) => {
-      posted.push(JSON.parse(String(data)));
-    };
+    const { iframe, posted } = await mountEditor();
 
     await act(async () => {
       lastSocket().onMessage?.({
@@ -296,20 +299,8 @@ describe("DiagramEditor collaboration", () => {
           { type: "op", seq: 2, peer_id: 2, payload: { kind: "patch", patch: { n: 1 } } },
         ],
       });
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          origin: window.location.origin,
-          source: iframe.contentWindow,
-          data: JSON.stringify({ event: "init" }),
-        }),
-      );
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          origin: window.location.origin,
-          source: iframe.contentWindow,
-          data: JSON.stringify({ event: "load" }),
-        }),
-      );
+      window.dispatchEvent(editorMessage(iframe, { event: "init" }));
+      window.dispatchEvent(editorMessage(iframe, { event: "load" }));
     });
     await act(async () => {
       window.dispatchEvent(
