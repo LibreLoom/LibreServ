@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/feed"
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/release/engine"
@@ -283,9 +284,20 @@ func versionInURL(u, unit, file string) string {
 	return v
 }
 
+// feedRetryDelays is how long fetchFeed waits before each retry of a transient
+// failure: a dial error, a timeout, HTTP 429, or any 5xx. A short stall on the
+// git host (a busy Forgejo, a bad minute on the link) must not turn into "the
+// feed did not load" and kill a cut; a feed that is genuinely gone or broken
+// still fails, because only the last attempt's error is reported and 404 is
+// never retried.
+var feedRetryDelays = []time.Duration{200 * time.Millisecond, 700 * time.Millisecond, 2 * time.Second}
+
+// feedTransient reports whether a feed response is worth asking for again.
+func feedTransient(code int) bool { return code == http.StatusTooManyRequests || code >= 500 }
+
 // fetchFeed downloads and verifies one feed; a 404 is (nil, nil).
 func (a *App) fetchFeed(ctx context.Context, u string, pub publish.FeedKey) (*feed.Feed, error) {
-	get := func(u string) ([]byte, int, error) {
+	getOnce := func(u string) ([]byte, int, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			return nil, 0, err
@@ -297,6 +309,27 @@ func (a *App) fetchFeed(ctx context.Context, u string, pub publish.FeedKey) (*fe
 		defer resp.Body.Close()
 		b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<24))
 		return b, resp.StatusCode, err
+	}
+	get := func(u string) ([]byte, int, error) {
+		var lastErr error
+		for attempt := 0; ; attempt++ {
+			b, code, err := getOnce(u)
+			if err == nil && !feedTransient(code) {
+				return b, code, nil
+			}
+			lastErr = err
+			if err == nil {
+				lastErr = fmt.Errorf("HTTP %d", code)
+			}
+			if attempt >= len(feedRetryDelays) || ctx.Err() != nil {
+				return nil, 0, lastErr
+			}
+			select {
+			case <-ctx.Done():
+				return nil, 0, ctx.Err()
+			case <-time.After(feedRetryDelays[attempt]):
+			}
+		}
 	}
 	b, code, err := get(u)
 	if err != nil {
