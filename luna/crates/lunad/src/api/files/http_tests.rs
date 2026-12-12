@@ -3226,6 +3226,58 @@ fn a_rename_onto_a_private_sibling_capitals_variant_is_refused() {
     );
 }
 
+/// Renaming a top-level Trash entry through a VFAT short name must keep
+/// its generated prefix and retitle its restore origin: deriving the
+/// entry prefix and the metadata key from the request spelling misses
+/// the metadata stored under the long entry name, so the rename would
+/// succeed while the entry restores under its old name. The hard link
+/// stands in for the short name on this host, as in the tests above;
+/// the long entry it leaves behind is that stand-in only.
+#[test]
+fn a_trash_rename_through_a_short_name_keeps_its_restore_origin() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("docs")).unwrap();
+    std::fs::write(mount.path().join("docs/longname.txt"), b"note").unwrap();
+    crate::files::fsrules::force_rules_for_tests(
+        mount.path(),
+        crate::files::fsrules::FsRules::for_fs("vfat"),
+    );
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    let trashed = files::delete_to_trash(&conn, "photos", "docs/longname.txt").unwrap();
+    let entry = trashed.rsplit('/').next().unwrap().to_string();
+    let trash_dir_name = format!(
+        "{}-trash",
+        crate::drives::drive_db::prefix_for(mount.path()).unwrap()
+    );
+    let trash_root = mount.path().join(&trash_dir_name);
+    std::fs::hard_link(trash_root.join(&entry), trash_root.join("LONGNA~1.TXT")).unwrap();
+    assert_eq!(
+        files::trash_original_path(&conn, "photos", &trashed).unwrap(),
+        Some("docs/longname.txt".to_string()),
+        "the entry starts with its long stored name as its origin"
+    );
+
+    files::rename(&conn, "photos", ".luna-trash/LONGNA~1.TXT", "renamed.txt").unwrap();
+
+    let prefix = &entry[..entry.len() - "longname.txt".len()];
+    let dest_entry = format!("{prefix}renamed.txt");
+    assert_eq!(
+        std::fs::read(trash_root.join(&dest_entry)).unwrap(),
+        b"note",
+        "the entry kept its generated prefix under the new name"
+    );
+    assert!(
+        !trash_root.join("renamed.txt").exists(),
+        "no unprefixed entry was created from the short request spelling"
+    );
+    assert_eq!(
+        files::trash_original_path(&conn, "photos", &format!(".luna-trash/{dest_entry}")).unwrap(),
+        Some("docs/renamed.txt".to_string()),
+        "the restore origin retitled with the rename through the short name"
+    );
+}
+
 #[tokio::test]
 async fn summary_space_follows_view_grants() {
     let mount = tempfile::tempdir().unwrap();

@@ -8459,10 +8459,6 @@ pub fn rename(
         )));
     }
     // The trash root itself is the drive's own dir — it can't be renamed.
-    let top_entry = match trash_entry_parts(&rel) {
-        Some((entry, None)) => Some(entry.to_string()),
-        _ => None,
-    };
     if is_trash_rel(&rel) && trash_entry_parts(&rel).is_none() {
         return Err(FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -8485,6 +8481,15 @@ pub fn rename(
         .or_else(|| actual_logical_rel(&root, &rel))
         .or_else(|| resolve_stored_logical_following(&root, &rel))
         .unwrap_or_else(|| rel.clone());
+    // A top-level Trash entry's prefix and metadata key come from the
+    // stored source above, never the request spelling: through a kernel
+    // alias (a VFAT short name) the request entry is a different string,
+    // the metadata lookup under it misses, and the rename would succeed
+    // without preserving the entry's restore origin.
+    let top_entry = match trash_entry_parts(&stored_rel) {
+        Some((entry, None)) => Some(entry.to_string()),
+        _ => None,
+    };
     let stored_api_rel = if is_trash_api(&api_rel) {
         match stored_rel.split_once('/') {
             Some((_, rest)) => format!("{TRASH_API_ALIAS}/{rest}"),
