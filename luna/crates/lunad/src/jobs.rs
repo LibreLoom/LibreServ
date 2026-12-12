@@ -925,8 +925,15 @@ fn publish_staged_folder(
     // Under the destination lock, a private sibling whose logical name
     // folds onto the destination leaf refuses the publish: it sits on
     // disk under an opaque name, so the no-replace rename below cannot
-    // see the collision on a case-insensitive drive.
-    if private_fold_clash_for_dest(to_root, dest) {
+    // see the collision on a case-insensitive drive. A plain entry that
+    // claimed the logical name of a private destination while this job
+    // copied refuses it the same way: the rename targets the opaque
+    // disk name, so the physical rename cannot see that collision
+    // either, and publishing beside the plain entry would leave two
+    // entries answering to one logical name.
+    if private_fold_clash_for_dest(to_root, dest)
+        || plain_fold_clash_for_dest(to_root, dest, Some(staging))
+    {
         return Err(JobError::Conflict);
     }
     files::rename_noreplace(staging, dest).map_err(|e| {
@@ -1059,8 +1066,12 @@ fn install_dest_file_claimed(
     // Under the destination lock, a private sibling whose logical name
     // folds onto the destination leaf refuses the install: it sits on
     // disk under an opaque name, so the physical install below cannot
-    // see the collision on a case-insensitive drive.
-    if private_fold_clash_for_dest(to_root, dest) {
+    // see the collision on a case-insensitive drive. A plain entry that
+    // claimed the logical name of a private destination refuses it the
+    // same way, for the same reason (see `publish_staged_folder`).
+    if private_fold_clash_for_dest(to_root, dest)
+        || plain_fold_clash_for_dest(to_root, dest, Some(tmp))
+    {
         companions.discard();
         let _ = std::fs::remove_file(tmp);
         return Err(JobError::Conflict);
@@ -1808,10 +1819,20 @@ fn rename_paths_same_device(src: &Path, dest: &Path) -> bool {
 /// submitted through a kernel alias (a VFAT short name, another
 /// casing) retarget rows stored under the stored name.
 fn stored_real_source_path(root: &Path, prepared: &PreparedJob) -> String {
-    files::resolve_stored_logical(root, &prepared.from_real)
-        .or_else(|| files::actual_logical_rel(root, &prepared.from_real))
-        .or_else(|| files::resolve_stored_logical_following(root, &prepared.from_real))
-        .unwrap_or_else(|| prepared.from_real.clone())
+    stored_logical_rel(root, &prepared.from_real)
+}
+
+/// The stored logical form of a real path: resolved by identity first,
+/// then by listing, then by following to the stored spelling. Falls
+/// back to the submitted real path when the path resolves to none of
+/// these. Private rows key on stored spellings, so a path submitted
+/// through a kernel alias (a VFAT short name, another casing) must be
+/// translated this way before any registry lookup by parent.
+fn stored_logical_rel(root: &Path, real_rel: &str) -> String {
+    files::resolve_stored_logical(root, real_rel)
+        .or_else(|| files::actual_logical_rel(root, real_rel))
+        .or_else(|| files::resolve_stored_logical_following(root, real_rel))
+        .unwrap_or_else(|| real_rel.to_string())
 }
 
 /// The stored logical destination of a move: the destination entry's
@@ -1929,6 +1950,73 @@ fn private_fold_clash_for_dest(root: &Path, dest: &Path) -> bool {
     private_sibling_fold_clash(root, &logical, exclude.as_deref())
 }
 
+/// Whether a plain entry in the destination folder already holds the
+/// logical leaf `dest_rel` would publish, compared through the drive
+/// name fold. This is the mirror of [`private_sibling_fold_clash`]: a
+/// private entry publishing under an opaque disk name cannot see a
+/// plain entry that claimed its logical name while the job queued or
+/// copied, and the physical rename onto the opaque name would happily
+/// publish beside it, leaving two entries answering to one logical
+/// name. Luna-owned names (private disk names and internal temps) are
+/// not plain entries; private siblings are checked separately.
+/// `exclude_disk` spares one on-disk entry (the moving source itself,
+/// or a staging entry this job created) from counting as a clash: the
+/// match needs both its leaf name and its identity, so a different
+/// entry that merely shares the folder does not hide behind it.
+fn plain_logical_dest_clash(
+    root: &Path,
+    dest_parent: &Path,
+    dest_rel: &str,
+    exclude_disk: Option<&Path>,
+) -> bool {
+    let leaf = dest_rel.rsplit('/').next().unwrap_or(dest_rel);
+    if leaf.is_empty() {
+        return false;
+    }
+    let rules = files::fsrules::rules_at(root);
+    let folded = rules.name_key(leaf);
+    let exclude_leaf = exclude_disk
+        .and_then(|path| path.file_name())
+        .and_then(|name| name.to_str());
+    let exclude_identity = exclude_disk
+        .and_then(|path| std::fs::symlink_metadata(path).ok())
+        .map(|meta| files::entry_identity(&meta));
+    let Ok(entries) = std::fs::read_dir(dest_parent) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            return false;
+        };
+        if crate::drives::layout::Layout::is_luna_name(name) || files::is_internal_temp(name) {
+            return false;
+        }
+        if Some(name) == exclude_leaf
+            && exclude_identity.is_some_and(|expected| {
+                std::fs::symlink_metadata(entry.path())
+                    .map(|meta| files::entry_identity(&meta) == expected)
+                    .unwrap_or(false)
+            })
+        {
+            return false;
+        }
+        rules.name_key(name) == folded
+    })
+}
+
+/// [`plain_logical_dest_clash`] for publishing at disk path `dest`:
+/// the logical leaf the disk path maps to, in its parent folder.
+fn plain_fold_clash_for_dest(root: &Path, dest: &Path, exclude_disk: Option<&Path>) -> bool {
+    let Some(logical) = logical_dest_rel_for_disk(root, dest) else {
+        return false;
+    };
+    let Some(parent) = dest.parent() else {
+        return false;
+    };
+    plain_logical_dest_clash(root, parent, &logical, exclude_disk)
+}
+
 /// The real (non-API) form of a stored source path, for private rows:
 /// identical outside Trash, and inside Trash the API alias segment
 /// goes back to the real trash directory segment of the submitted
@@ -1957,6 +2045,20 @@ fn stored_api_source_path(root: &Path, prepared: &PreparedJob) -> String {
         }
     } else {
         stored_real
+    }
+}
+
+/// The API spelling of a stored real parent folder: identical outside
+/// Trash, and inside Trash the real trash directory segment goes back
+/// to the `.luna-trash` API alias segment of `rel`.
+fn stored_api_parent(rel: &str, stored_real: &str) -> String {
+    if files::is_trash_api(rel) {
+        match stored_real.split_once('/') {
+            Some((_, rest)) => format!("{}/{rest}", files::TRASH_API_ALIAS),
+            None => files::TRASH_API_ALIAS.to_string(),
+        }
+    } else {
+        stored_real.to_string()
     }
 }
 
@@ -2183,8 +2285,21 @@ fn run_job(
                 // sits on disk under an opaque name, so the physical
                 // rename below cannot see it. Recheck private siblings
                 // here, under the destination lock, through the drive
-                // name fold before publishing.
-                if private_sibling_fold_clash(&to_root, &stored_dest_rel, Some(&stored_real_from)) {
+                // name fold before publishing. A plain entry that
+                // claimed the logical name of a private destination
+                // while this job queued refuses it the same way: the
+                // rename targets the opaque disk name, so the physical
+                // rename cannot see that collision either.
+                if private_sibling_fold_clash(&to_root, &stored_dest_rel, Some(&stored_real_from))
+                    || dest.parent().is_some_and(|parent| {
+                        plain_logical_dest_clash(
+                            &to_root,
+                            parent,
+                            &stored_dest_rel,
+                            Some(&stored_source_disk),
+                        )
+                    })
+                {
                     let _ = db::set_job_state(
                         &conn,
                         &prepared.row.id,
@@ -2991,7 +3106,17 @@ fn copy_node(
             dest.to_path_buf()
         };
         let built = (|| -> Result<(), JobError> {
-            let private = crate::private::children_of(&ctx.src_root, &real_rel);
+            // Private rows key on the stored logical spelling of this
+            // folder, so a folder addressed through a kernel alias must
+            // be looked up under its stored name: the submitted spelling
+            // finds no rows, and the private children would be skipped
+            // as Luna-internal temps below. Child paths handed onward
+            // take the same stored spelling (in API form), so the
+            // grant rechecks and the jail resolver in the recursion
+            // find the same rows and entries.
+            let stored_parent = stored_logical_rel(&ctx.src_root, &real_rel);
+            let private = crate::private::children_of(&ctx.src_root, &stored_parent);
+            let child_parent = stored_api_parent(rel, &stored_parent);
             let mut entries: Vec<_> = std::fs::read_dir(&verified)
                 .map_err(JobError::Io)?
                 .collect::<Result<Vec<_>, _>>()
@@ -3011,7 +3136,7 @@ fn copy_node(
                 }
                 let name = item.map_or(disk, |i| i.name());
                 let child_src = entry.path();
-                let child_rel = crate::photos::photos_indexer::join_rel(rel, name);
+                let child_rel = crate::photos::photos_indexer::join_rel(&child_parent, name);
                 let child_dest_rel = crate::photos::photos_indexer::join_rel(dest_rel, name);
                 // A private item inside the tree lands as a private item. A copy
                 // leaves out what the caller can't reach; a move carries the
@@ -3274,10 +3399,19 @@ fn stage_form_companions(
     if !crate::api::forms::is_form_file(dest) {
         return Ok(staged);
     }
+    // Companion names derive from the form's stored file name, so a
+    // source addressed through a kernel alias (a VFAT short name whose
+    // leaf lacks the `.lunaform` suffix) must be resolved to its stored
+    // disk path first: deriving the answers database or the files
+    // folder from the short spelling finds neither, and recording the
+    // short spelling would also take a different publication lock at
+    // commit time than the form's writers take at the stored path.
+    let stored_src = files::stored_disk_path_for_validated(&ctx.src_root, src)
+        .unwrap_or_else(|| src.to_path_buf());
     // A move records the pair so the commit can re-snapshot this form
     // under its source publication lock before the source is trashed.
     if ctx.row.kind == "move" {
-        let pair = (src.to_path_buf(), final_dest_path(dest, st));
+        let pair = (stored_src.clone(), final_dest_path(dest, st));
         if !st.source_forms.contains(&pair) {
             st.source_forms.push(pair);
         }
@@ -3291,7 +3425,7 @@ fn stage_form_companions(
     // raw file into its tree, and the staged snapshot replaces that with
     // a consistent one when it publishes inside the tree.
     if let (Some(from_db), Some(to_db)) = (
-        crate::api::forms::responses_db_for(&ctx.src_root, src),
+        crate::api::forms::responses_db_for(&ctx.src_root, &stored_src),
         crate::api::forms::responses_db_for(&ctx.to_root, dest),
     ) && from_db.is_file()
     {
@@ -3306,7 +3440,7 @@ fn stage_form_companions(
         staged.db = Some((staged_db, to_db, identity));
     }
     let uploads = (|| -> Result<(), JobError> {
-        let Some(from_dir) = crate::api::forms::files_dir_for(&ctx.src_root, src) else {
+        let Some(from_dir) = crate::api::forms::files_dir_for(&ctx.src_root, &stored_src) else {
             return Ok(());
         };
         if !std::fs::symlink_metadata(&from_dir).is_ok_and(|m| m.is_dir()) {
@@ -6087,6 +6221,432 @@ mod rollback_tests {
         assert!(
             !root_a.join(&source_disk).exists(),
             "the copy-then-trash source is gone from its old entry"
+        );
+    }
+
+    /// A form copied through its VFAT short name stages its answers
+    /// and uploads and records the stored disk path for the commit:
+    /// companion names derive from the stored file name, so deriving
+    /// them from the short spelling (whose leaf lacks the form
+    /// suffix) found neither companion, and recording the short
+    /// spelling locked a different publication lock than the form's
+    /// writers take. The commit-time refresh then re-snapshots from
+    /// the recorded stored source. The hard link stands in for the
+    /// short name on this host, as in the alias tests above.
+    #[test]
+    fn a_form_copy_through_a_short_name_stages_and_refreshes_its_companions() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(crate::Db::new(
+            db::open(&dir.path().join("luna.db")).unwrap(),
+        ));
+        let src_root = dir.path().join("a");
+        let to_root = dir.path().join("b");
+        adopt_test_root(&src_root);
+        adopt_test_root(&to_root);
+        std::fs::create_dir_all(src_root.join("forms")).unwrap();
+        std::fs::create_dir_all(to_root.join("inbox")).unwrap();
+        let form = src_root.join("forms/surveyform.lunaform");
+        std::fs::write(&form, b"{}").unwrap();
+        let alias_src = src_root.join("forms/SURVEY~1.LUN");
+        std::fs::hard_link(&form, &alias_src).unwrap();
+        crate::files::fsrules::force_rules_for_tests(
+            &src_root,
+            crate::files::fsrules::FsRules::for_fs("vfat"),
+        );
+        let answers = crate::api::forms::responses_db_for(&src_root, &form).unwrap();
+        {
+            let conn = Connection::open(&answers).unwrap();
+            conn.execute("CREATE TABLE keep (x TEXT)", []).unwrap();
+        }
+        let uploads = crate::api::forms::files_dir_for(&src_root, &form).unwrap();
+        std::fs::create_dir_all(&uploads).unwrap();
+        std::fs::write(uploads.join("note.txt"), b"upload").unwrap();
+
+        let dest = to_root.join("inbox/surveyform.lunaform");
+        std::fs::write(&dest, b"{}").unwrap();
+        let row = JobRow {
+            id: "j-short-form".into(),
+            kind: "move".into(),
+            state: "running".into(),
+            from_drive: "a".into(),
+            from_path: "forms/SURVEY~1.LUN".into(),
+            to_drive: "b".into(),
+            to_path: "inbox".into(),
+            progress: 0,
+            total: 0,
+            error: String::new(),
+            user_id: "user-1".into(),
+            from_private: false,
+            to_private: false,
+        };
+        let ctx = CopyCtx {
+            db: &db,
+            row: &row,
+            src_root: src_root.clone(),
+            to_root: to_root.clone(),
+            to_prefix: None,
+        };
+        let cancel = AtomicBool::new(false);
+        let mut st = CopyState {
+            done: 0,
+            owned_dest: false,
+            owned_dest_identity: None,
+            final_dest: dest.clone(),
+            staging_root: None,
+            staging_identity: None,
+            dest_guard: None,
+            source_guard: None,
+            source_forms: Vec::new(),
+            form_guards: Vec::new(),
+            form_paths: Vec::new(),
+            created_private_ids: Vec::new(),
+            job_id: "j-short-form".to_string(),
+            total: 0,
+            cancel: &cancel,
+            form_companions: Vec::new(),
+            last_progress: std::time::Instant::now(),
+        };
+
+        let staged = stage_form_companions(&ctx, &alias_src, &dest, &mut st, false)
+            .expect("companions stage through the short name");
+        assert!(
+            staged.db.is_some(),
+            "the answers database stages through the short name"
+        );
+        assert!(
+            staged.uploads.is_some(),
+            "the uploads folder stages through the short name"
+        );
+        assert_eq!(st.source_forms.len(), 1);
+        assert!(
+            st.source_forms[0].0.ends_with("forms/surveyform.lunaform"),
+            "the recorded source is the stored disk path: {}",
+            st.source_forms[0].0.display()
+        );
+        assert_eq!(st.source_forms[0].1, dest);
+        staged.discard();
+
+        refresh_form_companions(&ctx, &mut st)
+            .expect("the commit-time refresh stages through the stored source");
+        let dest_answers = crate::api::forms::responses_db_for(&to_root, &dest).unwrap();
+        assert!(
+            dest_answers.is_file(),
+            "the refreshed answers database lands at the destination"
+        );
+        let dest_uploads = crate::api::forms::files_dir_for(&to_root, &dest).unwrap();
+        assert_eq!(
+            std::fs::read(dest_uploads.join("note.txt")).unwrap(),
+            b"upload",
+            "the refreshed uploads land at the destination"
+        );
+    }
+
+    /// A staged private folder must not publish beside a plain entry
+    /// that claimed its logical name while the job copied: the publish
+    /// targets the opaque disk name, so the physical rename cannot see
+    /// the plain entry, and both would answer to one logical name. The
+    /// publish rechecks the plain logical destination under the drive
+    /// lock and refuses, leaving the plain entry and the staging tree
+    /// untouched; once the plain entry goes away the same staging
+    /// tree publishes.
+    #[test]
+    fn a_staged_private_folder_refuses_a_plain_entry_that_claimed_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        adopt_test_root(&root);
+        crate::files::fsrules::force_rules_for_tests(
+            &root,
+            crate::files::fsrules::FsRules::for_fs("exfat"),
+        );
+        let db = Arc::new(crate::Db::new(
+            db::open(&dir.path().join("luna.db")).unwrap(),
+        ));
+        // The queued private folder: its row exists before its copy
+        // begins, its disk entry does not.
+        let id = crate::private::new_id();
+        crate::private::create_with_id(&root, "Mine", "alice", &id).unwrap();
+        let prefix = crate::private::prefix_of(&root).unwrap();
+        let dest = root.join(crate::private::disk_name(&prefix, &id));
+
+        // A plain entry claims the logical name while the job copies.
+        std::fs::create_dir(root.join("mine")).unwrap();
+        std::fs::write(root.join("mine/keep.txt"), b"plain").unwrap();
+
+        let (staging, identity) = create_staging_root(&root, &dest).unwrap();
+        std::fs::write(staging.join("copied.txt"), b"copied").unwrap();
+        let refused = publish_staged_folder(
+            &db,
+            "a",
+            None,
+            &staging,
+            identity,
+            &dest,
+            &root,
+            &AtomicBool::new(false),
+            &[],
+            None,
+        );
+        assert!(
+            matches!(refused, Err(JobError::Conflict)),
+            "publishing beside the plain entry refuses: {refused:?}"
+        );
+        assert!(staging.exists(), "the staging tree survives the refusal");
+        assert!(!dest.exists(), "the opaque private folder never published");
+        assert_eq!(
+            std::fs::read(root.join("mine/keep.txt")).unwrap(),
+            b"plain",
+            "the plain entry is untouched"
+        );
+
+        std::fs::remove_dir_all(root.join("mine")).unwrap();
+        let (published, drive_guard, _source_guard, publication_guards) = publish_staged_folder(
+            &db,
+            "a",
+            None,
+            &staging,
+            identity,
+            &dest,
+            &root,
+            &AtomicBool::new(false),
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(published, identity, "the rename preserves the identity");
+        drop(drive_guard);
+        drop(publication_guards);
+        assert_eq!(
+            std::fs::read(dest.join("copied.txt")).unwrap(),
+            b"copied",
+            "with the name free the private folder publishes whole"
+        );
+    }
+
+    /// A same-filesystem rename of a private folder must not publish
+    /// beside a plain entry that claimed its logical destination name
+    /// while the job queued: the rename targets the opaque disk name,
+    /// so only a recheck of the plain logical destination under the
+    /// drive lock refuses it before the rename.
+    #[test]
+    fn a_private_rename_refuses_a_plain_entry_that_claimed_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        adopt_test_root(&root);
+        std::fs::create_dir_all(root.join("inbox")).unwrap();
+        crate::files::fsrules::force_rules_for_tests(
+            &root,
+            crate::files::fsrules::FsRules::for_fs("exfat"),
+        );
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        db::upsert_drive(
+            &conn,
+            "a",
+            "A",
+            "as_is",
+            "exfat",
+            "sda",
+            root.to_str().unwrap(),
+        )
+        .unwrap();
+        db::insert_user(&conn, "user-1", "user-1", "user-1", "hash", "admin").unwrap();
+        files::mkdir_as(&conn, "a", "Mine", Some("alice")).unwrap();
+        let source_disk = crate::private::disk_leaf(&root, "Mine").unwrap();
+        db::insert_job(
+            &conn, "job-1", "move", "a", "Mine", "a", "inbox", 0, "user-1",
+        )
+        .unwrap();
+        let db = Arc::new(crate::Db::new(conn));
+        let prepared = PreparedJob {
+            row: JobRow {
+                id: "job-1".into(),
+                kind: "move".into(),
+                state: "running".into(),
+                from_drive: "a".into(),
+                from_path: "Mine".into(),
+                to_drive: "a".into(),
+                to_path: "inbox".into(),
+                progress: 0,
+                total: 0,
+                error: String::new(),
+                user_id: "user-1".into(),
+                from_private: false,
+                to_private: false,
+            },
+            src: root.join(&source_disk),
+            dest: root.join("inbox").join(&source_disk),
+            total: 0,
+            from_real: "Mine".into(),
+            dest_rel: "inbox/Mine".into(),
+            private_root: None,
+        };
+
+        // The plain entry claims the destination name after prepare
+        // captured it, while the job sat in the queue.
+        std::fs::create_dir(root.join("inbox/mine")).unwrap();
+        std::fs::write(root.join("inbox/mine/keep.txt"), b"plain").unwrap();
+
+        run_job(
+            db.clone(),
+            PhotosIndexer::start(),
+            prepared,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let conn = db.lock().unwrap();
+        let done = db::get_job(&conn, "job-1").unwrap().unwrap();
+        assert_eq!(done.state, "error", "{}", done.error);
+        assert_eq!(
+            done.error, "A file or folder with this name is already there.",
+            "the plain entry refuses the private rename"
+        );
+        drop(conn);
+        assert!(
+            root.join(&source_disk).is_dir(),
+            "the private source stayed put"
+        );
+        assert!(
+            !root.join("inbox").join(&source_disk).exists(),
+            "no opaque folder was published beside the plain entry"
+        );
+        assert_eq!(
+            std::fs::read(root.join("inbox/mine/keep.txt")).unwrap(),
+            b"plain",
+            "the plain entry is untouched"
+        );
+    }
+
+    /// A folder copy submitted through a kernel alias must find its
+    /// private children under the stored folder name: private rows
+    /// key on the stored spelling, so looking the children up under
+    /// the submitted alias missed every row and the traversal skipped
+    /// the opaque disk entries as Luna-internal temps, even for a
+    /// caller who can read them. The symlink stands in for the folder
+    /// short name on this host, as in the alias tests above, and the
+    /// source path handed to the copy is the stored folder the alias
+    /// resolves to.
+    #[test]
+    fn a_folder_copy_through_an_alias_copies_its_private_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let root_a = dir.path().join("a-drive");
+        let root_b = dir.path().join("b-drive");
+        adopt_test_root(&root_a);
+        adopt_test_root(&root_b);
+        std::fs::create_dir_all(root_a.join("longfoldername")).unwrap();
+        std::os::unix::fs::symlink(root_a.join("longfoldername"), root_a.join("LONGFO~1")).unwrap();
+        std::fs::create_dir_all(root_b.join("inbox")).unwrap();
+        crate::files::fsrules::force_rules_for_tests(
+            &root_a,
+            crate::files::fsrules::FsRules::for_fs("vfat"),
+        );
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        db::upsert_drive(
+            &conn,
+            "a",
+            "A",
+            "as_is",
+            "vfat",
+            "sda",
+            root_a.to_str().unwrap(),
+        )
+        .unwrap();
+        db::upsert_drive(
+            &conn,
+            "b",
+            "B",
+            "as_is",
+            "vfat",
+            "sdb",
+            root_b.to_str().unwrap(),
+        )
+        .unwrap();
+        db::insert_user(&conn, "user-1", "user-1", "user-1", "hash", "admin").unwrap();
+        files::mkdir_as(&conn, "a", "longfoldername/Mine", Some("alice")).unwrap();
+        let mine_disk = crate::private::disk_leaf(&root_a, "longfoldername/Mine").unwrap();
+        std::fs::write(
+            root_a
+                .join("longfoldername")
+                .join(&mine_disk)
+                .join("inner.txt"),
+            b"inner",
+        )
+        .unwrap();
+        std::fs::write(root_a.join("longfoldername/plain.txt"), b"plain").unwrap();
+        let db = Arc::new(crate::Db::new(conn));
+
+        let row = JobRow {
+            id: "job-1".into(),
+            kind: "copy".into(),
+            state: "running".into(),
+            from_drive: "a".into(),
+            from_path: "LONGFO~1".into(),
+            to_drive: "b".into(),
+            to_path: "inbox".into(),
+            progress: 0,
+            total: 0,
+            error: String::new(),
+            user_id: "user-1".into(),
+            from_private: false,
+            to_private: false,
+        };
+        let ctx = CopyCtx {
+            db: &db,
+            row: &row,
+            src_root: root_a.clone(),
+            to_root: root_b.clone(),
+            to_prefix: crate::private::prefix_of(&root_b),
+        };
+        let cancel = AtomicBool::new(false);
+        let mut st = CopyState {
+            done: 0,
+            owned_dest: false,
+            owned_dest_identity: None,
+            final_dest: root_b.join("inbox/longfoldername"),
+            staging_root: None,
+            staging_identity: None,
+            dest_guard: None,
+            source_guard: None,
+            source_forms: Vec::new(),
+            form_guards: Vec::new(),
+            form_paths: Vec::new(),
+            created_private_ids: Vec::new(),
+            job_id: "job-1".to_string(),
+            total: 0,
+            cancel: &cancel,
+            form_companions: Vec::new(),
+            last_progress: std::time::Instant::now(),
+        };
+
+        copy_node(
+            &ctx,
+            &root_a.join("longfoldername"),
+            "LONGFO~1",
+            &root_b.join("inbox/longfoldername"),
+            "inbox/longfoldername",
+            &mut st,
+        )
+        .expect("the folder copies through its alias");
+
+        assert_eq!(
+            std::fs::read(root_b.join("inbox/longfoldername/plain.txt")).unwrap(),
+            b"plain",
+            "the plain child copied"
+        );
+        assert_eq!(
+            crate::private::item_at(&root_b, "inbox/longfoldername/Mine").map(|i| i.owner),
+            Some("user-1".to_string()),
+            "the private child landed as a private item for the copier"
+        );
+        let copied_disk = crate::private::disk_leaf(&root_b, "inbox/longfoldername/Mine").unwrap();
+        assert_eq!(
+            std::fs::read(
+                root_b
+                    .join("inbox/longfoldername")
+                    .join(copied_disk)
+                    .join("inner.txt")
+            )
+            .unwrap(),
+            b"inner",
+            "the private child contents copied through the alias"
         );
     }
 }
