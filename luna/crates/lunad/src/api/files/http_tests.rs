@@ -3226,6 +3226,54 @@ fn a_rename_onto_a_private_sibling_capitals_variant_is_refused() {
     );
 }
 
+/// A rename whose new leaf would generate a VFAT short alias
+/// answering to a private sibling's logical name must refuse
+/// after the rename lands and return the file to its source: the
+/// folded-name preflight compares listed names only and cannot
+/// see the alias the kernel assigns at rename. The hard link in
+/// the destination folder to the source entry stands in for that
+/// alias entry on this host, as in the alias tests above, so a
+/// raw lookup of the sibling's logical name in the folder
+/// resolves to the renamed entry.
+#[test]
+fn a_rename_whose_generated_alias_answers_to_a_private_name_is_returned() {
+    let mount = tempfile::tempdir().unwrap();
+    crate::files::fsrules::force_rules_for_tests(
+        mount.path(),
+        crate::files::fsrules::FsRules::for_fs("vfat"),
+    );
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    files::mkdir_as(&conn, "photos", "LONGPL~1.TXT", Some("alice")).unwrap();
+    files::create(&conn, "photos", "note.txt").unwrap();
+    std::fs::write(mount.path().join("note.txt"), b"note").unwrap();
+    std::fs::hard_link(
+        mount.path().join("note.txt"),
+        mount.path().join("LONGPL~1.TXT"),
+    )
+    .unwrap();
+
+    let result = files::rename(&conn, "photos", "note.txt", "longplainname.txt");
+    assert!(
+        result.is_err(),
+        "the generated alias answering to the private sibling refuses: {result:?}"
+    );
+    assert_eq!(
+        std::fs::read(mount.path().join("note.txt")).unwrap(),
+        b"note",
+        "the file was returned to its source path"
+    );
+    assert!(
+        !mount.path().join("longplainname.txt").exists(),
+        "no entry was left under the clashing new name"
+    );
+    assert_eq!(
+        crate::private::item_at(mount.path(), "LONGPL~1.TXT").map(|i| i.owner),
+        Some("alice".to_string()),
+        "the private sibling is untouched"
+    );
+}
+
 /// Renaming a top-level Trash entry through a VFAT short name must keep
 /// its generated prefix and retitle its restore origin: deriving the
 /// entry prefix and the metadata key from the request spelling misses

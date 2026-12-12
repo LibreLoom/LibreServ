@@ -845,6 +845,125 @@ fn take_test_copy_open_swap(validated: &Path) -> Option<PathBuf> {
         .remove(validated)
 }
 
+/// Open the directory at `path` and refuse it unless the opened
+/// handle itself identifies the validated entry. Opening first and
+/// checking the handle (instead of stat-ing the pathname and then
+/// reopening it for `read_dir`) means a replacement swapped in
+/// between the validation in `copy_node` and this open is refused,
+/// and a replacement swapped in after this open cannot change which
+/// directory the enumeration below reads: the handle keeps naming
+/// the validated inode.
+fn open_validated_dir_handle(
+    path: &Path,
+    expected_identity: (u64, u64),
+) -> Result<std::fs::File, JobError> {
+    let file = std::fs::File::open(path).map_err(JobError::Io)?;
+    let is_dir = file.metadata().map(|meta| meta.is_dir()).unwrap_or(false);
+    if !is_dir || identity_of_open_file(&file) != Some(expected_identity) {
+        return Err(jail_err(luna_core::path::PathError::Escape));
+    }
+    Ok(file)
+}
+
+/// List the names in the directory `dir` already holds open, through
+/// a duplicate descriptor (`fdopendir`), never by looking the
+/// pathname up again. A directory replaced at its pathname after
+/// `dir` was opened still lists the validated directory's names.
+fn read_dir_names_through_handle(dir: &std::fs::File) -> Result<Vec<std::ffi::OsString>, JobError> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: `dup` returns a second descriptor for the same
+    // directory; `fdopendir` below takes ownership of that duplicate
+    // only, and `dir` stays open throughout.
+    let dup_fd = unsafe { libc::dup(dir.as_raw_fd()) };
+    if dup_fd < 0 {
+        return Err(JobError::Io(std::io::Error::last_os_error()));
+    }
+    // SAFETY: `fdopendir` takes ownership of `dup_fd`; `closedir`
+    // below releases it.
+    let dirp = unsafe { libc::fdopendir(dup_fd) };
+    if dirp.is_null() {
+        // SAFETY: `dup_fd` is still ours when `fdopendir` fails.
+        unsafe { libc::close(dup_fd) };
+        return Err(JobError::Io(std::io::Error::last_os_error()));
+    }
+    let mut names: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        // SAFETY: `dirp` is a live directory stream until closed.
+        let ent = unsafe { libc::readdir(dirp) };
+        if ent.is_null() {
+            break;
+        }
+        // SAFETY: the entry belongs to the stream and stays valid
+        // until the next `readdir` or `closedir`; its name bytes are
+        // copied out here.
+        let child = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) };
+        let bytes = child.to_bytes();
+        if bytes == b"." || bytes == b".." {
+            continue;
+        }
+        names.push(std::ffi::OsStr::from_bytes(bytes).to_os_string());
+    }
+    unsafe { libc::closedir(dirp) };
+    Ok(names)
+}
+
+/// Test-only one-shot swap for the folder-enumeration race:
+/// registered by the stored source directory path, taken in
+/// `copy_node` just before it opens that directory to list it. The
+/// swap replaces the validated directory at its path with a
+/// replacement directory built elsewhere, so the open that follows
+/// sees the replacement exactly where validation found the original.
+#[cfg(test)]
+static TEST_COPY_DIR_SWAPS: std::sync::LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(test)]
+fn register_test_copy_dir_swap(validated: &Path, replacement: &Path) {
+    TEST_COPY_DIR_SWAPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(validated.to_path_buf(), replacement.to_path_buf());
+}
+
+#[cfg(test)]
+fn take_test_copy_dir_swap(path: &Path) -> Option<PathBuf> {
+    let mut swaps = TEST_COPY_DIR_SWAPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(replacement) = swaps.remove(path) {
+        return Some(replacement);
+    }
+    let canonical = std::fs::canonicalize(path).ok()?;
+    swaps.remove(&canonical)
+}
+
+/// Test-only one-shot swap for the copy-then-move commit race:
+/// registered by job id, taken in `run_job` at the cleanup boundary,
+/// after the copy has published and just before the source identity
+/// is rechecked. The swap replaces the copied source entry with a
+/// replacement built elsewhere, standing in for a source changed
+/// after the copy took its snapshot.
+#[cfg(test)]
+static TEST_COPY_COMMIT_SWAPS: std::sync::LazyLock<Mutex<HashMap<String, PathBuf>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(test)]
+fn register_test_copy_commit_swap(job_id: &str, replacement: &Path) {
+    TEST_COPY_COMMIT_SWAPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(job_id.to_string(), replacement.to_path_buf());
+}
+
+#[cfg(test)]
+fn take_test_copy_commit_swap(job_id: &str) -> Option<PathBuf> {
+    TEST_COPY_COMMIT_SWAPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(job_id)
+}
+
 /// A unique Luna temp path in `target`'s folder, for staging one form
 /// companion beside its final path without writing to that path yet.
 fn staged_companion_path(root: &Path, target: &Path) -> Result<PathBuf, JobError> {
@@ -2298,6 +2417,65 @@ fn published_dest_parent_clash(root: &Path, dest: &Path) -> bool {
         })
 }
 
+/// Whether a form companion just renamed to `dest` now makes a name
+/// in its parent folder answer to the wrong entry. This is
+/// [`published_dest_parent_clash`] for companion destinations: the
+/// destination-alias check for the document itself runs before any
+/// companion is published, so it cannot see a clash the companion
+/// renames introduce afterwards - the kernel assigns a generated
+/// VFAT short alias when an answers database or uploads folder
+/// lands at its new long Luna-owned name, and that alias answering
+/// to a private sibling's logical name in the destination folder
+/// would leave two entries answering to one logical name while the
+/// move goes on to commit. Companion destinations are Luna-owned
+/// disk names rather than logical names, so the check compares the
+/// companion's own disk leaf and every private sibling's logical
+/// name, each looked up raw in the parent folder, by identity with
+/// the companion entry. Callers roll the recorded companion
+/// renames back on a clash, under the same drive locks.
+fn published_companion_parent_clash(root: &Path, dest: &Path) -> bool {
+    let Some(parent) = dest.parent() else {
+        return false;
+    };
+    let Ok(dest_meta) = std::fs::symlink_metadata(dest) else {
+        return false;
+    };
+    let dest_identity = files::entry_identity(&dest_meta);
+    let Some(disk_leaf) = dest.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    // The companion's own disk name must resolve to the companion
+    // itself, never to a different entry answering to that name.
+    if let Ok(raw_meta) = std::fs::symlink_metadata(parent.join(disk_leaf))
+        && files::entry_identity(&raw_meta) != dest_identity
+    {
+        return true;
+    }
+    let stored_parent = files::stored_disk_path_for_validated(
+        root,
+        &parent
+            .canonicalize()
+            .unwrap_or_else(|_| parent.to_path_buf()),
+    )
+    .unwrap_or_else(|| parent.to_path_buf());
+    let Some(logical_parent) = files::logical_rel_for_stored_disk(root, &stored_parent) else {
+        return false;
+    };
+    // No private sibling's logical name may resolve to the
+    // companion (the companion's generated alias answering to the
+    // sibling's logical name). A companion is never itself a
+    // private item, so no sibling is excluded here; when the
+    // document at this destination is private, its own row is in
+    // this set and a companion alias answering to its logical name
+    // clashes the same way.
+    crate::private::children_of(root, &logical_parent)
+        .values()
+        .any(|item| {
+            std::fs::symlink_metadata(parent.join(item.name()))
+                .is_ok_and(|meta| files::entry_identity(&meta) == dest_identity)
+        })
+}
+
 /// The real (non-API) form of a stored source path, for private rows:
 /// identical outside Trash, and inside Trash the API alias segment
 /// goes back to the real trash directory segment of the submitted
@@ -2687,7 +2865,20 @@ fn run_job(
                             // any grant row moves; the error propagates instead of
                             // being logged and forgotten while the job reports
                             // done with answers or uploads left at the source.
-                            let companion_error = companion_result.err();
+                            // The same stop applies when a companion rename
+                            // that landed introduces an alias clash the
+                            // document check above could not see (see
+                            // `published_companion_parent_clash`): the
+                            // recorded companion destinations are checked
+                            // here, before any grant row moves, and the
+                            // rollback below returns exactly those recorded
+                            // companions and then the document itself.
+                            let companion_error = companion_result.err().or_else(|| {
+                                let clash = moved_companions.iter().any(|(dest_companion, _)| {
+                                    published_companion_parent_clash(&to_root, dest_companion)
+                                }) || published_dest_parent_clash(&to_root, &dest);
+                                clash.then_some(JobError::Conflict)
+                            });
                             let grant_attempted = companion_error.is_none();
                             // The grant retarget runs under its savepoint (see
                             // `repath_move_grants`): on any error its central
@@ -3025,6 +3216,41 @@ fn run_job(
             // check and the commit while this guard is held.
             recheck_job_caps_for(&conn, &prepared.row, &prepared.row.from_path)?;
             refuse_staged_move(&conn, &prepared)?;
+            // The permission recheck above says nothing about which
+            // entry now stands at the source: the copy published
+            // whatever it read, and if the source changed after the
+            // copy took its snapshot, committing here would retarget
+            // the grants to that copy and then trash or purge the
+            // different entry now at the source path. Require the
+            // pinned identity captured at preparation - the submitted
+            // leaf checked without following it, and the resolved
+            // source identifying that same entry - at this cleanup
+            // boundary, before any grant moves and before the source
+            // cleanup below. A mismatch returns here, so the normal
+            // rollback removes the destination copy and leaves the
+            // source entry exactly as it stands.
+            #[cfg(test)]
+            if let Some(replacement) = take_test_copy_commit_swap(&prepared.row.id) {
+                if std::fs::symlink_metadata(&prepared.src)
+                    .map(|meta| meta.is_dir())
+                    .unwrap_or(false)
+                {
+                    std::fs::remove_dir_all(&prepared.src)
+                        .expect("test swap removes the copied source directory");
+                } else {
+                    let _ = std::fs::remove_file(&prepared.src);
+                }
+                std::fs::rename(&replacement, &prepared.src)
+                    .expect("test swap installs the replacement source");
+            }
+            if let Some(expected_identity) = prepared.expected_src_identity() {
+                validate_submitted_source(
+                    &ctx.src_root,
+                    &prepared.from_real,
+                    &prepared.src,
+                    expected_identity,
+                )?;
+            }
             // Retarget the subject rows to the destination BEFORE trashing
             // the source — delete_to_trash revokes whatever still points at
             // the old path, so shares must already live at the new one.
@@ -3509,17 +3735,35 @@ fn copy_node(
             let stored_disk_parent =
                 files::stored_disk_path_for_validated(&ctx.src_root, &verified)
                     .unwrap_or_else(|| verified.clone());
-            let mut entries: Vec<_> = std::fs::read_dir(&stored_disk_parent)
-                .map_err(JobError::Io)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(JobError::Io)?;
-            entries.sort_by_key(|e| e.file_name());
+            // Enumerate through a handle opened on the validated
+            // directory itself, never by reopening the pathname:
+            // the identity check above pinned one directory entry,
+            // and a replacement swapped in at the stored pathname
+            // between that check and a pathname `read_dir` would
+            // otherwise hand this loop the replacement's children,
+            // which the per-child checks below then bless against
+            // the same replacement. The opened handle must identify
+            // the validated entry, the listing is read through a
+            // duplicate of that handle, and each child source below
+            // is reached through the same handle while it stays
+            // open, so a later pathname swap is caught by the
+            // child's own verified-identity check instead of being
+            // copied as this folder's tree.
+            #[cfg(test)]
+            if let Some(replacement) = take_test_copy_dir_swap(&stored_disk_parent) {
+                std::fs::remove_dir_all(&stored_disk_parent)
+                    .expect("test swap removes the validated directory");
+                std::fs::rename(&replacement, &stored_disk_parent)
+                    .expect("test swap installs the replacement directory");
+            }
+            let dir_handle = open_validated_dir_handle(&stored_disk_parent, src_identity)?;
+            let mut file_names = read_dir_names_through_handle(&dir_handle)?;
+            file_names.sort();
             // On-disk name to logical name for each private child
             // landing in this folder, for the staged-directory check
             // after the loop below.
             let mut dest_private_logical: HashMap<String, String> = HashMap::new();
-            for entry in entries {
-                let file_name = entry.file_name();
+            for file_name in file_names {
                 // Skip Luna-internal names (`.luna-<uuid>-*`, `.part` temps) and
                 // non-UTF-8 names the API can never address - a copy must not
                 // sweep bookkeeping or half-uploaded bytes into the destination.
@@ -3531,7 +3775,17 @@ fn copy_node(
                     continue;
                 }
                 let name = item.map_or(disk, |i| i.name());
-                let child_src = stored_disk_parent.join(disk);
+                // Reach the child through the validated directory
+                // handle held above, not through its pathname: the
+                // recursion stats this path for the child's identity
+                // and then compares it with the jailed resolution,
+                // so a pathname swap after the listing can only
+                // mismatch and refuse, never supply a replacement
+                // child that both sides agree on.
+                let child_src = {
+                    use std::os::unix::io::AsRawFd as _;
+                    PathBuf::from(format!("/proc/self/fd/{}/{}", dir_handle.as_raw_fd(), disk))
+                };
                 let child_rel = crate::photos::photos_indexer::join_rel(&child_parent, name);
                 let child_dest_rel = crate::photos::photos_indexer::join_rel(dest_rel, name);
                 // A private item inside the tree lands as a private item. A copy
@@ -7792,6 +8046,384 @@ mod rollback_tests {
             !root.join("inbox/longplainname.txt").exists(),
             "no destination was published under the clashing alias"
         );
+    }
+
+    /// A folder copy whose validated source directory is replaced
+    /// at the same path between validation and enumeration must
+    /// refuse instead of publishing the replacement tree: the
+    /// enumeration opens a handle on the stored directory and
+    /// requires it to identify the validated entry. The test swap
+    /// hook lands the replacement directory (already a different
+    /// entry) at the stored path in exactly that window.
+    #[test]
+    fn a_folder_copy_refuses_a_directory_swapped_in_before_enumeration() {
+        let dir = tempfile::tempdir().unwrap();
+        let root_a = dir.path().join("a-drive");
+        let root_b = dir.path().join("b-drive");
+        adopt_test_root(&root_a);
+        adopt_test_root(&root_b);
+        std::fs::create_dir_all(root_b.join("inbox")).unwrap();
+        std::fs::create_dir_all(root_a.join("source-folder")).unwrap();
+        std::fs::write(root_a.join("source-folder/original.txt"), b"original").unwrap();
+        std::fs::create_dir_all(root_a.join("replacement-folder")).unwrap();
+        std::fs::write(
+            root_a.join("replacement-folder/replacement.txt"),
+            b"replacement",
+        )
+        .unwrap();
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        db::upsert_drive(
+            &conn,
+            "a",
+            "A",
+            "as_is",
+            "ext4",
+            "sda",
+            root_a.to_str().unwrap(),
+        )
+        .unwrap();
+        db::upsert_drive(
+            &conn,
+            "b",
+            "B",
+            "as_is",
+            "ext4",
+            "sdb",
+            root_b.to_str().unwrap(),
+        )
+        .unwrap();
+        db::insert_user(&conn, "user-1", "user-1", "user-1", "hash", "admin").unwrap();
+        let db = Arc::new(crate::Db::new(conn));
+        let _pinned_source = files::nofollow_leaf_handle(&root_a, "source-folder")
+            .unwrap()
+            .unwrap();
+        let row = JobRow {
+            id: "job-1".into(),
+            kind: "copy".into(),
+            state: "running".into(),
+            from_drive: "a".into(),
+            from_path: "source-folder".into(),
+            to_drive: "b".into(),
+            to_path: "inbox".into(),
+            progress: 0,
+            total: 0,
+            error: String::new(),
+            user_id: "user-1".into(),
+            from_private: false,
+            to_private: false,
+        };
+        let ctx = CopyCtx {
+            db: &db,
+            row: &row,
+            src_identity: Some(_pinned_source.identity()),
+            src_root: root_a.clone(),
+            to_root: root_b.clone(),
+            to_prefix: crate::private::prefix_of(&root_b),
+        };
+        let cancel = AtomicBool::new(false);
+        let mut st = CopyState {
+            done: 0,
+            owned_dest: false,
+            owned_dest_identity: None,
+            final_dest: root_b.join("inbox/source-folder"),
+            staging_root: None,
+            staging_identity: None,
+            dest_guard: None,
+            source_guard: None,
+            source_forms: Vec::new(),
+            form_guards: Vec::new(),
+            form_paths: Vec::new(),
+            created_private_ids: Vec::new(),
+            job_id: "job-1".to_string(),
+            total: 0,
+            cancel: &cancel,
+            form_companions: Vec::new(),
+            last_progress: std::time::Instant::now(),
+        };
+        let dest = root_b.join("inbox/source-folder");
+        register_test_copy_dir_swap(
+            &std::fs::canonicalize(root_a.join("source-folder")).unwrap(),
+            &root_a.join("replacement-folder"),
+        );
+
+        let result = copy_node(
+            &ctx,
+            &root_a.join("source-folder"),
+            "source-folder",
+            &dest,
+            "inbox/source-folder",
+            &mut st,
+        );
+
+        assert_eq!(
+            std::fs::read(root_a.join("source-folder/replacement.txt")).unwrap(),
+            b"replacement",
+            "the swap landed at the stored path before the open"
+        );
+        assert!(
+            matches!(result, Err(JobError::Files(FilesError::Path(_)))),
+            "the opened replacement directory refuses the copy: {result:?}"
+        );
+        assert!(!dest.exists(), "nothing was published for the replacement");
+    }
+
+    /// A copy-then-trash move whose source is replaced after the
+    /// copy published must refuse at the cleanup boundary, before
+    /// any grant retargets and before the source cleanup: the
+    /// submitted leaf and the resolved source must still identify
+    /// the pinned entry preparation captured. The test swap hook
+    /// lands the replacement directory at the source in exactly
+    /// that window. The destination copy rolls back, the grant
+    /// stays at the source path, and the replacement entry is
+    /// left standing where it was put - neither trashed nor
+    /// purged for a copy it was never part of.
+    #[test]
+    fn a_copy_then_trash_move_refuses_a_source_swapped_in_after_the_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root_a = dir.path().join("a-drive");
+        let root_b = dir.path().join("b-drive");
+        adopt_test_root(&root_a);
+        adopt_test_root(&root_b);
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        db::upsert_drive(
+            &conn,
+            "a",
+            "A",
+            "as_is",
+            "ext4",
+            "sda",
+            root_a.to_str().unwrap(),
+        )
+        .unwrap();
+        db::upsert_drive(
+            &conn,
+            "b",
+            "B",
+            "as_is",
+            "ext4",
+            "sdb",
+            root_b.to_str().unwrap(),
+        )
+        .unwrap();
+        db::insert_user(&conn, "user-1", "user-1", "user-1", "hash", "admin").unwrap();
+        files::mkdir_as(&conn, "a", "Mine", Some("alice")).unwrap();
+        let source_disk = crate::private::disk_leaf(&root_a, "Mine").unwrap();
+        std::fs::write(root_a.join(&source_disk).join("inner.txt"), b"inner").unwrap();
+        std::fs::create_dir_all(root_a.join("replacement-folder")).unwrap();
+        std::fs::write(
+            root_a.join("replacement-folder/replacement.txt"),
+            b"replacement",
+        )
+        .unwrap();
+        db::insert_access_member(
+            &conn,
+            &db::AccessMemberRow {
+                id: "m1".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "a".into(),
+                path: "Mine".into(),
+                album_id: String::new(),
+                user_id: "user-1".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+        db::insert_job(&conn, "job-1", "move", "a", "Mine", "b", "", 0, "user-1").unwrap();
+        let db = Arc::new(crate::Db::new(conn));
+        let new_id = crate::private::new_id();
+        let prefix_b = crate::private::prefix_of(&root_b).unwrap();
+        let dest = root_b.join(crate::private::disk_name(&prefix_b, &new_id));
+        let prepared = PreparedJob {
+            row: JobRow {
+                id: "job-1".into(),
+                kind: "move".into(),
+                state: "running".into(),
+                from_drive: "a".into(),
+                from_path: "Mine".into(),
+                to_drive: "b".into(),
+                to_path: String::new(),
+                progress: 0,
+                total: 0,
+                error: String::new(),
+                user_id: "user-1".into(),
+                from_private: false,
+                to_private: false,
+            },
+            src: root_a.join(&source_disk),
+            src_identity: files::nofollow_leaf_handle(&root_a, &source_disk)
+                .unwrap()
+                .map(Arc::new),
+            dest: dest.clone(),
+            total: 0,
+            from_real: "Mine".into(),
+            dest_rel: "Mine".into(),
+            private_root: Some(("alice".into(), new_id)),
+        };
+        register_test_copy_commit_swap("job-1", &root_a.join("replacement-folder"));
+
+        run_job(
+            db.clone(),
+            PhotosIndexer::start(),
+            prepared,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let conn = db.lock().unwrap();
+        let done = db::get_job(&conn, "job-1").unwrap().unwrap();
+        assert_eq!(done.state, "error", "{}", done.error);
+        let member = db::get_access_member(&conn, "m1").unwrap().unwrap();
+        assert_eq!(
+            (member.drive_id.as_str(), member.path.as_str()),
+            ("a", "Mine"),
+            "the grant was not retargeted to the rolled-back copy"
+        );
+        drop(conn);
+        assert_eq!(
+            std::fs::read(root_a.join(&source_disk).join("replacement.txt")).unwrap(),
+            b"replacement",
+            "the replacement source was neither trashed nor purged"
+        );
+        assert!(!dest.exists(), "the destination copy was rolled back");
+        assert!(
+            crate::private::item_at(&root_b, "Mine").is_none(),
+            "no private destination row was left behind"
+        );
+    }
+
+    /// A same-filesystem form move whose companion rename
+    /// introduces an alias clash rolls every recorded companion
+    /// and the document back before any grant moves: the hard
+    /// link in the destination folder to the source answers
+    /// database stands in for the alias entry the kernel assigns
+    /// when the companion lands at its new long name, so a raw
+    /// lookup of the private sibling's logical name in that
+    /// folder resolves to the moved companion entry.
+    #[test]
+    fn a_same_filesystem_form_move_rolls_back_when_a_companion_alias_clashes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        adopt_test_root(&root);
+        std::fs::create_dir_all(root.join("inbox")).unwrap();
+        std::fs::write(root.join("longformname.lunaform"), b"{}").unwrap();
+        let src_db =
+            crate::api::forms::responses_db_for(&root, &root.join("longformname.lunaform"))
+                .unwrap();
+        std::fs::write(&src_db, b"answers").unwrap();
+        let dest_db =
+            crate::api::forms::responses_db_for(&root, &root.join("inbox/longformname.lunaform"))
+                .unwrap();
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        db::upsert_drive(
+            &conn,
+            "a",
+            "A",
+            "as_is",
+            "ext4",
+            "sda",
+            root.to_str().unwrap(),
+        )
+        .unwrap();
+        db::insert_user(&conn, "user-1", "user-1", "user-1", "hash", "admin").unwrap();
+        db::insert_job(
+            &conn,
+            "job-1",
+            "move",
+            "a",
+            "longformname.lunaform",
+            "a",
+            "inbox",
+            0,
+            "user-1",
+        )
+        .unwrap();
+        db::insert_access_member(
+            &conn,
+            &db::AccessMemberRow {
+                id: "m1".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "a".into(),
+                path: "longformname.lunaform".into(),
+                album_id: String::new(),
+                user_id: "user-1".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+        let db = Arc::new(crate::Db::new(conn));
+        crate::private::create_with_id(
+            &root,
+            "inbox/RESPON~1.SQL",
+            "alice",
+            &crate::private::new_id(),
+        )
+        .unwrap();
+        std::fs::hard_link(&src_db, root.join("inbox/RESPON~1.SQL")).unwrap();
+        let pinned = files::nofollow_leaf_handle(&root, "longformname.lunaform")
+            .unwrap()
+            .unwrap();
+        let prepared = PreparedJob {
+            row: JobRow {
+                id: "job-1".into(),
+                kind: "move".into(),
+                state: "running".into(),
+                from_drive: "a".into(),
+                from_path: "longformname.lunaform".into(),
+                to_drive: "a".into(),
+                to_path: "inbox".into(),
+                progress: 0,
+                total: 0,
+                error: String::new(),
+                user_id: "user-1".into(),
+                from_private: false,
+                to_private: false,
+            },
+            src: root.join("longformname.lunaform"),
+            src_identity: Some(Arc::new(pinned)),
+            dest: root.join("inbox/longformname.lunaform"),
+            total: 0,
+            from_real: "longformname.lunaform".into(),
+            dest_rel: "inbox/longformname.lunaform".into(),
+            private_root: None,
+        };
+
+        run_job(
+            db.clone(),
+            PhotosIndexer::start(),
+            prepared,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let conn = db.lock().unwrap();
+        let done = db::get_job(&conn, "job-1").unwrap().unwrap();
+        assert_eq!(done.state, "error", "{}", done.error);
+        assert_eq!(
+            done.error, "A file or folder with this name is already there.",
+            "the companion alias clash refuses the move"
+        );
+        let member = db::get_access_member(&conn, "m1").unwrap().unwrap();
+        assert_eq!(
+            (member.drive_id.as_str(), member.path.as_str()),
+            ("a", "longformname.lunaform"),
+            "the grant was not retargeted"
+        );
+        drop(conn);
+        assert_eq!(
+            std::fs::read(root.join("longformname.lunaform")).unwrap(),
+            b"{}",
+            "the form was returned to its stored source path"
+        );
+        assert_eq!(
+            std::fs::read(&src_db).unwrap(),
+            b"answers",
+            "the answers database was returned beside the form"
+        );
+        assert!(
+            !root.join("inbox/longformname.lunaform").exists(),
+            "no destination form was published"
+        );
+        assert!(!dest_db.exists(), "no answers were left at the destination");
     }
 }
 

@@ -8514,6 +8514,48 @@ pub fn create(conn: &rusqlite::Connection, drive_id: &str, rel: &str) -> Result<
     }
 }
 
+/// Whether the entry just renamed to `dest` now makes a logical
+/// name in its parent folder answer to the wrong entry. This runs
+/// after the rename landed, so the kernel has assigned any
+/// generated VFAT short alias for the new leaf: the folded-name
+/// preflight in [`rename`] compares listed names and cannot see an
+/// alias that exists only as a kernel short name, so a plain
+/// file's new short alias can answer to a private sibling's
+/// logical name (the sibling sits under an opaque disk name, so
+/// no listed name folds onto the alias), or a private item's new
+/// logical name can be answered by a plain sibling's alias. Each
+/// logical name is looked up raw in the parent folder itself and
+/// compared by identity with the renamed entry: its own logical
+/// leaf should not resolve to any other entry, and no other
+/// private sibling's logical name should resolve to it. The
+/// source item itself is excluded, so a capitals-only rename of a
+/// private leaf is not its own collision.
+fn renamed_dest_parent_clash(
+    root: &Path,
+    parent: &Path,
+    dest: &Path,
+    logical_parent: &str,
+    logical_leaf: &str,
+    exclude_path: &str,
+) -> bool {
+    let Ok(dest_meta) = std::fs::symlink_metadata(dest) else {
+        return false;
+    };
+    let dest_identity = entry_identity(&dest_meta);
+    if let Ok(raw_meta) = std::fs::symlink_metadata(parent.join(logical_leaf))
+        && entry_identity(&raw_meta) != dest_identity
+    {
+        return true;
+    }
+    crate::private::children_of(root, logical_parent)
+        .values()
+        .any(|item| {
+            item.path.as_str() != exclude_path
+                && std::fs::symlink_metadata(parent.join(item.name()))
+                    .is_ok_and(|meta| entry_identity(&meta) == dest_identity)
+        })
+}
+
 /// Rename a file or folder within its current directory. Never overwrites.
 /// Trash items rename too: a top-level entry keeps its generated `{nonce}-`
 /// prefix on disk (the trash_meta key stays stable) while the rename
@@ -8708,6 +8750,18 @@ pub fn rename(
             tracing::warn!(error = %e, "could not return a renamed form after a failed rename");
         }
     };
+    // The rename has landed, so the kernel has assigned any
+    // generated short alias for the new leaf. The folded-name
+    // preflight above compares listed names only and cannot see
+    // that alias: a plain file's new alias answering to a private
+    // sibling's logical name would leave two entries answering to
+    // one logical name. Check the destination parent now, before
+    // any companion or row moves, and return the entry through
+    // the same undo path those later failures use.
+    if renamed_dest_parent_clash(&root, parent, &dest, &parent_real, &dest_name, &stored_rel) {
+        undo_rename(&[], false);
+        return Err(already_exists());
+    }
     // Checked companion move: an answers database or uploads folder already
     // standing at the destination name refuses the rename even when this
     // form has no companions of its own, instead of attaching the orphan.
