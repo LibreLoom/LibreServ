@@ -3110,6 +3110,7 @@ fn trash_move_parts(
     drive_id: &str,
     rel: &str,
     prefix: Option<&str>,
+    expected_identity: Option<(u64, u64)>,
 ) -> Result<(PathBuf, PathBuf, String, String, String, bool), FilesError> {
     let drive = drive_root(conn, drive_id)?;
     let root = PathBuf::from(&drive.mount_point);
@@ -3120,7 +3121,15 @@ fn trash_move_parts(
             "not found",
         )));
     }
-    let path = resolve_child(&root, rel.as_ref())?;
+    // A pinned cleanup resolves without following any symlink: a symlink
+    // left at the source pointing at the pinned entry elsewhere must not
+    // let the identity check pass on the target and then move that entry
+    // out of its other location.
+    let path = if expected_identity.is_some() {
+        resolve_pinned_child(&root, rel.as_ref())?
+    } else {
+        resolve_child(&root, rel.as_ref())?
+    };
     if path == root {
         return Err(FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -3172,7 +3181,7 @@ pub fn planned_trash_path(
     rel: &str,
     prefix: &str,
 ) -> Result<String, FilesError> {
-    let (_, _, _, _, name, _) = trash_move_parts(conn, drive_id, rel, Some(prefix))?;
+    let (_, _, _, _, name, _) = trash_move_parts(conn, drive_id, rel, Some(prefix), None)?;
     Ok(format!("{TRASH_API_ALIAS}/{prefix}-{name}"))
 }
 
@@ -3188,7 +3197,7 @@ pub fn trash_prefix_from_recorded_path(
     let Some(entry) = trash_path.strip_prefix(&format!("{TRASH_API_ALIAS}/")) else {
         return Ok(None);
     };
-    let (_, _, _, _, name, _) = trash_move_parts(conn, drive_id, rel, None)?;
+    let (_, _, _, _, name, _) = trash_move_parts(conn, drive_id, rel, None, None)?;
     let Some(prefix) = entry.strip_suffix(&format!("-{name}")) else {
         return Ok(None);
     };
@@ -3216,6 +3225,23 @@ fn source_identity_error() -> FilesError {
         std::io::ErrorKind::InvalidData,
         SOURCE_IDENTITY_CHANGED_MSG,
     ))
+}
+
+/// Resolve a path a pinned cleanup is about to move or purge, without
+/// following any symlink component. A following resolve would hand back
+/// the link target's own path, so a symlink swapped in at the pinned
+/// path and pointing at the pinned entry elsewhere would pass the
+/// identity check on the target and the cleanup would then move or
+/// delete that entry out of its other location. The no-follow resolve
+/// refuses every symlink component instead, and that refusal is
+/// classified as the pinned-identity refusal above, so callers that
+/// unwind on [`source_identity_refused`] treat it exactly like an
+/// identity mismatch.
+fn resolve_pinned_child(root: &Path, rel: &str) -> Result<PathBuf, FilesError> {
+    resolve_child_nofollow(root, rel).map_err(|e| match e {
+        luna_core::path::PathError::Escape => source_identity_error(),
+        other => FilesError::Path(other),
+    })
 }
 
 /// Whether `error` is the pinned-identity refusal above, so a
@@ -5189,7 +5215,8 @@ fn delete_to_trash_with_destination_inner(
     defer_revoke: bool,
     expected_identity: Option<(u64, u64)>,
 ) -> Result<(String, CapturedTrashSubjects), FilesError> {
-    let (root, path, trash_rel, prefix, name, _) = trash_move_parts(conn, drive_id, rel, prefix)?;
+    let (root, path, trash_rel, prefix, name, _) =
+        trash_move_parts(conn, drive_id, rel, prefix, expected_identity)?;
     // A caller that pinned the source entry refuses any replacement
     // this resolve found instead, before subjects are captured or
     // companions staged from whatever now stands at the path.
@@ -8426,6 +8453,92 @@ pub fn purge_trash_at(drive: &DriveRow, drive_id: &str, trash_rel: &str) -> Resu
     purge_trash_at_expecting_identity(drive, drive_id, trash_rel, None)
 }
 
+/// One-shot test swaps for the purge race: registered by the trash
+/// entry's on-disk path, taken after the entry has been validated and
+/// the private-descendant scan has run, just before the entry is
+/// quarantined for deletion. The swap replaces the validated entry
+/// at its path with a replacement built elsewhere, standing in for
+/// an entry changed in that interval.
+#[cfg(test)]
+static TEST_PURGE_SWAPS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, PathBuf>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+pub fn register_test_purge_swap(validated: &Path, replacement: &Path) {
+    let key = std::fs::canonicalize(validated).unwrap_or_else(|_| validated.to_path_buf());
+    TEST_PURGE_SWAPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(key, replacement.to_path_buf());
+}
+
+#[cfg(test)]
+fn take_test_purge_swap(validated: &Path) -> Option<PathBuf> {
+    let mut swaps = TEST_PURGE_SWAPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(replacement) = swaps.remove(validated) {
+        return Some(replacement);
+    }
+    let canonical = std::fs::canonicalize(validated).ok()?;
+    swaps.remove(&canonical)
+}
+
+/// A fresh quarantine folder for one purge, inside the drive's trash
+/// folder so the rename into it stays on the same filesystem and the
+/// folder itself is a Luna-owned name no listing shows. Creation is
+/// exclusive, so two purges cannot share one, and the name carries
+/// the process, a timestamp, a counter and the entry's inode, so a
+/// replacement swapped in at the old path cannot guess where the
+/// validated entry was carried.
+fn purge_quarantine_dir(
+    root: &Path,
+    entry_path: &Path,
+    identity: (u64, u64),
+) -> Result<PathBuf, FilesError> {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let layout = crate::drives::layout::Layout::detect(root);
+    let parent = match &layout {
+        Some(layout) => layout.trash_dir(root),
+        None => entry_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| root.to_path_buf()),
+    };
+    std::fs::create_dir_all(&parent).map_err(FilesError::Io)?;
+    for _ in 0..64 {
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let stem = match &layout {
+            Some(layout) => format!(
+                "{}-purge-{}-{nanos}-{n}-{}",
+                layout.prefix(),
+                std::process::id(),
+                identity.1
+            ),
+            None => format!(
+                ".luna-purge-{}-{nanos}-{n}-{}",
+                std::process::id(),
+                identity.1
+            ),
+        };
+        let candidate = parent.join(stem);
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(FilesError::Io(e)),
+        }
+    }
+    Err(FilesError::Io(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not quarantine the entry",
+    )))
+}
+
 /// [`purge_trash_at`] refusing a pinned-identity mismatch on the
 /// resolved entry before anything is removed (see
 /// [`purge_trash_expecting_identity`]).
@@ -8450,29 +8563,87 @@ pub(crate) fn purge_trash_at_expecting_identity(
             "not a trash item",
         )));
     };
-    let path = resolve_child(&root, trash_rel.as_ref())?;
+    // A pinned purge resolves without following any symlink, exactly as
+    // a pinned trash move does: a symlink at the trash entry pointing
+    // at the pinned entry elsewhere in the drive must refuse here
+    // instead of passing the identity check on its target and purging
+    // that entry out of its other location.
+    let path = if expected_identity.is_some() {
+        resolve_pinned_child(&root, trash_rel.as_ref())?
+    } else {
+        resolve_child(&root, trash_rel.as_ref())?
+    };
     let meta = std::fs::symlink_metadata(&path).map_err(FilesError::Io)?;
     ensure_expected_identity(&meta, expected_identity)?;
+    let recorded_identity = entry_identity(&meta);
     if meta.is_dir() {
         let held = private_inside(&root, &trash_rel);
         if !held.is_empty() {
             return Err(FilesError::HoldsPrivate(held));
         }
     }
+    #[cfg(test)]
+    if let Some(replacement) = take_test_purge_swap(&path) {
+        if std::fs::symlink_metadata(&path)
+            .map(|meta| meta.is_dir())
+            .unwrap_or(false)
+        {
+            std::fs::remove_dir_all(&path).expect("test purge swap removes the validated entry");
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+        std::fs::rename(&replacement, &path).expect("test purge swap installs the replacement");
+    }
+    // Deleting by pathname from here was never safe: the scan above
+    // takes time, and an entry swapped in at this path during it would
+    // be the one a recursive remove took. Quarantine first instead:
+    // rename whatever now stands at the path into a fresh folder only
+    // this purge knows, verify that entry is still the validated one,
+    // and delete only the quarantined entry. A replacement carried
+    // into quarantine by mistake is put back at the path it was taken
+    // from and the purge refuses; the entry now standing at the path
+    // is never the one deleted.
+    let Some(leaf) = path.file_name().map(|name| name.to_os_string()) else {
+        return Err(FilesError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a trash item",
+        )));
+    };
+    let quarantine_dir = purge_quarantine_dir(&root, &path, recorded_identity)?;
+    let quarantined = quarantine_dir.join(&leaf);
+    if let Err(e) = rename_noreplace_with_checked_fallback(&path, &quarantined) {
+        let _ = std::fs::remove_dir(&quarantine_dir);
+        return Err(FilesError::Io(e));
+    }
+    let quarantined_meta = std::fs::symlink_metadata(&quarantined).map_err(FilesError::Io)?;
+    if quarantined_meta.file_type().is_symlink()
+        || entry_identity(&quarantined_meta) != recorded_identity
+    {
+        if let Err(e) = rename_noreplace_with_checked_fallback(&quarantined, &path) {
+            tracing::warn!(error = %e, from = %quarantined.display(), to = %path.display(), "could not return a replacement entry after a refused purge");
+        } else {
+            let _ = std::fs::remove_dir(&quarantine_dir);
+        }
+        return Err(source_identity_error());
+    }
     // Where the item was before it was trashed — its preview cache is keyed
-    // by that path, not the trash path. Read before the entry's trash_meta
+    // by that path, not the trash path. Read only now, from the verified
+    // quarantined entry's own record, and before the entry's trash_meta
     // row is removed below.
     let origin = read_trash_meta(&root, entry_name).map(|meta| match rest {
         Some(rest) => format!("{}/{rest}", meta.original_path),
         None => meta.original_path,
     });
-    if meta.is_dir() {
-        std::fs::remove_dir_all(&path).map_err(FilesError::Io)?;
+    if quarantined_meta.is_dir() {
+        std::fs::remove_dir_all(&quarantined).map_err(FilesError::Io)?;
     } else {
-        std::fs::remove_file(&path).map_err(FilesError::Io)?;
-        // A form's files folder and answers database go with it.
+        std::fs::remove_file(&quarantined).map_err(FilesError::Io)?;
+        // A form's files folder and answers database go with it. They are
+        // companions of the entry at its trash path, so they are removed
+        // by that path's name, not the quarantined one.
         crate::api::forms::remove_form_files(&root, &path);
     }
+    let _ = std::fs::remove_dir(&quarantine_dir);
     crate::private::remove_under(&root, &trash_rel).map_err(FilesError::Db)?;
     // Only a whole top-level entry owns a trash_meta row — purging a child
     // inside a trashed folder must leave the entry's origin intact so the

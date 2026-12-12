@@ -983,6 +983,50 @@ fn take_test_copy_commit_swap(job_id: &str, source: &Path) -> Option<PathBuf> {
         .remove(&(job_id.to_string(), source.to_path_buf()))
 }
 
+/// Replace the entry at `src` with a replacement built elsewhere, for
+/// the test swaps above and below.
+#[cfg(test)]
+fn apply_test_source_swap(src: &Path, replacement: &Path) {
+    if std::fs::symlink_metadata(src)
+        .map(|meta| meta.is_dir())
+        .unwrap_or(false)
+    {
+        std::fs::remove_dir_all(src).expect("test swap removes the copied source directory");
+    } else {
+        let _ = std::fs::remove_file(src);
+    }
+    std::fs::rename(replacement, src).expect("test swap installs the replacement source");
+}
+
+/// Test-only one-shot swap for the copy-then-trash cleanup race:
+/// registered by job id and source path, taken after the grant
+/// retarget has run and just before the source cleanup, standing in
+/// for a source replaced in exactly that window, after the commit
+/// validation passed, so only the cleanup's own identity check can
+/// refuse it.
+#[cfg(test)]
+static TEST_COPY_CLEANUP_SWAPS: std::sync::LazyLock<Mutex<HashMap<(String, PathBuf), PathBuf>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(test)]
+fn register_test_copy_cleanup_swap(job_id: &str, source: &Path, replacement: &Path) {
+    TEST_COPY_CLEANUP_SWAPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(
+            (job_id.to_string(), source.to_path_buf()),
+            replacement.to_path_buf(),
+        );
+}
+
+#[cfg(test)]
+fn take_test_copy_cleanup_swap(job_id: &str, source: &Path) -> Option<PathBuf> {
+    TEST_COPY_CLEANUP_SWAPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&(job_id.to_string(), source.to_path_buf()))
+}
+
 /// A unique Luna temp path in `target`'s folder, for staging one form
 /// companion beside its final path without writing to that path yet.
 fn staged_companion_path(root: &Path, target: &Path) -> Result<PathBuf, JobError> {
@@ -2605,6 +2649,26 @@ fn repath_move_grants(
     }
 }
 
+/// Release one named savepoint, so the work inside it commits with the
+/// surrounding transaction state as it stands.
+fn release_named_savepoint(conn: &Connection, name: &str) -> Result<(), rusqlite::Error> {
+    conn.execute(&format!("RELEASE SAVEPOINT {name}"), rusqlite::params![])
+        .map(|_| ())
+}
+
+/// Roll back to one named savepoint and then release it, restoring
+/// everything the savepoint held (grant rows, forwarding entries,
+/// recents and retargeted backup rows) to its pre-savepoint state
+/// without touching rows the savepoint never held.
+fn rollback_named_savepoint(conn: &Connection, name: &str) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        &format!("ROLLBACK TO SAVEPOINT {name}"),
+        rusqlite::params![],
+    )?;
+    conn.execute(&format!("RELEASE SAVEPOINT {name}"), rusqlite::params![])
+        .map(|_| ())
+}
+
 fn run_job(
     db: Arc<crate::Db>,
     photos: Arc<PhotosIndexer>,
@@ -3262,17 +3326,7 @@ fn run_job(
             // source entry exactly as it stands.
             #[cfg(test)]
             if let Some(replacement) = take_test_copy_commit_swap(&prepared.row.id, &prepared.src) {
-                if std::fs::symlink_metadata(&prepared.src)
-                    .map(|meta| meta.is_dir())
-                    .unwrap_or(false)
-                {
-                    std::fs::remove_dir_all(&prepared.src)
-                        .expect("test swap removes the copied source directory");
-                } else {
-                    let _ = std::fs::remove_file(&prepared.src);
-                }
-                std::fs::rename(&replacement, &prepared.src)
-                    .expect("test swap installs the replacement source");
+                apply_test_source_swap(&prepared.src, &replacement);
             }
             if let Some(expected_identity) = prepared.expected_src_identity() {
                 validate_submitted_source(
@@ -3307,15 +3361,40 @@ fn run_job(
                 &stored_api_from,
             )
             .map_err(JobError::Db)?;
-            crate::access::repath_subjects_move_captured(
-                &conn,
-                &prepared.row.from_drive,
-                &stored_api_from,
-                &prepared.row.to_drive,
-                &new_rel,
-                &captured_subjects,
-            )
-            .map_err(JobError::Db)?;
+            // The retarget runs under this savepoint, held until the
+            // source cleanup below commits. A second, reverse repath
+            // cannot unwind it: that would record a forwarding entry
+            // back to the source over the history this move just
+            // wrote, and its recents step would carry recents that
+            // already stood at the destination (never this job's to
+            // move) back to the source with the captured ones.
+            // Rolling the savepoint back instead restores exactly the
+            // rows this repath touched. Backup manifests are deferred
+            // with it: the backup rows retarget inside the savepoint,
+            // but no manifest reaches disk until the cleanup commits
+            // and the savepoint is released.
+            conn.execute("SAVEPOINT job_copy_move_grants", rusqlite::params![])
+                .map_err(|e| JobError::Db(e.into()))?;
+            let deferred_backup_ids =
+                match crate::access::repath_subjects_move_deferring_manifests_captured(
+                    &conn,
+                    &prepared.row.from_drive,
+                    &stored_api_from,
+                    &prepared.row.to_drive,
+                    &new_rel,
+                    &captured_subjects,
+                ) {
+                    Ok((_, ids)) => ids,
+                    Err(e) => {
+                        let _ = rollback_named_savepoint(&conn, "job_copy_move_grants");
+                        return Err(JobError::Db(e));
+                    }
+                };
+            #[cfg(test)]
+            if let Some(replacement) = take_test_copy_cleanup_swap(&prepared.row.id, &prepared.src)
+            {
+                apply_test_source_swap(&prepared.src, &replacement);
+            }
             // Source cleanup takes the resolved stored source above, not
             // the submitted spelling: a form addressed through its VFAT
             // short name (whose leaf lacks the `.lunaform` suffix) would
@@ -3349,55 +3428,92 @@ fn run_job(
                 )
                 .map(|_| ())
             };
-            if let Err(e) = trash_result {
-                tracing::warn!(error = ?e, "a copied original could not be moved to Trash");
-                if files::source_identity_refused(&e) {
-                    // The entry at the source path is no longer the
-                    // one this job copied. Unwind the grant retarget
-                    // made above back to the source, then let the
-                    // normal rollback remove the destination copy:
-                    // leaving the grants at the destination would
-                    // strand them on a rolled-back copy (and on
-                    // whatever later lands at that path), while
-                    // keeping the copy would leave this job's grants
-                    // split across the copy and the replacement.
-                    match crate::access::repath_subjects_move_captured(
-                        &conn,
-                        &prepared.row.to_drive,
-                        &new_rel,
-                        &prepared.row.from_drive,
-                        &stored_api_from,
-                        &captured_subjects,
-                    ) {
-                        Ok(_) => return Err(JobError::Files(e)),
-                        Err(unwind_error) => {
-                            tracing::warn!(error = ?unwind_error, "could not return grants to the source after the source identity check refused cleanup; keeping the copied destination");
+            match trash_result {
+                Err(e) => {
+                    tracing::warn!(error = ?e, "a copied original could not be moved to Trash");
+                    if files::source_identity_refused(&e) {
+                        // The entry at the source path is no longer the
+                        // one this job copied. Roll the grant savepoint
+                        // back, then let the normal rollback remove the
+                        // destination copy: rolling back restores the
+                        // grants, forwarding entries, recents and backup
+                        // rows this repath touched, and nothing it never
+                        // held, while leaving the grants at the
+                        // destination would strand them on a rolled-back
+                        // copy (and on whatever later lands at that
+                        // path), and keeping the copy would leave this
+                        // job's grants split across the copy and the
+                        // replacement. The deferred backup ids are
+                        // dropped with the savepoint, so no manifest was
+                        // ever written for this retarget.
+                        match rollback_named_savepoint(&conn, "job_copy_move_grants") {
+                            Ok(()) => return Err(JobError::Files(e)),
+                            Err(rollback_error) => {
+                                tracing::warn!(error = ?rollback_error, "could not return grants to the source after the source identity check refused cleanup; keeping the copied destination");
+                            }
                         }
                     }
+                    // Shares already point at the copy - deleting the
+                    // destination now would orphan every grant. Keep it; the
+                    // source stays wherever the failed cleanup left it, which
+                    // the user can remove by hand. Commit the grant
+                    // savepoint first, and only then finish the deferred
+                    // backup manifests for the kept copy.
+                    match release_named_savepoint(&conn, "job_copy_move_grants") {
+                        Ok(()) => {
+                            crate::backup::drive_backup::finish_moved_manifests(
+                                &conn,
+                                &deferred_backup_ids,
+                            );
+                        }
+                        Err(release_error) => {
+                            tracing::warn!(error = ?release_error, "could not commit grants for a kept copy after the source cleanup failed");
+                            match rollback_named_savepoint(&conn, "job_copy_move_grants") {
+                                Ok(()) => return Err(JobError::Files(e)),
+                                Err(rollback_error) => {
+                                    tracing::warn!(error = ?rollback_error, "could not settle grants for a kept copy after the source cleanup failed; keeping the copied destination");
+                                }
+                            }
+                        }
+                    }
+                    st.owned_dest = false;
+                    st.owned_dest_identity = None;
+                    // The kept copy keeps its private rows too: forget
+                    // their ids here so rollback's by-id cleanup, which
+                    // runs for a destination that is not ours, cannot
+                    // strip the rows from the copy being kept.
+                    st.created_private_ids.clear();
+                    created_private_root = false;
+                    return Err(JobError::SourceNotTrashed);
                 }
-                // Shares already point at the copy - deleting the
-                // destination now would orphan every grant. Keep it; the
-                // source stays wherever the failed cleanup left it, which
-                // the user can remove by hand.
-                st.owned_dest = false;
-                st.owned_dest_identity = None;
-                // The kept copy keeps its private rows too: forget
-                // their ids here so rollback's by-id cleanup, which
-                // runs for a destination that is not ours, cannot
-                // strip the rows from the copy being kept.
-                st.created_private_ids.clear();
-                created_private_root = false;
-                return Err(JobError::SourceNotTrashed);
+                Ok(()) => {
+                    // The cleanup committed, so the grant savepoint
+                    // commits with it and only now do the deferred
+                    // backup manifests reach disk.
+                    match release_named_savepoint(&conn, "job_copy_move_grants") {
+                        Ok(()) => {
+                            crate::backup::drive_backup::finish_moved_manifests(
+                                &conn,
+                                &deferred_backup_ids,
+                            );
+                        }
+                        Err(release_error) => {
+                            tracing::warn!(error = ?release_error, "could not commit grants after the source cleanup succeeded");
+                            let _ = rollback_named_savepoint(&conn, "job_copy_move_grants");
+                            return Err(JobError::Db(release_error.into()));
+                        }
+                    }
+                    // The source cleanup succeeded: for a move out of Trash the
+                    // source was purged, and either way the destination is now
+                    // the only copy. Mark it committed so nothing below (in
+                    // particular a failed done-state write) can roll it back.
+                    source_committed = true;
+                    st.owned_dest = false;
+                    st.owned_dest_identity = None;
+                    st.created_private_ids.clear();
+                    created_private_root = false;
+                }
             }
-            // The source cleanup succeeded: for a move out of Trash the
-            // source was purged, and either way the destination is now
-            // the only copy. Mark it committed so nothing below (in
-            // particular a failed done-state write) can roll it back.
-            source_committed = true;
-            st.owned_dest = false;
-            st.owned_dest_identity = None;
-            st.created_private_ids.clear();
-            created_private_root = false;
         }
         // Marking the job done is status persistence, kept separate
         // from the copy result: once a move has committed, a failure
@@ -8562,6 +8678,189 @@ mod rollback_tests {
             (member.drive_id.as_str(), member.path.as_str()),
             ("a", "Mine"),
             "the grant was not retargeted to the rolled-back copy"
+        );
+        drop(conn);
+        assert_eq!(
+            std::fs::read(root_a.join(&source_disk).join("replacement.txt")).unwrap(),
+            b"replacement",
+            "the replacement source was neither trashed nor purged"
+        );
+        assert!(!dest.exists(), "the destination copy was rolled back");
+        assert!(
+            crate::private::item_at(&root_b, "Mine").is_none(),
+            "no private destination row was left behind"
+        );
+    }
+
+    /// A copy-then-trash move whose source is replaced after the
+    /// grant retarget has run, so the cleanup's own identity check
+    /// is the one that refuses, unwinds by rolling back the grant
+    /// savepoint, not by repathing in reverse: the grant stays at
+    /// the source, no forwarding entry is left in either direction,
+    /// a recent that already stood at the destination stays there
+    /// instead of being carried back to the source, and the
+    /// replacement entry is left standing.
+    #[test]
+    fn a_copy_then_trash_move_rolls_back_grants_when_the_cleanup_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let root_a = dir.path().join("a-drive");
+        let root_b = dir.path().join("b-drive");
+        adopt_test_root(&root_a);
+        adopt_test_root(&root_b);
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        db::upsert_drive(
+            &conn,
+            "a",
+            "A",
+            "as_is",
+            "ext4",
+            "sda",
+            root_a.to_str().unwrap(),
+        )
+        .unwrap();
+        db::upsert_drive(
+            &conn,
+            "b",
+            "B",
+            "as_is",
+            "ext4",
+            "sdb",
+            root_b.to_str().unwrap(),
+        )
+        .unwrap();
+        db::insert_user(&conn, "user-1", "user-1", "user-1", "hash", "admin").unwrap();
+        files::mkdir_as(&conn, "a", "Mine", Some("alice")).unwrap();
+        let source_disk = crate::private::disk_leaf(&root_a, "Mine").unwrap();
+        std::fs::write(root_a.join(&source_disk).join("inner.txt"), b"inner").unwrap();
+        std::fs::create_dir_all(root_a.join("replacement-folder")).unwrap();
+        std::fs::write(
+            root_a.join("replacement-folder/replacement.txt"),
+            b"replacement",
+        )
+        .unwrap();
+        db::insert_access_member(
+            &conn,
+            &db::AccessMemberRow {
+                id: "m1".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "a".into(),
+                path: "Mine".into(),
+                album_id: String::new(),
+                user_id: "user-1".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO user_recents (user_id, drive_id, path, kind, accessed_at) \
+             VALUES ('user-1', 'a', 'Mine', 'folder', 7)",
+            rusqlite::params![],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO user_recents (user_id, drive_id, path, kind, accessed_at) \
+             VALUES ('user-1', 'b', 'Mine/dest-only.txt', 'file', 9)",
+            rusqlite::params![],
+        )
+        .unwrap();
+        db::insert_job(
+            &conn,
+            "job-copy-cleanup-swap",
+            "move",
+            "a",
+            "Mine",
+            "b",
+            "",
+            0,
+            "user-1",
+        )
+        .unwrap();
+        let db = Arc::new(crate::Db::new(conn));
+        let new_id = crate::private::new_id();
+        let prefix_b = crate::private::prefix_of(&root_b).unwrap();
+        let dest = root_b.join(crate::private::disk_name(&prefix_b, &new_id));
+        let prepared = PreparedJob {
+            row: JobRow {
+                id: "job-copy-cleanup-swap".into(),
+                kind: "move".into(),
+                state: "running".into(),
+                from_drive: "a".into(),
+                from_path: "Mine".into(),
+                to_drive: "b".into(),
+                to_path: String::new(),
+                progress: 0,
+                total: 0,
+                error: String::new(),
+                user_id: "user-1".into(),
+                from_private: false,
+                to_private: false,
+            },
+            src: root_a.join(&source_disk),
+            src_identity: files::nofollow_leaf_handle(&root_a, &source_disk)
+                .unwrap()
+                .map(Arc::new),
+            dest: dest.clone(),
+            total: 0,
+            from_real: "Mine".into(),
+            dest_rel: "Mine".into(),
+            private_root: Some(("alice".into(), new_id)),
+        };
+        register_test_copy_cleanup_swap(
+            "job-copy-cleanup-swap",
+            &root_a.join(&source_disk),
+            &root_a.join("replacement-folder"),
+        );
+
+        run_job(
+            db.clone(),
+            PhotosIndexer::start(),
+            prepared,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let conn = db.lock().unwrap();
+        let done = db::get_job(&conn, "job-copy-cleanup-swap")
+            .unwrap()
+            .unwrap();
+        assert_eq!(done.state, "error", "{}", done.error);
+        let member = db::get_access_member(&conn, "m1").unwrap().unwrap();
+        assert_eq!(
+            (member.drive_id.as_str(), member.path.as_str()),
+            ("a", "Mine"),
+            "the grant was not retargeted to the rolled-back copy"
+        );
+        let forwards: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM path_moves \
+                 WHERE (drive_id = 'a' AND old_path = 'Mine') \
+                    OR (drive_id = 'b' AND old_path = 'Mine')",
+                rusqlite::params![],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            forwards, 0,
+            "no forwarding entry survives in either direction"
+        );
+        let recents: Vec<(String, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT drive_id, path FROM user_recents ORDER BY drive_id, path")
+                .unwrap();
+            let rows = stmt
+                .query_map(rusqlite::params![], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
+                .unwrap();
+            rows.collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        assert_eq!(
+            recents,
+            vec![
+                ("a".to_string(), "Mine".to_string()),
+                ("b".to_string(), "Mine/dest-only.txt".to_string()),
+            ],
+            "the source recent stayed at the source and the pre-existing destination recent stayed at the destination"
         );
         drop(conn);
         assert_eq!(

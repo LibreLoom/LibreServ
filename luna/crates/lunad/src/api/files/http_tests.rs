@@ -3398,6 +3398,163 @@ fn a_trash_move_and_purge_refuse_an_entry_that_is_not_the_pinned_one() {
     );
 }
 
+/// A pinned Trash cleanup must resolve its path without following
+/// symlinks: a symlink left at the pinned path and pointing at the
+/// pinned entry after that entry moved elsewhere must refuse as a
+/// source identity change, leaving the entry where it now lives and
+/// the symlink standing, for both the trash move (including through
+/// a symlinked folder) and the purge.
+#[test]
+fn a_pinned_trash_cleanup_refuses_a_symlink_to_the_pinned_entry() {
+    let mount = tempfile::tempdir().unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    files::create(&conn, "photos", "note.txt").unwrap();
+    std::fs::write(mount.path().join("note.txt"), b"note").unwrap();
+    let pinned =
+        files::entry_identity(&std::fs::symlink_metadata(mount.path().join("note.txt")).unwrap());
+    std::fs::rename(
+        mount.path().join("note.txt"),
+        mount.path().join("elsewhere.txt"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("elsewhere.txt", mount.path().join("note.txt")).unwrap();
+
+    let refused =
+        files::delete_to_trash_expecting_identity(&conn, "photos", "note.txt", Some(pinned))
+            .unwrap_err();
+    assert!(
+        files::source_identity_refused(&refused),
+        "a symlink at the pinned path refuses as an identity change: {refused:?}"
+    );
+    assert_eq!(
+        std::fs::read(mount.path().join("elsewhere.txt")).unwrap(),
+        b"note",
+        "the pinned entry was not moved out of its other location"
+    );
+    assert!(
+        std::fs::symlink_metadata(mount.path().join("note.txt"))
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the symlink was left standing"
+    );
+
+    std::fs::create_dir_all(mount.path().join("realdir")).unwrap();
+    std::fs::write(mount.path().join("realdir/inner.txt"), b"inner").unwrap();
+    let pinned_inner = files::entry_identity(
+        &std::fs::symlink_metadata(mount.path().join("realdir/inner.txt")).unwrap(),
+    );
+    std::os::unix::fs::symlink("realdir", mount.path().join("linkdir")).unwrap();
+    let refused_inner = files::delete_to_trash_expecting_identity(
+        &conn,
+        "photos",
+        "linkdir/inner.txt",
+        Some(pinned_inner),
+    )
+    .unwrap_err();
+    assert!(
+        files::source_identity_refused(&refused_inner),
+        "a symlinked folder on the pinned path refuses as an identity change: {refused_inner:?}"
+    );
+    assert_eq!(
+        std::fs::read(mount.path().join("realdir/inner.txt")).unwrap(),
+        b"inner",
+        "the entry behind the symlinked folder was not trashed"
+    );
+
+    files::create(&conn, "photos", "purge.txt").unwrap();
+    std::fs::write(mount.path().join("purge.txt"), b"purge").unwrap();
+    let pinned_purge =
+        files::entry_identity(&std::fs::symlink_metadata(mount.path().join("purge.txt")).unwrap());
+    let trashed = files::delete_to_trash(&conn, "photos", "purge.txt").unwrap();
+    let entry = trashed.rsplit('/').next().unwrap().to_string();
+    let trash_dir_name = format!(
+        "{}-trash",
+        crate::drives::drive_db::prefix_for(mount.path()).unwrap()
+    );
+    let trash_root = mount.path().join(&trash_dir_name);
+    let disk_entry = trash_root.join(&entry);
+    std::fs::rename(&disk_entry, mount.path().join("purged-elsewhere.txt")).unwrap();
+    std::os::unix::fs::symlink(mount.path().join("purged-elsewhere.txt"), &disk_entry).unwrap();
+
+    let refused_purge =
+        files::purge_trash_expecting_identity(&conn, "photos", &trashed, Some(pinned_purge))
+            .unwrap_err();
+    assert!(
+        files::source_identity_refused(&refused_purge),
+        "a symlink at the pinned trash entry refuses as an identity change: {refused_purge:?}"
+    );
+    assert_eq!(
+        std::fs::read(mount.path().join("purged-elsewhere.txt")).unwrap(),
+        b"purge",
+        "the pinned entry was not purged out of its other location"
+    );
+    assert!(
+        std::fs::symlink_metadata(&disk_entry)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the symlink at the trash entry was left standing"
+    );
+    assert_eq!(
+        files::trash_original_path(&conn, "photos", &trashed).unwrap(),
+        Some("purge.txt".to_string()),
+        "the trash entry is still listed after the refused purge"
+    );
+}
+
+/// A purge must delete the entry it validated, not whatever stands
+/// at the trash path when the deletion starts: a replacement swapped
+/// in after validation is quarantined, found to be a different
+/// entry, put back at the trash path and left standing, and the
+/// purge refuses without touching the entry's trash record.
+#[test]
+fn a_purge_refuses_a_replacement_swapped_in_after_validation() {
+    let mount = tempfile::tempdir().unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    files::create(&conn, "photos", "victim.txt").unwrap();
+    std::fs::write(mount.path().join("victim.txt"), b"victim").unwrap();
+    let pinned =
+        files::entry_identity(&std::fs::symlink_metadata(mount.path().join("victim.txt")).unwrap());
+    let trashed = files::delete_to_trash(&conn, "photos", "victim.txt").unwrap();
+    let entry = trashed.rsplit('/').next().unwrap().to_string();
+    let trash_dir_name = format!(
+        "{}-trash",
+        crate::drives::drive_db::prefix_for(mount.path()).unwrap()
+    );
+    let trash_root = mount.path().join(&trash_dir_name);
+    let disk_entry = trash_root.join(&entry);
+    let replacement = mount.path().join("replacement.txt");
+    std::fs::write(&replacement, b"replacement").unwrap();
+    files::register_test_purge_swap(&disk_entry, &replacement);
+
+    let refused =
+        files::purge_trash_expecting_identity(&conn, "photos", &trashed, Some(pinned)).unwrap_err();
+    assert!(
+        files::source_identity_refused(&refused),
+        "a replacement swapped in during the purge refuses as an identity change: {refused:?}"
+    );
+    assert_eq!(
+        std::fs::read(&disk_entry).unwrap(),
+        b"replacement",
+        "the replacement entry was put back and not deleted"
+    );
+    assert_eq!(
+        files::trash_original_path(&conn, "photos", &trashed).unwrap(),
+        Some("victim.txt".to_string()),
+        "the trash entry is still listed after the refused purge"
+    );
+    for entry in std::fs::read_dir(&trash_root).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(
+            !name.contains("-purge-"),
+            "no quarantine folder was left in Trash: {name}"
+        );
+    }
+}
+
 /// Renaming a top-level Trash entry through a VFAT short name must keep
 /// its generated prefix and retitle its restore origin: deriving the
 /// entry prefix and the metadata key from the request spelling misses
