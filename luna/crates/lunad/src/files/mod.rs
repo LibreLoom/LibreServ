@@ -3236,10 +3236,16 @@ fn source_identity_error() -> FilesError {
 /// refuses every symlink component instead, and that refusal is
 /// classified as the pinned-identity refusal above, so callers that
 /// unwind on [`source_identity_refused`] treat it exactly like an
-/// identity mismatch.
+/// identity mismatch. A missing path is the same refusal: the pinned
+/// entry moved away, so the entry this cleanup was pinned to is no
+/// longer at the path, and a caller that already retargeted grants
+/// must unwind that retarget instead of committing it to a copy
+/// whose source cleanup never ran.
 fn resolve_pinned_child(root: &Path, rel: &str) -> Result<PathBuf, FilesError> {
     resolve_child_nofollow(root, rel).map_err(|e| match e {
-        luna_core::path::PathError::Escape => source_identity_error(),
+        luna_core::path::PathError::Escape | luna_core::path::PathError::NotFound(_) => {
+            source_identity_error()
+        }
         other => FilesError::Path(other),
     })
 }
@@ -3267,10 +3273,111 @@ fn ensure_expected_identity(
 
 fn check_expected_identity(path: &Path, expected: Option<(u64, u64)>) -> Result<(), FilesError> {
     if let Some(expected) = expected {
-        let meta = std::fs::symlink_metadata(path).map_err(FilesError::Io)?;
+        // A missing pinned path is an identity refusal, not a plain
+        // NotFound: the pinned entry moved away after the caller
+        // captured it, so a cleanup that has already retargeted
+        // grants must unwind on [`source_identity_refused`] instead
+        // of committing those grants to a copy whose source cleanup
+        // never ran.
+        let meta = std::fs::symlink_metadata(path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                source_identity_error()
+            } else {
+                FilesError::Io(e)
+            }
+        })?;
         ensure_expected_identity(&meta, Some(expected))?;
     }
     Ok(())
+}
+
+/// Remove the entry at `path` for a test swap below.
+#[cfg(test)]
+fn remove_test_entry(path: &Path) {
+    if std::fs::symlink_metadata(path)
+        .map(|meta| meta.is_dir())
+        .unwrap_or(false)
+    {
+        std::fs::remove_dir_all(path).expect("test swap removes the validated entry");
+    } else {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Replace the entry at `path` with a replacement built elsewhere, for
+/// the test swaps below.
+#[cfg(test)]
+fn apply_test_entry_swap(path: &Path, replacement: &Path) {
+    remove_test_entry(path);
+    std::fs::rename(replacement, path).expect("test swap installs the replacement");
+}
+
+/// Test-only one-shot swaps for the pinned trash rename race:
+/// registered by the validated source path, taken immediately before
+/// the rename into Trash but after the final identity check. The
+/// swap replaces the validated entry at its path with a replacement
+/// built elsewhere, standing in for an entry changed in exactly the
+/// window between that check and the rename, so only a landed
+/// identity check after the rename can refuse it.
+#[cfg(test)]
+static TEST_TRASH_RENAME_SWAPS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, PathBuf>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+pub fn register_test_trash_rename_swap(validated: &Path, replacement: &Path) {
+    let key = std::fs::canonicalize(validated).unwrap_or_else(|_| validated.to_path_buf());
+    TEST_TRASH_RENAME_SWAPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(key, replacement.to_path_buf());
+}
+
+#[cfg(test)]
+fn take_test_trash_rename_swap(validated: &Path) -> Option<PathBuf> {
+    let mut swaps = TEST_TRASH_RENAME_SWAPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(replacement) = swaps.remove(validated) {
+        return Some(replacement);
+    }
+    let canonical = std::fs::canonicalize(validated).ok()?;
+    swaps.remove(&canonical)
+}
+
+/// Test-only one-shot removals for the pinned trash final check:
+/// registered by the validated source path, taken immediately
+/// before the final identity check in the trash move. The removal
+/// takes the validated entry away with no replacement installed,
+/// standing in for a pinned source that moved away in exactly that
+/// window, so only classifying the missing path as an identity
+/// refusal can refuse the cleanup.
+#[cfg(test)]
+static TEST_TRASH_FINAL_CHECK_REMOVALS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<PathBuf>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+#[cfg(test)]
+pub fn register_test_trash_final_check_removal(validated: &Path) {
+    let key = std::fs::canonicalize(validated).unwrap_or_else(|_| validated.to_path_buf());
+    TEST_TRASH_FINAL_CHECK_REMOVALS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(key);
+}
+
+#[cfg(test)]
+fn take_test_trash_final_check_removal(validated: &Path) -> bool {
+    let mut removals = TEST_TRASH_FINAL_CHECK_REMOVALS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if removals.remove(validated) {
+        return true;
+    }
+    match std::fs::canonicalize(validated) {
+        Ok(canonical) => removals.remove(&canonical),
+        Err(_) => false,
+    }
 }
 
 /// BLAKE3 of a regular file's bytes plus its length. Filesystems can hand a
@@ -5395,12 +5502,44 @@ fn delete_to_trash_with_destination_inner(
             // companions have been staged there. A replay then never records
             // a destination whose companions are still at an earlier entry.
             before_rename(&format!("{TRASH_API_ALIAS}/{entry}"))?;
+            #[cfg(test)]
+            if take_test_trash_final_check_removal(&path) {
+                remove_test_entry(&path);
+            }
             // Last identity check, immediately before the rename: a
             // replacement swapped in while companions staged above
             // must not be the entry this rename carries to Trash.
             check_expected_identity(&path, expected_identity)?;
+            #[cfg(test)]
+            if let Some(replacement) = take_test_trash_rename_swap(&path) {
+                apply_test_entry_swap(&path, &replacement);
+            }
             match rename_noreplace(&path, &dest) {
-                Ok(()) => break dest,
+                Ok(()) => {
+                    // The check above cannot see a replacement swapped
+                    // in between it and the rename: the rename then
+                    // carried that replacement to Trash, where the
+                    // bookkeeping below would record it as the pinned
+                    // entry. Verify the entry that actually landed
+                    // before any bookkeeping runs, and put a
+                    // mismatched entry back at the path it was taken
+                    // from with a no-replace rename, refusing the
+                    // pinned cleanup instead of trashing it.
+                    if let Some(expected) = expected_identity
+                        && !std::fs::symlink_metadata(&dest).is_ok_and(|meta| {
+                            !meta.file_type().is_symlink() && entry_identity(&meta) == expected
+                        })
+                    {
+                        match rename_noreplace(&dest, &path) {
+                            Ok(()) => remove_trash_meta(&root, &entry),
+                            Err(restore_error) => {
+                                tracing::warn!(error = %restore_error, from = %dest.display(), to = %path.display(), "could not return a mismatched entry after a refused pinned trash move");
+                            }
+                        }
+                        return Err(source_identity_error());
+                    }
+                    break dest;
+                }
                 Err(e)
                     if e.kind() == std::io::ErrorKind::AlreadyExists && private_leaf.is_none() => {}
                 Err(e) => return Err(FilesError::Io(e)),
@@ -8485,6 +8624,41 @@ fn take_test_purge_swap(validated: &Path) -> Option<PathBuf> {
     swaps.remove(&canonical)
 }
 
+/// Test-only one-shot delete failures for the purge quarantine:
+/// registered by the validated trash entry path, taken when the
+/// quarantined entry is about to be deleted. The delete then fails
+/// without removing anything, standing in for a directory whose
+/// contents the daemon cannot remove, so only restoring the
+/// quarantined remainder to the trash path keeps it reachable by a
+/// retried purge.
+#[cfg(test)]
+static TEST_PURGE_DELETE_FAILURES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<PathBuf>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+#[cfg(test)]
+pub fn register_test_purge_delete_failure(validated: &Path) {
+    let key = std::fs::canonicalize(validated).unwrap_or_else(|_| validated.to_path_buf());
+    TEST_PURGE_DELETE_FAILURES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(key);
+}
+
+#[cfg(test)]
+fn take_test_purge_delete_failure(validated: &Path) -> bool {
+    let mut failures = TEST_PURGE_DELETE_FAILURES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if failures.remove(validated) {
+        return true;
+    }
+    match std::fs::canonicalize(validated) {
+        Ok(canonical) => failures.remove(&canonical),
+        Err(_) => false,
+    }
+}
+
 /// A fresh quarantine folder for one purge, inside the drive's trash
 /// folder so the rename into it stays on the same filesystem and the
 /// folder itself is a Luna-owned name no listing shows. Creation is
@@ -8573,7 +8747,16 @@ pub(crate) fn purge_trash_at_expecting_identity(
     } else {
         resolve_child(&root, trash_rel.as_ref())?
     };
-    let meta = std::fs::symlink_metadata(&path).map_err(FilesError::Io)?;
+    // A pinned entry that vanished between the resolve and this
+    // final check is an identity refusal, exactly as a missing path
+    // at the resolve is: the pinned entry is no longer there.
+    let meta = std::fs::symlink_metadata(&path).map_err(|e| {
+        if expected_identity.is_some() && e.kind() == std::io::ErrorKind::NotFound {
+            source_identity_error()
+        } else {
+            FilesError::Io(e)
+        }
+    })?;
     ensure_expected_identity(&meta, expected_identity)?;
     let recorded_identity = entry_identity(&meta);
     if meta.is_dir() {
@@ -8634,10 +8817,38 @@ pub(crate) fn purge_trash_at_expecting_identity(
         Some(rest) => format!("{}/{rest}", meta.original_path),
         None => meta.original_path,
     });
-    if quarantined_meta.is_dir() {
-        std::fs::remove_dir_all(&quarantined).map_err(FilesError::Io)?;
+    #[cfg(test)]
+    let deletion = if take_test_purge_delete_failure(&path) {
+        Err(std::io::Error::other("test purge delete failure"))
+    } else if quarantined_meta.is_dir() {
+        std::fs::remove_dir_all(&quarantined)
     } else {
-        std::fs::remove_file(&quarantined).map_err(FilesError::Io)?;
+        std::fs::remove_file(&quarantined)
+    };
+    #[cfg(not(test))]
+    let deletion = if quarantined_meta.is_dir() {
+        std::fs::remove_dir_all(&quarantined)
+    } else {
+        std::fs::remove_file(&quarantined)
+    };
+    if let Err(e) = deletion {
+        // The delete failed, possibly partway through a directory:
+        // whatever remains sits in the quarantine folder, which no
+        // retry at the trash path can reach. Put the remainder back
+        // at the trash path it was quarantined from, so the entry
+        // stays listed in Trash and a retried purge can reach it
+        // again; the original delete error still reaches the caller.
+        match rename_noreplace_with_checked_fallback(&quarantined, &path) {
+            Ok(()) => {
+                let _ = std::fs::remove_dir(&quarantine_dir);
+            }
+            Err(restore_error) => {
+                tracing::warn!(error = %restore_error, from = %quarantined.display(), to = %path.display(), "could not return a quarantined entry after a failed purge delete");
+            }
+        }
+        return Err(FilesError::Io(e));
+    }
+    if !quarantined_meta.is_dir() {
         // A form's files folder and answers database go with it. They are
         // companions of the entry at its trash path, so they are removed
         // by that path's name, not the quarantined one.

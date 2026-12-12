@@ -1027,6 +1027,34 @@ fn take_test_copy_cleanup_swap(job_id: &str, source: &Path) -> Option<PathBuf> {
         .remove(&(job_id.to_string(), source.to_path_buf()))
 }
 
+/// Test-only one-shot grant release failures for the copy-then-move
+/// commit: registered by job id, taken when the grant savepoint is
+/// released after the source cleanup has already succeeded. The
+/// release then reports failure without touching the savepoint,
+/// standing in for a metadata commit that fails after the source
+/// was purged or trashed, so only marking the destination committed
+/// before the release keeps the rollback from deleting the only
+/// remaining copy.
+#[cfg(test)]
+static TEST_GRANT_RELEASE_FAILURES: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
+
+#[cfg(test)]
+fn register_test_grant_release_failure(job_id: &str) {
+    TEST_GRANT_RELEASE_FAILURES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(job_id.to_string());
+}
+
+#[cfg(test)]
+fn take_test_grant_release_failure(job_id: &str) -> bool {
+    TEST_GRANT_RELEASE_FAILURES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(job_id)
+}
+
 /// A unique Luna temp path in `target`'s folder, for staging one form
 /// companion beside its final path without writing to that path yet.
 fn staged_companion_path(root: &Path, target: &Path) -> Result<PathBuf, JobError> {
@@ -3487,10 +3515,34 @@ fn run_job(
                     return Err(JobError::SourceNotTrashed);
                 }
                 Ok(()) => {
+                    // The source cleanup succeeded: for a move out of Trash the
+                    // source was purged, and either way the destination is now
+                    // the only copy. Mark it committed as soon as the cleanup
+                    // succeeds, before the grant savepoint commit below: a
+                    // failure there is a metadata failure only, and returning
+                    // it as a job error would send this job into the rollback
+                    // that removes the destination, deleting the only
+                    // remaining copy now that the source is gone.
+                    source_committed = true;
+                    st.owned_dest = false;
+                    st.owned_dest_identity = None;
+                    st.created_private_ids.clear();
+                    created_private_root = false;
                     // The cleanup committed, so the grant savepoint
                     // commits with it and only now do the deferred
                     // backup manifests reach disk.
-                    match release_named_savepoint(&conn, "job_copy_move_grants") {
+                    #[cfg(test)]
+                    let simulated_release_failure =
+                        take_test_grant_release_failure(&prepared.row.id);
+                    #[cfg(not(test))]
+                    let simulated_release_failure = false;
+                    let release_result = if simulated_release_failure {
+                        Err("test grant release failure".to_string())
+                    } else {
+                        release_named_savepoint(&conn, "job_copy_move_grants")
+                            .map_err(|e| e.to_string())
+                    };
+                    match release_result {
                         Ok(()) => {
                             crate::backup::drive_backup::finish_moved_manifests(
                                 &conn,
@@ -3498,20 +3550,33 @@ fn run_job(
                             );
                         }
                         Err(release_error) => {
-                            tracing::warn!(error = ?release_error, "could not commit grants after the source cleanup succeeded");
-                            let _ = rollback_named_savepoint(&conn, "job_copy_move_grants");
-                            return Err(JobError::Db(release_error.into()));
+                            // Handle the metadata commit failure
+                            // separately from the file outcome above:
+                            // settle the savepoint (one retry, then a
+                            // rollback of the grant rows alone) and keep
+                            // the committed destination, never a return
+                            // into the file rollback.
+                            tracing::warn!(error = %release_error, "could not commit grants after the source cleanup succeeded; keeping the copied destination");
+                            match release_named_savepoint(&conn, "job_copy_move_grants") {
+                                Ok(()) => {
+                                    crate::backup::drive_backup::finish_moved_manifests(
+                                        &conn,
+                                        &deferred_backup_ids,
+                                    );
+                                }
+                                Err(retry_error) => {
+                                    tracing::warn!(error = %retry_error, "could not commit grants for a kept destination after the source cleanup succeeded");
+                                    if let Err(rollback_error) =
+                                        rollback_named_savepoint(&conn, "job_copy_move_grants")
+                                    {
+                                        tracing::warn!(error = %rollback_error, "could not roll back grants after a failed commit for a kept destination");
+                                        let _ =
+                                            release_named_savepoint(&conn, "job_copy_move_grants");
+                                    }
+                                }
+                            }
                         }
                     }
-                    // The source cleanup succeeded: for a move out of Trash the
-                    // source was purged, and either way the destination is now
-                    // the only copy. Mark it committed so nothing below (in
-                    // particular a failed done-state write) can roll it back.
-                    source_committed = true;
-                    st.owned_dest = false;
-                    st.owned_dest_identity = None;
-                    st.created_private_ids.clear();
-                    created_private_root = false;
                 }
             }
         }
@@ -8872,6 +8937,137 @@ mod rollback_tests {
         assert!(
             crate::private::item_at(&root_b, "Mine").is_none(),
             "no private destination row was left behind"
+        );
+    }
+
+    /// A copy-then-trash move whose grant savepoint release fails
+    /// after the source cleanup succeeded keeps the destination:
+    /// the source cleanup is the commit point, so the destination
+    /// is marked committed before the release runs and a metadata
+    /// failure there is settled as metadata only (one retry commits
+    /// the grants here), never as a file rollback that would delete
+    /// the only remaining copy.
+    #[test]
+    fn a_copy_then_trash_move_keeps_the_destination_when_the_grant_release_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let root_a = dir.path().join("a-drive");
+        let root_b = dir.path().join("b-drive");
+        adopt_test_root(&root_a);
+        adopt_test_root(&root_b);
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        db::upsert_drive(
+            &conn,
+            "a",
+            "A",
+            "as_is",
+            "ext4",
+            "sda",
+            root_a.to_str().unwrap(),
+        )
+        .unwrap();
+        db::upsert_drive(
+            &conn,
+            "b",
+            "B",
+            "as_is",
+            "ext4",
+            "sdb",
+            root_b.to_str().unwrap(),
+        )
+        .unwrap();
+        db::insert_user(&conn, "user-1", "user-1", "user-1", "hash", "admin").unwrap();
+        files::mkdir_as(&conn, "a", "Mine", Some("alice")).unwrap();
+        let source_disk = crate::private::disk_leaf(&root_a, "Mine").unwrap();
+        std::fs::write(root_a.join(&source_disk).join("inner.txt"), b"inner").unwrap();
+        db::insert_access_member(
+            &conn,
+            &db::AccessMemberRow {
+                id: "m1".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "a".into(),
+                path: "Mine".into(),
+                album_id: String::new(),
+                user_id: "user-1".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+        db::insert_job(
+            &conn,
+            "job-copy-grant-release-failure",
+            "move",
+            "a",
+            "Mine",
+            "b",
+            "",
+            0,
+            "user-1",
+        )
+        .unwrap();
+        let db = Arc::new(crate::Db::new(conn));
+        let new_id = crate::private::new_id();
+        let prefix_b = crate::private::prefix_of(&root_b).unwrap();
+        let dest = root_b.join(crate::private::disk_name(&prefix_b, &new_id));
+        let prepared = PreparedJob {
+            row: JobRow {
+                id: "job-copy-grant-release-failure".into(),
+                kind: "move".into(),
+                state: "running".into(),
+                from_drive: "a".into(),
+                from_path: "Mine".into(),
+                to_drive: "b".into(),
+                to_path: String::new(),
+                progress: 0,
+                total: 0,
+                error: String::new(),
+                user_id: "user-1".into(),
+                from_private: false,
+                to_private: false,
+            },
+            src: root_a.join(&source_disk),
+            src_identity: files::nofollow_leaf_handle(&root_a, &source_disk)
+                .unwrap()
+                .map(Arc::new),
+            dest: dest.clone(),
+            total: 0,
+            from_real: "Mine".into(),
+            dest_rel: "Mine".into(),
+            private_root: Some(("alice".into(), new_id)),
+        };
+        register_test_grant_release_failure("job-copy-grant-release-failure");
+
+        run_job(
+            db.clone(),
+            PhotosIndexer::start(),
+            prepared,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let conn = db.lock().unwrap();
+        let done = db::get_job(&conn, "job-copy-grant-release-failure")
+            .unwrap()
+            .unwrap();
+        assert_eq!(done.state, "done", "{}", done.error);
+        let member = db::get_access_member(&conn, "m1").unwrap().unwrap();
+        assert_eq!(
+            (member.drive_id.as_str(), member.path.as_str()),
+            ("b", "Mine"),
+            "the retried release committed the grant to the kept destination"
+        );
+        drop(conn);
+        assert_eq!(
+            std::fs::read(dest.join("inner.txt")).unwrap(),
+            b"inner",
+            "the destination copy was kept after the failed release"
+        );
+        assert!(
+            !root_a.join(&source_disk).exists(),
+            "the source cleanup succeeded before the failed release"
+        );
+        assert!(
+            crate::private::item_at(&root_b, "Mine").is_some(),
+            "the private destination row of the kept copy was kept"
         );
     }
 
