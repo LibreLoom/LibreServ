@@ -73,6 +73,27 @@ func TestFeedLookupOnly404MeansNothingReleased(t *testing.T) {
 	}
 }
 
+// A transient stall on the git host (a busy Forgejo, a bad minute on the link)
+// must not read as "the feed did not load" and kill a cut: the same request is
+// repeated, and the cut only fails when the last attempt does.
+func TestFeedLookupRetriesATransientFailure(t *testing.T) {
+	var hits atomic.Int32
+	a, _ := lookupApp(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) <= 2 {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		http.NotFound(w, r)
+	}), true)
+	feeds, err := a.newLookup("luna").load(t.Context())
+	if err != nil || len(feeds) != 0 {
+		t.Fatalf("a 503 that clears must not fail the lookup: feeds=%v err=%v", feeds, err)
+	}
+	if n := hits.Load(); n != 4 { // 2 retried 503s, then stable + beta
+		t.Fatalf("feeds fetched %d times, want 4 (two retries then both feeds)", n)
+	}
+}
+
 func TestFeedLookupFailuresAreErrors(t *testing.T) {
 	for name, h := range map[string]http.HandlerFunc{
 		"server error": func(w http.ResponseWriter, r *http.Request) { http.Error(w, "boom", 502) },
