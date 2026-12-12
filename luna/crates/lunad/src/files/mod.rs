@@ -1361,6 +1361,28 @@ fn resolve_leaf(root: &Path, rel: &str) -> Result<(PathBuf, String), FilesError>
     Ok((path, leaf.to_string()))
 }
 
+/// Identity of the entry `rel` names, taken without following the leaf
+/// itself: the parent folder is resolved inside the jail, then the leaf
+/// entry is examined with `symlink_metadata`. `Ok(None)` means the leaf
+/// itself is a symlink, so no real entry identity exists to capture.
+/// A kernel alias spelling of the leaf (a VFAT short name, a hard link)
+/// is not a symlink: the lookup returns the entry the alias names, and
+/// its identity is the entry's own. Callers that queue work for later
+/// capture this at preparation time and refuse a later entry whose
+/// identity differs, instead of trusting a path resolved only after a
+/// replacement may have happened.
+pub(crate) fn nofollow_leaf_identity(
+    root: &Path,
+    rel: &str,
+) -> Result<Option<(u64, u64)>, FilesError> {
+    let (path, _) = resolve_leaf(root, rel)?;
+    let meta = std::fs::symlink_metadata(&path).map_err(FilesError::Io)?;
+    if meta.file_type().is_symlink() {
+        return Ok(None);
+    }
+    Ok(Some(entry_identity(&meta)))
+}
+
 /// Upper bound for one size walk — beyond this the answer costs more than a
 /// properties panel is worth, so callers show counts only.
 const TOTALS_MAX_ENTRIES: u64 = 60_000;

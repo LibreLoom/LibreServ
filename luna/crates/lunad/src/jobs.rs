@@ -124,6 +124,16 @@ pub struct JobManager {
 struct PreparedJob {
     row: JobRow,
     src: PathBuf,
+    /// Identity of the prepared source entry, captured at preparation
+    /// time without following the leaf (see
+    /// `files::nofollow_leaf_identity`). A queued job re-checks the
+    /// entry it is about to copy or rename against this capture: a
+    /// source replaced while the job waited - by a symlink or by a
+    /// different entry - has a different identity and is refused,
+    /// instead of being resolved afresh to whatever now stands there.
+    /// `None` only in hand-built test fixtures that never ran through
+    /// `prepare`.
+    src_identity: Option<(u64, u64)>,
     dest: PathBuf,
     total: u64,
     /// Real paths of the source and destination, for private-item rows.
@@ -361,6 +371,20 @@ fn prepare(
     // A top-level trash entry lands under its original name — the `{nonce}-`
     // prefix is storage noise that must not leak into the destination.
     let src_root = PathBuf::from(files::drive_root(conn, from_drive)?.mount_point);
+    // Capture the source entry's identity now, without following the
+    // leaf, and refuse a symlink leaf outright: `src` above is already
+    // the canonical target, so a symlink source would otherwise lose
+    // its symlink-ness here and the queued job would copy or move the
+    // target instead. A kernel alias spelling (a VFAT short name, a
+    // hard link) is not a symlink and captures the entry itself. The
+    // capture also binds the queued job: `copy_node` and the rename
+    // path refuse a source whose identity no longer matches it, so a
+    // replacement landed while the job waited cannot be followed.
+    let src_identity = match files::nofollow_leaf_identity(&src_root, &from_real) {
+        Ok(Some(identity)) => Some(identity),
+        Ok(None) => return Err(JobError::Symlink),
+        Err(e) => return Err(JobError::from(e)),
+    };
     // The stored logical source spelling, resolved by identity first:
     // a request through a kernel alias (a VFAT short name) keeps that
     // spelling in the resolved path, so deriving the destination leaf
@@ -574,6 +598,7 @@ fn prepare(
     Ok(PreparedJob {
         row,
         src,
+        src_identity,
         dest,
         total,
         from_real,
@@ -2042,6 +2067,57 @@ fn plain_fold_clash_for_dest(root: &Path, dest: &Path, exclude_disk: Option<&Pat
     plain_logical_dest_clash(root, parent, &logical, exclude_disk)
 }
 
+/// Whether a staged destination directory would publish two logical
+/// names that answer to the same entry. `private_logical` maps the
+/// on-disk name of each private child that landed in `dir` to the
+/// logical name it publishes under; every other entry publishes under
+/// its own listed name. The check runs only after every child has
+/// landed, so the kernel has assigned any generated short aliases:
+/// each logical name is looked up raw in the directory itself, and
+/// the entry that lookup resolves to must be the very entry that
+/// name publishes. A plain child's generated 8.3 alias can otherwise
+/// match a private sibling's logical name - the folded-name
+/// preflight cannot see it, because no listed name folds onto the
+/// alias, and the private sibling sits under an opaque disk name no
+/// physical lookup by its logical name would find. Publishing then
+/// would leave two entries answering to one logical name.
+fn staged_dir_name_clash(
+    dir: &Path,
+    private_logical: &HashMap<String, String>,
+) -> Result<bool, JobError> {
+    let mut intended: Vec<(String, (u64, u64))> = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(JobError::Io)? {
+        let entry = entry.map_err(JobError::Io)?;
+        let Some(disk) = entry.file_name().to_str().map(|name| name.to_string()) else {
+            continue;
+        };
+        if let Some(logical) = private_logical.get(&disk) {
+            intended.push((
+                logical.clone(),
+                files::entry_identity(
+                    &std::fs::symlink_metadata(entry.path()).map_err(JobError::Io)?,
+                ),
+            ));
+        } else if !files::is_internal_temp(&disk) {
+            intended.push((
+                disk,
+                files::entry_identity(
+                    &std::fs::symlink_metadata(entry.path()).map_err(JobError::Io)?,
+                ),
+            ));
+        }
+    }
+    for (logical, expected) in intended {
+        let Ok(raw_meta) = std::fs::symlink_metadata(dir.join(&logical)) else {
+            continue;
+        };
+        if files::entry_identity(&raw_meta) != expected {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The real (non-API) form of a stored source path, for private rows:
 /// identical outside Trash, and inside Trash the API alias segment
 /// goes back to the real trash directory segment of the submitted
@@ -2286,6 +2362,31 @@ fn run_job(
                 let stored_source_disk = files::stored_disk_path_for_validated(&from_root, &src)
                     .unwrap_or_else(|| src.clone());
                 let stored_dest_rel = stored_dest_rel_path(&to_root, &prepared, &prepared.dest_rel);
+                // The rename must still move the entry preparation
+                // captured, not whatever a replacement left at the
+                // source path while this job queued: a symlink there
+                // captures no identity, and a different entry
+                // captures a different one. `src` above was re-resolved
+                // after the wait, so comparing it against its own
+                // canonical form would bless the replacement's target.
+                if let Some(expected_identity) = prepared.src_identity
+                    && files::nofollow_leaf_identity(&from_root, &stored_real_from)
+                        .ok()
+                        .flatten()
+                        != Some(expected_identity)
+                {
+                    let current_is_symlink =
+                        files::nofollow_leaf_identity(&from_root, &stored_real_from)
+                            .is_ok_and(|identity| identity.is_none());
+                    let err = if current_is_symlink {
+                        JobError::Symlink
+                    } else {
+                        jail_err(luna_core::path::PathError::Escape)
+                    };
+                    let _ =
+                        db::set_job_state(&conn, &prepared.row.id, "error", &plain_job_error(&err));
+                    return;
+                }
                 let captured_subjects = match crate::access::capture_subjects_under(
                     &conn,
                     &prepared.row.from_drive,
@@ -2547,6 +2648,7 @@ fn run_job(
             CopyCtx {
                 db: &db,
                 row: &prepared.row,
+                src_identity: prepared.src_identity,
                 src_root: PathBuf::from(drive.mount_point),
                 to_prefix: crate::private::prefix_of(&to_root),
                 to_root,
@@ -3029,6 +3131,10 @@ fn notify_job_photos(photos: &PhotosIndexer, prepared: &PreparedJob, moved: bool
 struct CopyCtx<'a> {
     db: &'a Arc<crate::Db>,
     row: &'a JobRow,
+    /// Identity of the job's root source entry, captured when the job
+    /// was prepared (see `PreparedJob::src_identity`). The root node
+    /// must still be that entry when the queued job runs.
+    src_identity: Option<(u64, u64)>,
     /// `row.from_drive`'s mount point — the jail every node re-resolves in.
     src_root: PathBuf,
     /// `row.to_drive`'s mount point and prefix, for private items copied in.
@@ -3086,6 +3192,16 @@ fn copy_node(
         )));
     }
     let src_meta = std::fs::symlink_metadata(src).map_err(JobError::Io)?;
+    // A symlink at any node, the submitted root included, is never
+    // copied: copying through it would copy whatever it points at
+    // instead of the entry the listing or the preparation named. A
+    // kernel alias spelling (a VFAT short name) is not a symlink -
+    // `symlink_metadata` on it returns the real entry - and a hard
+    // link stand-in for one is a real entry too, so both pass here.
+    if src_meta.file_type().is_symlink() {
+        return Err(JobError::Symlink);
+    }
+    let src_identity = files::entry_identity(&src_meta);
     // Re-authorize THIS node, not just the job's root at start: a grant
     // revoked mid-copy — or a node mapping onto a different trash origin
     // than the entry above it — must stop the job here, not after the
@@ -3108,32 +3224,31 @@ fn copy_node(
     // so a component swapped for a symlink since `read_dir` ran cannot
     // redirect the copy (inside the jail or out of it).
     let verified = luna_core::path::resolve_child(&ctx.src_root, &real_rel).map_err(jail_err)?;
-    // The submitted root may arrive through a kernel alias spelling
-    // that the jail resolver settles on the stored entry (a VFAT short
-    // name, and on this host a symlink standing in for one): prepare
-    // already resolved the submitted path to that entry, so the root
-    // follows to `verified`. A symlink at any other node is never
-    // followed: the listing handed it to us as its own entry, and
-    // copying through it would copy whatever it points at instead.
+    // The verified entry must be the very entry `src` names, judged by
+    // identity rather than by spelling: a kernel alias spelling (a
+    // VFAT short name) can make the canonical path differ from `src`
+    // while naming the same entry, and that is the only difference
+    // allowed. At the submitted root the identity must also be the
+    // one captured without following the leaf when the job was
+    // prepared (`ctx.src_identity`): comparing two paths resolved
+    // only now would let a source replaced by a symlink while the
+    // job queued pass, because both resolutions would agree on the
+    // replacement's target inside the drive. The symlink case itself
+    // was already refused above, before any resolution.
+    let verified_identity = std::fs::symlink_metadata(&verified)
+        .ok()
+        .map(|meta| files::entry_identity(&meta));
     let is_submitted_root = rel == ctx.row.from_path;
-    let effective_src = if src_meta.file_type().is_symlink() {
-        if !is_submitted_root {
-            return Err(JobError::Symlink);
-        }
-        if src.canonicalize().ok() != Some(verified.clone()) {
-            return Err(jail_err(luna_core::path::PathError::Escape));
-        }
-        verified.clone()
-    } else if verified != src {
+    if verified_identity != Some(src_identity)
+        || (is_submitted_root
+            && ctx
+                .src_identity
+                .is_some_and(|expected| expected != src_identity))
+    {
         return Err(jail_err(luna_core::path::PathError::Escape));
-    } else {
-        src.to_path_buf()
-    };
-    let meta = if src_meta.file_type().is_symlink() {
-        std::fs::symlink_metadata(&effective_src).map_err(JobError::Io)?
-    } else {
-        src_meta
-    };
+    }
+    let effective_src = verified.clone();
+    let meta = src_meta;
 
     if meta.is_dir() {
         // A folder copy builds in a private staging folder beside the
@@ -3181,6 +3296,10 @@ fn copy_node(
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(JobError::Io)?;
             entries.sort_by_key(|e| e.file_name());
+            // On-disk name to logical name for each private child
+            // landing in this folder, for the staged-directory check
+            // after the loop below.
+            let mut dest_private_logical: HashMap<String, String> = HashMap::new();
             for entry in entries {
                 let file_name = entry.file_name();
                 // Skip Luna-internal names (`.luna-<uuid>-*`, `.part` temps) and
@@ -3215,7 +3334,14 @@ fn copy_node(
                         crate::private::create_with_id(&ctx.to_root, &child_dest_rel, owner, &id)
                             .map_err(JobError::Db)?;
                         st.created_private_ids.push(id.clone());
-                        effective_dest.join(crate::private::disk_name(prefix, &id))
+                        let disk_dest = effective_dest.join(crate::private::disk_name(prefix, &id));
+                        if let Some(disk_leaf) =
+                            disk_dest.file_name().and_then(|leaf| leaf.to_str())
+                        {
+                            dest_private_logical
+                                .insert(disk_leaf.to_string(), item.name().to_string());
+                        }
+                        disk_dest
                     }
                     None => effective_dest.join(name),
                 };
@@ -3227,6 +3353,17 @@ fn copy_node(
                     &child_dest_rel,
                     st,
                 )?;
+            }
+            // Every child has landed in this staged directory, so the
+            // kernel has assigned any generated short aliases. Refuse
+            // the tree if a logical name here now answers to a
+            // different entry - a plain child's generated 8.3 alias
+            // matching a private sibling's logical name is the case
+            // the folded-name preflight cannot see. The staging root
+            // discards the whole tree on this error; a nested folder
+            // fails the same way before its parent continues.
+            if staged_dir_name_clash(&effective_dest, &dest_private_logical)? {
+                return Err(JobError::Conflict);
             }
             Ok(())
         })();
@@ -4378,6 +4515,7 @@ mod rollback_tests {
         let ctx = CopyCtx {
             db: &db,
             row: &row,
+            src_identity: None,
             src_root: dir.path().join("a"),
             to_root: dir.path().join("b"),
             to_prefix: None,
@@ -4461,6 +4599,7 @@ mod rollback_tests {
         let ctx = CopyCtx {
             db: &db,
             row: &row,
+            src_identity: None,
             src_root: src_root.clone(),
             to_root: to_root.clone(),
             to_prefix: None,
@@ -5404,6 +5543,7 @@ mod rollback_tests {
                 to_private: false,
             },
             src: old_root.join("in.txt"),
+            src_identity: None,
             dest: old_root.join("out.txt"),
             total: 0,
             from_real: "in.txt".into(),
@@ -5492,6 +5632,7 @@ mod rollback_tests {
                 to_private: false,
             },
             src: old_root.join("in.txt"),
+            src_identity: None,
             dest: old_root.join("inbox/out.txt"),
             total: 0,
             from_real: "in.txt".into(),
@@ -5599,6 +5740,7 @@ mod rollback_tests {
                 to_private: false,
             },
             src: dir.path().join("family"),
+            src_identity: None,
             dest: dir.path().join("kin"),
             total: 0,
             from_real: "family".into(),
@@ -5734,6 +5876,7 @@ mod rollback_tests {
                 to_private: false,
             },
             src: root.join("LONGNA~1.TXT"),
+            src_identity: None,
             dest: root.join("renamed.txt"),
             total: 0,
             from_real: "LONGNA~1.TXT".into(),
@@ -5822,6 +5965,7 @@ mod rollback_tests {
                 to_private: false,
             },
             src: root.join("LONGFO~1"),
+            src_identity: None,
             dest: root.join("papers"),
             total: 0,
             from_real: "LONGFO~1".into(),
@@ -5935,6 +6079,7 @@ mod rollback_tests {
                 to_private: false,
             },
             src: root.join("forms/SURVEY~1.LUN"),
+            src_identity: None,
             dest: root.join("inbox/surveyform.lunaform"),
             total: 0,
             from_real: "forms/SURVEY~1.LUN".into(),
@@ -6079,6 +6224,7 @@ mod rollback_tests {
                 to_private: false,
             },
             src: root.join("note.txt"),
+            src_identity: None,
             dest: root.join("inbox/note.txt"),
             total: 0,
             from_real: "note.txt".into(),
@@ -6215,6 +6361,9 @@ mod rollback_tests {
                 to_private: false,
             },
             src: root_a.join(&source_disk),
+            src_identity: Some(files::entry_identity(
+                &std::fs::symlink_metadata(root_a.join(&source_disk)).unwrap(),
+            )),
             dest: root_b
                 .join("LONGFO~1")
                 .join(crate::private::disk_name(&prefix_b, &new_id)),
@@ -6341,6 +6490,7 @@ mod rollback_tests {
         let ctx = CopyCtx {
             db: &db,
             row: &row,
+            src_identity: None,
             src_root: src_root.clone(),
             to_root: to_root.clone(),
             to_prefix: None,
@@ -6532,6 +6682,7 @@ mod rollback_tests {
                 to_private: false,
             },
             src: root.join(&source_disk),
+            src_identity: None,
             dest: root.join("inbox").join(&source_disk),
             total: 0,
             from_real: "Mine".into(),
@@ -6579,12 +6730,15 @@ mod rollback_tests {
     /// key on the stored spelling, so looking the children up under
     /// the submitted alias missed every row and the traversal skipped
     /// the opaque disk entries as Luna-internal temps, even for a
-    /// caller who can read them. The symlink stands in for the folder
-    /// short name on this host, as in the alias tests above, and the
-    /// alias path itself is handed to the copy as its source, the way
-    /// a resolved short-name source reaches `copy_node` on a VFAT
-    /// drive: children listed through it must still jail-check against
-    /// the stored-spelling child paths the recursion derives.
+    /// caller who can read them. The symlink on disk stands in only
+    /// for the kernel resolving the alias rel spelling on this host;
+    /// the copy source handed to `copy_node` is the stored folder
+    /// entry itself, a non-symlink alias equivalent (a directory
+    /// cannot be hard-linked), with the identity `prepare` would
+    /// capture for it on a VFAT drive, where the alias lookup returns
+    /// the real folder. Children listed from that stored entry must
+    /// still jail-check against the stored-spelling child paths the
+    /// recursion derives from the alias rel.
     #[test]
     fn a_folder_copy_through_an_alias_copies_its_private_children() {
         let dir = tempfile::tempdir().unwrap();
@@ -6652,6 +6806,9 @@ mod rollback_tests {
         let ctx = CopyCtx {
             db: &db,
             row: &row,
+            src_identity: Some(files::entry_identity(
+                &std::fs::symlink_metadata(root_a.join("longfoldername")).unwrap(),
+            )),
             src_root: root_a.clone(),
             to_root: root_b.clone(),
             to_prefix: crate::private::prefix_of(&root_b),
@@ -6679,7 +6836,7 @@ mod rollback_tests {
 
         copy_node(
             &ctx,
-            &root_a.join("LONGFO~1"),
+            &root_a.join("longfoldername"),
             "LONGFO~1",
             &root_b.join("inbox/longfoldername"),
             "inbox/longfoldername",
@@ -6708,6 +6865,208 @@ mod rollback_tests {
             .unwrap(),
             b"inner",
             "the private child contents copied through the alias"
+        );
+    }
+
+    /// Preparing a job whose source leaf is a symlink refuses it: the
+    /// resolved source path is the link target, so without a
+    /// no-follow capture at preparation the queued job would copy or
+    /// move the target while naming the link.
+    #[test]
+    fn prepare_refuses_a_symlink_source_leaf() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        adopt_test_root(&root);
+        std::fs::create_dir_all(root.join("inbox")).unwrap();
+        std::fs::write(root.join("secret.txt"), b"secret").unwrap();
+        std::os::unix::fs::symlink(root.join("secret.txt"), root.join("link.txt")).unwrap();
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        db::upsert_drive(
+            &conn,
+            "a",
+            "A",
+            "as_is",
+            "ext4",
+            "sda",
+            root.to_str().unwrap(),
+        )
+        .unwrap();
+        db::insert_user(&conn, "user-1", "user-1", "user-1", "hash", "admin").unwrap();
+
+        let result = prepare(
+            &conn,
+            "copy",
+            "a",
+            "link.txt",
+            "a",
+            "inbox",
+            "user-1",
+            OnConflict::Fail,
+        );
+        assert!(
+            matches!(result, Err(JobError::Symlink)),
+            "a symlink leaf refuses preparation"
+        );
+    }
+
+    /// A queued copy refuses a source replaced after preparation, by
+    /// a symlink or by a different entry: the root check compares
+    /// against the identity captured without following the leaf at
+    /// preparation, not against paths resolved only after the
+    /// replacement, which would agree on the replacement target.
+    #[test]
+    fn a_queued_copy_refuses_a_source_replaced_after_preparation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root_a = dir.path().join("a-drive");
+        let root_b = dir.path().join("b-drive");
+        adopt_test_root(&root_a);
+        adopt_test_root(&root_b);
+        std::fs::create_dir_all(root_b.join("inbox")).unwrap();
+        std::fs::write(root_a.join("source.txt"), b"original").unwrap();
+        std::fs::write(root_a.join("secret.txt"), b"secret").unwrap();
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        db::upsert_drive(
+            &conn,
+            "a",
+            "A",
+            "as_is",
+            "ext4",
+            "sda",
+            root_a.to_str().unwrap(),
+        )
+        .unwrap();
+        db::upsert_drive(
+            &conn,
+            "b",
+            "B",
+            "as_is",
+            "ext4",
+            "sdb",
+            root_b.to_str().unwrap(),
+        )
+        .unwrap();
+        db::insert_user(&conn, "user-1", "user-1", "user-1", "hash", "admin").unwrap();
+        let db = Arc::new(crate::Db::new(conn));
+        let captured = files::nofollow_leaf_identity(&root_a, "source.txt")
+            .unwrap()
+            .unwrap();
+        let row = JobRow {
+            id: "job-1".into(),
+            kind: "copy".into(),
+            state: "running".into(),
+            from_drive: "a".into(),
+            from_path: "source.txt".into(),
+            to_drive: "b".into(),
+            to_path: "inbox".into(),
+            progress: 0,
+            total: 0,
+            error: String::new(),
+            user_id: "user-1".into(),
+            from_private: false,
+            to_private: false,
+        };
+        let ctx = CopyCtx {
+            db: &db,
+            row: &row,
+            src_identity: Some(captured),
+            src_root: root_a.clone(),
+            to_root: root_b.clone(),
+            to_prefix: crate::private::prefix_of(&root_b),
+        };
+        let cancel = AtomicBool::new(false);
+        let mut st = CopyState {
+            done: 0,
+            owned_dest: false,
+            owned_dest_identity: None,
+            final_dest: root_b.join("inbox/source.txt"),
+            staging_root: None,
+            staging_identity: None,
+            dest_guard: None,
+            source_guard: None,
+            source_forms: Vec::new(),
+            form_guards: Vec::new(),
+            form_paths: Vec::new(),
+            created_private_ids: Vec::new(),
+            job_id: "job-1".to_string(),
+            total: 0,
+            cancel: &cancel,
+            form_companions: Vec::new(),
+            last_progress: std::time::Instant::now(),
+        };
+        let dest = root_b.join("inbox/source.txt");
+
+        // The queued source is replaced by a symlink to another file
+        // inside the same drive.
+        std::fs::remove_file(root_a.join("source.txt")).unwrap();
+        std::os::unix::fs::symlink(root_a.join("secret.txt"), root_a.join("source.txt")).unwrap();
+        let result = copy_node(
+            &ctx,
+            &root_a.join("source.txt"),
+            "source.txt",
+            &dest,
+            "inbox/source.txt",
+            &mut st,
+        );
+        assert!(
+            matches!(result, Err(JobError::Symlink)),
+            "the replacement symlink refuses the queued copy"
+        );
+        assert!(!dest.exists(), "nothing was published for the symlink");
+
+        // A different real entry at the same path is refused by the
+        // captured identity itself.
+        std::fs::remove_file(root_a.join("source.txt")).unwrap();
+        std::fs::write(root_a.join("source.txt"), b"replacement").unwrap();
+        let result = copy_node(
+            &ctx,
+            &root_a.join("source.txt"),
+            "source.txt",
+            &dest,
+            "inbox/source.txt",
+            &mut st,
+        );
+        assert!(
+            matches!(result, Err(JobError::Files(FilesError::Path(_)))),
+            "the replacement entry refuses the queued copy"
+        );
+        assert!(!dest.exists(), "nothing was published for the replacement");
+        assert_eq!(
+            std::fs::read(root_a.join("secret.txt")).unwrap(),
+            b"secret",
+            "the symlink target inside the drive was not copied or moved"
+        );
+    }
+
+    /// A staged directory clashes when a plain entry's generated
+    /// short alias answers to a private sibling's logical name: the
+    /// hard link stands in for the alias the kernel assigns on a
+    /// VFAT drive, so a raw lookup of the private logical name in
+    /// the staged directory resolves to the plain entry instead of
+    /// the private entry publishing under that name. Without the
+    /// alias entry the same directory is free.
+    #[test]
+    fn a_staged_directory_clashes_when_a_plain_alias_answers_to_a_private_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("staged");
+        std::fs::create_dir_all(&staged).unwrap();
+        let plain = staged.join("longplainname.txt");
+        std::fs::write(&plain, b"plain").unwrap();
+        std::fs::hard_link(&plain, staged.join("LONGPL~1.TXT")).unwrap();
+        let private_disk = ".luna-test-private";
+        std::fs::write(staged.join(private_disk), b"private").unwrap();
+        let mut private_logical: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        private_logical.insert(private_disk.to_string(), "LONGPL~1.TXT".to_string());
+
+        assert!(
+            staged_dir_name_clash(&staged, &private_logical).unwrap(),
+            "the plain alias answering to the private name clashes"
+        );
+
+        std::fs::remove_file(staged.join("LONGPL~1.TXT")).unwrap();
+        assert!(
+            !staged_dir_name_clash(&staged, &private_logical).unwrap(),
+            "without the alias entry the private name is free"
         );
     }
 }
