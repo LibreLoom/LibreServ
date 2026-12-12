@@ -316,14 +316,20 @@ pub struct CapturedSubjectMove {
 /// resolved stored path, with the suffix taken from that resolved
 /// path; (ii) its normalized path is at or under `stored_from`
 /// exactly, suffix as in [`repath_subjects_move_inner`]'s matching
-/// today; or (iii) on a case-insensitive drive, its path matches
+/// today; (iii) for a grant whose full path does not resolve (its
+/// entry is gone, so the leaf cannot prove ownership), its prefix at
+/// the source's depth resolves by identity to the source itself --
+/// this runs before any name-fold test, so a short-name prefix the
+/// fold cannot equate still captures, with the suffix taken from
+/// the path's own segments after `stored_from`'s segment count; or
+/// (iv) on a case-insensitive drive, its path matches
 /// `stored_from` segment by segment under the drive's name fold, with
 /// the suffix taken from the path's own segments after
 /// `stored_from`'s segment count -- and, for a grant whose entry is
 /// gone, only when the grant's prefix at the source's depth resolves
 /// to the source itself (or neither resolves), never when
 /// it resolves to a distinct fold-equal folder that merely shares the
-/// source's folded spelling. Steps (ii) and (iii) apply only
+/// source's folded spelling. Steps (ii) to (iv) apply only
 /// when the row's path does not resolve to a live entry: a row that
 /// resolves live to an entry outside the source (a distinct entry
 /// whose name merely folds to the source spelling) is rejected
@@ -404,37 +410,78 @@ pub fn capture_subjects_under(
                     }
                 }
                 None if path_contains(&stored_from, &path) => path[stored_from.len()..].to_string(),
-                None => match fold_suffix(&path) {
-                    Some(suffix) => {
-                        // The granted child is gone, so the leaf cannot
-                        // prove which folder the grant belonged to.
-                        // Resolve the grant's prefix at the source's
-                        // depth to its stored spelling first (by
-                        // identity, then by listing): only a prefix
-                        // that is the source itself may ride the fold
-                        // fallback. A prefix resolving to a distinct
-                        // fold-equal folder (or, when the source
-                        // resolves, to nothing at all) is a stale grant
-                        // on that other folder, and capturing it here
-                        // would attach it to a live child of the moved
-                        // folder under the same folded suffix.
-                        let segments: Vec<&str> = path.split('/').collect();
+                None => {
+                    // The granted child is gone, so the full path does
+                    // not resolve and the leaf cannot prove which folder
+                    // the grant belonged to. Resolve the grant's prefix
+                    // at the source's depth by identity first: a prefix
+                    // that is the source itself captures here, before
+                    // any fold test can skip it -- a short-name prefix
+                    // the fold cannot equate with the stored long name
+                    // would fail the fold below and strand the grant.
+                    let segments: Vec<&str> = path.split('/').collect();
+                    let identity_suffix = if segments.len() >= stored_segments.len() {
                         let prefix = segments[..stored_segments.len()].join("/");
                         let prefix_resolved = crate::files::resolve_stored_logical(root, &prefix)
-                            .or_else(|| crate::files::actual_logical_rel(root, &prefix));
-                        let prefix_is_source = match (&stored_resolved, &prefix_resolved) {
-                            (Some(source), Some(resolved)) => resolved == source,
-                            (None, None) => true,
-                            (None, Some(resolved)) => fold_suffix(resolved).is_some(),
-                            (Some(_), None) => false,
-                        };
-                        if !prefix_is_source {
-                            continue;
+                            .or_else(|| crate::files::actual_logical_rel(root, &prefix))
+                            .or_else(|| {
+                                crate::files::resolve_stored_logical_following(root, &prefix)
+                            });
+                        match (&stored_resolved, &prefix_resolved) {
+                            (Some(source), Some(resolved)) if resolved == source => {
+                                Some(if segments.len() == stored_segments.len() {
+                                    String::new()
+                                } else {
+                                    format!("/{}", segments[stored_segments.len()..].join("/"))
+                                })
+                            }
+                            _ => None,
                         }
+                    } else {
+                        None
+                    };
+                    if let Some(suffix) = identity_suffix {
                         suffix
+                    } else {
+                        match fold_suffix(&path) {
+                            Some(suffix) => {
+                                // Resolve the grant's prefix at the
+                                // source's depth to its stored spelling
+                                // (by identity, then by listing, then
+                                // following links): only a prefix that
+                                // is the source itself may ride the fold
+                                // fallback. A prefix resolving to a
+                                // distinct fold-equal folder (or, when
+                                // the source resolves, to nothing at
+                                // all) is a stale grant on that other
+                                // folder, and capturing it here would
+                                // attach it to a live child of the moved
+                                // folder under the same folded suffix.
+                                let segments: Vec<&str> = path.split('/').collect();
+                                let prefix = segments[..stored_segments.len()].join("/");
+                                let prefix_resolved =
+                                    crate::files::resolve_stored_logical(root, &prefix)
+                                        .or_else(|| crate::files::actual_logical_rel(root, &prefix))
+                                        .or_else(|| {
+                                            crate::files::resolve_stored_logical_following(
+                                                root, &prefix,
+                                            )
+                                        });
+                                let prefix_is_source = match (&stored_resolved, &prefix_resolved) {
+                                    (Some(source), Some(resolved)) => resolved == source,
+                                    (None, None) => true,
+                                    (None, Some(resolved)) => fold_suffix(resolved).is_some(),
+                                    (Some(_), None) => false,
+                                };
+                                if !prefix_is_source {
+                                    continue;
+                                }
+                                suffix
+                            }
+                            None => continue,
+                        }
                     }
-                    None => continue,
-                },
+                }
             };
             captured.push(CapturedSubjectMove {
                 table: table.to_string(),
@@ -1104,6 +1151,86 @@ mod tests {
                 .iter()
                 .any(|c| c.id == "m-stale-source" && c.suffix == "/gone.txt"),
             "{captured:?}"
+        );
+    }
+
+    #[test]
+    fn captured_subjects_take_a_stale_grant_under_a_short_name_prefix() {
+        // A stale descendant grant stored under a VFAT short-name
+        // prefix: the granted child is gone, so the full path cannot
+        // resolve, and the short-name parent does not fold-equal the
+        // stored long folder name. The prefix must resolve by
+        // identity to the moved folder before any fold test, or the
+        // grant is skipped and stays live at the vacated path. The
+        // symlink stands in for the short name on this host -- the
+        // kernel resolves the alias spelling to the one folder --
+        // and the VFAT rules mark the spelling an alias. A second
+        // alias pointing at a different folder must not capture.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("longfoldername")).unwrap();
+        std::fs::write(dir.path().join("longfoldername/live.txt"), b"live").unwrap();
+        std::fs::create_dir_all(dir.path().join("otherfolder")).unwrap();
+        std::os::unix::fs::symlink(
+            dir.path().join("longfoldername"),
+            dir.path().join("LONGFO~1"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(dir.path().join("otherfolder"), dir.path().join("OTHER~1"))
+            .unwrap();
+        crate::files::fsrules::force_rules_for_tests(
+            dir.path(),
+            crate::files::fsrules::FsRules::for_fs("vfat"),
+        );
+        let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        db::insert_access_member(&conn, &member_row("m-live", "d", "longfoldername/live.txt"))
+            .unwrap();
+        db::insert_access_member(&conn, &member_row("m-stale", "d", "LONGFO~1/gone.txt")).unwrap();
+        db::insert_access_link(&conn, &link_row("l-stale", "d", "LONGFO~1/gone.txt")).unwrap();
+        db::insert_access_member(&conn, &member_row("m-other-alias", "d", "OTHER~1/gone.txt"))
+            .unwrap();
+        db::insert_access_member(
+            &conn,
+            &member_row("m-unrelated", "d", "otherfolder/gone.txt"),
+        )
+        .unwrap();
+
+        let captured = capture_subjects_under(&conn, "d", dir.path(), "longfoldername").unwrap();
+        let mut ids: Vec<&str> = captured.iter().map(|c| c.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["l-stale", "m-live", "m-stale"], "{captured:?}");
+        assert!(
+            captured
+                .iter()
+                .any(|c| c.id == "m-stale" && c.suffix == "/gone.txt"),
+            "{captured:?}"
+        );
+        assert!(
+            captured
+                .iter()
+                .any(|c| c.id == "l-stale" && c.suffix == "/gone.txt"),
+            "{captured:?}"
+        );
+
+        let (moved, _) = repath_subjects_move_deferring_manifests_captured(
+            &conn,
+            "d",
+            "longfoldername",
+            "d",
+            "movedfolder",
+            &captured,
+        )
+        .unwrap();
+        assert_eq!(moved, 3);
+        let m_stale = db::get_access_member(&conn, "m-stale").unwrap().unwrap();
+        assert_eq!(m_stale.path, "movedfolder/gone.txt");
+        let l_stale = db::get_access_link(&conn, "l-stale").unwrap().unwrap();
+        assert_eq!(l_stale.path, "movedfolder/gone.txt");
+        let m_other = db::get_access_member(&conn, "m-other-alias")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            m_other.path, "OTHER~1/gone.txt",
+            "an alias to a different folder stays put"
         );
     }
 

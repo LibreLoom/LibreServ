@@ -2192,6 +2192,21 @@ pub(crate) fn resolve_stored_logical(root: &Path, rel: &str) -> Option<String> {
     logical_rel_for_stored_disk(root, &stored)
 }
 
+/// The stored logical path `rel` names when it is followed to its
+/// canonical entry: the canonical path is found by identity segment
+/// by segment, so an alias component settled by following a link
+/// still yields the stored spelling. `None` when any step fails.
+/// This is only a fallback for callers that must confirm a prefix
+/// belongs to a known entry (such as grant capture, where a missing
+/// descendant keeps the no-follow resolver from answering at all);
+/// it never widens a jail, because the canonical path comes from
+/// [`resolve_child`] and stays inside the root.
+pub(crate) fn resolve_stored_logical_following(root: &Path, rel: &str) -> Option<String> {
+    let validated = resolve_child(root, rel).ok()?;
+    let stored = stored_disk_path_for_validated(root, &validated)?;
+    logical_rel_for_stored_disk(root, &stored)
+}
+
 /// The logical path a create or rename to `rel` will occupy: the parent's
 /// stored spelling (resolved segment by segment as in
 /// [`actual_logical_rel`]) plus the requested leaf name. Falls back to
@@ -4769,7 +4784,11 @@ fn exposes_short_name_aliases(rules: &fsrules::FsRules) -> bool {
 /// stored long name share one entry. Callers restrict it to
 /// filesystems that expose short-name aliases
 /// ([`exposes_short_name_aliases`]): elsewhere the same identity under
-/// another name is a hard link, not an alias.
+/// another name is a hard link, not an alias. The trash caller also
+/// uses it for a fold-equal spelling on a case-insensitive drive,
+/// where two spellings of one name cannot be two entries and those
+/// filesystems carry no hard links, so the same identity there is
+/// the alias itself.
 fn subject_resolves_under_target(root: &Path, subject: &str, target: &str) -> bool {
     let subject_segs: Vec<&str> = subject
         .split('/')
@@ -4803,13 +4822,17 @@ fn subject_resolves_under_target(root: &Path, subject: &str, target: &str) -> bo
 /// Capture every path-subject row at or under the item at `trash_rel`,
 /// while that item still exists at its original path. A subject stored
 /// under a different casing matches through the stored spelling the
-/// original resolves to (and, on a case-insensitive drive, through a
-/// purely capital-insensitive comparison for subjects whose entry is
-/// not there to resolve); a subject naming the same entry through a
-/// short-name alias matches by identity, but only on a filesystem that
-/// exposes short names. Whole-drive subjects and grants on parent
-/// folders are not captured: they legitimately cover whatever later
-/// occupies the path.
+/// original resolves to, by identity first and then by listing: the
+/// listing lookup alone is ASCII-only, so a delete through a
+/// non-ASCII case alias must not leave the original spelled as
+/// requested while the grant resolves to the stored spelling, nor
+/// mistake that stored spelling for a distinct live entry. On a
+/// case-insensitive drive a purely capital-insensitive comparison
+/// covers subjects whose entry is not there to resolve, and a
+/// subject naming the same entry through a short-name alias matches
+/// by identity on a filesystem that exposes short names.
+/// Whole-drive subjects and grants on parent folders are not
+/// captured: they legitimately cover whatever later occupies the path.
 fn capture_trash_subjects(
     conn: &rusqlite::Connection,
     drive_id: &str,
@@ -4817,7 +4840,18 @@ fn capture_trash_subjects(
     trash_rel: &str,
 ) -> Result<CapturedTrashSubjects, FilesError> {
     let target = crate::access::normalize_subject_path(trash_rel);
-    let stored = actual_logical_rel(root, &target).unwrap_or_else(|| target.clone());
+    // Resolve the target by identity before the ASCII-only listing
+    // lookup, so a delete through a non-ASCII case alias still keys
+    // on the stored spelling. Whether the target resolved at all
+    // gates the live-entry veto below: without it, a grant stored
+    // under the stored spelling looks like a distinct live entry
+    // next to a merely requested spelling of the same entry.
+    let target_identity = resolve_stored_logical(root, &target);
+    let target_actual = actual_logical_rel(root, &target);
+    let target_resolved = target_identity.is_some() || target_actual.is_some();
+    let stored = target_identity
+        .or(target_actual)
+        .unwrap_or_else(|| target.clone());
     let rules = fsrules::rules_at(root);
     let is_captured = |raw_path: &str| -> bool {
         let subject = crate::access::normalize_subject_path(raw_path);
@@ -4827,12 +4861,17 @@ fn capture_trash_subjects(
         if crate::access::path_contains(&stored, &subject) {
             return true;
         }
-        if let Some(resolved) = actual_logical_rel(root, &subject)
-            && crate::access::path_contains(&stored, &resolved)
+        // Resolve the grant by identity first, then by listing, the
+        // same way as the target above.
+        let subject_resolved =
+            resolve_stored_logical(root, &subject).or_else(|| actual_logical_rel(root, &subject));
+        if let Some(resolved) = &subject_resolved
+            && crate::access::path_contains(&stored, resolved)
         {
             return true;
         }
-        if exposes_short_name_aliases(&rules)
+        if (exposes_short_name_aliases(&rules)
+            || (rules.case_insensitive && path_contains_by_rules(&stored, &subject, &rules)))
             && subject_resolves_under_target(root, &subject, &stored)
         {
             return true;
@@ -4840,9 +4879,13 @@ fn capture_trash_subjects(
         // A subject that resolves live to an entry outside the trashed
         // item is a different live entry, even when its name folds to the
         // stored path: never capture it by name fold. The folded fallback
-        // below is only for subjects that do not resolve live at all.
-        if let Some(resolved) = actual_logical_rel(root, &subject)
-            && !crate::access::path_contains(&stored, &resolved)
+        // below is only for subjects that do not resolve live at all --
+        // and only when the target itself resolved, so a grant stored
+        // under the stored spelling is not mistaken for that distinct
+        // entry when the request spelling resolved to nothing.
+        if target_resolved
+            && let Some(resolved) = &subject_resolved
+            && !crate::access::path_contains(&stored, resolved)
         {
             return false;
         }
@@ -8365,6 +8408,25 @@ pub fn rename(
             "can't rename the trash itself",
         )));
     }
+    // Resolve the stored source before the rename moves it: share rows
+    // store the long stored name, while the request may name the entry
+    // through a kernel alias (a VFAT short name) or another casing.
+    // Repathing from the request spelling would miss those rows and
+    // strand them at the vacated path. Identity resolution comes
+    // first, then the listing lookup; a symlink leaf resolves to
+    // neither and keeps the request spelling, as before. Subjects
+    // store API paths, so a trash item goes back through the alias.
+    let stored_rel = resolve_stored_logical(&root, &rel)
+        .or_else(|| actual_logical_rel(&root, &rel))
+        .unwrap_or_else(|| rel.clone());
+    let stored_api_rel = if is_trash_api(&api_rel) {
+        match stored_rel.split_once('/') {
+            Some((_, rest)) => format!("{TRASH_API_ALIAS}/{rest}"),
+            None => api_rel.clone(),
+        }
+    } else {
+        stored_rel
+    };
     let path = resolve_child(&root, rel.as_ref())?;
     let parent = path.parent().ok_or_else(|| {
         FilesError::Io(std::io::Error::new(
@@ -8474,10 +8536,15 @@ pub fn rename(
     }
     // Shares follow the file: member and link rows keep pointing at the
     // renamed subject (and anything under it, for folders). Subjects store
-    // API paths, so repath with the `.luna-trash` form for trash items.
-    let parent_rel = api_rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+    // API paths, so repath with the `.luna-trash` form for trash items,
+    // and from the stored source resolved before the rename (above),
+    // never from the request spelling alone.
+    let parent_rel = stored_api_rel
+        .rsplit_once('/')
+        .map(|(p, _)| p)
+        .unwrap_or("");
     let new_rel = crate::photos::photos_indexer::join_rel(parent_rel, &dest_name);
-    if let Err(e) = crate::access::repath_subjects(conn, drive_id, &api_rel, &new_rel) {
+    if let Err(e) = crate::access::repath_subjects(conn, drive_id, &stored_api_rel, &new_rel) {
         // The savepoint inside the repath restored the old grant rows, so
         // the document, its companions and any private row must go back to
         // the old path they still describe.
@@ -8949,6 +9016,90 @@ mod restore_folder_tests {
         assert!(
             !captured.members.contains(&"g-live".to_string()),
             "a different live entry is not captured by name fold: {:?}",
+            captured.members
+        );
+    }
+
+    /// A delete through a non-ASCII case alias (the two Greek sigma
+    /// spellings, written here as escapes) must capture grants
+    /// stored under the stored spelling. The listing lookup is
+    /// ASCII-only, so resolving the target by listing alone leaves
+    /// the requested spelling in place and then mistakes the grant
+    /// stored spelling for a distinct live entry, skipping the
+    /// revocation. The hard link stands in for the filesystem
+    /// resolving the alias spelling to the one entry on this host;
+    /// where the host filesystem already resolves the alias, the
+    /// alias path names the same entry and no second entry is made.
+    #[test]
+    fn trash_capture_takes_stored_spelling_grants_when_deleted_through_non_ascii_alias() {
+        let (_dir, conn, id, root) = exfat_drive();
+        let stored_file = root.join("\u{3c2}ecret.txt");
+        std::fs::write(&stored_file, b"trashed").unwrap();
+        let alias = root.join("\u{3c3}ecret.txt");
+        if std::fs::symlink_metadata(&alias).is_err() {
+            std::fs::hard_link(&stored_file, &alias).unwrap();
+        }
+        db::insert_access_member(
+            &conn,
+            &db::AccessMemberRow {
+                id: "g-stored".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: id.clone(),
+                path: "\u{3c2}ecret.txt".into(),
+                album_id: String::new(),
+                user_id: "sam".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+        db::insert_access_link(
+            &conn,
+            &db::AccessLinkRow {
+                id: "l-stored".into(),
+                token_hash: "hash-stored".into(),
+                token: String::new(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: id.clone(),
+                path: "\u{3c2}ecret.txt".into(),
+                album_id: String::new(),
+                caps: crate::access::CAP_VIEW,
+                password_hash: String::new(),
+                expires_at: None,
+                created_by: "test".into(),
+                created_at: 1,
+            },
+        )
+        .unwrap();
+        db::insert_access_member(
+            &conn,
+            &db::AccessMemberRow {
+                id: "g-other".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: id.clone(),
+                path: "other.txt".into(),
+                album_id: String::new(),
+                user_id: "sam".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+
+        let captured = capture_trash_subjects(&conn, &id, &root, "\u{3c3}ecret.txt").unwrap();
+        assert!(
+            captured.members.contains(&"g-stored".to_string()),
+            "the grant stored under the stored spelling is captured: {:?}",
+            captured.members
+        );
+        assert!(
+            captured.links.contains(&"l-stored".to_string()),
+            "the link stored under the stored spelling is captured: {:?}",
+            captured.links
+        );
+        assert!(
+            !captured.members.contains(&"g-other".to_string()),
+            "an unrelated grant is not captured: {:?}",
             captured.members
         );
     }

@@ -2924,6 +2924,82 @@ async fn share_created_through_vfat_short_name_stores_long_name_and_follows_rena
     );
 }
 
+/// The mirror case: a share created through the stored long name
+/// must follow a rename that names the source through its VFAT
+/// short name. The rename repaths grant rows by exact stored path,
+/// so repathing from the request spelling (the short name) would
+/// miss the long-name row and strand it at the vacated path. The
+/// hard link stands in for the short name on this host, as in the
+/// test above.
+#[tokio::test]
+async fn share_stored_under_long_name_follows_rename_through_vfat_short_name() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("longname.txt"), b"note").unwrap();
+    std::fs::hard_link(
+        mount.path().join("longname.txt"),
+        mount.path().join("LONGNA~1.TXT"),
+    )
+    .unwrap();
+    crate::files::fsrules::force_rules_for_tests(
+        mount.path(),
+        crate::files::fsrules::FsRules::for_fs("vfat"),
+    );
+    let (dir, app) = test_app(mount.path());
+    let (_sam_cookie, _sam_csrf, sam_id) = admin_and_sam(&app).await;
+    let (admin_cookie, admin_csrf) = admin_login(&app).await;
+
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/access/members",
+            &format!(
+                r#"{{"kind":"path","drive_id":"photos","path":"longname.txt","user_id":"{sam_id}","caps":"view"}}"#
+            ),
+            Some(&admin_cookie),
+            Some(&admin_csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let grant_paths = || {
+        let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        crate::db::list_access_members_for_user(&conn, &sam_id)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.path)
+            .collect::<Vec<String>>()
+    };
+    assert_eq!(
+        grant_paths(),
+        vec!["longname.txt".to_string()],
+        "creation through the long name stores the long stored name"
+    );
+
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/drives/photos/files/rename",
+            r#"{"path":"LONGNA~1.TXT","new_name":"renamed.txt"}"#,
+            Some(&admin_cookie),
+            Some(&admin_csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        std::fs::read(mount.path().join("renamed.txt")).unwrap(),
+        b"note"
+    );
+    assert_eq!(
+        grant_paths(),
+        vec!["renamed.txt".to_string()],
+        "the grant follows the rename through the short name, from the stored long name"
+    );
+}
+
 #[tokio::test]
 async fn summary_space_follows_view_grants() {
     let mount = tempfile::tempdir().unwrap();
