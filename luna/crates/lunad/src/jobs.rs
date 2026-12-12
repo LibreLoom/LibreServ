@@ -124,16 +124,19 @@ pub struct JobManager {
 struct PreparedJob {
     row: JobRow,
     src: PathBuf,
-    /// Identity of the prepared source entry, captured at preparation
-    /// time without following the leaf (see
-    /// `files::nofollow_leaf_identity`). A queued job re-checks the
-    /// entry it is about to copy or rename against this capture: a
-    /// source replaced while the job waited - by a symlink or by a
-    /// different entry - has a different identity and is refused,
-    /// instead of being resolved afresh to whatever now stands there.
-    /// `None` only in hand-built test fixtures that never ran through
-    /// `prepare`.
-    src_identity: Option<(u64, u64)>,
+    /// Pinned identity of the prepared source entry: a no-follow
+    /// handle opened at preparation time (see
+    /// `files::nofollow_leaf_handle`) and held in this struct through
+    /// the queue and the whole run, so the original inode stays
+    /// allocated and a filesystem cannot reuse its device/inode pair
+    /// for a replacement while the job waits. A queued job re-checks
+    /// the entry it is about to copy or rename against the identity
+    /// stat'ed through this held handle: a source replaced while the
+    /// job waited - by a symlink or by a different entry - has a
+    /// different identity and is refused, instead of being resolved
+    /// afresh to whatever now stands there. `None` only in hand-built
+    /// test fixtures that never ran through `prepare`.
+    src_identity: Option<Arc<files::PinnedLeaf>>,
     dest: PathBuf,
     total: u64,
     /// Real paths of the source and destination, for private-item rows.
@@ -142,6 +145,14 @@ struct PreparedJob {
     /// The source is a private item: the copy becomes a private item too,
     /// with this owner and on-disk id.
     private_root: Option<(String, String)>,
+}
+
+impl PreparedJob {
+    /// The captured source identity, stat'ed through the pinned
+    /// handle this job holds. `None` only in hand-built fixtures.
+    fn expected_src_identity(&self) -> Option<(u64, u64)> {
+        self.src_identity.as_ref().map(|pin| pin.identity())
+    }
 }
 
 impl JobManager {
@@ -380,11 +391,23 @@ fn prepare(
     // capture also binds the queued job: `copy_node` and the rename
     // path refuse a source whose identity no longer matches it, so a
     // replacement landed while the job waited cannot be followed.
-    let src_identity = match files::nofollow_leaf_identity(&src_root, &from_real) {
-        Ok(Some(identity)) => Some(identity),
+    // The capture pins the entry through an open no-follow handle
+    // held in the prepared job: a bare identity pair could be reused
+    // by a replacement after the original is unlinked, but while the
+    // handle is open the original inode stays allocated and cannot
+    // be handed out again. The pinned identity must also be the
+    // entry `resolve_any` above handed us in `meta`, so a swap
+    // between that resolution and this capture refuses here instead
+    // of pinning the replacement.
+    let pinned = match files::nofollow_leaf_handle(&src_root, &from_real) {
+        Ok(Some(pinned)) => pinned,
         Ok(None) => return Err(JobError::Symlink),
         Err(e) => return Err(JobError::from(e)),
     };
+    if pinned.identity() != files::entry_identity(&meta) {
+        return Err(jail_err(luna_core::path::PathError::Escape));
+    }
+    let src_identity = Some(Arc::new(pinned));
     // The stored logical source spelling, resolved by identity first:
     // a request through a kernel alias (a VFAT short name) keeps that
     // spelling in the resolved path, so deriving the destination leaf
@@ -795,6 +818,33 @@ fn identity_of_open_file(file: &std::fs::File) -> Option<(u64, u64)> {
         .map(|meta| files::entry_identity(&meta))
 }
 
+/// Test-only one-shot swaps for the copy-open race: registered by
+/// canonical source path, taken when `copy_node` is about to open
+/// that source. The swap replaces the validated entry at its path
+/// with a hard link to a replacement file that already exists
+/// elsewhere, so the open that follows sees the replacement at
+/// exactly the validated path string. Production builds compile
+/// both the registration and the take out.
+#[cfg(test)]
+static TEST_COPY_OPEN_SWAPS: std::sync::LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(test)]
+fn register_test_copy_open_swap(validated: &Path, replacement: &Path) {
+    TEST_COPY_OPEN_SWAPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(validated.to_path_buf(), replacement.to_path_buf());
+}
+
+#[cfg(test)]
+fn take_test_copy_open_swap(validated: &Path) -> Option<PathBuf> {
+    TEST_COPY_OPEN_SWAPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(validated)
+}
+
 /// A unique Luna temp path in `target`'s folder, for staging one form
 /// companion beside its final path without writing to that path yet.
 fn staged_companion_path(root: &Path, target: &Path) -> Result<PathBuf, JobError> {
@@ -968,6 +1018,21 @@ fn publish_staged_folder(
             JobError::Io(e)
         }
     })?;
+    // The rename landed, so the kernel has assigned any generated
+    // short alias for the destination leaf itself. The staged
+    // validation above covers the folder's children, not this root
+    // leaf against the destination parent: a generated alias
+    // colliding with a private sibling there leaves two entries
+    // answering to one logical name. Still under the destination
+    // lock, roll the folder back to its staging path (the caller
+    // discards it there) and refuse, instead of publishing.
+    if published_dest_parent_clash(to_root, dest) {
+        if let Err(e) = files::rename_noreplace_with_checked_fallback(dest, staging) {
+            tracing::warn!(error = %e, from = %dest.display(), to = %staging.display(), "could not return a staged folder after an alias clash");
+            let _ = remove_owned_dest(dest, staging_identity);
+        }
+        return Err(JobError::Conflict);
+    }
     if let Some(parent) = dest.parent()
         && let Ok(dir) = std::fs::File::open(parent)
     {
@@ -1159,6 +1224,30 @@ fn install_dest_file_claimed(
         }
         Ok(())
     })();
+    // The install and any companion renames landed, so the kernel
+    // has assigned any generated short aliases for the published
+    // leaves themselves. A generated alias colliding with a
+    // private sibling in the destination parent would leave two
+    // entries answering to one logical name, and no folded-name
+    // preflight can see it before the kernel assigns the alias.
+    // Still under the destination lock, treat a clash like a failed
+    // companion publish below: the identity-verified rollback takes
+    // back exactly the document and companions this install placed.
+    let publish =
+        match publish {
+            Ok(())
+                if published_dest_parent_clash(to_root, dest)
+                    || companions.db.as_ref().is_some_and(|(_, target, _)| {
+                        published_dest_parent_clash(to_root, target)
+                    })
+                    || companions.uploads.as_ref().is_some_and(|(_, target, _)| {
+                        published_dest_parent_clash(to_root, target)
+                    }) =>
+            {
+                Err(JobError::Conflict)
+            }
+            other => other,
+        };
     if let Err(e) = publish {
         // The companion rename failed after the document installed:
         // take back exactly the entries this publish placed, verified
@@ -1823,6 +1912,46 @@ fn resolve_rename_move_paths(
     Ok((src, dest, from_root, to_root))
 }
 
+/// Refuse a queued move source that is no longer the entry captured
+/// at preparation. The submitted leaf itself is checked without
+/// following it (`prepared.from_real`, the spelling the job was
+/// prepared with), and the re-resolved rename/copy source must
+/// identify that same entry. Checking only a stored path derived
+/// after resolving the submitted source would bless a submitted
+/// leaf replaced by a symlink to the original entry at a different
+/// path: the stored target still matches the captured identity,
+/// and the job would move the entry from that other path. A
+/// symlink at either spelling reports [`JobError::Symlink`]; any
+/// other mismatch is a path escape.
+fn validate_submitted_source(
+    root: &Path,
+    submitted_real: &str,
+    resolved_src: &Path,
+    expected_identity: (u64, u64),
+) -> Result<(), JobError> {
+    let submitted = files::nofollow_leaf_identity(root, submitted_real);
+    let submitted_identity = match &submitted {
+        Ok(Some(identity)) => Some(*identity),
+        _ => None,
+    };
+    let resolved_meta = std::fs::symlink_metadata(resolved_src).ok();
+    let resolved_identity = resolved_meta
+        .as_ref()
+        .filter(|meta| !meta.file_type().is_symlink())
+        .map(files::entry_identity);
+    if submitted_identity == Some(expected_identity) && resolved_identity == Some(expected_identity)
+    {
+        return Ok(());
+    }
+    let is_symlink = matches!(submitted, Ok(None))
+        || resolved_meta.is_some_and(|meta| meta.file_type().is_symlink());
+    Err(if is_symlink {
+        JobError::Symlink
+    } else {
+        jail_err(luna_core::path::PathError::Escape)
+    })
+}
+
 /// Whether `src` and the folder holding `dest` sit on one device, so a
 /// plain rename can land the move. An unknown answer keeps the attempt:
 /// holding the locks, the kernel's own EXDEV then decides the fall-back.
@@ -2118,6 +2247,57 @@ fn staged_dir_name_clash(
     Ok(false)
 }
 
+/// Whether the entry just published at `dest` now makes two logical
+/// names in its parent folder answer to entries they do not name.
+/// This runs after the rename or install that publishes `dest`, so
+/// the kernel has assigned any generated VFAT short alias for the
+/// destination leaf itself: a plain destination whose long name
+/// generates an 8.3 alias equal to a private sibling's logical name
+/// (the sibling sits under an opaque disk name, so no listed name
+/// folds onto the alias and the folded-name preflight cannot see
+/// it), or a private destination whose logical name a plain
+/// sibling's generated alias now answers to. Each name is looked up
+/// raw in the parent folder itself and compared by identity with
+/// the published entry: a private sibling should not resolve to
+/// `dest`, and `dest`'s own logical name should not resolve to any
+/// other entry. Callers hold the destination drive lock across the
+/// publish and this check and roll the publish back on a clash, so
+/// no writer can interpose between the two.
+fn published_dest_parent_clash(root: &Path, dest: &Path) -> bool {
+    let Some(parent) = dest.parent() else {
+        return false;
+    };
+    let Ok(dest_meta) = std::fs::symlink_metadata(dest) else {
+        return false;
+    };
+    let dest_identity = files::entry_identity(&dest_meta);
+    let Some(logical_dest) = logical_dest_rel_for_disk(root, dest) else {
+        return false;
+    };
+    let (logical_parent, logical_leaf) = match logical_dest.rsplit_once('/') {
+        Some((parent, leaf)) => (parent.to_string(), leaf.to_string()),
+        None => (String::new(), logical_dest.clone()),
+    };
+    // The destination's own logical name must not resolve to a
+    // different entry (a plain sibling answering to a private
+    // destination's logical name through its generated alias).
+    if let Ok(raw_meta) = std::fs::symlink_metadata(parent.join(&logical_leaf))
+        && files::entry_identity(&raw_meta) != dest_identity
+    {
+        return true;
+    }
+    // No private sibling's logical name may resolve to the
+    // published destination (the destination's generated alias
+    // answering to the sibling's logical name).
+    crate::private::children_of(root, &logical_parent)
+        .values()
+        .any(|item| {
+            item.path != logical_dest
+                && std::fs::symlink_metadata(parent.join(item.name()))
+                    .is_ok_and(|meta| files::entry_identity(&meta) == dest_identity)
+        })
+}
+
 /// The real (non-API) form of a stored source path, for private rows:
 /// identical outside Trash, and inside Trash the API alias segment
 /// goes back to the real trash directory segment of the submitted
@@ -2339,6 +2519,31 @@ fn run_job(
                         db::set_job_state(&conn, &prepared.row.id, "error", &plain_job_error(&e));
                     return;
                 }
+                // The rename must still move the entry preparation
+                // captured, not whatever a replacement left at the
+                // submitted source path while this job queued. Check
+                // the submitted leaf itself without following it,
+                // and verify the re-resolved rename source above
+                // identifies that same entry: checking a stored
+                // path derived after resolving the submitted source
+                // would bless a symlink left at the submitted leaf
+                // pointing at the original entry elsewhere (the
+                // stored target still matches, and the rename would
+                // move the entry from that other path), and
+                // comparing `src` against its own canonical form
+                // would bless a replacement's target.
+                if let Some(expected_identity) = prepared.expected_src_identity()
+                    && let Err(e) = validate_submitted_source(
+                        &from_root,
+                        &prepared.from_real,
+                        &src,
+                        expected_identity,
+                    )
+                {
+                    let _ =
+                        db::set_job_state(&conn, &prepared.row.id, "error", &plain_job_error(&e));
+                    return;
+                }
                 // Capture the source grants by identity while the
                 // source still sits at its stored path, under the
                 // database guard held through the rename and its
@@ -2362,31 +2567,6 @@ fn run_job(
                 let stored_source_disk = files::stored_disk_path_for_validated(&from_root, &src)
                     .unwrap_or_else(|| src.clone());
                 let stored_dest_rel = stored_dest_rel_path(&to_root, &prepared, &prepared.dest_rel);
-                // The rename must still move the entry preparation
-                // captured, not whatever a replacement left at the
-                // source path while this job queued: a symlink there
-                // captures no identity, and a different entry
-                // captures a different one. `src` above was re-resolved
-                // after the wait, so comparing it against its own
-                // canonical form would bless the replacement's target.
-                if let Some(expected_identity) = prepared.src_identity
-                    && files::nofollow_leaf_identity(&from_root, &stored_real_from)
-                        .ok()
-                        .flatten()
-                        != Some(expected_identity)
-                {
-                    let current_is_symlink =
-                        files::nofollow_leaf_identity(&from_root, &stored_real_from)
-                            .is_ok_and(|identity| identity.is_none());
-                    let err = if current_is_symlink {
-                        JobError::Symlink
-                    } else {
-                        jail_err(luna_core::path::PathError::Escape)
-                    };
-                    let _ =
-                        db::set_job_state(&conn, &prepared.row.id, "error", &plain_job_error(&err));
-                    return;
-                }
                 let captured_subjects = match crate::access::capture_subjects_under(
                     &conn,
                     &prepared.row.from_drive,
@@ -2436,6 +2616,29 @@ fn run_job(
                 }
                 match files::try_rename_move(&src, &dest) {
                     Ok(true) => {
+                        // The rename landed, so the kernel has assigned
+                        // any generated short alias for the destination
+                        // leaf itself. A generated alias colliding with
+                        // a private sibling in the destination parent
+                        // would leave two entries answering to one
+                        // logical name, and no folded-name preflight can
+                        // see it before the kernel assigns the alias.
+                        // Still under the drive locks, put the entry
+                        // back at its stored source disk path (the same
+                        // spelling the commit-failure rollback below
+                        // restores to) and refuse instead of committing.
+                        if published_dest_parent_clash(&to_root, &dest) {
+                            if let Err(e) = files::try_rename_move(&dest, &stored_source_disk) {
+                                tracing::warn!(error = %e, from = %dest.display(), to = %stored_source_disk.display(), "could not return a moved entry after an alias clash");
+                            }
+                            let _ = db::set_job_state(
+                                &conn,
+                                &prepared.row.id,
+                                "error",
+                                &plain_job_error(&JobError::Conflict),
+                            );
+                            return;
+                        }
                         // The rename was attempted only under the guard held
                         // since the final check above, so that guard commits it.
                         let conn: &Connection = &conn;
@@ -2648,7 +2851,7 @@ fn run_job(
             CopyCtx {
                 db: &db,
                 row: &prepared.row,
-                src_identity: prepared.src_identity,
+                src_identity: prepared.expected_src_identity(),
                 src_root: PathBuf::from(drive.mount_point),
                 to_prefix: crate::private::prefix_of(&to_root),
                 to_root,
@@ -2694,6 +2897,21 @@ fn run_job(
                 .map_err(|_| JobError::Db(anyhow::anyhow!("db busy")))?;
             let (src, dest, from_root, to_root) =
                 resolve_rename_move_paths(&conn, &prepared).map_err(JobError::Files)?;
+            // The re-resolved source followed the submitted leaf, so
+            // validate that leaf itself without following it and
+            // that this source identifies the pinned entry, exactly
+            // as the same-filesystem rename above does: a symlink
+            // left at the submitted leaf pointing at the original
+            // entry elsewhere must not let the copy read (and the
+            // commit trash) the entry from that other path.
+            if let Some(expected_identity) = prepared.expected_src_identity() {
+                validate_submitted_source(
+                    &from_root,
+                    &prepared.from_real,
+                    &src,
+                    expected_identity,
+                )?;
+            }
             prepared.src = src;
             prepared.dest = dest;
             st.final_dest = prepared.dest.clone();
@@ -3413,11 +3631,28 @@ fn copy_node(
         return Ok(st.done);
     }
 
+    #[cfg(test)]
+    if let Some(replacement) = take_test_copy_open_swap(&effective_src) {
+        std::fs::remove_file(&effective_src).expect("test swap removes the validated entry");
+        std::fs::hard_link(&replacement, &effective_src)
+            .expect("test swap installs the replacement at the validated path");
+    }
     // Open against a re-verified descriptor: the fd-level check proves the
     // bytes read are the jailed node's bytes even if the drive swapped a
     // path component between the listing above and this open.
     let (mut input, opened) =
         luna_core::path::open_verified(&ctx.src_root, &real_rel).map_err(jail_err)?;
+    // The opened path string cannot see a replacement landed at
+    // exactly that path between the identity validation above and
+    // this open: both spellings match while the descriptor holds a
+    // different entry. Compare the descriptor's own metadata with
+    // the validated source identity before reading a single byte
+    // (and before creating the staged destination), so such a
+    // replacement is refused instead of copied.
+    if identity_of_open_file(&input) != Some(src_identity) {
+        drop(input);
+        return Err(jail_err(luna_core::path::PathError::Escape));
+    }
     if opened != effective_src {
         drop(input);
         return Err(jail_err(luna_core::path::PathError::Escape));
@@ -6361,9 +6596,9 @@ mod rollback_tests {
                 to_private: false,
             },
             src: root_a.join(&source_disk),
-            src_identity: Some(files::entry_identity(
-                &std::fs::symlink_metadata(root_a.join(&source_disk)).unwrap(),
-            )),
+            src_identity: files::nofollow_leaf_handle(&root_a, &source_disk)
+                .unwrap()
+                .map(Arc::new),
             dest: root_b
                 .join("LONGFO~1")
                 .join(crate::private::disk_name(&prefix_b, &new_id)),
@@ -6947,9 +7182,13 @@ mod rollback_tests {
         .unwrap();
         db::insert_user(&conn, "user-1", "user-1", "user-1", "hash", "admin").unwrap();
         let db = Arc::new(crate::Db::new(conn));
-        let captured = files::nofollow_leaf_identity(&root_a, "source.txt")
+        // Hold the pinned handle preparation would hold, so the
+        // replacements below cannot reuse the original inode and
+        // pass by identity coincidence.
+        let _pinned_source = files::nofollow_leaf_handle(&root_a, "source.txt")
             .unwrap()
             .unwrap();
+        let captured = _pinned_source.identity();
         let row = JobRow {
             id: "job-1".into(),
             kind: "copy".into(),
@@ -7067,6 +7306,491 @@ mod rollback_tests {
         assert!(
             !staged_dir_name_clash(&staged, &private_logical).unwrap(),
             "without the alias entry the private name is free"
+        );
+    }
+
+    /// A pinned source handle keeps its inode allocated while a job
+    /// waits, so a replacement written after the original is
+    /// unlinked cannot reuse the captured device/inode pair and
+    /// pass the queued-job identity check by coincidence. A symlink
+    /// leaf pins nothing.
+    #[test]
+    fn a_pinned_source_keeps_its_inode_from_reuse_while_queued() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("source.txt"), b"original").unwrap();
+        let pinned = files::nofollow_leaf_handle(&root, "source.txt")
+            .unwrap()
+            .unwrap();
+        let captured = pinned.identity();
+        assert_eq!(
+            captured,
+            files::nofollow_leaf_identity(&root, "source.txt")
+                .unwrap()
+                .unwrap(),
+            "the pin stat'ed through its handle matches the leaf lookup"
+        );
+
+        std::fs::remove_file(root.join("source.txt")).unwrap();
+        std::fs::write(root.join("source.txt"), b"replacement").unwrap();
+        assert_eq!(
+            pinned.identity(),
+            captured,
+            "the held handle still describes the original entry"
+        );
+        assert_ne!(
+            files::nofollow_leaf_identity(&root, "source.txt")
+                .unwrap()
+                .unwrap(),
+            captured,
+            "the replacement could not reuse the pinned inode"
+        );
+
+        std::fs::write(root.join("target.txt"), b"target").unwrap();
+        std::fs::remove_file(root.join("source.txt")).unwrap();
+        std::os::unix::fs::symlink(root.join("target.txt"), root.join("source.txt")).unwrap();
+        assert!(
+            files::nofollow_leaf_handle(&root, "source.txt")
+                .unwrap()
+                .is_none(),
+            "a symlink leaf pins no entry"
+        );
+    }
+
+    /// A same-filesystem move whose submitted leaf was replaced
+    /// while it queued by a symlink to the original entry at a
+    /// different path must refuse: resolving the submitted source
+    /// follows the symlink to the original entry there, and a
+    /// stored-path identity check would still match the capture
+    /// and move the entry from that other path. The submitted leaf
+    /// checked without following is a symlink, so the move refuses
+    /// and the entry stays where the symlink points.
+    #[test]
+    fn a_same_filesystem_move_refuses_a_submitted_leaf_replaced_by_a_symlink_to_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        adopt_test_root(&root);
+        std::fs::create_dir_all(root.join("inbox")).unwrap();
+        std::fs::write(root.join("source.txt"), b"original").unwrap();
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        db::upsert_drive(
+            &conn,
+            "a",
+            "A",
+            "as_is",
+            "ext4",
+            "sda",
+            root.to_str().unwrap(),
+        )
+        .unwrap();
+        db::insert_user(&conn, "user-1", "user-1", "user-1", "hash", "admin").unwrap();
+        db::insert_job(
+            &conn,
+            "job-1",
+            "move",
+            "a",
+            "source.txt",
+            "a",
+            "inbox",
+            0,
+            "user-1",
+        )
+        .unwrap();
+        let db = Arc::new(crate::Db::new(conn));
+        let pinned = files::nofollow_leaf_handle(&root, "source.txt")
+            .unwrap()
+            .unwrap();
+        let prepared = PreparedJob {
+            row: JobRow {
+                id: "job-1".into(),
+                kind: "move".into(),
+                state: "running".into(),
+                from_drive: "a".into(),
+                from_path: "source.txt".into(),
+                to_drive: "a".into(),
+                to_path: "inbox".into(),
+                progress: 0,
+                total: 0,
+                error: String::new(),
+                user_id: "user-1".into(),
+                from_private: false,
+                to_private: false,
+            },
+            src: root.join("source.txt"),
+            src_identity: Some(Arc::new(pinned)),
+            dest: root.join("inbox/source.txt"),
+            total: 0,
+            from_real: "source.txt".into(),
+            dest_rel: "inbox/source.txt".into(),
+            private_root: None,
+        };
+
+        std::fs::rename(root.join("source.txt"), root.join("elsewhere.txt")).unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere.txt"), root.join("source.txt")).unwrap();
+
+        run_job(
+            db.clone(),
+            PhotosIndexer::start(),
+            prepared,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let conn = db.lock().unwrap();
+        let done = db::get_job(&conn, "job-1").unwrap().unwrap();
+        assert_eq!(done.state, "error", "{}", done.error);
+        assert_eq!(
+            done.error,
+            "This includes a shortcut (symbolic link). Luna can't copy or move shortcuts."
+        );
+        drop(conn);
+        assert_eq!(
+            std::fs::read(root.join("elsewhere.txt")).unwrap(),
+            b"original",
+            "the original entry stays at the path the symlink points to"
+        );
+        assert!(
+            std::fs::symlink_metadata(root.join("source.txt"))
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the submitted leaf is still the replacement symlink"
+        );
+        assert!(
+            !root.join("inbox/source.txt").exists(),
+            "nothing was moved to the destination"
+        );
+    }
+
+    /// A copy whose validated source is replaced at the same path
+    /// between the identity validation and the open must refuse
+    /// instead of copying the replacement: the resolved path
+    /// string is unchanged, so only the opened descriptor's
+    /// identity differs from the validated source identity. The
+    /// test swap hook lands the replacement (already a different
+    /// entry) at the validated path in exactly that window.
+    #[test]
+    fn a_copy_refuses_a_replacement_swapped_in_between_validation_and_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let root_a = dir.path().join("a-drive");
+        let root_b = dir.path().join("b-drive");
+        adopt_test_root(&root_a);
+        adopt_test_root(&root_b);
+        std::fs::create_dir_all(root_b.join("inbox")).unwrap();
+        std::fs::write(root_a.join("source.txt"), b"original").unwrap();
+        std::fs::write(root_a.join("replacement-source.txt"), b"replacement").unwrap();
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        db::upsert_drive(
+            &conn,
+            "a",
+            "A",
+            "as_is",
+            "ext4",
+            "sda",
+            root_a.to_str().unwrap(),
+        )
+        .unwrap();
+        db::upsert_drive(
+            &conn,
+            "b",
+            "B",
+            "as_is",
+            "ext4",
+            "sdb",
+            root_b.to_str().unwrap(),
+        )
+        .unwrap();
+        db::insert_user(&conn, "user-1", "user-1", "user-1", "hash", "admin").unwrap();
+        let db = Arc::new(crate::Db::new(conn));
+        let _pinned_source = files::nofollow_leaf_handle(&root_a, "source.txt")
+            .unwrap()
+            .unwrap();
+        let row = JobRow {
+            id: "job-1".into(),
+            kind: "copy".into(),
+            state: "running".into(),
+            from_drive: "a".into(),
+            from_path: "source.txt".into(),
+            to_drive: "b".into(),
+            to_path: "inbox".into(),
+            progress: 0,
+            total: 0,
+            error: String::new(),
+            user_id: "user-1".into(),
+            from_private: false,
+            to_private: false,
+        };
+        let ctx = CopyCtx {
+            db: &db,
+            row: &row,
+            src_identity: Some(_pinned_source.identity()),
+            src_root: root_a.clone(),
+            to_root: root_b.clone(),
+            to_prefix: crate::private::prefix_of(&root_b),
+        };
+        let cancel = AtomicBool::new(false);
+        let mut st = CopyState {
+            done: 0,
+            owned_dest: false,
+            owned_dest_identity: None,
+            final_dest: root_b.join("inbox/source.txt"),
+            staging_root: None,
+            staging_identity: None,
+            dest_guard: None,
+            source_guard: None,
+            source_forms: Vec::new(),
+            form_guards: Vec::new(),
+            form_paths: Vec::new(),
+            created_private_ids: Vec::new(),
+            job_id: "job-1".to_string(),
+            total: 0,
+            cancel: &cancel,
+            form_companions: Vec::new(),
+            last_progress: std::time::Instant::now(),
+        };
+        let dest = root_b.join("inbox/source.txt");
+        register_test_copy_open_swap(
+            &std::fs::canonicalize(root_a.join("source.txt")).unwrap(),
+            &root_a.join("replacement-source.txt"),
+        );
+
+        let result = copy_node(
+            &ctx,
+            &root_a.join("source.txt"),
+            "source.txt",
+            &dest,
+            "inbox/source.txt",
+            &mut st,
+        );
+
+        assert_eq!(
+            std::fs::read(root_a.join("source.txt")).unwrap(),
+            b"replacement",
+            "the swap landed at the validated path before the open"
+        );
+        assert!(
+            matches!(result, Err(JobError::Files(FilesError::Path(_)))),
+            "the opened replacement refuses the copy: {result:?}"
+        );
+        assert!(!dest.exists(), "nothing was published for the replacement");
+    }
+
+    /// The destination-parent check behind every final publish:
+    /// a plain entry whose generated short alias answers to a
+    /// private sibling's logical name clashes once the alias entry
+    /// stands in for the kernel-assigned alias, and a private
+    /// destination whose logical name a plain sibling's alias
+    /// answers to clashes the other way. Without the alias entry
+    /// both destinations are free.
+    #[test]
+    fn a_published_destination_clashes_when_its_generated_alias_answers_to_a_private_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        adopt_test_root(&root);
+        crate::private::create_with_id(&root, "LONGPL~1.TXT", "alice", &crate::private::new_id())
+            .unwrap();
+        let plain_dest = root.join("longplainname.txt");
+        std::fs::write(&plain_dest, b"plain").unwrap();
+        assert!(
+            !published_dest_parent_clash(&root, &plain_dest),
+            "without its alias entry the plain destination is free"
+        );
+        std::fs::hard_link(&plain_dest, root.join("LONGPL~1.TXT")).unwrap();
+        assert!(
+            published_dest_parent_clash(&root, &plain_dest),
+            "the alias answering to the private sibling name clashes"
+        );
+        std::fs::remove_file(root.join("LONGPL~1.TXT")).unwrap();
+        assert!(
+            !published_dest_parent_clash(&root, &plain_dest),
+            "without the alias entry the destination is free again"
+        );
+
+        let private_id = crate::private::new_id();
+        crate::private::create_with_id(&root, "PRIVAT~1.TXT", "alice", &private_id).unwrap();
+        let prefix = crate::private::prefix_of(&root).unwrap();
+        let private_dest = root.join(crate::private::disk_name(&prefix, &private_id));
+        std::fs::write(&private_dest, b"private").unwrap();
+        assert!(
+            !published_dest_parent_clash(&root, &private_dest),
+            "without the plain alias the private destination is free"
+        );
+        let plain_sibling = root.join("plainlongname.txt");
+        std::fs::write(&plain_sibling, b"sibling").unwrap();
+        std::fs::hard_link(&plain_sibling, root.join("PRIVAT~1.TXT")).unwrap();
+        assert!(
+            published_dest_parent_clash(&root, &private_dest),
+            "the plain alias answering to the private destination name clashes"
+        );
+    }
+
+    /// A single-file install whose destination leaf generates a
+    /// short alias answering to a private sibling in the same
+    /// folder rolls back under the destination lock: the hard link
+    /// to the staged file stands in for the alias entry the kernel
+    /// assigns at install, so a raw lookup of the sibling's
+    /// logical name resolves to the installed entry. Once the
+    /// alias entry is gone the same install publishes.
+    #[test]
+    fn a_single_file_install_rolls_back_when_its_alias_answers_to_a_private_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        adopt_test_root(&root);
+        let db = Arc::new(crate::Db::new(
+            db::open(&dir.path().join("luna.db")).unwrap(),
+        ));
+        crate::private::create_with_id(&root, "LONGPL~1.TXT", "alice", &crate::private::new_id())
+            .unwrap();
+        let dest = root.join("longplainname.txt");
+        let tmp = root.join("stage.part");
+        std::fs::write(&tmp, b"copied bytes").unwrap();
+        let staged_identity = std::fs::File::open(&tmp)
+            .ok()
+            .and_then(|file| identity_of_open_file(&file));
+        std::fs::hard_link(&tmp, root.join("LONGPL~1.TXT")).unwrap();
+
+        let refused = install_dest_file_claimed(
+            &db,
+            "b",
+            None,
+            &tmp,
+            &dest,
+            &root,
+            staged_identity,
+            StagedFormCompanions::default(),
+            &AtomicBool::new(false),
+            None,
+        );
+        assert!(
+            matches!(refused, Err(JobError::Conflict)),
+            "the alias clash refuses the install: {refused:?}"
+        );
+        assert!(!dest.exists(), "the rolled-back destination is gone");
+        assert!(!tmp.exists(), "the staged file was consumed by the install");
+
+        std::fs::remove_file(root.join("LONGPL~1.TXT")).unwrap();
+        std::fs::write(&tmp, b"copied bytes").unwrap();
+        let staged_identity = std::fs::File::open(&tmp)
+            .ok()
+            .and_then(|file| identity_of_open_file(&file));
+        let published = install_dest_file_claimed(
+            &db,
+            "b",
+            None,
+            &tmp,
+            &dest,
+            &root,
+            staged_identity,
+            StagedFormCompanions::default(),
+            &AtomicBool::new(false),
+            None,
+        );
+        assert!(
+            published.is_ok(),
+            "without the alias entry the install publishes: {published:?}"
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), b"copied bytes");
+    }
+
+    /// A same-filesystem move whose destination leaf generates a
+    /// short alias answering to a private sibling in the
+    /// destination folder rolls the rename back under the drive
+    /// locks: the hard link in the destination folder to the
+    /// source entry stands in for the alias entry the kernel
+    /// assigns at rename, so a raw lookup of the sibling's logical
+    /// name in that folder resolves to the moved entry. The entry
+    /// returns to its stored source path and the job refuses.
+    #[test]
+    fn a_same_filesystem_move_rolls_back_when_its_alias_answers_to_a_private_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        adopt_test_root(&root);
+        std::fs::create_dir_all(root.join("inbox")).unwrap();
+        std::fs::write(root.join("source.txt"), b"original").unwrap();
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        db::upsert_drive(
+            &conn,
+            "a",
+            "A",
+            "as_is",
+            "ext4",
+            "sda",
+            root.to_str().unwrap(),
+        )
+        .unwrap();
+        db::insert_user(&conn, "user-1", "user-1", "user-1", "hash", "admin").unwrap();
+        db::insert_job(
+            &conn,
+            "job-1",
+            "move",
+            "a",
+            "source.txt",
+            "a",
+            "inbox",
+            0,
+            "user-1",
+        )
+        .unwrap();
+        let db = Arc::new(crate::Db::new(conn));
+        crate::private::create_with_id(
+            &root,
+            "inbox/LONGPL~1.TXT",
+            "alice",
+            &crate::private::new_id(),
+        )
+        .unwrap();
+        std::fs::hard_link(root.join("source.txt"), root.join("inbox/LONGPL~1.TXT")).unwrap();
+        let pinned = files::nofollow_leaf_handle(&root, "source.txt")
+            .unwrap()
+            .unwrap();
+        let prepared = PreparedJob {
+            row: JobRow {
+                id: "job-1".into(),
+                kind: "move".into(),
+                state: "running".into(),
+                from_drive: "a".into(),
+                from_path: "source.txt".into(),
+                to_drive: "a".into(),
+                to_path: "inbox".into(),
+                progress: 0,
+                total: 0,
+                error: String::new(),
+                user_id: "user-1".into(),
+                from_private: false,
+                to_private: false,
+            },
+            src: root.join("source.txt"),
+            src_identity: Some(Arc::new(pinned)),
+            dest: root.join("inbox/longplainname.txt"),
+            total: 0,
+            from_real: "source.txt".into(),
+            dest_rel: "inbox/longplainname.txt".into(),
+            private_root: None,
+        };
+
+        run_job(
+            db.clone(),
+            PhotosIndexer::start(),
+            prepared,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let conn = db.lock().unwrap();
+        let done = db::get_job(&conn, "job-1").unwrap().unwrap();
+        assert_eq!(done.state, "error", "{}", done.error);
+        assert_eq!(
+            done.error, "A file or folder with this name is already there.",
+            "the alias clash refuses the move"
+        );
+        drop(conn);
+        assert_eq!(
+            std::fs::read(root.join("source.txt")).unwrap(),
+            b"original",
+            "the entry was returned to its stored source path"
+        );
+        assert!(
+            !root.join("inbox/longplainname.txt").exists(),
+            "no destination was published under the clashing alias"
         );
     }
 }

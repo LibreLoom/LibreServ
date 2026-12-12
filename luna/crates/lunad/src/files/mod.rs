@@ -1383,6 +1383,87 @@ pub(crate) fn nofollow_leaf_identity(
     Ok(Some(entry_identity(&meta)))
 }
 
+/// An open no-follow handle pinning one source entry for as long as a
+/// queued job waits and runs. Holding the descriptor keeps the entry's
+/// inode allocated, so a filesystem cannot hand its device/inode pair
+/// to a replacement created after the original was unlinked: the
+/// captured identity cannot be reused underneath the queued job the
+/// way a bare `(dev, ino)` pair could. The handle is never read
+/// through; it only pins, and its metadata is the captured identity.
+#[derive(Debug)]
+pub(crate) struct PinnedLeaf {
+    handle: std::fs::File,
+    identity: (u64, u64),
+}
+
+impl PinnedLeaf {
+    /// Identity of the pinned entry, re-stat'ed through the held
+    /// handle so the value always describes the pinned inode itself.
+    pub(crate) fn identity(&self) -> (u64, u64) {
+        self.handle
+            .metadata()
+            .map(|meta| entry_identity(&meta))
+            .unwrap_or(self.identity)
+    }
+}
+
+/// Open the entry `rel` names without following the leaf itself and
+/// pin it, resolved exactly as [`nofollow_leaf_identity`]. `Ok(None)`
+/// means the leaf itself is a symlink, so no real entry can be pinned.
+pub(crate) fn nofollow_leaf_handle(
+    root: &Path,
+    rel: &str,
+) -> Result<Option<PinnedLeaf>, FilesError> {
+    let (path, _) = resolve_leaf(root, rel)?;
+    let Some(handle) = open_leaf_nofollow(&path)? else {
+        return Ok(None);
+    };
+    let meta = handle.metadata().map_err(FilesError::Io)?;
+    if meta.file_type().is_symlink() {
+        return Ok(None);
+    }
+    Ok(Some(PinnedLeaf {
+        identity: entry_identity(&meta),
+        handle,
+    }))
+}
+
+/// Open `path` itself, never following a symlink at the leaf. On
+/// Linux `O_PATH` pins any entry type without needing read permission
+/// on it and keeps even a symlink stat-able through the handle (the
+/// caller reads the symlink-ness back from the handle metadata); a
+/// mount that refuses `O_PATH` falls back to a plain no-follow read
+/// open, where a symlink leaf instead fails with `ELOOP`. Either way
+/// a symlink leaf is `Ok(None)`, never the link target's handle.
+fn open_leaf_nofollow(path: &Path) -> Result<Option<std::fs::File>, FilesError> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut flags = libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    #[cfg(target_os = "linux")]
+    {
+        flags |= libc::O_PATH;
+    }
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path);
+    match opened {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => Ok(None),
+        Err(e) if matches!(e.raw_os_error(), Some(22 | 38 | 95)) => {
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(path)
+            {
+                Ok(file) => Ok(Some(file)),
+                Err(e2) if e2.raw_os_error() == Some(libc::ELOOP) => Ok(None),
+                Err(e2) => Err(FilesError::Io(e2)),
+            }
+        }
+        Err(e) => Err(FilesError::Io(e)),
+    }
+}
+
 /// Upper bound for one size walk — beyond this the answer costs more than a
 /// properties panel is worth, so callers show counts only.
 const TOTALS_MAX_ENTRIES: u64 = 60_000;
