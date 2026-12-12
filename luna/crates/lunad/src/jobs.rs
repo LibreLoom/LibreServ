@@ -1728,10 +1728,37 @@ fn rename_paths_same_device(src: &Path, dest: &Path) -> bool {
     }
 }
 
+/// The stored API path of a move's source, resolved by identity
+/// first, then by listing, then by following to the stored spelling
+/// (the copy and rename both follow a symlink source to its entry).
+/// Grant rows store API paths, so a trash source goes back through
+/// the `.luna-trash` alias. Falls back to the submitted real path
+/// when the source resolves to none of these. Capturing and
+/// repathing from this spelling, instead of the submitted source
+/// string, is what lets a move submitted through a kernel alias
+/// (a VFAT short name, another casing) retarget grants stored under
+/// the stored name.
+fn stored_api_source_path(root: &Path, prepared: &PreparedJob) -> String {
+    let stored_real = files::resolve_stored_logical(root, &prepared.from_real)
+        .or_else(|| files::actual_logical_rel(root, &prepared.from_real))
+        .or_else(|| files::resolve_stored_logical_following(root, &prepared.from_real))
+        .unwrap_or_else(|| prepared.from_real.clone());
+    if files::is_trash_api(&prepared.row.from_path) {
+        match stored_real.split_once('/') {
+            Some((_, rest)) => format!("{}/{rest}", files::TRASH_API_ALIAS),
+            None => prepared.row.from_path.clone(),
+        }
+    } else {
+        stored_real
+    }
+}
+
 /// Retarget every database row a same-filesystem rename moves: the
 /// private-item rows through [`repath_rows`] and the grant, forwarding
-/// and recents rows through `access::repath_subjects_move`. The central
-/// database changes run under one savepoint, released only when every
+/// and recents rows through `access::repath_subjects_move_captured`
+/// for exactly the grant rows in `captured`, taken by identity while
+/// the source still sat at `stored_from`. The central database
+/// changes run under one savepoint, released only when every
 /// statement landed and rolled back on any error, so a grant update
 /// that fails partway cannot leave earlier rows pointing at the
 /// destination after the caller restores the document to the source.
@@ -1742,15 +1769,18 @@ fn repath_move_grants(
     conn: &Connection,
     prepared: &PreparedJob,
     new_rel: &str,
+    stored_from: &str,
+    captured: &[crate::access::CapturedSubjectMove],
 ) -> anyhow::Result<()> {
     conn.execute("SAVEPOINT job_move_grants", rusqlite::params![])?;
     let result = repath_rows(conn, prepared, false).and_then(|()| {
-        crate::access::repath_subjects_move(
+        crate::access::repath_subjects_move_captured(
             conn,
             &prepared.row.from_drive,
-            &prepared.row.from_path,
+            stored_from,
             &prepared.row.to_drive,
             new_rel,
+            captured,
         )
         .map(|_| ())
     });
@@ -1894,6 +1924,32 @@ fn run_job(
                         db::set_job_state(&conn, &prepared.row.id, "error", &plain_job_error(&e));
                     return;
                 }
+                // Capture the source grants by identity while the
+                // source still sits at its stored path, under the
+                // database guard held through the rename and its
+                // commit: repathing by the submitted source string
+                // after the rename would miss grants stored under
+                // the stored name when the job named the source
+                // through a kernel alias, stranding them at the
+                // vacated path.
+                let stored_api_from = stored_api_source_path(&from_root, &prepared);
+                let captured_subjects = match crate::access::capture_subjects_under(
+                    &conn,
+                    &prepared.row.from_drive,
+                    &from_root,
+                    &stored_api_from,
+                ) {
+                    Ok(captured) => captured,
+                    Err(e) => {
+                        let _ = db::set_job_state(
+                            &conn,
+                            &prepared.row.id,
+                            "error",
+                            &plain_job_error(&JobError::Db(e)),
+                        );
+                        return;
+                    }
+                };
                 match files::try_rename_move(&src, &dest) {
                     Ok(true) => {
                         // The rename was attempted only under the guard held
@@ -1942,9 +1998,15 @@ fn run_job(
                             // rows are rolled back, and the private-row undo
                             // below reverses the drive-database side.
                             let grant_error = if grant_attempted {
-                                repath_move_grants(conn, &prepared, &new_rel)
-                                    .err()
-                                    .map(JobError::Db)
+                                repath_move_grants(
+                                    conn,
+                                    &prepared,
+                                    &new_rel,
+                                    &stored_api_from,
+                                    &captured_subjects,
+                                )
+                                .err()
+                                .map(JobError::Db)
                             } else {
                                 None
                             };
@@ -2237,12 +2299,31 @@ fn run_job(
             // the source — delete_to_trash revokes whatever still points at
             // the old path, so shares must already live at the new one.
             let new_rel = prepared.dest_rel.clone();
-            crate::access::repath_subjects_move(
+            // Capture the source grants by identity under this same
+            // database guard, before the repath and the source trash:
+            // repathing by the submitted source string would miss
+            // grants stored under the stored name when the job named
+            // the source through a kernel alias, and the trash below
+            // would then revoke those stored-name grants instead of
+            // letting them follow the copy to the destination. The
+            // source still sits at its stored path here, and grant
+            // edits cannot land between the capture and the trash
+            // while this guard is held.
+            let stored_api_from = stored_api_source_path(&ctx.src_root, &prepared);
+            let captured_subjects = crate::access::capture_subjects_under(
                 &conn,
                 &prepared.row.from_drive,
-                &prepared.row.from_path,
+                &ctx.src_root,
+                &stored_api_from,
+            )
+            .map_err(JobError::Db)?;
+            crate::access::repath_subjects_move_captured(
+                &conn,
+                &prepared.row.from_drive,
+                &stored_api_from,
                 &prepared.row.to_drive,
                 &new_rel,
+                &captured_subjects,
             )
             .map_err(JobError::Db)?;
             let trash_result = if files::is_trash_api(&prepared.row.from_path) {
@@ -5040,7 +5121,19 @@ mod rollback_tests {
             private_root: None,
         };
 
-        let result = repath_move_grants(&conn, &prepared, "kin");
+        let captured = vec![
+            crate::access::CapturedSubjectMove {
+                table: "access_members".into(),
+                id: "m1".into(),
+                suffix: String::new(),
+            },
+            crate::access::CapturedSubjectMove {
+                table: "access_links".into(),
+                id: "l1".into(),
+                suffix: "/kids".into(),
+            },
+        ];
+        let result = repath_move_grants(&conn, &prepared, "kin", "family", &captured);
         assert!(result.is_err(), "the refused link update fails the repath");
 
         let member = db::get_access_member(&conn, "m1").unwrap().unwrap();
@@ -5075,6 +5168,115 @@ mod rollback_tests {
             rows.collect::<Result<Vec<_>, _>>().unwrap()
         };
         assert_eq!(recents, vec!["family/kids".to_string()]);
+    }
+
+    /// A move submitted through a VFAT short name must retarget
+    /// grants stored under the long stored name: the source grants
+    /// are captured by identity from the stored spelling before the
+    /// commit, instead of matching the submitted short spelling
+    /// (which would strand them on the rename path, or revoke them
+    /// during the source cleanup on the copy-then-trash path). The
+    /// hard link stands in for the short name on this host, as in
+    /// the access capture tests.
+    #[test]
+    fn a_captured_move_grants_repath_follows_a_short_name_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        adopt_test_root(&root);
+        std::fs::write(root.join("longname.txt"), b"note").unwrap();
+        std::fs::hard_link(root.join("longname.txt"), root.join("LONGNA~1.TXT")).unwrap();
+        crate::files::fsrules::force_rules_for_tests(
+            &root,
+            crate::files::fsrules::FsRules::for_fs("vfat"),
+        );
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        db::upsert_drive(
+            &conn,
+            "a",
+            "A",
+            "as_is",
+            "vfat",
+            "sda",
+            root.to_str().unwrap(),
+        )
+        .unwrap();
+        db::insert_access_member(
+            &conn,
+            &db::AccessMemberRow {
+                id: "m1".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "a".into(),
+                path: "longname.txt".into(),
+                album_id: String::new(),
+                user_id: "u".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+        db::insert_access_link(
+            &conn,
+            &db::AccessLinkRow {
+                id: "l1".into(),
+                token_hash: "h-l1".into(),
+                token: String::new(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "a".into(),
+                path: "longname.txt".into(),
+                album_id: String::new(),
+                caps: crate::access::CAP_VIEW,
+                password_hash: String::new(),
+                expires_at: None,
+                created_by: "test".into(),
+                created_at: 0,
+            },
+        )
+        .unwrap();
+        let prepared = PreparedJob {
+            row: JobRow {
+                id: "job-1".into(),
+                kind: "move".into(),
+                state: "running".into(),
+                from_drive: "a".into(),
+                from_path: "LONGNA~1.TXT".into(),
+                to_drive: "a".into(),
+                to_path: String::new(),
+                progress: 0,
+                total: 0,
+                error: String::new(),
+                user_id: "u".into(),
+                from_private: false,
+                to_private: false,
+            },
+            src: root.join("LONGNA~1.TXT"),
+            dest: root.join("renamed.txt"),
+            total: 0,
+            from_real: "LONGNA~1.TXT".into(),
+            dest_rel: "renamed.txt".into(),
+            private_root: None,
+        };
+
+        let stored = stored_api_source_path(&root, &prepared);
+        assert_eq!(
+            stored, "longname.txt",
+            "the submitted short name resolves to the stored name"
+        );
+        let captured = crate::access::capture_subjects_under(&conn, "a", &root, &stored).unwrap();
+        assert_eq!(captured.len(), 2, "{captured:?}");
+        repath_move_grants(&conn, &prepared, "renamed.txt", &stored, &captured).unwrap();
+
+        let member = db::get_access_member(&conn, "m1").unwrap().unwrap();
+        assert_eq!(
+            (member.drive_id.as_str(), member.path.as_str()),
+            ("a", "renamed.txt"),
+            "the stored-name member grant followed the alias move"
+        );
+        let link = db::get_access_link(&conn, "l1").unwrap().unwrap();
+        assert_eq!(
+            (link.drive_id.as_str(), link.path.as_str()),
+            ("a", "renamed.txt"),
+            "the stored-name link followed the alias move"
+        );
     }
 }
 

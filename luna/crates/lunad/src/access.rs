@@ -561,6 +561,34 @@ pub fn repath_subjects_move_deferring_manifests_captured(
     )
 }
 
+/// [`repath_subjects_move`] retargeting exactly the rows in `captured`
+/// (see [`capture_subjects_under`], taken before the move commits)
+/// instead of matching grant paths against the submitted source
+/// spelling: a grant stored under the stored name would miss that
+/// match when the source was named through a kernel alias.
+/// `old_path`/`new_path` still drive the forwarding, recents and
+/// backup retargets as usual, and backup manifests finish here as in
+/// [`repath_subjects_move`].
+pub fn repath_subjects_move_captured(
+    conn: &Connection,
+    old_drive: &str,
+    old_path: &str,
+    new_drive: &str,
+    new_path: &str,
+    captured: &[CapturedSubjectMove],
+) -> anyhow::Result<usize> {
+    Ok(repath_subjects_move_inner(
+        conn,
+        old_drive,
+        old_path,
+        new_drive,
+        new_path,
+        false,
+        Some(captured),
+    )?
+    .0)
+}
+
 fn repath_subjects_move_inner(
     conn: &Connection,
     old_drive: &str,

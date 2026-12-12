@@ -4777,46 +4777,95 @@ fn exposes_short_name_aliases(rules: &fsrules::FsRules) -> bool {
     rules.max_file.is_some()
 }
 
+/// The stored disk entry `rel` names: resolved without following a
+/// symlink, then found by identity in its parent listing, so a kernel
+/// alias spelling gives the stored entry name while a distinct hard
+/// link name gives its own entry. `None` when either step fails.
+fn stored_disk_entry(root: &Path, rel: &str) -> Option<PathBuf> {
+    let validated = resolve_child_nofollow(root, rel).ok()?;
+    stored_disk_path_for_validated(root, &validated)
+}
+
+/// The first `target_depth` segments of `subject`, if it has that many.
+fn subject_prefix_at_depth(subject: &str, target_depth: usize) -> Option<String> {
+    let subject_segs: Vec<&str> = subject
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    if subject_segs.len() < target_depth {
+        return None;
+    }
+    Some(subject_segs[..target_depth].join("/"))
+}
+
+fn target_depth(target: &str) -> usize {
+    target
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .count()
+}
+
 /// Whether the first segments of `subject` resolve (through the kernel,
 /// without following a final symlink) to the very entry `target`
 /// names. This is the identity check for alias spellings a listing
 /// never shows, such as a VFAT short name: the short name and the
 /// stored long name share one entry. Callers restrict it to
 /// filesystems that expose short-name aliases
-/// ([`exposes_short_name_aliases`]): elsewhere the same identity under
-/// another name is a hard link, not an alias. The trash caller also
-/// uses it for a fold-equal spelling on a case-insensitive drive,
-/// where two spellings of one name cannot be two entries and those
-/// filesystems carry no hard links, so the same identity there is
-/// the alias itself.
+/// ([`exposes_short_name_aliases`]) or to a fold-equal spelling on a
+/// case-insensitive drive. Same device and inode alone is not
+/// enough: `fuseblk` rules also cover NTFS-3G, which supports
+/// distinct hard link names, so a fold-equal name sharing the inode
+/// can be a separate entry that survives this path being trashed.
+/// The two paths must also name the same stored directory entry.
 fn subject_resolves_under_target(root: &Path, subject: &str, target: &str) -> bool {
-    let subject_segs: Vec<&str> = subject
-        .split('/')
-        .filter(|s| !s.is_empty() && *s != ".")
-        .collect();
-    let target_segs: Vec<&str> = target
-        .split('/')
-        .filter(|s| !s.is_empty() && *s != ".")
-        .collect();
-    if target_segs.is_empty() || subject_segs.len() < target_segs.len() {
+    let depth = target_depth(target);
+    if depth == 0 {
         return false;
     }
-    let subject_prefix = subject_segs[..target_segs.len()].join("/");
-    let (Ok(subject_disk), Ok(target_disk)) = (
-        resolve_child_nofollow(root, &subject_prefix),
-        resolve_child_nofollow(root, target),
+    let Some(subject_prefix) = subject_prefix_at_depth(subject, depth) else {
+        return false;
+    };
+    let (Some(subject_stored), Some(target_stored)) = (
+        stored_disk_entry(root, &subject_prefix),
+        stored_disk_entry(root, target),
     ) else {
         return false;
     };
+    if subject_stored != target_stored {
+        return false;
+    }
     let (Ok(subject_meta), Ok(target_meta)) = (
-        std::fs::symlink_metadata(&subject_disk),
-        std::fs::symlink_metadata(&target_disk),
+        std::fs::symlink_metadata(&subject_stored),
+        std::fs::symlink_metadata(&target_stored),
     ) else {
         return false;
     };
     !subject_meta.file_type().is_symlink()
         && !target_meta.file_type().is_symlink()
         && entry_identity(&subject_meta) == entry_identity(&target_meta)
+}
+
+/// Whether the prefix of `subject` at the target's depth resolves
+/// live to a stored directory entry other than the target's own.
+/// Such a subject names a different live folder that merely shares
+/// the target's folded spelling, so the name-fold fallback in trash
+/// capture must not take it. A prefix that does not resolve at all
+/// proves nothing either way and is not distinct here.
+fn subject_prefix_is_distinct_live_entry(root: &Path, subject: &str, target: &str) -> bool {
+    let depth = target_depth(target);
+    if depth == 0 {
+        return false;
+    }
+    let Some(subject_prefix) = subject_prefix_at_depth(subject, depth) else {
+        return false;
+    };
+    let (Some(subject_stored), Some(target_stored)) = (
+        stored_disk_entry(root, &subject_prefix),
+        stored_disk_entry(root, target),
+    ) else {
+        return false;
+    };
+    subject_stored != target_stored
 }
 
 /// Capture every path-subject row at or under the item at `trash_rel`,
@@ -4848,9 +4897,15 @@ fn capture_trash_subjects(
     // next to a merely requested spelling of the same entry.
     let target_identity = resolve_stored_logical(root, &target);
     let target_actual = actual_logical_rel(root, &target);
-    let target_resolved = target_identity.is_some() || target_actual.is_some();
+    // A followed stored spelling last: a delete through a symlink
+    // alias names the entry it points at, which is the entry the
+    // trash move itself relocates through its followed resolution.
+    let target_following = resolve_stored_logical_following(root, &target);
+    let target_resolved =
+        target_identity.is_some() || target_actual.is_some() || target_following.is_some();
     let stored = target_identity
         .or(target_actual)
+        .or(target_following)
         .unwrap_or_else(|| target.clone());
     let rules = fsrules::rules_at(root);
     let is_captured = |raw_path: &str| -> bool {
@@ -4889,7 +4944,13 @@ fn capture_trash_subjects(
         {
             return false;
         }
-        rules.case_insensitive && path_contains_by_rules(&stored, &subject, &rules)
+        // The folded fallback also requires matching stored entries:
+        // a subject whose prefix resolves live to a different stored
+        // entry is a grant on that other folder, even when the
+        // granted child itself is gone and cannot resolve.
+        rules.case_insensitive
+            && path_contains_by_rules(&stored, &subject, &rules)
+            && !subject_prefix_is_distinct_live_entry(root, &subject, &stored)
     };
     // A failed listing must reach the caller before anything moves: a
     // partial capture would leave the uncaptured grants active on
@@ -8413,11 +8474,16 @@ pub fn rename(
     // through a kernel alias (a VFAT short name) or another casing.
     // Repathing from the request spelling would miss those rows and
     // strand them at the vacated path. Identity resolution comes
-    // first, then the listing lookup; a symlink leaf resolves to
-    // neither and keeps the request spelling, as before. Subjects
-    // store API paths, so a trash item goes back through the alias.
+    // first, then the listing lookup, then the followed stored
+    // spelling: the disk move below follows a symlink leaf or
+    // ancestor to its entry, so its stored name is the rename's
+    // source for every row this rename rekeys. A source that resolves
+    // to none of these keeps the request spelling, as before.
+    // Subjects store API paths, so a trash item goes back through the
+    // alias.
     let stored_rel = resolve_stored_logical(&root, &rel)
         .or_else(|| actual_logical_rel(&root, &rel))
+        .or_else(|| resolve_stored_logical_following(&root, &rel))
         .unwrap_or_else(|| rel.clone());
     let stored_api_rel = if is_trash_api(&api_rel) {
         match stored_rel.split_once('/') {
@@ -8425,7 +8491,7 @@ pub fn rename(
             None => api_rel.clone(),
         }
     } else {
-        stored_rel
+        stored_rel.clone()
     };
     let path = resolve_child(&root, rel.as_ref())?;
     let parent = path.parent().ok_or_else(|| {
@@ -8442,11 +8508,24 @@ pub fn rename(
         }
         None => new_name.clone(),
     };
+    // The stored disk path of the source, captured while the entry
+    // still sits there: the companion move below runs after the disk
+    // rename, and a request spelling carried by `path` can be a kernel
+    // alias (a VFAT short name whose leaf lacks the form suffix), so
+    // deriving the source companions from it would miss the answers
+    // and uploads named for the stored long name.
+    let stored_source_disk =
+        stored_disk_path_for_validated(&root, &path).unwrap_or_else(|| path.clone());
     // A private item keeps its `.luna-` disk entry; only its real name
     // changes. Either way the new name must be free of plain and private
-    // items alike.
-    let private_leaf = crate::private::disk_leaf(&root, &rel);
-    let parent_real = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+    // items alike. Both private endpoints are the stored logical
+    // paths: private rows key on the stored spelling, so a rename
+    // through a kernel alias must repath them (and roll them back)
+    // from `stored_rel`, never from the request spelling in `rel`,
+    // or a renamed folder's private descendants would stay keyed
+    // under the vacated path while their disk entries moved with it.
+    let private_leaf = crate::private::disk_leaf(&root, &stored_rel);
+    let parent_real = stored_rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
     let new_real = crate::photos::photos_indexer::join_rel(parent_real, &dest_name);
     if crate::private::item_at(&root, &new_real).is_some() {
         return Err(already_exists());
@@ -8487,7 +8566,7 @@ pub fn rename(
                 tracing::warn!(error = %e, from = %dest_companion.display(), to = %src_companion.display(), "could not return a form companion after a failed rename");
             }
         }
-        if private_repathed && let Err(e) = crate::private::repath(&root, &new_real, &rel) {
+        if private_repathed && let Err(e) = crate::private::repath(&root, &new_real, &stored_rel) {
             tracing::warn!(error = %e, "could not return a private row after a failed rename");
         }
         if private_leaf.is_some() {
@@ -8508,11 +8587,16 @@ pub fn rename(
     // logical name: a private form keeps one opaque disk name at both
     // endpoints, and resolving its uploads folder after the row moved
     // would name the new folder for both ends and strand the old one.
+    // The source endpoint is the stored disk path and stored source
+    // name captured before the rename, not the request spelling: a
+    // VFAT short name for a form lacks the `.lunaform` suffix, so
+    // deciding companionship from it would leave the answers and
+    // uploads behind while reporting success.
     let (moved_companions, companion_result) =
         crate::api::forms::repath_form_files_named_checked_strict_recording(
             &root,
-            &path,
-            rel.rsplit('/').next().unwrap_or(&rel),
+            &stored_source_disk,
+            stored_rel.rsplit('/').next().unwrap_or(&stored_rel),
             &root,
             &dest,
             &dest_name,
@@ -8521,7 +8605,7 @@ pub fn rename(
         undo_rename(&moved_companions, false);
         return Err(FilesError::Io(e));
     }
-    let private_repathed = match crate::private::repath(&root, &rel, &new_real) {
+    let private_repathed = match crate::private::repath(&root, &stored_rel, &new_real) {
         Ok(()) => true,
         Err(e) => {
             // A private item never moved on disk; anything else did. The
@@ -9026,10 +9110,13 @@ mod restore_folder_tests {
     /// ASCII-only, so resolving the target by listing alone leaves
     /// the requested spelling in place and then mistakes the grant
     /// stored spelling for a distinct live entry, skipping the
-    /// revocation. The hard link stands in for the filesystem
-    /// resolving the alias spelling to the one entry on this host;
-    /// where the host filesystem already resolves the alias, the
-    /// alias path names the same entry and no second entry is made.
+    /// revocation. The symlink stands in for the filesystem
+    /// resolving the alias spelling to the one entry on this host:
+    /// a hard link would instead be a second stored directory
+    /// entry, which is a distinct surviving name (see the fuseblk
+    /// hard link test below), not an alias spelling. Where the host
+    /// filesystem already resolves the alias, the alias path names
+    /// the same entry and no second entry is made.
     #[test]
     fn trash_capture_takes_stored_spelling_grants_when_deleted_through_non_ascii_alias() {
         let (_dir, conn, id, root) = exfat_drive();
@@ -9037,7 +9124,7 @@ mod restore_folder_tests {
         std::fs::write(&stored_file, b"trashed").unwrap();
         let alias = root.join("\u{3c3}ecret.txt");
         if std::fs::symlink_metadata(&alias).is_err() {
-            std::fs::hard_link(&stored_file, &alias).unwrap();
+            std::os::unix::fs::symlink(&stored_file, &alias).unwrap();
         }
         db::insert_access_member(
             &conn,
@@ -9101,6 +9188,72 @@ mod restore_folder_tests {
             !captured.members.contains(&"g-other".to_string()),
             "an unrelated grant is not captured: {:?}",
             captured.members
+        );
+    }
+
+    /// On a `fuseblk` drive the exFAT rules also cover NTFS-3G,
+    /// which supports distinct hard link names. Two fold-equal
+    /// names sharing one inode are two stored entries there, so
+    /// trashing one must capture only its own grants and leave the
+    /// surviving name's grants in place. Same inode alone must not
+    /// be treated as an alias: the stored directory entries differ.
+    #[test]
+    fn trash_capture_keeps_a_fold_equal_hard_link_name_on_fuseblk() {
+        let (_dir, conn, id) = drive_dir();
+        let root = PathBuf::from(db::get_drive(&conn, &id).unwrap().unwrap().mount_point);
+        fsrules::force_rules_for_tests(&root, fsrules::FsRules::for_fs("fuseblk"));
+        std::fs::write(root.join("keep.txt"), b"shared").unwrap();
+        std::fs::hard_link(root.join("keep.txt"), root.join("KEEP.TXT")).unwrap();
+        for (grant_id, path) in [("g-keep", "keep.txt"), ("g-survivor", "KEEP.TXT")] {
+            db::insert_access_member(
+                &conn,
+                &db::AccessMemberRow {
+                    id: grant_id.into(),
+                    subject_kind: crate::access::KIND_PATH.into(),
+                    drive_id: id.clone(),
+                    path: path.into(),
+                    album_id: String::new(),
+                    user_id: "sam".into(),
+                    caps: crate::access::CAP_VIEW,
+                    created_by: "test".into(),
+                },
+            )
+            .unwrap();
+        }
+        db::insert_access_link(
+            &conn,
+            &db::AccessLinkRow {
+                id: "l-survivor".into(),
+                token_hash: "hash-survivor".into(),
+                token: String::new(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: id.clone(),
+                path: "KEEP.TXT".into(),
+                album_id: String::new(),
+                caps: crate::access::CAP_VIEW,
+                password_hash: String::new(),
+                expires_at: None,
+                created_by: "test".into(),
+                created_at: 1,
+            },
+        )
+        .unwrap();
+
+        let captured = capture_trash_subjects(&conn, &id, &root, "keep.txt").unwrap();
+        assert!(
+            captured.members.contains(&"g-keep".to_string()),
+            "the trashed name's own grant is captured: {:?}",
+            captured.members
+        );
+        assert!(
+            !captured.members.contains(&"g-survivor".to_string()),
+            "the surviving hard link name keeps its grant: {:?}",
+            captured.members
+        );
+        assert!(
+            !captured.links.contains(&"l-survivor".to_string()),
+            "the surviving hard link name keeps its link: {:?}",
+            captured.links
         );
     }
 

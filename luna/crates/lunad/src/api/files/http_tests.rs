@@ -3000,6 +3000,105 @@ async fn share_stored_under_long_name_follows_rename_through_vfat_short_name() {
     );
 }
 
+/// Renaming a shared folder through a filesystem alias moves the
+/// folder on disk, and the private rows under it must repath from
+/// the stored logical endpoints. Repathing from the request
+/// spelling would leave the descendant rows keyed under the old
+/// path while their disk entries moved with the folder. The
+/// symlink stands in for the folder's short-name alias on this
+/// host, as in the access capture tests.
+#[test]
+fn a_rename_through_a_folder_alias_repaths_private_descendants() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("longfoldername")).unwrap();
+    std::os::unix::fs::symlink(
+        mount.path().join("longfoldername"),
+        mount.path().join("LONGFO~1"),
+    )
+    .unwrap();
+    crate::files::fsrules::force_rules_for_tests(
+        mount.path(),
+        crate::files::fsrules::FsRules::for_fs("vfat"),
+    );
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    files::mkdir_as(&conn, "photos", "longfoldername/Mine", Some("alice")).unwrap();
+    assert_eq!(
+        crate::private::item_at(mount.path(), "longfoldername/Mine").map(|i| i.owner),
+        Some("alice".to_string()),
+        "the private descendant starts under the stored folder name"
+    );
+
+    files::rename(&conn, "photos", "LONGFO~1", "papers").unwrap();
+
+    assert!(mount.path().join("papers").is_dir(), "the folder moved");
+    assert_eq!(
+        crate::private::item_at(mount.path(), "papers/Mine").map(|i| i.owner),
+        Some("alice".to_string()),
+        "the private descendant row followed the folder rename through the alias"
+    );
+    assert!(
+        crate::private::item_at(mount.path(), "longfoldername/Mine").is_none(),
+        "no private row stayed under the vacated stored path"
+    );
+    assert!(
+        crate::private::children_of(mount.path(), "papers")
+            .values()
+            .any(|item| item.path == "papers/Mine"),
+        "listing the renamed folder finds its private child"
+    );
+}
+
+/// Renaming a form through its VFAT short name must move its
+/// answers and uploads. The short name lacks the `.lunaform`
+/// suffix, so deciding companionship from the request leaf would
+/// report success while leaving both companions beside the long
+/// name. The companion move must use the stored source name and
+/// the stored disk path. The hard link stands in for the short
+/// name on this host, as in the share tests above; the long entry
+/// it leaves behind is that stand-in only.
+#[test]
+fn a_rename_through_a_vfat_short_name_moves_a_forms_companions() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    let form = mount.path().join("forms/surveyform.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    std::fs::hard_link(&form, mount.path().join("forms/SURVEY~1.LUN")).unwrap();
+    crate::files::fsrules::force_rules_for_tests(
+        mount.path(),
+        crate::files::fsrules::FsRules::for_fs("vfat"),
+    );
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    let answers = crate::api::forms::responses_db_for(mount.path(), &form).unwrap();
+    std::fs::write(&answers, b"answers").unwrap();
+    let uploads = crate::api::forms::files_dir_for(mount.path(), &form).unwrap();
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::write(uploads.join("note.txt"), b"upload").unwrap();
+
+    files::rename(&conn, "photos", "forms/SURVEY~1.LUN", "poll.lunaform").unwrap();
+
+    let dest_form = mount.path().join("forms/poll.lunaform");
+    assert!(
+        dest_form.exists(),
+        "the form renamed through the short name"
+    );
+    let dest_answers = crate::api::forms::responses_db_for(mount.path(), &dest_form).unwrap();
+    let dest_uploads = crate::api::forms::files_dir_for(mount.path(), &dest_form).unwrap();
+    assert_eq!(
+        std::fs::read(&dest_answers).unwrap(),
+        b"answers",
+        "the answers followed the rename through the short name"
+    );
+    assert_eq!(
+        std::fs::read(dest_uploads.join("note.txt")).unwrap(),
+        b"upload",
+        "the uploads followed the rename through the short name"
+    );
+    assert!(!answers.exists(), "no answers stayed at the old name");
+    assert!(!uploads.exists(), "no uploads stayed at the old name");
+}
+
 #[tokio::test]
 async fn summary_space_follows_view_grants() {
     let mount = tempfile::tempdir().unwrap();
