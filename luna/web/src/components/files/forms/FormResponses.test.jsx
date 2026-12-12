@@ -493,7 +493,12 @@ describe("FormResponses search and filters", () => {
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByText("No answers match.")).toBeNull();
 
-    release({ responses: RESPONSES, total: 1, next_offset: null, notice: "", revision: null });
+    // Resolve inside act() so the search result flushes deterministically;
+    // a bare release leaves the render to findByRole polling, which under
+    // machine load can starve past the shared wait timeout.
+    await act(async () => {
+      release({ responses: RESPONSES, total: 1, next_offset: null, notice: "", revision: null });
+    });
     expect(await screen.findByRole("table")).toBeInTheDocument();
   });
 
