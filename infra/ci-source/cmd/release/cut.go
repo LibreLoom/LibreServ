@@ -132,6 +132,9 @@ func printCut(r *app.CutResult) {
 	for _, u := range r.Files {
 		fmt.Printf("    %s\n", u)
 	}
+	if r.LogPath != "" {
+		fmt.Printf("  log     %s\n", r.LogPath)
+	}
 	if r.Dry {
 		fmt.Printf("  dry-run feeds are in %s/dry-feeds\n", r.OutDir)
 	}

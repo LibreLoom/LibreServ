@@ -318,6 +318,25 @@ func TestCutRunsTheTestGateFirstAndStopsOnFailure(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "tests failed, nothing was released") {
 		t.Fatalf("want a test failure, got %v", err)
 	}
+	// The failure must be readable afterwards: the gate's output and the
+	// error are in the per-cut log, and the error names that file.
+	entries, readErr := os.ReadDir(filepath.Join(w.app.cfg.CacheDir, "logs"))
+	if readErr != nil || len(entries) != 1 {
+		t.Fatalf("cut log files = %v, %v", entries, readErr)
+	}
+	logPath := filepath.Join(w.app.cfg.CacheDir, "logs", entries[0].Name())
+	if !strings.Contains(err.Error(), logPath) {
+		t.Fatalf("error %q does not name the cut log %s", err, logPath)
+	}
+	logBody, readErr := os.ReadFile(logPath)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	for _, want := range []string{"Something (1s)", "tests failed, nothing was released", "FAILED after"} {
+		if !strings.Contains(string(logBody), want) {
+			t.Errorf("cut log %s does not contain %q:\n%s", logPath, want, logBody)
+		}
+	}
 	if git(t, w.origin, "rev-parse", "main") != before {
 		t.Fatal("a bump was pushed although the tests failed")
 	}

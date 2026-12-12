@@ -58,14 +58,43 @@ type Event struct {
 	Plan []JobInfo // EventPlan
 }
 
+// eventSink is one extra consumer of events (the per-cut log file). It has
+// an identity so it can be removed without comparing func values.
+type eventSink struct {
+	fn func(Event)
+}
+
 // emitter serialises delivery to one callback.
 type emitter struct {
-	mu  sync.Mutex
-	fn  func(Event)
-	now func() time.Time
-	// redact scrubs secrets out of everything an event carries before the CLI
-	// or the TUI can print it.
+	mu    sync.Mutex
+	fn    func(Event)
+	sinks []*eventSink
+	now   func() time.Time
+	// redact scrubs secrets out of everything an event carries before the CLI,
+	// the TUI or a log file can print it.
 	redact func(string) string
+}
+
+// addSink starts sending every scrubbed event to fn as well as the main
+// callback. The returned remove function must be called when the sink closes.
+func (e *emitter) addSink(fn func(Event)) (remove func()) {
+	if e == nil || fn == nil {
+		return func() {}
+	}
+	s := &eventSink{fn: fn}
+	e.mu.Lock()
+	e.sinks = append(e.sinks, s)
+	e.mu.Unlock()
+	return func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		for i, cur := range e.sinks {
+			if cur == s {
+				e.sinks = append(e.sinks[:i], e.sinks[i+1:]...)
+				return
+			}
+		}
+	}
 }
 
 func (e *emitter) scrub(ev Event) Event {
@@ -88,7 +117,7 @@ func (e *emitter) scrub(ev Event) Event {
 }
 
 func (e *emitter) emit(ev Event) {
-	if e == nil || e.fn == nil {
+	if e == nil {
 		return
 	}
 	if ev.Time.IsZero() {
@@ -97,7 +126,15 @@ func (e *emitter) emit(ev Event) {
 	ev = e.scrub(ev)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.fn(ev)
+	if e.fn == nil && len(e.sinks) == 0 {
+		return
+	}
+	for _, s := range e.sinks {
+		s.fn(ev)
+	}
+	if e.fn != nil {
+		e.fn(ev)
+	}
 }
 
 func (e *emitter) note(unit, format string, args ...any) {

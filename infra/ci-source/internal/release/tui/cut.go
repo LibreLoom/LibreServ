@@ -778,6 +778,9 @@ func (s *cutScreen) doneView(f frame, w, h int) frame {
 		} else {
 			lines = append(lines, fmt.Sprintf("    commit %.12s · tag %s", r.SHA, r.Tag))
 		}
+		if r.LogPath != "" {
+			lines = append(lines, "    "+dimStyle.Render("log ")+fitTail(r.LogPath, max(w-10, 1)))
+		}
 		lines = append(lines, "", "  "+dimStyle.Render("Feeds"))
 		for _, u := range r.FeedURLs {
 			lines = append(lines, "    "+fitTail(u, w-6))

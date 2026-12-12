@@ -117,6 +117,8 @@ type CutResult struct {
 	Files    []string `json:"files"`
 	FeedURLs []string `json:"feeds"`
 	OutDir   string   `json:"out_dir"`
+	// LogPath is the full cut log, outside the checkout.
+	LogPath string `json:"log,omitempty"`
 }
 
 var errDryResume = errors.New("a dry run cannot be resumed: it keeps no saved state; turn the dry run off to resume a real cut")
@@ -374,7 +376,27 @@ func (a *App) preflight(ctx context.Context, req CutRequest, lk *feedLookup, unl
 
 // Cut builds and publishes one release: preflight, then publish.Run with the
 // build, signer and forge clients wired in. Progress goes out as events.
-func (a *App) Cut(ctx context.Context, req CutRequest) (*CutResult, error) {
+func (a *App) Cut(ctx context.Context, req CutRequest) (res *CutResult, err error) {
+	// The log is opened before preflight so an unwritable log stops the cut
+	// up front. It sits outside the checkout and records the full test-gate
+	// output as it streams, which is what makes a failed cut diagnosable
+	// afterwards.
+	log, logErr := a.openCutLog(req)
+	if logErr != nil {
+		return nil, logErr
+	}
+	a.emit.note(req.Unit, "cut log: %s", log.path)
+	remove := a.emit.addSink(log.Event)
+	defer remove()
+	defer func() {
+		log.Finish(res, err)
+		if res != nil {
+			res.LogPath = log.path
+		}
+		if err != nil {
+			err = fmt.Errorf("%w (cut log: %s)", err, log.path)
+		}
+	}()
 	if req.Dry && req.Resume {
 		return nil, errDryResume
 	}
@@ -451,17 +473,17 @@ func (a *App) Cut(ctx context.Context, req CutRequest) (*CutResult, error) {
 	cfg.Build = a.cutBuild(req, next.String(), lk)
 	cfg.Resolve = a.cutResolve(req, lk)
 
-	res, err := publish.Run(ctx, cfg)
+	pres, err := publish.Run(ctx, cfg)
 	if err != nil {
 		return nil, errors.New(a.Redact(err.Error()))
 	}
-	out := &CutResult{Unit: req.Unit, Version: next.String(), Channel: req.Channel, Dry: res.Dry,
-		SHA: res.SHA, FeedSHA: res.FeedSHA, Tag: res.Tag, OutDir: res.OutDir}
+	out := &CutResult{Unit: req.Unit, Version: next.String(), Channel: req.Channel, Dry: pres.Dry,
+		SHA: pres.SHA, FeedSHA: pres.FeedSHA, Tag: pres.Tag, OutDir: pres.OutDir}
 	reg := &publish.Registry{BaseURL: a.cfg.ForgejoURL, Owner: a.cfg.Owner}
-	for _, f := range res.Files {
+	for _, f := range pres.Files {
 		out.Files = append(out.Files, reg.FileURL(req.Unit, next.String(), f))
 	}
-	for _, ch := range res.Channels {
+	for _, ch := range pres.Channels {
 		out.FeedURLs = append(out.FeedURLs, a.feedURL(req.Unit, ch))
 	}
 	return out, nil

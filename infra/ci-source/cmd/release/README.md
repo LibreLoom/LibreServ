@@ -65,6 +65,13 @@ Bots merge to `main` daily, and only the mirror may move commits to Forgejo:
    or the quick-start leaflet. Production build jobs run in step 3, rather
    than in a throwaway preflight integration build as well.
 
+   Every cut writes its full progress, including the scoped gate's output as
+   it streams, to `~/.cache/libreserv-release/logs/cut-<unit>-<time>-<suffix>.log`
+   (`XDG_CACHE_HOME` respected). The path is printed at the start and included
+   in a failed cut's error, so the failure can be read without running it
+   again. Logs stay outside the checkout; secrets are redacted before they are
+   written.
+
    `./ci run -p release` remains the exhaustive release-tool regression suite:
    real builds for every unit, warm-cache repeats and daemon version changes.
    Its slow job selects only the slow tests, without repeating the ordinary
