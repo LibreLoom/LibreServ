@@ -3205,6 +3205,48 @@ pub fn entry_identity(meta: &std::fs::Metadata) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+/// The refusal a destructive operation returns when the entry at the
+/// path is no longer the entry the caller pinned: a replacement
+/// swapped in between the caller's identity check and this
+/// operation's own resolve must neither be trashed nor purged.
+pub(crate) const SOURCE_IDENTITY_CHANGED_MSG: &str = "the entry at this path changed";
+
+fn source_identity_error() -> FilesError {
+    FilesError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        SOURCE_IDENTITY_CHANGED_MSG,
+    ))
+}
+
+/// Whether `error` is the pinned-identity refusal above, so a
+/// copy-then-move commit can unwind its grant retarget (and roll
+/// its destination copy back) instead of keeping a copy whose
+/// grants point at the destination while the source cleanup was
+/// refused for a different entry.
+pub(crate) fn source_identity_refused(error: &FilesError) -> bool {
+    matches!(error, FilesError::Io(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == SOURCE_IDENTITY_CHANGED_MSG)
+}
+
+fn ensure_expected_identity(
+    meta: &std::fs::Metadata,
+    expected: Option<(u64, u64)>,
+) -> Result<(), FilesError> {
+    if let Some(expected) = expected
+        && (meta.file_type().is_symlink() || entry_identity(meta) != expected)
+    {
+        return Err(source_identity_error());
+    }
+    Ok(())
+}
+
+fn check_expected_identity(path: &Path, expected: Option<(u64, u64)>) -> Result<(), FilesError> {
+    if let Some(expected) = expected {
+        let meta = std::fs::symlink_metadata(path).map_err(FilesError::Io)?;
+        ensure_expected_identity(&meta, Some(expected))?;
+    }
+    Ok(())
+}
+
 /// BLAKE3 of a regular file's bytes plus its length. Filesystems can hand a
 /// replacement the same device/inode pair once the original was unlinked, and
 /// an in-place rewrite keeps the pair even while the bytes change; neither
@@ -3681,6 +3723,34 @@ pub fn delete_to_trash(
     rel: &str,
 ) -> Result<String, FilesError> {
     delete_to_trash_prefixed(conn, drive_id, rel, None)
+}
+
+/// As [`delete_to_trash`], but refuses with
+/// [`source_identity_refused`] when the entry `rel` resolves to is
+/// not the pinned entry `expected_identity` (a replacement swapped
+/// in after the caller validated the source). The check runs on
+/// the resolved path before anything moves and again immediately
+/// before the rename into Trash, so a replacement landing in the
+/// gap between the caller's check and this move is left standing
+/// instead of being trashed. `None` keeps the plain behaviour.
+pub fn delete_to_trash_expecting_identity(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+    expected_identity: Option<(u64, u64)>,
+) -> Result<String, FilesError> {
+    delete_to_trash_with_destination_inner(
+        conn,
+        drive_id,
+        rel,
+        None,
+        false,
+        None,
+        |_| Ok(()),
+        false,
+        expected_identity,
+    )
+    .map(|(trash, _)| trash)
 }
 
 /// As [`delete_to_trash`], with the entry prefix a delete receipt recorded
@@ -4805,6 +4875,7 @@ pub fn delete_to_trash_with_destination(
         op_id,
         before_rename,
         false,
+        None,
     )
     .map(|(trash, _)| trash)
 }
@@ -4833,7 +4904,17 @@ pub(crate) fn delete_to_trash_deferring_revoke_captured(
     drive_id: &str,
     rel: &str,
 ) -> Result<(String, CapturedTrashSubjects), FilesError> {
-    delete_to_trash_with_destination_inner(conn, drive_id, rel, None, false, None, |_| Ok(()), true)
+    delete_to_trash_with_destination_inner(
+        conn,
+        drive_id,
+        rel,
+        None,
+        false,
+        None,
+        |_| Ok(()),
+        true,
+        None,
+    )
 }
 
 /// Member and link subject rows captured, by id, while the item being
@@ -5106,8 +5187,13 @@ fn delete_to_trash_with_destination_inner(
     op_id: Option<&str>,
     mut before_rename: impl FnMut(&str) -> Result<(), FilesError>,
     defer_revoke: bool,
+    expected_identity: Option<(u64, u64)>,
 ) -> Result<(String, CapturedTrashSubjects), FilesError> {
     let (root, path, trash_rel, prefix, name, _) = trash_move_parts(conn, drive_id, rel, prefix)?;
+    // A caller that pinned the source entry refuses any replacement
+    // this resolve found instead, before subjects are captured or
+    // companions staged from whatever now stands at the path.
+    check_expected_identity(&path, expected_identity)?;
     // Capture the item's subjects by id while it still exists at its
     // original path, so a grant or link stored under a different casing
     // can be found now. The same captured ids revoke on success (through
@@ -5167,6 +5253,7 @@ fn delete_to_trash_with_destination_inner(
         let taken = crate::private::item_at(&root, &logical).is_some()
             || std::fs::symlink_metadata(&dest).is_ok();
         if !taken {
+            check_expected_identity(&path, expected_identity)?;
             // Provenance lands before the rename. From the moment the entry is
             // visible in Trash, admins can no longer mistake a private file
             // for one with no owner, even if the daemon stops here or a later
@@ -5281,6 +5368,10 @@ fn delete_to_trash_with_destination_inner(
             // companions have been staged there. A replay then never records
             // a destination whose companions are still at an earlier entry.
             before_rename(&format!("{TRASH_API_ALIAS}/{entry}"))?;
+            // Last identity check, immediately before the rename: a
+            // replacement swapped in while companions staged above
+            // must not be the entry this rename carries to Trash.
+            check_expected_identity(&path, expected_identity)?;
             match rename_noreplace(&path, &dest) {
                 Ok(()) => break dest,
                 Err(e)
@@ -8308,10 +8399,42 @@ pub fn purge_trash(
     purge_trash_at(&drive_root(conn, drive_id)?, drive_id, trash_rel)
 }
 
+/// As [`purge_trash`], but refuses with [`source_identity_refused`]
+/// when the entry `trash_rel` resolves to is not the pinned entry
+/// `expected_identity`: a replacement swapped into the trash entry
+/// after the caller validated the source is left standing instead
+/// of being purged. `None` keeps the plain behaviour.
+pub fn purge_trash_expecting_identity(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    trash_rel: &str,
+    expected_identity: Option<(u64, u64)>,
+) -> Result<(), FilesError> {
+    note_landed_cleanups_for_purge(conn, drive_id, trash_rel, None)?;
+    purge_trash_at_expecting_identity(
+        &drive_root(conn, drive_id)?,
+        drive_id,
+        trash_rel,
+        expected_identity,
+    )
+}
+
 /// [`purge_trash`] for a drive row already in hand, so the (possibly long)
 /// delete runs without the database lock. Callers hold the drive's mutation
 /// lock instead.
 pub fn purge_trash_at(drive: &DriveRow, drive_id: &str, trash_rel: &str) -> Result<(), FilesError> {
+    purge_trash_at_expecting_identity(drive, drive_id, trash_rel, None)
+}
+
+/// [`purge_trash_at`] refusing a pinned-identity mismatch on the
+/// resolved entry before anything is removed (see
+/// [`purge_trash_expecting_identity`]).
+pub(crate) fn purge_trash_at_expecting_identity(
+    drive: &DriveRow,
+    drive_id: &str,
+    trash_rel: &str,
+    expected_identity: Option<(u64, u64)>,
+) -> Result<(), FilesError> {
     let root = PathBuf::from(&drive.mount_point);
     let trash_api = canonical_rel(trash_rel)?;
     if !is_trash_api(&trash_api) {
@@ -8329,6 +8452,7 @@ pub fn purge_trash_at(drive: &DriveRow, drive_id: &str, trash_rel: &str) -> Resu
     };
     let path = resolve_child(&root, trash_rel.as_ref())?;
     let meta = std::fs::symlink_metadata(&path).map_err(FilesError::Io)?;
+    ensure_expected_identity(&meta, expected_identity)?;
     if meta.is_dir() {
         let held = private_inside(&root, &trash_rel);
         if !held.is_empty() {
@@ -8553,6 +8677,64 @@ fn renamed_dest_parent_clash(
             item.path.as_str() != exclude_path
                 && std::fs::symlink_metadata(parent.join(item.name()))
                     .is_ok_and(|meta| entry_identity(&meta) == dest_identity)
+        })
+}
+
+/// Whether a form companion just renamed to `companion_dest` now
+/// makes a name in its parent folder answer to the wrong entry.
+/// This is [`renamed_dest_parent_clash`] for companion destinations,
+/// which run after that document check: the kernel assigns a
+/// generated VFAT short alias when an answers database or uploads
+/// folder lands at its new long Luna-owned name, and that alias
+/// answering to a private sibling's logical name (or to the
+/// document's new logical leaf) would leave two entries answering
+/// to one logical name while the rename commits on. Companion
+/// destinations are Luna-owned names rather than logical names, so
+/// the check compares the companion's own disk leaf, the document's
+/// new logical leaf, and every private sibling's logical name
+/// (excluding the source item itself, whose row still carries its
+/// old path until the repath that follows a clean check), each
+/// looked up raw in the parent folder by identity with the
+/// companion entry. Callers roll the recorded companion renames
+/// back on a clash, through the same undo path as a failed commit.
+fn renamed_companion_parent_clash(
+    root: &Path,
+    parent: &Path,
+    companion_dest: &Path,
+    logical_parent: &str,
+    logical_leaf: &str,
+    exclude_path: &str,
+) -> bool {
+    let Ok(companion_meta) = std::fs::symlink_metadata(companion_dest) else {
+        return false;
+    };
+    let companion_identity = entry_identity(&companion_meta);
+    let companion_parent = companion_dest.parent().unwrap_or(parent);
+    // The document's new logical leaf must not resolve to the
+    // companion (its generated alias answering to the leaf the
+    // document itself now answers to).
+    if let Ok(raw_meta) = std::fs::symlink_metadata(companion_parent.join(logical_leaf))
+        && entry_identity(&raw_meta) == companion_identity
+    {
+        return true;
+    }
+    // The companion's own disk name must resolve to the companion
+    // itself, never to a different entry answering to that name.
+    if let Some(disk_leaf) = companion_dest.file_name().and_then(|name| name.to_str())
+        && let Ok(raw_meta) = std::fs::symlink_metadata(companion_parent.join(disk_leaf))
+        && entry_identity(&raw_meta) != companion_identity
+    {
+        return true;
+    }
+    // No private sibling's logical name may resolve to the
+    // companion (the companion's generated alias answering to the
+    // sibling's logical name).
+    crate::private::children_of(root, logical_parent)
+        .values()
+        .any(|item| {
+            item.path.as_str() != exclude_path
+                && std::fs::symlink_metadata(companion_parent.join(item.name()))
+                    .is_ok_and(|meta| entry_identity(&meta) == companion_identity)
         })
 }
 
@@ -8787,6 +8969,26 @@ pub fn rename(
     if let Err(e) = companion_result {
         undo_rename(&moved_companions, false);
         return Err(FilesError::Io(e));
+    }
+    // The companion renames have landed, so the kernel has assigned
+    // any generated short alias for each companion destination. The
+    // document check above ran before any companion moved and
+    // cannot see an alias a companion destination introduces:
+    // check every recorded destination now, before the private row
+    // repaths and the rename commits, and return the companions
+    // and the document through the same undo path on a clash.
+    if moved_companions.iter().any(|(dest_companion, _)| {
+        renamed_companion_parent_clash(
+            &root,
+            parent,
+            dest_companion,
+            &parent_real,
+            &dest_name,
+            &stored_rel,
+        )
+    }) {
+        undo_rename(&moved_companions, false);
+        return Err(already_exists());
     }
     let private_repathed = match crate::private::repath(&root, &stored_rel, &new_real) {
         Ok(()) => true,

@@ -3274,6 +3274,130 @@ fn a_rename_whose_generated_alias_answers_to_a_private_name_is_returned() {
     );
 }
 
+/// A rename whose form companion, once moved, would generate a
+/// VFAT short alias answering to a private sibling's logical name
+/// must refuse after the companion move and return the form and
+/// its answers to their source paths: the document alias check
+/// runs before any companion moves and cannot see the alias the
+/// companion destination introduces. The hard link in the folder
+/// to the source answers database stands in for that alias entry
+/// on this host, so a raw lookup of the sibling's logical name in
+/// the folder resolves to the moved companion entry.
+#[test]
+fn a_rename_whose_companion_alias_answers_to_a_private_name_is_returned() {
+    let mount = tempfile::tempdir().unwrap();
+    crate::files::fsrules::force_rules_for_tests(
+        mount.path(),
+        crate::files::fsrules::FsRules::for_fs("vfat"),
+    );
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    files::mkdir_as(&conn, "photos", "RESPON~1.SQL", Some("alice")).unwrap();
+    let form = mount.path().join("longformname.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let src_db = crate::api::forms::responses_db_for(mount.path(), &form).unwrap();
+    std::fs::write(&src_db, b"answers").unwrap();
+    let dest_db = crate::api::forms::responses_db_for(
+        mount.path(),
+        &mount.path().join("otherformname.lunaform"),
+    )
+    .unwrap();
+    std::fs::hard_link(&src_db, mount.path().join("RESPON~1.SQL")).unwrap();
+
+    let result = files::rename(
+        &conn,
+        "photos",
+        "longformname.lunaform",
+        "otherformname.lunaform",
+    );
+    assert!(
+        result.is_err(),
+        "the companion alias answering to the private sibling refuses: {result:?}"
+    );
+    assert_eq!(
+        std::fs::read(&form).unwrap(),
+        b"{}",
+        "the form was returned to its source path"
+    );
+    assert_eq!(
+        std::fs::read(&src_db).unwrap(),
+        b"answers",
+        "the answers were returned to their source path"
+    );
+    assert!(
+        !mount.path().join("otherformname.lunaform").exists(),
+        "no form was left under the clashing new name"
+    );
+    assert!(
+        !dest_db.exists(),
+        "no answers were left at the clashing companion destination"
+    );
+    assert_eq!(
+        crate::private::item_at(mount.path(), "RESPON~1.SQL").map(|i| i.owner),
+        Some("alice".to_string()),
+        "the private sibling is untouched"
+    );
+}
+
+/// A Trash move or purge carrying a pinned source identity refuses
+/// a different entry standing at the resolved path, leaving it
+/// standing, and accepts the pinned entry itself. The rename into
+/// Trash preserves the entry identity, so the identity pinned
+/// before trashing is the one the purge carries.
+#[test]
+fn a_trash_move_and_purge_refuse_an_entry_that_is_not_the_pinned_one() {
+    let mount = tempfile::tempdir().unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    files::create(&conn, "photos", "note.txt").unwrap();
+    std::fs::write(mount.path().join("note.txt"), b"note").unwrap();
+    files::create(&conn, "photos", "other.txt").unwrap();
+    std::fs::write(mount.path().join("other.txt"), b"other").unwrap();
+    let pinned =
+        files::entry_identity(&std::fs::symlink_metadata(mount.path().join("note.txt")).unwrap());
+    let wrong =
+        files::entry_identity(&std::fs::symlink_metadata(mount.path().join("other.txt")).unwrap());
+
+    let refused =
+        files::delete_to_trash_expecting_identity(&conn, "photos", "note.txt", Some(wrong));
+    assert!(
+        refused.is_err(),
+        "trashing a different entry than the pinned one refuses: {refused:?}"
+    );
+    assert_eq!(
+        std::fs::read(mount.path().join("note.txt")).unwrap(),
+        b"note",
+        "the entry was neither trashed nor removed"
+    );
+
+    let trashed =
+        files::delete_to_trash_expecting_identity(&conn, "photos", "note.txt", Some(pinned))
+            .unwrap();
+    assert!(
+        !mount.path().join("note.txt").exists(),
+        "the pinned entry moved to Trash"
+    );
+
+    let refused_purge =
+        files::purge_trash_expecting_identity(&conn, "photos", &trashed, Some(wrong));
+    assert!(
+        refused_purge.is_err(),
+        "purging a different entry than the pinned one refuses: {refused_purge:?}"
+    );
+    assert_eq!(
+        files::trash_original_path(&conn, "photos", &trashed).unwrap(),
+        Some("note.txt".to_string()),
+        "the trash entry is still listed after the refused purge"
+    );
+
+    files::purge_trash_expecting_identity(&conn, "photos", &trashed, Some(pinned)).unwrap();
+    assert_eq!(
+        files::trash_original_path(&conn, "photos", &trashed).unwrap(),
+        None,
+        "the pinned entry was purged from Trash"
+    );
+}
+
 /// Renaming a top-level Trash entry through a VFAT short name must keep
 /// its generated prefix and retitle its restore origin: deriving the
 /// entry prefix and the metadata key from the request spelling misses

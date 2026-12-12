@@ -889,9 +889,21 @@ fn read_dir_names_through_handle(dir: &std::fs::File) -> Result<Vec<std::ffi::Os
     }
     let mut names: Vec<std::ffi::OsString> = Vec::new();
     loop {
+        // `readdir` returns null both at end of directory and on error;
+        // clearing errno first is the only way to tell the two apart.
+        // Accepting an error as EOF would publish a partial folder and
+        // then trash or purge the complete source.
+        unsafe {
+            *libc::__errno_location() = 0;
+        }
         // SAFETY: `dirp` is a live directory stream until closed.
         let ent = unsafe { libc::readdir(dirp) };
         if ent.is_null() {
+            let errno = std::io::Error::last_os_error();
+            if errno.raw_os_error().is_some_and(|code| code != 0) {
+                unsafe { libc::closedir(dirp) };
+                return Err(JobError::Io(errno));
+            }
             break;
         }
         // SAFETY: the entry belongs to the stream and stays valid
@@ -939,29 +951,36 @@ fn take_test_copy_dir_swap(path: &Path) -> Option<PathBuf> {
 }
 
 /// Test-only one-shot swap for the copy-then-move commit race:
-/// registered by job id, taken in `run_job` at the cleanup boundary,
-/// after the copy has published and just before the source identity
-/// is rechecked. The swap replaces the copied source entry with a
-/// replacement built elsewhere, standing in for a source changed
-/// after the copy took its snapshot.
+/// registered by job id and the unique source path, taken in
+/// `run_job` at the cleanup boundary, after the copy has published
+/// and just before the source identity is rechecked. The swap
+/// replaces the copied source entry with a replacement built
+/// elsewhere, standing in for a source changed after the copy took
+/// its snapshot. Keying by the source path (unique to this test's
+/// tempdir) as well as the job id keeps a parallel test running
+/// under a reused job id from consuming this test's swap and
+/// replacing its own fixture.
 #[cfg(test)]
-static TEST_COPY_COMMIT_SWAPS: std::sync::LazyLock<Mutex<HashMap<String, PathBuf>>> =
+static TEST_COPY_COMMIT_SWAPS: std::sync::LazyLock<Mutex<HashMap<(String, PathBuf), PathBuf>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[cfg(test)]
-fn register_test_copy_commit_swap(job_id: &str, replacement: &Path) {
+fn register_test_copy_commit_swap(job_id: &str, source: &Path, replacement: &Path) {
     TEST_COPY_COMMIT_SWAPS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(job_id.to_string(), replacement.to_path_buf());
+        .insert(
+            (job_id.to_string(), source.to_path_buf()),
+            replacement.to_path_buf(),
+        );
 }
 
 #[cfg(test)]
-fn take_test_copy_commit_swap(job_id: &str) -> Option<PathBuf> {
+fn take_test_copy_commit_swap(job_id: &str, source: &Path) -> Option<PathBuf> {
     TEST_COPY_COMMIT_SWAPS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(job_id)
+        .remove(&(job_id.to_string(), source.to_path_buf()))
 }
 
 /// A unique Luna temp path in `target`'s folder, for staging one form
@@ -1352,21 +1371,20 @@ fn install_dest_file_claimed(
     // Still under the destination lock, treat a clash like a failed
     // companion publish below: the identity-verified rollback takes
     // back exactly the document and companions this install placed.
-    let publish =
-        match publish {
-            Ok(())
-                if published_dest_parent_clash(to_root, dest)
-                    || companions.db.as_ref().is_some_and(|(_, target, _)| {
-                        published_dest_parent_clash(to_root, target)
-                    })
-                    || companions.uploads.as_ref().is_some_and(|(_, target, _)| {
-                        published_dest_parent_clash(to_root, target)
-                    }) =>
-            {
-                Err(JobError::Conflict)
-            }
-            other => other,
-        };
+    let publish = match publish {
+        Ok(())
+            if published_dest_parent_clash(to_root, dest)
+                || companions.db.as_ref().is_some_and(|(_, target, _)| {
+                    published_companion_parent_clash(to_root, target)
+                })
+                || companions.uploads.as_ref().is_some_and(|(_, target, _)| {
+                    published_companion_parent_clash(to_root, target)
+                }) =>
+        {
+            Err(JobError::Conflict)
+        }
+        other => other,
+    };
     if let Err(e) = publish {
         // The companion rename failed after the document installed:
         // take back exactly the entries this publish placed, verified
@@ -1950,6 +1968,16 @@ fn refresh_form_companions(ctx: &CopyCtx<'_>, st: &mut CopyState<'_>) -> Result<
                         identity: *identity,
                     },
                 );
+                // The replacement landed, so the kernel has assigned
+                // any generated short alias for its leaf: refuse the
+                // refresh (the job rollback then removes exactly the
+                // companions recorded here) when that alias answers
+                // to a private sibling's logical name. The companion
+                // helper runs even for Luna-owned uploads and answers
+                // names that carry no private row of their own.
+                if published_companion_parent_clash(&ctx.to_root, target) {
+                    return Err(JobError::Conflict);
+                }
             } else if let Some(target) = crate::api::forms::responses_db_for(&ctx.to_root, dest) {
                 if std::fs::symlink_metadata(&target).is_ok() {
                     if !job_owns_companion(st, &target, true) {
@@ -1974,6 +2002,9 @@ fn refresh_form_companions(ctx: &CopyCtx<'_>, st: &mut CopyState<'_>) -> Result<
                         identity: *identity,
                     },
                 );
+                if published_companion_parent_clash(&ctx.to_root, target) {
+                    return Err(JobError::Conflict);
+                }
             } else if let Some(target) = crate::api::forms::files_dir_for(&ctx.to_root, dest) {
                 if std::fs::symlink_metadata(&target).is_ok() {
                     if !job_owns_companion(st, &target, false) {
@@ -3230,7 +3261,7 @@ fn run_job(
             // rollback removes the destination copy and leaves the
             // source entry exactly as it stands.
             #[cfg(test)]
-            if let Some(replacement) = take_test_copy_commit_swap(&prepared.row.id) {
+            if let Some(replacement) = take_test_copy_commit_swap(&prepared.row.id, &prepared.src) {
                 if std::fs::symlink_metadata(&prepared.src)
                     .map(|meta| meta.is_dir())
                     .unwrap_or(false)
@@ -3291,20 +3322,63 @@ fn run_job(
             // otherwise trash as a plain file, skipping the companion
             // repath and stranding its answers and uploads at the old
             // live name for a replacement form to pick up.
+            // The cleanup itself rechecks the pinned identity on the
+            // entry it resolves, immediately before the rename or
+            // removal: a drive-side replacement landing between the
+            // validation above and this destructive step (during the
+            // grant capture and retarget just made) must be refused
+            // here, not trashed or purged as if it were the source
+            // this job copied.
+            let expected_identity = prepared.expected_src_identity();
             let trash_result = if files::is_trash_api(&prepared.row.from_path) {
                 // Moving out of trash: the source is already in the trash
                 // dir - re-trashing would nest it, so purge it.
-                files::purge_trash(&conn, &prepared.row.from_drive, &stored_api_from).map(|_| ())
+                files::purge_trash_expecting_identity(
+                    &conn,
+                    &prepared.row.from_drive,
+                    &stored_api_from,
+                    expected_identity,
+                )
+                .map(|_| ())
             } else {
-                files::delete_to_trash(&conn, &prepared.row.from_drive, &stored_api_from)
-                    .map(|_| ())
+                files::delete_to_trash_expecting_identity(
+                    &conn,
+                    &prepared.row.from_drive,
+                    &stored_api_from,
+                    expected_identity,
+                )
+                .map(|_| ())
             };
             if let Err(e) = trash_result {
-                // Shares already point at the copy — deleting the
+                tracing::warn!(error = ?e, "a copied original could not be moved to Trash");
+                if files::source_identity_refused(&e) {
+                    // The entry at the source path is no longer the
+                    // one this job copied. Unwind the grant retarget
+                    // made above back to the source, then let the
+                    // normal rollback remove the destination copy:
+                    // leaving the grants at the destination would
+                    // strand them on a rolled-back copy (and on
+                    // whatever later lands at that path), while
+                    // keeping the copy would leave this job's grants
+                    // split across the copy and the replacement.
+                    match crate::access::repath_subjects_move_captured(
+                        &conn,
+                        &prepared.row.to_drive,
+                        &new_rel,
+                        &prepared.row.from_drive,
+                        &stored_api_from,
+                        &captured_subjects,
+                    ) {
+                        Ok(_) => return Err(JobError::Files(e)),
+                        Err(unwind_error) => {
+                            tracing::warn!(error = ?unwind_error, "could not return grants to the source after the source identity check refused cleanup; keeping the copied destination");
+                        }
+                    }
+                }
+                // Shares already point at the copy - deleting the
                 // destination now would orphan every grant. Keep it; the
                 // source stays wherever the failed cleanup left it, which
                 // the user can remove by hand.
-                tracing::warn!(error = ?e, "a copied original could not be moved to Trash");
                 st.owned_dest = false;
                 st.owned_dest_identity = None;
                 // The kept copy keeps its private rows too: forget
@@ -5165,6 +5239,103 @@ mod rollback_tests {
         assert!(
             st.form_companions.is_empty(),
             "the records are dropped with their companions"
+        );
+    }
+
+    /// A commit-time companion refresh whose replacement uploads
+    /// folder lands at a destination answering to a private
+    /// sibling's logical name refuses before the move commits:
+    /// the private sibling here is named exactly the uploads
+    /// folder, so a raw lookup of its logical name in the folder
+    /// resolves to the installed replacement, standing in for the
+    /// alias entry the kernel assigns when the folder lands at
+    /// its long Luna-owned name. The companion-specific check
+    /// catches what the document check skips for a Luna-owned
+    /// uploads folder with no private row of its own.
+    #[test]
+    fn a_companion_refresh_refuses_an_uploads_alias_clash() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(crate::Db::new(
+            db::open(&dir.path().join("luna.db")).unwrap(),
+        ));
+        let src_root = dir.path().join("a");
+        let to_root = dir.path().join("b");
+        adopt_test_root(&src_root);
+        adopt_test_root(&to_root);
+        let src = src_root.join("form.lunaform");
+        let dest = to_root.join("form.lunaform");
+        std::fs::write(&src, b"{}").unwrap();
+        std::fs::write(&dest, b"{}").unwrap();
+        let src_uploads = crate::api::forms::files_dir_for(&src_root, &src).unwrap();
+        std::fs::create_dir_all(&src_uploads).unwrap();
+        std::fs::write(src_uploads.join("a.txt"), b"a").unwrap();
+        let row = JobRow {
+            id: "j-refresh-alias".into(),
+            kind: "move".into(),
+            state: "running".into(),
+            from_drive: "a".into(),
+            from_path: "form.lunaform".into(),
+            to_drive: "b".into(),
+            to_path: String::new(),
+            progress: 0,
+            total: 0,
+            error: String::new(),
+            user_id: "user-1".into(),
+            from_private: false,
+            to_private: false,
+        };
+        let ctx = CopyCtx {
+            db: &db,
+            row: &row,
+            src_identity: None,
+            src_root: src_root.clone(),
+            to_root: to_root.clone(),
+            to_prefix: None,
+        };
+        let dest_uploads = crate::api::forms::files_dir_for(&to_root, &dest).unwrap();
+        std::fs::create_dir_all(&dest_uploads).unwrap();
+        std::fs::write(dest_uploads.join("old.txt"), b"old").unwrap();
+        let uploads_leaf = dest_uploads
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        crate::private::create_with_id(&to_root, &uploads_leaf, "alice", &crate::private::new_id())
+            .unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut st = CopyState {
+            done: 0,
+            owned_dest: false,
+            owned_dest_identity: None,
+            final_dest: dest.clone(),
+            staging_root: None,
+            staging_identity: None,
+            dest_guard: None,
+            source_guard: None,
+            source_forms: vec![(src.clone(), dest.clone())],
+            form_guards: Vec::new(),
+            form_paths: Vec::new(),
+            created_private_ids: Vec::new(),
+            job_id: "j-refresh-alias".to_string(),
+            total: 0,
+            cancel: &cancel,
+            form_companions: vec![FormCompanion::Uploads {
+                dir: dest_uploads.clone(),
+                identity: companion_identity(&dest_uploads),
+            }],
+            last_progress: std::time::Instant::now(),
+        };
+
+        let refused = refresh_form_companions(&ctx, &mut st);
+        assert!(
+            matches!(refused, Err(JobError::Conflict)),
+            "the uploads alias clash refuses the refresh: {refused:?}"
+        );
+        assert_eq!(
+            std::fs::read(src_uploads.join("a.txt")).unwrap(),
+            b"a",
+            "the source uploads are untouched by the refused refresh"
         );
     }
 
@@ -7878,6 +8049,38 @@ mod rollback_tests {
         );
     }
 
+    /// The companion check behind a single-file install and the
+    /// commit-time refresh: a Luna-owned uploads folder carries no
+    /// private row of its own, so the document check (which
+    /// resolves the destination to a logical name through a
+    /// private row) skips it, while the companion check still
+    /// sees its generated alias answering to a private sibling's
+    /// logical name.
+    #[test]
+    fn a_published_uploads_companion_clashes_when_its_alias_answers_to_a_private_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        adopt_test_root(&root);
+        crate::private::create_with_id(&root, "LONGUP~1.TXT", "alice", &crate::private::new_id())
+            .unwrap();
+        let uploads =
+            crate::api::forms::files_dir_for(&root, &root.join("longformname.lunaform")).unwrap();
+        std::fs::write(&uploads, b"uploads").unwrap();
+        assert!(
+            !published_dest_parent_clash(&root, &uploads),
+            "the document check skips a Luna-owned uploads folder with no private row"
+        );
+        assert!(
+            !published_companion_parent_clash(&root, &uploads),
+            "without its alias entry the uploads companion is free"
+        );
+        std::fs::hard_link(&uploads, root.join("LONGUP~1.TXT")).unwrap();
+        assert!(
+            published_companion_parent_clash(&root, &uploads),
+            "the alias answering to the private sibling name clashes"
+        );
+    }
+
     /// A single-file install whose destination leaf generates a
     /// short alias answering to a private sibling in the same
     /// folder rolls back under the destination lock: the hard link
@@ -7944,6 +8147,73 @@ mod rollback_tests {
             "without the alias entry the install publishes: {published:?}"
         );
         assert_eq!(std::fs::read(&dest).unwrap(), b"copied bytes");
+    }
+
+    /// A single-file form install whose staged uploads folder
+    /// lands at a destination answering to a private sibling's
+    /// logical name rolls back under the destination lock: the
+    /// private sibling here is named exactly the uploads folder,
+    /// so a raw lookup of its logical name in the folder resolves
+    /// to the published uploads entry, standing in for the alias
+    /// entry the kernel assigns when the folder lands at its long
+    /// Luna-owned name. The companion-specific check catches what
+    /// the document check skips for a Luna-owned uploads folder
+    /// with no private row of its own.
+    #[test]
+    fn a_single_file_install_rolls_back_when_its_uploads_alias_answers_to_a_private_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        adopt_test_root(&root);
+        let db = Arc::new(crate::Db::new(
+            db::open(&dir.path().join("luna.db")).unwrap(),
+        ));
+        let dest = root.join("longformname.lunaform");
+        let uploads_target = crate::api::forms::files_dir_for(&root, &dest).unwrap();
+        let uploads_leaf = uploads_target
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        crate::private::create_with_id(&root, &uploads_leaf, "alice", &crate::private::new_id())
+            .unwrap();
+        let tmp = root.join("stage.part");
+        std::fs::write(&tmp, b"{}").unwrap();
+        let staged_identity = std::fs::File::open(&tmp)
+            .ok()
+            .and_then(|file| identity_of_open_file(&file));
+        let staged_uploads = root.join("staged-uploads");
+        std::fs::create_dir(&staged_uploads).unwrap();
+        std::fs::write(staged_uploads.join("a.txt"), b"a").unwrap();
+        let uploads_identity = std::fs::File::open(&staged_uploads)
+            .ok()
+            .and_then(|file| identity_of_open_file(&file));
+        let companions = StagedFormCompanions {
+            db: None,
+            uploads: Some((staged_uploads, uploads_target.clone(), uploads_identity)),
+        };
+
+        let refused = install_dest_file_claimed(
+            &db,
+            "b",
+            None,
+            &tmp,
+            &dest,
+            &root,
+            staged_identity,
+            companions,
+            &AtomicBool::new(false),
+            None,
+        );
+        assert!(
+            matches!(refused, Err(JobError::Conflict)),
+            "the uploads alias clash refuses the install: {refused:?}"
+        );
+        assert!(!dest.exists(), "the rolled-back destination is gone");
+        assert!(
+            !uploads_target.exists(),
+            "the rolled-back uploads folder is gone"
+        );
     }
 
     /// A same-filesystem move whose destination leaf generates a
@@ -8229,14 +8499,25 @@ mod rollback_tests {
             },
         )
         .unwrap();
-        db::insert_job(&conn, "job-1", "move", "a", "Mine", "b", "", 0, "user-1").unwrap();
+        db::insert_job(
+            &conn,
+            "job-copy-commit-swap",
+            "move",
+            "a",
+            "Mine",
+            "b",
+            "",
+            0,
+            "user-1",
+        )
+        .unwrap();
         let db = Arc::new(crate::Db::new(conn));
         let new_id = crate::private::new_id();
         let prefix_b = crate::private::prefix_of(&root_b).unwrap();
         let dest = root_b.join(crate::private::disk_name(&prefix_b, &new_id));
         let prepared = PreparedJob {
             row: JobRow {
-                id: "job-1".into(),
+                id: "job-copy-commit-swap".into(),
                 kind: "move".into(),
                 state: "running".into(),
                 from_drive: "a".into(),
@@ -8260,7 +8541,11 @@ mod rollback_tests {
             dest_rel: "Mine".into(),
             private_root: Some(("alice".into(), new_id)),
         };
-        register_test_copy_commit_swap("job-1", &root_a.join("replacement-folder"));
+        register_test_copy_commit_swap(
+            "job-copy-commit-swap",
+            &root_a.join(&source_disk),
+            &root_a.join("replacement-folder"),
+        );
 
         run_job(
             db.clone(),
@@ -8270,7 +8555,7 @@ mod rollback_tests {
         );
 
         let conn = db.lock().unwrap();
-        let done = db::get_job(&conn, "job-1").unwrap().unwrap();
+        let done = db::get_job(&conn, "job-copy-commit-swap").unwrap().unwrap();
         assert_eq!(done.state, "error", "{}", done.error);
         let member = db::get_access_member(&conn, "m1").unwrap().unwrap();
         assert_eq!(
