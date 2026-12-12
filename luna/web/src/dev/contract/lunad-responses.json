@@ -272,8 +272,8 @@
       "state": "string",
       "status": "string",
       "stop_reason": "string",
-      "waiting_reason": "null",
-      "waiting_since": "null"
+      "waiting_reason": "null|string",
+      "waiting_since": "null|number"
     }
   ],
   "GET /api/v1/cloud/phrase": {
