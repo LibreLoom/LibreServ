@@ -94,12 +94,6 @@ sol/server/backend/bin/
 !.claude/settings.json
 !.claude/cloud-setup.sh
 !.claude/session-start.sh
-# Release-audit skill: tracked so every clone audits by the same rules.
-!.claude/skills/
-.claude/skills/*
-!.claude/skills/release-audit/
-.claude/skills/release-audit/*
-!.claude/skills/release-audit/SKILL.md
 .catalyst-code/
 .crush/
 .fleet/
