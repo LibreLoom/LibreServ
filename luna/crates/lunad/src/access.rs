@@ -312,14 +312,19 @@ pub struct CapturedSubjectMove {
 /// Capture the path-subject rows a move of `stored_from` must retarget,
 /// while the source still sits at `stored_from` under `root`. A row
 /// matches when, in order: (i) its stored logical path (resolved by
-/// identity, so kernel aliases count) is at or under `stored_from`,
-/// with the suffix taken from that resolved path; (ii) its normalized
-/// path is at or under `stored_from` exactly, suffix as in
-/// [`repath_subjects_move_inner`]'s matching today; or (iii) on a
-/// case-insensitive drive, its path matches `stored_from` segment by
-/// segment under the drive's name fold, with the suffix taken from the
-/// path's own segments after `stored_from`'s segment count. Rows are
-/// deduplicated by (table, id).
+/// identity, so kernel aliases count) is at or under the source's own
+/// resolved stored path, with the suffix taken from that resolved
+/// path; (ii) its normalized path is at or under `stored_from`
+/// exactly, suffix as in [`repath_subjects_move_inner`]'s matching
+/// today; or (iii) on a case-insensitive drive, its path matches
+/// `stored_from` segment by segment under the drive's name fold, with
+/// the suffix taken from the path's own segments after
+/// `stored_from`'s segment count. Steps (ii) and (iii) apply only
+/// when the row's path does not resolve to a live entry: a row that
+/// resolves live to an entry outside the source (a distinct entry
+/// whose name merely folds to the source spelling) is rejected
+/// outright, so moving one of two fold-equal entries can never
+/// transfer the other's grants. Rows are deduplicated by (table, id).
 pub fn capture_subjects_under(
     conn: &Connection,
     drive_id: &str,
@@ -332,6 +337,29 @@ pub fn capture_subjects_under(
     }
     let rules = crate::files::fsrules::rules_at(root);
     let stored_segments: Vec<&str> = stored_from.split('/').collect();
+    // The source resolved by identity, once: a grant that resolves
+    // live is compared against this stored spelling, not against the
+    // caller's spelling of the source.
+    let stored_resolved = crate::files::resolve_stored_logical(root, &stored_from);
+    let fold_suffix = |candidate: &str| -> Option<String> {
+        if !rules.case_insensitive {
+            return None;
+        }
+        let segments: Vec<&str> = candidate.split('/').collect();
+        let fold_matches = segments.len() >= stored_segments.len()
+            && stored_segments
+                .iter()
+                .zip(&segments)
+                .all(|(want, got)| rules.name_key(want) == rules.name_key(got));
+        if !fold_matches {
+            return None;
+        }
+        Some(if segments.len() == stored_segments.len() {
+            String::new()
+        } else {
+            format!("/{}", segments[stored_segments.len()..].join("/"))
+        })
+    };
     let mut captured: Vec<CapturedSubjectMove> = Vec::new();
     let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
     for table in SUBJECT_TABLES {
@@ -349,28 +377,33 @@ pub fn capture_subjects_under(
                 continue;
             }
             let path = normalize_subject_path(&raw_path);
-            let suffix = match crate::files::resolve_stored_logical(root, &path) {
-                Some(resolved) if path_contains(&stored_from, &resolved) => {
-                    resolved[stored_from.len()..].to_string()
-                }
-                _ if path_contains(&stored_from, &path) => path[stored_from.len()..].to_string(),
-                _ if rules.case_insensitive => {
-                    let segments: Vec<&str> = path.split('/').collect();
-                    let fold_matches = segments.len() >= stored_segments.len()
-                        && stored_segments
-                            .iter()
-                            .zip(&segments)
-                            .all(|(want, got)| rules.name_key(want) == rules.name_key(got));
-                    if !fold_matches {
-                        continue;
-                    }
-                    if segments.len() == stored_segments.len() {
-                        String::new()
+            let resolved = crate::files::resolve_stored_logical(root, &path);
+            let suffix = match &resolved {
+                // A live entry is definitive: capture only when it
+                // sits under the source, and reject it outright
+                // otherwise. Falling through to the exact or fold
+                // spelling match here would capture a distinct
+                // fold-equal entry's grants for this move.
+                Some(resolved) => {
+                    if let Some(source) = &stored_resolved {
+                        if !path_contains(source, resolved) {
+                            continue;
+                        }
+                        resolved[source.len()..].to_string()
+                    } else if path_contains(&stored_from, resolved) {
+                        resolved[stored_from.len()..].to_string()
                     } else {
-                        format!("/{}", segments[stored_segments.len()..].join("/"))
+                        match fold_suffix(resolved) {
+                            Some(suffix) => suffix,
+                            None => continue,
+                        }
                     }
                 }
-                _ => continue,
+                None if path_contains(&stored_from, &path) => path[stored_from.len()..].to_string(),
+                None => match fold_suffix(&path) {
+                    Some(suffix) => suffix,
+                    None => continue,
+                },
             };
             captured.push(CapturedSubjectMove {
                 table: table.to_string(),
@@ -932,6 +965,57 @@ mod tests {
         assert_eq!(l1.path, "Moved/report.txt");
         let m2 = db::get_access_member(&conn, "m2").unwrap().unwrap();
         assert_eq!(m2.path, "other/report.txt", "an unrelated grant stays put");
+    }
+
+    #[test]
+    fn captured_subjects_reject_a_live_fold_twin() {
+        // Two distinct live entries whose names fold together:
+        // moving the stored one must not capture the other entry's
+        // grants through the fold fallback.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("Docs")).unwrap();
+        std::fs::write(dir.path().join("Docs/report.txt"), b"r").unwrap();
+        // On a case-insensitive host the second folder is the first
+        // folder under another spelling, so there is no twin to test.
+        std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+        let docs_canon = std::fs::canonicalize(dir.path().join("docs")).unwrap();
+        let upper_canon = std::fs::canonicalize(dir.path().join("Docs")).unwrap();
+        if docs_canon == upper_canon {
+            return;
+        }
+        std::fs::write(dir.path().join("docs/report.txt"), b"other").unwrap();
+        crate::files::fsrules::force_rules_for_tests(
+            dir.path(),
+            crate::files::fsrules::FsRules {
+                reserved_chars: true,
+                case_insensitive: true,
+                max_file: None,
+            },
+        );
+        let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        db::insert_access_member(&conn, &member_row("m1", "d", "Docs/report.txt")).unwrap();
+        db::insert_access_member(&conn, &member_row("m2", "d", "docs/report.txt")).unwrap();
+        db::insert_access_link(&conn, &link_row("l1", "d", "docs/report.txt")).unwrap();
+        db::insert_access_link(&conn, &link_row("l2", "d", "Docs/report.txt")).unwrap();
+
+        let captured = capture_subjects_under(&conn, "d", dir.path(), "Docs").unwrap();
+        assert_eq!(captured.len(), 2, "{captured:?}");
+        assert!(
+            captured
+                .iter()
+                .any(|c| c.id == "m1" && c.suffix == "/report.txt"),
+            "{captured:?}"
+        );
+        assert!(
+            captured
+                .iter()
+                .any(|c| c.id == "l2" && c.suffix == "/report.txt"),
+            "{captured:?}"
+        );
+        assert!(
+            captured.iter().all(|c| c.id != "m2" && c.id != "l1"),
+            "the live fold twin's grants stay put: {captured:?}"
+        );
     }
 
     #[test]

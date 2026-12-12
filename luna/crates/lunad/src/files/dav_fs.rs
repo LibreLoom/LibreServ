@@ -3495,12 +3495,36 @@ fn paths_overlap(a: &str, b: &str, case_insensitive: bool) -> bool {
     }
 }
 
-/// Whether both endpoints resolve to the very entry, under the same
-/// canonical parent: the safety net for a same-entry MOVE whose
-/// spellings the name fold does not equate (a kernel alias such as a
-/// VFAT short name). Both endpoints go through
-/// `resolve_child_nofollow`, so a symlink at the leaf is its own entry
-/// here, never the entry it points at.
+/// The verified directory entry `validated` names, as the parent
+/// identity, the entry identity, and the stored leaf name read back
+/// from the verified stored path. Comparing canonical parent path
+/// strings is not enough: on Linux a canonicalized spelling can keep
+/// a requested case variant or a VFAT short name in an ancestor, so
+/// two spellings of one parent can canonicalize to different strings
+/// for the same folder. The stored leaf name also keeps two hard
+/// links to one file (one parent, one inode, two names) apart.
+fn verified_directory_entry_key(
+    root: &Path,
+    rel: &str,
+    validated: &Path,
+) -> Option<((u64, u64), (u64, u64), std::ffi::OsString)> {
+    let stored = verified_stored_disk_path(root, rel, validated)?;
+    let parent_identity = identity_of_path(stored.parent()?)?;
+    let leaf_identity = identity_of_path(&stored)?;
+    let leaf_name = stored.file_name()?.to_os_string();
+    Some((parent_identity, leaf_identity, leaf_name))
+}
+
+/// Whether both endpoints resolve to the very entry: the safety net
+/// for a same-entry MOVE whose spellings the name fold does not
+/// equate (a kernel alias such as a VFAT short name). Both endpoints
+/// go through `resolve_child_nofollow`, so a symlink at the leaf is
+/// its own entry here, never the entry it points at. Verified
+/// directory entries are compared by parent identity and stored leaf
+/// name, never by canonical parent strings. When a verified stored
+/// path is unavailable for either endpoint, the shared
+/// `same_directory_entry` check (the same parent-identity and
+/// stored-name comparison) decides instead.
 fn same_entry_endpoints(root: &Path, from_rel: &str, to_rel: &str) -> bool {
     let (Ok(src), Ok(dst)) = (
         resolve_child_nofollow(root, from_rel),
@@ -3508,25 +3532,12 @@ fn same_entry_endpoints(root: &Path, from_rel: &str, to_rel: &str) -> bool {
     ) else {
         return false;
     };
-    let (Some(src_parent), Some(dst_parent)) = (src.parent(), dst.parent()) else {
-        return false;
-    };
-    let (Ok(src_parent), Ok(dst_parent)) = (src_parent.canonicalize(), dst_parent.canonicalize())
-    else {
-        return false;
-    };
-    if src_parent != dst_parent {
-        return false;
+    let src_key = verified_directory_entry_key(root, from_rel, &src);
+    let dst_key = verified_directory_entry_key(root, to_rel, &dst);
+    if let (Some(src_key), Some(dst_key)) = (src_key, dst_key) {
+        return src_key == dst_key;
     }
-    match (
-        std::fs::symlink_metadata(&src),
-        std::fs::symlink_metadata(&dst),
-    ) {
-        (Ok(src_meta), Ok(dst_meta)) => {
-            crate::files::entry_identity(&src_meta) == crate::files::entry_identity(&dst_meta)
-        }
-        _ => false,
-    }
+    crate::files::same_directory_entry(&src, &dst)
 }
 
 /// Case rules of the filesystem actually holding this drive. One read per
@@ -11697,5 +11708,43 @@ mod tests {
                 .iter()
                 .all(|i| i.id != id)
         );
+    }
+
+    #[test]
+    fn same_entry_endpoints_use_parent_identity_and_stored_leaf() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Docs/Sub")).unwrap();
+        std::fs::write(root.join("Docs/Sub/file.txt"), b"x").unwrap();
+        std::fs::create_dir_all(root.join("Other/Sub")).unwrap();
+        std::fs::write(root.join("Other/Sub/file.txt"), b"y").unwrap();
+        std::fs::hard_link(
+            root.join("Docs/Sub/file.txt"),
+            root.join("Docs/Sub/link.txt"),
+        )
+        .unwrap();
+
+        assert!(same_entry_endpoints(
+            root,
+            "Docs/Sub/file.txt",
+            "Docs/Sub/file.txt"
+        ));
+        assert!(
+            !same_entry_endpoints(root, "Docs/Sub/file.txt", "Docs/Sub/link.txt"),
+            "hard links in one parent under distinct names are distinct entries"
+        );
+        assert!(!same_entry_endpoints(
+            root,
+            "Docs/Sub/file.txt",
+            "Other/Sub/file.txt"
+        ));
+        let variant = "docs/sub/file.txt";
+        if resolve_child_nofollow(root, variant).is_ok() {
+            // A case-insensitive host resolves the variant to the same
+            // nested entry, whatever capitals its parent strings keep.
+            assert!(same_entry_endpoints(root, "Docs/Sub/file.txt", variant));
+        } else {
+            assert!(!same_entry_endpoints(root, "Docs/Sub/file.txt", variant));
+        }
     }
 }

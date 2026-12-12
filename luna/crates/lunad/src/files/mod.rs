@@ -2016,7 +2016,12 @@ pub(crate) fn actual_disk_path(root: &Path, rel: &str) -> Option<PathBuf> {
 /// matching identity carries the stored name). Canonicalizing only
 /// the parent is not enough: on Linux it can preserve a
 /// kernel-accepted alias spelling (such as a VFAT short name) in an
-/// ancestor. Any failed step gives `None` (callers keep their
+/// ancestor. An exact listing name always wins: on a hard-link-capable
+/// drive several names can share the candidate identity, and taking
+/// the first of them could resolve one sibling to another. Another
+/// name is accepted only when it is the single listing entry with
+/// that identity (an unambiguous kernel alias); an ambiguous alias
+/// gives `None`, as does any other failed step (callers keep their
 /// fallbacks). A symlink component before the leaf whose target sits
 /// in the same listing under its stored name resolves to that stored
 /// name; the final component is never followed.
@@ -2035,30 +2040,61 @@ pub(crate) fn stored_disk_path_for_validated(root: &Path, validated: &Path) -> O
         };
         let candidate = current.join(name);
         let expected = entry_identity(&std::fs::symlink_metadata(&candidate).ok()?);
-        let mut found = None;
+        let mut exact: Option<PathBuf> = None;
+        let mut alias_matches: Vec<PathBuf> = Vec::new();
         for entry in std::fs::read_dir(&current).ok()? {
             let entry = entry.ok()?;
             let meta = std::fs::symlink_metadata(entry.path()).ok()?;
-            if entry_identity(&meta) == expected {
-                found = Some(entry.path());
-                break;
+            if entry_identity(&meta) != expected {
+                continue;
+            }
+            if entry.file_name().as_os_str() == *name {
+                exact = Some(entry.path());
+            } else {
+                alias_matches.push(entry.path());
             }
         }
-        let mut stored = found?;
+        let mut stored = match exact {
+            Some(exact) => exact,
+            None if alias_matches.len() == 1 => alias_matches.into_iter().next().unwrap(),
+            None => return None,
+        };
         let is_leaf = index + 1 == components.len();
         if !is_leaf
             && std::fs::symlink_metadata(&stored).is_ok_and(|meta| meta.file_type().is_symlink())
             && let Ok(target_meta) = std::fs::metadata(&stored)
         {
             let target = entry_identity(&target_meta);
+            let mut target_matches: Vec<PathBuf> = Vec::new();
             for entry in std::fs::read_dir(&current).ok()? {
                 let entry = entry.ok()?;
                 let meta = std::fs::symlink_metadata(entry.path()).ok()?;
                 if !meta.file_type().is_symlink() && entry_identity(&meta) == target {
-                    stored = entry.path();
-                    break;
+                    target_matches.push(entry.path());
                 }
             }
+            // Prefer the name the link itself points at, then a single
+            // unambiguous match; several hard-linked names for the
+            // target must not resolve to whichever listing comes first.
+            let linked_leaf = std::fs::read_link(&stored)
+                .ok()
+                .and_then(|target_path| target_path.file_name().map(|leaf| leaf.to_os_string()));
+            let by_linked_leaf = linked_leaf.as_ref().and_then(|leaf| {
+                target_matches
+                    .iter()
+                    .find(|path| {
+                        path.file_name()
+                            .is_some_and(|name| name == leaf.as_os_str())
+                    })
+                    .cloned()
+            });
+            stored = by_linked_leaf
+                .or(if target_matches.len() == 1 {
+                    target_matches.into_iter().next()
+                } else {
+                    None
+                })
+                .unwrap_or(stored);
         }
         current = stored;
     }
@@ -2553,11 +2589,19 @@ pub(crate) fn rename_noreplace_with_checked_fallback(
 /// from that parent's listing, so it is the name the drive actually
 /// stores, never the requested capitals and never a symlink target's
 /// name (canonicalizing the entry itself would follow a final symlink
-/// and equate hard links to one target). A folded (capitals-insensitive)
-/// listing match counts only when that listing entry's own
-/// `symlink_metadata` identity is the identity of the entry `path`
-/// names; on a case-sensitive drive a differently capitalized neighbour
-/// folds equal but is a different entry.
+/// and equate hard links to one target). A folded listing match counts
+/// only when that listing entry's own `symlink_metadata` identity is
+/// the identity of the entry `path` names; on a case-sensitive drive a
+/// differently capitalized neighbour folds equal but is a different
+/// entry. The fold is the drive fold (`fsrules::simple_case_fold`, the
+/// same fold MOVE compares endpoints with), not plain lowercase: plain
+/// lowercase keeps the Greek sigma variants apart, so a sigma-only
+/// form rename would not recognize its own answers database under the
+/// new spelling and would treat it as an occupied destination. When
+/// no name folds to the requested leaf but exactly one listing entry
+/// carries the requested entry's identity, that entry is the stored
+/// name (a kernel alias such as a VFAT short name); several such
+/// entries (hard links under distinct names) give no key.
 fn directory_entry_key(path: &Path) -> Option<((u64, u64), std::ffi::OsString)> {
     let parent = path.parent()?;
     let leaf = path.file_name()?;
@@ -2568,30 +2612,48 @@ fn directory_entry_key(path: &Path) -> Option<((u64, u64), std::ffi::OsString)> 
     };
     let resolved_parent = std::fs::canonicalize(parent).ok()?;
     let parent_identity = entry_identity(&std::fs::symlink_metadata(&resolved_parent).ok()?);
-    let wanted_folded = leaf.to_string_lossy().to_lowercase();
-    let mut folded: Option<std::ffi::OsString> = None;
+    let path_identity = path
+        .symlink_metadata()
+        .ok()
+        .map(|meta| entry_identity(&meta));
+    let wanted_folded = fsrules::simple_case_fold(&leaf.to_string_lossy());
+    let mut folded: Vec<std::ffi::OsString> = Vec::new();
+    let mut identity_matches: Vec<std::ffi::OsString> = Vec::new();
     for entry in std::fs::read_dir(&resolved_parent).ok()? {
         let entry = entry.ok()?;
         let name = entry.file_name();
         if name == leaf {
             return Some((parent_identity, name));
         }
-        if folded.is_none() && name.to_string_lossy().to_lowercase() == wanted_folded {
-            let candidate_identity = entry
-                .path()
-                .symlink_metadata()
-                .ok()
-                .map(|meta| entry_identity(&meta));
-            let path_identity = path
-                .symlink_metadata()
-                .ok()
-                .map(|meta| entry_identity(&meta));
-            if candidate_identity.is_some() && candidate_identity == path_identity {
-                folded = Some(name);
-            }
+        let Some(path_identity) = path_identity else {
+            continue;
+        };
+        let candidate_identity = entry
+            .path()
+            .symlink_metadata()
+            .ok()
+            .map(|meta| entry_identity(&meta));
+        if candidate_identity != Some(path_identity) {
+            continue;
+        }
+        identity_matches.push(name.clone());
+        if fsrules::simple_case_fold(&name.to_string_lossy()) == wanted_folded {
+            folded.push(name);
         }
     }
-    folded.map(|name| (parent_identity, name))
+    if folded.len() == 1 {
+        return folded
+            .into_iter()
+            .next()
+            .map(|name| (parent_identity, name));
+    }
+    if identity_matches.len() == 1 {
+        return identity_matches
+            .into_iter()
+            .next()
+            .map(|name| (parent_identity, name));
+    }
+    None
 }
 
 /// Whether two spellings name the same directory entry: the same device
@@ -2671,6 +2733,59 @@ mod same_directory_entry_tests {
             &stored,
             &dir.path().join("missing.sqlite")
         ));
+    }
+
+    #[test]
+    fn sigma_variant_spelling_counts_only_when_it_resolves() {
+        // The Greek sigma variants (U+03C3 and U+03C2, written here as
+        // escapes) differ under plain lowercase but fold together
+        // under the drive fold. A form renamed between the two
+        // spellings must still recognize its own answers database
+        // under the new spelling instead of treating it as occupied.
+        let dir = tempfile::tempdir().unwrap();
+        let stored = dir.path().join("\u{3c2}ecret-answers.sqlite");
+        std::fs::write(&stored, b"x").unwrap();
+        let variant = dir.path().join("\u{3c3}ecret-answers.sqlite");
+        if variant.symlink_metadata().is_ok() {
+            assert!(same_directory_entry(&stored, &variant));
+        } else {
+            assert!(!same_directory_entry(&stored, &variant));
+        }
+    }
+}
+
+#[cfg(test)]
+mod stored_disk_path_tests {
+    use super::*;
+
+    #[test]
+    fn stored_disk_path_prefers_the_exact_hard_link_name() {
+        // Two hard links share one inode. Resolving either name must
+        // return that exact name, never whichever sibling the
+        // directory listing happens to yield first, or a grant on
+        // one sibling could be captured for a move of the other.
+        let dir = tempfile::tempdir().unwrap();
+        let stored = dir.path().join("stored.txt");
+        std::fs::write(&stored, b"x").unwrap();
+        let linked = dir.path().join("linked.txt");
+        std::fs::hard_link(&stored, &linked).unwrap();
+        let canon = dir.path().canonicalize().unwrap();
+        assert_eq!(
+            stored_disk_path_for_validated(dir.path(), &canon.join("stored.txt")),
+            Some(canon.join("stored.txt"))
+        );
+        assert_eq!(
+            stored_disk_path_for_validated(dir.path(), &canon.join("linked.txt")),
+            Some(canon.join("linked.txt"))
+        );
+        assert_eq!(
+            resolve_stored_logical(dir.path(), "stored.txt").as_deref(),
+            Some("stored.txt")
+        );
+        assert_eq!(
+            resolve_stored_logical(dir.path(), "linked.txt").as_deref(),
+            Some("linked.txt")
+        );
     }
 }
 
