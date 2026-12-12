@@ -12117,6 +12117,115 @@ async fn a_cross_drive_move_without_companions_refuses_orphaned_destination_comp
     );
 }
 
+/// A cross-drive move of a form submitted through its VFAT short name
+/// must trash the source under its stored name: the copy and the
+/// companion refresh already use the stored form path, so passing the
+/// submitted short spelling to Trash would skip the companion repath
+/// (the short leaf lacks the form suffix) and strand the source
+/// answers and uploads at the old live name, where a replacement form
+/// could pick them up. The hard link stands in for the short name on
+/// this host, as in the rename test above; the short entry it leaves
+/// behind is that stand-in only.
+#[tokio::test]
+async fn a_cross_drive_move_through_a_short_name_trashes_the_source_form_companions() {
+    let Some((dir_a, dir_b, app, _state)) = cross_fs_test_app() else {
+        eprintln!("skip: no distinct /dev/shm filesystem for EXDEV test");
+        return;
+    };
+    let root_a = dir_a.path().join("a");
+    let root_b = dir_b.path().join("b");
+    std::fs::create_dir_all(root_a.join("forms")).unwrap();
+    std::fs::create_dir_all(root_b.join("inbox")).unwrap();
+    let form = root_a.join("forms/surveyform.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    std::fs::hard_link(&form, root_a.join("forms/SURVEY~1.LUN")).unwrap();
+    crate::files::fsrules::force_rules_for_tests(
+        &root_a,
+        crate::files::fsrules::FsRules::for_fs("vfat"),
+    );
+    let answers = crate::api::forms::responses_db_for(&root_a, &form).unwrap();
+    {
+        let mut store = crate::api::forms::store::FormStore::open(&answers).unwrap();
+        store
+            .insert("r1", "", crate::db::now_unix(), &serde_json::Map::new())
+            .unwrap();
+    }
+    let uploads = crate::api::forms::files_dir_for(&root_a, &form).unwrap();
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::write(uploads.join("note.txt"), b"upload").unwrap();
+    let (cookie, csrf) = admin_cookie(&app).await;
+
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/jobs",
+            &serde_json::json!({
+                "kind": "move",
+                "from_drive": "a",
+                "from_path": "forms/SURVEY~1.LUN",
+                "to_drive": "b",
+                "to_path": "inbox",
+            })
+            .to_string(),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut final_state = String::new();
+    let mut final_error = String::new();
+    for _ in 0..200 {
+        let res = call(
+            &app,
+            json_req(
+                Method::GET,
+                &format!("/api/v1/jobs/{id}"),
+                "",
+                Some(&cookie),
+                Some(&csrf),
+            ),
+        )
+        .await;
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        final_state = v["state"].as_str().unwrap_or("").to_string();
+        final_error = v["error"].as_str().unwrap_or("").to_string();
+        if final_state != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(final_state, "done", "{final_error}");
+    let dest_form = root_b.join("inbox/surveyform.lunaform");
+    assert!(dest_form.exists(), "the form moved through the short name");
+    let dest_answers = crate::api::forms::responses_db_for(&root_b, &dest_form).unwrap();
+    assert!(
+        dest_answers.is_file(),
+        "the answers followed the move through the short name"
+    );
+    let dest_uploads = crate::api::forms::files_dir_for(&root_b, &dest_form).unwrap();
+    assert_eq!(
+        std::fs::read(dest_uploads.join("note.txt")).unwrap(),
+        b"upload",
+        "the uploads followed the move through the short name"
+    );
+    assert!(!answers.exists(), "no answers stayed at the old live name");
+    assert!(!uploads.exists(), "no uploads stayed at the old live name");
+    assert!(!form.exists(), "the stored source entry was trashed");
+}
+
 /// A queued move whose destination drive remounts while it waits for
 /// the drive lock, leaving the requested folder missing at the new
 /// mount, aborts instead of publishing at the old mount and trashing

@@ -1958,7 +1958,13 @@ fn private_fold_clash_for_dest(root: &Path, dest: &Path) -> bool {
 /// copied, and the physical rename onto the opaque name would happily
 /// publish beside it, leaving two entries answering to one logical
 /// name. Luna-owned names (private disk names and internal temps) are
-/// not plain entries; private siblings are checked separately.
+/// not plain entries; private siblings are checked separately. The
+/// fold scan alone misses a plain entry that claimed the leaf through
+/// a generated VFAT short alias, because a directory listing shows
+/// only the stored long name, never its 8.3 alias: the raw leaf is
+/// therefore also looked up in the folder itself, and the listing
+/// entry with that identity counts as holding the leaf whatever name
+/// it is listed under.
 /// `exclude_disk` spares one on-disk entry (the moving source itself,
 /// or a staging entry this job created) from counting as a clash: the
 /// match needs both its leaf name and its identity, so a different
@@ -1981,6 +1987,14 @@ fn plain_logical_dest_clash(
     let exclude_identity = exclude_disk
         .and_then(|path| std::fs::symlink_metadata(path).ok())
         .map(|meta| files::entry_identity(&meta));
+    // The raw logical leaf, looked up in the folder itself: on a
+    // drive exposing generated short aliases this resolves a short
+    // leaf to the plain entry listed under its long name (and a long
+    // leaf to an entry listed under its short name), either of which
+    // the fold scan below cannot pair with the leaf.
+    let raw_identity = std::fs::symlink_metadata(dest_parent.join(leaf))
+        .ok()
+        .map(|meta| files::entry_identity(&meta));
     let Ok(entries) = std::fs::read_dir(dest_parent) else {
         return false;
     };
@@ -2001,7 +2015,18 @@ fn plain_logical_dest_clash(
         {
             return false;
         }
-        rules.name_key(name) == folded
+        if rules.name_key(name) == folded {
+            return true;
+        }
+        // The entry the raw leaf lookup resolved to, listed under
+        // whatever stored name it carries: a plain entry there holds
+        // the leaf through its kernel alias even though neither name
+        // folds onto the other.
+        raw_identity.is_some_and(|raw| {
+            std::fs::symlink_metadata(entry.path())
+                .map(|meta| files::entry_identity(&meta) == raw)
+                .unwrap_or(false)
+        })
     })
 }
 
@@ -2714,13 +2739,18 @@ fn run_job(
                 &captured_subjects,
             )
             .map_err(JobError::Db)?;
+            // Source cleanup takes the resolved stored source above, not
+            // the submitted spelling: a form addressed through its VFAT
+            // short name (whose leaf lacks the `.lunaform` suffix) would
+            // otherwise trash as a plain file, skipping the companion
+            // repath and stranding its answers and uploads at the old
+            // live name for a replacement form to pick up.
             let trash_result = if files::is_trash_api(&prepared.row.from_path) {
                 // Moving out of trash: the source is already in the trash
-                // dir — re-trashing would nest it, so purge it.
-                files::purge_trash(&conn, &prepared.row.from_drive, &prepared.row.from_path)
-                    .map(|_| ())
+                // dir - re-trashing would nest it, so purge it.
+                files::purge_trash(&conn, &prepared.row.from_drive, &stored_api_from).map(|_| ())
             } else {
-                files::delete_to_trash(&conn, &prepared.row.from_drive, &prepared.row.from_path)
+                files::delete_to_trash(&conn, &prepared.row.from_drive, &stored_api_from)
                     .map(|_| ())
             };
             if let Err(e) = trash_result {
@@ -3055,10 +3085,7 @@ fn copy_node(
             "cancelled",
         )));
     }
-    let meta = std::fs::symlink_metadata(src).map_err(JobError::Io)?;
-    if meta.file_type().is_symlink() {
-        return Err(JobError::Symlink);
-    }
+    let src_meta = std::fs::symlink_metadata(src).map_err(JobError::Io)?;
     // Re-authorize THIS node, not just the job's root at start: a grant
     // revoked mid-copy — or a node mapping onto a different trash origin
     // than the entry above it — must stop the job here, not after the
@@ -3081,9 +3108,32 @@ fn copy_node(
     // so a component swapped for a symlink since `read_dir` ran cannot
     // redirect the copy (inside the jail or out of it).
     let verified = luna_core::path::resolve_child(&ctx.src_root, &real_rel).map_err(jail_err)?;
-    if verified != src {
+    // The submitted root may arrive through a kernel alias spelling
+    // that the jail resolver settles on the stored entry (a VFAT short
+    // name, and on this host a symlink standing in for one): prepare
+    // already resolved the submitted path to that entry, so the root
+    // follows to `verified`. A symlink at any other node is never
+    // followed: the listing handed it to us as its own entry, and
+    // copying through it would copy whatever it points at instead.
+    let is_submitted_root = rel == ctx.row.from_path;
+    let effective_src = if src_meta.file_type().is_symlink() {
+        if !is_submitted_root {
+            return Err(JobError::Symlink);
+        }
+        if src.canonicalize().ok() != Some(verified.clone()) {
+            return Err(jail_err(luna_core::path::PathError::Escape));
+        }
+        verified.clone()
+    } else if verified != src {
         return Err(jail_err(luna_core::path::PathError::Escape));
-    }
+    } else {
+        src.to_path_buf()
+    };
+    let meta = if src_meta.file_type().is_symlink() {
+        std::fs::symlink_metadata(&effective_src).map_err(JobError::Io)?
+    } else {
+        src_meta
+    };
 
     if meta.is_dir() {
         // A folder copy builds in a private staging folder beside the
@@ -3117,7 +3167,16 @@ fn copy_node(
             let stored_parent = stored_logical_rel(&ctx.src_root, &real_rel);
             let private = crate::private::children_of(&ctx.src_root, &stored_parent);
             let child_parent = stored_api_parent(rel, &stored_parent);
-            let mut entries: Vec<_> = std::fs::read_dir(&verified)
+            // List the folder under the stored spelling of the verified
+            // parent, the same spelling `child_parent` carries: the
+            // verified path can keep a submitted kernel alias (a VFAT
+            // short name), and children listed through it would hand
+            // the recursion an alias-spelled source path that the
+            // stored-spelling jail check below it then rejects.
+            let stored_disk_parent =
+                files::stored_disk_path_for_validated(&ctx.src_root, &verified)
+                    .unwrap_or_else(|| verified.clone());
+            let mut entries: Vec<_> = std::fs::read_dir(&stored_disk_parent)
                 .map_err(JobError::Io)?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(JobError::Io)?;
@@ -3135,7 +3194,7 @@ fn copy_node(
                     continue;
                 }
                 let name = item.map_or(disk, |i| i.name());
-                let child_src = entry.path();
+                let child_src = stored_disk_parent.join(disk);
                 let child_rel = crate::photos::photos_indexer::join_rel(&child_parent, name);
                 let child_dest_rel = crate::photos::photos_indexer::join_rel(dest_rel, name);
                 // A private item inside the tree lands as a private item. A copy
@@ -3222,7 +3281,7 @@ fn copy_node(
     // path component between the listing above and this open.
     let (mut input, opened) =
         luna_core::path::open_verified(&ctx.src_root, &real_rel).map_err(jail_err)?;
-    if opened != src {
+    if opened != effective_src {
         drop(input);
         return Err(jail_err(luna_core::path::PathError::Escape));
     }
@@ -3295,7 +3354,7 @@ fn copy_node(
     // below, never by pathname afterwards: a snapshot taken after the
     // destination lock released could erase a replacement form's
     // answers at the same companion path.
-    let companions = match stage_form_companions(ctx, src, dest, st, count_bytes) {
+    let companions = match stage_form_companions(ctx, &effective_src, dest, st, count_bytes) {
         Ok(companions) => companions,
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
@@ -6522,8 +6581,10 @@ mod rollback_tests {
     /// the opaque disk entries as Luna-internal temps, even for a
     /// caller who can read them. The symlink stands in for the folder
     /// short name on this host, as in the alias tests above, and the
-    /// source path handed to the copy is the stored folder the alias
-    /// resolves to.
+    /// alias path itself is handed to the copy as its source, the way
+    /// a resolved short-name source reaches `copy_node` on a VFAT
+    /// drive: children listed through it must still jail-check against
+    /// the stored-spelling child paths the recursion derives.
     #[test]
     fn a_folder_copy_through_an_alias_copies_its_private_children() {
         let dir = tempfile::tempdir().unwrap();
@@ -6618,7 +6679,7 @@ mod rollback_tests {
 
         copy_node(
             &ctx,
-            &root_a.join("longfoldername"),
+            &root_a.join("LONGFO~1"),
             "LONGFO~1",
             &root_b.join("inbox/longfoldername"),
             "inbox/longfoldername",
