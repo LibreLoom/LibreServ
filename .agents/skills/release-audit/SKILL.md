@@ -78,7 +78,7 @@ Read every changed line in:
 - `infra/release/images/*` (Containerfiles, `run-options`), `luna/os/`,
   `luna/scripts/`, `luna/Makefile`, `luna/mobile/` Gradle files and
   `luna/mobile/gradle/verification-metadata.xml`, `luna/desktop/packaging/`,
-  `.claude/` scripts and settings, `infra/agents/`.
+  `.claude/` scripts and settings, `.agents/skills/`, `infra/agents/`.
 
 Look for: secrets or keys read, copied, logged, sent or written anywhere new;
 the signing key, keystore or release passphrase reaching a container, an env
