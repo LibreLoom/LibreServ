@@ -272,8 +272,8 @@
       "state": "string",
       "status": "string",
       "stop_reason": "string",
-      "waiting_reason": "null",
-      "waiting_since": "null"
+      "waiting_reason": "null|string",
+      "waiting_since": "null|number"
     }
   ],
   "GET /api/v1/cloud/phrase": {
@@ -337,15 +337,7 @@
       "revoked": "boolean"
     }
   ],
-  "GET /api/v1/device-tokens/{id}/usage": [
-    {
-      "action": "string",
-      "client": "string",
-      "detail": "string",
-      "origin": "string",
-      "used_at": "number"
-    }
-  ],
+  "GET /api/v1/device-tokens/{id}/usage": [],
   "GET /api/v1/drive-format/{id}": {
     "device": "string",
     "done": "boolean",
