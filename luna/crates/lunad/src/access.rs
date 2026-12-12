@@ -319,7 +319,11 @@ pub struct CapturedSubjectMove {
 /// today; or (iii) on a case-insensitive drive, its path matches
 /// `stored_from` segment by segment under the drive's name fold, with
 /// the suffix taken from the path's own segments after
-/// `stored_from`'s segment count. Steps (ii) and (iii) apply only
+/// `stored_from`'s segment count -- and, for a grant whose entry is
+/// gone, only when the grant's prefix at the source's depth resolves
+/// to the source itself (or neither resolves), never when
+/// it resolves to a distinct fold-equal folder that merely shares the
+/// source's folded spelling. Steps (ii) and (iii) apply only
 /// when the row's path does not resolve to a live entry: a row that
 /// resolves live to an entry outside the source (a distinct entry
 /// whose name merely folds to the source spelling) is rejected
@@ -401,7 +405,34 @@ pub fn capture_subjects_under(
                 }
                 None if path_contains(&stored_from, &path) => path[stored_from.len()..].to_string(),
                 None => match fold_suffix(&path) {
-                    Some(suffix) => suffix,
+                    Some(suffix) => {
+                        // The granted child is gone, so the leaf cannot
+                        // prove which folder the grant belonged to.
+                        // Resolve the grant's prefix at the source's
+                        // depth to its stored spelling first (by
+                        // identity, then by listing): only a prefix
+                        // that is the source itself may ride the fold
+                        // fallback. A prefix resolving to a distinct
+                        // fold-equal folder (or, when the source
+                        // resolves, to nothing at all) is a stale grant
+                        // on that other folder, and capturing it here
+                        // would attach it to a live child of the moved
+                        // folder under the same folded suffix.
+                        let segments: Vec<&str> = path.split('/').collect();
+                        let prefix = segments[..stored_segments.len()].join("/");
+                        let prefix_resolved = crate::files::resolve_stored_logical(root, &prefix)
+                            .or_else(|| crate::files::actual_logical_rel(root, &prefix));
+                        let prefix_is_source = match (&stored_resolved, &prefix_resolved) {
+                            (Some(source), Some(resolved)) => resolved == source,
+                            (None, None) => true,
+                            (None, Some(resolved)) => fold_suffix(resolved).is_some(),
+                            (Some(_), None) => false,
+                        };
+                        if !prefix_is_source {
+                            continue;
+                        }
+                        suffix
+                    }
                     None => continue,
                 },
             };
@@ -1015,6 +1046,64 @@ mod tests {
         assert!(
             captured.iter().all(|c| c.id != "m2" && c.id != "l1"),
             "the live fold twin's grants stay put: {captured:?}"
+        );
+    }
+
+    #[test]
+    fn captured_subjects_reject_a_stale_grant_on_a_fold_twin_parent() {
+        // The granted child is gone but its parent folder still
+        // exists: a distinct folder whose name folds to the source's
+        // spelling. The fold fallback must not capture that stale
+        // grant for a move of the source, or it would attach to the
+        // source's live child under the same folded suffix
+        // (`Docs/live.txt` here) when the folder moves.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("Docs")).unwrap();
+        std::fs::write(dir.path().join("Docs/live.txt"), b"live").unwrap();
+        // On a case-insensitive host the second folder is the first
+        // folder under another spelling, so there is no twin to test.
+        std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+        let docs_canon = std::fs::canonicalize(dir.path().join("docs")).unwrap();
+        let upper_canon = std::fs::canonicalize(dir.path().join("Docs")).unwrap();
+        if docs_canon == upper_canon {
+            return;
+        }
+        std::fs::write(dir.path().join("docs/other.txt"), b"other").unwrap();
+        crate::files::fsrules::force_rules_for_tests(
+            dir.path(),
+            crate::files::fsrules::FsRules {
+                reserved_chars: true,
+                case_insensitive: true,
+                max_file: None,
+            },
+        );
+        let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        // Live grant on the source itself.
+        db::insert_access_member(&conn, &member_row("m-live", "d", "Docs/live.txt")).unwrap();
+        // Stale grant: `docs/live.txt` is gone (only its parent twin
+        // folder remains), while the source has a live `live.txt`.
+        db::insert_access_member(&conn, &member_row("m-stale-twin", "d", "docs/live.txt")).unwrap();
+        db::insert_access_link(&conn, &link_row("l-stale-twin", "d", "docs/gone.txt")).unwrap();
+        // Stale grant under the source's own spelling still follows.
+        db::insert_access_member(&conn, &member_row("m-stale-source", "d", "Docs/gone.txt"))
+            .unwrap();
+        db::insert_access_member(&conn, &member_row("m-unrelated", "d", "other/live.txt")).unwrap();
+
+        let captured = capture_subjects_under(&conn, "d", dir.path(), "Docs").unwrap();
+        let mut ids: Vec<&str> = captured.iter().map(|c| c.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["m-live", "m-stale-source"], "{captured:?}");
+        assert!(
+            captured
+                .iter()
+                .any(|c| c.id == "m-live" && c.suffix == "/live.txt"),
+            "{captured:?}"
+        );
+        assert!(
+            captured
+                .iter()
+                .any(|c| c.id == "m-stale-source" && c.suffix == "/gone.txt"),
+            "{captured:?}"
         );
     }
 

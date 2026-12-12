@@ -2846,6 +2846,84 @@ async fn member_without_share_cap_can_make_links_but_cannot_add_people() {
     assert_eq!(res.status(), 200);
 }
 
+/// A share created through a VFAT short name stores the long stored
+/// name, resolved by identity: the short spelling is no listing
+/// name, so a listing-only lookup kept the alias and a later rename
+/// through the long name (which retargets grants by exact path)
+/// left the alias grant behind. The hard link stands in for the
+/// short name on this host -- the kernel resolves both spellings to
+/// the one entry -- and the VFAT rules mark the second spelling an
+/// alias. Sam's grant must land on the long name at creation and
+/// follow the rename to the new name.
+#[tokio::test]
+async fn share_created_through_vfat_short_name_stores_long_name_and_follows_rename() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("longname.txt"), b"note").unwrap();
+    std::fs::hard_link(
+        mount.path().join("longname.txt"),
+        mount.path().join("LONGNA~1.TXT"),
+    )
+    .unwrap();
+    crate::files::fsrules::force_rules_for_tests(
+        mount.path(),
+        crate::files::fsrules::FsRules::for_fs("vfat"),
+    );
+    let (dir, app) = test_app(mount.path());
+    let (_sam_cookie, _sam_csrf, sam_id) = admin_and_sam(&app).await;
+    let (admin_cookie, admin_csrf) = admin_login(&app).await;
+
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/access/members",
+            &format!(
+                r#"{{"kind":"path","drive_id":"photos","path":"LONGNA~1.TXT","user_id":"{sam_id}","caps":"view"}}"#
+            ),
+            Some(&admin_cookie),
+            Some(&admin_csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let grant_paths = || {
+        let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        crate::db::list_access_members_for_user(&conn, &sam_id)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.path)
+            .collect::<Vec<String>>()
+    };
+    assert_eq!(
+        grant_paths(),
+        vec!["longname.txt".to_string()],
+        "creation through the short name stores the long stored name"
+    );
+
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/drives/photos/files/rename",
+            r#"{"path":"longname.txt","new_name":"renamed.txt"}"#,
+            Some(&admin_cookie),
+            Some(&admin_csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        std::fs::read(mount.path().join("renamed.txt")).unwrap(),
+        b"note"
+    );
+    assert_eq!(
+        grant_paths(),
+        vec!["renamed.txt".to_string()],
+        "the grant follows the rename through the stored long name"
+    );
+}
+
 #[tokio::test]
 async fn summary_space_follows_view_grants() {
     let mount = tempfile::tempdir().unwrap();

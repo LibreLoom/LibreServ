@@ -327,9 +327,15 @@ fn resolve_subject(
             // Persist the stored spelling when the entry exists on a
             // mounted drive: a grant saved under the caller's capitals
             // would miss a later move retargeted from the stored path.
-            // Any lookup failure keeps the caller's spelling.
+            // Resolve by identity first, so a kernel alias no listing
+            // shows (a VFAT short name) stores the long stored name
+            // instead of the alias; the listing lookup then covers
+            // spellings the kernel here cannot resolve. Any lookup
+            // failure keeps the caller's spelling.
             let stored_path = if mounted && exists {
-                files::actual_logical_rel(FsPath::new(&drive.mount_point), &rel)
+                let root = FsPath::new(&drive.mount_point);
+                files::resolve_stored_logical(root, &rel)
+                    .or_else(|| files::actual_logical_rel(root, &rel))
                     .unwrap_or_else(|| rel.clone())
             } else {
                 rel.clone()

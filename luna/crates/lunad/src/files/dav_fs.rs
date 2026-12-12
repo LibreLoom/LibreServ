@@ -464,6 +464,14 @@ impl JailedFs {
         let dest_stored = resolve_child_nofollow(&self.root, to_real)
             .ok()
             .and_then(|resolved| verified_stored_disk_path(&self.root, to_real, &resolved));
+        // The verified same-entry verdict the outer MOVE already
+        // reached: both endpoints resolve to the very entry, checked
+        // by parent and entry identity. A destination spelling the
+        // name fold does not equate (a VFAT short leaf name) still
+        // names this entry, so the fold-only test below must not
+        // send it down the plain no-replace rename onto itself.
+        let verified_same_entry = dest_stored.as_deref() == Some(src_stored.as_path())
+            || same_entry_endpoints(&self.root, from_real, to_real);
         // Return any companions the checked form move below carried to
         // their source paths, newest first. A later step that refuses
         // (a companion path already taken, or the private re-key
@@ -493,6 +501,47 @@ impl JailedFs {
         // respelling takes this case-only path instead of a plain rename
         // onto itself.
         let logical_rules = crate::files::fsrules::rules_at(&self.root);
+        // Same entry through a spelling the fold does not equate (a
+        // VFAT short leaf name): the destination already is the
+        // source under its stored name, so nothing moves on disk and
+        // the logical destination is the stored source spelling, not
+        // the alias leaf. The checked companion move runs with both
+        // endpoints at the stored name, which skips companions
+        // already beside the entry, exactly as a private item's
+        // same-entry rename below does; the private row re-key is a
+        // same-to-same no-op.
+        if verified_same_entry
+            && logical_rules.name_key(&logical_from) != logical_rules.name_key(&logical_to)
+        {
+            let leaf = logical_from.rsplit('/').next().unwrap_or(&logical_from);
+            let (moved_companions, companion_result) =
+                crate::api::forms::repath_form_files_named_checked_strict_recording(
+                    &self.root,
+                    &src_stored,
+                    leaf,
+                    &self.root,
+                    &src_stored,
+                    leaf,
+                );
+            if let Err(e) = companion_result {
+                undo_companions(&moved_companions);
+                return Err(io_to_fs(e));
+            }
+            if let Err(e) = crate::private::repath(&self.root, &logical_from, &logical_from) {
+                tracing::warn!(error = ?e, from = %logical_from, "could not re-key a private item after a same-entry alias rename; returning its form companions");
+                undo_companions(&moved_companions);
+                return Err(FsError::GeneralFailure);
+            }
+            return Ok(RenameRecord {
+                moved_companions,
+                src_disk: src_stored.clone(),
+                dest_disk: src_stored.clone(),
+                disk_move: RenameDiskMove::StayedPut,
+                logical_from: logical_from.clone(),
+                logical_to: logical_from,
+                private_repathed: true,
+            });
+        }
         let logical_case_only = logical_rules.case_insensitive
             && logical_rules.name_key(&logical_from) == logical_rules.name_key(&logical_to)
             && (logical_from != logical_to || from_real != to_real)
@@ -3524,7 +3573,12 @@ fn verified_directory_entry_key(
 /// name, never by canonical parent strings. When a verified stored
 /// path is unavailable for either endpoint, the shared
 /// `same_directory_entry` check (the same parent-identity and
-/// stored-name comparison) decides instead.
+/// stored-name comparison) decides instead. On a filesystem that
+/// exposes generated short names, one entry in one parent under two
+/// leaf spellings can only be the long name and its short alias, so
+/// parent identity plus entry identity alone decide there; on every
+/// other filesystem distinct hard-link names in one parent stay
+/// distinct entries.
 fn same_entry_endpoints(root: &Path, from_rel: &str, to_rel: &str) -> bool {
     let (Ok(src), Ok(dst)) = (
         resolve_child_nofollow(root, from_rel),
@@ -3534,8 +3588,27 @@ fn same_entry_endpoints(root: &Path, from_rel: &str, to_rel: &str) -> bool {
     };
     let src_key = verified_directory_entry_key(root, from_rel, &src);
     let dst_key = verified_directory_entry_key(root, to_rel, &dst);
-    if let (Some(src_key), Some(dst_key)) = (src_key, dst_key) {
-        return src_key == dst_key;
+    let verified = match (&src_key, &dst_key) {
+        (Some(src_key), Some(dst_key)) => Some(src_key == dst_key),
+        _ => None,
+    };
+    if verified == Some(true) {
+        return true;
+    }
+    if crate::files::exposes_short_name_aliases(&crate::files::fsrules::rules_at(root))
+        && let (Some(src_identity), Some(dst_identity)) =
+            (identity_of_path(&src), identity_of_path(&dst))
+        && src_identity == dst_identity
+        && let (Some(src_parent), Some(dst_parent)) = (
+            src.parent().and_then(identity_of_path),
+            dst.parent().and_then(identity_of_path),
+        )
+        && src_parent == dst_parent
+    {
+        return true;
+    }
+    if verified.is_some() {
+        return false;
     }
     crate::files::same_directory_entry(&src, &dst)
 }
@@ -9335,6 +9408,51 @@ mod tests {
             )
             .unwrap(),
             b"secret"
+        );
+        drop(fs);
+        assert!(trash_entries(&fx.root).is_empty());
+    }
+
+    /// A MOVE to the very same file through its VFAT short leaf name:
+    /// the outer same-entry check passes by identity, and the inner
+    /// rename must take that verdict instead of requiring the name
+    /// fold to equate the long and short spellings -- otherwise it
+    /// falls through to a no-replace rename onto the occupied
+    /// destination. The hard link stands in for the short name on
+    /// this host: the kernel resolves both spellings to the one
+    /// entry, and the VFAT rules say the second spelling is an
+    /// alias, not a second entry. The file, its grant and the trash
+    /// all stay exactly as they were under the stored long name.
+    #[tokio::test]
+    async fn grantfs_move_to_same_file_through_vfat_short_leaf_name() {
+        let fx = fixture();
+        crate::files::fsrules::force_rules_for_tests(
+            &fx.root,
+            crate::files::fsrules::FsRules::for_fs("vfat"),
+        );
+        std::fs::write(fx.root.join("longname.txt"), b"note").unwrap();
+        std::fs::hard_link(fx.root.join("longname.txt"), fx.root.join("LONGNA~1.TXT")).unwrap();
+        grant(&fx, "sam", "longname.txt", crate::access::CAP_ALL);
+        let fs =
+            GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone()).with_method("MOVE");
+
+        fs.symlink_metadata(&davpath("longname.txt")).await.unwrap();
+        // dav-server walks the existing destination (the same entry
+        // under its short name) as a delete before the rename.
+        fs.remove_file(&davpath("LONGNA~1.TXT")).await.unwrap();
+        fs.rename(&davpath("longname.txt"), &davpath("LONGNA~1.TXT"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read(fx.root.join("longname.txt")).unwrap(),
+            b"note",
+            "the entry stays under its stored long name"
+        );
+        assert_eq!(
+            member_paths(&fx, "sam"),
+            vec!["longname.txt".to_string()],
+            "the grant stays on the stored long name"
         );
         drop(fs);
         assert!(trash_entries(&fx.root).is_empty());

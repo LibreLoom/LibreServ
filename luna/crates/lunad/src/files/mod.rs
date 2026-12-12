@@ -2006,6 +2006,35 @@ pub(crate) fn actual_disk_path(root: &Path, rel: &str) -> Option<PathBuf> {
     actual_path_parts(root, rel).map(|(disk, _)| disk)
 }
 
+/// Whether `name` has the shape of a generated VFAT 8.3 short name:
+/// an uppercase stem of at most eight characters ending in `~` and
+/// digits, with an uppercase extension of at most three. A stored
+/// long name can also fit that shape only when it is its own short
+/// name, in which case no second same-identity spelling stands
+/// beside it for [`stored_disk_path_for_validated`] to prefer.
+fn is_generated_short_name(name: &str) -> bool {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && (1..=3).contains(&ext.len()) => (stem, ext),
+        _ => (name, ""),
+    };
+    if stem.is_empty() || stem.len() > 8 {
+        return false;
+    }
+    let short_char =
+        |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || matches!(b, b'~' | b'_' | b'-');
+    if !stem.bytes().all(short_char) {
+        return false;
+    }
+    if !ext.bytes().all(|b| short_char(b) && b != b'~') {
+        return false;
+    }
+    let Some(tilde) = stem.rfind('~') else {
+        return false;
+    };
+    let digits = &stem[tilde + 1..];
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// The stored path of the entry at the already-validated `validated`
 /// path under `root`, found by identity component by component: from
 /// the canonical drive root, each component of the validated path
@@ -2022,7 +2051,14 @@ pub(crate) fn actual_disk_path(root: &Path, rel: &str) -> Option<PathBuf> {
 /// name is accepted only when it is the single listing entry with
 /// that identity (an unambiguous kernel alias); an ambiguous alias
 /// gives `None`, as does any other failed step (callers keep their
-/// fallbacks). A symlink component before the leaf whose target sits
+/// fallbacks). On a filesystem that exposes generated short names
+/// the exact-wins rule has one exception: a generated short spelling
+/// beside exactly one long same-identity spelling resolves to the
+/// long spelling, because the short spelling is never the stored
+/// name there -- resolving a share created through the short name
+/// to the short spelling would strand its grant when the entry is
+/// later renamed through the stored long name. A symlink component
+/// before the leaf whose target sits
 /// in the same listing under its stored name resolves to that stored
 /// name; the final component is never followed.
 pub(crate) fn stored_disk_path_for_validated(root: &Path, validated: &Path) -> Option<PathBuf> {
@@ -2033,6 +2069,7 @@ pub(crate) fn stored_disk_path_for_validated(root: &Path, validated: &Path) -> O
         .ok()?
         .to_path_buf();
     let components: Vec<_> = relative.components().collect();
+    let short_alias_fs = exposes_short_name_aliases(&fsrules::rules_at(root));
     let mut current = canon_root;
     for (index, component) in components.iter().enumerate() {
         let std::path::Component::Normal(name) = component else {
@@ -2056,9 +2093,25 @@ pub(crate) fn stored_disk_path_for_validated(root: &Path, validated: &Path) -> O
         }
         let mut stored = match exact {
             Some(exact) => exact,
-            None if alias_matches.len() == 1 => alias_matches.into_iter().next().unwrap(),
+            None if alias_matches.len() == 1 => alias_matches[0].clone(),
             None => return None,
         };
+        if short_alias_fs
+            && stored
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_generated_short_name)
+        {
+            let mut long_matches = alias_matches.iter().filter(|path| {
+                !path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(is_generated_short_name)
+            });
+            if let (Some(candidate), None) = (long_matches.next(), long_matches.next()) {
+                stored = candidate.clone();
+            }
+        }
         let is_leaf = index + 1 == components.len();
         if !is_leaf
             && std::fs::symlink_metadata(&stored).is_ok_and(|meta| meta.file_type().is_symlink())
