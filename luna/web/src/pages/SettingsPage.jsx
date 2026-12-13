@@ -298,12 +298,12 @@ export default function SettingsPage() {
                     <Button
                       variant="ghost"
                       surface="primary"
-                      size="sm"
+                      size="icon"
                       onClick={goMobileHome}
-                      className="-ml-3"
+                      className="-ml-2"
+                      tooltip="Back"
                     >
-                      <ArrowLeft size={ICON_SIZE.lg} />
-                      <span>Back</span>
+                      <ArrowLeft size={ICON_SIZE.xxl} />
                     </Button>
                   )}
                 />
