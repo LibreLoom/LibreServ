@@ -56,6 +56,10 @@ export default function SettingsPage() {
   );
   const allowedCategoryIds = useMemo(() => categories.map((c) => c.id), [categories]);
   const defaultCategory = "appearance";
+  // `#home` is the phone category list, not a category: it names the
+  // selector the way a category id names its page.
+  const rawHash = location.hash.replace(/^#/, "");
+  const isHomeHash = rawHash === "home";
   const hashCategory = categoryFromHash(location.hash, allowedCategoryIds);
 
   const [selectedCategory, setSelectedCategory] = useState(
@@ -71,8 +75,14 @@ export default function SettingsPage() {
   const [locationSelection, setLocationSelection] = useState({ key: location.key, category: hashCategory });
   if (locationSelection.key !== location.key || locationSelection.category !== hashCategory) {
     setLocationSelection({ key: location.key, category: hashCategory });
-    setSelectedCategory(hashCategory || defaultCategory);
-    setShowMobileContent(Boolean(hashCategory));
+    if (isHomeHash) {
+      // Back to the phone list: hide the category, keep the last one
+      // selected behind the list instead of snapping to the default.
+      setShowMobileContent(false);
+    } else {
+      setSelectedCategory(hashCategory || defaultCategory);
+      setShowMobileContent(Boolean(hashCategory));
+    }
     if (pendingHit?.categoryId !== hashCategory) setPendingHit(null);
   }
   const activeLabel = categories.find((c) => c.id === activeCategory)?.label;
@@ -88,6 +98,30 @@ export default function SettingsPage() {
       { replace: true },
     );
   }, [location.hash, location.pathname, location.search, navigate]);
+
+  // The phone list's own URL. Back (and `/` from a category, which returns
+  // to the list to search) goes here instead of leaving the category hash.
+  const goMobileHome = useCallback(() => {
+    setPendingHit(null);
+    setShowMobileContent(false);
+    if (location.hash.replace(/^#/, "") === "home") return;
+    navigate(
+      { pathname: location.pathname, search: location.search, hash: "home" },
+      { replace: true },
+    );
+  }, [location.hash, location.pathname, location.search, navigate]);
+
+  // On a phone a bare URL already means the list, so name it `#home`
+  // rather than leaving the hash blank. Desktop keeps its bare URL, and a
+  // non-empty hash is left alone: the category list is still settling
+  // while auth loads, so an unknown id may yet turn out to be a category.
+  useEffect(() => {
+    if (isDesktop || rawHash !== "") return;
+    navigate(
+      { pathname: location.pathname, search: location.search, hash: "home" },
+      { replace: true },
+    );
+  }, [isDesktop, rawHash, location.pathname, location.search, navigate]);
 
   // Search: typing replaces the page with matches; picking one opens its
   // category and flashes the setting.
@@ -127,7 +161,7 @@ export default function SettingsPage() {
       searchInputRef.current.select();
     } else {
       focusSearchNextRef.current = true;
-      setShowMobileContent(false);
+      goMobileHome();
     }
   }, { label: "Search settings", group: "Search", priority: 1 });
 
@@ -214,7 +248,7 @@ export default function SettingsPage() {
       className="h-[100dvh] flex flex-col overflow-hidden pt-0 pb-0"
     >
       {isDesktop ? (
-        <div className="flex flex-1 gap-6 px-8 overflow-hidden min-h-0">
+        <div className="flex flex-1 gap-6 px-8 pt-5 overflow-hidden min-h-0">
           <div className="w-[28%] min-w-[260px] max-w-[360px] flex-shrink-0 overflow-y-auto settings-scroll-clearance">
             <div className="mb-3">{searchBox}</div>
             {sidebar}
@@ -253,24 +287,27 @@ export default function SettingsPage() {
               ref={scrollRef}
               className={
                 firstMobilePaint.current
-                  ? "absolute inset-0 overflow-y-auto surface-primary px-4 settings-scroll-clearance"
-                  : "m-page-enter absolute inset-0 overflow-y-auto surface-primary px-4 settings-scroll-clearance"
+                  ? "absolute inset-0 overflow-y-auto surface-primary px-4 pt-6 settings-scroll-clearance"
+                  : "m-page-enter absolute inset-0 overflow-y-auto surface-primary px-4 pt-6 settings-scroll-clearance"
               }
             >
-              <Button
-                variant="ghost"
-                surface="primary"
-                size="sm"
-                onClick={() => {
-                  setPendingHit(null);
-                  setShowMobileContent(false);
-                }}
-                className="mb-4 -ml-3"
-              >
-                <ArrowLeft size={ICON_SIZE.lg} />
-                <span>Back</span>
-              </Button>
-              <div ref={categoryRef}><SettingsContent category={activeCategory} /></div>
+              <div ref={categoryRef}>
+                <SettingsContent
+                  category={activeCategory}
+                  leading={(
+                    <Button
+                      variant="ghost"
+                      surface="primary"
+                      size="sm"
+                      onClick={goMobileHome}
+                      className="-ml-3"
+                    >
+                      <ArrowLeft size={ICON_SIZE.lg} />
+                      <span>Back</span>
+                    </Button>
+                  )}
+                />
+              </div>
             </div>
           ) : null}
         </div>
