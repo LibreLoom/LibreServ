@@ -2,7 +2,7 @@ module gt.plainskill.net/LibreLoom/Sol
 
 go 1.27.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 replace (
 	github.com/sagikazarmark/locafero => github.com/sagikazarmark/locafero v0.7.0
@@ -13,7 +13,7 @@ replace (
 require (
 	aead.dev/minisign v0.3.0
 	github.com/Masterminds/semver/v3 v3.5.0
-	github.com/go-chi/chi/v5 v5.4.0
+	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-git/go-git/v5 v5.19.2
 	github.com/go-jose/go-jose/v4 v4.1.6
 	github.com/go-webauthn/webauthn v0.17.4
