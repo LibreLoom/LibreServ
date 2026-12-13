@@ -215,18 +215,23 @@ func (h AccountHandler) Me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	primary, primaryFound, _ := primaryEntryForAccount(h.DB, acct.ID)
-	if primaryFound && primary.BillingStatus == "canceling" && primary.StripeSub != "" {
-		// "Turn off payment" scheduled the end. If Stripe has ended it but
-		// its webhook never arrived, finish here, or the entry would show
-		// "being turned off" forever.
-		if status, err := billing.SubscriptionStatus(primary.StripeSub); err == nil && status == "canceled" {
-			if err := finishCanceling(h.Deps, primary); err == nil {
-				if reloaded, found, err := loadEntryBilling(h.DB, primary.ID); err == nil && found {
-					primary = reloaded
-				} else {
-					primary.BillingStatus, primary.StripeSub, primary.HasCard = "canceled", "", false
-				}
+	// "Turn off payment" scheduled each end. If Stripe has ended a subscription
+	// but its webhook never arrived, finish it here, or that entry would show
+	// "being turned off" forever. Every entry gets the same lazy finish, not
+	// only the primary one.
+	if entries, err := entryIDsForAccount(h.DB, acct.ID); err == nil {
+		for _, entry := range entries {
+			if entry.BillingStatus != "canceling" || entry.StripeSub == "" {
+				continue
 			}
+			if status, err := billing.SubscriptionStatus(entry.StripeSub); err == nil && status == "canceled" {
+				_ = finishCanceling(h.Deps, entry)
+			}
+		}
+	}
+	if primaryFound {
+		if reloaded, found, err := loadEntryBilling(h.DB, primary.ID); err == nil && found {
+			primary = reloaded
 		}
 	}
 	// Legacy top-level billing fields come from the primary entry, with

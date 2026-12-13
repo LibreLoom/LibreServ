@@ -211,12 +211,14 @@ FROM accounts WHERE id = ?`, accountID).
 	hasCard := int64(0)
 	billingStatus := "none"
 	customerID := ""
+	primaryEntryID := ""
 	if entry, found, entryErr := primaryEntryForAccount(h.DB, accountID); entryErr == nil && found {
 		if entry.HasCard {
 			hasCard = 1
 		}
 		billingStatus = entry.BillingStatus
 		customerID = entry.StripeCustomer
+		primaryEntryID = entry.ID
 	}
 	if err == sql.ErrNoRows {
 		JSONError(w, http.StatusNotFound, "That customer account was not found.")
@@ -242,16 +244,42 @@ FROM accounts WHERE id = ?`, accountID).
 		creditsError = "Could not load this account's credit from Stripe. Reload in a minute."
 	}
 
+	// Per-Luna billing beside the primary summary, so credit for one Luna is
+	// never read or granted against another Luna's customer by accident.
+	lunaSummaries := []map[string]any{}
+	if entries, err := entryIDsForAccount(h.DB, accountID); err == nil {
+		for _, e := range entries {
+			var creditCents int64
+			if e.StripeCustomer != "" {
+				if cents, err := billing.CreditBalanceCents(e.StripeCustomer); err == nil {
+					creditCents = cents
+				}
+			}
+			lunaSummaries = append(lunaSummaries, map[string]any{
+				"entry_id":             e.ID,
+				"device_id":            e.DeviceID,
+				"name":                 e.Name,
+				"subdomain":            e.Subdomain,
+				"billing_status":       e.BillingStatus,
+				"has_card":             e.HasCard,
+				"credit_balance_cents": creditCents,
+				"is_primary":           e.ID == primaryEntryID,
+			})
+		}
+	}
+
 	JSON(w, http.StatusOK, map[string]any{
-		"id":             accountID,
-		"email":          email,
-		"has_card":       hasCard == 1,
-		"billing_status": billingStatus,
-		"email_verified": emailVerified == 1,
-		"created_at":     created,
-		"devices":        devices,
-		"credits":        credits,
-		"credits_error":  creditsError,
+		"id":               accountID,
+		"email":            email,
+		"has_card":         hasCard == 1,
+		"billing_status":   billingStatus,
+		"primary_entry_id": primaryEntryID,
+		"lunas":            lunaSummaries,
+		"email_verified":   emailVerified == 1,
+		"created_at":       created,
+		"devices":          devices,
+		"credits":          credits,
+		"credits_error":    creditsError,
 	})
 }
 
@@ -334,9 +362,18 @@ func (h AdminConsoleHandler) AddAccountCredit(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if cust != customerID {
-		if _, err := h.DB.Exec(`UPDATE lunas SET stripe_customer_id = ? WHERE id = ?`, cust, entry.ID); err != nil {
+		// Compare-and-set like checkout: never overwrite a customer another
+		// caller saved first; grant against the stored one instead.
+		res, err := h.DB.Exec(`UPDATE lunas SET stripe_customer_id = ?
+WHERE id = ? AND (stripe_customer_id IS NULL OR stripe_customer_id = '')`, cust, entry.ID)
+		if err != nil {
 			JSONError(w, http.StatusInternalServerError, "Could not add that credit.")
 			return
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			if saved, foundNow, loadErr := loadEntryBilling(h.DB, entry.ID); loadErr == nil && foundNow && saved.StripeCustomer != "" {
+				cust = saved.StripeCustomer
+			}
 		}
 	}
 	if err := billing.GrantCreditBy(cust, req.AmountCents, billing.CreditPromotional, reason, AdminIDFrom(r.Context()), ""); err != nil {

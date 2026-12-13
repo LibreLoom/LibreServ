@@ -560,13 +560,27 @@ func (h AccountHandler) PasswordResetConfirm(w http.ResponseWriter, r *http.Requ
 	}
 	var email string
 	_ = h.DB.QueryRowContext(r.Context(), `SELECT email FROM accounts WHERE id = ?`, accountID).Scan(&email)
-	if _, err := h.DB.ExecContext(r.Context(), `UPDATE accounts SET password_hash = ? WHERE id = ?`, string(hash), accountID); err != nil {
+	// Password change and session invalidation commit together: a crash or a
+	// failed delete between them must not leave old sessions (stepped-up
+	// included) valid under the new password while reporting success.
+	tx, err := h.DB.BeginTx(r.Context(), nil)
+	if err != nil {
 		JSONError(w, http.StatusInternalServerError, "Could not reset your password. Try again.")
 		return
 	}
-	// Every existing sign-in ends, including any step-up state on it.
-	_, _ = h.DB.ExecContext(r.Context(), `DELETE FROM sessions WHERE account_id = ?`, accountID)
-	_, _ = h.DB.ExecContext(r.Context(), `UPDATE sessions SET stepped_up_at = 0 WHERE account_id = ?`, accountID)
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(r.Context(), `UPDATE accounts SET password_hash = ? WHERE id = ?`, string(hash), accountID); err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not reset your password. Try again.")
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `DELETE FROM sessions WHERE account_id = ?`, accountID); err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not reset your password. Try again.")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not reset your password. Try again.")
+		return
+	}
 	if email != "" {
 		clearSignInAccountAttempts(h.DB, signInAccountKey("customer", email))
 	}

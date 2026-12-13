@@ -109,23 +109,7 @@ func (h OnboardingHandler) MintDIY(w http.ResponseWriter, r *http.Request) {
 
 	// Already activated: show the entry's one token again, never a second.
 	if found && entry.DeviceID != "" {
-		var sealed string
-		if err := h.DB.QueryRow(`SELECT COALESCE(code_sealed, '') FROM devices WHERE id = ?`, entry.DeviceID).Scan(&sealed); err != nil || sealed == "" {
-			JSONError(w, http.StatusConflict, "This Luna's device token cannot be read. Contact support.")
-			return
-		}
-		token, err := security.OpenString(sealed)
-		norm := security.NormalizeDeviceToken(token)
-		if err != nil || !security.IsDeviceTokenShape(norm) {
-			JSONError(w, http.StatusConflict, "This Luna's device token cannot be read. Contact support.")
-			return
-		}
-		JSON(w, http.StatusOK, map[string]any{
-			"device_id":    entry.DeviceID,
-			"device_token": security.GroupCrockford(norm),
-			"entry_id":     entry.ID,
-			"message":      "Save this device token now, then enter it on Luna and pair it on this website. Staff can show it again if you lose it.",
-		})
+		h.respondDIYToken(w, acct, entry)
 		return
 	}
 
@@ -153,7 +137,17 @@ func (h OnboardingHandler) MintDIY(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, token, minted, err := activateEntryDevice(h.Deps, entry.ID)
-	if err != nil || !minted {
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not create a device token. Try again.")
+		return
+	}
+	if !minted {
+		// The checkout webhook won the activation race between our entry load
+		// and this call. The token exists now: show that one, not an error.
+		if reloaded, foundNow, loadErr := loadEntryBilling(h.DB, entry.ID); loadErr == nil && foundNow && reloaded.DeviceID != "" {
+			h.respondDIYToken(w, acct, reloaded)
+			return
+		}
 		JSONError(w, http.StatusInternalServerError, "Could not create a device token. Try again.")
 		return
 	}
@@ -162,6 +156,48 @@ func (h OnboardingHandler) MintDIY(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusCreated, map[string]any{
 		"device_id":    id,
 		"device_token": security.GroupCrockford(token),
+		"entry_id":     entry.ID,
+		"message":      "Save this device token now, then enter it on Luna and pair it on this website. Staff can show it again if you lose it.",
+	})
+}
+
+// respondDIYToken shows an entry's DIY device token. Only a DIY token minted
+// for this entry's own activation, not yet paired, may be shown here: every
+// other full-token read on the account goes through the password-gated reveal
+// on the Devices page, so a signed-in session alone can never harvest tokens.
+func (h OnboardingHandler) respondDIYToken(w http.ResponseWriter, acct Account, entry lunaEntry) {
+	w.Header().Set("Cache-Control", "no-store")
+	var kind, state, sealed string
+	if err := h.DB.QueryRow(`SELECT kind, COALESCE(state, 'unbound'), COALESCE(code_sealed, '')
+FROM devices WHERE id = ?`, entry.DeviceID).Scan(&kind, &state, &sealed); err != nil {
+		JSONError(w, http.StatusConflict, "This Luna's device token cannot be read. Contact support.")
+		return
+	}
+	if kind != "diy" || state == "bound" {
+		JSONError(w, http.StatusForbidden, "That token is shown on the Devices page after you enter your password.")
+		return
+	}
+	if !humanVerified(h.DB, entry.ID) && !billing.DevBypass() {
+		JSONError(w, http.StatusForbidden, "Add and confirm your card with the $1 check first.")
+		return
+	}
+	if !allowGuess(h.DB, "diy-mint:"+acct.ID+":"+entry.ID, 5, 3600) {
+		JSONError(w, http.StatusTooManyRequests, "Too many new device tokens on this account. Wait an hour, then try again.")
+		return
+	}
+	if sealed == "" {
+		JSONError(w, http.StatusConflict, "This Luna's device token cannot be read. Contact support.")
+		return
+	}
+	token, err := security.OpenString(sealed)
+	norm := security.NormalizeDeviceToken(token)
+	if err != nil || !security.IsDeviceTokenShape(norm) {
+		JSONError(w, http.StatusConflict, "This Luna's device token cannot be read. Contact support.")
+		return
+	}
+	JSON(w, http.StatusOK, map[string]any{
+		"device_id":    entry.DeviceID,
+		"device_token": security.GroupCrockford(norm),
 		"entry_id":     entry.ID,
 		"message":      "Save this device token now, then enter it on Luna and pair it on this website. Staff can show it again if you lose it.",
 	})
@@ -319,8 +355,13 @@ func (h OnboardingHandler) SetOnboardingProgress(w http.ResponseWriter, r *http.
 	if dev.HasBound && isOnboardingCodeStep(step) {
 		_, step = ResolveOnboarding(storedPath, step, dev)
 	}
-	_, _ = h.DB.Exec(`UPDATE accounts SET onboarding_path = COALESCE(NULLIF(?, ''), onboarding_path), onboarding_step = COALESCE(NULLIF(?, ''), onboarding_step) WHERE id = ?`,
-		path, step, acct.ID)
+	// The account-level mirror only moves for progress that names no Luna.
+	// A named Luna's progress is that entry's alone, so setting up a second
+	// Luna never rewrites the first one's legacy resume fields.
+	if req.DeviceID == "" {
+		_, _ = h.DB.Exec(`UPDATE accounts SET onboarding_path = COALESCE(NULLIF(?, ''), onboarding_path), onboarding_step = COALESCE(NULLIF(?, ''), onboarding_step) WHERE id = ?`,
+			path, step, acct.ID)
+	}
 	out := map[string]any{"ok": true, "path": storedPath, "step": step}
 	if req.DeviceID != "" {
 		entryID, err := ensureLunaEntryTx(h.DB, acct.ID, req.DeviceID, time.Now().Unix())

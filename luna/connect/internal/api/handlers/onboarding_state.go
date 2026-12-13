@@ -95,7 +95,11 @@ AND state IN ('bound', 'pairing')`, accountID); err == nil {
 COALESCE(l.subdomain, ''), COALESCE(d.state, ''), l.onboarding_path, l.onboarding_step,
 l.has_card, l.billing_status, COALESCE(l.backup_purge_after, 0)
 FROM lunas l LEFT JOIN devices d ON d.id = l.device_id
-WHERE l.account_id = ? ORDER BY l.created_at, l.id`, accountID)
+WHERE l.account_id = ?
+  AND NOT (l.device_id IS NULL AND COALESCE(l.stripe_subscription_id, '') = ''
+    AND NOT EXISTS (SELECT 1 FROM oss_payments o WHERE o.entry_id = l.id AND o.status = 'succeeded')
+    AND NOT EXISTS (SELECT 1 FROM luna_ids i WHERE i.entry_id = l.id))
+ORDER BY l.created_at, l.id`, accountID)
 	if err != nil {
 		return []map[string]any{}
 	}

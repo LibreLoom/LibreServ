@@ -115,15 +115,42 @@ func deleteCustomerAccount(deps Deps, accountID string) error {
 	// this last usage report; Stripe then finalizes its final invoice by
 	// itself. If Stripe can't be reached, nothing is deleted and the admin
 	// can try again.
-	for _, entry := range entries {
-		if entry.StripeSub == "" {
-			continue
+	scheduled := map[string]bool{}
+	scheduleEntryFinal := func(entry lunaEntry) error {
+		if entry.StripeSub == "" || scheduled[entry.StripeSub] {
+			return nil
 		}
+		scheduled[entry.StripeSub] = true
 		if _, _, ok := billing.ReportEntryUsage(deps.DB, entry.ID); !ok {
 			slog.Warn("delete account: could not report this month's usage; the final bill uses the last hourly report", "account", accountID, "entry", entry.ID)
 		}
 		if _, err := billing.ScheduleFinalCharge(entry.StripeSub); err != nil {
 			return fmt.Errorf("end cloud backup subscription: %w", err)
+		}
+		return nil
+	}
+	for _, entry := range entries {
+		if err := scheduleEntryFinal(entry); err != nil {
+			return err
+		}
+	}
+	// A checkout completing during the loop above claims a subscription the
+	// snapshot never saw. Re-read once and end those too, so no live Stripe
+	// subscription is orphaned when the entry rows go.
+	refreshed, err := entryIDsForAccount(deps.DB, accountID)
+	if err != nil {
+		return err
+	}
+	known := map[string]bool{}
+	for _, entry := range entries {
+		known[entry.ID] = true
+	}
+	for _, entry := range refreshed {
+		if err := scheduleEntryFinal(entry); err != nil {
+			return err
+		}
+		if !known[entry.ID] {
+			entries = append(entries, entry)
 		}
 	}
 

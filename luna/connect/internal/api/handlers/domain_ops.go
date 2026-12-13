@@ -372,7 +372,7 @@ func applyDeviceDomain(deps Deps, deviceID, sub string, port int, expected ...De
 	}
 
 	if d.Subdomain == sub && d.TunnelID != "" {
-		out := map[string]any{"hostname": domainname.Hostname(sub, config.C.Server.PublicZone), "subdomain": sub, "device_id": deviceID}
+		out := map[string]any{"hostname": domainname.Hostname(sub, config.C.Server.PublicZone), "subdomain": sub, "device_id": deviceID, "entry_id": entryIDForDeviceRead(deps.DB, d.AccountID, deviceID)}
 		if d.Sealed != "" {
 			if tok, err := security.OpenString(d.Sealed); err == nil && tok != "" {
 				out["tunnel_token"] = tok
@@ -472,7 +472,7 @@ func applyDeviceDomain(deps Deps, deviceID, sub string, port int, expected ...De
 	committed = true
 	return map[string]any{
 		"device_id": deviceID, "hostname": host, "subdomain": sub,
-		"tunnel_token": ttoken,
+		"tunnel_token": ttoken, "entry_id": entryIDForDeviceRead(deps.DB, d.AccountID, deviceID),
 	}, http.StatusCreated, ""
 }
 
@@ -614,7 +614,7 @@ func moveDeviceDomain(deps Deps, expected Device, sub string) (map[string]any, i
 			return nil, http.StatusInternalServerError, "Could not load the address. Try again."
 		}
 		committed = true
-		return map[string]any{"hostname": domainname.Hostname(sub, config.C.Server.PublicZone), "subdomain": sub, "tunnel_token": token}, http.StatusOK, ""
+		return map[string]any{"hostname": domainname.Hostname(sub, config.C.Server.PublicZone), "subdomain": sub, "tunnel_token": token, "entry_id": entryIDForDeviceRead(deps.DB, d.AccountID, d.ID)}, http.StatusOK, ""
 	}
 
 	oldHost := domainname.Hostname(d.Subdomain, config.C.Server.PublicZone)
@@ -684,5 +684,5 @@ func moveDeviceDomain(deps Deps, expected Device, sub string) (map[string]any, i
 		return nil, http.StatusInternalServerError, "Could not save the address. Try again."
 	}
 	committed = true
-	return map[string]any{"hostname": newHost, "subdomain": sub, "tunnel_token": token}, http.StatusOK, ""
+	return map[string]any{"hostname": newHost, "subdomain": sub, "tunnel_token": token, "entry_id": entryIDForDeviceRead(deps.DB, d.AccountID, d.ID)}, http.StatusOK, ""
 }

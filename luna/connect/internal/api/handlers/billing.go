@@ -187,8 +187,19 @@ func (h AccountHandler) lockSubscription(subID, status, customerID string) error
 // subscription.
 func finishCanceling(deps Deps, entry lunaEntry) error {
 	subID := entry.StripeSub
-	if _, err := deps.DB.Exec(`UPDATE lunas SET has_card = 0, billing_status = 'canceled', stripe_subscription_id = '' WHERE id = ? AND stripe_subscription_id = ?`, entry.ID, subID); err != nil {
+	// Claim the finish atomically, and leave a due purge marker in the same
+	// write: whoever loses this update (a second caller, or an entry that has
+	// since resubscribed under a new subscription) must not bill, clear, or
+	// purge anything. If this process dies before the purge below, retention
+	// finds the due marker and retries instead of losing the purge forever.
+	dueAt := time.Now().Unix()
+	res, err := deps.DB.Exec(`UPDATE lunas SET has_card = 0, billing_status = 'canceled', stripe_subscription_id = '', backup_purge_after = ?
+WHERE id = ? AND stripe_subscription_id = ? AND billing_status = 'canceling'`, dueAt, entry.ID, subID)
+	if err != nil {
 		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return nil
 	}
 	if _, _, ok := billing.ReportEntryUsage(deps.DB, entry.ID); !ok {
 		slog.Warn("finishing a cancelled entry: could not report this month's usage; the final bill uses the last hourly report", "entry", entry.ID)
@@ -205,8 +216,11 @@ func finishCanceling(deps Deps, entry lunaEntry) error {
 	}
 	if err := accounts.PurgeEntryStorage(context.Background(), deps.DB, deps.Store, entry.AccountID, entry.ID); err != nil {
 		slog.Error("could not purge the cancelled entry's storage; retention retries it", "entry", entry.ID, "error", err)
-		_, _ = deps.DB.Exec(`UPDATE lunas SET backup_purge_after = ? WHERE id = ? AND (backup_purge_after IS NULL OR backup_purge_after <= 0)`, time.Now().Unix(), entry.ID)
+		return nil
 	}
+	// Only clear the marker this finish claimed; a later purge deadline set by
+	// a payment failure on a newer subscription keeps its own time.
+	_, _ = deps.DB.Exec(`UPDATE lunas SET backup_purge_after = NULL WHERE id = ? AND backup_purge_after = ?`, entry.ID, dueAt)
 	return nil
 }
 

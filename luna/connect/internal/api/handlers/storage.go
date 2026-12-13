@@ -593,8 +593,10 @@ func (h StorageHandler) GetPack(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rc.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
-	n, err := io.Copy(w, rc)
-	if err == nil && n > 0 {
+	n, _ := io.Copy(w, rc)
+	// Bytes already sent are egress even when the client went away mid-copy;
+	// charging only completed copies would make aborted downloads free.
+	if n > 0 {
 		recordEgressForIdentity(h.DB, accountID, lunaID, n)
 	}
 }
@@ -824,8 +826,10 @@ func (h StorageHandler) GetRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rc.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
-	n, err := io.Copy(w, rc)
-	if err == nil && n > 0 {
+	n, _ := io.Copy(w, rc)
+	// Bytes already sent are egress even when the client went away mid-copy;
+	// charging only completed copies would make aborted downloads free.
+	if n > 0 {
 		recordEgressForIdentity(h.DB, accountID, lunaID, n)
 	}
 }
@@ -1142,6 +1146,23 @@ func (h StorageHandler) SetSigningPublic(w http.ResponseWriter, r *http.Request)
 	if err := database.LockStorageAccount(tx, accountID); err != nil {
 		JSONError(w, http.StatusInternalServerError, "Cloud storage could not check this Luna. Try again.")
 		return
+	}
+	// Same fences as a storage write: this route claims an identity, so the
+	// entry behind it must belong to this device and be paid up.
+	if entry, entryFound := resolveEntryReadOnly(tx, accountID, lunaID, current.ID); entryFound {
+		allowed, err := lunaEntryDeviceAllows(tx, entry.ID, current.ID)
+		if err != nil {
+			JSONError(w, http.StatusInternalServerError, "Cloud storage could not check this Luna. Try again.")
+			return
+		}
+		if !allowed {
+			JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another device on your account.")
+			return
+		}
+		if !backupUnlockedForEntry(entry) {
+			JSONError(w, http.StatusPaymentRequired, "Add a payment card at connect.luna.libreloom.org to store your cloud backup.")
+			return
+		}
 	}
 	if !setSigningPublic(tx, w, accountID, lunaID, current.ID, string(body)) {
 		return

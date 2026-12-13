@@ -3,6 +3,7 @@ package handlers
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -80,9 +81,13 @@ func humanVerified(db interface {
 }
 
 // resolveCheckoutEntry picks the entry a checkout starts for: the given
-// entry when it belongs to the account, else the account's primary entry,
-// else a fresh pending entry with no device yet.
-func (h AccountHandler) resolveCheckoutEntry(accountID, entryID string) (lunaEntry, bool, error) {
+// entry when it belongs to the account. A card check with no entry id always
+// starts a NEW pending entry (reusing an unpaid pending one from an abandoned
+// attempt), never the account's primary Luna: each added Luna pays its own $1
+// and gets its own token and credit. A backup checkout with no entry id falls
+// back to the primary entry (legacy single-Luna callers), else a fresh
+// pending entry with no device yet.
+func (h AccountHandler) resolveCheckoutEntry(accountID, entryID, kind string) (lunaEntry, bool, error) {
 	if entryID != "" {
 		e, found, err := loadEntryBilling(h.DB, entryID)
 		if err != nil {
@@ -92,6 +97,23 @@ func (h AccountHandler) resolveCheckoutEntry(accountID, entryID string) (lunaEnt
 			return lunaEntry{}, false, nil
 		}
 		return e, true, nil
+	}
+	if kind == billing.CheckoutCardCheck {
+		e, err := scanLunaEntry(h.DB.QueryRow(`SELECT `+lunaEntryColumns+` FROM lunas l
+WHERE l.account_id = ? AND l.device_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM oss_payments o WHERE o.entry_id = l.id AND o.status = 'succeeded')
+ORDER BY l.created_at, l.id LIMIT 1`, accountID))
+		if err == nil {
+			return e, true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return lunaEntry{}, false, err
+		}
+		newID, err := createPendingEntryTx(h.DB, accountID, time.Now().Unix())
+		if err != nil {
+			return lunaEntry{}, false, err
+		}
+		return loadEntryBilling(h.DB, newID)
 	}
 	e, found, err := primaryEntryForAccount(h.DB, accountID)
 	if err != nil || found {
@@ -126,7 +148,7 @@ func (h AccountHandler) StartCheckout(w http.ResponseWriter, r *http.Request) {
 		JSONError(w, http.StatusBadRequest, "Could not tell what to pay for. Reload the page and try again.")
 		return
 	}
-	entry, found, err := h.resolveCheckoutEntry(acct.ID, strings.TrimSpace(req.EntryID))
+	entry, found, err := h.resolveCheckoutEntry(acct.ID, strings.TrimSpace(req.EntryID), kind)
 	if err != nil {
 		slog.Error("checkout: could not resolve the Luna entry", "account", acct.ID, "error", err)
 		JSONError(w, http.StatusInternalServerError, "Could not open the payment page. Try again in a few minutes.")
@@ -205,12 +227,25 @@ func (h AccountHandler) StartCheckout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cust != entry.StripeCustomer {
-		if _, err := h.DB.Exec(`UPDATE lunas SET stripe_customer_id = ? WHERE id = ?`, cust, entry.ID); err != nil {
+		// Compare-and-set: two racing checkouts may both mint a customer, but
+		// only the first save sticks and every session then uses that stored
+		// customer. A lost race re-reads the winner instead of overwriting it,
+		// which would orphan the session the person is about to pay.
+		res, err := h.DB.Exec(`UPDATE lunas SET stripe_customer_id = ?
+WHERE id = ? AND (stripe_customer_id IS NULL OR stripe_customer_id = '')`, cust, entry.ID)
+		if err != nil {
 			slog.Error("checkout: could not save the stripe customer id", "account", acct.ID, "entry", entry.ID, "error", err)
 			JSONError(w, http.StatusInternalServerError, failMsg)
 			return
 		}
-		entry.StripeCustomer = cust
+		if n, _ := res.RowsAffected(); n == 1 {
+			entry.StripeCustomer = cust
+		} else if saved, foundNow, loadErr := loadEntryBilling(h.DB, entry.ID); loadErr == nil && foundNow && saved.StripeCustomer != "" {
+			entry = saved
+			cust = saved.StripeCustomer
+		} else {
+			entry.StripeCustomer = cust
+		}
 	}
 	success, cancel := checkoutURLs(from, kind)
 	var url string
@@ -318,6 +353,15 @@ func fulfillCheckout(deps Deps, c billing.Checkout) (fulfillResult, error) {
 	}
 	result.EntryID = entry.ID
 	cust := entry.StripeCustomer
+	if c.CustomerID != "" && cust == "" {
+		// The entry never saved a customer (a lost save race, or a session from
+		// before entries carried billing): adopt the session's customer so the
+		// paid checkout is recorded instead of silently dropped.
+		_, _ = deps.DB.Exec(`UPDATE lunas SET stripe_customer_id = ?
+WHERE id = ? AND (stripe_customer_id IS NULL OR stripe_customer_id = '')`, c.CustomerID, entry.ID)
+		cust = c.CustomerID
+		entry.StripeCustomer = cust
+	}
 	if c.CustomerID != "" && c.CustomerID != cust {
 		slog.Warn("checkout customer does not match the Luna entry; ignoring", "account", c.AccountID, "entry", entry.ID, "session", c.ID, "customer", c.CustomerID)
 		return result, nil
@@ -454,15 +498,25 @@ func claimSubscription(deps Deps, c billing.Checkout, entryID, stored string) er
 	if c.From == "onboarding" || c.From == "diyonboarding" {
 		onboarding = ", onboarding_step = 'done'"
 	}
-	res, err := deps.DB.Exec(`UPDATE lunas SET has_card = ?, billing_status = ?, stripe_subscription_id = ?, backup_purge_after = NULL, purge_mail_day = NULL`+onboarding+`,
+	res, err := deps.DB.Exec(`UPDATE lunas SET has_card = ?, billing_status = ?, stripe_subscription_id = ?,
+  stripe_customer_id = COALESCE(NULLIF(stripe_customer_id, ''), ?),
+  backup_purge_after = NULL, purge_mail_day = NULL`+onboarding+`,
   updated_at = ?
 WHERE id = ? AND (stripe_subscription_id IS NULL OR stripe_subscription_id = '' OR stripe_subscription_id = ?)`,
-		unlocked, status, c.SubscriptionID, time.Now().Unix(), entryID, c.SubscriptionID)
+		unlocked, status, c.SubscriptionID, c.CustomerID, time.Now().Unix(), entryID, c.SubscriptionID)
 	if err != nil {
 		return err
 	}
 	if c.From == "onboarding" || c.From == "diyonboarding" {
 		_, _ = deps.DB.Exec(`UPDATE accounts SET onboarding_step = 'done' WHERE id = ?`, c.AccountID)
+	}
+	if n, _ := res.RowsAffected(); n == 1 && stored != "" {
+		// A new subscription replaces an ended one in the same month: drop this
+		// month's samples so pre-purge storage is not reported (and billed)
+		// again under the fresh subscription.
+		period := time.Now().UTC().Format("2006-01")
+		_, _ = deps.DB.Exec(`DELETE FROM billing_storage_samples WHERE entry_id = ? AND period_ym = ?`, entryID, period)
+		_, _ = deps.DB.Exec(`DELETE FROM billing_period_egress WHERE entry_id = ? AND period_ym = ?`, entryID, period)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		// The return page and the webhook race for the same checkout: when the

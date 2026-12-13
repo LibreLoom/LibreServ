@@ -113,6 +113,10 @@ WHERE l.account_id = ? ORDER BY l.created_at, l.luna_id`,
 		LastBackupAt int64 `json:"last_backup_at"`
 	}
 	out := make([]lunaItem, 0)
+	// Legacy identities carry no entry_id until their device writes again.
+	// Resolve them read-only within this account so the website can group
+	// them under their Luna; never create or move an entry on a listing path.
+	resolvedEntries := map[string]string{}
 	deviceOf := make([]string, 0)
 	storedNames := make([]string, 0)
 	deviceNames := make([]string, 0)
@@ -129,6 +133,16 @@ WHERE l.account_id = ? ORDER BY l.created_at, l.luna_id`,
 			return
 		}
 		it.Linked = linked == 1
+		if it.EntryID == "" && deviceID != "" {
+			if resolved, ok := resolvedEntries[deviceID]; ok {
+				it.EntryID = resolved
+			} else if resolved, err := lunaEntryIDForDeviceTx(h.DB, accountID, deviceID); err == nil {
+				it.EntryID = resolved
+				resolvedEntries[deviceID] = resolved
+			} else {
+				resolvedEntries[deviceID] = ""
+			}
+		}
 		// -1 means a purge is running (or stopped mid-run): the browser only needs to know it is not scheduled.
 		if it.PurgeAfter < 0 {
 			it.PurgeAfter = 0

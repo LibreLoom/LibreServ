@@ -18,17 +18,27 @@ import (
 // sign-in and ownership.
 
 // ensureLunaEntryTx returns the entry for a device on an account, creating it
-// when this account has none yet. Resolution order:
-//   - the entry currently pointing at the device (its most recent entry),
-//     detached first when it belongs to a different account;
+// when this account has none yet. It never detaches or creates over another
+// account's entry: when the device currently points at a foreign entry it
+// returns "" and callers treat the device as entry-less. Resolution order:
+//   - the entry currently pointing at the device, when it is this account's;
 //   - the entry an existing cloud identity of this device on this account
 //     already belongs to (an unlinked Luna being paired again);
 //   - a fresh entry copying the device's current name and address.
-//
-// The returned entry points at the device. Callers run under the device lock
-// (or the account lock for storage binds), so the detach cannot race another
-// pairing of the same device.
 func ensureLunaEntryTx(exec storageQueryExec, accountID, deviceID string, now int64) (string, error) {
+	return ensureLunaEntryModeTx(exec, accountID, deviceID, now, false)
+}
+
+// ensureLunaEntryForMoveTx is ensureLunaEntryTx for the one legitimate move:
+// a device pairing to a new account under the device lock. The entry it
+// leaves behind on the old account keeps its billing, and its unstamped
+// legacy identities are stamped onto it first, so they stay attributed to
+// that entry (metered, purgeable) after the device pointer moves away.
+func ensureLunaEntryForMoveTx(exec storageQueryExec, accountID, deviceID string, now int64) (string, error) {
+	return ensureLunaEntryModeTx(exec, accountID, deviceID, now, true)
+}
+
+func ensureLunaEntryModeTx(exec storageQueryExec, accountID, deviceID string, now int64, detachForeign bool) (string, error) {
 	var entryID, entryAccount string
 	err := exec.QueryRow(`SELECT id, account_id FROM lunas WHERE device_id = ?`, deviceID).
 		Scan(&entryID, &entryAccount)
@@ -36,10 +46,19 @@ func ensureLunaEntryTx(exec storageQueryExec, accountID, deviceID string, now in
 		if entryAccount == accountID {
 			return entryID, nil
 		}
+		if !detachForeign {
+			return "", nil
+		}
+		if _, err := exec.Exec(`UPDATE luna_ids SET entry_id = ?
+WHERE account_id = ? AND device_id = ? AND (entry_id IS NULL OR entry_id = '')`,
+			entryID, entryAccount, deviceID); err != nil {
+			return "", err
+		}
 		if _, err := exec.Exec(`UPDATE lunas SET device_id = NULL, subdomain = NULL, updated_at = ?
 WHERE id = ?`, now, entryID); err != nil {
 			return "", err
 		}
+		entryID = ""
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
@@ -85,6 +104,16 @@ func nullStringValue(v sql.NullString) string {
 		return v.String
 	}
 	return ""
+}
+
+// entryIDForDeviceRead resolves a device's entry id for response maps,
+// returning "" when there is none or the read fails. Read-only.
+func entryIDForDeviceRead(db *database.DB, accountID, deviceID string) string {
+	entryID, err := lunaEntryIDForDeviceTx(db, accountID, deviceID)
+	if err != nil {
+		return ""
+	}
+	return entryID
 }
 
 // lunaEntryIDForDeviceTx reads the entry currently pointing at a device on an
@@ -246,13 +275,17 @@ func entryForDeviceOnAccount(exec storageQueryExec, accountID, deviceID string) 
 	return loadEntryBilling(exec, entryID)
 }
 
-// entryIDForLunaIdentity resolves the entry a cloud identity belongs to: its
-// stored entry_id, falling back (for identities written before entry ids
-// existed) to ensuring the entry of the identity's bound device.
+// entryIDForLunaIdentity resolves the entry a cloud identity belongs to,
+// read-only: its stored entry_id, falling back (for identities written before
+// entry ids existed) to the entry this account currently points at the
+// identity's bound device. It never creates or detaches an entry: this runs
+// on download paths, where a legacy identity on the old account must not be
+// able to steal the device pointer from the account the device moved to.
+// Empty means no entry could be resolved within this account.
 func entryIDForLunaIdentity(exec storageQueryExec, accountID, lunaID string) (string, error) {
 	var entryID sql.NullString
 	var deviceID string
-	err := exec.QueryRow(`SELECT COALESCE(entry_id, ''), device_id FROM luna_ids WHERE account_id = ? AND luna_id = ?`,
+	err := exec.QueryRow(`SELECT entry_id, device_id FROM luna_ids WHERE account_id = ? AND luna_id = ?`,
 		accountID, lunaID).Scan(&entryID, &deviceID)
 	if err != nil {
 		return "", err
@@ -260,7 +293,11 @@ func entryIDForLunaIdentity(exec storageQueryExec, accountID, lunaID string) (st
 	if entryID.Valid && entryID.String != "" {
 		return entryID.String, nil
 	}
-	return ensureLunaEntryTx(exec, accountID, deviceID, time.Now().Unix())
+	resolved, err := lunaEntryIDForDeviceTx(exec, accountID, deviceID)
+	if err != nil {
+		return "", err
+	}
+	return resolved, nil
 }
 
 // primaryEntryForAccount returns the account's primary entry: the entry of

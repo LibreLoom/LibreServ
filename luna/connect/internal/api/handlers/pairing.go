@@ -257,7 +257,18 @@ func (h DeviceHandler) StartPair(w http.ResponseWriter, r *http.Request) {
 		JSONError(w, http.StatusInternalServerError, "Could not start pairing. Try again.")
 		return
 	}
-	JSON(w, http.StatusOK, map[string]any{"pairing_id": pairingID})
+	out := map[string]any{"pairing_id": pairingID}
+	// The web needs the new Luna's entry id right away: billing and setup
+	// progress are entry-scoped, and a fresh add must never fall back to
+	// another Luna's entry.
+	var startedDeviceID string
+	if err := h.DB.QueryRow(`SELECT device_id FROM device_pairings WHERE id = ?`, pairingID).Scan(&startedDeviceID); err == nil {
+		out["device_id"] = startedDeviceID
+		if entryID, err := lunaEntryIDForDeviceTx(h.DB, acct.ID, startedDeviceID); err == nil && entryID != "" {
+			out["entry_id"] = entryID
+		}
+	}
+	JSON(w, http.StatusOK, out)
 }
 
 func startDevicePairing(ctx context.Context, db *database.DB, accountID string, req pairingInput, rate pairingRateContext, now int64) (string, error) {
@@ -371,7 +382,9 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state, &currentAccount)
 	}
 	// The entry is created (or resumed) with the pairing attempt, so setup
 	// progress and the active-Luna slot belong to this Luna from the start.
-	entryID, err := ensureLunaEntryTx(tx, accountID, deviceID, now)
+	// This is the one path that may move a device off its previous account's
+	// entry, under the device lock and after stamping its identities unlinked.
+	entryID, err := ensureLunaEntryForMoveTx(tx, accountID, deviceID, now)
 	if err != nil {
 		return "", err
 	}
@@ -814,6 +827,9 @@ func (h DeviceHandler) PairStatus(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"status": status}
 	if status == "bound" {
 		out["device_id"] = deviceID
+		if entryID, err := lunaEntryIDForDeviceTx(h.DB, acct.ID, deviceID); err == nil && entryID != "" {
+			out["entry_id"] = entryID
+		}
 	}
 	JSON(w, http.StatusOK, out)
 }

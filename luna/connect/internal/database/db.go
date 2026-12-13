@@ -23,6 +23,12 @@ func Migrate(db *DB) error {
 	if err := rejectOldShareLinks(db); err != nil {
 		return err
 	}
+	// Also before the schema runs: a database from before entries existed has
+	// no lunas table (the schema would manufacture a current one and hide the
+	// refusal) while its billing tables are still keyed by account.
+	if err := rejectOldLunaBilling(db); err != nil {
+		return err
+	}
 	if _, err := db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate %s schema: %w", name, err)
 	}
@@ -37,9 +43,6 @@ func Migrate(db *DB) error {
 		return err
 	}
 	if err := rejectOldSessionStepUp(db); err != nil {
-		return err
-	}
-	if err := rejectOldLunaBilling(db); err != nil {
 		return err
 	}
 	return nil
@@ -142,25 +145,74 @@ WHERE table_schema = current_schema() AND table_name = 'sessions' AND column_nam
 	return nil
 }
 
-// rejectOldLunaBilling refuses a lunas table from before billing moved onto
-// the entry. CREATE TABLE IF NOT EXISTS leaves such a table without its
-// billing columns, so every billing query would fail at runtime.
+// rejectOldLunaBilling refuses a database from before billing moved onto the
+// Luna entry. CREATE TABLE IF NOT EXISTS leaves existing tables in their old
+// shape, so every billing query would fail at runtime instead. It runs before
+// the schema: a pre-entry database has no lunas table to refuse, and the
+// schema run would manufacture a current one and hide the old billing tables.
+// A missing table counts as current (the schema creates it below).
 func rejectOldLunaBilling(db *DB) error {
-	var columns int
+	lunaBilling := []string{"stripe_customer_id", "stripe_subscription_id", "has_card", "billing_status", "backup_quota_bytes", "backup_purge_after", "purge_mail_day"}
+	if exists, err := tableExists(db, "lunas"); err != nil {
+		return fmt.Errorf("migrate: check lunas table: %w", err)
+	} else if exists {
+		present, err := tableColumnCount(db, "lunas", lunaBilling)
+		if err != nil {
+			return fmt.Errorf("migrate: check luna billing columns: %w", err)
+		}
+		if present < len(lunaBilling) {
+			return fmt.Errorf("migrate: this database has an old lunas table; start with a fresh database")
+		}
+	}
+	for _, table := range []string{"billing_storage_samples", "billing_period_egress", "oss_payments"} {
+		exists, err := tableExists(db, table)
+		if err != nil {
+			return fmt.Errorf("migrate: check %s table: %w", table, err)
+		}
+		if !exists {
+			continue
+		}
+		present, err := tableColumnCount(db, table, []string{"entry_id"})
+		if err != nil {
+			return fmt.Errorf("migrate: check %s columns: %w", table, err)
+		}
+		if present < 1 {
+			return fmt.Errorf("migrate: this database has old billing tables; start with a fresh database")
+		}
+	}
+	return nil
+}
+
+// tableExists reports whether a table is present, for reject checks that run
+// before the schema creates missing tables.
+func tableExists(db *DB, table string) (bool, error) {
+	var n int
+	var err error
+	if db.driver == DriverPostgres {
+		err = db.QueryRow(`SELECT COUNT(*) FROM information_schema.tables
+WHERE table_schema = current_schema() AND table_name = ?`, table).Scan(&n)
+	} else {
+		err = db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&n)
+	}
+	return n > 0, err
+}
+
+// tableColumnCount counts how many of the named columns a table has. The
+// names are internal constants, never user input.
+func tableColumnCount(db *DB, table string, columns []string) (int, error) {
+	inList := "'" + columns[0] + "'"
+	for _, c := range columns[1:] {
+		inList += ", '" + c + "'"
+	}
+	var n int
 	var err error
 	if db.driver == DriverPostgres {
 		err = db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns
-WHERE table_schema = current_schema() AND table_name = 'lunas' AND column_name = 'stripe_customer_id'`).Scan(&columns)
+WHERE table_schema = current_schema() AND table_name = ? AND column_name IN (`+inList+`)`, table).Scan(&n)
 	} else {
-		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('lunas') WHERE name = 'stripe_customer_id'`).Scan(&columns)
+		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(` + table + `) WHERE name IN (` + inList + `)`).Scan(&n)
 	}
-	if err != nil {
-		return fmt.Errorf("migrate: check luna billing columns: %w", err)
-	}
-	if columns < 1 {
-		return fmt.Errorf("migrate: this database has an old lunas table; start with a fresh database")
-	}
-	return nil
+	return n, err
 }
 
 // rejectOldShareLinks refuses a share_links table from before the per-Luna link.
