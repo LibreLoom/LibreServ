@@ -432,16 +432,28 @@ mod tests {
             created["token"].as_str().unwrap(),
         );
         send(&h, Method::GET, "/api/v1/users/directory", token, None).await;
-        let (status, usage) = send(
-            &h,
-            Method::GET,
-            &format!("/api/v1/device-tokens/{id}/usage"),
-            &h.jamie,
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(usage.is_array());
+        // The guard records a device token's use on a blocking task after the
+        // response. Wait for that row before reading the log: the recorded
+        // response shape must not depend on whether the write landed yet.
+        let mut usage = json!([]);
+        for _ in 0..100 {
+            let (status, body) = send(
+                &h,
+                Method::GET,
+                &format!("/api/v1/device-tokens/{id}/usage"),
+                &h.jamie,
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            if body.as_array().is_some_and(|rows| !rows.is_empty()) {
+                usage = body;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let rows = usage.as_array().expect("usage is an array");
+        assert!(!rows.is_empty(), "the use was not recorded");
         let (status, _) = send(
             &h,
             Method::GET,
