@@ -227,7 +227,7 @@ export default function Wizard({ file, canWrite, onDone }) {
   if (!canWrite) {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
-        <Card className="w-full max-w-[560px]">
+        <Card className="w-full max-w-[560px]" late>
           <div className="space-y-4">
             <h3 className="font-mono text-base">Set up this email backup</h3>
             <p className="text-sm">Ask someone with Write access to set this backup up.</p>
@@ -239,9 +239,11 @@ export default function Wizard({ file, canWrite, onDone }) {
 
   const canContinue = step === "start" ? true : validByStep[step] === true;
 
+  // The editor opens on its loading screen, so the setup card is late content:
+  // it fades in when the answer replaces the loader instead of snapping on.
   return (
     <div className="flex flex-1 items-center justify-center p-4">
-      <Card className="w-full max-w-[560px]">
+      <Card className="w-full max-w-[560px]" late>
         <div className="space-y-4">
           <div className="flex items-center gap-3">
             <span className="flex-1 font-mono text-sm">
