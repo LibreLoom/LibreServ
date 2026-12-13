@@ -1,4 +1,6 @@
+import { useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
+import { api } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useTheme } from "../context/ThemeContext.jsx";
 import { Button } from "./ui/button.jsx";
@@ -14,6 +16,8 @@ export function Layout({ children }) {
   const { logout, me } = useAuth();
   const { theme, toggle } = useTheme();
   const navigate = useNavigate();
+  const [confirmSignOutAll, setConfirmSignOutAll] = useState(false);
+  const [signingOutAll, setSigningOutAll] = useState(false);
   const prefersDark =
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function" &&
@@ -72,6 +76,53 @@ export function Layout({ children }) {
             <LogOut className="h-4 w-4" />
             Sign out
           </Button>
+          {confirmSignOutAll ? (
+            <div className="rounded-large-element border border-border bg-muted px-3 py-3 space-y-2" data-testid="sign-out-everywhere-confirm">
+              <p className="text-xs leading-relaxed">
+                This signs this account out on every device. You will need to sign in again everywhere.
+              </p>
+              <div className="flex flex-col gap-1">
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  className="w-full justify-start"
+                  loading={signingOutAll}
+                  onClick={async () => {
+                    setSigningOutAll(true);
+                    try {
+                      await api("/api/v1/account/logout-all", { method: "POST", body: "{}" });
+                    } catch {
+                      /* the local sign-out below still clears this browser */
+                    }
+                    await logout();
+                    navigate("/login");
+                  }}
+                >
+                  <LogOut className="h-4 w-4" />
+                  Sign out everywhere
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="w-full justify-start"
+                  disabled={signingOutAll}
+                  onClick={() => setConfirmSignOutAll(false)}
+                >
+                  Keep signed in
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="w-full justify-start text-muted-foreground"
+              onClick={() => setConfirmSignOutAll(true)}
+            >
+              <LogOut className="h-4 w-4" />
+              Sign out everywhere
+            </Button>
+          )}
         </div>
       </aside>
       <main className="flex-1 ml-64 p-8 animate-fade-in">

@@ -404,6 +404,76 @@ describe("OnboardingPage DIY verify", () => {
     expect(api.mock.calls.map((c) => c[0])).not.toContain("/api/v1/devices/pair");
   });
 
+  it("add mode still pairs a new Luna when another Luna is bound", async () => {
+    authState.isAuthenticated = true;
+    authState.me = {
+      email: "owner@example.com",
+      email_verified: true,
+      has_bound_device: true,
+      skip_code_entry: true,
+      onboarding_device_id: "dev_bound",
+      onboarding_step: "domain",
+    };
+    refresh.mockImplementation(async () => authState.me);
+    api.mockImplementation(async (path) => {
+      if (path === "/api/v1/onboarding/progress") return { ok: true };
+      return {};
+    });
+
+    mount("/onboarding?add=1");
+    fireEvent.click(screen.getByRole("button", { name: /Get Started/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Continue/i }));
+
+    expect(await screen.findByLabelText(/^Device token$/i)).toBeTruthy();
+    expect(screen.queryByLabelText(/^Name$/i)).toBeNull();
+  });
+
+  it("add mode DIY still charges the $1 check for the new Luna", async () => {
+    authState.isAuthenticated = true;
+    authState.me = {
+      email: "owner@example.com",
+      email_verified: true,
+      has_bound_device: true,
+      human_verified: true,
+    };
+    setStripe(true);
+    mount("/diyonboarding?add=1");
+    fireEvent.click(await screen.findByRole("button", { name: /^Continue/i }));
+
+    const pay = await screen.findByRole("button", { name: /Pay \$1 on Stripe/i });
+    fireEvent.click(pay);
+
+    await waitFor(() => {
+      expect(api).toHaveBeenCalledWith(CHECKOUT, {
+        method: "POST",
+        body: JSON.stringify({ kind: "card_check", return_to: "diyonboarding" }),
+      });
+    });
+    expect(await screen.findByLabelText(/^Device token$/i)).toBeTruthy();
+  });
+
+  it("resuming the same bound device skips pairing", async () => {
+    authState.isAuthenticated = true;
+    authState.me = {
+      email: "owner@example.com",
+      email_verified: true,
+      has_bound_device: true,
+      skip_code_entry: true,
+      onboarding_device_id: "dev_bound",
+      onboarding_step: "domain",
+    };
+    refresh.mockImplementation(async () => authState.me);
+    api.mockImplementation(async (path) => {
+      if (path === "/api/v1/onboarding/progress") return { ok: true };
+      return {};
+    });
+
+    mount("/onboarding?add=1&resume_device=dev_bound");
+
+    expect(await screen.findByLabelText(/^Name$/i)).toBeTruthy();
+    expect(screen.queryByLabelText(/^Device token$/i)).toBeNull();
+  });
+
   it("skips name step when Luna already has an address", async () => {
     authState.isAuthenticated = true;
     authState.me = {

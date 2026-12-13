@@ -19,15 +19,19 @@ export const LINK_MANAGE_URL = "https://app.link.com";
 /**
  * Opens the Stripe payment page. Resolves `{ done: true }` when there is nothing
  * to pay (already paid, or a local test setup without Stripe); otherwise the
- * browser is leaving for Stripe.
+ * browser is leaving for Stripe. `entryId` names the one Luna being billed, so
+ * a second Luna never lands on the first Luna's card and credit.
  * @param {CheckoutKind} kind
  * @param {CheckoutReturn} returnTo
- * @returns {Promise<{ done?: boolean, checkout_url?: string }>}
+ * @param {string} [entryId]
+ * @returns {Promise<{ done?: boolean, checkout_url?: string, entry_id?: string, device_id?: string, device_token?: string }>}
  */
-export async function startCheckout(kind, returnTo) {
+export async function startCheckout(kind, returnTo, entryId) {
+  const body = { kind, return_to: returnTo };
+  if (entryId) body.entry_id = entryId;
   const res = await api("/api/v1/billing/checkout", {
     method: "POST",
-    body: JSON.stringify({ kind, return_to: returnTo }),
+    body: JSON.stringify(body),
   });
   if (res?.checkout_url) window.location.assign(res.checkout_url);
   return res || {};
@@ -38,9 +42,11 @@ const MAX_TRIES = 20;
 
 /**
  * Finishes a checkout when Stripe sends the browser back with ?checkout=…, then
- * calls onDone(kind) once. Some payment methods take a moment, so it asks again
- * for about a minute before giving up.
- * @param {(kind: string) => unknown} onDone
+ * calls onDone(kind, extra) once, where extra is the complete response (it may
+ * carry entry_id, device_id, and device_token for the Luna just billed). Some
+ * payment methods take a moment, so it asks again for about a minute before
+ * giving up.
+ * @param {(kind: string, extra?: { entry_id?: string, device_id?: string, device_token?: string }) => unknown} onDone
  * @returns {{ status: "idle" | "checking" | "error", error: string }}
  */
 export function useCheckoutReturn(onDone) {
@@ -78,7 +84,7 @@ export function useCheckoutReturn(onDone) {
         if (res?.done) {
           clearParam();
           setStatus("idle");
-          await onDoneRef.current?.(res.kind || "");
+          await onDoneRef.current?.(res.kind || "", res || {});
           return;
         }
         if (tries + 1 >= MAX_TRIES) {

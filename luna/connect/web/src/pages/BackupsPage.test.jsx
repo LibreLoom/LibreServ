@@ -632,6 +632,99 @@ describe("BackupsPage", () => {
   });
 });
 
+describe("BackupsPage per-Luna entries", () => {
+  const ENTRY_ME = {
+    has_card: false,
+    billing_status: "none",
+    lunas: [
+      {
+        entry_id: "entry_1",
+        device_id: "dev_1",
+        name: "Home",
+        hostname: "home.luna.servers.libreloom.org",
+        billing_status: "active",
+        has_card: true,
+        estimated_month: 3.5,
+        credit_balance_cents: 500,
+        stored_bytes: 5_000_000_000,
+        backup_purge_after: 0,
+        payment_fix_url: "",
+      },
+      {
+        entry_id: "entry_2",
+        device_id: "dev_2",
+        name: "Cabin",
+        hostname: "cabin.luna.servers.libreloom.org",
+        billing_status: "none",
+        has_card: false,
+        estimated_month: 0,
+        credit_balance_cents: 0,
+        stored_bytes: 0,
+        backup_purge_after: 0,
+        payment_fix_url: "",
+      },
+    ],
+  };
+  const ENTRY_LUNAS = [
+    { ...HOME, entry_id: "entry_1" },
+    { ...CABIN, entry_id: "entry_2" },
+    { ...HOME, luna_id: "l3", name: "Old box", linked: false, entry_id: "" },
+  ];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sessionStorage.clear();
+    accountSource.mockImplementation(() => ({ getPack: vi.fn() }));
+    loadTree.mockResolvedValue([]);
+  });
+
+  it("groups identities and billing under each Luna entry", () => {
+    renderTab({ me: ENTRY_ME, lunas: ENTRY_LUNAS });
+    expect(screen.getByTestId("backups-open-entry_1")).toBeTruthy();
+    expect(screen.getByTestId("backups-gated-entry_2")).toBeTruthy();
+    const home = screen.getByTestId("backup-entry-group-entry_1");
+    const cabin = screen.getByTestId("backup-entry-group-entry_2");
+    expect(within(home).getByText("Home")).toBeTruthy();
+    expect(within(cabin).getByText("Cabin")).toBeTruthy();
+    expect(within(home).getByTestId("backup-monthly-cost")).toHaveTextContent("$3.50");
+    expect(within(home).getByTestId("backup-credit")).toHaveTextContent("$5.00 in credit");
+    expect(within(cabin).queryByTestId("backup-monthly-cost")).toBeNull();
+    // One unlock is shared across groups: Home is open, Cabin must choose Show files.
+    expect(within(home).getByLabelText("Recovery phrase")).toBeTruthy();
+    expect(within(cabin).getByRole("button", { name: "Show files" })).toBeTruthy();
+    // The entry-less identity sits in a final group with no billing card.
+    const entryless = screen.getByTestId("backup-entry-group-entryless");
+    expect(within(entryless).getByText("Old box")).toBeTruthy();
+    expect(within(entryless).queryByTestId("backups-open-entry_1")).toBeNull();
+    expect(within(entryless).queryByRole("button", { name: /Add a payment card/i })).toBeNull();
+  });
+
+  it("cancels only this Luna's payment with its entry_id", async () => {
+    api.mockResolvedValue({});
+    renderTab({ me: ENTRY_ME, lunas: ENTRY_LUNAS });
+    const home = screen.getByTestId("backup-entry-group-entry_1");
+    fireEvent.click(within(home).getByRole("button", { name: /Turn off payment/i }));
+    const confirm = screen.getByTestId("backup-cancel-confirm-entry_1");
+    expect(within(confirm).getByText(/this Luna's cloud copies/i)).toBeTruthy();
+    fireEvent.click(within(confirm).getByRole("button", { name: "Charge and delete copies" }));
+    await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/billing/cancel", {
+      method: "POST",
+      body: JSON.stringify({ entry_id: "entry_1" }),
+    }));
+  });
+
+  it("adds a card for the gated Luna with its entry_id", async () => {
+    api.mockResolvedValue({ done: true });
+    renderTab({ me: ENTRY_ME, lunas: ENTRY_LUNAS });
+    const cabin = screen.getByTestId("backup-entry-group-entry_2");
+    fireEvent.click(within(cabin).getByRole("button", { name: /Add a payment card/i }));
+    await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/billing/checkout", {
+      method: "POST",
+      body: JSON.stringify({ kind: "backup", return_to: "backups", entry_id: "entry_2" }),
+    }));
+  });
+});
+
 describe("BackupsPage opened from a Past Lunas link", () => {
   beforeEach(() => {
     vi.clearAllMocks();

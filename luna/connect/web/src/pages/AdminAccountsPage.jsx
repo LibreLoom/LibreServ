@@ -22,18 +22,42 @@ function dollars(cents) {
   return `$${(Number(cents || 0) / 100).toFixed(2)}`;
 }
 
+/** Lunas a credit can belong to, from the account detail when it carries entries. */
+function creditLunaOptions(detail) {
+  const options = [];
+  const seen = new Set();
+  const add = (entryId, label) => {
+    if (!entryId || seen.has(entryId)) return;
+    seen.add(entryId);
+    options.push({ entry_id: entryId, label: label || "Luna" });
+  };
+  for (const entry of detail?.lunas || []) {
+    add(entry?.entry_id, entry?.name || entry?.hostname || entry?.device_id);
+  }
+  if (!options.length) {
+    for (const device of detail?.devices || []) {
+      add(device?.entry_id, device?.device_hostname || device?.subdomain || device?.hint || device?.id);
+    }
+  }
+  return options;
+}
+
 /**
  * CreditSection — cloud backup credit this account has, and the way to add
  * more. A credit is how we make a wrong bill right, so every credit needs a
  * reason. Credit lives in Stripe (credit grants); the list shows what was given.
  */
-function CreditSection({ accountId, credits, loadError = "", onChanged }) {
+function CreditSection({ accountId, credits, loadError = "", onChanged, lunaOptions = [] }) {
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [selectedEntryId, setSelectedEntryId] = useState("");
   const balance = credits?.balance_cents || 0;
   const entries = credits?.entries || [];
+  const effectiveEntryId = lunaOptions.some((option) => option.entry_id === selectedEntryId)
+    ? selectedEntryId
+    : lunaOptions[0]?.entry_id || "";
 
   const submit = async (e) => {
     e.preventDefault();
@@ -51,7 +75,11 @@ function CreditSection({ accountId, credits, loadError = "", onChanged }) {
     try {
       const res = await adminApi(`/admin/accounts/${encodeURIComponent(accountId)}/credits`, {
         method: "POST",
-        body: JSON.stringify({ amount_cents: cents, reason: reason.trim() }),
+        body: JSON.stringify(
+          effectiveEntryId
+            ? { amount_cents: cents, reason: reason.trim(), entry_id: effectiveEntryId }
+            : { amount_cents: cents, reason: reason.trim() },
+        ),
       });
       onChanged(res.credits);
       setAmount("");
@@ -80,6 +108,23 @@ function CreditSection({ accountId, credits, loadError = "", onChanged }) {
       </dl>
 
       <form onSubmit={submit} className="mt-4 space-y-2">
+        {lunaOptions.length > 0 ? (
+          <div className="max-w-xs">
+            <label htmlFor="credit-luna" className="block text-xs text-muted-foreground mb-1">Luna</label>
+            <select
+              id="credit-luna"
+              value={effectiveEntryId}
+              onChange={(e) => setSelectedEntryId(e.target.value)}
+              className="h-9 w-full rounded-pill border border-border bg-background px-3 text-sm font-mono text-foreground outline-none transition-colors hover:bg-accent/30 focus-visible:border-ring"
+            >
+              {lunaOptions.map((option) => (
+                <option key={option.entry_id} value={option.entry_id}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
         <div className="flex flex-wrap items-end gap-2">
           <div className="w-28">
             <label htmlFor="credit-amount" className="block text-xs text-muted-foreground mb-1">Amount (USD)</label>
@@ -596,6 +641,7 @@ export default function AdminAccountsPage() {
                     accountId={detail.id}
                     credits={detail.credits}
                     loadError={detail.credits_error || ""}
+                    lunaOptions={creditLunaOptions(detail)}
                     onChanged={(credits) => setDetail((d) => (d ? { ...d, credits, credits_error: "" } : d))}
                   />
 

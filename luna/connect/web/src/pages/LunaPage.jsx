@@ -28,6 +28,9 @@ function ChangeAddressForm({ deviceId, hostname, onSaved, onCancel }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const trimmed = name.trim().toLowerCase();
+  const uid = useId().replace(/:/g, "");
+  const inputId = `luna-address-name-${uid}`;
+  const hintId = `luna-address-hint-${uid}`;
 
   async function save(e) {
     e.preventDefault();
@@ -52,25 +55,25 @@ function ChangeAddressForm({ deviceId, hostname, onSaved, onCancel }) {
       data-testid="luna-change-address"
       onSubmit={save}
     >
-      <label htmlFor="luna-address-name" className="block font-mono text-xs text-muted-foreground">
+      <label htmlFor={inputId} className="block font-mono text-xs text-muted-foreground">
         New address
       </label>
       <ShakeTarget shake={error} loading={busy} className="space-y-2">
         <Input
-          id="luna-address-name"
+          id={inputId}
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="kitchen"
           maxLength={32}
           autoFocus
           aria-invalid={error ? "true" : undefined}
-          aria-describedby="luna-address-hint"
+          aria-describedby={hintId}
         />
         <p className="font-mono text-sm break-all">
           {trimmed ? `${trimmed}.${PUBLIC_ZONE}` : `kitchen.${PUBLIC_ZONE}`}
         </p>
       </ShakeTarget>
-      <p id="luna-address-hint" className="text-sm leading-relaxed text-muted-foreground">
+      <p id={hintId} className="text-sm leading-relaxed text-muted-foreground">
         Use 3 to 32 letters, numbers, or dashes. The old address stops working at once, and Luna moves to the new one within about 5 minutes.
       </p>
       {error && (
@@ -153,7 +156,7 @@ function HostnameHero({ hostname, copied, onCopy }) {
   );
 }
 
-function DeviceToolbar({ hostname, action, quietAction, onChangeAddress }) {
+function DeviceToolbar({ hostname, action, quietAction, showResetTunnel, onResetTunnel, onChangeAddress }) {
   return (
     <div
       className="flex flex-wrap items-center gap-2 pt-4 border-t border-border"
@@ -170,6 +173,11 @@ function DeviceToolbar({ hostname, action, quietAction, onChangeAddress }) {
       {hostname ? (
         <Button variant="outline" size="sm" onClick={onChangeAddress}>
           Change address
+        </Button>
+      ) : null}
+      {showResetTunnel ? (
+        <Button variant="outline" size="sm" onClick={onResetTunnel}>
+          Reset tunnel link
         </Button>
       ) : null}
       {action ? (
@@ -252,12 +260,31 @@ function PastLunasCard({ lunas }) {
   );
 }
 
-export default function LunaPage() {
-  const { me, refreshMe } = useAuth();
-  const [devices, setDevices] = useState([]);
+function AddLunaSection() {
+  return (
+    <Card className="mt-6 animate-fade-in-up" data-testid="add-a-luna">
+      <CardHeader>
+        <CardTitle>Add a Luna</CardTitle>
+        <CardDescription>
+          Set up another Luna on this account. Each Luna keeps its own address, backups, and payment.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <div className="flex flex-col sm:flex-row gap-2">
+          <Button asChild>
+            <Link to="/onboarding?add=1">Set up another Luna</Link>
+          </Button>
+          <Button variant="outline" asChild>
+            <Link to="/diyonboarding?add=1">Add a Luna I installed myself</Link>
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function DeviceCard({ device: luna, entry, me, onRemoved, onReload, onRefreshMe, onLoadPast }) {
   const [error, setError] = useState("");
-  const [loadError, setLoadError] = useState("");
-  const [loading, setLoading] = useState(true);
   const [disconnecting, setDisconnecting] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [cancelingPairing, setCancelingPairing] = useState(false);
@@ -271,61 +298,35 @@ export default function LunaPage() {
   const [copied, setCopied] = useState(null);
   const [changingAddress, setChangingAddress] = useState(false);
   const [addressNotice, setAddressNotice] = useState("");
-  const [pastLunas, setPastLunas] = useState([]);
-  // This page asked for a reopen, and the state of the device on the last load.
-  // Together they close the reopen promise when the window ends.
+  const [confirmResetTunnel, setConfirmResetTunnel] = useState(false);
+  const [resettingTunnel, setResettingTunnel] = useState(false);
   const reopenRequested = useRef(false);
   const lastState = useRef(null);
+  const uid = useId().replace(/:/g, "");
+  const recoverPasswordId = `luna-recover-password-${uid}`;
+  const reopenPasswordId = `luna-reopen-password-${uid}`;
 
-  const load = useCallback(() => {
-    return api("/api/v1/account/devices")
-      .then((data) => {
-        if (!Array.isArray(data?.devices)) {
-          throw new Error("Luna Connect could not read this account's Lunas. Try again.");
-        }
-        setDevices(data.devices);
-        setLoadError("");
-      })
-      .catch((err) => setLoadError(err.message));
-  }, []);
-
-  // An unlinked identity keeps its backups, so it stays listed here.
-  const loadPast = useCallback(() => {
-    return listLunas()
-      .then((list) => setPastLunas((list || []).filter((luna) => !luna.linked)))
-      .catch(() => {
-        /* The main card already explains an unreadable account. */
-      });
-  }, []);
-
-  useEffect(() => {
-    load().finally(() => setLoading(false));
-    loadPast();
-    const t = setInterval(() => {
-      load().catch(() => {});
-      loadPast();
-    }, 30000);
-    return () => clearInterval(t);
-  }, [load, loadPast]);
-
-  const luna = devices[0] || null;
   const state = luna && DEVICE_STATES.has(luna.state) ? luna.state : null;
   const stateUnavailable = Boolean(luna && !state);
   const canDisconnect = state === "bound";
   const pairingID = state === "pairing" && luna?.pairing_id ? String(luna.pairing_id) : "";
   const canCancelPairing = Boolean(pairingID);
-  // Bound and linked but no usable credential and no live window: not online,
-  // cannot authenticate, waiting for a reopened pairing window.
   const needsReconnect = state === "bound" && luna?.needs_reconnect === true;
-  // A reopened window can be refreshed; a first-time pairing cannot.
   const canReopenPairing = state === "bound" || (state === "pairing" && luna?.pairing_reopen === true);
-  const paysForBackups = Boolean(me?.has_card || me?.billing_status === "active");
-  const publicHostname = state === "bound" ? (luna?.hostname || "") : "";
-  const resumePath = me?.onboarding_path;
-  const resumeStep = me?.onboarding_step;
-  const setupPath = resumePath === "diy" ? "/diyonboarding" : "/onboarding";
-  const needsResume = !loading && resumePath && resumeStep && resumeStep !== "done"
-    && !publicHostname && state !== "pairing" && state !== "revoked" && !stateUnavailable;
+  // This Luna's own entry billing wins; the legacy account fields are only a fallback.
+  const billing = entry || me || {};
+  const paysForBackups = Boolean(billing?.has_card || billing?.billing_status === "active");
+  const publicHostname = state === "bound" ? (luna?.hostname || entry?.hostname || "") : "";
+  const boundComplete = Boolean(publicHostname);
+  const resumePath = entry ? entry.onboarding_path : me?.onboarding_path;
+  const resumeStep = entry ? entry.onboarding_step : me?.onboarding_step;
+  const resumeBase = resumePath === "diy" ? "/diyonboarding" : "/onboarding";
+  const needsResume = Boolean(
+    resumeStep && resumeStep !== "done" && !boundComplete
+    && state !== "pairing" && state !== "revoked" && !stateUnavailable,
+  );
+  const resumeHref = `${resumeBase}?add=1&resume_device=${encodeURIComponent(luna.id)}`;
+  const cardTitle = entry?.name || luna?.name || subdomainOf(publicHostname) || "My Luna";
 
   useEffect(() => {
     if (!canDisconnect) setConfirmDisconnect(false);
@@ -337,12 +338,10 @@ export default function LunaPage() {
     if (!canReopenPairing) {
       setReopenOpen(false);
       setReopenPassword("");
+      setConfirmResetTunnel(false);
     }
   }, [canDisconnect, canCancelPairing, state, canReopenPairing]);
 
-  // The Devices list closes a lapsed reopen back to bound, so the promise must
-  // not outlive the window: a Luna that claimed it is online, and one that did
-  // not pair again needs a new window.
   useEffect(() => {
     const previous = lastState.current;
     lastState.current = state;
@@ -350,11 +349,6 @@ export default function LunaPage() {
     reopenRequested.current = false;
     setAddressNotice(luna?.online ? "" : "Pairing closed. Pair this Luna again.");
   }, [state, luna]);
-
-  function reload() {
-    setLoading(true);
-    return load().finally(() => setLoading(false));
-  }
 
   async function disconnect(cancelBilling = false) {
     if (!luna || !canDisconnect) return;
@@ -365,12 +359,7 @@ export default function LunaPage() {
         method: "DELETE",
         ...(cancelBilling ? { body: JSON.stringify({ cancel_billing: true }) } : {}),
       });
-      setDevices([]);
-      setConfirmDisconnect(false);
-      setChangingAddress(false);
-      setAddressNotice("");
-      await refreshMe?.();
-      await loadPast();
+      await onRemoved?.(luna.id);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -383,12 +372,10 @@ export default function LunaPage() {
     setError("");
     setCancelingPairing(true);
     try {
-      // A reopened window keeps the account link, name, and address; a
-      // first-time one leaves the Luna unpaired.
       await api(`/api/v1/devices/pair/${encodeURIComponent(pairingID)}`, { method: "DELETE" });
       setConfirmCancelPairing(false);
       reopenRequested.current = false;
-      await load();
+      await onReload?.();
       setAddressNotice("Pairing closed. Pair this Luna again.");
     } catch (err) {
       setError(err.message);
@@ -414,9 +401,9 @@ export default function LunaPage() {
       setRecoverOpen(false);
       setRecoverPassword("");
       setAddressNotice("Reconnect started. Luna needs to finish pairing on your home network.");
-      await load();
-      await refreshMe?.();
-      await loadPast();
+      await onReload?.();
+      await onRefreshMe?.();
+      await onLoadPast?.();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -442,11 +429,26 @@ export default function LunaPage() {
       setReopenPassword("");
       reopenRequested.current = true;
       setAddressNotice("Pairing reopened. Your Luna pairs on its own within ten minutes.");
-      await load();
+      await onReload?.();
     } catch (err) {
       setError(err.message);
     } finally {
       setReopening(false);
+    }
+  }
+
+  async function resetTunnel() {
+    if (!luna) return;
+    setError("");
+    setResettingTunnel(true);
+    try {
+      await api(`/api/v1/devices/${encodeURIComponent(luna.id)}/regenerate-tunnel`, { method: "POST", body: "{}" });
+      setConfirmResetTunnel(false);
+      setAddressNotice("Tunnel link reset. Luna picks it up within about 5 minutes.");
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setResettingTunnel(false);
     }
   }
 
@@ -460,17 +462,15 @@ export default function LunaPage() {
     }
   }
 
-  const description = !luna
-    ? "One Luna on this account. Pair it with its device token, then Luna picks up its address when it comes online."
-    : needsReconnect
-      ? "Luna has not reconnected yet. Pair it again when Luna is ready."
-      : state === "pairing"
-        ? "Luna is waiting to finish pairing."
-        : state === "revoked"
-          ? "Reconnect this Luna to use remote access and cloud backup again."
-          : state === "bound"
-            ? "This Luna is connected to your account."
-            : "Luna Connect could not read this Luna's status.";
+  const description = needsReconnect
+    ? "Luna has not reconnected yet. Pair it again when Luna is ready."
+    : state === "pairing"
+      ? "Luna is waiting to finish pairing."
+      : state === "revoked"
+        ? "Reconnect this Luna to use remote access and cloud backup again."
+        : state === "bound"
+          ? "This Luna is connected to your account."
+          : "Luna Connect could not read this Luna's status.";
 
   const toolbarAction = recoverOpen || confirmDisconnect || confirmCancelPairing || reopenOpen
     ? null
@@ -527,10 +527,7 @@ export default function LunaPage() {
     : null;
 
   return (
-    <Layout>
-      <h1 className="font-mono text-3xl mb-2">Devices</h1>
-      <p className="text-muted-foreground mb-8">Signed in as {me?.email}.</p>
-
+    <>
       {needsResume && (
         <Card className="mb-6 animate-fade-in-up border-accent">
           <CardContent className="pt-6 flex flex-col sm:flex-row gap-3 items-start sm:items-center justify-between">
@@ -538,47 +535,24 @@ export default function LunaPage() {
               You still have setup to finish.
             </p>
             <Button asChild>
-              <Link to={setupPath}>Resume setup</Link>
+              <Link to={resumeHref}>Resume setup</Link>
             </Button>
           </CardContent>
         </Card>
       )}
-
-      <Card className="animate-fade-in-up" data-testid="luna-device-card">
+      <Card className="animate-fade-in-up mb-6" data-testid="luna-device-card" data-device-id={luna.id}>
         <CardHeader>
-          <CardTitle>My Luna</CardTitle>
+          <CardTitle>{cardTitle}</CardTitle>
           <CardDescription>{description}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          {loading ? (
-            <p className="font-mono text-sm text-muted-foreground animate-pulse">Loading…</p>
-          ) : loadError ? (
-            <div className="rounded-large-element border border-error/30 bg-error/10 px-4 py-4 space-y-3" role="alert">
-              <div className="flex items-start gap-2">
-                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-error" aria-hidden="true" />
-                <p className="text-sm text-foreground">{loadError}</p>
-              </div>
-              <Button type="button" variant="outline" size="sm" onClick={reload}>Try again</Button>
-            </div>
-          ) : !luna ? (
-            <div className="rounded-large-element border border-dashed border-border px-6 py-10 text-center space-y-3">
-              <p className="font-mono text-sm">No Luna paired yet.</p>
-              <div className="flex flex-col sm:flex-row gap-2 justify-center">
-                <Button asChild>
-                  <Link to="/onboarding">Start setup</Link>
-                </Button>
-                <Button variant="outline" asChild>
-                  <Link to="/diyonboarding">I installed Luna myself</Link>
-                </Button>
-              </div>
-            </div>
-          ) : stateUnavailable ? (
+          {stateUnavailable ? (
             <div className="rounded-large-element border border-error/30 bg-error/10 px-4 py-4 space-y-3" role="alert" data-testid="luna-state-unavailable">
               <div className="flex items-start gap-2">
                 <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-error" aria-hidden="true" />
                 <p className="text-sm text-foreground">Luna Connect could not read this Luna&apos;s status. Refresh and try again.</p>
               </div>
-              <Button type="button" variant="outline" size="sm" onClick={reload}>Try again</Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => onReload?.()}>Try again</Button>
             </div>
           ) : (
             <div className="space-y-4">
@@ -603,9 +577,9 @@ export default function LunaPage() {
                         : state === "bound"
                           ? "Paired, but no address yet."
                           : "This Luna is not paired to your account."}
-                    {state === "bound" ? (
+                    {needsResume ? (
                       <>
-                        {" "}<Link className="underline text-foreground" to={setupPath}>Finish setup</Link>
+                        {" "}<Link className="underline text-foreground" to={resumeHref}>Finish setup</Link>
                       </>
                     ) : null}
                   </p>
@@ -616,6 +590,11 @@ export default function LunaPage() {
                 hostname={publicHostname}
                 action={toolbarAction}
                 quietAction={quietAction}
+                showResetTunnel={Boolean(publicHostname) && !confirmResetTunnel}
+                onResetTunnel={() => {
+                  setError("");
+                  setConfirmResetTunnel(true);
+                }}
                 onChangeAddress={() => {
                   setAddressNotice("");
                   setChangingAddress(true);
@@ -641,11 +620,30 @@ export default function LunaPage() {
                   hostname={publicHostname}
                   onCancel={() => setChangingAddress(false)}
                   onSaved={async (newHostname) => {
-                    await load();
+                    await onReload?.();
                     setChangingAddress(false);
                     setAddressNotice(`Address changed to ${newHostname}. Luna moves to it within about 5 minutes.`);
                   }}
                 />
+              )}
+
+              {confirmResetTunnel && (
+                <div
+                  className="rounded-large-element bg-muted border border-border px-4 py-4 space-y-3"
+                  data-testid="luna-reset-tunnel-confirm"
+                >
+                  <p className="text-sm leading-relaxed text-foreground">
+                    This Luna gets a new tunnel link. Remote access stops until Luna picks it up, within about 5 minutes. Its address stays the same.
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <Button loading={resettingTunnel} onClick={resetTunnel}>
+                      Reset tunnel link
+                    </Button>
+                    <Button variant="outline" disabled={resettingTunnel} onClick={() => setConfirmResetTunnel(false)}>
+                      Keep current link
+                    </Button>
+                  </div>
+                </div>
               )}
 
               {confirmCancelPairing && canCancelPairing && (
@@ -674,8 +672,8 @@ export default function LunaPage() {
                 >
                   <p className="text-sm leading-relaxed text-foreground">
                     {paysForBackups
-                      ? "Disconnecting keeps your cloud backups and your payment going unless you cancel billing here. Canceling billing charges this month so far and deletes every cloud backup right away."
-                      : "This disconnects Luna from your account, and you can pair it again later with its device token."}
+                      ? "Disconnecting this Luna keeps its cloud backups and its payment going unless you cancel billing here. Canceling billing charges this month so far and deletes this Luna's cloud backups right away."
+                      : "This disconnects this Luna from your account, and you can pair it again later with its device token."}
                   </p>
                   <div className="flex flex-col sm:flex-row gap-2">
                     <Button variant="destructive" loading={disconnecting} onClick={() => disconnect(false)}>
@@ -702,11 +700,11 @@ export default function LunaPage() {
                   <p className="text-sm leading-relaxed text-foreground">
                     Enter your Luna Connect account password to start pairing again.
                   </p>
-                  <label htmlFor="luna-recover-password" className="block text-sm">
+                  <label htmlFor={recoverPasswordId} className="block text-sm">
                     Luna Connect password
                   </label>
                   <Input
-                    id="luna-recover-password"
+                    id={recoverPasswordId}
                     type="password"
                     autoComplete="current-password"
                     value={recoverPassword}
@@ -742,11 +740,11 @@ export default function LunaPage() {
                   <p className="text-sm leading-relaxed text-foreground">
                     Enter your Luna Connect account password to pair this Luna again.
                   </p>
-                  <label htmlFor="luna-reopen-password" className="block text-sm">
+                  <label htmlFor={reopenPasswordId} className="block text-sm">
                     Luna Connect password
                   </label>
                   <Input
-                    id="luna-reopen-password"
+                    id={reopenPasswordId}
                     type="password"
                     autoComplete="current-password"
                     value={reopenPassword}
@@ -780,6 +778,138 @@ export default function LunaPage() {
           )}
         </CardContent>
       </Card>
+    </>
+  );
+}
+
+export default function LunaPage() {
+  const { me, refreshMe } = useAuth();
+  const [devices, setDevices] = useState([]);
+  const [loadError, setLoadError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [pastLunas, setPastLunas] = useState([]);
+
+  const load = useCallback(() => {
+    return api("/api/v1/account/devices")
+      .then((data) => {
+        if (!Array.isArray(data?.devices)) {
+          throw new Error("Luna Connect could not read this account's Lunas. Try again.");
+        }
+        setDevices(data.devices);
+        setLoadError("");
+      })
+      .catch((err) => setLoadError(err.message));
+  }, []);
+
+  const loadPast = useCallback(() => {
+    return listLunas()
+      .then((list) => setPastLunas((list || []).filter((luna) => !luna.linked)))
+      .catch(() => {
+        /* The main card already explains an unreadable account. */
+      });
+  }, []);
+
+  useEffect(() => {
+    load().finally(() => setLoading(false));
+    loadPast();
+    const t = setInterval(() => {
+      load().catch(() => {});
+      loadPast();
+    }, 30000);
+    return () => clearInterval(t);
+  }, [load, loadPast]);
+
+  const entryByDevice = new Map(
+    (Array.isArray(me?.lunas) ? me.lunas : [])
+      .filter((entry) => entry?.device_id)
+      .map((entry) => [entry.device_id, entry]),
+  );
+
+  async function handleRemoved(deviceId) {
+    setDevices((current) => current.filter((device) => device.id !== deviceId));
+    await refreshMe?.();
+    await loadPast();
+  }
+
+  function reload() {
+    setLoading(true);
+    return load().finally(() => setLoading(false));
+  }
+
+  // Legacy account-level resume, only while no device card can carry its own banner.
+  const legacyResumePath = me?.onboarding_path;
+  const legacyResumeStep = me?.onboarding_step;
+  const legacySetupPath = legacyResumePath === "diy" ? "/diyonboarding" : "/onboarding";
+  const legacyNeedsResume = !loading && devices.length === 0 && legacyResumePath && legacyResumeStep && legacyResumeStep !== "done";
+
+  const emptyDescription = "One Luna on this account. Pair it with its device token, then Luna picks up its address when it comes online.";
+
+  return (
+    <Layout>
+      <h1 className="font-mono text-3xl mb-2">Devices</h1>
+      <p className="text-muted-foreground mb-8">Signed in as {me?.email}.</p>
+
+      {legacyNeedsResume && (
+        <Card className="mb-6 animate-fade-in-up border-accent">
+          <CardContent className="pt-6 flex flex-col sm:flex-row gap-3 items-start sm:items-center justify-between">
+            <p className="text-sm leading-relaxed">
+              You still have setup to finish.
+            </p>
+            <Button asChild>
+              <Link to={legacySetupPath}>Resume setup</Link>
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
+      {loading || loadError || devices.length === 0 ? (
+        <Card className="animate-fade-in-up" data-testid="luna-device-card">
+          <CardHeader>
+            <CardTitle>My Luna</CardTitle>
+            <CardDescription>{emptyDescription}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {loading ? (
+              <p className="font-mono text-sm text-muted-foreground animate-pulse">Loading…</p>
+            ) : loadError ? (
+              <div className="rounded-large-element border border-error/30 bg-error/10 px-4 py-4 space-y-3" role="alert">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-error" aria-hidden="true" />
+                  <p className="text-sm text-foreground">{loadError}</p>
+                </div>
+                <Button type="button" variant="outline" size="sm" onClick={reload}>Try again</Button>
+              </div>
+            ) : (
+              <div className="rounded-large-element border border-dashed border-border px-6 py-10 text-center space-y-3">
+                <p className="font-mono text-sm">No Luna paired yet.</p>
+                <div className="flex flex-col sm:flex-row gap-2 justify-center">
+                  <Button asChild>
+                    <Link to="/onboarding">Start setup</Link>
+                  </Button>
+                  <Button variant="outline" asChild>
+                    <Link to="/diyonboarding">I installed Luna myself</Link>
+                  </Button>
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      ) : (
+        devices.map((device) => (
+          <DeviceCard
+            key={device.id}
+            device={device}
+            entry={entryByDevice.get(device.id) || null}
+            me={me}
+            onRemoved={handleRemoved}
+            onReload={load}
+            onRefreshMe={refreshMe}
+            onLoadPast={loadPast}
+          />
+        ))
+      )}
+
+      <AddLunaSection />
 
       {pastLunas.length > 0 ? <PastLunasCard lunas={pastLunas} /> : null}
     </Layout>
