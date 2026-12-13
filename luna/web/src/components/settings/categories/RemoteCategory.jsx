@@ -6,6 +6,7 @@ import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import PathTrail from "@libreloom/ui/components/common/PathTrail.jsx";
 import CopyableValue from "@libreloom/ui/components/ui/CopyableValue.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
+import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import { getJson } from "../../../lib/api";
@@ -38,7 +39,8 @@ export default function RemoteCategory() {
   const state = connectState(status.data);
   const connected = isConnectBound(s);
   const host = connected ? (s.hostname || s.domain || "") : "";
-  const address = host ? (host.includes("://") ? host : `https://${host}`) : "";
+  // The bare hostname is the address everywhere, same as on the Luna Connect website.
+  const address = host.includes("://") ? host.split("://")[1] : host;
   const connectError = s.connect_error || "";
   const unreachable = s.connect_unreachable || "";
   // A revoked Luna always carries the credential-rejected error, but only the website can fix it.
@@ -186,8 +188,8 @@ export default function RemoteCategory() {
               <>
                 {address ? (
                   <p className="text-primary text-sm leading-relaxed">
-                    To change this address, open{" "}
-                    <PathTrail steps={["Luna Connect", "Devices", "Change address"]} />.
+                    To change this Luna&apos;s address, find this Luna (<InlinePill>{address}</InlinePill>) on Luna Connect, then open{" "}
+                    <PathTrail steps={["Luna Connect", "Lunas", "Change address"]} />.
                   </p>
                 ) : (
                   <p className="text-primary text-sm leading-relaxed">

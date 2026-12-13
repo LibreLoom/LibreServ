@@ -44,7 +44,7 @@ function CloudBackupRowBase({ backup, needsPayment, onRun, onCheck, onDelete, pe
     ...backup,
     kind: "cloud",
     last_error: needsPayment
-      ? "Add a payment card at connect.luna.libreloom.org to store your cloud backup."
+      ? "Add a payment card for this Luna at connect.luna.libreloom.org to store your cloud backup."
       : backup.last_error,
     destination: "Cloud",
     source_name: backup.source_name || backup.source_path || "Whole drive",
@@ -314,7 +314,7 @@ export default function CloudBackupCategory() {
             <div className="m-late space-y-3">
               {needsPayment && (
                 <p className="text-primary text-sm">
-                  Add a payment card at Luna Connect: <InlinePill>connect.luna.libreloom.org</InlinePill>. Cloud backup can start after that.
+                  Add a payment card for this Luna at Luna Connect: <InlinePill>connect.luna.libreloom.org</InlinePill>. Cloud backup can start after that.
                 </p>
               )}
               <p className="text-primary text-sm">
@@ -325,7 +325,7 @@ export default function CloudBackupCategory() {
             <div ref={listRef} className="space-y-3">
               {needsPayment && (
                 <p className="text-primary text-sm">
-                  Add a payment card at Luna Connect: <InlinePill>connect.luna.libreloom.org</InlinePill>. Backups wait until then.
+                  Add a payment card for this Luna at Luna Connect: <InlinePill>connect.luna.libreloom.org</InlinePill>. Backups wait until then.
                 </p>
               )}
               <p className="text-primary text-sm">

@@ -18,7 +18,7 @@ import { useOptionalAuth } from "../../../context/AuthContext";
 const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
 
 /** A working link, not just a saved state: a rejected credential is already disconnected. */
-const CONNECTED_COPY = "Luna stops contacting Luna Connect and stays in your account until you unlink it there.";
+const CONNECTED_COPY = "Luna stops contacting Luna Connect and stays in your account until you disconnect it there.";
 
 /** A pairing window closes with the token, and Connect can reopen it from the website later. */
 const PAIRING_COPY =
@@ -272,7 +272,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
           </p>
           {tokenSet && connected ? (
             <PageNotice variant="warning">
-              Changing the device token disconnects this Luna from Luna Connect. Your backups stay there; disconnect the old Luna on the website before pairing the new token.
+              Changing the device token disconnects this Luna from Luna Connect. Your backups stay there; disconnect this Luna on the website before pairing the new token.
             </PageNotice>
           ) : null}
           <div className="space-y-1">
