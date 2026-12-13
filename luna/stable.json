@@ -2,21 +2,21 @@
   "format": 1,
   "unit": "luna",
   "channel": "stable",
-  "version": "0.0.15",
-  "published": "2026-12-12T20:50:52Z",
-  "seq": 2,
-  "prev": "8b578f4229c61912bee2f23581bf4a2bc587da1809f48c68b1f3251970002851",
-  "notes": "- chore(luna): record lunad response shapes from the latest test run\n- chore(luna): record lunad response shapes from the luna-os-ci run\n- test(luna-web): flush the form search result inside act\n- chore(luna): record lunad response shapes from the cut-luna run\n- test(luna-web): wait for the diagram export instead of racing it\n- fix(luna-os): keep simpledrm so UEFI boots show a console\n- fix(luna-android): sign in right after confirming a QR code or pairing link\n",
+  "version": "0.0.16",
+  "published": "2026-12-13T05:50:17Z",
+  "seq": 3,
+  "prev": "4412501392a8be037a6ef67292e10d79436deced1c7189bdee35cc7e8ed67498",
+  "notes": "- fix(luna): restore settings spacing and put phone Back on the title line\n- feat(luna): bring back the slow colour change in Appearance\n- feat(luna): add pinch zoom to the photo viewer\n- fix(luna): keep Leaflet out of the Places page slide\n- fix(ui): shake fields only on proven faults of that field\n- fix(ui): restore the route loading bar's smooth enter and exit\n- fix(luna): open email backup setup for a new file instead of a dead-end notice\n- fix(luna-web): make cold loads pass instead of blanking at /setup\n- fix(luna-web): smoothly resize the file listing card\n- feat(luna-connect): let account owners show their device token\n- fix(luna): hide the device token on the HDMI console while bound\n",
   "parts": [
     {
       "name": "os",
       "os": "linux",
       "arch": "amd64",
       "file": "luna-os-x86_64.img.zst",
-      "size": 617417043,
-      "sha256": "13f697d6536dcc4d5480c28784527c8faf5a0fd50c79d68c120565fdf37c5a83",
+      "size": 617201424,
+      "sha256": "ee55984ac7d39c205e120762ee084b43f71def6f3fd75cbd54cee8e06c91bab8",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.15/luna-os-x86_64.img.zst"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.16/luna-os-x86_64.img.zst"
       ]
     },
     {
@@ -24,10 +24,10 @@
       "os": "linux",
       "arch": "amd64",
       "file": "luna-rapidinstall-x86_64.iso.xz",
-      "size": 867686924,
-      "sha256": "d03f007014ffb29d000c2138336ce247c685def5014f2375650a83ea8187a69d",
+      "size": 867477384,
+      "sha256": "762908335365dbf2b2f6078f6c07848eae0b10ebb9cf5eb010df0e3ac7c884bb",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.15/luna-rapidinstall-x86_64.iso.xz"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.16/luna-rapidinstall-x86_64.iso.xz"
       ]
     }
   ],
