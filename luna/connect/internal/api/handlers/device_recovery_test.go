@@ -446,6 +446,124 @@ func assertLinkedWithoutCredential(t *testing.T, d Deps, deviceID, accountID str
 	}
 }
 
+// revealAccountDeviceTokenRequest posts the account password to the device's
+// reveal-device-token route.
+func revealAccountDeviceTokenRequest(t *testing.T, acctH AccountHandler, devH DeviceHandler, cookie *http.Cookie, deviceID, password string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{"password": password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/devices/"+deviceID+"/reveal-device-token", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	req = withChiParam(req, "deviceID", deviceID)
+	return withVerifiedAccount(acctH, devH.RevealDeviceToken, req)
+}
+
+// The account owner can show their own Luna's device token after re-entering
+// their account password. The devices list never carries the full token, a
+// wrong password shows nothing, and another account's Luna is not found.
+func TestAccountRevealDeviceTokenAfterPasswordStepUp(t *testing.T) {
+	d := testDeps(t)
+	acctH := AccountHandler{Deps: d}
+	devH := DeviceHandler{Deps: d}
+	const email = "reveal-owner@b.co"
+	const otherEmail = "reveal-other@b.co"
+	cookie := registerAccount(t, acctH, email)
+	other := registerAccount(t, acctH, otherEmail)
+	verifyEmailFor(t, acctH, email)
+	verifyEmailFor(t, acctH, otherEmail)
+	devID, deviceToken := mintDevice(t, d, "official")
+	pairDeviceForAccount(t, acctH, devH, cookie, deviceToken)
+
+	// The list carries only a hint and whether a reveal is possible.
+	listReq := httptest.NewRequest(http.MethodGet, "/account/devices", nil)
+	listReq.AddCookie(cookie)
+	list := withVerifiedAccount(acctH, acctH.Devices, listReq)
+	if list.Code != http.StatusOK {
+		t.Fatalf("devices %d %s", list.Code, list.Body.String())
+	}
+	if strings.Contains(list.Body.String(), deviceToken) || strings.Contains(list.Body.String(), "code_sealed") {
+		t.Fatalf("devices list leaked the device token: %s", list.Body.String())
+	}
+	var listed struct {
+		Devices []map[string]any `json:"devices"`
+	}
+	if err := json.Unmarshal(list.Body.Bytes(), &listed); err != nil || len(listed.Devices) != 1 {
+		t.Fatalf("devices list %v err=%v", listed, err)
+	}
+	if listed.Devices[0]["can_reveal_device_token"] != true {
+		t.Fatalf("minted token should be revealable: %v", listed.Devices[0])
+	}
+	if listed.Devices[0]["code_hint"] != security.TokenHint(deviceToken) {
+		t.Fatalf("hint %v want %v", listed.Devices[0]["code_hint"], security.TokenHint(deviceToken))
+	}
+
+	if rec := revealAccountDeviceTokenRequest(t, acctH, devH, cookie, devID, ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing password %d %s", rec.Code, rec.Body.String())
+	}
+	wrong := revealAccountDeviceTokenRequest(t, acctH, devH, cookie, devID, "not-the-password-1")
+	if wrong.Code != http.StatusForbidden || wrong.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("wrong password %d cache-control=%q %s", wrong.Code, wrong.Header().Get("Cache-Control"), wrong.Body.String())
+	}
+	if !strings.Contains(wrong.Body.String(), "The device token was not shown") || strings.Contains(wrong.Body.String(), deviceToken) {
+		t.Fatalf("wrong-password answer: %s", wrong.Body.String())
+	}
+
+	ok := revealAccountDeviceTokenRequest(t, acctH, devH, cookie, devID, "hunter22hunter1")
+	if ok.Code != http.StatusOK || ok.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("reveal %d cache-control=%q %s", ok.Code, ok.Header().Get("Cache-Control"), ok.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(ok.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["device_token"] != security.GroupCrockford(deviceToken) {
+		t.Fatalf("revealed token %v", body["device_token"])
+	}
+
+	if rec := revealAccountDeviceTokenRequest(t, acctH, devH, other, devID, "hunter22hunter1"); rec.Code != http.StatusNotFound {
+		t.Fatalf("other account reveal %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// A token saved before Connect kept a readable copy offers no reveal: the
+// list says so, and the route points at the token on Luna itself.
+func TestAccountRevealDeviceTokenLegacyRow(t *testing.T) {
+	d := testDeps(t)
+	acctH := AccountHandler{Deps: d}
+	devH := DeviceHandler{Deps: d}
+	const email = "reveal-legacy@b.co"
+	cookie := registerAccount(t, acctH, email)
+	verifyEmailFor(t, acctH, email)
+	devID, deviceToken := mintDevice(t, d, "official")
+	pairDeviceForAccount(t, acctH, devH, cookie, deviceToken)
+	if _, err := d.DB.Exec(`UPDATE devices SET code_sealed = '' WHERE id = ?`, devID); err != nil {
+		t.Fatal(err)
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/account/devices", nil)
+	listReq.AddCookie(cookie)
+	list := withVerifiedAccount(acctH, acctH.Devices, listReq)
+	var listed struct {
+		Devices []map[string]any `json:"devices"`
+	}
+	if err := json.Unmarshal(list.Body.Bytes(), &listed); err != nil || len(listed.Devices) != 1 {
+		t.Fatalf("devices list %v err=%v", listed, err)
+	}
+	if listed.Devices[0]["can_reveal_device_token"] != false {
+		t.Fatalf("legacy row must not offer a reveal: %v", listed.Devices[0])
+	}
+
+	rec := revealAccountDeviceTokenRequest(t, acctH, devH, cookie, devID, "hunter22hunter1")
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "Settings -> About -> Advanced -> Device token") {
+		t.Fatalf("legacy reveal %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), deviceToken) {
+		t.Fatalf("legacy reveal leaked the token: %s", rec.Body.String())
+	}
+}
+
 // recoverPairingRequest posts the account password to the device's recover route.
 func recoverPairingRequest(t *testing.T, acctH AccountHandler, devH DeviceHandler, cookie *http.Cookie, deviceID, password string) *httptest.ResponseRecorder {
 	t.Helper()

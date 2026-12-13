@@ -445,7 +445,7 @@ func (h AccountHandler) Devices(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rows, err := h.DB.Query(`SELECT d.id, COALESCE(d.state,'unbound'), COALESCE(d.name,''),
- COALESCE(d.subdomain,''), COALESCE(d.code_hint,''), COALESCE(d.last_seen_at,0), d.kind,
+ COALESCE(d.subdomain,''), COALESCE(d.code_hint,''), COALESCE(d.code_sealed,''), COALESCE(d.last_seen_at,0), d.kind,
  COALESCE(p.id,''), COALESCE(p.expires_at,0), COALESCE(p.reopen,0),
  COALESCE(d.account_id,''), COALESCE(d.auth_token_hash,''), COALESCE(d.auth_token_sealed,'')
 FROM devices d LEFT JOIN device_pairings p ON p.device_id = d.id
@@ -457,11 +457,11 @@ WHERE d.account_id = ?`, acct.ID)
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var id, state, name, sub, hint, kind, pairingID string
+		var id, state, name, sub, hint, sealed, kind, pairingID string
 		var lastSeen, pairingExpires int64
 		var pairingReopen int
 		var accountID, authHash, authSealed string
-		if err := rows.Scan(&id, &state, &name, &sub, &hint, &lastSeen, &kind,
+		if err := rows.Scan(&id, &state, &name, &sub, &hint, &sealed, &lastSeen, &kind,
 			&pairingID, &pairingExpires, &pairingReopen, &accountID, &authHash, &authSealed); err != nil {
 			JSONError(w, http.StatusInternalServerError, "Could not load this Luna.")
 			return
@@ -481,17 +481,18 @@ WHERE d.account_id = ?`, acct.ID)
 		needsReconnect := state == "bound" && accountID != "" &&
 			authHash == "" && authSealed == "" && !liveWindow
 		item := map[string]any{
-			"id":              id,
-			"state":           state,
-			"name":            name,
-			"kind":            kind,
-			"code_hint":       hint,
-			"last_seen_at":    lastSeen,
-			"online":          !needsReconnect && state == "bound" && lastSeen > 0 && now-lastSeen <= OnlineWithinSec,
-			"subdomain":       sub,
-			"pairing_id":      openPairingID,
-			"pairing_reopen":  openReopen,
-			"needs_reconnect": needsReconnect,
+			"id":                      id,
+			"state":                   state,
+			"name":                    name,
+			"kind":                    kind,
+			"code_hint":               hint,
+			"can_reveal_device_token": revealableDeviceToken(sealed),
+			"last_seen_at":            lastSeen,
+			"online":                  !needsReconnect && state == "bound" && lastSeen > 0 && now-lastSeen <= OnlineWithinSec,
+			"subdomain":               sub,
+			"pairing_id":              openPairingID,
+			"pairing_reopen":          openReopen,
+			"needs_reconnect":         needsReconnect,
 		}
 		if sub != "" {
 			item["hostname"] = sub + "." + config.C.Server.PublicZone

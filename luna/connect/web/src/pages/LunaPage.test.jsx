@@ -38,6 +38,8 @@ function boundDevice(overrides = {}) {
     state: "bound",
     hostname: "photos.luna.servers.libreloom.org",
     online: true,
+    code_hint: "…1PZH",
+    can_reveal_device_token: true,
     ...overrides,
   };
 }
@@ -94,7 +96,7 @@ describe("LunaPage one Luna", () => {
     expect(screen.queryByText(/Connect another Luna/i)).toBeNull();
     expect(screen.queryByText(/Your Lunas/i)).toBeNull();
     expect(screen.getByRole("button", { name: /Disconnect/i })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Show token/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /Show token/i })).toBeTruthy();
   });
 
   it("closes the pairing window instead of unlinking the Luna", async () => {
@@ -218,17 +220,56 @@ describe("LunaPage one Luna", () => {
     expect(screen.queryByRole("link", { name: "photos.luna.servers.libreloom.org" })).toBeNull();
   });
 
-  it("never shows or asks the server for the device token", async () => {
-    api.mockImplementation(async (path) => {
+  it("shows the device token only after the account password step-up", async () => {
+    api.mockImplementation(async (path, opts) => {
       if (path === "/api/v1/account/devices") return { devices: [boundDevice()] };
+      if (path === "/api/v1/devices/dev_1/reveal-device-token" && opts?.method === "POST") {
+        if (JSON.parse(opts.body).password !== "hunter22") {
+          throw new Error("That password is wrong. The device token was not shown.");
+        }
+        return { device_token: "7K4M-2Q9X-R8N3-6T5W-1PZH" };
+      }
       return {};
     });
     mount();
 
     expect(await screen.findByTestId("luna-device-status")).toBeTruthy();
     expect(screen.queryByText(/Device ID|Verification code/i)).toBeNull();
-    expect(screen.queryByRole("button", { name: /pairing details/i })).toBeNull();
-    expect(api.mock.calls.some(([path]) => String(path).includes("/code") || String(path).includes("/reveal"))).toBe(false);
+    expect(screen.queryByText("7K4M-2Q9X-R8N3-6T5W-1PZH")).toBeNull();
+    expect(api.mock.calls.some(([path]) => String(path).includes("/reveal"))).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Show token" }));
+    const section = screen.getByTestId("luna-device-token");
+    expect(within(section).getByText("Enter your Luna Connect account password to show this token.")).toBeTruthy();
+    fireEvent.change(within(section).getByLabelText("Luna Connect password"), { target: { value: "wrong" } });
+    fireEvent.click(within(section).getByRole("button", { name: "Show token" }));
+    expect(await within(section).findByRole("alert")).toHaveTextContent("That password is wrong. The device token was not shown.");
+    expect(within(section).queryByText("7K4M-2Q9X-R8N3-6T5W-1PZH")).toBeNull();
+
+    fireEvent.change(within(section).getByLabelText("Luna Connect password"), { target: { value: "hunter22" } });
+    fireEvent.click(within(section).getByRole("button", { name: "Show token" }));
+
+    await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/devices/dev_1/reveal-device-token", {
+      method: "POST",
+      body: JSON.stringify({ password: "hunter22" }),
+      cache: "no-store",
+    }));
+    expect(await within(section).findByText("7K4M-2Q9X-R8N3-6T5W-1PZH")).toBeTruthy();
+    expect(within(section).getByRole("button", { name: /Copy token/i })).toBeTruthy();
+    expect(within(section).getByRole("button", { name: /Hide token/i })).toBeTruthy();
+  });
+
+  it("points at Luna for the full token when only a hint was saved here", async () => {
+    api.mockResolvedValue({
+      devices: [boundDevice({ can_reveal_device_token: false })],
+    });
+    mount();
+
+    const section = await screen.findByTestId("luna-device-token");
+    expect(within(section).getByText("Hint …1PZH")).toBeTruthy();
+    expect(within(section).getByText(/Only a hint was saved here/)).toBeTruthy();
+    expect(within(section).queryByRole("button", { name: /Show token/i })).toBeNull();
+    expect(api.mock.calls.some(([path]) => String(path).includes("/reveal"))).toBe(false);
   });
 
   it("confirms a reversible Disconnect without exposing a permanent token", async () => {

@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 
 import { api } from "../api.js";
 import { Layout } from "../components/Layout.jsx";
+import UserDeviceTokenReveal from "../components/UserDeviceTokenReveal.jsx";
 import { Badge } from "../components/ui/badge.jsx";
 import { Button } from "../components/ui/button.jsx";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../components/ui/card.jsx";
@@ -619,6 +620,13 @@ export default function LunaPage() {
                   setAddressNotice("");
                   setChangingAddress(true);
                 }}
+              />
+
+              <UserDeviceTokenReveal
+                key={luna.id}
+                deviceId={luna.id}
+                hint={luna.code_hint || ""}
+                canReveal={luna.can_reveal_device_token !== false}
               />
 
               {addressNotice && !changingAddress && (

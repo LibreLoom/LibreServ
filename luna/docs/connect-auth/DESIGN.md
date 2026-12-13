@@ -11,8 +11,8 @@ Backup formats, backup keys, retention, and cloud archive behavior are out of sc
 - The **device token** is 20 random Crockford-base32 characters (about 100 bits), displayed in groups of four (`7K4M-2Q9X-R8N3-6T5W-1PZH`) and stored and compared ungrouped, uppercase, case-insensitive, with lookalike letters normalized.
 - The device token does three jobs. It **identifies** the device to Connect, it **pairs** the device to an account, and it **proves** whoever is at an off-LAN setup page holds this Luna's token.
 - The device token is **never** the ongoing credential. After pairing, Luna authenticates with the rolling `auth_token`.
-- Tokens are **minted only** by Connect staff (admin console, singly or in bulk) and by the DIY flow after its $1 card check. Nothing else mints, rotates, or replaces a token. A lost token is shown again by support after a password step-up; minting a new one is the fallback for a row saved before Connect kept a sealed copy.
-- Connect stores a **hash** for lookup and comparison plus a **sealed copy** encrypted with the at-rest key. The token is displayed when it is minted and can be shown again only by staff who re-enter their password (step-up).
+- Tokens are **minted only** by Connect staff (admin console, singly or in bulk) and by the DIY flow after its $1 card check. Nothing else mints, rotates, or replaces a token. A lost token is shown again to the account owner or by support after a password step-up; minting a new one is the fallback for a row saved before Connect kept a sealed copy.
+- Connect stores a **hash** for lookup and comparison plus a **sealed copy** encrypted with the at-rest key. The token is displayed when it is minted and can be shown again only after the account owner or staff re-enter their password (step-up).
 - Pairing may happen any number of times. The token is accepted only while the device is `unbound` or has an active `pairing` attempt, and is ignored while `bound`.
 - Pairing requires a verified Connect account and a running Luna. The first valid claim wins and closes pairing.
 - An account may **reopen** pairing for a Luna that is still linked, after password step-up. Reopening keeps the account link, name, address, tunnel, and port, invalidates the current credential, and opens the same ten-minute window. A Connect-managed Luna claims it automatically.
@@ -152,7 +152,7 @@ A token is created in exactly two places:
 - **Staff:** the admin console mints unbound tokens, singly or in bulk, optionally against an order reference and kind. Each token is returned for the `TOKENS` magazine or quick-start print, and staff can show it again later with their password.
 - **DIY:** after the one-time $1 card check, the DIY flow mints one token for that account and shows it once. The account owns the device from the start.
 
-Connect stores `hash(token)` as the lookup and comparison value, a short non-secret hint for support, and the full token sealed with `server.at_rest_key` (`code_sealed`). Support looks up devices by order reference, hint, or the Luna's address, then reveals the token for that one device by re-entering their staff password. Lists and device details never carry the token. Every read of a full token requires that step-up.
+Connect stores `hash(token)` as the lookup and comparison value, a short non-secret hint for support, and the full token sealed with `server.at_rest_key` (`code_sealed`). The account owner reveals the token for their own linked Luna on the Devices page by re-entering their Luna Connect account password; support looks up devices by order reference, hint, or the Luna's address, then reveals the token for that one device by re-entering their staff password. Lists and device details never carry the token. Every read of a full token requires that step-up.
 
 ## Pairing rate limits
 

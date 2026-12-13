@@ -50,8 +50,9 @@ never shown to a user. The old permanent-token files, `device-uid`,
 Only Connect staff (admin console) and the DIY flow (after its $1 card check)
 mint tokens, and nothing rotates or re-mints one. Connect stores a hash of the
 token for lookup, a short hint for support, and a sealed copy encrypted with the
-at-rest key. Staff show that copy when they need it, one device at a time, after
-re-entering their password.
+at-rest key. The account owner can show that copy on the Devices page, and staff
+can show it in the admin console, one device at a time, after re-entering their
+password.
 
 The token is accepted only while the device is unbound or has an active pairing
 attempt, and pairing can repeat. The first valid claim wins and closes pairing.
@@ -126,12 +127,14 @@ mints one after its payment step. Each `TOKENS` line is exactly one field:
 The installer writes it to `device-token`. The printable quick-start shows it,
 and it also unlocks remote first-Admin setup (Luna checks it locally).
 
-Connect keeps a hash for lookup and a sealed copy for support. Support finds a
-device by order reference, hint, or address, then reveals that one token by
-re-entering their staff password (step-up). Lists and details never carry the
-token. Never log a device token. A lost token is shown again by staff after a
-password step-up; minting a new one is the fallback for rows saved before
-Connect kept a sealed copy.
+Connect keeps a hash for lookup and a sealed copy for support. The account owner
+finds the token on the Devices page and reveals that one token by re-entering
+their Luna Connect account password (step-up); support can do the same in the
+admin console after finding the device by order reference, hint, or address.
+Lists and details never carry the token. Never log a device token. A lost token
+is shown again after a password step-up; minting a new one is the fallback for
+rows saved before Connect kept a sealed copy, and the Luna itself can always
+show its saved token to its Admin.
 
 Staff admin: first account via `/admin/seed` (loopback, or `auth.admin_seed_token` + `X-Seed-Token`), then `/admin/login`. Console: Dashboard, Devices, Device tokens, Accounts, Connections, Security.
 

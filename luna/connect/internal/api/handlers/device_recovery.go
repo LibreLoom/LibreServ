@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -107,6 +108,59 @@ func verifyAccountPassword(db *database.DB, r *http.Request, acct Account, passw
 	}
 	clearSignInAccountAttempts(db, accountKey)
 	return 0, ""
+}
+
+// RevealDeviceToken opens the sealed copy of this account's device token after
+// the account owner re-enters their current password. It is the only account
+// route that returns a full token; the devices list carries only a hint and
+// whether revealing is possible. The password is checked before the device is
+// read, so a signed-in session alone cannot probe another account's Luna.
+func (h DeviceHandler) RevealDeviceToken(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	acct, ok := AccountFrom(r.Context())
+	if !ok || !acct.EmailVerified {
+		JSONError(w, http.StatusForbidden, "Verify your email address to continue.")
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Password == "" {
+		JSONError(w, http.StatusBadRequest, "Enter your Luna Connect account password to see this device token.")
+		return
+	}
+	if status, message := verifyAccountPassword(h.DB, r, acct, req.Password, "That password is wrong. The device token was not shown."); status != 0 {
+		JSONError(w, status, message)
+		return
+	}
+	var hint, sealed string
+	err := h.DB.QueryRowContext(r.Context(),
+		`SELECT COALESCE(code_hint,''), COALESCE(code_sealed,'') FROM devices WHERE id = ? AND account_id = ?`,
+		strings.TrimSpace(chi.URLParam(r, "deviceID")), acct.ID).Scan(&hint, &sealed)
+	if errors.Is(err, sql.ErrNoRows) {
+		JSONError(w, http.StatusNotFound, "That Luna is not on this account.")
+		return
+	}
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not read this device token. Try again.")
+		return
+	}
+	const onLuna = "Find the full token on Luna in Settings -> About -> Advanced -> Device token."
+	if sealed == "" {
+		JSONError(w, http.StatusConflict, "This device token was created before Luna Connect kept a readable copy. "+onLuna)
+		return
+	}
+	token, err := security.OpenString(sealed)
+	norm := security.NormalizeDeviceToken(token)
+	if err != nil || !security.IsDeviceTokenShape(norm) {
+		JSONError(w, http.StatusConflict, "This device token cannot be read. "+onLuna)
+		return
+	}
+	slog.Info("device token revealed by account owner", "account_id", acct.ID, "device_id", strings.TrimSpace(chi.URLParam(r, "deviceID")))
+	JSON(w, http.StatusOK, map[string]any{
+		"device_token": security.GroupCrockford(norm),
+		"hint":         hint,
+	})
 }
 
 // Recover moves a revoked device back to pairing after the account owner enters
