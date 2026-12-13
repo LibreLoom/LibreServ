@@ -210,7 +210,7 @@ func tableColumnCount(db *DB, table string, columns []string) (int, error) {
 		err = db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns
 WHERE table_schema = current_schema() AND table_name = ? AND column_name IN (`+inList+`)`, table).Scan(&n)
 	} else {
-		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(` + table + `) WHERE name IN (` + inList + `)`).Scan(&n)
+		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('` + table + `') WHERE name IN (` + inList + `)`).Scan(&n)
 	}
 	return n, err
 }

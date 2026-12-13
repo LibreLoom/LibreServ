@@ -59,6 +59,7 @@ func TestMigrateSQLiteToPostgresCopy(t *testing.T) {
 func TestCheckMigrateSourceRejectsOldSchemas(t *testing.T) {
 	const currentLunaIDs = `CREATE TABLE luna_ids (
   account_id TEXT NOT NULL, luna_id TEXT NOT NULL, device_id TEXT NOT NULL,
+  entry_id TEXT,
   signing_public TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '',
   purge_after INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
   unlinked_at INTEGER NOT NULL DEFAULT 0)`

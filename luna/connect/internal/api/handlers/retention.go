@@ -194,9 +194,9 @@ func ProcessRetention(deps Deps, now int64) {
 		now = time.Now().Unix()
 	}
 	rows, err := deps.DB.Query(`
-		SELECT ` + lunaEntryColumns + `, COALESCE(a.email, '')
-		FROM lunas e JOIN accounts a ON a.id = e.account_id
-		WHERE e.backup_purge_after IS NOT NULL AND e.backup_purge_after > 0
+		SELECT ` + lunaEntryColumns + `, COALESCE((SELECT email FROM accounts WHERE accounts.id = lunas.account_id), '')
+		FROM lunas
+		WHERE backup_purge_after IS NOT NULL AND backup_purge_after > 0
 	`)
 	if err != nil {
 		slog.Error("retention query", "err", err)
