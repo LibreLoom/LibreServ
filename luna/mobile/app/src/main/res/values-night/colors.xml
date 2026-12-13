@@ -5,4 +5,6 @@
     <color name="luna_hint">#767676</color>
     <color name="luna_divider">#767676</color>
     <color name="luna_field_stroke">#FFFFFF</color>
+    <!-- The page at 60%, so the page behind a modal fades toward it. -->
+    <color name="luna_scrim">#99000000</color>
 </resources>

@@ -9,9 +9,11 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.ContactsContract
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.animation.PathInterpolator
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -93,6 +95,9 @@ class RestoreActivity : AppCompatActivity() {
     private var accountsLoading = false
     private var startAfterAccounts = false
     private var reloadAccountsAfterLoad = false
+    private var openAccountAfterLoad = false
+    private var accountDialog: Dialog? = null
+    private var accountDialogClosing = false
     private var searching = false
     private var polling = false
     private var lastResult: RestoreResult? = null
@@ -308,6 +313,10 @@ class RestoreActivity : AppCompatActivity() {
     override fun onDestroy() {
         polling = false
         handler.removeCallbacks(poll)
+        // A dialog still attached here would leak the activity's window.
+        accountDialog?.dismiss()
+        accountDialog = null
+        accountDialogClosing = false
         super.onDestroy()
     }
 
@@ -559,45 +568,139 @@ class RestoreActivity : AppCompatActivity() {
                 } else if (startAfterAccounts) {
                     startAfterAccounts = false
                     startRestore()
+                } else if (openAccountAfterLoad) {
+                    openAccountAfterLoad = false
+                    if (currentState === stateConfirm) showAccountDialog()
                 }
             }
         }
     }
 
     private fun showAccountDialog() {
-        if (accounts.isEmpty()) {
+        if (accountDialog?.isShowing == true) return
+        val options = accounts
+        if (options.isEmpty()) {
+            // The contacts read is still running: open the picker when it has
+            // answers instead of losing the tap.
+            openAccountAfterLoad = true
             loadAccounts()
             return
         }
         val view = layoutInflater.inflate(R.layout.dialog_account_choice, null)
         val list = view.findViewById<RadioGroup>(R.id.accountList)
+        val card = view.findViewById<View>(R.id.accountCard)
+        val scrim = view.findViewById<View>(R.id.accountScrim)
         val dialog = Dialog(this)
-        accounts.forEachIndexed { index, account ->
+        var checkedId = View.NO_ID
+        options.forEachIndexed { index, account ->
             val row = layoutInflater.inflate(R.layout.item_choice_row, list, false) as RadioButton
             row.id = View.generateViewId()
             row.text = "${account.label}\n${account.detail}"
-            row.tag = index
-            row.isChecked = account == selectedAccount
+            if (account == selectedAccount) checkedId = row.id
             row.setOnClickListener {
+                if (accountDialogClosing) return@setOnClickListener
                 Haptics.select(list)
-                selectedAccount = accounts.getOrNull(index)
+                selectedAccount = options.getOrNull(index)
                 accountChosenByUser = true
                 bindAccountValue()
-                dialog.dismiss()
+                closeAccountDialog()
             }
             list.addView(row)
         }
+        // Check through the group, not the button: a row checked before
+        // addView leaves the group's own checked id unset, so choosing another
+        // account would never turn the first one off.
+        if (checkedId != View.NO_ID) list.check(checkedId)
+
         dialog.setContentView(view)
-        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        view.findViewById<MaterialButton>(R.id.accountCancel).setOnClickListener { dialog.dismiss() }
-        dialog.setOnShowListener {
-            val metrics = resources.displayMetrics
-            dialog.window?.setLayout(
-                (metrics.widthPixels - 48 * metrics.density).toInt(),
-                ViewGroup.LayoutParams.WRAP_CONTENT,
+        // The scrim handles every way out so they can all animate.
+        dialog.setCancelable(false)
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.window?.let { window ->
+            window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            // The scrim is drawn in the content, so the window adds no dim of
+            // its own, and the platform's dialog animation would fight ours.
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            window.setWindowAnimations(0)
+            window.setLayout(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
             )
         }
+        // First frame of the entrance, set before the window is added so
+        // nothing flashes at full size.
+        card.alpha = 0f
+        card.scaleX = DIALOG_ENTER_SCALE
+        card.scaleY = DIALOG_ENTER_SCALE
+        scrim.alpha = 0f
+
+        view.findViewById<View>(R.id.accountCancel).setOnClickListener {
+            if (!accountDialogClosing) closeAccountDialog()
+        }
+        // A tap beside the card dismisses, the way the web modal's overlay does.
+        view.findViewById<View>(R.id.accountTouchArea).setOnClickListener {
+            if (!accountDialogClosing) closeAccountDialog()
+        }
+        dialog.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK) {
+                if (event.action == KeyEvent.ACTION_UP && !accountDialogClosing) {
+                    closeAccountDialog()
+                }
+                true
+            } else {
+                false
+            }
+        }
+        dialog.setOnDismissListener {
+            if (accountDialog === dialog) {
+                accountDialog = null
+                accountDialogClosing = false
+            }
+        }
+        accountDialog = dialog
+        accountDialogClosing = false
         dialog.show()
+
+        card.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(DIALOG_ENTER_MS)
+            .setInterpolator(PathInterpolator(0.05f, 0.7f, 0.1f, 1f))
+            .start()
+        scrim.animate()
+            .alpha(1f)
+            .setDuration(DIALOG_ENTER_MS)
+            .setInterpolator(PathInterpolator(0f, 0f, 0f, 1f))
+            .start()
+    }
+
+    /** Spins the card back out, then dismisses. Mirrors the web's m-dialog exit. */
+    private fun closeAccountDialog() {
+        val dialog = accountDialog ?: return
+        if (accountDialogClosing) return
+        accountDialogClosing = true
+        val card = dialog.findViewById<View>(R.id.accountCard)
+        val scrim = dialog.findViewById<View>(R.id.accountScrim)
+        if (card == null || scrim == null || !dialog.isShowing) {
+            dialog.dismiss()
+            return
+        }
+        card.animate()
+            .alpha(0f)
+            .scaleX(DIALOG_EXIT_SCALE)
+            .scaleY(DIALOG_EXIT_SCALE)
+            .setDuration(DIALOG_EXIT_MS)
+            .setInterpolator(PathInterpolator(0.3f, 0f, 0.8f, 0.15f))
+            .withEndAction {
+                if (dialog.isShowing && !isFinishing && !isDestroyed) dialog.dismiss()
+            }
+            .start()
+        scrim.animate()
+            .alpha(0f)
+            .setDuration(DIALOG_EXIT_MS)
+            .setInterpolator(PathInterpolator(0.3f, 0f, 1f, 1f))
+            .start()
     }
 
     private fun ensurePermissionsThenStart() {
@@ -856,6 +959,13 @@ class RestoreActivity : AppCompatActivity() {
         private const val STATE_ACCOUNT_DETAIL = "state_account_detail"
         private const val STATE_ACCOUNT_CONTACTS = "state_account_contacts"
         private const val STATE_ACCOUNT_CHOSEN = "state_account_chosen"
+
+        // luna web's m-dialog: enter 200ms emphasized decelerate from 0.92,
+        // exit 150ms emphasized accelerate to 0.96.
+        private const val DIALOG_ENTER_MS = 200L
+        private const val DIALOG_EXIT_MS = 150L
+        private const val DIALOG_ENTER_SCALE = 0.92f
+        private const val DIALOG_EXIT_SCALE = 0.96f
 
         fun intentForFinding(context: android.content.Context): Intent =
             Intent(context, RestoreActivity::class.java)
