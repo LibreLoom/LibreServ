@@ -251,7 +251,7 @@ describe("CloudBackupCategory", () => {
   it("asks for a payment card when this Luna is linked but no card is on file", async () => {
     stubApi({ connected: true, cardOnFile: false, backups: [] });
     renderCard();
-    expect(await screen.findByText(/Add a payment card at Luna Connect/)).toBeInTheDocument();
+    expect(await screen.findByText(/Add a payment card for this Luna at Luna Connect/)).toBeInTheDocument();
     expect(screen.getByText("connect.luna.libreloom.org")).toBeInTheDocument();
     expect(screen.getByText(/Nothing is backed up to the cloud yet/)).toBeInTheDocument();
   });

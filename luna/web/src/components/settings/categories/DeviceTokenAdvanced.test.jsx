@@ -131,7 +131,7 @@ describe("DeviceTokenAdvanced", () => {
     await user.click(screen.getByRole("button", { name: "Replace token" }));
     const dialog = await screen.findByRole("dialog", { name: "Replace device token" });
     expect(within(dialog).getByText(/Changing the device token disconnects this Luna from Luna Connect/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/Your backups stay there; disconnect the old Luna on the website before pairing the new token/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Your backups stay there; disconnect this Luna on the website before pairing the new token/)).toBeInTheDocument();
   });
 
   it("keeps neutral copy for an unlinked Luna with a saved token", async () => {
