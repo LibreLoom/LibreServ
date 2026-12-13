@@ -147,7 +147,7 @@ VALUES (?, ?, ?, 0, ?)`, id, email, string(hash), time.Now().Unix())
 	if registrationMailAllowed(h.DB, id, ip) {
 		verificationToken, _ := h.createEmailToken(r.Context(), id, emailPurposeVerify, "")
 		if verificationToken != "" {
-			go h.sendVerificationEmail(email, verificationToken, "")
+			runInBackground(func() { h.sendVerificationEmail(email, verificationToken, "") })
 		}
 	}
 	JSON(w, http.StatusCreated, map[string]any{

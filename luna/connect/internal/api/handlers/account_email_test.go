@@ -311,6 +311,11 @@ func TestCheckEmailRejectsInvalid(t *testing.T) {
 
 func TestPasswordResetConfirmInvalidatesSessions(t *testing.T) {
 	d := testDeps(t)
+	// Registration mail is started through runInBackground; run it inline so
+	// the recording mailer is not written from another goroutine.
+	prev := runInBackground
+	runInBackground = func(f func()) { f() }
+	t.Cleanup(func() { runInBackground = prev })
 	recMail := &mail.Recording{}
 	acct := AccountHandler{Deps: d}
 	acct.Mail = recMail
