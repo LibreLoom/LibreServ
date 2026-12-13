@@ -556,7 +556,13 @@ func TestAccountRevealDeviceTokenLegacyRow(t *testing.T) {
 	}
 
 	rec := revealAccountDeviceTokenRequest(t, acctH, devH, cookie, devID, "hunter22hunter1")
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "Settings -> About -> Advanced -> Device token") {
+	var errBody struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil {
+		t.Fatalf("legacy reveal body: %v", err)
+	}
+	if rec.Code != http.StatusConflict || !strings.Contains(errBody.Message, "Settings -> About -> Advanced -> Device token") {
 		t.Fatalf("legacy reveal %d %s", rec.Code, rec.Body.String())
 	}
 	if strings.Contains(rec.Body.String(), deviceToken) {
