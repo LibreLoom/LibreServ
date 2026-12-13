@@ -23,10 +23,11 @@ func cancelPayment(t *testing.T, email string, seed func(d Deps, id string)) (Ac
 	cookie := registerAccount(t, acct, email)
 	var id string
 	_ = acct.DB.QueryRow(`SELECT id FROM accounts WHERE email = ?`, email).Scan(&id)
-	_, _ = acct.DB.Exec(`UPDATE accounts SET has_card = 1, billing_status = 'dev', stripe_subscription_id = 'sub_dev' WHERE id = ?`, id)
+	updateTestEntryBilling(t, acct.Deps, id, "has_card = 1, billing_status = 'dev', stripe_subscription_id = 'sub_dev'")
 	if seed != nil {
 		seed(acct.Deps, id)
 	}
+	stampSeededLunaEntries(t, acct.Deps, id)
 	recMail.Sends = nil
 
 	req := httptest.NewRequest(http.MethodPost, "/billing/cancel", nil)
@@ -35,9 +36,7 @@ func cancelPayment(t *testing.T, email string, seed func(d Deps, id string)) (Ac
 	if rec.Code != 200 {
 		t.Fatalf("cancel %d %s", rec.Code, rec.Body.String())
 	}
-	var has int
-	var status, sub string
-	_ = acct.DB.QueryRow(`SELECT has_card, billing_status, COALESCE(stripe_subscription_id,'') FROM accounts WHERE id = ?`, id).Scan(&has, &status, &sub)
+	has, status, sub, _ := testEntryBilling(t, acct.Deps, id)
 	if has != 0 || status != "canceled" || sub != "" {
 		t.Fatalf("has=%d status=%s sub=%q", has, status, sub)
 	}
@@ -55,8 +54,7 @@ func TestCancelDeletesStoredCopiesRightAway(t *testing.T) {
 	if _, err := acct.Store.Get(id, store.StorageSlot("luna-p"), store.StoragePackPath(packID)); err == nil {
 		t.Fatal("store file should be gone")
 	}
-	var purge int64
-	_ = acct.DB.QueryRow(`SELECT COALESCE(backup_purge_after,0) FROM accounts WHERE id = ?`, id).Scan(&purge)
+	_, _, _, purge := testEntryBilling(t, acct.Deps, id)
 	if purge != 0 {
 		t.Fatalf("finished purge must not stay scheduled: %d", purge)
 	}
@@ -67,8 +65,7 @@ func TestCancelDeletesStoredCopiesRightAway(t *testing.T) {
 
 func TestCancelWithNothingStoredDeletesNothingAndSendsNoMail(t *testing.T) {
 	acct, recMail, id := cancelPayment(t, "empty@b.co", nil)
-	var purge int64
-	_ = acct.DB.QueryRow(`SELECT COALESCE(backup_purge_after,0) FROM accounts WHERE id = ?`, id).Scan(&purge)
+	_, _, _, purge := testEntryBilling(t, acct.Deps, id)
 	if purge != 0 {
 		t.Fatalf("nothing stored, nothing to purge: %d", purge)
 	}
@@ -89,7 +86,8 @@ func TestRetentionDeletesAfterDeadline(t *testing.T) {
 	packID := strings.Repeat("c", 64)
 	seedLunaWithPack(t, d, id, "luna-t", "dev_old1", 0, packID)
 	now := time.Now().Unix()
-	_, _ = d.DB.Exec(`UPDATE accounts SET backup_purge_after = ?, purge_mail_day = 27 WHERE id = ?`, now-1, id)
+	updateTestEntryBilling(t, d, id, "backup_purge_after = ?, purge_mail_day = 27", now-1)
+	stampSeededLunaEntries(t, d, id)
 
 	ProcessRetention(d, now)
 	if n := countRows(t, d, `SELECT COUNT(*) FROM storage_packs WHERE account_id = ?`, id); n != 0 {
@@ -114,7 +112,7 @@ func TestRetentionWarningDaysDoNotDoubleSend(t *testing.T) {
 	_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = 'warn@b.co'`).Scan(&id)
 	start := time.Now().Unix()
 	deadline := start + 30*86400
-	_, _ = d.DB.Exec(`UPDATE accounts SET backup_purge_after = ?, purge_mail_day = -1 WHERE id = ?`, deadline, id)
+	updateTestEntryBilling(t, d, id, "backup_purge_after = ?, purge_mail_day = -1", deadline)
 
 	ProcessRetention(d, start)
 	ProcessRetention(d, start)
@@ -128,6 +126,16 @@ func TestRetentionWarningDaysDoNotDoubleSend(t *testing.T) {
 	ProcessRetention(d, start+4*86400)
 	if len(recMail.Sends) != 2 {
 		t.Fatalf("day4 extra send %d", len(recMail.Sends))
+	}
+}
+
+// stampSeededLunaEntries points seeded identities at the account's primary
+// entry, as a real storage bind would.
+func stampSeededLunaEntries(t *testing.T, d Deps, accountID string) {
+	t.Helper()
+	if _, err := d.DB.Exec(`UPDATE luna_ids SET entry_id = ? WHERE account_id = ? AND (entry_id IS NULL OR entry_id = '')`,
+		testEntryIDForAccount(t, d, accountID), accountID); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -306,5 +314,60 @@ func TestRetentionStopsFormerUnlinkPurge(t *testing.T) {
 	}
 	if n := countRows(t, d, `SELECT COUNT(*) FROM storage_packs WHERE account_id = ? AND luna_id = 'luna-stuck'`, id); n != 1 {
 		t.Fatalf("stuck luna packs %d after retention, want 1", n)
+	}
+}
+
+func TestCancelBillingForOneEntryKeepsOtherEntryStorage(t *testing.T) {
+	prev := runInBackground
+	runInBackground = func(f func()) { f() }
+	t.Cleanup(func() { runInBackground = prev })
+	d := testDeps(t)
+	acctH := AccountHandler{Deps: d}
+	_ = registerAccount(t, acctH, "iso@b.co")
+	var id string
+	_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = 'iso@b.co'`).Scan(&id)
+	now := time.Now().Unix()
+	entry1, err := createPendingEntryTx(d.DB, id, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry2, err := createPendingEntryTx(d.DB, id, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = d.DB.Exec(`UPDATE lunas SET has_card = 1, billing_status = 'dev', stripe_subscription_id = 'sub_dev' WHERE id = ?`, entry1)
+	_, _ = d.DB.Exec(`UPDATE lunas SET has_card = 1, billing_status = 'active', stripe_subscription_id = 'sub_other' WHERE id = ?`, entry2)
+	packA := strings.Repeat("a", 64)
+	packB := strings.Repeat("b", 64)
+	seedLunaWithPack(t, d, id, "luna-one", "dev_one", 0, packA)
+	seedLunaWithPack(t, d, id, "luna-two", "dev_two", 0, packB)
+	_, _ = d.DB.Exec(`UPDATE luna_ids SET entry_id = ? WHERE account_id = ? AND luna_id = 'luna-one'`, entry1, id)
+	_, _ = d.DB.Exec(`UPDATE luna_ids SET entry_id = ? WHERE account_id = ? AND luna_id = 'luna-two'`, entry2, id)
+
+	entry, found, err := loadEntryBilling(d.DB, entry1)
+	if err != nil || !found {
+		t.Fatalf("load entry1: found=%v err=%v", found, err)
+	}
+	rec := httptest.NewRecorder()
+	if _, ok := acctH.cancelBillingFor(rec, Account{ID: id, Email: "iso@b.co"}, entry); !ok {
+		t.Fatalf("cancel entry1: %d %s", rec.Code, rec.Body.String())
+	}
+	if n := countRows(t, d, `SELECT COUNT(*) FROM storage_packs WHERE account_id = ? AND luna_id = 'luna-one'`, id); n != 0 {
+		t.Fatalf("entry1 packs left %d", n)
+	}
+	if n := countRows(t, d, `SELECT COUNT(*) FROM storage_packs WHERE account_id = ? AND luna_id = 'luna-two'`, id); n != 1 {
+		t.Fatalf("entry2 packs %d, want 1", n)
+	}
+	if n := countRows(t, d, `SELECT COUNT(*) FROM luna_ids WHERE account_id = ? AND luna_id = 'luna-two'`, id); n != 1 {
+		t.Fatalf("entry2 identity %d, want 1", n)
+	}
+	// Entry2 billing below is untouched by entry1's cancel.
+	var has2 int
+	var status2, sub2 string
+	if err := d.DB.QueryRow(`SELECT has_card, billing_status, COALESCE(stripe_subscription_id, '') FROM lunas WHERE id = ?`, entry2).Scan(&has2, &status2, &sub2); err != nil {
+		t.Fatal(err)
+	}
+	if has2 != 1 || status2 != "active" || sub2 != "sub_other" {
+		t.Fatalf("entry2 billing changed: has=%d status=%s sub=%q", has2, status2, sub2)
 	}
 }

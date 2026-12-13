@@ -23,14 +23,14 @@ import (
 // cloud, so the rows are kept and a retry can find them. Any blob error stops the
 // purge before rows are removed.
 func PurgeStorage(ctx context.Context, db *database.DB, st store.Store, accountID string) error {
-	return purgeStorage(ctx, db, st, accountID, "", nil, false)
+	return purgeStorage(ctx, db, st, accountID, "", nil, nil, false)
 }
 
 // PurgeStorageAnd runs finalize in the same transaction that removes the account's
 // storage. Account-deletion callers use it so no new storage write can slip between
 // storage cleanup and deleting the account row.
 func PurgeStorageAnd(ctx context.Context, db *database.DB, st store.Store, accountID string, finalize func(*database.Tx) error) error {
-	return purgeStorage(ctx, db, st, accountID, "", finalize, false)
+	return purgeStorage(ctx, db, st, accountID, "", nil, finalize, false)
 }
 
 // PurgeLunaStorage deletes one Luna's cloud storage on an account: its pack and
@@ -41,7 +41,7 @@ func PurgeLunaStorage(ctx context.Context, db *database.DB, st store.Store, acco
 	if lunaID == "" {
 		return nil
 	}
-	return purgeStorage(ctx, db, st, accountID, lunaID, nil, false)
+	return purgeStorage(ctx, db, st, accountID, lunaID, nil, nil, false)
 }
 
 // ErrLunaStillLinked means the identity is still the current one of a Luna that
@@ -62,11 +62,56 @@ func PurgeLunaStorageNow(ctx context.Context, db *database.DB, st store.Store, a
 	if lunaID == "" {
 		return nil
 	}
-	return purgeStorage(ctx, db, st, accountID, lunaID, nil, true)
+	return purgeStorage(ctx, db, st, accountID, lunaID, nil, nil, true)
 }
 
-// purgeStorage does the work for PurgeStorage and PurgeLunaStorage. An empty
-// lunaID means every Luna on the account. force claims one Luna even when it is
+// PurgeEntryStorage deletes one Luna entry's cloud storage: every pack,
+// record blob and pending-delete blob of the entry's cloud identities, their
+// rows, share links and luna_ids rows. The lunas entry row itself is kept, so
+// the Luna stays listed as a past Luna. Legacy identities with no entry id
+// whose bound device is the entry's current device go with it. An entry with
+// no identities deletes nothing.
+func PurgeEntryStorage(ctx context.Context, db *database.DB, st store.Store, accountID, entryID string) error {
+	if db == nil || accountID == "" || entryID == "" {
+		return nil
+	}
+	var deviceID sql.NullString
+	err := db.QueryRowContext(ctx, `SELECT device_id FROM lunas WHERE id = ? AND account_id = ?`, entryID, accountID).Scan(&deviceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT luna_id FROM luna_ids WHERE account_id = ?
+AND (entry_id = ? OR ((entry_id IS NULL OR entry_id = '') AND ? <> '' AND device_id = ?))`,
+		accountID, entryID, deviceID.String, deviceID.String)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var lunaIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		lunaIDs = append(lunaIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(lunaIDs) == 0 {
+		return nil
+	}
+	return purgeStorage(ctx, db, st, accountID, "", lunaIDs, nil, false)
+}
+
+// purgeStorage does the work for PurgeStorage, PurgeLunaStorage and
+// PurgeEntryStorage. An empty lunaID with no lunaIDs means every Luna on the
+// account; a lunaIDs list scopes the purge to those identities (entry purge,
+// which never claims per-identity purge markers and never touches the entry
+// row). force claims one Luna even when it is
 // not due, for an immediate delete.
 //
 // For one Luna, the purge first claims it: purge_after moves to -1 while it is
@@ -79,7 +124,7 @@ func PurgeLunaStorageNow(ctx context.Context, db *database.DB, st store.Store, a
 // put back as -1 and claimed again on the next attempt. A forced purge turns
 // that leftover into 0 instead, so a failed immediate delete is plainly
 // retryable.
-func purgeStorage(ctx context.Context, db *database.DB, st store.Store, accountID, lunaID string, finalize func(*database.Tx) error, force bool) (err error) {
+func purgeStorage(ctx context.Context, db *database.DB, st store.Store, accountID, lunaID string, lunaIDs []string, finalize func(*database.Tx) error, force bool) (err error) {
 	if db == nil || accountID == "" {
 		return nil
 	}
@@ -139,6 +184,13 @@ func purgeStorage(ctx context.Context, db *database.DB, st store.Store, accountI
 	if lunaID != "" {
 		lunaClause = " AND luna_id = ?"
 		args = append(args, lunaID)
+	} else if len(lunaIDs) > 0 {
+		placeholders := make([]string, len(lunaIDs))
+		for i, id := range lunaIDs {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		lunaClause = " AND luna_id IN (" + strings.Join(placeholders, ",") + ")"
 	}
 	type blob struct {
 		backend, lunaID, slot, path string
@@ -151,6 +203,10 @@ func purgeStorage(ctx context.Context, db *database.DB, st store.Store, accountI
 	inventorySet := map[string]struct{}{}
 	if lunaID != "" {
 		inventorySet[lunaID] = struct{}{}
+	} else if len(lunaIDs) > 0 {
+		for _, id := range lunaIDs {
+			inventorySet[id] = struct{}{}
+		}
 	} else {
 		lunas, err := tx.Query(`SELECT luna_id FROM luna_ids WHERE account_id = ?`, accountID)
 		if err != nil {
@@ -357,8 +413,17 @@ func purgeStorage(ctx context.Context, db *database.DB, st store.Store, accountI
 	if rel, ok := st.(interface {
 		ReleaseBuckets(accountID, lunaID string) error
 	}); ok {
-		if relErr := rel.ReleaseBuckets(accountID, lunaID); relErr != nil && !errors.Is(relErr, providers.ErrBackupNotConfigured) {
-			slog.Warn("purge storage: could not free Backblaze buckets", "error", relErr)
+		release := func(slot string) {
+			if relErr := rel.ReleaseBuckets(accountID, slot); relErr != nil && !errors.Is(relErr, providers.ErrBackupNotConfigured) {
+				slog.Warn("purge storage: could not free Backblaze buckets", "error", relErr)
+			}
+		}
+		if len(lunaIDs) > 0 {
+			for _, id := range lunaIDs {
+				release(id)
+			}
+		} else {
+			release(lunaID)
 		}
 	}
 	return nil

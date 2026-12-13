@@ -3,7 +3,9 @@ package handlers
 import (
 	"database/sql"
 	"errors"
+	"time"
 
+	"gt.plainskill.net/LibreLoom/LunaConnect/internal/database"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/security"
 )
 
@@ -11,9 +13,9 @@ import (
 // device token row identifies the hardware token, luna_ids rows are its cloud
 // identities over time, and the entry groups them: it keeps the account link,
 // the display name and address mirror, and the setup progress for that Luna.
-// Billing fields move onto the entry with the per-Luna billing stage; until
-// then the account columns stay the billing source and the entry mirrors the
-// onboarding step beside them.
+// Billing fields live on the entry: each Luna has its own Stripe customer,
+// subscription, credit and retention state, and the account row carries only
+// sign-in and ownership.
 
 // ensureLunaEntryTx returns the entry for a device on an account, creating it
 // when this account has none yet. Resolution order:
@@ -171,4 +173,158 @@ func lunaEntryDeviceAllows(exec storageQueryExec, entryID, deviceID string) (boo
 		return false, err
 	}
 	return bound.Valid && bound.String == deviceID, nil
+}
+
+// lunaEntry is one Luna entry row with its billing state. It is the billing
+// source of truth for that Luna.
+type lunaEntry struct {
+	ID               string
+	AccountID        string
+	DeviceID         string
+	Name             string
+	Subdomain        string
+	HasCard          bool
+	BillingStatus    string
+	StripeCustomer   string
+	StripeSub        string
+	BackupQuotaBytes sql.NullInt64
+	BackupPurgeAfter int64
+	PurgeMailDay     sql.NullInt64
+}
+
+const lunaEntryColumns = `id, account_id, COALESCE(device_id, ''), COALESCE(name, ''), COALESCE(subdomain, ''),
+  has_card, billing_status, COALESCE(stripe_customer_id, ''), COALESCE(stripe_subscription_id, ''),
+  backup_quota_bytes, COALESCE(backup_purge_after, 0), purge_mail_day`
+
+func scanLunaEntry(row interface {
+	Scan(...any) error
+}) (lunaEntry, error) {
+	var e lunaEntry
+	var has int
+	var quota sql.NullInt64
+	var purgeMail sql.NullInt64
+	err := row.Scan(&e.ID, &e.AccountID, &e.DeviceID, &e.Name, &e.Subdomain, &has, &e.BillingStatus,
+		&e.StripeCustomer, &e.StripeSub, &quota, &e.BackupPurgeAfter, &purgeMail)
+	e.HasCard = has == 1
+	e.BackupQuotaBytes = quota
+	e.PurgeMailDay = purgeMail
+	return e, err
+}
+
+// loadEntryBilling loads one entry by id. found is false when no such entry
+// exists.
+func loadEntryBilling(exec storageQueryExec, entryID string) (lunaEntry, bool, error) {
+	if entryID == "" {
+		return lunaEntry{}, false, nil
+	}
+	e, err := scanLunaEntry(exec.QueryRow(`SELECT `+lunaEntryColumns+` FROM lunas WHERE id = ?`, entryID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return lunaEntry{}, false, nil
+	}
+	return e, err == nil, err
+}
+
+// entryForDeviceOnAccount resolves the entry for a device on an account
+// without taking any lock the caller does not already hold: the entry
+// pointing at the device, else the entry an existing identity of the device
+// belongs to, else a fresh entry (via ensureLunaEntryTx). Callers that hold
+// the device lock get the same answer as under that lock.
+func entryForDeviceOnAccount(exec storageQueryExec, accountID, deviceID string) (lunaEntry, bool, error) {
+	if accountID == "" || deviceID == "" {
+		return lunaEntry{}, false, nil
+	}
+	entryID, err := lunaEntryIDForDeviceTx(exec, accountID, deviceID)
+	if err != nil {
+		return lunaEntry{}, false, err
+	}
+	if entryID == "" {
+		entryID, err = ensureLunaEntryTx(exec, accountID, deviceID, time.Now().Unix())
+		if err != nil {
+			return lunaEntry{}, false, err
+		}
+	}
+	return loadEntryBilling(exec, entryID)
+}
+
+// entryIDForLunaIdentity resolves the entry a cloud identity belongs to: its
+// stored entry_id, falling back (for identities written before entry ids
+// existed) to ensuring the entry of the identity's bound device.
+func entryIDForLunaIdentity(exec storageQueryExec, accountID, lunaID string) (string, error) {
+	var entryID sql.NullString
+	var deviceID string
+	err := exec.QueryRow(`SELECT COALESCE(entry_id, ''), device_id FROM luna_ids WHERE account_id = ? AND luna_id = ?`,
+		accountID, lunaID).Scan(&entryID, &deviceID)
+	if err != nil {
+		return "", err
+	}
+	if entryID.Valid && entryID.String != "" {
+		return entryID.String, nil
+	}
+	return ensureLunaEntryTx(exec, accountID, deviceID, time.Now().Unix())
+}
+
+// primaryEntryForAccount returns the account's primary entry: the entry of
+// its first bound device, else its earliest entry, else none.
+func primaryEntryForAccount(db *database.DB, accountID string) (lunaEntry, bool, error) {
+	if dev := loadBoundDevice(db, accountID); dev.ID != "" {
+		return entryForDeviceOnAccount(db, accountID, dev.ID)
+	}
+	e, err := scanLunaEntry(db.QueryRow(`SELECT `+lunaEntryColumns+` FROM lunas WHERE account_id = ?
+ORDER BY created_at, id LIMIT 1`, accountID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return lunaEntry{}, false, nil
+	}
+	return e, err == nil, err
+}
+
+// createPendingEntryTx inserts an entry with no device yet, for a checkout
+// that starts before any Luna is linked (DIY activation). fulfillCheckout
+// links the minted device token onto it.
+func createPendingEntryTx(exec storageQueryExec, accountID string, now int64) (string, error) {
+	entryID := security.NewID("luna")
+	if _, err := exec.Exec(`INSERT INTO lunas (id, account_id, device_id, name, created_at, updated_at)
+VALUES (?, ?, NULL, '', ?, ?)`, entryID, accountID, now, now); err != nil {
+		return "", err
+	}
+	return entryID, nil
+}
+
+// entryIdentityIDsSQL matches an entry's cloud identities: those stamped
+// with its id, plus legacy rows with no entry id whose bound device is the
+// entry's current device.
+const entryIdentityIDsSQL = `(SELECT luna_id FROM luna_ids li WHERE li.account_id = ?
+  AND (li.entry_id = ? OR ((li.entry_id IS NULL OR li.entry_id = '') AND ? <> '' AND li.device_id = ?)))`
+
+// storedBytesForEntry is an entry's current stored bytes: its identities'
+// packs, records and pending-delete bytes, including legacy identities with
+// no entry id whose bound device's current entry is this entry.
+func storedBytesForEntry(exec storageQueryExec, e lunaEntry) int64 {
+	args := func() []any {
+		return []any{e.AccountID, e.AccountID, e.ID, e.DeviceID, e.DeviceID}
+	}
+	var n int64
+	_ = exec.QueryRow(`SELECT
+COALESCE((SELECT SUM(size) FROM storage_packs p WHERE p.account_id = ? AND p.luna_id IN `+entryIdentityIDsSQL+`), 0)
++ COALESCE((SELECT SUM(bytes) FROM storage_records r WHERE r.account_id = ? AND r.luna_id IN `+entryIdentityIDsSQL+`), 0)
++ COALESCE((SELECT SUM(size) FROM storage_pending_deletes q WHERE q.account_id = ? AND q.luna_id IN `+entryIdentityIDsSQL+`), 0)`,
+		append(append(args(), args()...), args()...)...).Scan(&n)
+	return n
+}
+
+// queuedBytesForEntry is an entry's pending-delete bytes.
+func queuedBytesForEntry(exec storageQueryExec, e lunaEntry) int64 {
+	var n int64
+	_ = exec.QueryRow(`SELECT COALESCE(SUM(q.size), 0) FROM storage_pending_deletes q
+WHERE q.account_id = ? AND q.luna_id IN `+entryIdentityIDsSQL,
+		e.AccountID, e.AccountID, e.ID, e.DeviceID, e.DeviceID).Scan(&n)
+	return n
+}
+
+// entryBackupCap is one entry's storage cap: its own quota when set, else
+// the site-wide per-account cap from config, else the default.
+func entryBackupCap(exec storageQueryExec, e lunaEntry) int64 {
+	if e.BackupQuotaBytes.Valid && e.BackupQuotaBytes.Int64 > 0 {
+		return e.BackupQuotaBytes.Int64
+	}
+	return accountBackupCapDefault()
 }

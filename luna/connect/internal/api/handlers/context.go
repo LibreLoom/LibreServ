@@ -43,18 +43,16 @@ type Device struct {
 	Revoked       bool
 }
 
+// Account is the signed-in account as loaded by AccountAuth. Billing state
+// is not here: it lives on each Luna entry (see luna_entry.go) and handlers
+// resolve the entry they need.
 type Account struct {
-	ID               string
-	Email            string
-	HasCard          bool
-	BillingStatus    string
-	StripeCustomer   string
-	StripeSub        string
-	BackupPurgeAfter int64
-	EmailVerified    bool
-	SteppedUpAt      int64
-	OnboardingPath   string
-	OnboardingStep   string
+	ID             string
+	Email          string
+	EmailVerified  bool
+	SteppedUpAt    int64
+	OnboardingPath string
+	OnboardingStep string
 }
 
 func WithDevice(ctx context.Context, d Device) context.Context {

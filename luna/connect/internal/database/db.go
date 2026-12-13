@@ -39,6 +39,9 @@ func Migrate(db *DB) error {
 	if err := rejectOldSessionStepUp(db); err != nil {
 		return err
 	}
+	if err := rejectOldLunaBilling(db); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -135,6 +138,27 @@ WHERE table_schema = current_schema() AND table_name = 'sessions' AND column_nam
 	}
 	if columns < 1 {
 		return fmt.Errorf("migrate: this database has an old sessions table; start with a fresh database")
+	}
+	return nil
+}
+
+// rejectOldLunaBilling refuses a lunas table from before billing moved onto
+// the entry. CREATE TABLE IF NOT EXISTS leaves such a table without its
+// billing columns, so every billing query would fail at runtime.
+func rejectOldLunaBilling(db *DB) error {
+	var columns int
+	var err error
+	if db.driver == DriverPostgres {
+		err = db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns
+WHERE table_schema = current_schema() AND table_name = 'lunas' AND column_name = 'stripe_customer_id'`).Scan(&columns)
+	} else {
+		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('lunas') WHERE name = 'stripe_customer_id'`).Scan(&columns)
+	}
+	if err != nil {
+		return fmt.Errorf("migrate: check luna billing columns: %w", err)
+	}
+	if columns < 1 {
+		return fmt.Errorf("migrate: this database has an old lunas table; start with a fresh database")
 	}
 	return nil
 }

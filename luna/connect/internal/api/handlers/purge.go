@@ -97,24 +97,32 @@ func teardownDeviceRemoteWithConfig(deps Deps, subdomain, tunnelID string) {
 // sign-in sessions and billing metadata, deletes the account's cloud storage and
 // removes the account row.
 func deleteCustomerAccount(deps Deps, accountID string) error {
-	var subID string
-	err := deps.DB.QueryRow(`SELECT COALESCE(stripe_subscription_id, '') FROM accounts WHERE id = ?`, accountID).Scan(&subID)
+	var email string
+	err := deps.DB.QueryRow(`SELECT email FROM accounts WHERE id = ?`, accountID).Scan(&email)
 	if err == sql.ErrNoRows {
 		return sql.ErrNoRows
 	}
 	if err != nil {
 		return err
 	}
-	// Stop the cloud backup bill first, charging the month so far: once the
-	// account row is gone nothing would ever cancel it. The subscription ends
-	// FinalChargeDelay from now so Stripe has processed this last usage report;
-	// Stripe then finalizes its final invoice by itself. If Stripe can't be
-	// reached, nothing is deleted and the admin can try again.
-	if subID != "" {
-		if _, _, ok := billing.ReportAccountUsage(deps.DB, accountID); !ok {
-			slog.Warn("delete account: could not report this month's usage; the final bill uses the last hourly report", "account", accountID)
+	entries, err := entryIDsForAccount(deps.DB, accountID)
+	if err != nil {
+		return err
+	}
+	// Stop every entry's cloud backup bill first, charging the month so far:
+	// once the account row is gone nothing would ever cancel them. Each
+	// subscription ends FinalChargeDelay from now so Stripe has processed
+	// this last usage report; Stripe then finalizes its final invoice by
+	// itself. If Stripe can't be reached, nothing is deleted and the admin
+	// can try again.
+	for _, entry := range entries {
+		if entry.StripeSub == "" {
+			continue
 		}
-		if _, err := billing.ScheduleFinalCharge(subID); err != nil {
+		if _, _, ok := billing.ReportEntryUsage(deps.DB, entry.ID); !ok {
+			slog.Warn("delete account: could not report this month's usage; the final bill uses the last hourly report", "account", accountID, "entry", entry.ID)
+		}
+		if _, err := billing.ScheduleFinalCharge(entry.StripeSub); err != nil {
 			return fmt.Errorf("end cloud backup subscription: %w", err)
 		}
 	}
@@ -143,10 +151,22 @@ func deleteCustomerAccount(deps Deps, accountID string) error {
 	}
 
 	return accounts.PurgeStorageAnd(context.Background(), deps.DB, deps.Store, accountID, func(tx *database.Tx) error {
-		for _, table := range []string{"sessions", "oss_payments", "billing_storage_samples", "billing_period_egress"} {
-			if _, err := tx.Exec(`DELETE FROM `+table+` WHERE account_id = ?`, accountID); err != nil {
+		if _, err := tx.Exec(`DELETE FROM sessions WHERE account_id = ?`, accountID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM oss_payments WHERE account_id = ?`, accountID); err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if _, err := tx.Exec(`DELETE FROM billing_storage_samples WHERE entry_id = ?`, entry.ID); err != nil {
 				return err
 			}
+			if _, err := tx.Exec(`DELETE FROM billing_period_egress WHERE entry_id = ?`, entry.ID); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`DELETE FROM lunas WHERE account_id = ?`, accountID); err != nil {
+			return err
 		}
 		_, err := tx.Exec(`DELETE FROM accounts WHERE id = ?`, accountID)
 		return err

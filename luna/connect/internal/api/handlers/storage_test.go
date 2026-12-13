@@ -28,7 +28,7 @@ func storageFixture(t *testing.T, name string, quota int64) (http.Handler, Deps,
 	_ = registerAccount(t, acctH, name+"@s.co")
 	var acctID string
 	_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = ?`, name+"@s.co").Scan(&acctID)
-	_, _ = d.DB.Exec(`UPDATE accounts SET has_card = 1, billing_status = 'active', backup_quota_bytes = ? WHERE id = ?`, quota, acctID)
+	updateTestEntryBilling(t, d, acctID, "has_card = 1, billing_status = 'active', backup_quota_bytes = ?", quota)
 	tok := security.AuthToken()
 	uid := security.DeviceToken()
 	sealed, err := security.SealString(tok)
@@ -594,7 +594,8 @@ func TestStorageUsageAndQuota(t *testing.T) {
 
 func TestStorageRequiresPaidAccount(t *testing.T) {
 	h, d, tok := storageFixture(t, "unpaid", 0)
-	_, _ = d.DB.Exec(`UPDATE accounts SET has_card = 0, billing_status = 'none'`)
+	_, _ = d.DB.Exec(`UPDATE lunas SET has_card = 0, billing_status = 'none'`)
+	_ = tok
 	rec := storageDo(t, h, http.MethodPut, "/records/cfg/a.bin", tok, "luna1", []byte("x"), nil)
 	if rec.Code != http.StatusPaymentRequired {
 		t.Fatalf("unpaid write %d %s", rec.Code, rec.Body.String())

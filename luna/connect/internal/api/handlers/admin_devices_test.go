@@ -15,8 +15,8 @@ func TestAdminGetAccountIncludesTunnelFields(t *testing.T) {
 	d := testDeps(t)
 	h := AdminConsoleHandler{Deps: d}
 	now := time.Now().Unix()
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, email_verified, created_at)
-VALUES ('acct_tunnel', 'tunnel@b.co', 'x', 1, 'active', 1, ?)`, now)
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
+VALUES ('acct_tunnel', 'tunnel@b.co', 'x', 1, ?)`, now)
 
 	id, _, err := insertDeviceIdentity(d.DB, "official", "order-tunnel")
 	if err != nil {
@@ -150,8 +150,8 @@ func TestAdminGetDeviceDetail(t *testing.T) {
 	d := testDeps(t)
 	h := AdminConsoleHandler{Deps: d}
 	now := time.Now().Unix()
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, email_verified, created_at)
-VALUES ('acct_view', 'view@b.co', 'x', 0, 'none', 1, ?)`, now)
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
+VALUES ('acct_view', 'view@b.co', 'x', 1, ?)`, now)
 
 	id, token, err := insertDeviceIdentity(d.DB, "official", "")
 	if err != nil {
@@ -198,8 +198,8 @@ func TestAdminRegenerateTunnelRequiresSubdomain(t *testing.T) {
 	d := testDeps(t)
 	h := AdminConsoleHandler{Deps: d}
 	now := time.Now().Unix()
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, email_verified, created_at)
-VALUES ('acct_nosub', 'nosub@b.co', 'x', 0, 'none', 1, ?)`, now)
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
+VALUES ('acct_nosub', 'nosub@b.co', 'x', 1, ?)`, now)
 
 	id, _, err := insertDeviceIdentity(d.DB, "official", "")
 	if err != nil {

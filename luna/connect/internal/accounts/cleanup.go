@@ -15,7 +15,7 @@ const orphanGraceDays = 7
 const orphanWhere = `created_at < ?
   AND email_verified = 0
   AND id NOT IN (SELECT DISTINCT account_id FROM devices WHERE account_id IS NOT NULL AND account_id != '')
-  AND has_card = 0`
+  AND id NOT IN (SELECT DISTINCT account_id FROM lunas WHERE has_card = 1)`
 
 // CleanupOrphans removes Luna Connect accounts that never verified email,
 // never bound a Luna, and never added a card — idle signups only. Each one's

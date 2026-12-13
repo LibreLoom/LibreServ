@@ -311,7 +311,7 @@ func TestUnlinkKeepsPaidCloudCopies(t *testing.T) {
 			_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = 'paid@b.co'`).Scan(&accountID)
 			_, uid := mintDevice(t, d, "official")
 			devID, token := pairDeviceForAccount(t, acctH, devH, cookie, uid)
-			_, _ = d.DB.Exec(`UPDATE accounts SET billing_status = 'active' WHERE id = ?`, accountID)
+			updateTestEntryBilling(t, d, accountID, "billing_status = 'active'")
 			seedLunaWithPack(t, d, accountID, "paid-luna", devID, 0, strings.Repeat("a", 64))
 			var rec *httptest.ResponseRecorder
 			if local {

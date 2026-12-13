@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"gt.plainskill.net/LibreLoom/LunaConnect/internal/billing"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/store"
 )
 
@@ -333,7 +332,7 @@ func writeRecords(d Deps, w http.ResponseWriter, r *http.Request, s readScope, k
 		out = append(out, recordItem{Name: rec.Name, Data: base64.StdEncoding.EncodeToString(rec.Data)})
 	}
 	if egressBytes > 0 {
-		billing.RecordEgress(d.DB, s.AccountID, egressBytes)
+		recordEgressForIdentity(d.DB, s.AccountID, s.LunaID, egressBytes)
 	}
 	var next any
 	if page := offset + pageLen; page < recordCount && pageLen > 0 {
@@ -441,7 +440,7 @@ func writePack(d Deps, w http.ResponseWriter, s readScope, packID, linkID, token
 	w.Header().Set("Content-Type", "application/octet-stream")
 	n, _ := io.Copy(w, rc)
 	if n > 0 {
-		billing.RecordEgress(d.DB, s.AccountID, n)
+		recordEgressForIdentity(d.DB, s.AccountID, s.LunaID, n)
 	}
 	return n
 }

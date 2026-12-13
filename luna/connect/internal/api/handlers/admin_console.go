@@ -39,39 +39,28 @@ func (h AdminConsoleHandler) Stats(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// estimatedMonthlyRevenue is what the current month bills across all accounts.
-// It must be summed per account, not computed from total stored bytes: the
-// monthly minimum applies to each account separately, so two accounts storing
-// 3 GB each bill $6.00, while one account storing 6 GB bills $3.00.
+// estimatedMonthlyRevenue is what the current month bills across all Luna
+// entries. It must be summed per entry, not computed from total stored
+// bytes: the monthly minimum applies to each entry separately, so two
+// entries storing 3 GB each bill $6.00, while one entry storing 6 GB bills
+// $3.00.
 func estimatedMonthlyRevenue(db *database.DB) float64 {
-	period := billing.PeriodKeyUTC(time.Now())
-	rows, err := db.Query(`
-SELECT COALESCE(s.sample_sum, 0), COALESCE(s.sample_count, 0),
-       COALESCE(e.egress_bytes, 0),
-       COALESCE((SELECT SUM(size) FROM storage_packs WHERE account_id = a.id), 0)
-     + COALESCE((SELECT SUM(bytes) FROM storage_records WHERE account_id = a.id), 0)
-FROM accounts a
-LEFT JOIN (
-  SELECT account_id, SUM(stored_bytes) AS sample_sum, COUNT(*) AS sample_count
-  FROM billing_storage_samples WHERE period_ym = ?
-  GROUP BY account_id
-) s ON s.account_id = a.id
-LEFT JOIN billing_period_egress e ON e.account_id = a.id AND e.period_ym = ?`, period, period)
+	rows, err := db.Query(`SELECT id FROM lunas`)
 	if err != nil {
 		return 0
 	}
 	defer rows.Close()
-
-	var totalMills int64
+	var entryIDs []string
 	for rows.Next() {
-		var sum, count, egress, live int64
-		if err := rows.Scan(&sum, &count, &egress, &live); err != nil {
-			continue
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			entryIDs = append(entryIDs, id)
 		}
-		avg := live
-		if count > 0 {
-			avg = billing.AverageStoredBytes(sum, count)
-		}
+	}
+	_ = rows.Close()
+	var totalMills int64
+	for _, entryID := range entryIDs {
+		avg, egress := billing.EntryPeriodUsage(db, entryID)
 		totalMills += billing.MonthMills(avg, egress)
 	}
 	return float64(totalMills) / float64(billing.MillsPerDollar)
@@ -143,7 +132,7 @@ func (h AdminConsoleHandler) Accounts(w http.ResponseWriter, r *http.Request) {
 
 	countQuery := `SELECT COUNT(*) FROM accounts a WHERE 1=1`
 	query := `
-SELECT a.id, a.email, a.has_card, a.billing_status, a.email_verified, a.created_at,
+SELECT a.id, a.email, a.email_verified, a.created_at,
   (SELECT COUNT(*) FROM devices d WHERE d.account_id = a.id) AS device_count
 FROM accounts a
 WHERE 1=1`
@@ -171,21 +160,34 @@ WHERE 1=1`
 	}
 	defer rows.Close()
 	list := make([]map[string]any, 0)
+	type accountRow struct {
+		id, email                           string
+		emailVerified, created, deviceCount int64
+	}
+	var accountRows []accountRow
 	for rows.Next() {
-		var id, email, billingStatus string
-		var hasCard, emailVerified, created, deviceCount int64
-		if err := rows.Scan(&id, &email, &hasCard, &billingStatus, &emailVerified, &created, &deviceCount); err != nil {
+		var r accountRow
+		if err := rows.Scan(&r.id, &r.email, &r.emailVerified, &r.created, &r.deviceCount); err != nil {
 			JSONError(w, http.StatusInternalServerError, "Could not list accounts.")
 			return
 		}
+		accountRows = append(accountRows, r)
+	}
+	_ = rows.Close()
+	for _, r := range accountRows {
+		hasCard, billingStatus := false, "none"
+		if entry, found, err := primaryEntryForAccount(h.DB, r.id); err == nil && found {
+			hasCard = entry.HasCard && billing.BackupsUnlocked(entry.HasCard, entry.BillingStatus)
+			billingStatus = entry.BillingStatus
+		}
 		list = append(list, map[string]any{
-			"id":             id,
-			"email":          email,
-			"has_card":       hasCard == 1,
+			"id":             r.id,
+			"email":          r.email,
+			"has_card":       hasCard,
 			"billing_status": billingStatus,
-			"email_verified": emailVerified == 1,
-			"device_count":   deviceCount,
-			"created_at":     created,
+			"email_verified": r.emailVerified == 1,
+			"device_count":   r.deviceCount,
+			"created_at":     r.created,
 		})
 	}
 	JSON(w, http.StatusOK, map[string]any{
@@ -200,12 +202,22 @@ func (h AdminConsoleHandler) GetAccount(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	var email, billingStatus, customerID string
-	var hasCard, emailVerified, created int64
+	var email string
+	var emailVerified, created int64
 	err := h.DB.QueryRow(`
-SELECT email, has_card, billing_status, email_verified, created_at, COALESCE(stripe_customer_id, '')
+SELECT email, email_verified, created_at
 FROM accounts WHERE id = ?`, accountID).
-		Scan(&email, &hasCard, &billingStatus, &emailVerified, &created, &customerID)
+		Scan(&email, &emailVerified, &created)
+	hasCard := int64(0)
+	billingStatus := "none"
+	customerID := ""
+	if entry, found, entryErr := primaryEntryForAccount(h.DB, accountID); entryErr == nil && found {
+		if entry.HasCard {
+			hasCard = 1
+		}
+		billingStatus = entry.BillingStatus
+		customerID = entry.StripeCustomer
+	}
 	if err == sql.ErrNoRows {
 		JSONError(w, http.StatusNotFound, "That customer account was not found.")
 		return
@@ -258,6 +270,7 @@ func (h AdminConsoleHandler) AddAccountCredit(w http.ResponseWriter, r *http.Req
 	var req struct {
 		AmountCents int64  `json:"amount_cents"`
 		Reason      string `json:"reason"`
+		EntryID     string `json:"entry_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JSONError(w, http.StatusBadRequest, "Could not read that credit.")
@@ -272,8 +285,8 @@ func (h AdminConsoleHandler) AddAccountCredit(w http.ResponseWriter, r *http.Req
 		JSONError(w, http.StatusBadRequest, "Say why this credit is being added.")
 		return
 	}
-	var email, customerID string
-	err := h.DB.QueryRow(`SELECT email, COALESCE(stripe_customer_id, '') FROM accounts WHERE id = ?`, accountID).Scan(&email, &customerID)
+	var email string
+	err := h.DB.QueryRow(`SELECT email FROM accounts WHERE id = ?`, accountID).Scan(&email)
 	if err == sql.ErrNoRows {
 		JSONError(w, http.StatusNotFound, "That customer account was not found.")
 		return
@@ -282,13 +295,46 @@ func (h AdminConsoleHandler) AddAccountCredit(w http.ResponseWriter, r *http.Req
 		JSONError(w, http.StatusInternalServerError, "Could not load that customer account.")
 		return
 	}
+	// Credit belongs to one Luna entry's Stripe customer: the given entry,
+	// else the primary entry, else a fresh pending entry to hold it.
+	entry, found, err := func() (lunaEntry, bool, error) {
+		if strings.TrimSpace(req.EntryID) != "" {
+			e, found, err := loadEntryBilling(h.DB, strings.TrimSpace(req.EntryID))
+			if err != nil || !found || e.AccountID != accountID {
+				return lunaEntry{}, false, err
+			}
+			return e, true, nil
+		}
+		return primaryEntryForAccount(h.DB, accountID)
+	}()
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not load that Luna entry.")
+		return
+	}
+	if strings.TrimSpace(req.EntryID) != "" && !found {
+		JSONError(w, http.StatusNotFound, "That Luna entry is not on this account.")
+		return
+	}
+	if !found {
+		newID, err := createPendingEntryTx(h.DB, accountID, time.Now().Unix())
+		if err != nil {
+			JSONError(w, http.StatusInternalServerError, "Could not add that credit.")
+			return
+		}
+		entry, found, err = loadEntryBilling(h.DB, newID)
+		if err != nil || !found {
+			JSONError(w, http.StatusInternalServerError, "Could not add that credit.")
+			return
+		}
+	}
+	customerID := entry.StripeCustomer
 	cust, err := billing.EnsureCustomer(email, customerID)
 	if err != nil {
 		JSONError(w, providerFailureStatus, "Could not reach Stripe to add that credit. Try again in a minute.")
 		return
 	}
 	if cust != customerID {
-		if _, err := h.DB.Exec(`UPDATE accounts SET stripe_customer_id = ? WHERE id = ?`, cust, accountID); err != nil {
+		if _, err := h.DB.Exec(`UPDATE lunas SET stripe_customer_id = ? WHERE id = ?`, cust, entry.ID); err != nil {
 			JSONError(w, http.StatusInternalServerError, "Could not add that credit.")
 			return
 		}
@@ -309,14 +355,16 @@ func (h AdminConsoleHandler) AddAccountCredit(w http.ResponseWriter, r *http.Req
 		JSONError(w, providerFailureStatus, "Credit added, but the new balance could not be read from Stripe.")
 		return
 	}
-	JSON(w, http.StatusOK, map[string]any{"ok": true, "credits": credits})
+	JSON(w, http.StatusOK, map[string]any{"ok": true, "credits": credits, "entry_id": entry.ID})
 }
 
 func (h AdminConsoleHandler) listAccountDevices(accountID string) ([]map[string]any, error) {
 	rows, err := h.DB.Query(`
 SELECT d.id, COALESCE(d.state, 'unbound'), COALESCE(d.name, ''), COALESCE(d.subdomain, ''), COALESCE(d.tunnel_id, ''), COALESCE(d.code_hint, ''), COALESCE(d.code_sealed, ''), d.kind,
-  COALESCE(d.last_seen_at, 0), d.created_at, COALESCE(d.order_ref, '')
+  COALESCE(d.last_seen_at, 0), d.created_at, COALESCE(d.order_ref, ''),
+  COALESCE(l.id, ''), COALESCE(l.billing_status, ''), COALESCE(l.has_card, 0)
 FROM devices d
+LEFT JOIN lunas l ON l.device_id = d.id AND l.account_id = d.account_id
 WHERE d.account_id = ?
 ORDER BY d.created_at DESC`, accountID)
 	if err != nil {
@@ -328,12 +376,16 @@ ORDER BY d.created_at DESC`, accountID)
 	now := time.Now().Unix()
 	list := make([]map[string]any, 0)
 	for rows.Next() {
-		var id, state, name, sub, tunnelID, hint, sealed, kind, orderRef string
-		var lastSeen, created int64
-		if err := rows.Scan(&id, &state, &name, &sub, &tunnelID, &hint, &sealed, &kind, &lastSeen, &created, &orderRef); err != nil {
+		var id, state, name, sub, tunnelID, hint, sealed, kind, orderRef, entryID, entryStatus string
+		var lastSeen, created, entryHasCard int64
+		if err := rows.Scan(&id, &state, &name, &sub, &tunnelID, &hint, &sealed, &kind, &lastSeen, &created, &orderRef, &entryID, &entryStatus, &entryHasCard); err != nil {
 			return nil, err
 		}
-		list = append(list, deviceListFields(id, name, sub, tunnelID, hint, kind, orderRef, lastSeen, created, state, zone, now, revealableDeviceToken(sealed)))
+		item := deviceListFields(id, name, sub, tunnelID, hint, kind, orderRef, lastSeen, created, state, zone, now, revealableDeviceToken(sealed))
+		item["entry_id"] = entryID
+		item["billing_status"] = entryStatus
+		item["has_card"] = entryHasCard == 1
+		list = append(list, item)
 	}
 	return list, nil
 }

@@ -17,8 +17,8 @@ func TestPurgeDeviceCodeBoundDevice(t *testing.T) {
 	devH := DeviceHandler{Deps: d}
 	now := time.Now().Unix()
 
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, email_verified, created_at)
-VALUES ('acct_purge', 'purge@b.co', 'x', 0, 'none', 1, ?)`, now)
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
+VALUES ('acct_purge', 'purge@b.co', 'x', 1, ?)`, now)
 
 	devID, uid, err := insertDeviceIdentity(d.DB, "official", "order-purge")
 	if err != nil {
@@ -103,10 +103,11 @@ func TestDeleteAccountRemovesStorage(t *testing.T) {
 	h := AdminConsoleHandler{Deps: d}
 	now := time.Now().Unix()
 
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, email_verified, created_at)
-VALUES ('acct_del', 'del@b.co', 'x', 0, 'none', 1, ?)`, now)
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
+VALUES ('acct_del', 'del@b.co', 'x', 1, ?)`, now)
 	_, _ = d.DB.Exec(`INSERT INTO sessions (token_hash, account_id, expires_at) VALUES ('hash1', 'acct_del', ?)`, now+3600)
-	_, _ = d.DB.Exec(`INSERT INTO billing_storage_samples (account_id, period_ym, sampled_at, stored_bytes) VALUES ('acct_del', '2026-01', ?, 100)`, now)
+	_, _ = d.DB.Exec(`INSERT INTO lunas (id, account_id, device_id, created_at, updated_at) VALUES ('luna_del_entry', 'acct_del', NULL, ?, ?)`, now, now)
+	_, _ = d.DB.Exec(`INSERT INTO billing_storage_samples (entry_id, period_ym, sampled_at, stored_bytes) VALUES ('luna_del_entry', '2026-01', ?, 100)`, now)
 
 	devID, _, err := insertDeviceIdentity(d.DB, "official", "")
 	if err != nil {
@@ -139,7 +140,7 @@ VALUES ('acct_del', 'del@b.co', 'x', 0, 'none', 1, ?)`, now)
 	}
 
 	var sampleCount int
-	_ = d.DB.QueryRow(`SELECT COUNT(*) FROM billing_storage_samples WHERE account_id = 'acct_del'`).Scan(&sampleCount)
+	_ = d.DB.QueryRow(`SELECT COUNT(*) FROM billing_storage_samples WHERE entry_id = 'luna_del_entry'`).Scan(&sampleCount)
 	if sampleCount != 0 {
 		t.Fatal("billing samples should be deleted")
 	}
@@ -185,8 +186,8 @@ func TestUnlinkDeviceCodeKeepsToken(t *testing.T) {
 	d := testDeps(t)
 	h := AdminConsoleHandler{Deps: d}
 	now := time.Now().Unix()
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, email_verified, created_at)
-VALUES ('acct_unlink', 'unlink@b.co', 'x', 0, 'none', 1, ?)`, now)
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
+VALUES ('acct_unlink', 'unlink@b.co', 'x', 1, ?)`, now)
 	devID, _, err := insertDeviceIdentity(d.DB, "official", "")
 	if err != nil {
 		t.Fatal(err)

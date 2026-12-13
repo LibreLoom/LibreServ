@@ -92,7 +92,8 @@ AND state IN ('bound', 'pairing')`, accountID); err == nil {
 		}
 	}
 	rows, err := db.Query(`SELECT l.id, COALESCE(l.device_id, ''), COALESCE(l.name, ''),
-COALESCE(l.subdomain, ''), COALESCE(d.state, ''), l.onboarding_path, l.onboarding_step
+COALESCE(l.subdomain, ''), COALESCE(d.state, ''), l.onboarding_path, l.onboarding_step,
+l.has_card, l.billing_status, COALESCE(l.backup_purge_after, 0)
 FROM lunas l LEFT JOIN devices d ON d.id = l.device_id
 WHERE l.account_id = ? ORDER BY l.created_at, l.id`, accountID)
 	if err != nil {
@@ -101,8 +102,10 @@ WHERE l.account_id = ? ORDER BY l.created_at, l.id`, accountID)
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var entryID, deviceID, name, sub, state, path, step string
-		if err := rows.Scan(&entryID, &deviceID, &name, &sub, &state, &path, &step); err != nil {
+		var entryID, deviceID, name, sub, state, path, step, billingStatus string
+		var hasCard int
+		var purgeAfter int64
+		if err := rows.Scan(&entryID, &deviceID, &name, &sub, &state, &path, &step, &hasCard, &billingStatus, &purgeAfter); err != nil {
 			continue
 		}
 		hostname := ""
@@ -110,15 +113,18 @@ WHERE l.account_id = ? ORDER BY l.created_at, l.id`, accountID)
 			hostname = sub + "." + config.C.Server.PublicZone
 		}
 		out = append(out, map[string]any{
-			"entry_id":         entryID,
-			"device_id":        deviceID,
-			"name":             name,
-			"subdomain":        sub,
-			"hostname":         hostname,
-			"state":            state,
-			"onboarding_path":  path,
-			"onboarding_step":  step,
-			"has_bound_device": state == "bound",
+			"entry_id":           entryID,
+			"device_id":          deviceID,
+			"name":               name,
+			"subdomain":          sub,
+			"hostname":           hostname,
+			"state":              state,
+			"onboarding_path":    path,
+			"onboarding_step":    step,
+			"has_bound_device":   state == "bound",
+			"billing_status":     billingStatus,
+			"has_card":           hasCard == 1,
+			"backup_purge_after": purgeAfter,
 		})
 	}
 	if err := rows.Err(); err != nil {

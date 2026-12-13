@@ -150,13 +150,17 @@ func TestSampleAndRecordEgress(t *testing.T) {
 	if err := database.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = db.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, stripe_customer_id, stripe_subscription_id, created_at)
-VALUES ('acct_1', 'a@b.co', 'x', 1, 'active', 'cus_test', 'sub_test', 1)`)
+	_, _ = db.Exec(`INSERT INTO accounts (id, email, password_hash, created_at)
+VALUES ('acct_1', 'a@b.co', 'x', 1)`)
+	_, _ = db.Exec(`INSERT INTO lunas (id, account_id, device_id, has_card, billing_status, stripe_customer_id, stripe_subscription_id, created_at, updated_at)
+VALUES ('luna_entry_1', 'acct_1', NULL, 1, 'active', 'cus_test', 'sub_test', 1, 1)`)
+	_, _ = db.Exec(`INSERT INTO luna_ids (account_id, luna_id, device_id, entry_id, created_at)
+VALUES ('acct_1', 'luna-t', 'dev_1', 'luna_entry_1', 1)`)
 	_, _ = db.Exec(`INSERT INTO storage_packs (account_id, luna_id, id, scope, size, created_at, storage_backend)
 VALUES ('acct_1', 'luna-t', 'p1', '', ?, 1, 'local')`, 10*BytesPerGB)
 
-	SampleStorage(db)
-	avg, egress := AccountPeriodUsage(db, "acct_1")
+	SampleEntryStorage(db)
+	avg, egress := EntryPeriodUsage(db, "luna_entry_1")
 	if avg != 10*BytesPerGB {
 		t.Fatalf("avg after sample=%d", avg)
 	}
@@ -164,44 +168,45 @@ VALUES ('acct_1', 'luna-t', 'p1', '', ?, 1, 'local')`, 10*BytesPerGB)
 		t.Fatalf("egress=%d", egress)
 	}
 
-	RecordEgress(db, "acct_1", 5*BytesPerGB)
-	RecordEgress(db, "acct_1", 2*BytesPerGB)
-	_, egress = AccountPeriodUsage(db, "acct_1")
+	RecordEgress(db, "luna_entry_1", 5*BytesPerGB)
+	RecordEgress(db, "luna_entry_1", 2*BytesPerGB)
+	_, egress = EntryPeriodUsage(db, "luna_entry_1")
 	if egress != 7*BytesPerGB {
 		t.Fatalf("egress sum=%d", egress)
 	}
 
-	// Second sample same hour is upsert; add a distinct hour sample with lower size.
 	period := PeriodKeyUTC(time.Now())
 	earlier := time.Now().UTC().Unix() - 7200
 	earlier -= earlier % 3600
-	_, _ = db.Exec(`INSERT INTO billing_storage_samples (account_id, period_ym, sampled_at, stored_bytes)
-VALUES ('acct_1', ?, ?, ?)`, period, earlier, 0)
-	avg, _ = AccountPeriodUsage(db, "acct_1")
-	// mean of 10GB and 0 = 5GB
+	_, _ = db.Exec(`INSERT INTO billing_storage_samples (entry_id, period_ym, sampled_at, stored_bytes)
+VALUES ('luna_entry_1', ?, ?, ?)`, period, earlier, 0)
+	avg, _ = EntryPeriodUsage(db, "luna_entry_1")
 	if avg != 5*BytesPerGB {
 		t.Fatalf("two-sample avg=%d want %d", avg, 5*BytesPerGB)
 	}
 
-	usages, err := LoadPeriodUsage(db, period)
+	usages, err := LoadEntryPeriodUsage(db, period)
 	if err != nil || len(usages) != 1 {
 		t.Fatalf("load: %v n=%d", err, len(usages))
 	}
 	if usages[0].AvgStorageBytes != 5*BytesPerGB || usages[0].EgressBytes != 7*BytesPerGB {
 		t.Fatalf("%+v", usages[0])
 	}
+	if usages[0].EntryID != "luna_entry_1" {
+		t.Fatalf("entry id=%q", usages[0].EntryID)
+	}
 	if EgressOverageGB(usages[0].AvgStorageBytes, usages[0].EgressBytes) != 0 {
-		t.Fatal("7 GB egress with 5 GB avg still under 3× free")
+		t.Fatal("7 GB egress with 5 GB avg still under 3x free")
 	}
 	// "Turn off payment" detaches the subscription before the final usage
-	// report. The hourly report skips the account then, but the final report
-	// for that one account must still see its month.
-	_, _ = db.Exec(`UPDATE accounts SET stripe_subscription_id = '', has_card = 0 WHERE id = 'acct_1'`)
-	if all, _ := LoadPeriodUsage(db, period); len(all) != 0 {
-		t.Fatalf("a detached account must not be in the hourly report: %+v", all)
+	// report. The hourly report skips the entry then, but the final report
+	// for that one entry must still see its month.
+	_, _ = db.Exec(`UPDATE lunas SET stripe_subscription_id = '', has_card = 0 WHERE id = 'luna_entry_1'`)
+	if all, _ := LoadEntryPeriodUsage(db, period); len(all) != 0 {
+		t.Fatalf("a detached entry must not be in the hourly report: %+v", all)
 	}
-	one, err := loadPeriodUsage(db, period, "acct_1")
+	one, err := loadEntryPeriodUsage(db, period, "luna_entry_1")
 	if err != nil || len(one) != 1 || one[0].AvgStorageBytes != 5*BytesPerGB {
-		t.Fatalf("final report for a detached account: %v %+v", err, one)
+		t.Fatalf("final report for a detached entry: %v %+v", err, one)
 	}
 }

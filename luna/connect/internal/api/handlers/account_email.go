@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+	"gt.plainskill.net/LibreLoom/LunaConnect/internal/auth"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/config"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/database"
 	lunamail "gt.plainskill.net/LibreLoom/LunaConnect/internal/mail"
@@ -23,11 +25,13 @@ import (
 // Email tokens have one purpose each. A verification token confirms the address;
 // a step-up token confirms the signed-in browser for sensitive backup actions.
 const (
-	emailPurposeVerify = "verify_email"
-	emailPurposeStepUp = "step_up"
+	emailPurposeVerify        = "verify_email"
+	emailPurposeStepUp        = "step_up"
+	emailPurposePasswordReset = "password_reset"
 
-	verifyEmailTTL = 24 * time.Hour
-	stepUpTokenTTL = 10 * time.Minute
+	verifyEmailTTL        = 24 * time.Hour
+	stepUpTokenTTL        = 10 * time.Minute
+	passwordResetTokenTTL = time.Hour
 
 	// StepUpTTL is how long one password plus email confirmation opens backup
 	// records and share-link controls in this browser session.
@@ -460,10 +464,113 @@ func (h AccountHandler) createEmailToken(ctx context.Context, accountID, purpose
 }
 
 func emailTokenTTL(purpose string) time.Duration {
-	if purpose == emailPurposeStepUp {
+	switch purpose {
+	case emailPurposeStepUp:
 		return stepUpTokenTTL
+	case emailPurposePasswordReset:
+		return passwordResetTokenTTL
 	}
 	return verifyEmailTTL
+}
+
+// PasswordResetRequest emails a password-reset link when the address has an
+// account, and answers the same {ok: true} either way, so the response never
+// says whether an account exists. Requests are limited like registration
+// attempts, and each account gets at most one reset email a minute.
+func (h AccountHandler) PasswordResetRequest(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req struct {
+		Email string `json:"email"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	ip := ClientIP(r)
+	if authBlocked(h.DB, ip, email, authAttemptMax, authAttemptWindow) || !allowAuthAttempt(h.DB, ip, email, authAttemptMax, authAttemptWindow) {
+		JSONError(w, http.StatusTooManyRequests, "Too many tries from this network. Wait a few minutes, then try again.")
+		return
+	}
+	if auth.ValidEmail(email) {
+		var accountID string
+		err := h.DB.QueryRowContext(r.Context(), `SELECT id FROM accounts WHERE email = ?`, email).Scan(&accountID)
+		if err == nil && accountID != "" && emailRateLimitOK(h.DB, accountID) {
+			token, err := h.createEmailToken(r.Context(), accountID, emailPurposePasswordReset, "")
+			if err != nil {
+				slog.Error("password reset: could not create token", "error", err)
+			} else if err := h.sendEmailTokenSync(email, token, emailPurposePasswordReset, ""); err != nil {
+				slog.Error("password reset: could not send email", "error", err)
+			}
+		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			slog.Error("password reset: could not look up account", "error", err)
+		}
+	}
+	JSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// PasswordResetConfirm spends a reset token, sets the new password, and
+// signs the account out everywhere: every session is deleted, step-up state
+// goes with them, and the sign-in attempt buckets are cleared.
+func (h AccountHandler) PasswordResetConfirm(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req struct {
+		Token    string `json:"token"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Token) == "" {
+		JSONError(w, http.StatusBadRequest, "Open the link from your email again, or request a new one.")
+		return
+	}
+	if err := auth.ValidatePassword(req.Password); err != nil {
+		switch {
+		case errors.Is(err, auth.ErrPasswordTooShort):
+			JSONError(w, http.StatusBadRequest, "Passwords need at least 12 characters.")
+		case errors.Is(err, auth.ErrPasswordMissingComplexity):
+			JSONError(w, http.StatusBadRequest, "Passwords need at least one letter and one number.")
+		default:
+			JSONError(w, http.StatusBadRequest, "Choose a stronger password and try again.")
+		}
+		return
+	}
+	if msg := auth.RejectBreachedPassword(req.Password); msg != "" {
+		JSONError(w, http.StatusBadRequest, msg)
+		return
+	}
+	token := strings.TrimSpace(req.Token)
+	accountID, purpose, _, ok, err := h.readEmailToken(r.Context(), token)
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not use this link. Request a new one and try again.")
+		return
+	}
+	if !ok || purpose != emailPurposePasswordReset {
+		JSONError(w, http.StatusBadRequest, "This link is invalid or has expired. Request a new one.")
+		return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not reset your password. Try again.")
+		return
+	}
+	spent, err := h.deleteEmailToken(r.Context(), token)
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not use this link. Request a new one and try again.")
+		return
+	}
+	if !spent {
+		JSONError(w, http.StatusBadRequest, "This link is invalid or has expired. Request a new one.")
+		return
+	}
+	var email string
+	_ = h.DB.QueryRowContext(r.Context(), `SELECT email FROM accounts WHERE id = ?`, accountID).Scan(&email)
+	if _, err := h.DB.ExecContext(r.Context(), `UPDATE accounts SET password_hash = ? WHERE id = ?`, string(hash), accountID); err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not reset your password. Try again.")
+		return
+	}
+	// Every existing sign-in ends, including any step-up state on it.
+	_, _ = h.DB.ExecContext(r.Context(), `DELETE FROM sessions WHERE account_id = ?`, accountID)
+	_, _ = h.DB.ExecContext(r.Context(), `UPDATE sessions SET stepped_up_at = 0 WHERE account_id = ?`, accountID)
+	if email != "" {
+		clearSignInAccountAttempts(h.DB, signInAccountKey("customer", email))
+	}
+	JSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Your password is reset. Sign in with your new password."})
 }
 
 // sendVerificationEmail sends a verification token in the background and logs a
@@ -523,6 +630,13 @@ func (h AccountHandler) sendEmailTokenSync(email, token, purpose, source string)
 		linkURL string
 	)
 	switch purpose {
+	case emailPurposePasswordReset:
+		subject = "Reset your Luna Connect password"
+		heading = "Reset your password"
+		intro = "Choose a new password for your Luna Connect account. This link signs you out everywhere."
+		button = "Reset my password"
+		footer = "This link expires in 1 hour. If you did not ask to reset your password, ignore this email."
+		linkURL = baseURL + "/reset-password#token=" + url.QueryEscape(token)
 	case emailPurposeStepUp:
 		subject = "Confirm it's you for Luna Connect"
 		heading = "Confirm it's you"

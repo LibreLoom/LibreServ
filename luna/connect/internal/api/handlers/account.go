@@ -128,8 +128,8 @@ func (h AccountHandler) Register(w http.ResponseWriter, r *http.Request) {
 	// The Stripe customer is created lazily on the first billing call via
 	// billing.EnsureCustomer (StartCheckout).
 	id := security.NewID("acct")
-	_, err = h.DB.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, email_verified, created_at)
-VALUES (?, ?, ?, 0, 'none', 0, ?)`, id, email, string(hash), time.Now().Unix())
+	_, err = h.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
+VALUES (?, ?, ?, 0, ?)`, id, email, string(hash), time.Now().Unix())
 	if err != nil {
 		_ = allowAuthAttempt(h.DB, ip, email, authAttemptMax, authAttemptWindow)
 		var exists int
@@ -214,43 +214,57 @@ func (h AccountHandler) Me(w http.ResponseWriter, r *http.Request) {
 		JSONError(w, http.StatusUnauthorized, "Sign in to continue.")
 		return
 	}
-	if acct.BillingStatus == "canceling" && acct.StripeSub != "" {
+	primary, primaryFound, _ := primaryEntryForAccount(h.DB, acct.ID)
+	if primaryFound && primary.BillingStatus == "canceling" && primary.StripeSub != "" {
 		// "Turn off payment" scheduled the end. If Stripe has ended it but
-		// its webhook never arrived, finish here, or the account would show
+		// its webhook never arrived, finish here, or the entry would show
 		// "being turned off" forever.
-		if status, err := billing.SubscriptionStatus(acct.StripeSub); err == nil && status == "canceled" {
-			if err := finishCanceling(h.Deps, acct.ID, acct.StripeSub); err == nil {
-				acct.BillingStatus, acct.StripeSub, acct.HasCard = "canceled", "", false
+		if status, err := billing.SubscriptionStatus(primary.StripeSub); err == nil && status == "canceled" {
+			if err := finishCanceling(h.Deps, primary); err == nil {
+				if reloaded, found, err := loadEntryBilling(h.DB, primary.ID); err == nil && found {
+					primary = reloaded
+				} else {
+					primary.BillingStatus, primary.StripeSub, primary.HasCard = "canceled", "", false
+				}
 			}
 		}
 	}
-	var liveBytes int64
-	_ = h.DB.QueryRow(`SELECT COALESCE((SELECT SUM(size) FROM storage_packs WHERE account_id = ?), 0) + COALESCE((SELECT SUM(bytes) FROM storage_records WHERE account_id = ?), 0)`, acct.ID, acct.ID).Scan(&liveBytes)
-	avgBytes, egressBytes := billing.AccountPeriodUsage(h.DB, acct.ID)
-	var payStatus string
-	humanVerified := false
-	if err := h.DB.QueryRow(`SELECT status FROM oss_payments WHERE account_id = ?`, acct.ID).Scan(&payStatus); err == nil && payStatus == "succeeded" {
-		humanVerified = true
+	// Legacy top-level billing fields come from the primary entry, with
+	// empty defaults when the account has no Luna entry yet.
+	var primaryAvg, primaryEgress, primaryStored int64
+	var primaryCredit int64
+	payFixURL := ""
+	if primaryFound {
+		primaryAvg, primaryEgress = billing.EntryPeriodUsage(h.DB, primary.ID)
+		primaryStored = storedBytesForEntry(h.DB, primary)
+		if primary.HasCard {
+			var err error
+			if primaryCredit, err = billing.CreditBalanceCents(primary.StripeCustomer); err != nil {
+				slog.Warn("could not read credit balance from stripe", "account", acct.ID, "entry", primary.ID, "error", err)
+				primaryCredit = 0
+			}
+		}
+		if primary.StripeSub != "" && paymentFailedStatus(primary.BillingStatus) {
+			payFixURL = paymentFixURL(acct.ID, primary.StripeSub)
+		}
+	}
+	// human_verified (legacy) is true when any entry passed its card check.
+	humanVerifiedAny := false
+	var anyVerified int
+	if err := h.DB.QueryRow(`SELECT COUNT(*) FROM oss_payments WHERE account_id = ? AND status = 'succeeded'`, acct.ID).Scan(&anyVerified); err == nil && anyVerified > 0 {
+		humanVerifiedAny = true
 	}
 	dev := loadBoundDevice(h.DB, acct.ID)
 	resolvedPath, resolvedStep := ResolveOnboarding(acct.OnboardingPath, acct.OnboardingStep, dev)
 	persistOnboardingIfChanged(h.DB, acct.ID, acct.OnboardingPath, acct.OnboardingStep, resolvedPath, resolvedStep)
 	status := onboardingStatusFields(resolvedPath, resolvedStep, dev)
-	// Credit lives in Stripe and only shows once cloud backup is on, so only
-	// those accounts pay for the Stripe call. A Stripe hiccup must not break
-	// the account page: a failed read shows no credit rather than an error.
-	var creditCents int64
-	if acct.HasCard {
-		var err error
-		if creditCents, err = billing.CreditBalanceCents(acct.StripeCustomer); err != nil {
-			slog.Warn("could not read credit balance from stripe", "account", acct.ID, "error", err)
-			creditCents = 0
-		}
-	}
 
-	payFixURL := ""
-	if acct.StripeSub != "" && paymentFailedStatus(acct.BillingStatus) {
-		payFixURL = paymentFixURL(acct.ID, acct.StripeSub)
+	primaryHasCard := primaryFound && primary.HasCard && billing.BackupsUnlocked(primary.HasCard, primary.BillingStatus)
+	primaryStatus := "none"
+	var primaryPurge int64
+	if primaryFound {
+		primaryStatus = primary.BillingStatus
+		primaryPurge = primary.BackupPurgeAfter
 	}
 
 	JSON(w, http.StatusOK, map[string]any{
@@ -258,26 +272,65 @@ func (h AccountHandler) Me(w http.ResponseWriter, r *http.Request) {
 		"id":                     acct.ID,
 		"email":                  acct.Email,
 		"email_verified":         acct.EmailVerified,
-		"has_card":               acct.HasCard && billing.BackupsUnlocked(acct.HasCard, acct.BillingStatus),
-		"human_verified":         humanVerified,
-		"billing_status":         acct.BillingStatus,
-		"stored_bytes":           liveBytes,
-		"avg_stored_bytes":       avgBytes,
-		"egress_bytes":           egressBytes,
-		"estimated_month":        billing.EstimateMonthUSD(avgBytes, egressBytes),
-		"credit_balance_cents":   creditCents,
+		"has_card":               primaryHasCard,
+		"human_verified":         humanVerifiedAny,
+		"billing_status":         primaryStatus,
+		"stored_bytes":           primaryStored,
+		"avg_stored_bytes":       primaryAvg,
+		"egress_bytes":           primaryEgress,
+		"estimated_month":        billing.EstimateMonthUSD(primaryAvg, primaryEgress),
+		"credit_balance_cents":   primaryCredit,
 		"price_copy":             PriceCopy(),
-		"backup_purge_after":     acct.BackupPurgeAfter,
+		"backup_purge_after":     primaryPurge,
 		"onboarding_path":        status["path"],
 		"onboarding_step":        status["step"],
 		"has_bound_device":       status["has_bound_device"],
 		"skip_code_entry":        status["skip_code_entry"],
 		"onboarding_device_id":   status["device_id"],
 		"onboarding_hostname":    status["hostname"],
-		"lunas":                  accountLunaEntries(h.DB, acct.ID),
+		"lunas":                  h.enrichLunaEntries(acct.ID, accountLunaEntries(h.DB, acct.ID)),
 		"stripe_publishable_key": stripePublishableKey(),
 		"stripe_enabled":         config.Stripe().Enabled,
 	})
+}
+
+// enrichLunaEntries adds each entry's billing picture to its list row:
+// billing status and card state, stored and average bytes, egress, the
+// month estimate, Stripe credit (only read when the entry has a card, and a
+// failed read shows no credit rather than an error), the payment-fix page,
+// and whether the entry passed its card check.
+func (h AccountHandler) enrichLunaEntries(accountID string, entries []map[string]any) []map[string]any {
+	for _, item := range entries {
+		entryID, _ := item["entry_id"].(string)
+		e, found, err := loadEntryBilling(h.DB, entryID)
+		if err != nil || !found {
+			continue
+		}
+		avgBytes, egressBytes := billing.EntryPeriodUsage(h.DB, e.ID)
+		var creditCents int64
+		if e.HasCard {
+			var err error
+			if creditCents, err = billing.CreditBalanceCents(e.StripeCustomer); err != nil {
+				slog.Warn("could not read credit balance from stripe", "account", accountID, "entry", e.ID, "error", err)
+				creditCents = 0
+			}
+		}
+		fixURL := ""
+		if e.StripeSub != "" && paymentFailedStatus(e.BillingStatus) {
+			fixURL = paymentFixURL(accountID, e.StripeSub)
+		}
+		item["billing_status"] = e.BillingStatus
+		item["has_card"] = e.HasCard && billing.BackupsUnlocked(e.HasCard, e.BillingStatus)
+		item["backup_purge_after"] = e.BackupPurgeAfter
+		item["stored_bytes"] = storedBytesForEntry(h.DB, e)
+		item["avg_stored_bytes"] = avgBytes
+		item["egress_bytes"] = egressBytes
+		item["estimated_month"] = billing.EstimateMonthUSD(avgBytes, egressBytes)
+		item["credit_balance_cents"] = creditCents
+		item["payment_fix_url"] = fixURL
+		item["card_checked"] = humanVerified(h.DB, e.ID)
+	}
+	return entries
 }
 
 func stripePublishableKey() string {
@@ -303,68 +356,104 @@ func (h AccountHandler) CancelBilling(w http.ResponseWriter, r *http.Request) {
 		JSONError(w, http.StatusUnauthorized, "Sign in to continue.")
 		return
 	}
-	message, ok := h.cancelBillingFor(w, acct)
+	var req struct {
+		EntryID string `json:"entry_id"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	entry, found, err := h.resolveEntryForBilling(acct.ID, strings.TrimSpace(req.EntryID))
+	if err != nil {
+		slog.Error("cancel billing: could not resolve the Luna entry", "account", acct.ID, "error", err)
+		JSONError(w, http.StatusInternalServerError, "Could not turn off payment. Nothing was charged or deleted. Try again in a few minutes.")
+		return
+	}
+	if !found {
+		JSONError(w, http.StatusNotFound, "That Luna is not on this account.")
+		return
+	}
+	message, ok := h.cancelBillingFor(w, acct, entry)
 	if !ok {
 		return
 	}
 	JSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"message": message,
+		"ok":       true,
+		"message":  message,
+		"entry_id": entry.ID,
 	})
 }
 
-// cancelBillingFor turns payment off and deletes the cloud copies. On failure
-// it has already written the error response and returns ok=false; on success
-// the caller writes the response.
-func (h AccountHandler) cancelBillingFor(w http.ResponseWriter, acct Account) (string, bool) {
+// resolveEntryForBilling picks the entry a billing action targets: the given
+// entry when it belongs to the account, else the primary entry.
+func (h AccountHandler) resolveEntryForBilling(accountID, entryID string) (lunaEntry, bool, error) {
+	if entryID != "" {
+		e, found, err := loadEntryBilling(h.DB, entryID)
+		if err != nil || !found || e.AccountID != accountID {
+			return lunaEntry{}, false, err
+		}
+		return e, true, nil
+	}
+	return primaryEntryForAccount(h.DB, accountID)
+}
+
+// cancelBillingFor turns payment off for one Luna entry and deletes its
+// cloud copies. Other Lunas on the account keep their billing and copies.
+// On failure it has already written the error response and returns ok=false;
+// on success the caller writes the response.
+func (h AccountHandler) cancelBillingFor(w http.ResponseWriter, acct Account, entry lunaEntry) (string, bool) {
 	// The card only goes with the cloud copies: storage nobody pays for is never kept.
 	// Bill this month so far first, then delete. Stored data or a billable month
-	// means a final invoice; an account that never stored anything just stops.
-	avgBytes, egressBytes := billing.AccountPeriodUsage(h.DB, acct.ID)
-	stored := storageUsed(h.DB, acct.ID) + queuedBytes(h.DB, acct.ID)
+	// means a final invoice; an entry that never stored anything just stops.
+	avgBytes, egressBytes := billing.EntryPeriodUsage(h.DB, entry.ID)
+	stored := storedBytesForEntry(h.DB, entry) + queuedBytesForEntry(h.DB, entry)
 	owesThisMonth := billing.MonthMills(avgBytes, egressBytes) > 0
-	var hasCard int
-	var status string
-	_ = h.DB.QueryRow(`SELECT has_card, billing_status FROM accounts WHERE id = ?`, acct.ID).Scan(&hasCard, &status)
-	if status == "canceling" {
+	// Reload under no lock exists here: read the entry's current billing
+	// fields so a concurrent webhook state is respected.
+	current, found, err := loadEntryBilling(h.DB, entry.ID)
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not turn off payment. Nothing was charged or deleted. Try again in a few minutes.")
+		return "", false
+	}
+	if found {
+		entry = current
+	}
+	if entry.BillingStatus == "canceling" {
 		return "Payment is already being turned off.", true
 	}
-	finalBill := acct.StripeSub != "" && (owesThisMonth || stored > 0)
+	finalBill := entry.StripeSub != "" && (owesThisMonth || stored > 0)
 	if finalBill {
 		// Bill the month so far. Stripe needs about a minute to process the
 		// usage we report now, so the subscription ends FinalChargeDelay from
 		// now and Stripe bills that usage on its final invoice. Until then the
-		// account stays linked as "canceling": backups are off, webhooks for
+		// entry stays linked as "canceling": backups are off, webhooks for
 		// the subscription can't turn them back on or start a countdown, and
 		// a new subscription waits (it would bill the same meters).
-		if _, err := h.DB.Exec(`UPDATE accounts SET has_card = 0, billing_status = 'canceling' WHERE id = ?`, acct.ID); err != nil {
+		if _, err := h.DB.Exec(`UPDATE lunas SET has_card = 0, billing_status = 'canceling' WHERE id = ?`, entry.ID); err != nil {
 			JSONError(w, http.StatusInternalServerError, "Could not turn off payment. Nothing was charged or deleted. Try again in a few minutes.")
 			return "", false
 		}
-		if _, _, ok := billing.ReportAccountUsage(h.DB, acct.ID); !ok {
-			slog.Warn("turn off payment: could not report this month's usage; the final bill uses the last hourly report", "account", acct.ID)
+		if _, _, ok := billing.ReportEntryUsage(h.DB, entry.ID); !ok {
+			slog.Warn("turn off payment: could not report this month's usage; the final bill uses the last hourly report", "account", acct.ID, "entry", entry.ID)
 		}
-		if _, err := billing.ScheduleFinalCharge(acct.StripeSub); err != nil {
-			_, _ = h.DB.Exec(`UPDATE accounts SET has_card = ?, billing_status = ? WHERE id = ?`, hasCard, status, acct.ID)
+		if _, err := billing.ScheduleFinalCharge(entry.StripeSub); err != nil {
+			_, _ = h.DB.Exec(`UPDATE lunas SET has_card = ?, billing_status = ? WHERE id = ?`, boolToInt(entry.HasCard), entry.BillingStatus, entry.ID)
 			writeBillingErr(w, err, "Could not turn off payment. Nothing was charged or deleted. Try again in a few minutes.")
 			return "", false
 		}
 		if billing.DevBypass() {
 			// Local test setup: no Stripe, so no webhook will ever end it.
-			if err := finishCanceling(h.Deps, acct.ID, acct.StripeSub); err != nil {
-				slog.Error("turn off payment (dev): could not finish", "account", acct.ID, "error", err)
+			if err := finishCanceling(h.Deps, entry); err != nil {
+				slog.Error("turn off payment (dev): could not finish", "account", acct.ID, "entry", entry.ID, "error", err)
 			}
 		}
 	} else {
 		// Nothing stored and nothing owed: stop at once. Detach first, so the
-		// webhooks for this cancel match no account.
-		if _, err := h.DB.Exec(`UPDATE accounts SET has_card = 0, billing_status = 'canceled', stripe_subscription_id = '' WHERE id = ?`, acct.ID); err != nil {
+		// webhooks for this cancel match no entry.
+		if _, err := h.DB.Exec(`UPDATE lunas SET has_card = 0, billing_status = 'canceled', stripe_subscription_id = '' WHERE id = ?`, entry.ID); err != nil {
 			JSONError(w, http.StatusInternalServerError, "Could not turn off payment. Nothing was charged or deleted. Try again in a few minutes.")
 			return "", false
 		}
-		if err := billing.CancelSubscription(acct.StripeSub); err != nil {
-			_, _ = h.DB.Exec(`UPDATE accounts SET has_card = ?, billing_status = ?, stripe_subscription_id = ? WHERE id = ?`,
-				hasCard, status, acct.StripeSub, acct.ID)
+		if err := billing.CancelSubscription(entry.StripeSub); err != nil {
+			_, _ = h.DB.Exec(`UPDATE lunas SET has_card = ?, billing_status = ?, stripe_subscription_id = ? WHERE id = ?`,
+				boolToInt(entry.HasCard), entry.BillingStatus, entry.StripeSub, entry.ID)
 			writeBillingErr(w, err, "Could not turn off payment. Nothing was charged or deleted. Try again in a few minutes.")
 			return "", false
 		}
@@ -374,10 +463,17 @@ func (h AccountHandler) cancelBillingFor(w http.ResponseWriter, acct Account) (s
 		message = "Payment is being turned off."
 	}
 	if stored > 0 {
-		deleteCloudCopiesNow(h.Deps, acct.ID, acct.Email)
+		deleteCloudCopiesNowEntry(h.Deps, entry, acct.Email)
 		message += " Luna Connect is deleting your cloud backups."
 	}
 	return message, true
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func writeBillingErr(w http.ResponseWriter, err error, fallback string) {
@@ -399,11 +495,19 @@ func (h AccountHandler) Usage(w http.ResponseWriter, r *http.Request) {
 		JSONError(w, http.StatusUnauthorized, "Sign in to continue.")
 		return
 	}
-	var liveBytes int64
-	_ = h.DB.QueryRow(`SELECT COALESCE((SELECT SUM(size) FROM storage_packs WHERE account_id = ?), 0) + COALESCE((SELECT SUM(bytes) FROM storage_records WHERE account_id = ?), 0)`, acct.ID, acct.ID).Scan(&liveBytes)
-	avgBytes, egressBytes := billing.AccountPeriodUsage(h.DB, acct.ID)
+	entry, found, err := h.resolveEntryForBilling(acct.ID, strings.TrimSpace(r.URL.Query().Get("entry_id")))
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not load that Luna's usage. Try again.")
+		return
+	}
+	if !found {
+		JSONError(w, http.StatusNotFound, "That Luna is not on this account.")
+		return
+	}
+	avgBytes, egressBytes := billing.EntryPeriodUsage(h.DB, entry.ID)
 	JSON(w, http.StatusOK, map[string]any{
-		"stored_bytes":        liveBytes,
+		"entry_id":            entry.ID,
+		"stored_bytes":        storedBytesForEntry(h.DB, entry),
 		"avg_stored_bytes":    avgBytes,
 		"egress_bytes":        egressBytes,
 		"egress_overage_gb":   billing.EgressOverageGB(avgBytes, egressBytes),
@@ -414,6 +518,25 @@ func (h AccountHandler) Usage(w http.ResponseWriter, r *http.Request) {
 func (h AccountHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookieName); err == nil {
 		_, _ = h.DB.Exec(`DELETE FROM sessions WHERE token_hash = ?`, security.HashToken(c.Value))
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true,
+		Secure: config.CookieSecure(), SameSite: http.SameSiteLaxMode,
+	})
+	JSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// LogoutAll signs this account out of every browser: all of its sessions
+// are deleted and this browser's cookie is cleared.
+func (h AccountHandler) LogoutAll(w http.ResponseWriter, r *http.Request) {
+	acct, ok := AccountFrom(r.Context())
+	if !ok {
+		JSONError(w, http.StatusUnauthorized, "Sign in to continue.")
+		return
+	}
+	if _, err := h.DB.Exec(`DELETE FROM sessions WHERE account_id = ?`, acct.ID); err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not sign you out everywhere. Try again.")
+		return
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true,
@@ -596,21 +719,20 @@ func (h AccountHandler) AccountAuth(next http.Handler) http.Handler {
 			JSONError(w, http.StatusUnauthorized, "Sign in to continue.")
 			return
 		}
-		var id, email, status, cust, sub, obPath, obStep string
-		var has, emailVerified int
-		var purgeAfter, steppedUpAt int64
+		var id, email, obPath, obStep string
+		var emailVerified int
+		var steppedUpAt int64
 		err = h.DB.QueryRow(`
-SELECT a.id, a.email, a.has_card, a.billing_status, COALESCE(a.stripe_customer_id,''), COALESCE(a.stripe_subscription_id,''), a.email_verified, COALESCE(a.backup_purge_after, 0), COALESCE(a.onboarding_path,''), COALESCE(a.onboarding_step,''), COALESCE(s.stepped_up_at, 0)
+SELECT a.id, a.email, a.email_verified, COALESCE(a.onboarding_path,''), COALESCE(a.onboarding_step,''), COALESCE(s.stepped_up_at, 0)
 FROM sessions s JOIN accounts a ON a.id = s.account_id
 WHERE s.token_hash = ? AND s.expires_at > ?`, security.HashToken(c.Value), time.Now().Unix()).
-			Scan(&id, &email, &has, &status, &cust, &sub, &emailVerified, &purgeAfter, &obPath, &obStep, &steppedUpAt)
+			Scan(&id, &email, &emailVerified, &obPath, &obStep, &steppedUpAt)
 		if err != nil {
 			JSONError(w, http.StatusUnauthorized, "Sign in to continue.")
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(WithAccount(r.Context(), Account{
-			ID: id, Email: email, HasCard: has == 1, BillingStatus: status,
-			StripeCustomer: cust, StripeSub: sub, BackupPurgeAfter: purgeAfter, EmailVerified: emailVerified == 1,
+			ID: id, Email: email, EmailVerified: emailVerified == 1,
 			SteppedUpAt: steppedUpAt, OnboardingPath: obPath, OnboardingStep: obStep,
 		})))
 	})

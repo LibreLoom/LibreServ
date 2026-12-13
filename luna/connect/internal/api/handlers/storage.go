@@ -387,7 +387,8 @@ func (h StorageHandler) putPackPrecheck(w http.ResponseWriter, r *http.Request) 
 		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another device on your account.")
 		return 0, false, false
 	}
-	if !backupUnlocked(h.DB, accountID) {
+	entry, entryFound := resolveEntryReadOnly(h.DB, accountID, lunaID, deviceIDFrom(r))
+	if entryFound && !backupUnlockedForEntry(entry) {
 		JSONError(w, http.StatusPaymentRequired, "Add a payment card at connect.luna.libreloom.org to store your cloud backup.")
 		return 0, false, false
 	}
@@ -406,7 +407,11 @@ func (h StorageHandler) putPackPrecheck(w http.ResponseWriter, r *http.Request) 
 	if n > 0 {
 		return 0, true, true
 	}
-	remain = accountBackupCap(h.DB, accountID) - storageUsed(h.DB, accountID)
+	if entryFound {
+		remain = entryBackupCap(h.DB, entry) - storedBytesForEntry(h.DB, entry)
+	} else {
+		remain = accountBackupCapDefault()
+	}
 	if remain <= 0 {
 		storageFull(w)
 		return 0, false, false
@@ -488,7 +493,12 @@ func (h StorageHandler) PutPack(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	dev, _ := DeviceFrom(r.Context())
-	if !backupUnlocked(tx, accountID) {
+	entry, err := entryForStorageTx(tx, accountID, lunaID, dev.ID)
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Cloud storage could not check this Luna. Try again.")
+		return
+	}
+	if !backupUnlockedForEntry(entry) {
 		JSONError(w, http.StatusPaymentRequired, "Add a payment card at connect.luna.libreloom.org to store your cloud backup.")
 		return
 	}
@@ -509,7 +519,7 @@ func (h StorageHandler) PutPack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Quota may have shrunk while the body streamed in.
-	if size > accountBackupCap(tx, accountID)-storageUsed(tx, accountID) {
+	if size > entryBackupCap(tx, entry)-storedBytesForEntry(tx, entry) {
 		storageFull(w)
 		return
 	}
@@ -585,8 +595,19 @@ func (h StorageHandler) GetPack(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	n, err := io.Copy(w, rc)
 	if err == nil && n > 0 {
-		billing.RecordEgress(h.DB, accountID, n)
+		recordEgressForIdentity(h.DB, accountID, lunaID, n)
 	}
+}
+
+// recordEgressForIdentity bills downloaded bytes to the entry behind a cloud
+// identity. A resolution failure skips the charge rather than failing a read
+// that already succeeded.
+func recordEgressForIdentity(db *database.DB, accountID, lunaID string, n int64) {
+	entryID, err := entryIDForLunaIdentity(db, accountID, lunaID)
+	if err != nil || entryID == "" {
+		return
+	}
+	billing.RecordEgress(db, entryID, n)
 }
 
 func (h StorageHandler) DeletePack(w http.ResponseWriter, r *http.Request) {
@@ -667,15 +688,20 @@ func (h StorageHandler) PutRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	dev, _ := DeviceFrom(r.Context())
-	if !backupUnlocked(tx, accountID) {
+	entry, err := entryForStorageTx(tx, accountID, lunaID, dev.ID)
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Cloud storage could not check this Luna. Try again.")
+		return
+	}
+	if !backupUnlockedForEntry(entry) {
 		JSONError(w, http.StatusPaymentRequired, "Add a payment card at connect.luna.libreloom.org to store your cloud backup.")
 		return
 	}
 	var oldBytes int64
 	_ = tx.QueryRow(`SELECT bytes FROM storage_records WHERE account_id = ? AND luna_id = ? AND kind = ? AND name = ?`,
 		accountID, lunaID, kind, name).Scan(&oldBytes)
-	used := storageUsed(tx, accountID) - oldBytes
-	if used+int64(len(data)) > accountBackupCap(tx, accountID) {
+	used := storedBytesForEntry(tx, entry) - oldBytes
+	if used+int64(len(data)) > entryBackupCap(tx, entry) {
 		storageFull(w)
 		return
 	}
@@ -800,7 +826,7 @@ func (h StorageHandler) GetRecord(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	n, err := io.Copy(w, rc)
 	if err == nil && n > 0 {
-		billing.RecordEgress(h.DB, accountID, n)
+		recordEgressForIdentity(h.DB, accountID, lunaID, n)
 	}
 }
 
@@ -1160,7 +1186,7 @@ func (h StorageHandler) RevokeUserShareLinks(w http.ResponseWriter, r *http.Requ
 }
 
 func (h StorageHandler) Usage(w http.ResponseWriter, r *http.Request) {
-	accountID, _, _, ok := storageScope(h.Deps, w, r)
+	accountID, lunaID, _, ok := storageScope(h.Deps, w, r)
 	if !ok {
 		return
 	}
@@ -1169,30 +1195,78 @@ func (h StorageHandler) Usage(w http.ResponseWriter, r *http.Request) {
 		writeDeviceAuthError(w, err)
 		return
 	}
+	entry, err := entryForStorageTx(h.DB, accountID, lunaID, dev.ID)
+	if err != nil {
+		JSON(w, http.StatusOK, map[string]any{
+			"used_bytes":  int64(0),
+			"quota_bytes": accountBackupCapDefault(),
+		})
+		return
+	}
 	JSON(w, http.StatusOK, map[string]any{
-		"used_bytes":  storageUsed(h.DB, accountID),
-		"quota_bytes": accountBackupCap(h.DB, accountID),
+		"used_bytes":  storedBytesForEntry(h.DB, entry),
+		"quota_bytes": entryBackupCap(h.DB, entry),
 	})
 }
 
-func backupUnlocked(exec storageQueryExec, accountID string) bool {
-	if accountID == "" {
-		return false
-	}
-	var has int
-	var status string
-	err := exec.QueryRow(`SELECT has_card, billing_status FROM accounts WHERE id = ?`, accountID).Scan(&has, &status)
-	return err == nil && billing.BackupsUnlocked(has == 1, status)
+// backupUnlockedForEntry reports whether an entry's billing lets its Luna
+// store cloud backups right now.
+func backupUnlockedForEntry(e lunaEntry) bool {
+	return billing.BackupsUnlocked(e.HasCard, e.BillingStatus)
 }
 
-func accountBackupCap(exec storageQueryExec, accountID string) int64 {
-	var quota sql.NullInt64
-	_ = exec.QueryRow(`SELECT backup_quota_bytes FROM accounts WHERE id = ?`, accountID).Scan(&quota)
-	if quota.Valid && quota.Int64 > 0 {
-		return quota.Int64
+// entryForStorageTx resolves the entry behind a storage identity inside a
+// transaction: the identity's stamped entry, falling back to ensuring the
+// bound device's entry (bindLuna has normally stamped it already).
+func entryForStorageTx(exec storageQueryExec, accountID, lunaID, deviceID string) (lunaEntry, error) {
+	entryID, err := entryIDForLunaIdentity(exec, accountID, lunaID)
+	if err != nil {
+		return lunaEntry{}, err
 	}
+	e, found, err := loadEntryBilling(exec, entryID)
+	if err != nil {
+		return lunaEntry{}, err
+	}
+	if !found {
+		return lunaEntry{}, sql.ErrNoRows
+	}
+	return e, nil
+}
+
+// resolveEntryReadOnly finds an entry for precheck paths that must not
+// write: the identity's stamped entry, else the device's current entry.
+// found is false when neither exists yet (the fenced write path binds and
+// decides authoritatively).
+func resolveEntryReadOnly(exec storageQueryExec, accountID, lunaID, deviceID string) (lunaEntry, bool) {
+	var entryID string
+	_ = exec.QueryRow(`SELECT COALESCE(entry_id, '') FROM luna_ids WHERE account_id = ? AND luna_id = ?`,
+		accountID, lunaID).Scan(&entryID)
+	if entryID == "" {
+		id, err := lunaEntryIDForDeviceTx(exec, accountID, deviceID)
+		if err != nil || id == "" {
+			return lunaEntry{}, false
+		}
+		entryID = id
+	}
+	e, found, err := loadEntryBilling(exec, entryID)
+	return e, err == nil && found
+}
+
+// accountBackupCapDefault is the site-wide per-Luna storage cap used when an
+// entry has no quota of its own.
+func accountBackupCapDefault() int64 {
 	if config.C.Backup.MaxAccountBytes > 0 {
 		return config.C.Backup.MaxAccountBytes
 	}
 	return 2_000_000_000_000
+}
+
+// accountBackupCap reads one entry's cap by id. Kept for callers that hold
+// only an entry id.
+func accountBackupCap(exec storageQueryExec, entryID string) int64 {
+	e, found, err := loadEntryBilling(exec, entryID)
+	if err != nil || !found {
+		return accountBackupCapDefault()
+	}
+	return entryBackupCap(exec, e)
 }

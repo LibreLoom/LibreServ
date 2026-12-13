@@ -19,8 +19,8 @@ func TestAdminStatsAndDevices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, email_verified, created_at)
-VALUES ('acct_1', 'a@b.co', 'x', 0, 'none', 1, ?)`, time.Now().Unix())
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
+VALUES ('acct_1', 'a@b.co', 'x', 1, ?)`, time.Now().Unix())
 
 	rec := httptest.NewRecorder()
 	h.Accounts(rec, httptest.NewRequest(http.MethodGet, "/admin/accounts", nil))
@@ -81,8 +81,8 @@ func TestDeviceCodesPaginationAndSearch(t *testing.T) {
 	id5, _, _ := insertDeviceIdentity(d.DB, "official", "order-epsilon")
 
 	now := time.Now().Unix()
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, email_verified, created_at)
-VALUES ('acct_search', 'tester@example.com', 'x', 0, 'none', 1, ?)`, now)
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
+VALUES ('acct_search', 'tester@example.com', 'x', 1, ?)`, now)
 
 	// Bind id3 and id4 to acct_search, set subdomain for id3
 	_, _ = d.DB.Exec(`UPDATE devices SET state = 'bound', account_id = 'acct_search', subdomain = 'myluna' WHERE id = ?`, id3)
@@ -300,10 +300,10 @@ func TestAccountsPaginationAndSearch(t *testing.T) {
 	h := AdminConsoleHandler{Deps: d}
 
 	now := time.Now().Unix()
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, email_verified, created_at)
-VALUES ('acct_p1', 'alpha@domain.com', 'x', 0, 'none', 1, ?),
-       ('acct_p2', 'beta@domain.com', 'x', 0, 'none', 1, ?),
-       ('acct_p3', 'gamma@domain.com', 'x', 0, 'none', 1, ?)`, now, now+1, now+2)
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
+VALUES ('acct_p1', 'alpha@domain.com', 'x', 1, ?),
+       ('acct_p2', 'beta@domain.com', 'x', 1, ?),
+       ('acct_p3', 'gamma@domain.com', 'x', 1, ?)`, now, now+1, now+2)
 
 	// Link a device to acct_p2 with subdomain 'box2'
 	devID, _, _ := insertDeviceIdentity(d.DB, "official", "order-acc")
