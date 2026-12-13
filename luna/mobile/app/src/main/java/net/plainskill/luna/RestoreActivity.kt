@@ -55,7 +55,7 @@ class RestoreActivity : AppCompatActivity() {
     private lateinit var listNoneBody: TextView
     private lateinit var listTryAgain: MaterialButton
     private lateinit var listChooseFolder: MaterialButton
-    private lateinit var listChooseFolderLink: TextView
+    private lateinit var listChooseFolderLink: MaterialButton
     private lateinit var confirmTitle: TextView
     private lateinit var confirmFrom: TextView
     private lateinit var confirmSize: TextView
@@ -72,7 +72,7 @@ class RestoreActivity : AppCompatActivity() {
     private lateinit var resultLeft: TextView
     private lateinit var resultLeftBlock: View
     private lateinit var resultLeftLine: TextView
-    private lateinit var resultShowNames: TextView
+    private lateinit var resultShowNames: MaterialButton
     private lateinit var resultNames: View
     private lateinit var resultNamesText: TextView
     private lateinit var resultKeepCard: View
@@ -80,8 +80,8 @@ class RestoreActivity : AppCompatActivity() {
     private lateinit var resultKeepBody: TextView
     private lateinit var resultTryAgain: MaterialButton
     private lateinit var resultDone: MaterialButton
-    private lateinit var resultDoneLink: TextView
-    private lateinit var resultOpenContacts: TextView
+    private lateinit var resultDoneLink: MaterialButton
+    private lateinit var resultOpenContacts: MaterialButton
     private lateinit var failureBody: TextView
     private lateinit var failureTryAgain: MaterialButton
 
@@ -327,7 +327,7 @@ class RestoreActivity : AppCompatActivity() {
         listNoneBody = findViewById(R.id.listNoneBody)
         listTryAgain = findViewById(R.id.listTryAgain)
         listChooseFolder = findViewById(R.id.listChooseFolder)
-        listChooseFolderLink = findViewById(R.id.listChooseFolderLink)
+        listChooseFolderLink = findViewById<MaterialButton>(R.id.listChooseFolderLink)
         confirmTitle = findViewById(R.id.confirmTitle)
         confirmFrom = findViewById(R.id.confirmFrom)
         confirmSize = findViewById(R.id.confirmSize)
@@ -344,7 +344,7 @@ class RestoreActivity : AppCompatActivity() {
         resultLeft = findViewById(R.id.resultLeft)
         resultLeftBlock = findViewById(R.id.resultLeftBlock)
         resultLeftLine = findViewById(R.id.resultLeftLine)
-        resultShowNames = findViewById(R.id.resultShowNames)
+        resultShowNames = findViewById<MaterialButton>(R.id.resultShowNames)
         resultNames = findViewById(R.id.resultNames)
         resultNamesText = findViewById(R.id.resultNamesText)
         resultKeepCard = findViewById(R.id.resultKeepCard)
@@ -352,8 +352,8 @@ class RestoreActivity : AppCompatActivity() {
         resultKeepBody = findViewById(R.id.resultKeepBody)
         resultTryAgain = findViewById(R.id.resultTryAgain)
         resultDone = findViewById(R.id.resultDone)
-        resultDoneLink = findViewById(R.id.resultDoneLink)
-        resultOpenContacts = findViewById(R.id.resultOpenContacts)
+        resultDoneLink = findViewById<MaterialButton>(R.id.resultDoneLink)
+        resultOpenContacts = findViewById<MaterialButton>(R.id.resultOpenContacts)
         failureBody = findViewById(R.id.failureBody)
         failureTryAgain = findViewById(R.id.failureTryAgain)
     }
@@ -589,7 +589,7 @@ class RestoreActivity : AppCompatActivity() {
         }
         dialog.setContentView(view)
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        view.findViewById<TextView>(R.id.accountCancel).setOnClickListener { dialog.dismiss() }
+        view.findViewById<MaterialButton>(R.id.accountCancel).setOnClickListener { dialog.dismiss() }
         dialog.setOnShowListener {
             val metrics = resources.displayMetrics
             dialog.window?.setLayout(

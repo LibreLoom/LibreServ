@@ -143,15 +143,15 @@ class SetupActivity : AppCompatActivity() {
         findViewById<View>(R.id.skipMedia).visibility = if (mode == Mode.FIRST_RUN) View.VISIBLE else View.GONE
         findViewById<View>(R.id.skipMediaPerm).visibility = if (mode == Mode.FIRST_RUN) View.VISIBLE else View.GONE
 
-        findViewById<TextView>(R.id.skipMedia).setOnClickListener { link ->
+        findViewById<MaterialButton>(R.id.skipMedia).setOnClickListener { link ->
             Haptics.tap(link)
             skipMedia()
         }
-        findViewById<TextView>(R.id.skipMediaPerm).setOnClickListener { link ->
+        findViewById<MaterialButton>(R.id.skipMediaPerm).setOnClickListener { link ->
             Haptics.tap(link)
             skipMedia()
         }
-        findViewById<TextView>(R.id.setupSignOut).setOnClickListener { link ->
+        findViewById<MaterialButton>(R.id.setupSignOut).setOnClickListener { link ->
             Haptics.tap(link)
             signOut()
         }
@@ -159,7 +159,7 @@ class SetupActivity : AppCompatActivity() {
             Haptics.tap(link)
             continueAfterContacts()
         }
-        findViewById<TextView>(R.id.contactsChange).setOnClickListener { link ->
+        findViewById<MaterialButton>(R.id.contactsChange).setOnClickListener { link ->
             Haptics.tap(link)
             chooseContactsFolder()
         }

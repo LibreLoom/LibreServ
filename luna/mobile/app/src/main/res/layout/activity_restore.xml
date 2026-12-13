@@ -129,7 +129,7 @@
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/listTryAgain"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        style="@style/Widget.Luna.Button.Outline"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
@@ -137,6 +137,7 @@
                         android:visibility="gone" />
 
                     <com.google.android.material.button.MaterialButton
+                        style="@style/Widget.Luna.Button"
                         android:id="@+id/listChooseFolder"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -144,15 +145,13 @@
                         android:text="@string/restore_choose_folder" />
                 </LinearLayout>
 
-                <TextView
+                <com.google.android.material.button.MaterialButton
                     android:id="@+id/listChooseFolderLink"
+                    style="@style/Widget.Luna.Button.Outline"
                     android:layout_width="wrap_content"
-                    android:layout_height="48dp"
-                    android:background="?attr/selectableItemBackground"
-                    android:gravity="center_vertical"
-                    android:text="@string/restore_choose_folder"
-                    android:textColor="@color/luna_ink"
-                    android:textSize="15sp" />
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/restore_choose_folder" />
             </LinearLayout>
         </ScrollView>
 
@@ -342,20 +341,19 @@
                     android:textSize="13sp" />
 
                 <com.google.android.material.button.MaterialButton
+                    style="@style/Widget.Luna.Button"
                     android:id="@+id/confirmRestore"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text="@string/contacts_restore" />
 
-                <TextView
+                <com.google.android.material.button.MaterialButton
                     android:id="@+id/confirmCancel"
+                    style="@style/Widget.Luna.Button.Outline"
                     android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:background="?attr/selectableItemBackground"
-                    android:gravity="center"
-                    android:text="@string/cancel"
-                    android:textColor="@color/luna_ink"
-                    android:textSize="15sp" />
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/cancel" />
             </LinearLayout>
         </ScrollView>
 
@@ -419,7 +417,7 @@
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/restoringStop"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    style="@style/Widget.Luna.Button.Outline"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="16dp"
@@ -566,15 +564,12 @@
                         android:textColor="@color/luna_ink"
                         android:textSize="13sp" />
 
-                    <TextView
+                    <com.google.android.material.button.MaterialButton
                         android:id="@+id/resultShowNames"
+                        style="@style/Widget.Luna.Button.Outline"
                         android:layout_width="wrap_content"
-                        android:layout_height="48dp"
-                        android:background="?attr/selectableItemBackground"
-                        android:gravity="center_vertical"
-                        android:text="@string/restore_show_names"
-                        android:textColor="@color/luna_ink"
-                        android:textSize="15sp" />
+                        android:layout_height="wrap_content"
+                        android:text="@string/restore_show_names" />
 
                     <LinearLayout
                         android:id="@+id/resultNames"
@@ -642,6 +637,7 @@
                 </LinearLayout>
 
                 <com.google.android.material.button.MaterialButton
+                    style="@style/Widget.Luna.Button"
                     android:id="@+id/resultTryAgain"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -650,33 +646,30 @@
                     android:visibility="gone" />
 
                 <com.google.android.material.button.MaterialButton
+                    style="@style/Widget.Luna.Button"
                     android:id="@+id/resultDone"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="16dp"
                     android:text="@string/done" />
 
-                <TextView
+                <com.google.android.material.button.MaterialButton
                     android:id="@+id/resultDoneLink"
+                    style="@style/Widget.Luna.Button.Outline"
                     android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:background="?attr/selectableItemBackground"
-                    android:gravity="center"
-                    android:text="@string/done"
-                    android:textColor="@color/luna_ink"
-                    android:textSize="15sp"
-                    android:visibility="gone" />
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:visibility="gone"
+                    android:text="@string/done" />
 
-                <TextView
+                <com.google.android.material.button.MaterialButton
                     android:id="@+id/resultOpenContacts"
+                    style="@style/Widget.Luna.Button.Outline"
                     android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:background="?attr/selectableItemBackground"
-                    android:gravity="center"
-                    android:text="@string/restore_open_contacts"
-                    android:textColor="@color/luna_ink"
-                    android:textSize="15sp"
-                    android:visibility="gone" />
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:visibility="gone"
+                    android:text="@string/restore_open_contacts" />
             </LinearLayout>
         </ScrollView>
 
@@ -713,20 +706,19 @@
                     android:textSize="15sp" />
 
                 <com.google.android.material.button.MaterialButton
+                    style="@style/Widget.Luna.Button"
                     android:id="@+id/failureTryAgain"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text="@string/restore_try_again" />
 
-                <TextView
+                <com.google.android.material.button.MaterialButton
                     android:id="@+id/failureCancel"
+                    style="@style/Widget.Luna.Button.Outline"
                     android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:background="?attr/selectableItemBackground"
-                    android:gravity="center"
-                    android:text="@string/cancel"
-                    android:textColor="@color/luna_ink"
-                    android:textSize="15sp" />
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/cancel" />
             </LinearLayout>
         </ScrollView>
     </FrameLayout>

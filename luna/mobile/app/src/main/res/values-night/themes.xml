@@ -5,6 +5,8 @@
         <item name="android:windowBackground">@color/luna_page</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="colorPrimary">@color/luna_ink</item>
+        <item name="colorOutline">@color/luna_ink</item>
+        <item name="materialButtonStyle">@style/Widget.Luna.Button</item>
         <item name="colorOnPrimary">@color/luna_page</item>
         <item name="colorSurface">@color/luna_page</item>
         <item name="colorOnSurface">@color/luna_ink</item>

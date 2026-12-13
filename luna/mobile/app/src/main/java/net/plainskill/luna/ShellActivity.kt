@@ -11,6 +11,7 @@ import androidx.core.view.GravityCompat
 import androidx.drawerlayout.widget.DrawerLayout
 import androidx.fragment.app.Fragment
 import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.button.MaterialButton
 import kotlin.concurrent.thread
 
 class ShellActivity : AppCompatActivity() {
@@ -55,7 +56,7 @@ class ShellActivity : AppCompatActivity() {
         navMedia.setOnClickListener { requestPage(PAGE_MEDIA) }
         navContacts.setOnClickListener { requestPage(PAGE_CONTACTS) }
         navSettings.setOnClickListener { requestPage(PAGE_SETTINGS) }
-        findViewById<TextView>(R.id.signOutButton).setOnClickListener { signOut() }
+        findViewById<MaterialButton>(R.id.signOutButton).setOnClickListener { signOut() }
 
         val requested = intent.getStringExtra(EXTRA_PAGE)
         currentPage = savedInstanceState?.getString(STATE_PAGE)?.takeIf { it in PAGES }

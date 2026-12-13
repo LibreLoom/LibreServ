@@ -87,7 +87,7 @@ class ContactsFragment : Fragment() {
             Haptics.tap(button)
             openRestore()
         }
-        view.findViewById<TextView>(R.id.contactsNoticeOpen).setOnClickListener { link ->
+        view.findViewById<MaterialButton>(R.id.contactsNoticeOpen).setOnClickListener { link ->
             Haptics.tap(link)
             (activity as? ShellActivity)?.openSettings()
         }

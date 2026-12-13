@@ -23,13 +23,11 @@
         android:layout_marginTop="12dp"
         android:orientation="vertical" />
 
-    <TextView
+    <com.google.android.material.button.MaterialButton
         android:id="@+id/accountCancel"
+        style="@style/Widget.Luna.Button.Outline"
         android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:background="?attr/selectableItemBackground"
-        android:gravity="center"
-        android:text="@string/cancel"
-        android:textColor="@color/luna_ink"
-        android:textSize="15sp" />
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:text="@string/cancel" />
 </LinearLayout>

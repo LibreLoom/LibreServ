@@ -61,7 +61,7 @@ class MediaFragment : Fragment() {
             Haptics.tap(button)
             requestAllPhotos.launch(BackupConfig.photoPermissions())
         }
-        view.findViewById<TextView>(R.id.backgroundNoticeOpen).setOnClickListener { link ->
+        view.findViewById<MaterialButton>(R.id.backgroundNoticeOpen).setOnClickListener { link ->
             Haptics.tap(link)
             (activity as? ShellActivity)?.openSettings()
         }

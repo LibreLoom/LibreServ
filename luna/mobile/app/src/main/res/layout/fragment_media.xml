@@ -86,7 +86,7 @@
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/photoAccessAllow"
-                style="@style/Widget.Material3.Button.OutlinedButton"
+                style="@style/Widget.Luna.Button.Outline"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
@@ -94,6 +94,7 @@
         </LinearLayout>
 
         <com.google.android.material.button.MaterialButton
+            style="@style/Widget.Luna.Button"
             android:id="@+id/backupNow"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -101,6 +102,7 @@
             android:text="@string/backup_now" />
 
         <com.google.android.material.button.MaterialButton
+            style="@style/Widget.Luna.Button"
             android:id="@+id/mediaSetup"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -126,15 +128,13 @@
                 android:textColor="@color/luna_ink"
                 android:textSize="14sp" />
 
-            <TextView
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/backgroundNoticeOpen"
+                style="@style/Widget.Luna.Button.Outline"
                 android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:background="?attr/selectableItemBackground"
-                android:gravity="center_vertical"
-                android:text="@string/notice_open_settings"
-                android:textColor="@color/luna_ink"
-                android:textSize="15sp" />
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/notice_open_settings" />
         </LinearLayout>
 
         <!-- Rows card (surface luna_page, so text is luna_ink). -->

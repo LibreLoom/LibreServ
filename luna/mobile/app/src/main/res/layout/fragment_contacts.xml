@@ -103,6 +103,7 @@
                 android:textSize="14sp" />
 
             <com.google.android.material.button.MaterialButton
+                style="@style/Widget.Luna.Button"
                 android:id="@+id/contactsAllow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -111,6 +112,7 @@
         </LinearLayout>
 
         <com.google.android.material.button.MaterialButton
+            style="@style/Widget.Luna.Button"
             android:id="@+id/contactsBackupNow"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -135,15 +137,13 @@
                 android:textColor="@color/luna_ink"
                 android:textSize="14sp" />
 
-            <TextView
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/contactsNoticeOpen"
+                style="@style/Widget.Luna.Button.Outline"
                 android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:background="?attr/selectableItemBackground"
-                android:gravity="center_vertical"
-                android:text="@string/notice_open_settings"
-                android:textColor="@color/luna_ink"
-                android:textSize="15sp" />
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/notice_open_settings" />
         </LinearLayout>
 
         <LinearLayout
@@ -256,13 +256,14 @@
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/contactsRestoreButton"
-                style="@style/Widget.Material3.Button.OutlinedButton"
+                style="@style/Widget.Luna.Button.Outline"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
                 android:text="@string/contacts_restore" />
 
             <com.google.android.material.button.MaterialButton
+                style="@style/Widget.Luna.Button"
                 android:id="@+id/contactsRestoreButtonFilled"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -273,7 +274,7 @@
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/contactsSetup"
-            style="@style/Widget.Material3.Button.OutlinedButton"
+            style="@style/Widget.Luna.Button.Outline"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
@@ -281,6 +282,7 @@
             android:visibility="gone" />
 
         <com.google.android.material.button.MaterialButton
+            style="@style/Widget.Luna.Button"
             android:id="@+id/contactsSetupFilled"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
