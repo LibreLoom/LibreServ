@@ -35,9 +35,11 @@ make eurooffice-pack drawio-pack models-pack   # -> os/dist/*-pack.tar.zst
 #    broad root-disk support. A full compile takes an hour or more on eight
 #    cores, and it only happens when the recipe changes: the source and object
 #    tree stay in LUNA_KERNEL_BUILD_DIR (default ~/.cache/luna-kernel-build, a
-#    few GB), so the next build compiles just the difference, and the GPU,
+#    few GB), so the next build compiles just the difference. The GPU drivers,
 #    media, sound and radio trees are never compiled because the image never
-#    ships them. KERNEL_CONFIG_ONLY=1 stops after the config is checked.
+#    ships them; the DRM core with simpledrm is built in, because a UEFI box
+#    needs it to draw the console on the firmware framebuffer.
+#    KERNEL_CONFIG_ONLY=1 stops after the config is checked.
 
 # 3. Rapidinstall ISO (`dd` to a USB stick), rootless, no live-build
 #    Debian live (mmdebstrap + squashfs + grub-mkrescue) boots the installer
@@ -86,9 +88,9 @@ podman, named-volume caches, `--memory` limit via `LUNA_BUILD_MEMORY`).
 | ISO | `build/iso.sh` | `build/Containerfile.iso` | `/luna/os`, `/payload` (the `.img.zst`), optional `/cache` | `/out/luna-rapidinstall-x86_64.iso` |
 
 `build/input-hash.sh` prints the OS input hash (application and UI sources,
-rootfs scripts, pins, slot size). A box records the sha256 of the exact
-`.img.zst` as `os-image.sha256`, which is what the update feed lists for the
-`os` part.
+the vendored crates, rootfs scripts, pins, slot size). A box records the sha256
+of the exact `.img.zst` as `os-image.sha256`, which is what the update feed
+lists for the `os` part.
 
 ## End-to-end test (QEMU, rootless)
 
