@@ -2,7 +2,6 @@ package net.plainskill.luna
 
 import android.app.Activity
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.widget.LinearLayout
@@ -60,6 +59,7 @@ class SetupActivity : AppCompatActivity() {
     private var searchingCopies = false
     private var finishing = false
     private var reasked = false
+    private var askedMedia: Array<String> = emptyArray()
     private var asking = Asking.NOTHING
     private var sharedPending: BackupTarget? = null
 
@@ -378,12 +378,25 @@ class SetupActivity : AppCompatActivity() {
     }
 
     private fun showMediaPermissions() {
+        // Only what this phone does not allow yet is listed, and only that is
+        // asked for. With everything already allowed the screen is skipped.
+        val missing = BackupConfig.mediaPermissionsToAsk(this)
+        if (missing.isEmpty()) {
+            saveMediaAndContinue()
+            return
+        }
         showStep(mediaPermissionStep)
         grantStatus.text = ""
         grantButton.isEnabled = true
         bindPhotoRow()
-        val hasLocation = Build.VERSION.SDK_INT >= 29
-        findViewById<View>(R.id.permLocationRow).visibility = if (hasLocation) View.VISIBLE else View.GONE
+        val photosMissing = !BackupConfig.hasFullPhotoAccess(this)
+        val locationMissing = BackupConfig.isMissingMediaLocation(this)
+        findViewById<View>(R.id.permPhotosRow).visibility =
+            if (photosMissing) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.permLocationDivider).visibility =
+            if (photosMissing && locationMissing) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.permLocationRow).visibility =
+            if (locationMissing) View.VISIBLE else View.GONE
         grantButton.setOnClickListener { button ->
             Haptics.tap(button)
             startGrant()
@@ -411,15 +424,21 @@ class SetupActivity : AppCompatActivity() {
     }
 
     private fun startGrant() {
+        val missing = BackupConfig.mediaPermissionsToAsk(this)
+        if (missing.isEmpty()) {
+            saveMediaAndContinue()
+            return
+        }
         grantButton.isEnabled = false
         grantStatus.setText(R.string.asking_permissions)
         reasked = false
         asking = Asking.MEDIA
-        requestPermissions.launch(BackupConfig.mediaPermissions())
+        askedMedia = missing
+        requestPermissions.launch(missing)
     }
 
     private fun afterMedia(answers: Map<String, Boolean>) {
-        val unanswered = unanswered(BackupConfig.mediaPermissions(), answers)
+        val unanswered = unanswered(askedMedia, answers)
         if (unanswered.isNotEmpty() && !reasked) {
             reasked = true
             asking = Asking.MEDIA
@@ -434,10 +453,12 @@ class SetupActivity : AppCompatActivity() {
             grantButton.isEnabled = true
             return
         }
-        val target = mediaTarget
-        if (target != null) {
-            BackupPrefs.setTarget(this, BackupFeature.MEDIA, target, enabled = true)
-        }
+        saveMediaAndContinue()
+    }
+
+    /** Keeps the folder picked on the way here and moves on to the next step. */
+    private fun saveMediaAndContinue() {
+        mediaTarget?.let { BackupPrefs.setTarget(this, BackupFeature.MEDIA, it, enabled = true) }
         when (mode) {
             Mode.FIRST_RUN -> showContactsFork()
             Mode.MEDIA_ONLY -> finishFeatureSetup()

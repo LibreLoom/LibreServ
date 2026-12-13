@@ -41,6 +41,24 @@ object BackupConfig {
             !isGranted(context, Manifest.permission.READ_MEDIA_IMAGES) &&
             isGranted(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
 
+    /**
+     * True when this phone already allows every photo and video, or the ones
+     * someone picked. Anything less still needs asking for.
+     */
+    fun hasFullPhotoAccess(context: Context): Boolean {
+        if (hasSelectedPhotosOnly(context)) return true
+        return if (Build.VERSION.SDK_INT >= 33) {
+            isGranted(context, Manifest.permission.READ_MEDIA_IMAGES) &&
+                isGranted(context, Manifest.permission.READ_MEDIA_VIDEO)
+        } else {
+            isGranted(context, Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
+    /** True when the location inside photos has not been allowed yet on this phone. */
+    fun isMissingMediaLocation(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= 29 && !isGranted(context, Manifest.permission.ACCESS_MEDIA_LOCATION)
+
     /** Photos and videos, including the picked-only access Android 14 added. */
     fun photoPermissions(): Array<String> {
         val list = ArrayList<String>()
@@ -54,10 +72,18 @@ object BackupConfig {
         return list.toTypedArray()
     }
 
-    /** Photos, videos, and the location Android hides from them, asked together. */
-    fun mediaPermissions(): Array<String> {
-        val list = photoPermissions().toMutableList()
-        if (Build.VERSION.SDK_INT >= 29) list += Manifest.permission.ACCESS_MEDIA_LOCATION
+    /**
+     * What setup still has to ask for on this phone, and nothing it already
+     * allows. Empty means the permission screen can be skipped entirely.
+     */
+    fun mediaPermissionsToAsk(context: Context): Array<String> {
+        val list = ArrayList<String>()
+        if (!hasFullPhotoAccess(context)) {
+            for (permission in photoPermissions()) {
+                if (!isGranted(context, permission)) list += permission
+            }
+        }
+        if (isMissingMediaLocation(context)) list += Manifest.permission.ACCESS_MEDIA_LOCATION
         return list.toTypedArray()
     }
 
