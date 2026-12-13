@@ -130,6 +130,10 @@ pub struct ConsoleSnapshot {
     /// screen hides the device token then: Connect ignores it while bound,
     /// and Luna authenticates with the rolling credential instead.
     pub connect_active: bool,
+    /// True while Luna Connect is connected and root has not opened the LAN
+    /// override. The HTTP listener is loopback-only then, so local links do
+    /// not work and must not be shown.
+    pub lan_blocked: bool,
     /// The saved Luna Connect device token, grouped for reading off the screen.
     /// Physical access to the console already proves ownership of the Luna.
     /// Shown only while not bound (see `connect_active`).
@@ -199,7 +203,9 @@ pub fn help_lines(snap: &ConsoleSnapshot) -> Vec<String> {
 
     // How to open Luna: Everywhere (when remote is configured), then local network.
     let show_remote = !token_problem && snap.connect_hostname.is_some();
-    let show_home = !snap.ipv4.is_empty() || show_remote;
+    // Local links work only while LAN access is open and Luna has a local
+    // address. The web UI hides the same section under the same condition.
+    let show_home = !snap.lan_blocked && !snap.ipv4.is_empty();
     if show_remote && let Some(host) = &snap.connect_hostname {
         lines.push("  Links that work from anywhere:".into());
         lines.push(format!("    {}", console_safe(host)));
@@ -210,6 +216,14 @@ pub fn help_lines(snap: &ConsoleSnapshot) -> Vec<String> {
         lines.push("    http://luna.local".into());
         for ip in &snap.ipv4 {
             lines.push(format!("    {ip}"));
+        }
+    }
+    if snap.lan_blocked {
+        lines.push("  Local access is off while Luna Connect is connected.".into());
+        if !show_remote {
+            lines.push(
+                "  No way to open Luna is ready right now. Wait a moment and try again.".into(),
+            );
         }
     }
 
@@ -224,10 +238,14 @@ pub fn help_lines(snap: &ConsoleSnapshot) -> Vec<String> {
     }
 
     lines.push(String::new());
-    lines.push(
-        "  Open Luna in a browser with the links above. The login below is only for recovery."
-            .into(),
-    );
+    if show_home || show_remote {
+        lines.push(
+            "  Open Luna in a browser with the links above. The login below is only for recovery."
+                .into(),
+        );
+    } else {
+        lines.push("  The login below is only for recovery.".into());
+    }
     lines.push("  Local shell: type root, press Enter at password.".into());
     lines.push(
         "  Forgot your Luna password? On the Luna login page, choose Forgot your password.".into(),
@@ -349,12 +367,13 @@ pub fn watch_db(conn: &mut rusqlite::Connection) {
 /// The Connect fields the screen shows. The Connect poll loop keeps the last
 /// one and asks for a look when it changes.
 #[derive(Default)]
-pub struct ConnectShown(Option<([Option<String>; 4], bool)>);
+pub struct ConnectShown(Option<([Option<String>; 4], bool, bool)>);
 
 impl ConnectShown {
     pub fn note(&mut self, st: &crate::net::connect::ConnectStatus) {
-        // `connect_active` gates the device-token line, so a change to it
-        // must ask for a look even when the hostname happens not to move.
+        // `connect_active` gates the device-token line and `lan_override`
+        // gates the local links, so either must ask for a look even when the
+        // hostname happens not to move.
         let now = (
             [
                 st.hostname.clone(),
@@ -363,6 +382,7 @@ impl ConnectShown {
                 st.tunnel_error.clone(),
             ],
             st.connect_active,
+            st.lan_override,
         );
         if self.0.as_ref() != Some(&now) {
             self.0 = Some(now);
@@ -497,6 +517,7 @@ pub fn snapshot(
         has_default_route: net.has_default_route,
         connect_hostname: st.hostname,
         connect_active: st.connect_active,
+        lan_blocked: st.connect_active && !st.lan_override,
         connect_token: connect.device_token_grouped().ok(),
         problems,
     }
@@ -533,6 +554,8 @@ mod tests {
         });
         assert!(text.contains("Waiting for an address"));
         assert!(!text.contains("169.254"));
+        assert!(!text.contains("Links on your local network:"));
+        assert!(!text.contains("http://luna.local"));
     }
 
     #[test]
@@ -576,6 +599,55 @@ mod tests {
         assert!(!text.contains("Away from home"));
         assert!(!text.contains("On your home internet only"));
         assert!(!text.contains("https://"));
+    }
+
+    #[test]
+    fn bound_connect_hides_local_links_but_keeps_the_remote_one() {
+        let text = help_text(&ConsoleSnapshot {
+            ipv4: vec!["192.168.1.20".into()],
+            cable_in: true,
+            has_default_route: true,
+            connect_hostname: Some("photos.luna.servers.libreloom.org".into()),
+            connect_active: true,
+            lan_blocked: true,
+            ..Default::default()
+        });
+        assert!(text.contains("photos.luna.servers.libreloom.org"));
+        assert!(!text.contains("Links on your local network:"));
+        assert!(!text.contains("http://luna.local"));
+        assert!(!text.contains("192.168.1.20"));
+        assert!(text.contains("Local access is off while Luna Connect is connected."));
+    }
+
+    #[test]
+    fn a_lan_override_keeps_local_links_while_bound() {
+        let text = help_text(&ConsoleSnapshot {
+            ipv4: vec!["192.168.1.20".into()],
+            cable_in: true,
+            has_default_route: true,
+            connect_hostname: Some("photos.luna.servers.libreloom.org".into()),
+            connect_active: true,
+            lan_blocked: false,
+            ..Default::default()
+        });
+        assert!(text.contains("Links on your local network:"));
+        assert!(text.contains("http://luna.local"));
+        assert!(text.contains("192.168.1.20"));
+    }
+
+    #[test]
+    fn blocked_lan_without_a_remote_address_says_no_way_is_ready() {
+        let text = help_text(&ConsoleSnapshot {
+            ipv4: vec!["192.168.1.20".into()],
+            cable_in: true,
+            has_default_route: true,
+            connect_active: true,
+            lan_blocked: true,
+            ..Default::default()
+        });
+        assert!(!text.contains("http://luna.local"));
+        assert!(text.contains("No way to open Luna is ready right now."));
+        assert!(!text.contains("links above"));
     }
 
     #[test]
@@ -623,6 +695,7 @@ mod tests {
             connect_active: true,
             connect_token: Some("7K4M-2Q9X-R8N3-6T5W-1PZH".into()),
             problems: vec![],
+            ..Default::default()
         });
         assert!(!text.contains("Device token"));
         assert!(!text.contains("7K4M-2Q9X-R8N3-6T5W-1PZH"));
@@ -797,6 +870,10 @@ mod tests {
         assert!(REFRESH.wait(Duration::ZERO));
         // Becoming bound hides the device token, so it asks for a look too.
         st.connect_active = true;
+        shown.note(&st);
+        assert!(REFRESH.wait(Duration::ZERO));
+        // The LAN override changes which links the screen may show.
+        st.lan_override = true;
         shown.note(&st);
         assert!(REFRESH.wait(Duration::ZERO));
     }

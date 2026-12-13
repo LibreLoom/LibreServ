@@ -895,16 +895,9 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
             lunad::system::staticweb::handle(uri.path())
         }))
         // A no-op unless perf is enabled.
-        .layer(axum::middleware::from_fn(lunad::perf::http_timing))
-        // Outermost, so a blocked LAN client reaches no route at all.
-        .layer(axum::middleware::from_fn_with_state(
-            state,
-            lunad::auth::lan_guard,
-        ));
+        .layer(axum::middleware::from_fn(lunad::perf::http_timing));
 
     let addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port).parse()?;
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!(%addr, product = "Luna", "listening");
     tracing::info!(
         target: lunad::perf::TARGET,
         journey = "D1",
@@ -913,12 +906,17 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
         usb_wait_ms = usb_wait.as_millis() as u64,
         "perf"
     );
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
+    // SIGTERM/SIGINT stop the listener gracefully; the signal watcher runs
+    // beside it so the listener loop can move between addresses.
+    let stop = tokio_util::sync::CancellationToken::new();
+    {
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            shutdown_signal().await;
+            stop.cancel();
+        });
+    }
+    lunad::net::listen::serve(app, addr, state.connect.clone(), stop).await?;
     // Deterministic teardown: a service stop must not leave the managed
     // cloudflared running or the supervisors ticking behind a dead listener.
     shutting_down.store(true, std::sync::atomic::Ordering::Relaxed);
