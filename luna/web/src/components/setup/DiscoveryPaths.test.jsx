@@ -55,7 +55,7 @@ describe("DiscoveryPaths", () => {
       }),
     );
     renderPaths();
-    expect(await screen.findByText("From anywhere:")).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "kitchen.luna.servers.libreloom.org" })).toBeTruthy();
     const remoteLink = screen.getByRole("link", { name: "kitchen.luna.servers.libreloom.org" });
     expect(remoteLink.getAttribute("href")).toBe("https://kitchen.luna.servers.libreloom.org");
     expect(remoteLink.getAttribute("target")).toBe("_blank");
@@ -77,7 +77,7 @@ describe("DiscoveryPaths", () => {
     );
     renderPaths();
     expect(await screen.findByRole("link", { name: "192.168.1.20" })).toBeTruthy();
-    expect(screen.queryByText("From anywhere:")).toBeNull();
+    expect(screen.queryByRole("link", { name: "kitchen.luna.servers.libreloom.org" })).toBeNull();
     expect(screen.getByText("On your local network:")).toBeTruthy();
     expect(screen.getByRole("link", { name: "luna.local" })).toHaveAttribute("href", "http://luna.local");
   });
@@ -89,7 +89,7 @@ describe("DiscoveryPaths", () => {
     }));
     renderPaths();
     expect(await screen.findByRole("link", { name: "192.168.1.20" })).toBeTruthy();
-    expect(screen.queryByText("From anywhere:")).toBeNull();
+    expect(screen.queryByRole("link", { name: "kitchen.luna.servers.libreloom.org" })).toBeNull();
   });
 
   it("hides remote access when the Connect credential was rejected", async () => {
@@ -108,7 +108,6 @@ describe("DiscoveryPaths", () => {
     );
     renderPaths();
     expect(await screen.findByRole("link", { name: "192.168.1.20" })).toBeTruthy();
-    expect(screen.queryByText("From anywhere:")).toBeNull();
     expect(screen.queryByRole("link", { name: "kitchen.luna.servers.libreloom.org" })).toBeNull();
   });
 
@@ -121,7 +120,7 @@ describe("DiscoveryPaths", () => {
       }),
     );
     renderPaths();
-    expect(await screen.findByText("From anywhere:")).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "kitchen.luna.servers.libreloom.org" })).toBeTruthy();
     expect(screen.queryByText("On your local network:")).toBeNull();
     expect(screen.queryByRole("link", { name: "192.168.1.20" })).toBeNull();
   });

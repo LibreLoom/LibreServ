@@ -25,8 +25,7 @@ const addressLinkClass =
  *
  * Layout:
  *   Access <name> here:
- *   Everywhere:                         <- only when remote access is configured
- *     whatever.luna.servers.libreloom.org
+ *     whatever.luna.servers.libreloom.org <- only when remote access is configured
  *   On your local network:
  *     luna.local
  *     192.168.1.118
@@ -64,7 +63,6 @@ export default function DiscoveryPaths({ name = "" }) {
       </h3>
       {remoteHost ? (
         <div>
-          <p className="text-xs text-secondary mb-2">From anywhere:</p>
           <a
             href={asHttpsUrl(remoteHost)}
             target="_blank"
