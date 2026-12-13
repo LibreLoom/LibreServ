@@ -126,8 +126,13 @@ pub struct ConsoleSnapshot {
     pub cable_in: bool,
     pub has_default_route: bool,
     pub connect_hostname: Option<String>,
+    /// True only while bound to Luna Connect with a usable credential. The
+    /// screen hides the device token then: Connect ignores it while bound,
+    /// and Luna authenticates with the rolling credential instead.
+    pub connect_active: bool,
     /// The saved Luna Connect device token, grouped for reading off the screen.
     /// Physical access to the console already proves ownership of the Luna.
+    /// Shown only while not bound (see `connect_active`).
     pub connect_token: Option<String>,
     /// User-facing problems, highest priority first. Empty means healthy.
     pub problems: Vec<String>,
@@ -208,8 +213,9 @@ pub fn help_lines(snap: &ConsoleSnapshot) -> Vec<String> {
         }
     }
 
-    if let Some(token) = &snap.connect_token {
-        lines.push(format!("  Device token: {}", console_safe(token)));
+    if !snap.connect_active && let Some(token) = &snap.connect_token {
+        lines.push(format!("  Device token for Luna Connect: {}", console_safe(token)));
+        lines.push("  Keep this token private.".into());
     }
 
     lines.push(String::new());
@@ -338,16 +344,21 @@ pub fn watch_db(conn: &mut rusqlite::Connection) {
 /// The Connect fields the screen shows. The Connect poll loop keeps the last
 /// one and asks for a look when it changes.
 #[derive(Default)]
-pub struct ConnectShown(Option<[Option<String>; 4]>);
+pub struct ConnectShown(Option<([Option<String>; 4], bool)>);
 
 impl ConnectShown {
     pub fn note(&mut self, st: &crate::net::connect::ConnectStatus) {
-        let now = [
-            st.hostname.clone(),
-            st.connect_error.clone(),
-            st.connect_unreachable.clone(),
-            st.tunnel_error.clone(),
-        ];
+        // `connect_active` gates the device-token line, so a change to it
+        // must ask for a look even when the hostname happens not to move.
+        let now = (
+            [
+                st.hostname.clone(),
+                st.connect_error.clone(),
+                st.connect_unreachable.clone(),
+                st.tunnel_error.clone(),
+            ],
+            st.connect_active,
+        );
         if self.0.as_ref() != Some(&now) {
             self.0 = Some(now);
             request_refresh();
@@ -480,6 +491,7 @@ pub fn snapshot(
         cable_in: net.ethernet_connected,
         has_default_route: net.has_default_route,
         connect_hostname: st.hostname,
+        connect_active: st.connect_active,
         connect_token: connect.device_token_grouped().ok(),
         problems,
     }
@@ -581,17 +593,35 @@ mod tests {
     }
 
     #[test]
-    fn the_device_token_is_printed_on_the_console() {
+    fn the_device_token_is_printed_on_the_console_while_unbound() {
+        let text = help_text(&ConsoleSnapshot {
+            ipv4: vec!["192.168.1.20".into()],
+            cable_in: true,
+            has_default_route: true,
+            connect_active: false,
+            connect_token: Some("7K4M-2Q9X-R8N3-6T5W-1PZH".into()),
+            problems: vec![],
+            ..Default::default()
+        });
+        assert!(text.contains("Device token for Luna Connect: 7K4M-2Q9X-R8N3-6T5W-1PZH"));
+        assert!(text.contains("Keep this token private."));
+        assert!(!text.contains("Verification code"));
+    }
+
+    #[test]
+    fn the_device_token_is_hidden_while_bound() {
         let text = help_text(&ConsoleSnapshot {
             ipv4: vec!["192.168.1.20".into()],
             cable_in: true,
             has_default_route: true,
             connect_hostname: Some("photos.luna.servers.libreloom.org".into()),
+            connect_active: true,
             connect_token: Some("7K4M-2Q9X-R8N3-6T5W-1PZH".into()),
             problems: vec![],
+            ..Default::default()
         });
-        assert!(text.contains("Device token: 7K4M-2Q9X-R8N3-6T5W-1PZH"));
-        assert!(!text.contains("Verification code"));
+        assert!(!text.contains("Device token"));
+        assert!(!text.contains("7K4M-2Q9X-R8N3-6T5W-1PZH"));
         assert!(text.contains("photos.luna.servers.libreloom.org"));
     }
 
@@ -759,6 +789,10 @@ mod tests {
         shown.note(&st);
         assert!(shown.0.is_some());
         st.hostname = Some("photos.example".into());
+        shown.note(&st);
+        assert!(REFRESH.wait(Duration::ZERO));
+        // Becoming bound hides the device token, so it asks for a look too.
+        st.connect_active = true;
         shown.note(&st);
         assert!(REFRESH.wait(Duration::ZERO));
     }

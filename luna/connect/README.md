@@ -42,7 +42,7 @@ from bot challenges in production. Reproduce locally with
 ## Device tokens
 
 The device token lives in Settings -> About -> Advanced -> **Device token** and is one 20-character Crockford token,
-stored ungrouped in `device-token` on Luna with mode `0600`. An Admin can show it there after entering their Luna password, and the HDMI status screen shows it too. The rolling
+stored ungrouped in `device-token` on Luna with mode `0600`. An Admin can show it there after entering their Luna password, and the HDMI status screen shows it too while Luna is not bound to Luna Connect. The rolling
 `auth_token` is stored separately in `connect-credential` with mode `0600` and is
 never shown to a user. The old permanent-token files, `device-uid`,
 `pairing-code`, and `first_user_secret` are removed.
