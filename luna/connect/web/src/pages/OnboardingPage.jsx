@@ -23,7 +23,6 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { api } from "../api.js";
 import { CHECKOUT_CONTEXT_KEY, startCheckout, useCheckoutReturn } from "../billing/checkout.js";
-import UserDeviceTokenReveal from "../components/UserDeviceTokenReveal.jsx";
 import { Button } from "../components/ui/button.jsx";
 import ShakeTarget from "../components/ui/shake-target.jsx";
 import { TermHint } from "../components/ui/Tooltip.jsx";
@@ -1804,45 +1803,30 @@ export default function OnboardingPage() {
             <p className="text-sm text-foreground mb-2">
               Open this link to create your Admin account on Luna and finish setup there.
             </p>
-            {hasSetupLink ? (
-              <div className="rounded-large-element bg-muted border border-border p-4 flex items-center gap-3">
-                <a
-                  href={setupHref}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-mono text-sm break-all flex-1 min-w-0 text-foreground underline hover:no-underline motion-safe:transition-colors"
-                >
-                  {setupDisplay}
-                </a>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => handleCopy("host", setupHref)}
-                  aria-label="Copy setup link"
-                >
-                  {copied === "host" ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                </Button>
-              </div>
-            ) : null}
-            {hasSetupLink && deviceToken ? (
+            <div className="rounded-large-element bg-muted border border-border p-4 flex items-center gap-3">
+              <a
+                href={setupHref}
+                target="_blank"
+                rel="noreferrer"
+                className="font-mono text-sm break-all flex-1 min-w-0 text-foreground underline hover:no-underline motion-safe:transition-colors"
+              >
+                {setupDisplay}
+              </a>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => handleCopy("host", setupHref)}
+                aria-label="Copy setup link"
+              >
+                {copied === "host" ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+              </Button>
+            </div>
+            {deviceToken ? (
               <p className="text-xs text-muted-foreground mt-2">
-                This link includes your device token, so share it only with someone you trust.
-              </p>
-            ) : hasSetupLink ? (
-              <p className="text-xs text-muted-foreground mt-2">
-                This link does not include your device token. Show it below after you enter your password, or find it
-                on the card in this Luna&apos;s box.
+                This link includes your device token, so share it only with someone you trust to set up Luna.
               </p>
             ) : null}
           </div>
-          ) : null}
-          {(deviceId || resumeDevice) && !deviceToken ? (
-            <UserDeviceTokenReveal
-              deviceId={deviceId || resumeDevice}
-              hint={
-                (me?.lunas || []).find((item) => item?.device_id === (deviceId || resumeDevice))?.code_hint || ""
-              }
-            />
           ) : null}
           <Button
             size="lg"
