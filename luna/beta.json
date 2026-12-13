@@ -2,21 +2,21 @@
   "format": 1,
   "unit": "luna",
   "channel": "beta",
-  "version": "0.0.16",
-  "published": "2026-12-13T05:50:17Z",
-  "seq": 3,
-  "prev": "2746877c3050c3870c5b894e28056a38966f2679943b3b608f368536b5c76bf1",
-  "notes": "- fix(luna): restore settings spacing and put phone Back on the title line\n- feat(luna): bring back the slow colour change in Appearance\n- feat(luna): add pinch zoom to the photo viewer\n- fix(luna): keep Leaflet out of the Places page slide\n- fix(ui): shake fields only on proven faults of that field\n- fix(ui): restore the route loading bar's smooth enter and exit\n- fix(luna): open email backup setup for a new file instead of a dead-end notice\n- fix(luna-web): make cold loads pass instead of blanking at /setup\n- fix(luna-web): smoothly resize the file listing card\n- feat(luna-connect): let account owners show their device token\n- fix(luna): hide the device token on the HDMI console while bound\n",
+  "version": "0.0.17",
+  "published": "2026-12-13T09:15:00Z",
+  "seq": 4,
+  "prev": "d39716f95002ed085020a84f355a7bcfd788d836a945a3a24b62c350fb652264",
+  "notes": "- fix(luna): say for this Luna in Luna Connect settings\n- feat(luna-connect): give each Luna its own entry for pairing and setup\n- fix(luna): bind cloud identity to the claimed device, not only the account\n",
   "parts": [
     {
       "name": "os",
       "os": "linux",
       "arch": "amd64",
       "file": "luna-os-x86_64.img.zst",
-      "size": 617201424,
-      "sha256": "ee55984ac7d39c205e120762ee084b43f71def6f3fd75cbd54cee8e06c91bab8",
+      "size": 617198925,
+      "sha256": "54ade34165d431b7b81402ce6517cb741d2a72176057896631258df89565f459",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.16/luna-os-x86_64.img.zst"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.17/luna-os-x86_64.img.zst"
       ]
     },
     {
@@ -24,10 +24,10 @@
       "os": "linux",
       "arch": "amd64",
       "file": "luna-rapidinstall-x86_64.iso.xz",
-      "size": 867477384,
-      "sha256": "762908335365dbf2b2f6078f6c07848eae0b10ebb9cf5eb010df0e3ac7c884bb",
+      "size": 867473168,
+      "sha256": "08f1a51829cb252651b26e9ad860d0ddf671b4ad1d3667ea6badbd93862b8c5e",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.16/luna-rapidinstall-x86_64.iso.xz"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.17/luna-rapidinstall-x86_64.iso.xz"
       ]
     }
   ],
