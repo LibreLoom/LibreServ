@@ -9,6 +9,15 @@
   /* When the dock and photo selection toolbar are both visible, reserve their combined space. */
   --page-bottom-clearance: var(--photo-selection-clearance, var(--file-ops-clearance, 0px));
   scroll-padding-bottom: var(--page-bottom-clearance);
+
+  /* Luna restores the slow palette fade the appearance switcher had: the
+     registered --primary/--secondary/--accent variables on `html` below
+     interpolate over 1.5s, so a preset, a custom colour or a light/dark
+     switch morphs every surface at once. The shared default (250ms) is the
+     veil ThemeContext fades in apps without a root transition; with Luna's
+     root transition in place the provider detects it (`rootFades`) and
+     skips the veil, exactly as it does for Sol's own copy of this fade. */
+  --m3-duration-theme: 1500ms;
 }
 
 @utility settings-scroll-clearance {
@@ -128,9 +137,29 @@ html {
   background-color: var(--color-primary);
   color: var(--color-secondary);
   color-scheme: light;
+  /* The slow palette change: one inherited transition on the registered
+     variables, so every surface follows without a per-element fade. */
+  transition: --primary var(--m3-duration-theme) var(--m3-easing-theme),
+    --secondary var(--m3-duration-theme) var(--m3-easing-theme),
+    --accent var(--m3-duration-theme) var(--m3-easing-theme);
 }
 html.dark {
   color-scheme: dark;
+}
+/* First paint is already the target palette (ThemeContext flags that one
+   frame); every later change fades. */
+html[data-no-theme-transition] {
+  transition: none !important;
+}
+/* Palette dots carry literal hex, not the variables above, so they morph
+   on the same timing rather than snapping while the page fades. */
+[data-palette-dot] {
+  transition: background-color var(--m3-duration-theme) var(--m3-easing-theme);
+}
+/* motion-scan: ignore-next-line -- Luna owns this root fade in its own CSS (Sol keeps its copy the same way); a shared rule here could not outrank it for reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  html { transition: none; }
+  [data-palette-dot] { transition: none; }
 }
 :root {
   --primary: #ffffff;

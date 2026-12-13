@@ -138,7 +138,12 @@ const PaletteChip = memo(function PaletteChip({
         {dots.map((color, i) => (
           <span
             key={i}
+            data-palette-dot=""
             className="h-5 w-5 rounded-full border border-secondary/30 m-state"
+            // The dots carry literal hex, not the palette variables, so
+            // index.css morphs them on the same slow theme timing instead
+            // of snapping while the page fades around them (a flip
+            // reorders them).
             style={{ backgroundColor: color }}
           />
         ))}

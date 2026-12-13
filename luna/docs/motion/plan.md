@@ -73,7 +73,7 @@ case that a specific M3 token is needed.
 | `--m3-duration-large` | 400ms | a large container transform |
 | `--m3-duration-direct` | 350ms | direct manipulation that is not a switch |
 | `--m3-duration-switch` | 240ms | switch and segmented indicator |
-| `--m3-duration-theme` | 1500ms | the one global palette fade |
+| `--m3-duration-theme` | 250ms shared; Luna overrides to 1500ms | the palette fade (Luna: the slow root-variable melt in its appearance switcher) |
 
 The JS constants in `shared/ui/motion/index.js` mirror these for the places
 that time an unmount or a Web Animation. Keep them in step.
@@ -92,11 +92,18 @@ that time an unmount or a Web Animation. Keep them in step.
   mounted through the exit by `usePresence`.
 - `m-page-enter`, `m-axis-x`: route and segment changes. Gate them on a
   change, never the initial mount.
-- The root `html` transition: a theme change interpolates the registered
-  `--primary`, `--secondary` and `--accent` variables. `data-no-theme-transition`
-  holds the first paint still; `data-theme-transitioning` keeps each element's
-  own transitions out of the variable fade. This is the only global colour
-  transition, and reduced motion makes it instant.
+- The root `html` transition: in Luna (`luna/web/src/index.css`, as in Sol's
+  own copy) a theme change interpolates the registered `--primary`,
+  `--secondary` and `--accent` variables over the 1.5s `--m3-duration-theme`
+  override, so picking a preset or custom colours in Settings -> Appearance
+  melts the whole page to the new palette. `data-no-theme-transition` holds
+  the first paint still, and reduced motion makes it instant. Apps without
+  the root transition get ThemeContext's 250ms veil instead; the provider
+  detects the root fade and skips the veil so the two never stack. The
+  palette dots carry literal hex, so they morph on the same timing via
+  `[data-palette-dot]` in Luna's CSS. This fade restyles the page per frame
+  by design (measured before in `luna/web/perf/motion/reports/32-theme.md`);
+  it is kept in Luna because the slow change is the point there.
 - `SlidePages`: a multiselector's pages, and only those. It pushes the old
   page out and the new one in on the M3 emphasized curve over the 400ms large
   duration, fully opaque. The switch thumb keeps its 240ms spring: a whole
