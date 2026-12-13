@@ -421,7 +421,17 @@ fn run_identity(
     connect: &ConnectService,
     now: i64,
 ) -> anyhow::Result<identity::Identity> {
-    let identity = identity::load_or_create(&lock(db), now)?;
+    // The backup run follows the same identity rule as every other path: an identity made
+    // under a different account or device is never presented to Connect again.
+    let identity = {
+        let conn = lock(db);
+        identity::load_or_create_for_account(
+            &conn,
+            connect.bound_account_id().as_deref(),
+            connect.bound_device_id().as_deref(),
+            now,
+        )?
+    };
     if connect.is_connect_active()
         && let Err(err) = identity::acknowledge_registration(db, connect, &identity)
     {
