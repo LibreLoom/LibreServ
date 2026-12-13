@@ -2,11 +2,11 @@
   "format": 1,
   "unit": "luna-android",
   "channel": "stable",
-  "version": "0.0.5",
-  "published": "2026-12-11T00:07:23Z",
-  "seq": 2,
-  "prev": "7da120490630797f2e8202f698b127bb0ed301e639d8232e4d8cd07c1f3482cb",
-  "notes": "- fix(luna-android): sign in right after confirming a QR code or pairing link\n",
+  "version": "0.0.6",
+  "published": "2026-12-13T09:26:14Z",
+  "seq": 3,
+  "prev": "f5a70ca8a92f4407a5d1c7a9227c687b02d96d65c1aa43edc52c14dfb89a6df3",
+  "notes": "- fix(luna-mobile): make sole and primary actions solid, not outline\n- fix(luna-mobile): ask only for the permissions this phone is missing\n- fix(luna-mobile): open and close the account picker like the web modal\n- fix(luna-mobile): use the web button styles, no ghost buttons\n- fix(luna-mobile): switch pages immediately instead of after the sidebar closes\n",
   "parts": [
     {
       "name": "apk",
@@ -14,9 +14,9 @@
       "arch": "any",
       "file": "luna-android.apk",
       "size": 7449988,
-      "sha256": "a4bb479e37bd722888dfc8ecd1d5e65879f4640a44f73d090b5e481a038b71f3",
+      "sha256": "b467f824773f9c49f89016b87767030c7ab6add6a1ed92d99ad2fe656f7f23a0",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-android/0.0.5/luna-android.apk"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-android/0.0.6/luna-android.apk"
       ]
     }
   ]
