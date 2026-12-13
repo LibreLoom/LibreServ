@@ -75,6 +75,7 @@ const DIY_STEPS = [
 ];
 
 const PROGRESS_KEY = "luna-connect-onboarding-progress";
+const TOKEN_KEY = "luna-connect-onboarding-token";
 const PUBLIC_ZONE = "luna.servers.libreloom.org";
 
 /** Progress is stored per Luna: a suffixed key once the device or entry is known. */
@@ -123,8 +124,40 @@ function clearProgress(id = "") {
   try {
     localStorage.removeItem(PROGRESS_KEY);
     if (id) localStorage.removeItem(progressStorageKey(id));
+    sessionStorage.removeItem(TOKEN_KEY);
   } catch {
     /* storage unavailable */
+  }
+}
+
+/**
+ * The Done step builds the setup link from the device token, so the token has
+ * to survive a reload in this tab or the link loses its fragment. It lives in
+ * sessionStorage only: it dies with the tab, never reaches localStorage, and
+ * is stamped with the Luna it belongs to so one flow never adopts another's.
+ */
+function saveSessionToken(keyId, token) {
+  try {
+    if (!keyId) return;
+    if (!token) {
+      sessionStorage.removeItem(TOKEN_KEY);
+      return;
+    }
+    sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ keyId, token }));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function loadSessionToken(keyId) {
+  try {
+    if (!keyId) return "";
+    const raw = sessionStorage.getItem(TOKEN_KEY);
+    if (!raw) return "";
+    const saved = JSON.parse(raw);
+    return saved?.keyId === keyId ? String(saved.token || "") : "";
+  } catch {
+    return "";
   }
 }
 
@@ -395,7 +428,8 @@ export default function OnboardingPage() {
   const [nameShake, setNameShake] = useState("");
   const { outerRef, innerRef } = useAnimatedHeight();
 
-  // The device token is never restored from storage — the user re-enters it.
+  // The device token is restored for this tab and this Luna only, so a reload
+  // keeps the setup link's `#token=` fragment. Done clears it.
   const [deviceToken, setDeviceToken] = useState("");
   // Prefill from the signed-in account on first paint when available; later seeding is step-entry only.
   const [email, setEmail] = useState(() => saved.current?.email || me?.email || "");
@@ -464,6 +498,19 @@ export default function OnboardingPage() {
     return null;
   });
   const activeReadiness = devReadinessOverride ?? readiness;
+
+  // Keep the token for this tab, so a reload still fills the setup link's
+  // fragment, and pick it back up for the same Luna only. A half-typed token
+  // is not worth restoring, so only a complete one is saved.
+  const flowKey = entryId || deviceId || resumeDevice || "";
+  useEffect(() => {
+    if (!deviceToken) {
+      const restored = loadSessionToken(flowKey);
+      if (restored) setDeviceToken(restored);
+      return;
+    }
+    if (isValidDeviceToken(deviceToken)) saveSessionToken(flowKey, deviceToken);
+  }, [deviceToken, flowKey]);
 
   const emailVerified = Boolean(me?.email_verified);
 

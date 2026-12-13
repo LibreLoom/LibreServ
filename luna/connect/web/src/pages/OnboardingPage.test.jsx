@@ -81,6 +81,7 @@ describe("OnboardingPage DIY verify", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    sessionStorage.clear();
     authState.isAuthenticated = false;
     authState.me = null;
     register.mockImplementation(async () => ({ email: "me@example.com", email_verified: true, stripe_enabled: authState.stripe }));
@@ -906,6 +907,7 @@ describe("OnboardingPage finish flow", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    sessionStorage.clear();
     authState.isAuthenticated = true;
     authState.me = { email: "owner@example.com", email_verified: true };
     refresh.mockImplementation(async () => authState.me);
