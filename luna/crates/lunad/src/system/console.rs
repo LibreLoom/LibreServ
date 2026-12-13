@@ -213,8 +213,13 @@ pub fn help_lines(snap: &ConsoleSnapshot) -> Vec<String> {
         }
     }
 
-    if !snap.connect_active && let Some(token) = &snap.connect_token {
-        lines.push(format!("  Device token for Luna Connect: {}", console_safe(token)));
+    if !snap.connect_active
+        && let Some(token) = &snap.connect_token
+    {
+        lines.push(format!(
+            "  Device token for Luna Connect: {}",
+            console_safe(token)
+        ));
         lines.push("  Keep this token private.".into());
     }
 
@@ -618,7 +623,6 @@ mod tests {
             connect_active: true,
             connect_token: Some("7K4M-2Q9X-R8N3-6T5W-1PZH".into()),
             problems: vec![],
-            ..Default::default()
         });
         assert!(!text.contains("Device token"));
         assert!(!text.contains("7K4M-2Q9X-R8N3-6T5W-1PZH"));
