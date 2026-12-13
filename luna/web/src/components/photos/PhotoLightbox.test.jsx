@@ -602,6 +602,150 @@ describe("PhotoLightbox swipe navigation", () => {
   });
 });
 
+describe("PhotoLightbox pinch zoom", () => {
+  function stage() {
+    return document.querySelector('[data-slot="photo-lightbox-stage"]');
+  }
+  function currentPane() {
+    return /** @type {HTMLElement} */ (document.querySelector("[data-current-photo]"));
+  }
+  function touch(id, x, y) {
+    return { identifier: id, clientX: x, clientY: y };
+  }
+  function pinch(el, a0, b0, a1, b1) {
+    fireEvent.touchStart(el, {
+      changedTouches: [touch(1, a0[0], a0[1]), touch(2, b0[0], b0[1])],
+    });
+    fireEvent.touchMove(el, {
+      changedTouches: [touch(1, a1[0], a1[1]), touch(2, b1[0], b1[1])],
+    });
+    fireEvent.touchEnd(el, {
+      changedTouches: [touch(1, a1[0], a1[1]), touch(2, b1[0], b1[1])],
+    });
+  }
+  function tap(el, x, y) {
+    fireEvent.touchStart(el, { changedTouches: [touch(1, x, y)] });
+    fireEvent.touchEnd(el, { changedTouches: [touch(1, x, y)] });
+  }
+
+  it("pinches out to zoom anchored on the fingers' midpoint, without navigating", () => {
+    const onIndexChange = vi.fn();
+    renderLightbox({ onIndexChange });
+    // Fingers spread 100px -> 200px around the same midpoint (250, 300).
+    pinch(stage(), [200, 300], [300, 300], [150, 300], [350, 300]);
+    expect(currentPane().style.transform).toContain("scale(2)");
+    expect(currentPane().style.transform).toContain("translate(-250px, -300px)");
+    expect(onIndexChange).not.toHaveBeenCalled();
+  });
+
+  it("pinching in past fit resists, then springs back to fit on release", () => {
+    vi.useFakeTimers();
+    try {
+      renderLightbox();
+      const el = stage();
+      fireEvent.touchStart(el, { changedTouches: [touch(1, 200, 300), touch(2, 400, 300)] });
+      fireEvent.touchMove(el, { changedTouches: [touch(1, 225, 300), touch(2, 325, 300)] });
+      // Half the opening distance: soft scale below 1, not yet sprung back.
+      expect(currentPane().style.transform).toContain("scale(0.825)");
+      fireEvent.touchEnd(el, { changedTouches: [touch(1, 225, 300), touch(2, 325, 300)] });
+      act(() => { vi.advanceTimersByTime(1500); });
+      expect(currentPane().style.transform).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pinching far out settles at the maximum zoom on release", () => {
+    vi.useFakeTimers();
+    try {
+      renderLightbox();
+      pinch(stage(), [200, 300], [300, 300], [-250, 300], [750, 300]);
+      expect(currentPane().style.transform).toContain("scale(5.5)");
+      act(() => { vi.advanceTimersByTime(1500); });
+      expect(currentPane().style.transform).toContain("scale(5)");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("while zoomed, one finger pans the photo instead of swiping to the next", () => {
+    const onIndexChange = vi.fn();
+    renderLightbox({ onIndexChange });
+    const el = stage();
+    pinch(el, [200, 300], [300, 300], [150, 300], [350, 300]);
+    fireEvent.touchStart(el, { changedTouches: [touch(1, 400, 400)] });
+    fireEvent.touchMove(el, { changedTouches: [touch(1, 500, 450)] });
+    fireEvent.touchEnd(el, { changedTouches: [touch(1, 500, 450)] });
+    expect(currentPane().style.transform).toContain("translate(-150px, -250px)");
+    expect(onIndexChange).not.toHaveBeenCalled();
+  });
+
+  it("lifting one finger mid-pinch hands over to a pan on the other finger", () => {
+    const onIndexChange = vi.fn();
+    renderLightbox({ onIndexChange });
+    const el = stage();
+    fireEvent.touchStart(el, { changedTouches: [touch(1, 200, 300), touch(2, 300, 300)] });
+    fireEvent.touchMove(el, { changedTouches: [touch(1, 150, 300), touch(2, 350, 300)] });
+    fireEvent.touchEnd(el, { changedTouches: [touch(2, 350, 300)] });
+    fireEvent.touchMove(el, { changedTouches: [touch(1, 200, 350)] });
+    fireEvent.touchEnd(el, { changedTouches: [touch(1, 200, 350)] });
+    expect(currentPane().style.transform).toContain("translate(-200px, -250px)");
+    expect(onIndexChange).not.toHaveBeenCalled();
+  });
+
+  it("double-tap zooms in at the tap and double-taps back out to fit", () => {
+    vi.useFakeTimers();
+    try {
+      const onIndexChange = vi.fn();
+      renderLightbox({ onIndexChange });
+      const el = stage();
+      tap(el, 400, 300);
+      tap(el, 400, 300);
+      act(() => { vi.advanceTimersByTime(1500); });
+      expect(currentPane().style.transform).toContain("scale(2.5)");
+      tap(el, 400, 300);
+      tap(el, 400, 300);
+      act(() => { vi.advanceTimersByTime(1500); });
+      expect(currentPane().style.transform).toBe("");
+      expect(onIndexChange).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("double-click zooms in at the click for pointer users", () => {
+    vi.useFakeTimers();
+    try {
+      renderLightbox();
+      fireEvent.doubleClick(stage(), { clientX: 400, clientY: 300 });
+      act(() => { vi.advanceTimersByTime(1500); });
+      expect(currentPane().style.transform).toContain("scale(2.5)");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("trackpad pinch (ctrl+wheel) zooms at the cursor; plain wheel does not", () => {
+    renderLightbox();
+    const el = stage();
+    fireEvent.wheel(el, { deltaY: -100, clientX: 512, clientY: 384 });
+    expect(currentPane().style.transform).toBe("");
+    fireEvent.wheel(el, { deltaY: -100, ctrlKey: true, clientX: 512, clientY: 384 });
+    expect(currentPane().style.transform).toMatch(/scale\(1\.22/);
+  });
+
+  it("navigating while zoomed resets to the fitted next photo", () => {
+    const onIndexChange = vi.fn();
+    renderLightbox({ onIndexChange });
+    pinch(stage(), [200, 300], [300, 300], [150, 300], [350, 300]);
+    expect(currentPane().style.transform).toContain("scale(2)");
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(onIndexChange).toHaveBeenCalledWith(1);
+    const panes = /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-zoom-pane]"));
+    for (const pane of panes) expect(pane.style.transform).toBe("");
+  });
+});
+
 describe("PhotoLightbox keys", () => {
   afterEach(() => __resetBodyScrollLockForTests());
 

@@ -6,9 +6,9 @@
 // viewer can land in: a video the browser cannot decode, and an image whose
 // bytes are gone.
 //
-// NOT covered, because the code does not contain it: there is no pinch, wheel
-// or double-click zoom in PhotoLightbox (no wheel/dblclick/pointer handler on
-// the stage; `js:lightbox-zoom` in coverage.json names nothing). See
+// NOT covered: pinch, wheel and double-click zoom now exist in
+// PhotoLightbox, but as a direct pane transform plus a spring settle like
+// the carousel pan — no case here drives a pinch yet. See
 // reports/17-lightbox.md.
 //
 // The fake gallery's photos are tiny inline SVG data URLs, so a case here

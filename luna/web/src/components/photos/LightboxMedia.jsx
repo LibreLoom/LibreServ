@@ -199,6 +199,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           className="absolute inset-0 m-auto max-h-full max-w-full rounded-large-element"
           style={mediaStyle}
           src={src}
+          data-slot="lightbox-media"
           onLoadedData={handleReady}
           onError={() => setFailed(true)}
         />
@@ -211,6 +212,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           }}
           src={thumbFallback ? photo.thumb : src}
           alt={photo.name}
+          data-slot="lightbox-media"
           draggable={false}
           className="absolute inset-0 m-auto max-h-full max-w-full object-contain"
           style={mediaStyle}
