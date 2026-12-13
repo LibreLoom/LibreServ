@@ -10,7 +10,9 @@ code; `cc9923bdb` switched back to one device token. Commits after that
 (`647e968ea` multi-Luna, `6fda5ae77` owner token reveal) added more UI on top of
 the half-restored surfaces.
 
-This is an identification pass only. No product code was changed.
+Status: the audit was applied on 2026-12-13. The resolution section at the end
+records what changed, what was deliberately skipped, and the verification. The
+findings below are kept as the original evidence.
 
 Severity: **High** = broken, dangerous, or contradicts the documented contract.
 **Medium** = visibly sloppy composition or inconsistent behavior.
@@ -422,3 +424,42 @@ with a `surface`/`audience` prop would prevent the next drift.
 7. Rename the API/schema residue (`device-codes`, `code_*`) in one pass.
 8. Delete the aspirational/stale copy: "Staff can show it again", the
    "different Luna" line on the naming step, the retired `cloud_backup` id.
+
+---
+
+## Resolution - 2026-12-13
+
+Applied in `e19edf0c7` (Luna Connect UI + API/schema), `0d28a2ffc` (Luna web),
+and `a710d455a` (quick-start and desktop naming).
+
+### Fixed
+
+All high, medium, and low findings except the three below. The applied set
+includes the token reveal consolidation, one account-level token section, safe
+token actions on load/error, the revoked-state actions, the real Device token
+deep link, the no-token setup state, the onboarding progress and copy cleanup,
+the backups consolidation, the admin confirm/table cleanup, shared inline
+errors, the scrim scanner fix, the API/schema rename with in-place column
+migration, and the quick-start token defaults.
+
+### Deliberately skipped
+
+- **H1** Settings -> Luna Connect hidden until a token exists: left as-is by
+  request. The contract still says it should always show, so this remains a
+  known deviation.
+- **H2** `useDeviceTokenSet` collapsing unknown to false: left as-is by request.
+  The cold-load rail jump and failed-read disappearance remain.
+- **H9** Separate admin hint-labeling pass: skipped by request. The M28 shared
+  reveal merge now labels hints consistently in the merged component, but no
+  separate staff-list pass was made.
+
+### Verification
+
+- `./ci check -r`: 10 passed, 0 failed.
+- Targeted workstream tests passed (Connect and Luna web, including the admin,
+  backups, onboarding, token, and API rename coverage).
+- Full `./ci run -p luna` / connect profiles were not run; they were not
+  authorized.
+- `luna/connect/web` `scan:colors` is clean. `luna/web` still reports the
+  pre-existing `shared/ui/components/ui/CardButton.jsx` surface hits and the
+  `FormBuilder.jsx` shadow; neither was caused by this work.
