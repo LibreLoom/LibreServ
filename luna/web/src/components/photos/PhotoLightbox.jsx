@@ -112,7 +112,9 @@ function softScale(raw) {
 
 /**
  * Clamp (hard, for a resting zoom) or soften (rubber-banded, mid-gesture) a
- * zoom against the media's fitted bounds.
+ * zoom against the media's fitted bounds. A mid-gesture caller has already
+ * softened the scale with `softScale` and its translate is derived from that
+ * same value, so it is kept as given; a resting zoom is clamped to the limits.
  * @param {ZoomState} z
  * @param {MediaBase} base media rect inside the unzoomed pane
  * @param {{ w: number, h: number }} pane pane size (px)
@@ -120,7 +122,7 @@ function softScale(raw) {
  * @returns {ZoomState}
  */
 function resolveZoom(z, base, pane, soft) {
-  const scale = soft ? softScale(z.scale) : Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z.scale));
+  const scale = soft ? z.scale : Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z.scale));
   let x = clampZoomAxis(z.x, scale, base.x, base.w, pane.w);
   let y = clampZoomAxis(z.y, scale, base.y, base.h, pane.h);
   if (soft) {
@@ -1108,6 +1110,10 @@ export default function PhotoLightbox({
       pinchOrigin: { x: 0, y: 0 },
       pinchAnchor: { x: 0, y: 0 },
     };
+    // Both fingers can land in the same touchstart (a fast two-finger
+    // gesture): that is a pinch from the outset, not a swipe on the first
+    // finger waiting for a second event that will never come.
+    if (gestureRef.current.pointers.size >= 2) enterPinch(gestureRef.current);
   }
 
   function onTouchMove(e) {
