@@ -8,7 +8,7 @@ import { Separator } from "./ui/separator.jsx";
 import { HardDrive, Cloud, LogOut, Sun, Moon } from "lucide-react";
 
 const navItems = [
-  { to: "/", label: "Devices", icon: HardDrive },
+  { to: "/", label: "Lunas", icon: HardDrive },
   { to: "/backups", label: "Cloud backups", icon: Cloud },
 ];
 
@@ -80,7 +80,7 @@ export function Layout({ children }) {
           {confirmSignOutAll ? (
             <div className="rounded-large-element border border-border bg-muted px-3 py-3 space-y-2" data-testid="sign-out-everywhere-confirm">
               <p className="text-xs leading-relaxed">
-                This signs this account out on every device. You will need to sign in again everywhere.
+                This signs you out everywhere you are signed in. You will need to sign in again on each phone and computer.
               </p>
               {signOutAllError && (
                 <p className="text-xs text-error" role="alert">{signOutAllError}</p>

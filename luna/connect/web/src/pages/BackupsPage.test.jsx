@@ -107,8 +107,8 @@ describe("BackupsPage", () => {
     expect(screen.getByTestId("backups-gated")).toBeTruthy();
     expect(screen.queryByTestId("backups-files")).toBeNull();
     expect(screen.getByText(/\$8 \/ terabyte \/ month/i)).toBeTruthy();
-    expect(screen.getByText(/\$3 once you store something/i)).toBeTruthy();
-    expect(screen.getByText(/Free up to 3× what you store/i)).toBeTruthy();
+    expect(screen.getByText(/\$3 per Luna, once it stores something/i)).toBeTruthy();
+    expect(screen.getByText(/Free up to 3× what this Luna stores/i)).toBeTruthy();
     expect(screen.queryByText(/average storage/i)).toBeNull();
     expect(screen.getByRole("button", { name: /Add a payment card/i })).toBeTruthy();
     expect(screen.queryByLabelText("Recovery phrase")).toBeNull();
@@ -276,7 +276,7 @@ describe("BackupsPage", () => {
     expect(within(groups[0]).getByText("Current")).toBeTruthy();
     expect(within(groups[1]).getByText("Current")).toBeTruthy();
     expect(within(groups[2]).getByText("Earlier setup")).toBeTruthy();
-    expect(within(groups[3]).getByText("Unlinked")).toBeTruthy();
+    expect(within(groups[3]).getByText("Disconnected")).toBeTruthy();
     expect(within(groups[1]).getByText("12 MB")).toBeTruthy();
     expect(within(groups[3]).getByText("0 B")).toBeTruthy();
     // The live Luna is chosen even though an unlinked identity is served first,
@@ -387,7 +387,7 @@ describe("BackupsPage", () => {
     expect(within(group).getByText("Stored")).toBeTruthy();
     expect(within(group).getByText("3.4 GB")).toBeTruthy();
     expect(within(group).getByText("Last backup")).toBeTruthy();
-    expect(within(group).queryByText("Unlinked")).toBeNull();
+    expect(within(group).queryByText("Disconnected")).toBeNull();
   });
 
   it("shows the browser after a successful unlock, and Lock goes back", async () => {
@@ -568,7 +568,7 @@ describe("BackupsPage", () => {
     fireEvent.click(within(old).getByRole("button", { name: "Delete backups" }));
 
     await waitFor(() =>
-      expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent("These backups are deleted."),
+      expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent(/are deleted\./),
     );
     expect(reloadLunas).toHaveBeenCalled();
     // The deleted identity is no longer chosen or unlocked, so the live Luna is back.
@@ -593,7 +593,7 @@ describe("BackupsPage", () => {
     fireEvent.click(within(group).getByRole("button", { name: "Delete backups" }));
 
     await waitFor(() =>
-      expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent("These backups are deleted."),
+      expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent(/are deleted\./),
     );
     expect(reloadLunas).toHaveBeenCalled();
     expect(within(group).queryByTestId("backup-delete-form")).toBeNull();
@@ -617,7 +617,7 @@ describe("BackupsPage", () => {
     fireEvent.change(within(first).getByLabelText("Luna Connect password"), { target: { value: "secret" } });
     fireEvent.click(within(first).getByRole("button", { name: "Delete backups" }));
     await waitFor(() =>
-      expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent("These backups are deleted."),
+      expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent(/are deleted\./),
     );
 
     const second = screen.getByTestId("backup-group-l4");
@@ -845,7 +845,7 @@ describe("BackupsPage opened from a Past Lunas link", () => {
     expect(listLunas).toHaveBeenCalledTimes(2);
     // A calm, inline confirmation; the total is a month-to-date average, so it
     // stays as it was until a later sample begins to lower it.
-    expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent("These backups are deleted.");
+    expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent(/are deleted\./);
     expect(screen.getByTestId("backup-monthly-cost")).toHaveTextContent("$3.50");
     expect(screen.getByTestId("backup-group-l1")).toBeTruthy();
   });
@@ -866,6 +866,6 @@ describe("BackupsPage opened from a Past Lunas link", () => {
 
     await waitFor(() => expect(screen.queryByTestId("backup-group-l3")).toBeNull());
     expect(screen.queryByTestId("backups-files")).toBeNull();
-    expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent("These backups are deleted.");
+    expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent(/are deleted\./);
   });
 });

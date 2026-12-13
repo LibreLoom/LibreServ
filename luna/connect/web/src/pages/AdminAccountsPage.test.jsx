@@ -181,7 +181,9 @@ describe("AdminAccountsPage", () => {
     expect(selector.value).toBe("entry_1");
     fireEvent.change(screen.getByLabelText(/Amount \(USD\)/i), { target: { value: "5.00" } });
     fireEvent.change(screen.getByLabelText(/Reason/i), { target: { value: "Billed twice" } });
-    fireEvent.click(screen.getByRole("button", { name: /Add credit/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Review credit/i }));
+    expect(await screen.findByText(/Add \$5\.00 in credit to/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Add \$5\.00 credit to/i }));
 
     await waitFor(() => {
       expect(adminApiMock).toHaveBeenCalledWith("/admin/accounts/acct_1/credits", {

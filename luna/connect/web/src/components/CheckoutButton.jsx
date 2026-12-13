@@ -12,6 +12,7 @@ import { Button } from "./ui/button.jsx";
  *   kind: import("../billing/checkout.js").CheckoutKind,
  *   returnTo: import("../billing/checkout.js").CheckoutReturn,
  *   entryId?: string,
+ *   context?: { add?: boolean, resumeDevice?: string, deviceId?: string },
  *   children: import("react").ReactNode,
  *   onDone?: (kind: string, extra?: any) => unknown,
  *   onError?: (err: Error & { data?: any }) => unknown,
@@ -19,7 +20,7 @@ import { Button } from "./ui/button.jsx";
  *   className?: string,
  * }} props
  */
-export function CheckoutButton({ kind, returnTo, entryId, children, onDone, onError, loading = false, className = "w-full" }) {
+export function CheckoutButton({ kind, returnTo, entryId, context, children, onDone, onError, loading = false, className = "w-full" }) {
   const [busy, setBusy] = useState(false);
   return (
     <Button
@@ -31,7 +32,7 @@ export function CheckoutButton({ kind, returnTo, entryId, children, onDone, onEr
       onClick={async () => {
         setBusy(true);
         try {
-          const res = await startCheckout(kind, returnTo, entryId);
+          const res = await startCheckout(kind, returnTo, entryId, context);
           if (res.done) {
             setBusy(false);
             await onDone?.(kind, res);

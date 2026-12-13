@@ -38,7 +38,7 @@ function orderedLunas(lunas) {
 }
 
 /** Von Restorff — current cost stands out from pricing details. */
-function MonthlyCostHighlight({ amount, creditCents = 0 }) {
+function MonthlyCostHighlight({ amount, creditCents = 0, lunaLabel = "" }) {
   const formatted = Number(amount || 0).toFixed(2);
   const credit = Number(creditCents || 0);
   return (
@@ -48,7 +48,7 @@ function MonthlyCostHighlight({ amount, creditCents = 0 }) {
       data-testid="backup-monthly-cost"
     >
       <p id="backup-cost-heading" className="font-mono text-xs">
-        This month
+        This month{lunaLabel ? ` for ${lunaLabel}` : ""}
       </p>
       <p className="font-mono text-3xl mt-1">${formatted}</p>
       <p className="text-sm mt-2">Estimated from your average storage so far, before tax.</p>
@@ -159,7 +159,7 @@ function BackupFilesCard({ me, paying, lunas, focusLunaId, reloadLunas, onNotice
       // A lost answer can hide a delete that already happened: 404 means they are gone.
       if (err?.status !== 404) throw err;
     }
-    onNotice("These backups are deleted.");
+    onNotice(`Backups for ${(lunas || []).find((luna) => luna.luna_id === id)?.name || "this Luna"} are deleted.`);
     // A decrypted list in memory belongs to the identity just deleted.
     setUnlocked((current) => (current?.lunaId === id ? null : current));
     onChoose((current) => (current === id ? "" : current));
@@ -171,7 +171,7 @@ function BackupFilesCard({ me, paying, lunas, focusLunaId, reloadLunas, onNotice
   let body = null;
 
   if (lunas) {
-    const shareCard = lunaId ? <ShareLinksCard key={lunaId} lunaId={lunaId} /> : null;
+    const shareCard = lunaId ? <ShareLinksCard key={lunaId} lunaId={lunaId} purgeAfter={Number(me?.backup_purge_after || 0)} /> : null;
     const shownFiles = backups ? (
       <div className="space-y-4">
         {shareCard}
@@ -259,7 +259,7 @@ function billingPaying(source) {
 }
 
 /** One Luna's billing card. With no entry it is the legacy account card. */
-function EntryBillingCard({ source, entryId = "", perLuna = false, paired, hasBackups, onRefresh, error = "", onExternalError }) {
+function EntryBillingCard({ source, entryId = "", perLuna = false, lunaLabel = "this Luna", paired, hasBackups, onRefresh, error = "", onExternalError }) {
   const [busy, setBusy] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [localError, setLocalError] = useState("");
@@ -269,6 +269,8 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, paired, hasBa
     if (onExternalError) onExternalError(message || "");
   };
   const shownError = localError || error;
+  const possessive = lunaLabel === "this Luna" ? "this Luna's" : `${lunaLabel}'s`;
+  const nothingStored = Number(source?.stored_bytes || 0) === 0 && !hasBackups;
   const purgeAfter = Number(source?.backup_purge_after || 0);
   const daysLeft = daysUntil(purgeAfter);
   const purging = purgeAfter > 0;
@@ -340,9 +342,9 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, paired, hasBa
         </CardHeader>
         <CardContent className="space-y-5">
           <p className="text-sm leading-relaxed">
-            Stripe charges this month so far to your card within about an hour. You can turn payment back on in about 10 minutes.
+            Stripe charges this month so far to your card within about an hour. Copies for {lunaLabel} are being deleted now, and you can turn payment back on in about 10 minutes.
           </p>
-          {shownError && <p className="text-sm text-error">{shownError}</p>}
+          {shownError && <p className="text-sm text-error" role="alert">{shownError}</p>}
         </CardContent>
       </Card>
     );
@@ -359,9 +361,11 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, paired, hasBa
         </CardHeader>
         <CardContent className="space-y-5">
           <p className="text-sm leading-relaxed">
-            {daysLeft === 0
-              ? "We're deleting your cloud copies now."
-              : `We still have your cloud copies for ${daysLeft === 1 ? "1 more day" : `${daysLeft} more days`}. ${paymentFailed ? "Pay the bill to keep them" : "Add a card to keep them"}, or download anything you need before they are gone.`}
+            {nothingStored
+              ? `No cloud backups are stored for ${lunaLabel}, so nothing needs downloading.`
+              : daysLeft === 0
+                ? `We're deleting ${possessive} cloud copies now.`
+                : `We still have the cloud copies for ${lunaLabel} for ${daysLeft === 1 ? "1 more day" : `${daysLeft} more days`}. ${paymentFailed ? "Pay the bill to keep them" : `Add a card for ${lunaLabel} to keep them`}, or download anything you need before they are gone.`}
           </p>
           <Separator />
           <section className="space-y-3" aria-labelledby="backup-reactivate-heading">
@@ -377,7 +381,24 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, paired, hasBa
               </>
             )}
           </section>
-          {shownError && <p className="text-sm text-error">{shownError}</p>}
+          {shownError && <p className="text-sm text-error" role="alert">{shownError}</p>}
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (paymentFailed && !purging) {
+    return (
+      <Card className="animate-fade-in-up" data-testid={`backups-pastdue${suffix}`}>
+        <CardHeader>
+          <CardTitle>Payment didn&apos;t go through</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <p className="text-sm leading-relaxed">
+            The last cloud backup payment for {lunaLabel} didn&apos;t go through.
+          </p>
+          {updateCard}
+          {shownError && <p className="text-sm text-error" role="alert">{shownError}</p>}
         </CardContent>
       </Card>
     );
@@ -391,12 +412,12 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, paired, hasBa
         </CardHeader>
         <CardContent className="space-y-5">
           <p className="text-sm leading-relaxed">
-            Add a payment card so we can store a cloud backup of your files off-site.
+            Add a payment card for {lunaLabel} so we can store a cloud backup of your files off-site.
           </p>
           <BackupPricingTable />
           <Separator />
           {addCard}
-          {shownError && <p className="text-sm text-error">{shownError}</p>}
+          {shownError && <p className="text-sm text-error" role="alert">{shownError}</p>}
         </CardContent>
       </Card>
     );
@@ -430,7 +451,7 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, paired, hasBa
           perLuna={perLuna}
           testIdSuffix={suffix}
         />
-        {shownError && <p className="text-sm text-error">{shownError}</p>}
+        {shownError && <p className="text-sm text-error" role="alert">{shownError}</p>}
       </CardContent>
     </Card>
   );
@@ -461,18 +482,28 @@ function entryGroupsFor(me, lunas) {
   }));
   const known = new Set(entries.map((entry) => entry.entry_id).filter(Boolean));
   const entryless = (lunas || []).filter((luna) => !luna.entry_id || !known.has(luna.entry_id));
-  if (entryless.length) {
-    groups.push({ key: "entryless", entry: null, identities: entryless });
+  // One section per entry-less identity: lumping past Lunas under the first
+  // identity name would attribute one Luna backups to another.
+  for (const luna of entryless) {
+    groups.push({ key: `identity-${luna.luna_id}`, entry: null, identities: [luna] });
   }
   return groups;
 }
 
-function entryGroupTitle(group) {
+function entryGroupTitle(group, index = 0) {
   const { entry, identities } = group;
-  if (!entry) return identities[0]?.name || "Luna";
+  if (!entry) return identities[0]?.name || `Luna ${index + 1}`;
   if (entry.name) return entry.name;
   if (entry.hostname) return entry.hostname.split(".")[0] || entry.hostname;
-  return identities[0]?.name || "Luna";
+  return identities[0]?.name || `Luna ${index + 1}`;
+}
+
+/** Short label naming one Luna entry in billing copy. */
+function entryLabel(entry) {
+  if (!entry) return "this Luna";
+  if (entry.name) return entry.name;
+  if (entry.hostname) return entry.hostname.split(".")[0] || entry.hostname;
+  return "this Luna";
 }
 
 /**
@@ -491,7 +522,8 @@ function GroupedBackups({ groups, focusLunaId, reloadLunas, onNotice, paired, on
     || allIdentities[0]
     || null;
   const lunaId = chosen?.luna_id || "";
-  const source = useMemo(() => (lunaId ? accountSource(lunaId) : null), [lunaId]);
+  const chosenGroup = groups.find((group) => group.identities.some((luna) => luna.luna_id === lunaId));
+  const source = lunaId ? accountSource(lunaId) : null;
   const backups = unlocked && unlocked.lunaId === lunaId ? unlocked.backups : null;
 
   function choose(id) {
@@ -511,13 +543,15 @@ function GroupedBackups({ groups, focusLunaId, reloadLunas, onNotice, paired, on
     } catch (err) {
       if (err?.status !== 404) throw err;
     }
-    onNotice("These backups are deleted.");
+    onNotice(`Backups for ${allIdentities.find((luna) => luna.luna_id === id)?.name || "this Luna"} are deleted.`);
     setUnlocked((current) => (current?.lunaId === id ? null : current));
     setChosenId((current) => (current === id ? "" : current));
     await reloadLunas();
   }
 
-  const shareCard = lunaId ? <ShareLinksCard key={lunaId} lunaId={lunaId} /> : null;
+  const shareCard = lunaId ? (
+    <ShareLinksCard key={lunaId} lunaId={lunaId} purgeAfter={Number(chosenGroup?.entry?.backup_purge_after || 0)} />
+  ) : null;
   const shownFiles = backups ? (
     <div className="space-y-4">
       {shareCard}
@@ -545,16 +579,18 @@ function GroupedBackups({ groups, focusLunaId, reloadLunas, onNotice, paired, on
 
   return (
     <div className="space-y-6">
-      {groups.map((group) => {
+      {groups.map((group, groupIndex) => {
         const { entry, identities } = group;
         const sourceForEntry = entry ? entryBillingSource(entry) : null;
         const paying = entry ? billingPaying(sourceForEntry) : false;
-        const groupHasBackups = identities.some((luna) => Number(luna.last_backup_at || 0) > 0);
+        const groupHasBackups = identities.some(
+          (luna) => Number(luna.last_backup_at || 0) > 0 || Number(luna.size || 0) > 0,
+        );
         return (
           <section key={group.key} data-testid={`backup-entry-group-${group.key}`} className="space-y-4">
             <div>
-              <h2 className="font-mono text-xl">{entryGroupTitle(group)}</h2>
-              {entry?.hostname && entry.name ? (
+              <h2 className="font-mono text-xl">{entryGroupTitle(group, groupIndex)}</h2>
+              {entry?.hostname ? (
                 <p className="font-mono text-sm text-muted-foreground break-all">{entry.hostname}</p>
               ) : null}
             </div>
@@ -563,6 +599,7 @@ function GroupedBackups({ groups, focusLunaId, reloadLunas, onNotice, paired, on
                 source={sourceForEntry}
                 entryId={entry.entry_id || ""}
                 perLuna
+                lunaLabel={entryLabel(entry)}
                 paired={paired || Boolean(entry.device_id)}
                 hasBackups={groupHasBackups}
                 onRefresh={onRefresh}
@@ -574,7 +611,7 @@ function GroupedBackups({ groups, focusLunaId, reloadLunas, onNotice, paired, on
               <Card className="animate-fade-in-up" data-testid={`backups-files-${group.key}`}>
                 <CardContent className="space-y-4 pt-6">
                   {paying ? (
-                    <MonthlyCostHighlight amount={sourceForEntry.estimated_month} creditCents={sourceForEntry.credit_balance_cents} />
+                    <MonthlyCostHighlight amount={sourceForEntry.estimated_month} creditCents={sourceForEntry.credit_balance_cents} lunaLabel={entryLabel(entry)} />
                   ) : null}
                   {paying ? (
                     <p className="text-sm leading-relaxed">
@@ -626,6 +663,16 @@ export function BackupsTab({ me, lunas, paired, onRefresh, reloadLunas, setError
     const stepUpCard = hasBackups && gate.ready && !gate.steppedUp ? <StepUpCard stepUp={gate} /> : null;
     return (
       <div className="space-y-6">
+        {error ? (
+          <p className="text-sm text-error" role="alert">
+            {error}
+          </p>
+        ) : null}
+        {lunas === null ? (
+          <p className="text-sm text-muted-foreground" role="status">
+            Loading your backups…
+          </p>
+        ) : null}
         {notice ? (
           <p className="text-sm" role="status" data-testid="backup-delete-notice">
             {notice}

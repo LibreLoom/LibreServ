@@ -98,7 +98,7 @@ export default function ResetPasswordPage() {
                 <MailCheck className="h-7 w-7 text-success" />
               </div>
               <p className="text-sm leading-relaxed">
-                Your password is changed. Sign in with your new password.
+                Your password is changed, and you are signed out everywhere. Sign in with your new password.
               </p>
               <Button
                 className="w-full"
@@ -142,6 +142,9 @@ export default function ResetPasswordPage() {
                 <KeyRound className="h-4 w-4" />
                 Set new password
               </Button>
+              <p className="text-center text-xs text-muted-foreground leading-relaxed">
+                This signs this account out everywhere.
+              </p>
               <p className="text-center text-sm text-muted-foreground">
                 <Link to="/login" className="font-mono text-foreground underline-offset-4 hover:underline">Back to sign in</Link>
               </p>

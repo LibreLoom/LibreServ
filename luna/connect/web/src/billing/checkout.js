@@ -26,15 +26,45 @@ export const LINK_MANAGE_URL = "https://app.link.com";
  * @param {string} [entryId]
  * @returns {Promise<{ done?: boolean, checkout_url?: string, entry_id?: string, device_id?: string, device_token?: string }>}
  */
-export async function startCheckout(kind, returnTo, entryId) {
+/**
+ * Where startCheckout leaves which-Luna context while the browser is away at
+ * Stripe. The return address Stripe sends the browser to carries only the
+ * session id, so add/resume context would otherwise be lost on return and the
+ * person could land on another Luna setup.
+ */
+export const CHECKOUT_CONTEXT_KEY = "luna-connect-checkout-context";
+
+export async function startCheckout(kind, returnTo, entryId, context) {
   const body = { kind, return_to: returnTo };
   if (entryId) body.entry_id = entryId;
   const res = await api("/api/v1/billing/checkout", {
     method: "POST",
     body: JSON.stringify(body),
   });
-  if (res?.checkout_url) window.location.assign(res.checkout_url);
+  if (res?.checkout_url) {
+    try {
+      sessionStorage.setItem(
+        CHECKOUT_CONTEXT_KEY,
+        JSON.stringify({ ...(context || {}), kind, entry_id: entryId || res.entry_id || "" }),
+      );
+    } catch {
+      /* storage unavailable: the return still resolves its Luna from the account */
+    }
+    window.location.assign(res.checkout_url);
+  }
   return res || {};
+}
+
+/** Reads and clears the context startCheckout left, or null when there is none. */
+export function takeCheckoutContext() {
+  try {
+    const raw = sessionStorage.getItem(CHECKOUT_CONTEXT_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(CHECKOUT_CONTEXT_KEY);
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
 }
 
 const RETRY_MS = 3000;
@@ -62,6 +92,7 @@ export function useCheckoutReturn(onDone) {
   useEffect(() => {
     if (!sessionId || handled.current === sessionId) return undefined;
     handled.current = sessionId;
+    takeCheckoutContext();
     let stopped = false;
     let timer;
     setStatus("checking");

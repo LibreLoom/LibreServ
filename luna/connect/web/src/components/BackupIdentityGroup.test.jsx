@@ -24,7 +24,7 @@ function renderGroup(luna, { forceOpen = false, onDelete } = {}) {
 }
 
 const DELETE_WARNING =
-  "This deletes every backup in this group, its files and its share links. It cannot be undone.";
+  "This deletes every backup for Home, including their share links. It cannot be undone.";
 
 describe("BackupIdentityGroup", () => {
   beforeEach(() => {
@@ -87,7 +87,7 @@ describe("BackupIdentityGroup", () => {
     const group = screen.getByTestId("backup-group-l1");
     const toggle = within(group).getByRole("button", { name: /Home/ });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    const status = within(group).getByText("Unlinked");
+    const status = within(group).getByText("Disconnected");
     expect(status.className).toContain("border-border");
     expect(within(group).getByText(/no longer linked to this account/)).toBeTruthy();
     fireEvent.click(toggle);
@@ -97,7 +97,7 @@ describe("BackupIdentityGroup", () => {
   it("shows when an unlinked identity was unlinked", () => {
     renderGroup({ ...CURRENT, linked: false, unlinked_at: UNLINKED_AT });
     const group = screen.getByTestId("backup-group-l1");
-    expect(within(group).getAllByText("Unlinked")).toHaveLength(2);
+    expect(within(group).getAllByText("Disconnected")).toHaveLength(2);
     expect(within(group).getByText(formatWhen(UNLINKED_AT))).toBeTruthy();
   });
 

@@ -28,6 +28,7 @@ vi.mock("../api.js", () => ({
 
 vi.mock("../context/AuthContext.jsx", () => ({
   useAuth: () => ({
+    ready: true,
     isAuthenticated: authState.isAuthenticated,
     register,
     login,
@@ -792,7 +793,7 @@ describe("OnboardingPage DIY verify", () => {
     expect(screen.getByRole("button", { name: /Pair Luna/i })).toBeEnabled();
   });
 
-  it("stops polling and points a closed window back to the Devices page", async () => {
+  it("stops polling and points a closed window back to the Lunas page", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       let polls = 0;
@@ -809,7 +810,7 @@ describe("OnboardingPage DIY verify", () => {
       fireEvent.click(screen.getByRole("button", { name: /Pair Luna/i }));
 
       expect(await screen.findByText(
-        "Pairing closed. Open pairing again from the Devices page.",
+        "Pairing closed. Open pairing again from the Lunas page.",
       )).toBeTruthy();
       expect(screen.queryByText(/Check the device token/)).toBeNull();
       expect(screen.getByRole("button", { name: /Pair Luna/i })).toBeEnabled();
@@ -948,7 +949,7 @@ describe("OnboardingPage finish flow", () => {
 
     expect(await screen.findByRole("heading", { name: /You're connected/i })).toBeTruthy();
     expect(screen.getByText(/Luna is linked to your account/i)).toBeTruthy();
-    expect(screen.getByText(/Open this link to finish setup on Luna\./i)).toBeTruthy();
+    expect(screen.getByText(/Open this link to create your Admin account on Luna and finish setup there\./i)).toBeTruthy();
     const lunaLink = await screen.findByRole("link", {
       name: "kitchen.luna.servers.libreloom.org",
     });
@@ -1049,8 +1050,8 @@ describe("OnboardingPage finish flow", () => {
     await advanceToBackupStep();
     fireEvent.click(screen.getByRole("button", { name: /^Skip for now$/i }));
 
-    expect(await screen.findByRole("heading", { name: /Provisioning your address\.\.\./i })).toBeTruthy();
-    expect(screen.getByText(/Cloudflare is provisioning the address for this Luna/i)).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /Setting up your address\.\.\./i })).toBeTruthy();
+    expect(screen.getByText(/We are setting up the address for this Luna/i)).toBeTruthy();
     expect(screen.getByText(/\.luna\.servers\.libreloom\.org/)).toBeTruthy();
   });
 
@@ -1133,7 +1134,7 @@ describe("OnboardingPage finish flow", () => {
     await vi.advanceTimersByTimeAsync(5000);
 
     expect(await screen.findByRole("heading", { name: /You're connected/i })).toBeTruthy();
-    expect(screen.getByText(/Open this link to finish setup on Luna\./i)).toBeTruthy();
+    expect(screen.getByText(/Open this link to create your Admin account on Luna and finish setup there\./i)).toBeTruthy();
     expect(
       (await screen.findByRole("link", { name: "kitchen.luna.servers.libreloom.org" }))
         .getAttribute("href"),

@@ -53,20 +53,15 @@ describe("LunaPage one Luna", () => {
 
   it("sends owners without a Luna to official or bring-your-own setup", async () => {
     mount();
-    expect(await screen.findByRole("heading", { name: "Devices" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Devices" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Lunas" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Lunas" })).toBeTruthy();
     expect(await screen.findByText(/No Luna paired yet/i)).toBeTruthy();
     expect(screen.getByRole("heading", { name: /My Luna/i })).toBeTruthy();
     expect(screen.getByRole("link", { name: /Start setup/i }).getAttribute("href")).toBe("/onboarding");
     expect(screen.getByRole("link", { name: /I installed Luna myself/i }).getAttribute("href")).toBe(
       "/diyonboarding",
     );
-    expect(screen.getByRole("link", { name: "Set up another Luna" }).getAttribute("href")).toBe(
-      "/onboarding?add=1",
-    );
-    expect(screen.getByRole("link", { name: "Add a Luna I installed myself" }).getAttribute("href")).toBe(
-      "/diyonboarding?add=1",
-    );
+    expect(screen.queryByTestId("add-a-luna")).toBeNull();
     expect(screen.queryByRole("button", { name: /Get a new device token/i })).toBeNull();
     expect(screen.queryByText(/Your Lunas/i)).toBeNull();
     expect(screen.queryByText(/Connect another Luna/i)).toBeNull();
@@ -152,7 +147,7 @@ describe("LunaPage one Luna", () => {
       devices: [boundDevice({ hostname: null, online: false })],
     });
     mount();
-    expect(await screen.findByText(/You still have setup to finish/i)).toBeTruthy();
+    expect(await screen.findByText(/Finish setup for Luna 1\./i)).toBeTruthy();
     expect(screen.getByRole("link", { name: /Resume setup/i }).getAttribute("href")).toBe(
       "/onboarding?add=1&resume_device=dev_1",
     );
@@ -344,7 +339,8 @@ describe("LunaPage one Luna", () => {
     mount();
 
     const section = await screen.findByTestId("luna-device-token");
-    expect(within(section).getByText("Hint …1PZH")).toBeTruthy();
+    expect(within(section).getByText("Device token hint")).toBeTruthy();
+    expect(within(section).getByText("…1PZH")).toBeTruthy();
     expect(within(section).getByText(/Only a hint was saved here/)).toBeTruthy();
     expect(within(section).queryByRole("button", { name: /Show token/i })).toBeNull();
     expect(api.mock.calls.some(([path]) => String(path).includes("/reveal"))).toBe(false);
@@ -382,7 +378,7 @@ describe("LunaPage one Luna", () => {
     const confirm = screen.getByTestId("luna-disconnect-confirm");
     expect(within(confirm).getByText(/deletes this Luna's cloud backups right away/i)).toBeTruthy();
     expect(within(confirm).getByRole("button", { name: "Disconnect and keep backups" })).toBeTruthy();
-    fireEvent.click(within(confirm).getByRole("button", { name: "Disconnect and cancel billing" }));
+    fireEvent.click(within(confirm).getByRole("button", { name: "Disconnect and turn off payment" }));
 
     await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/devices/dev_1", {
       method: "DELETE",

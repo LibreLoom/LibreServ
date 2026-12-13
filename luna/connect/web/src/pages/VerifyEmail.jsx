@@ -97,14 +97,14 @@ export default function VerifyEmail() {
                 ? "Go back to the page where you asked to view or share backups. It updates on its own."
                 : fromOnboarding
                   ? "Your email address is confirmed. Go back to finish setting up Luna."
-                  : "Your email address is confirmed. You can use Luna Connect now."}
+                  : "Your email address is confirmed. Sign in to continue."}
             </p>
             <Button
               size="lg"
               className="mt-2"
               onClick={() => navigate(stepUp ? "/backups" : fromOnboarding ? "/onboarding" : "/", { replace: true })}
             >
-              {stepUp ? "Back to backups" : fromOnboarding ? "Back to setup" : "Go to Luna Connect"}
+              {stepUp ? "Back to backups" : fromOnboarding ? "Back to setup" : "Sign in to continue"}
             </Button>
           </div>
         )}

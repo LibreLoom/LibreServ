@@ -31,7 +31,7 @@ function statusOf(luna) {
   // before_reset marks a backup identity that is not the newest one for its
   // device: a factory reset or a restore both start a new identity.
   if (luna.before_reset) return { label: "Earlier setup", variant: "warning" };
-  if (!luna.linked) return { label: "Unlinked", variant: "outline" };
+  if (!luna.linked) return { label: "Disconnected", variant: "outline" };
   return { label: "Current", variant: "success" };
 }
 
@@ -146,12 +146,12 @@ export function BackupIdentityGroup({ luna, forceOpen = false, onDelete, childre
         <div className="space-y-2 px-6 pb-4">
           {unlinkedAt > 0 ? (
             <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-              <span className="text-muted-foreground">Unlinked</span>
+              <span className="text-muted-foreground">Disconnected</span>
               <span className="font-mono text-sm">{formatWhen(unlinkedAt)}</span>
             </p>
           ) : null}
           <p className="rounded-large-element border border-warning/30 bg-warning/20 px-4 py-3 text-sm leading-relaxed text-foreground">
-            These files are from a Luna that is no longer linked to this account. Your cloud copies stay while payment is on.
+            These files are from {name}, which is no longer linked. {name} copies stay only while payment for {name} is on.
           </p>
         </div>
       ) : null}
@@ -174,8 +174,15 @@ export function BackupIdentityGroup({ luna, forceOpen = false, onDelete, childre
                     Delete these backups?
                   </h4>
                   <p id={warningId} className="text-sm leading-relaxed">
-                    This deletes every backup in this group, its files and its share links. It cannot be undone.
+                    {luna.before_reset
+                      ? `This deletes the earlier backups for ${name}, including their share links. The current backups for ${name} stay, and payment for ${name} stays on.`
+                      : `This deletes every backup for ${name}, including their share links. It cannot be undone.`}
                   </p>
+                  {luna.before_reset ? (
+                    <p className="text-sm leading-relaxed">
+                      This month is still billed on average storage so far, so the amount does not drop right away.
+                    </p>
+                  ) : null}
                   <div>
                     <label htmlFor={passwordId} className="mb-1.5 block text-sm">
                       Luna Connect password

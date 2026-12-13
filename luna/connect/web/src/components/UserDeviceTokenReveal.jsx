@@ -49,7 +49,7 @@ export default function UserDeviceTokenReveal({ deviceId, hint = "", canReveal =
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      /* clipboard may be blocked; the token is still on screen */
+      setError("Copy did not work. Select the token and copy it yourself.");
     }
   }
 
@@ -59,18 +59,21 @@ export default function UserDeviceTokenReveal({ deviceId, hint = "", canReveal =
     setError("");
   }
 
-  const saved = token || (canReveal ? hint || "Saved" : hint ? `Hint ${hint}` : "Not saved");
+  // A hint is never the token itself: label it as a hint wherever it shows,
+  // so nobody copies the last characters onto a new Luna by mistake.
+  const valueLabel = !token && hint ? "Device token hint" : "Device token";
+  const saved = token || (hint ? hint : canReveal ? "No hint is saved here. Use Show token to see the full token." : "No token or hint is saved here.");
   return (
     <div
       className="rounded-large-element bg-muted border border-border px-4 py-4 space-y-3"
       data-testid="luna-device-token"
     >
       <div className="space-y-1">
-        <p className="font-mono text-sm">Device token</p>
+        <p className="font-mono text-sm">{valueLabel}</p>
         <p className="font-mono text-sm break-all">{saved}</p>
         {!token && !canReveal ? (
           <p className="text-sm text-muted-foreground">
-            Only a hint was saved here. Find the full token on Luna in{" "}
+            {hint ? "Only a hint was saved here. " : null}Find the full token on Luna in{" "}
             <PathTrail steps={["Settings", "About", "Advanced", "Device token"]} />.
           </p>
         ) : null}
