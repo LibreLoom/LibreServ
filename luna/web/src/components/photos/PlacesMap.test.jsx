@@ -3,13 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import PlacesMap, { PlacePopupContent } from "./PlacesMap.jsx";
 
-const mocks = vi.hoisted(() => ({ closePopup: vi.fn() }));
+const mocks = vi.hoisted(() => ({ closePopup: vi.fn(), fitBounds: vi.fn() }));
 
 vi.mock("react-leaflet", () => {
   const mapStub = {
     closePopup: mocks.closePopup,
     setView: () => {},
-    fitBounds: () => {},
+    fitBounds: mocks.fitBounds,
     invalidateSize: () => {},
     getContainer: () => {
       const el = document.createElement("div");
@@ -135,6 +135,26 @@ describe("PlacesMap", () => {
     expect(card?.className).toMatch(/\bflex-1\b/);
     expect(card?.className).toMatch(/\bmin-h-0\b/);
     expect(card?.className).not.toMatch(/70vh/);
+  });
+
+  it("fits the first view without animating, so no zoom repaint lands on the page slide", () => {
+    mocks.fitBounds.mockClear();
+    render(
+      <PlacesMap
+        places={[
+          { key: "a", label: "A", count: 1, lat: 1, lon: 2 },
+          { key: "b", label: "B", count: 1, lat: 3, lon: 4 },
+        ]}
+        onSelect={vi.fn()}
+      />,
+    );
+    expect(mocks.fitBounds).toHaveBeenCalledWith(
+      [
+        [1, 2],
+        [3, 4],
+      ],
+      expect.objectContaining({ animate: false }),
+    );
   });
 
   it("configures TileLayer with strict-origin-when-cross-origin referrerPolicy", () => {

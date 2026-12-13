@@ -722,11 +722,16 @@ export default function PhotosPage() {
       (!isAdmin && drivesEmpty),
   });
 
-  // Get album names only after the Library has stopped scrolling. Places
-  // requests its code and coordinates when the user opens the map.
+  // Get album names only after the Library has stopped scrolling. The
+  // Places code (Leaflet) preloads the same way, so opening the map does
+  // not pay its download and parse inside the page slide; the places
+  // themselves still load when the user opens the map.
   useEffect(() => {
     if (activeSegment !== "library" || /** @type {any} */ (navigator).connection?.saveData) return undefined;
-    return whenIdleAndStill(() => { queryClient.prefetchQuery(albumsQuery); });
+    return whenIdleAndStill(() => {
+      queryClient.prefetchQuery(albumsQuery);
+      PlacesMap.preload().catch(() => {});
+    });
   }, [activeSegment, queryClient]);
 
   // Toolbar / filter sheet dates -> unix range. A day click sets a single-day
@@ -1665,17 +1670,49 @@ export default function PhotosPage() {
   // The map page fills the window (fixed-height Page). Leaving it, the page
   // keeps that layout until the map has slid out: resizing the leaving map
   // makes it drop and redraw its tiles mid-slide.
-  const [mapPage, setMapPage] = useState({ key: pageKey, map: placesMapOverview, lingers: false });
+  //
+  // Mounting Leaflet is the other half of the stall in both directions: its
+  // init, tile elements and first clusters are one long main-thread task
+  // (50-120ms measured in the motion pass), so starting it in the entering
+  // cell drops frames from the slide that carries the map in, and the
+  // leaving page's unmount shares the landing frame with the layout flip
+  // back. So a Places entry slides in as the bare map card (placesMapShell
+  // below) and the map mounts only once the slide has settled, a frame
+  // later still, so its task does not share the landing frame with the
+  // leaving page's unmount. The layout flip back likewise waits a frame
+  // after settling instead of relayouting the whole page in that frame.
+  // Loaded straight onto #places there is no slide to protect, and with
+  // reduced motion the switch is instant, so the map mounts at once.
+  const [mapPage, setMapPage] = useState({
+    key: pageKey,
+    rev: 0,
+    map: placesMapOverview,
+    lingers: false,
+    mounted: placesMapOverview || !!reduceMotion,
+  });
   if (mapPage.key !== pageKey) {
     setMapPage({
       key: pageKey,
+      rev: mapPage.rev + 1,
       map: placesMapOverview,
       lingers: (mapPage.map || mapPage.lingers) && !placesMapOverview && !reduceMotion,
+      mounted: placesMapOverview && !!reduceMotion,
     });
   }
   const mapLayout = placesMapOverview || mapPage.lingers;
+  const mapPageRef = useRef(mapPage);
+  mapPageRef.current = mapPage;
   const handlePagesSettled = useCallback(() => {
-    setMapPage((m) => (m.lingers ? { ...m, lingers: false } : m));
+    // Guarded by revision, not key: leaving and re-entering Places within
+    // two frames reuses the same key, and a stale callback must not mount
+    // the map into the new slide.
+    const settledRev = mapPageRef.current.rev;
+    requestAnimationFrame(() => {
+      setMapPage((m) => (m.rev === settledRev && m.lingers ? { ...m, lingers: false } : m));
+      requestAnimationFrame(() => {
+        setMapPage((m) => (m.rev === settledRev && m.map && !m.mounted ? { ...m, mounted: true } : m));
+      });
+    });
   }, []);
   // A switch scrolls the new page to the top; the deep-link `?y=` must not
   // carry the old page's depth to it.
@@ -1710,6 +1747,17 @@ export default function PhotosPage() {
     monthDayLabel(filters.monthDay) ||
     rangeFromFilters?.label ||
     "Filtered photos";
+
+  // The Places card with no map in it yet: what slides in while Leaflet
+  // waits for the slide to settle (see mapPage above), and what stands in
+  // if the map code is still loading when the slide lands. Same box as the
+  // real map card, without importing it.
+  const placesMapShell = (
+    <div
+      aria-hidden="true"
+      className="surface-secondary @container relative isolate flex min-h-0 flex-1 flex-col overflow-hidden border-2 border-secondary/30"
+    />
+  );
 
   if (noDrives && !memberAlbumOnly) {
     if (memberAlbumsGatePending) {
@@ -2180,31 +2228,35 @@ export default function PhotosPage() {
 
       {placesMapOverview && (
         <div className="flex min-h-0 flex-1 flex-col">
-          <Suspense fallback={null}>
-            <PlacesMap
-              places={places.data || NO_PLACES}
-              loading={places.isLoading}
-              filtered={filterActiveCount > 0}
-              drawMode={placesDrawMode}
-              onDrawModeChange={setPlacesDrawMode}
-              onSelect={(p) => {
-                setPlacesDrawMode(false);
-                setFilters((prev) =>
-                  p.drawn
-                    ? { ...prev, place: null, placeBbox: p.place_bbox || null }
-                    : {
-                        ...prev,
-                        placeBbox: null,
-                        place: {
-                          key: p.key,
-                          label: p.label,
-                          place_bbox: p.place_bbox || null,
+          {mapPage.mounted ? (
+            <Suspense fallback={placesMapShell}>
+              <PlacesMap
+                places={places.data || NO_PLACES}
+                loading={places.isLoading}
+                filtered={filterActiveCount > 0}
+                drawMode={placesDrawMode}
+                onDrawModeChange={setPlacesDrawMode}
+                onSelect={(p) => {
+                  setPlacesDrawMode(false);
+                  setFilters((prev) =>
+                    p.drawn
+                      ? { ...prev, place: null, placeBbox: p.place_bbox || null }
+                      : {
+                          ...prev,
+                          placeBbox: null,
+                          place: {
+                            key: p.key,
+                            label: p.label,
+                            place_bbox: p.place_bbox || null,
+                          },
                         },
-                      },
-                );
-              }}
-            />
-          </Suspense>
+                  );
+                }}
+              />
+            </Suspense>
+          ) : (
+            placesMapShell
+          )}
         </div>
       )}
 

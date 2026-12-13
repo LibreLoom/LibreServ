@@ -21,10 +21,17 @@ import { usePlacesIndex } from "./usePlacesIndex.js";
 
 function FitBounds({ points }) {
   const map = useMap();
+  const fitted = useRef(false);
   useEffect(() => {
     if (!points.length) return;
+    // The first fit lands without Leaflet's zoom animation: animating from
+    // the initial centre repaints tiles that are still loading on every
+    // frame of the zoom, right where the page slide lands. Later fits
+    // (filters changing while on the map) keep the animation.
+    const first = !fitted.current;
+    fitted.current = true;
     if (points.length === 1) {
-      map.setView([points[0].lat, points[0].lon], 10);
+      map.setView([points[0].lat, points[0].lon], 10, first ? { animate: false } : undefined);
       return;
     }
     let west = Infinity;
@@ -38,7 +45,7 @@ function FitBounds({ points }) {
       north = Math.max(north, lat);
     }
     const bounds = bboxToBounds([west, south, east, north]);
-    if (bounds) map.fitBounds(bounds, { padding: [40, 40], maxZoom: 12 });
+    if (bounds) map.fitBounds(bounds, { padding: [40, 40], maxZoom: 12, animate: !first });
   }, [map, points]);
   return null;
 }
