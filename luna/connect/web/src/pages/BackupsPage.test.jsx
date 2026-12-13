@@ -107,8 +107,8 @@ describe("BackupsPage", () => {
     expect(screen.getByTestId("backups-gated")).toBeTruthy();
     expect(screen.queryByTestId("backups-files")).toBeNull();
     expect(screen.getByText(/\$8 \/ terabyte \/ month/i)).toBeTruthy();
-    expect(screen.getByText(/\$3 once you store something/i)).toBeTruthy();
-    expect(screen.getByText(/Free up to 3× what you store/i)).toBeTruthy();
+    expect(screen.getByText(/\$3 per Luna, once it stores something/i)).toBeTruthy();
+    expect(screen.getByText(/Free up to 3× what this Luna stores/i)).toBeTruthy();
     expect(screen.queryByText(/average storage/i)).toBeNull();
     expect(screen.getByRole("button", { name: /Add a payment card/i })).toBeTruthy();
     expect(screen.queryByLabelText("Recovery phrase")).toBeNull();
@@ -276,7 +276,7 @@ describe("BackupsPage", () => {
     expect(within(groups[0]).getByText("Current")).toBeTruthy();
     expect(within(groups[1]).getByText("Current")).toBeTruthy();
     expect(within(groups[2]).getByText("Earlier setup")).toBeTruthy();
-    expect(within(groups[3]).getByText("Unlinked")).toBeTruthy();
+    expect(within(groups[3]).getByText("Disconnected")).toBeTruthy();
     expect(within(groups[1]).getByText("12 MB")).toBeTruthy();
     expect(within(groups[3]).getByText("0 B")).toBeTruthy();
     // The live Luna is chosen even though an unlinked identity is served first,
@@ -387,7 +387,7 @@ describe("BackupsPage", () => {
     expect(within(group).getByText("Stored")).toBeTruthy();
     expect(within(group).getByText("3.4 GB")).toBeTruthy();
     expect(within(group).getByText("Last backup")).toBeTruthy();
-    expect(within(group).queryByText("Unlinked")).toBeNull();
+    expect(within(group).queryByText("Disconnected")).toBeNull();
   });
 
   it("shows the browser after a successful unlock, and Lock goes back", async () => {
@@ -568,7 +568,7 @@ describe("BackupsPage", () => {
     fireEvent.click(within(old).getByRole("button", { name: "Delete backups" }));
 
     await waitFor(() =>
-      expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent("These backups are deleted."),
+      expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent(/are deleted\./),
     );
     expect(reloadLunas).toHaveBeenCalled();
     // The deleted identity is no longer chosen or unlocked, so the live Luna is back.
@@ -593,7 +593,7 @@ describe("BackupsPage", () => {
     fireEvent.click(within(group).getByRole("button", { name: "Delete backups" }));
 
     await waitFor(() =>
-      expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent("These backups are deleted."),
+      expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent(/are deleted\./),
     );
     expect(reloadLunas).toHaveBeenCalled();
     expect(within(group).queryByTestId("backup-delete-form")).toBeNull();
@@ -617,7 +617,7 @@ describe("BackupsPage", () => {
     fireEvent.change(within(first).getByLabelText("Luna Connect password"), { target: { value: "secret" } });
     fireEvent.click(within(first).getByRole("button", { name: "Delete backups" }));
     await waitFor(() =>
-      expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent("These backups are deleted."),
+      expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent(/are deleted\./),
     );
 
     const second = screen.getByTestId("backup-group-l4");
@@ -629,6 +629,99 @@ describe("BackupsPage", () => {
       expect(within(second).getByRole("alert")).toHaveTextContent("That password is wrong. Nothing was deleted."),
     );
     expect(screen.queryByTestId("backup-delete-notice")).toBeNull();
+  });
+});
+
+describe("BackupsPage per-Luna entries", () => {
+  const ENTRY_ME = {
+    has_card: false,
+    billing_status: "none",
+    lunas: [
+      {
+        entry_id: "entry_1",
+        device_id: "dev_1",
+        name: "Home",
+        hostname: "home.luna.servers.libreloom.org",
+        billing_status: "active",
+        has_card: true,
+        estimated_month: 3.5,
+        credit_balance_cents: 500,
+        stored_bytes: 5_000_000_000,
+        backup_purge_after: 0,
+        payment_fix_url: "",
+      },
+      {
+        entry_id: "entry_2",
+        device_id: "dev_2",
+        name: "Cabin",
+        hostname: "cabin.luna.servers.libreloom.org",
+        billing_status: "none",
+        has_card: false,
+        estimated_month: 0,
+        credit_balance_cents: 0,
+        stored_bytes: 0,
+        backup_purge_after: 0,
+        payment_fix_url: "",
+      },
+    ],
+  };
+  const ENTRY_LUNAS = [
+    { ...HOME, entry_id: "entry_1" },
+    { ...CABIN, entry_id: "entry_2" },
+    { ...HOME, luna_id: "l3", name: "Old box", linked: false, entry_id: "" },
+  ];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sessionStorage.clear();
+    accountSource.mockImplementation(() => ({ getPack: vi.fn() }));
+    loadTree.mockResolvedValue([]);
+  });
+
+  it("groups identities and billing under each Luna entry", () => {
+    renderTab({ me: ENTRY_ME, lunas: ENTRY_LUNAS });
+    expect(screen.getByTestId("backups-open-entry_1")).toBeTruthy();
+    expect(screen.getByTestId("backups-gated-entry_2")).toBeTruthy();
+    const home = screen.getByTestId("backup-entry-group-entry_1");
+    const cabin = screen.getByTestId("backup-entry-group-entry_2");
+    expect(within(home).getByText("Home")).toBeTruthy();
+    expect(within(cabin).getByText("Cabin")).toBeTruthy();
+    expect(within(home).getByTestId("backup-monthly-cost")).toHaveTextContent("$3.50");
+    expect(within(home).getByTestId("backup-credit")).toHaveTextContent("$5.00 in credit");
+    expect(within(cabin).queryByTestId("backup-monthly-cost")).toBeNull();
+    // One unlock is shared across groups: Home is open, Cabin must choose Show files.
+    expect(within(home).getByLabelText("Recovery phrase")).toBeTruthy();
+    expect(within(cabin).getByRole("button", { name: "Show files" })).toBeTruthy();
+    // The entry-less identity sits in a final group with no billing card.
+    const entryless = screen.getByTestId("backup-entry-group-entryless");
+    expect(within(entryless).getByText("Old box")).toBeTruthy();
+    expect(within(entryless).queryByTestId("backups-open-entry_1")).toBeNull();
+    expect(within(entryless).queryByRole("button", { name: /Add a payment card/i })).toBeNull();
+  });
+
+  it("cancels only this Luna's payment with its entry_id", async () => {
+    api.mockResolvedValue({});
+    renderTab({ me: ENTRY_ME, lunas: ENTRY_LUNAS });
+    const home = screen.getByTestId("backup-entry-group-entry_1");
+    fireEvent.click(within(home).getByRole("button", { name: /Turn off payment/i }));
+    const confirm = screen.getByTestId("backup-cancel-confirm-entry_1");
+    expect(within(confirm).getByText(/this Luna's cloud copies/i)).toBeTruthy();
+    fireEvent.click(within(confirm).getByRole("button", { name: "Charge and delete copies" }));
+    await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/billing/cancel", {
+      method: "POST",
+      body: JSON.stringify({ entry_id: "entry_1" }),
+    }));
+  });
+
+  it("adds a card for the gated Luna with its entry_id", async () => {
+    api.mockResolvedValue({ done: true });
+    renderTab({ me: ENTRY_ME, lunas: ENTRY_LUNAS });
+    const cabin = screen.getByTestId("backup-entry-group-entry_2");
+    fireEvent.click(within(cabin).getByRole("button", { name: /Add a payment card/i }));
+    await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/billing/checkout", {
+      method: "POST",
+      body: JSON.stringify({ kind: "backup", return_to: "backups", entry_id: "entry_2" }),
+    }));
   });
 });
 
@@ -752,7 +845,7 @@ describe("BackupsPage opened from a Past Lunas link", () => {
     expect(listLunas).toHaveBeenCalledTimes(2);
     // A calm, inline confirmation; the total is a month-to-date average, so it
     // stays as it was until a later sample begins to lower it.
-    expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent("These backups are deleted.");
+    expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent(/are deleted\./);
     expect(screen.getByTestId("backup-monthly-cost")).toHaveTextContent("$3.50");
     expect(screen.getByTestId("backup-group-l1")).toBeTruthy();
   });
@@ -773,6 +866,6 @@ describe("BackupsPage opened from a Past Lunas link", () => {
 
     await waitFor(() => expect(screen.queryByTestId("backup-group-l3")).toBeNull());
     expect(screen.queryByTestId("backups-files")).toBeNull();
-    expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent("These backups are deleted.");
+    expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent(/are deleted\./);
   });
 });

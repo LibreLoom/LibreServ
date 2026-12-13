@@ -71,6 +71,9 @@ export default function Login() {
             {error && <p className="text-sm text-error">{error}</p>}
             <Button type="submit" className="w-full" loading={loading}>Sign in</Button>
           </form>
+          <p className="mt-4 text-sm text-muted-foreground text-center">
+            <Link to="/reset-password" className="font-mono text-foreground underline-offset-4 hover:underline">Forgot your password?</Link>
+          </p>
           <p className="mt-4 text-sm text-muted-foreground text-center space-y-1">
             <span className="block">
               New here?{" "}

@@ -28,6 +28,7 @@ vi.mock("../api.js", () => ({
 
 vi.mock("../context/AuthContext.jsx", () => ({
   useAuth: () => ({
+    ready: true,
     isAuthenticated: authState.isAuthenticated,
     register,
     login,
@@ -404,6 +405,76 @@ describe("OnboardingPage DIY verify", () => {
     expect(api.mock.calls.map((c) => c[0])).not.toContain("/api/v1/devices/pair");
   });
 
+  it("add mode still pairs a new Luna when another Luna is bound", async () => {
+    authState.isAuthenticated = true;
+    authState.me = {
+      email: "owner@example.com",
+      email_verified: true,
+      has_bound_device: true,
+      skip_code_entry: true,
+      onboarding_device_id: "dev_bound",
+      onboarding_step: "domain",
+    };
+    refresh.mockImplementation(async () => authState.me);
+    api.mockImplementation(async (path) => {
+      if (path === "/api/v1/onboarding/progress") return { ok: true };
+      return {};
+    });
+
+    mount("/onboarding?add=1");
+    fireEvent.click(screen.getByRole("button", { name: /Get Started/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Continue/i }));
+
+    expect(await screen.findByLabelText(/^Device token$/i)).toBeTruthy();
+    expect(screen.queryByLabelText(/^Name$/i)).toBeNull();
+  });
+
+  it("add mode DIY still charges the $1 check for the new Luna", async () => {
+    authState.isAuthenticated = true;
+    authState.me = {
+      email: "owner@example.com",
+      email_verified: true,
+      has_bound_device: true,
+      human_verified: true,
+    };
+    setStripe(true);
+    mount("/diyonboarding?add=1");
+    fireEvent.click(await screen.findByRole("button", { name: /^Continue/i }));
+
+    const pay = await screen.findByRole("button", { name: /Pay \$1 on Stripe/i });
+    fireEvent.click(pay);
+
+    await waitFor(() => {
+      expect(api).toHaveBeenCalledWith(CHECKOUT, {
+        method: "POST",
+        body: JSON.stringify({ kind: "card_check", return_to: "diyonboarding" }),
+      });
+    });
+    expect(await screen.findByLabelText(/^Device token$/i)).toBeTruthy();
+  });
+
+  it("resuming the same bound device skips pairing", async () => {
+    authState.isAuthenticated = true;
+    authState.me = {
+      email: "owner@example.com",
+      email_verified: true,
+      has_bound_device: true,
+      skip_code_entry: true,
+      onboarding_device_id: "dev_bound",
+      onboarding_step: "domain",
+    };
+    refresh.mockImplementation(async () => authState.me);
+    api.mockImplementation(async (path) => {
+      if (path === "/api/v1/onboarding/progress") return { ok: true };
+      return {};
+    });
+
+    mount("/onboarding?add=1&resume_device=dev_bound");
+
+    expect(await screen.findByLabelText(/^Name$/i)).toBeTruthy();
+    expect(screen.queryByLabelText(/^Device token$/i)).toBeNull();
+  });
+
   it("skips name step when Luna already has an address", async () => {
     authState.isAuthenticated = true;
     authState.me = {
@@ -722,7 +793,7 @@ describe("OnboardingPage DIY verify", () => {
     expect(screen.getByRole("button", { name: /Pair Luna/i })).toBeEnabled();
   });
 
-  it("stops polling and points a closed window back to the Devices page", async () => {
+  it("stops polling and points a closed window back to the Lunas page", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       let polls = 0;
@@ -739,7 +810,7 @@ describe("OnboardingPage DIY verify", () => {
       fireEvent.click(screen.getByRole("button", { name: /Pair Luna/i }));
 
       expect(await screen.findByText(
-        "Pairing closed. Open pairing again from the Devices page.",
+        "Pairing closed. Open pairing again from the Lunas page.",
       )).toBeTruthy();
       expect(screen.queryByText(/Check the device token/)).toBeNull();
       expect(screen.getByRole("button", { name: /Pair Luna/i })).toBeEnabled();
@@ -878,7 +949,7 @@ describe("OnboardingPage finish flow", () => {
 
     expect(await screen.findByRole("heading", { name: /You're connected/i })).toBeTruthy();
     expect(screen.getByText(/Luna is linked to your account/i)).toBeTruthy();
-    expect(screen.getByText(/Open this link to finish setup on Luna\./i)).toBeTruthy();
+    expect(screen.getByText(/Open this link to create your Admin account on Luna and finish setup there\./i)).toBeTruthy();
     const lunaLink = await screen.findByRole("link", {
       name: "kitchen.luna.servers.libreloom.org",
     });
@@ -979,8 +1050,8 @@ describe("OnboardingPage finish flow", () => {
     await advanceToBackupStep();
     fireEvent.click(screen.getByRole("button", { name: /^Skip for now$/i }));
 
-    expect(await screen.findByRole("heading", { name: /Provisioning your address\.\.\./i })).toBeTruthy();
-    expect(screen.getByText(/Cloudflare is provisioning the address for this Luna/i)).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /Setting up your address\.\.\./i })).toBeTruthy();
+    expect(screen.getByText(/We are setting up the address for this Luna/i)).toBeTruthy();
     expect(screen.getByText(/\.luna\.servers\.libreloom\.org/)).toBeTruthy();
   });
 
@@ -1063,7 +1134,7 @@ describe("OnboardingPage finish flow", () => {
     await vi.advanceTimersByTimeAsync(5000);
 
     expect(await screen.findByRole("heading", { name: /You're connected/i })).toBeTruthy();
-    expect(screen.getByText(/Open this link to finish setup on Luna\./i)).toBeTruthy();
+    expect(screen.getByText(/Open this link to create your Admin account on Luna and finish setup there\./i)).toBeTruthy();
     expect(
       (await screen.findByRole("link", { name: "kitchen.luna.servers.libreloom.org" }))
         .getAttribute("href"),

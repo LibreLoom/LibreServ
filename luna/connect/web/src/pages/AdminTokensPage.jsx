@@ -110,12 +110,13 @@ export default function AdminTokensPage() {
     setPage(1);
   };
 
-  const revoke = async (id) => {
-    if (!window.confirm("Revoke this unused Luna? It can no longer be paired after this.")) return;
-    setRevokeBusy(id);
+  const revoke = async (row) => {
+    const label = row.order_ref || row.hint || row.id;
+    if (!window.confirm(`Revoke the unused Luna ${label}? It can no longer be paired after this.`)) return;
+    setRevokeBusy(row.id);
     setError("");
     try {
-      await adminApi(`/admin/device-codes/${encodeURIComponent(id)}`, { method: "DELETE" });
+      await adminApi(`/admin/device-codes/${encodeURIComponent(row.id)}`, { method: "DELETE" });
       await loadTokens();
     } catch (err) {
       setError(err.message);
@@ -168,7 +169,7 @@ export default function AdminTokensPage() {
       <Card className="mb-6">
         <CardHeader>
           <CardTitle>Single device token</CardTitle>
-          <CardDescription>Create one for a retail box or support. Every new token is saved, so find a device by its order reference or hint, then show the token with your password.</CardDescription>
+          <CardDescription>Create one for a retail box or support. Every new token is saved, so find a Luna by its order reference or hint, then show the token with your password.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="max-w-xs">
@@ -322,7 +323,7 @@ export default function AdminTokensPage() {
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   className="pr-8"
-                  aria-label="Search devices"
+                  aria-label="Search Lunas"
                 />
                 {searchQuery && (
                   <button
@@ -397,7 +398,7 @@ export default function AdminTokensPage() {
                             size="sm"
                             variant="ghost"
                             loading={revokeBusy === r.id}
-                            onClick={() => revoke(r.id)}
+                            onClick={() => revoke(r)}
                           >
                             Revoke
                           </Button>
@@ -409,7 +410,7 @@ export default function AdminTokensPage() {
                             loading={unlinkBusy === r.id}
                             onClick={() => unlink(r)}
                           >
-                            Unlink
+                            Disconnect
                           </Button>
                         )}
                         <Button
@@ -440,7 +441,7 @@ export default function AdminTokensPage() {
                 setPage(1);
               }}
               pageSizeOptions={[25, 50, 100]}
-              itemLabel="devices"
+              itemLabel="Lunas"
               loading={listLoading}
             />
           )}

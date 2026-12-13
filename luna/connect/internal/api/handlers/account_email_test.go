@@ -308,3 +308,98 @@ func TestCheckEmailRejectsInvalid(t *testing.T) {
 		t.Fatalf("status = %d, want 400 (%s)", rec.Code, rec.Body.String())
 	}
 }
+
+func TestPasswordResetConfirmInvalidatesSessions(t *testing.T) {
+	d := testDeps(t)
+	recMail := &mail.Recording{}
+	acct := AccountHandler{Deps: d}
+	acct.Mail = recMail
+	_ = registerAccount(t, acct, "reset@b.co")
+	var id string
+	_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = 'reset@b.co'`).Scan(&id)
+	recMail.HTMLSends = nil
+	recMail.Sends = nil
+	clearEmailCooldown(t, acct)
+
+	// An unknown address gets the same answer and no mail.
+	req := httptest.NewRequest(http.MethodPost, "/account/password-reset/request", strings.NewReader(`{"email":"nobody@b.co"}`))
+	rec := httptest.NewRecorder()
+	acct.PasswordResetRequest(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("unknown reset request %d %s", rec.Code, rec.Body.String())
+	}
+	if len(recMail.HTMLSends) != 0 {
+		t.Fatalf("unknown address got mail: %+v", recMail.HTMLSends)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/account/password-reset/request", strings.NewReader(`{"email":"reset@b.co"}`))
+	rec = httptest.NewRecorder()
+	acct.PasswordResetRequest(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reset request %d %s", rec.Code, rec.Body.String())
+	}
+	if len(recMail.HTMLSends) != 1 {
+		t.Fatalf("reset mails %d, want 1", len(recMail.HTMLSends))
+	}
+	html := recMail.HTMLSends[0][2]
+	idx := strings.Index(html, "#token=")
+	if idx < 0 {
+		t.Fatalf("reset mail has no token link: %s", html)
+	}
+	token := html[idx+len("#token="):]
+	if end := strings.IndexAny(token, "\"<> &"); end >= 0 {
+		token = token[:end]
+	}
+
+	// A second session exists beside the registration one.
+	_, _ = d.DB.Exec(`INSERT INTO sessions (token_hash, account_id, expires_at, stepped_up_at) VALUES ('other-session', ?, ?, 123)`, id, timeNowPlusHour())
+
+	req = httptest.NewRequest(http.MethodPost, "/account/password-reset/confirm", strings.NewReader(`{"token":"`+token+`","password":"newpassword99x"}`))
+	rec = httptest.NewRecorder()
+	acct.PasswordResetConfirm(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reset confirm %d %s", rec.Code, rec.Body.String())
+	}
+	var sessions int
+	_ = d.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE account_id = ?`, id).Scan(&sessions)
+	if sessions != 0 {
+		t.Fatalf("sessions after reset %d, want 0", sessions)
+	}
+	// The token is spent.
+	req = httptest.NewRequest(http.MethodPost, "/account/password-reset/confirm", strings.NewReader(`{"token":"`+token+`","password":"anotherpass99x"}`))
+	rec = httptest.NewRecorder()
+	acct.PasswordResetConfirm(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("reused token %d %s", rec.Code, rec.Body.String())
+	}
+	// The new password signs in.
+	req = httptest.NewRequest(http.MethodPost, "/account/login", strings.NewReader(`{"email":"reset@b.co","password":"newpassword99x"}`))
+	rec = httptest.NewRecorder()
+	acct.Login(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login with new password %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func timeNowPlusHour() int64 { return 9999999999 }
+
+func TestLogoutAllDeletesEverySession(t *testing.T) {
+	d := testDeps(t)
+	acct := AccountHandler{Deps: d}
+	cookie := registerAccount(t, acct, "everywhere@b.co")
+	var id string
+	_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = 'everywhere@b.co'`).Scan(&id)
+	_, _ = d.DB.Exec(`INSERT INTO sessions (token_hash, account_id, expires_at) VALUES ('second-session', ?, ?)`, id, timeNowPlusHour())
+
+	req := httptest.NewRequest(http.MethodPost, "/account/logout-all", nil)
+	req.AddCookie(cookie)
+	rec := withAccount(acct, acct.LogoutAll, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("logout-all %d %s", rec.Code, rec.Body.String())
+	}
+	var sessions int
+	_ = d.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE account_id = ?`, id).Scan(&sessions)
+	if sessions != 0 {
+		t.Fatalf("sessions after logout-all %d, want 0", sessions)
+	}
+}

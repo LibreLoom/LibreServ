@@ -11,11 +11,15 @@ import (
 
 const orphanGraceDays = 7
 
-// orphanWhere matches idle signups: email never verified, no Luna bound, no card.
+// orphanWhere matches idle signups: email never verified, no Luna bound, no card,
+// and no paid DIY card check. A $1 check sets neither has_card nor a bound device
+// (its token is minted unbound), so the payment row and the entry's Stripe
+// customer are what spare a paid pending entry from deletion.
 const orphanWhere = `created_at < ?
   AND email_verified = 0
   AND id NOT IN (SELECT DISTINCT account_id FROM devices WHERE account_id IS NOT NULL AND account_id != '')
-  AND has_card = 0`
+  AND id NOT IN (SELECT DISTINCT account_id FROM lunas WHERE has_card = 1 OR COALESCE(stripe_customer_id, '') <> '')
+  AND id NOT IN (SELECT DISTINCT account_id FROM oss_payments WHERE status = 'succeeded')`
 
 // CleanupOrphans removes Luna Connect accounts that never verified email,
 // never bound a Luna, and never added a card — idle signups only. Each one's
@@ -54,10 +58,26 @@ func CleanupOrphans(ctx context.Context, db *database.DB, st store.Store) (int64
 				return err
 			}
 			n, err := res.RowsAffected()
-			if err == nil {
-				removedAccount = n > 0
+			if err != nil {
+				return err
 			}
-			return err
+			removedAccount = n > 0
+			if !removedAccount {
+				return nil
+			}
+			// Billing rows key by entry, not account, so they would outlive the
+			// account row otherwise. Clear them with it, in this transaction.
+			for _, q := range []string{
+				`DELETE FROM billing_storage_samples WHERE entry_id IN (SELECT id FROM lunas WHERE account_id = ?)`,
+				`DELETE FROM billing_period_egress WHERE entry_id IN (SELECT id FROM lunas WHERE account_id = ?)`,
+				`DELETE FROM oss_payments WHERE account_id = ?`,
+				`DELETE FROM lunas WHERE account_id = ?`,
+			} {
+				if _, err := tx.Exec(q, id); err != nil {
+					return err
+				}
+			}
+			return nil
 		})
 		if err != nil {
 			slog.Warn("luna connect could not purge an idle account's cloud storage; will retry next run", "error", err)

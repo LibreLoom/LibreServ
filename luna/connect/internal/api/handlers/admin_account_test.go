@@ -14,8 +14,8 @@ func TestAdminGetAccount(t *testing.T) {
 	d := testDeps(t)
 	h := AdminConsoleHandler{Deps: d}
 	now := time.Now().Unix()
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, email_verified, created_at)
-VALUES ('acct_detail', 'detail@b.co', 'x', 1, 'active', 1, ?)`, now)
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
+VALUES ('acct_detail', 'detail@b.co', 'x', 1, ?)`, now)
 
 	id, _, err := insertDeviceIdentity(d.DB, "official", "order-detail")
 	if err != nil {

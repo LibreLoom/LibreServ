@@ -22,7 +22,7 @@ func TestStripeWebhookLocksBackups(t *testing.T) {
 	_ = cookie
 	var id string
 	_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = 'bill@b.co'`).Scan(&id)
-	_, _ = d.DB.Exec(`UPDATE accounts SET has_card = 1, billing_status = 'active', stripe_subscription_id = 'sub_test1' WHERE id = ?`, id)
+	updateTestEntryBilling(t, d, id, "has_card = 1, billing_status = 'active', stripe_subscription_id = 'sub_test1'")
 
 	prev := config.C.Stripe
 	t.Cleanup(func() { config.C.Stripe = prev })
@@ -37,17 +37,14 @@ func TestStripeWebhookLocksBackups(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("webhook %d %s", rec.Code, rec.Body.String())
 	}
-	var has int
-	var status, subID string
-	_ = d.DB.QueryRow(`SELECT has_card, billing_status, COALESCE(stripe_subscription_id,'') FROM accounts WHERE id = ?`, id).Scan(&has, &status, &subID)
+	has, status, subID, _ := testEntryBilling(t, d, id)
 	if has != 0 || status != "canceled" {
 		t.Fatalf("lock has=%d status=%s", has, status)
 	}
 	if subID != "" {
 		t.Fatalf("canceled subscription id %q must be cleared so StartCheckout can resubscribe", subID)
 	}
-	var purge int64
-	_ = d.DB.QueryRow(`SELECT COALESCE(backup_purge_after,0) FROM accounts WHERE id = ?`, id).Scan(&purge)
+	_, _, _, purge := testEntryBilling(t, d, id)
 	if purge == 0 {
 		t.Fatal("deleted subscription should start the 30-day backup purge clock")
 	}
@@ -59,7 +56,7 @@ func TestStripeWebhookInvoiceFailedLocks(t *testing.T) {
 	_ = registerAccount(t, acct, "inv@b.co")
 	var id string
 	_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = 'inv@b.co'`).Scan(&id)
-	_, _ = d.DB.Exec(`UPDATE accounts SET has_card = 1, billing_status = 'active', stripe_subscription_id = 'sub_fail1' WHERE id = ?`, id)
+	updateTestEntryBilling(t, d, id, "has_card = 1, billing_status = 'active', stripe_subscription_id = 'sub_fail1'")
 	prev := config.C.Stripe
 	t.Cleanup(func() { config.C.Stripe = prev })
 	config.C.Stripe.Enabled = true
@@ -72,9 +69,7 @@ func TestStripeWebhookInvoiceFailedLocks(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("webhook %d %s", rec.Code, rec.Body.String())
 	}
-	var has int
-	var status string
-	_ = d.DB.QueryRow(`SELECT has_card, billing_status FROM accounts WHERE id = ?`, id).Scan(&has, &status)
+	has, status, _, _ := testEntryBilling(t, d, id)
 	if has != 0 || status != "past_due" {
 		t.Fatalf("lock has=%d status=%s", has, status)
 	}
@@ -87,7 +82,7 @@ func TestStripeWebhookInvoiceFailedLocksBasilParent(t *testing.T) {
 	_ = registerAccount(t, acct, "invbasil@b.co")
 	var id string
 	_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = 'invbasil@b.co'`).Scan(&id)
-	_, _ = d.DB.Exec(`UPDATE accounts SET has_card = 1, billing_status = 'active', stripe_subscription_id = 'sub_basil1' WHERE id = ?`, id)
+	updateTestEntryBilling(t, d, id, "has_card = 1, billing_status = 'active', stripe_subscription_id = 'sub_basil1'")
 	prev := config.C.Stripe
 	t.Cleanup(func() { config.C.Stripe = prev })
 	config.C.Stripe.Enabled = true
@@ -100,9 +95,7 @@ func TestStripeWebhookInvoiceFailedLocksBasilParent(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("webhook %d %s", rec.Code, rec.Body.String())
 	}
-	var has int
-	var status string
-	_ = d.DB.QueryRow(`SELECT has_card, billing_status FROM accounts WHERE id = ?`, id).Scan(&has, &status)
+	has, status, _, _ := testEntryBilling(t, d, id)
 	if has != 0 || status != "past_due" {
 		t.Fatalf("basil lock has=%d status=%s", has, status)
 	}
@@ -114,7 +107,7 @@ func TestStripeWebhookInvoicePaidUnlocksBasilParent(t *testing.T) {
 	_ = registerAccount(t, acct, "paidbasil@b.co")
 	var id string
 	_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = 'paidbasil@b.co'`).Scan(&id)
-	_, _ = d.DB.Exec(`UPDATE accounts SET has_card = 0, billing_status = 'past_due', stripe_subscription_id = 'sub_paid1' WHERE id = ?`, id)
+	updateTestEntryBilling(t, d, id, "has_card = 0, billing_status = 'past_due', stripe_subscription_id = 'sub_paid1'")
 	prev := config.C.Stripe
 	t.Cleanup(func() { config.C.Stripe = prev })
 	config.C.Stripe.Enabled = true
@@ -127,9 +120,7 @@ func TestStripeWebhookInvoicePaidUnlocksBasilParent(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("webhook %d %s", rec.Code, rec.Body.String())
 	}
-	var has int
-	var status string
-	_ = d.DB.QueryRow(`SELECT has_card, billing_status FROM accounts WHERE id = ?`, id).Scan(&has, &status)
+	has, status, _, _ := testEntryBilling(t, d, id)
 	if has != 1 || status != "active" {
 		t.Fatalf("basil unlock has=%d status=%s", has, status)
 	}
@@ -271,7 +262,7 @@ func TestStripeWebhookDatabaseFailureAsksStripeToRetry(t *testing.T) {
 	t.Cleanup(func() { config.C.Stripe = prev })
 	config.C.Stripe.Enabled = true
 	config.C.Stripe.WebhookSecret = "whsec_test_secret"
-	if _, err := d.DB.Exec(`ALTER TABLE accounts RENAME TO accounts_gone`); err != nil {
+	if _, err := d.DB.Exec(`ALTER TABLE lunas RENAME TO lunas_gone`); err != nil {
 		t.Fatal(err)
 	}
 

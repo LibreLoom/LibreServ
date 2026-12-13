@@ -37,6 +37,7 @@ type Checkout struct {
 	ID             string
 	Kind           string
 	AccountID      string
+	EntryID        string
 	CustomerID     string
 	SubscriptionID string
 	PaymentIntent  string
@@ -50,7 +51,7 @@ type Checkout struct {
 // returns its address. from names the page that started it; successURL may
 // carry {CHECKOUT_SESSION_ID}. The card is
 // saved for later, so the backup checkout can offer it in one click.
-func StartCardCheck(customerID, accountID, from, successURL, cancelURL string) (string, error) {
+func StartCardCheck(customerID, accountID, entryID, from, successURL, cancelURL string) (string, error) {
 	if err := requireLiveStripe(); err != nil {
 		return "", err
 	}
@@ -58,7 +59,7 @@ func StartCardCheck(customerID, accountID, from, successURL, cancelURL string) (
 		return "", fmt.Errorf("stripe customer missing")
 	}
 	stripe.Key = config.Stripe().SecretKey
-	meta := map[string]string{"luna_kind": CheckoutCardCheck, "account_id": accountID, "luna_from": from}
+	meta := map[string]string{"luna_kind": CheckoutCardCheck, "account_id": accountID, "luna_entry_id": entryID, "luna_from": from}
 	params := &stripe.CheckoutSessionParams{
 		Mode:              stripe.String(string(stripe.CheckoutSessionModePayment)),
 		Customer:          stripe.String(customerID),
@@ -97,7 +98,7 @@ func StartCardCheck(customerID, accountID, from, successURL, cancelURL string) (
 // returns its address. The bill runs from the 1st of each month (UTC), the
 // same calendar month the usage meters average over. A card saved by the card
 // check is offered again, so subscribing is one click.
-func StartBackupCheckout(customerID, accountID, from, successURL, cancelURL string) (string, error) {
+func StartBackupCheckout(customerID, accountID, entryID, from, successURL, cancelURL string) (string, error) {
 	if err := requireLiveStripe(); err != nil {
 		return "", err
 	}
@@ -110,7 +111,7 @@ func StartBackupCheckout(customerID, accountID, from, successURL, cancelURL stri
 	if egress := strings.TrimSpace(st.EgressPriceID); egress != "" {
 		items = append(items, &stripe.CheckoutSessionLineItemParams{Price: stripe.String(egress)})
 	}
-	meta := map[string]string{"luna_kind": CheckoutBackup, "account_id": accountID, "luna_from": from}
+	meta := map[string]string{"luna_kind": CheckoutBackup, "account_id": accountID, "luna_entry_id": entryID, "luna_from": from}
 	params := &stripe.CheckoutSessionParams{
 		Mode:              stripe.String(string(stripe.CheckoutSessionModeSubscription)),
 		Customer:          stripe.String(customerID),
@@ -167,7 +168,7 @@ func CheckoutFromSession(s *stripe.CheckoutSession) Checkout {
 	if s == nil {
 		return Checkout{}
 	}
-	c := Checkout{ID: s.ID, Kind: s.Metadata["luna_kind"], AccountID: s.Metadata["account_id"], From: s.Metadata["luna_from"]}
+	c := Checkout{ID: s.ID, Kind: s.Metadata["luna_kind"], AccountID: s.Metadata["account_id"], EntryID: s.Metadata["luna_entry_id"], From: s.Metadata["luna_from"]}
 	if c.AccountID == "" {
 		c.AccountID = s.ClientReferenceID
 	}

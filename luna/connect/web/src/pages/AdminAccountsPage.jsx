@@ -22,18 +22,53 @@ function dollars(cents) {
   return `$${(Number(cents || 0) / 100).toFixed(2)}`;
 }
 
+/** Lunas a credit can belong to, from the account detail when it carries entries. */
+function creditLunaOptions(detail) {
+  const options = [];
+  const seen = new Set();
+  const add = (entryId, label) => {
+    if (!entryId || seen.has(entryId)) return;
+    seen.add(entryId);
+    options.push({ entry_id: entryId, label: label || "Luna" });
+  };
+  for (const entry of detail?.lunas || []) {
+    add(entry?.entry_id, entry?.name || entry?.hostname || entry?.device_id);
+  }
+  if (!options.length) {
+    for (const device of detail?.devices || []) {
+      add(device?.entry_id, device?.device_hostname || device?.subdomain || device?.hint || device?.id);
+    }
+  }
+  return options;
+}
+
 /**
  * CreditSection — cloud backup credit this account has, and the way to add
  * more. A credit is how we make a wrong bill right, so every credit needs a
  * reason. Credit lives in Stripe (credit grants); the list shows what was given.
  */
-function CreditSection({ accountId, credits, loadError = "", onChanged }) {
+function CreditSection({ accountId, accountEmail = "", credits, loadError = "", onChanged, lunaOptions = [], primaryEntryId = "", lunaSummaries = [] }) {
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [selectedEntryId, setSelectedEntryId] = useState("");
+  const [confirmCredit, setConfirmCredit] = useState(false);
   const balance = credits?.balance_cents || 0;
   const entries = credits?.entries || [];
+  // Default to the primary Luna: that is the entry whose balance the summary
+  // above shows, so the selector and the balance never silently disagree.
+  const effectiveEntryId = lunaOptions.some((option) => option.entry_id === selectedEntryId)
+    ? selectedEntryId
+    : lunaOptions.some((option) => option.entry_id === primaryEntryId)
+      ? primaryEntryId
+      : lunaOptions[0]?.entry_id || "";
+  const selectedSummary = (lunaSummaries || []).find((entry) => entry?.entry_id === effectiveEntryId);
+  const shownBalance = selectedSummary ? selectedSummary.credit_balance_cents || 0 : balance;
+  const selectedLabel =
+    lunaOptions.find((option) => option.entry_id === effectiveEntryId)?.label || "this Luna";
+  const showingPrimaryHistory = !effectiveEntryId || !primaryEntryId || effectiveEntryId === primaryEntryId;
+  const centsPreview = Math.round(Number(amount) * 100);
 
   const submit = async (e) => {
     e.preventDefault();
@@ -47,15 +82,24 @@ function CreditSection({ accountId, credits, loadError = "", onChanged }) {
       setError("Say why this credit is being added.");
       return;
     }
+    if (!confirmCredit) {
+      setConfirmCredit(true);
+      return;
+    }
     setBusy(true);
     try {
       const res = await adminApi(`/admin/accounts/${encodeURIComponent(accountId)}/credits`, {
         method: "POST",
-        body: JSON.stringify({ amount_cents: cents, reason: reason.trim() }),
+        body: JSON.stringify(
+          effectiveEntryId
+            ? { amount_cents: cents, reason: reason.trim(), entry_id: effectiveEntryId }
+            : { amount_cents: cents, reason: reason.trim() },
+        ),
       });
       onChanged(res.credits);
       setAmount("");
       setReason("");
+      setConfirmCredit(false);
     } catch (err) {
       setError(err.message || "Could not add that credit.");
     } finally {
@@ -69,17 +113,39 @@ function CreditSection({ accountId, credits, loadError = "", onChanged }) {
         <Wallet className="h-4 w-4" /> Credit
       </h3>
       <p className="text-sm text-muted-foreground mb-3">
-        Stripe takes credit off this account&apos;s cloud backup bills, before tax. Unused credit carries over to the next month.
+        Stripe takes credit off this Luna&apos;s cloud backup bills, before tax. Unused credit carries over to the next month.
       </p>
       {loadError && <p className="text-sm text-error mb-3">{loadError}</p>}
       <dl className="space-y-2 text-sm">
         <div className="flex justify-between gap-4">
-          <dt className="text-muted-foreground">Balance</dt>
-          <dd className="font-mono" data-testid="credit-balance">{dollars(balance)}</dd>
+          <dt className="text-muted-foreground">
+            {lunaOptions.length ? `Balance for ${selectedLabel}` : "Balance"}
+          </dt>
+          <dd className="font-mono" data-testid="credit-balance">{dollars(shownBalance)}</dd>
         </div>
       </dl>
 
       <form onSubmit={submit} className="mt-4 space-y-2">
+        {lunaOptions.length > 0 ? (
+          <div className="max-w-xs">
+            <label htmlFor="credit-luna" className="block text-xs text-muted-foreground mb-1">Luna</label>
+            <select
+              id="credit-luna"
+              value={effectiveEntryId}
+              onChange={(e) => {
+                setSelectedEntryId(e.target.value);
+                setConfirmCredit(false);
+              }}
+              className="h-9 w-full rounded-pill border border-border bg-background px-3 text-sm font-mono text-foreground outline-none transition-colors hover:bg-muted focus-visible:border-ring"
+            >
+              {lunaOptions.map((option) => (
+                <option key={option.entry_id} value={option.entry_id}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
         <div className="flex flex-wrap items-end gap-2">
           <div className="w-28">
             <label htmlFor="credit-amount" className="block text-xs text-muted-foreground mb-1">Amount (USD)</label>
@@ -88,7 +154,10 @@ function CreditSection({ accountId, credits, loadError = "", onChanged }) {
               inputMode="decimal"
               placeholder="5.00"
               value={amount}
-              onChange={(e) => setAmount(e.target.value)}
+              onChange={(e) => {
+                setAmount(e.target.value);
+                setConfirmCredit(false);
+              }}
             />
           </div>
           <div className="flex-1 min-w-[12rem]">
@@ -97,15 +166,40 @@ function CreditSection({ accountId, credits, loadError = "", onChanged }) {
               id="credit-reason"
               placeholder="Billed twice in October"
               value={reason}
-              onChange={(e) => setReason(e.target.value)}
+              onChange={(e) => {
+                setReason(e.target.value);
+                setConfirmCredit(false);
+              }}
             />
           </div>
-          <Button type="submit" loading={busy}>Add credit</Button>
+          <Button type="submit" loading={busy}>{confirmCredit ? "Add credit" : "Review credit"}</Button>
         </div>
+        {confirmCredit ? (
+          <div className="mt-3 rounded-large-element border border-border bg-muted px-4 py-3 space-y-2">
+            <p className="text-sm leading-relaxed">
+              Add {dollars(centsPreview > 0 ? centsPreview : 0)} in credit to {selectedLabel}
+              {accountEmail ? <> on <span className="font-mono">{accountEmail}</span></> : null}
+              {reason.trim() ? <> for this reason: {reason.trim()}</> : null}?
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button type="submit" variant="destructive" loading={busy}>
+                Add {dollars(centsPreview > 0 ? centsPreview : 0)} credit to {selectedLabel}
+              </Button>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirmCredit(false)}>
+                Keep amount
+              </Button>
+            </div>
+          </div>
+        ) : null}
         {error && <p className="text-sm text-error">{error}</p>}
       </form>
 
-      {entries.length > 0 && (
+      {!showingPrimaryHistory ? (
+        <p className="mt-4 text-sm text-muted-foreground">
+          Credit history below is for the primary Luna. Select it to see its history.
+        </p>
+      ) : null}
+      {showingPrimaryHistory && entries.length > 0 && (
         <ul className="mt-4 divide-y divide-border rounded-large-element border border-border overflow-hidden">
           {entries.map((entry) => (
             <li key={entry.id} className="flex items-start justify-between gap-3 px-3 py-2">
@@ -263,6 +357,9 @@ function LinkedLunaRow({ device, onRefresh }) {
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <Badge variant={tunnel.variant}>{tunnel.text}</Badge>
+          <Badge variant={device.has_card ? "success" : "outline"}>
+            {device.has_card ? "Payment on" : "No payment card"}
+          </Badge>
           <DeviceTokenStatusBadge status={device.status} />
         </div>
       </div>
@@ -430,7 +527,9 @@ export default function AdminAccountsPage() {
 
   const deleteAccount = async () => {
     if (!selectedId || !detail) return;
-    const msg = `Delete ${detail.email}? This charges the month so far, deletes every cloud backup, disconnects its Lunas (their device tokens stay valid), and removes the account. This can't be undone.`;
+    const lunaCount = (detail.lunas || detail.devices || []).length;
+    const payingCount = (detail.lunas || []).filter((luna) => luna.has_card).length;
+    const msg = `Delete ${detail.email} and its ${lunaCount} ${lunaCount === 1 ? "Luna" : "Lunas"}? Stripe charges each paying Luna (${payingCount}) for this month so far, every cloud backup is deleted, and the account is removed. Device tokens stay valid, and this cannot be undone.`;
     if (!window.confirm(msg)) return;
     setDeleteBusy(true);
     setDetailError("");
@@ -594,9 +693,13 @@ export default function AdminAccountsPage() {
 
                   <CreditSection
                     accountId={detail.id}
+                    accountEmail={detail.email || ""}
                     credits={detail.credits}
                     loadError={detail.credits_error || ""}
-                    onChanged={(credits) => setDetail((d) => (d ? { ...d, credits, credits_error: "" } : d))}
+                    lunaOptions={creditLunaOptions(detail)}
+                    primaryEntryId={detail.primary_entry_id || ""}
+                    lunaSummaries={detail.lunas || []}
+                    onChanged={() => loadDetail()}
                   />
 
                   <section className="rounded-large-element border border-error/30 bg-error/10 p-4">

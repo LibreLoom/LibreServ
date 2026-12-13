@@ -33,6 +33,7 @@ const adminApiMock = vi.fn(async (path, opts) => {
       created_at: 1700000000,
       devices: [{
         id: "dev_1",
+        entry_id: "entry_1",
         hint: "7K4M-…",
         order_ref: "ORDER-1001",
         kind: "official",
@@ -163,6 +164,32 @@ describe("AdminAccountsPage", () => {
           body: JSON.stringify({ subdomain: "newname" }),
         }),
       );
+    });
+  });
+
+  it("adds credit to the selected Luna entry", async () => {
+    render(
+      <MemoryRouter>
+        <AdminAccountsPage />
+      </MemoryRouter>,
+    );
+    const rows = await screen.findAllByText("user@example.com");
+    rows[0].click();
+    await screen.findByTestId("account-detail");
+
+    const selector = await screen.findByLabelText("Luna");
+    expect(selector.value).toBe("entry_1");
+    fireEvent.change(screen.getByLabelText(/Amount \(USD\)/i), { target: { value: "5.00" } });
+    fireEvent.change(screen.getByLabelText(/Reason/i), { target: { value: "Billed twice" } });
+    fireEvent.click(screen.getByRole("button", { name: /Review credit/i }));
+    expect(await screen.findByText(/Add \$5\.00 in credit to/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Add \$5\.00 credit to/i }));
+
+    await waitFor(() => {
+      expect(adminApiMock).toHaveBeenCalledWith("/admin/accounts/acct_1/credits", {
+        method: "POST",
+        body: JSON.stringify({ amount_cents: 500, reason: "Billed twice", entry_id: "entry_1" }),
+      });
     });
   });
 

@@ -33,9 +33,11 @@ func newStorageRelinkFixture(t *testing.T, name string) storageRelinkFixture {
 	cookieB := registerAccount(t, acctH, name+"-b@s.co")
 	verifyEmailFor(t, acctH, name+"-a@s.co")
 	verifyEmailFor(t, acctH, name+"-b@s.co")
-	_, _ = d.DB.Exec(`UPDATE accounts SET has_card = 1, billing_status = 'active'`)
 	_, uid := mintDevice(t, d, "official")
 	_, oldToken := pairDeviceForAccount(t, acctH, devH, cookieA, uid)
+	var acctAID string
+	_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = ?`, name+"-a@s.co").Scan(&acctAID)
+	updateTestEntryBilling(t, d, acctAID, "has_card = 1, billing_status = 'active'")
 	return storageRelinkFixture{
 		deps: d, acctH: acctH, devH: devH, cookieA: cookieA, cookieB: cookieB,
 		uid: uid, oldToken: oldToken,
@@ -52,6 +54,9 @@ func (f storageRelinkFixture) relink(t *testing.T) string {
 		t.Fatal(err)
 	}
 	_, token := pairDeviceForAccount(t, f.acctH, f.devH, f.cookieB, f.uid)
+	if dev, err := loadDeviceByAuthToken(f.deps.DB, token); err == nil && dev.AccountID.Valid {
+		updateTestEntryBilling(t, f.deps, dev.AccountID.String, "has_card = 1, billing_status = 'active'")
+	}
 	return token
 }
 

@@ -121,76 +121,105 @@ func MeteredQuantities(avgStorageBytes, egressBytes int64) (storageGB, overGB in
 	return storageGB, overGB
 }
 
-// SampleStorage records the current stored size (the account's stored packs and
-// records) for every account that has ever stored data or has an active
-// subscription. Call at least hourly.
-func SampleStorage(db *database.DB) {
+// SampleEntryStorage records the current stored size for every Luna entry
+// that has ever stored data or has an active subscription. Call at least
+// hourly. Stored bytes are the entry identities' packs, records and
+// pending-delete bytes, including legacy identities with no entry id whose
+// device now belongs to the entry.
+func SampleEntryStorage(db *database.DB) {
 	if db == nil {
 		return
 	}
 	now := time.Now().UTC()
 	period := PeriodKeyUTC(now)
 	ts := now.Unix()
-	// One sample per account per hour (idempotent on conflict).
 	hourBucket := ts - (ts % 3600)
 
+	ids := "(SELECT luna_id FROM luna_ids li WHERE li.account_id = e.account_id AND " + entryIdentitiesMatch("li", "e") + ")"
 	rows, err := db.Query(`
-SELECT a.id,
-  COALESCE((SELECT SUM(size) FROM storage_packs p WHERE p.account_id = a.id), 0)
-+ COALESCE((SELECT SUM(bytes) FROM storage_records r WHERE r.account_id = a.id), 0)
-+ COALESCE((SELECT SUM(size) FROM storage_pending_deletes q WHERE q.account_id = a.id), 0)
-FROM accounts a
-WHERE (a.stripe_subscription_id IS NOT NULL AND a.stripe_subscription_id != '')
-   OR EXISTS (SELECT 1 FROM storage_packs sp WHERE sp.account_id = a.id)
-   OR EXISTS (SELECT 1 FROM storage_records sr WHERE sr.account_id = a.id)`)
+SELECT e.id, ` + entryStoredBytesSQL("e") + `
+FROM lunas e
+WHERE (e.stripe_subscription_id IS NOT NULL AND e.stripe_subscription_id != '')
+   OR EXISTS (SELECT 1 FROM storage_packs sp WHERE sp.account_id = e.account_id AND sp.luna_id IN ` + ids + `)
+   OR EXISTS (SELECT 1 FROM storage_records sr WHERE sr.account_id = e.account_id AND sr.luna_id IN ` + ids + `)`)
 	if err != nil {
 		slog.Warn("storage sample query failed", "error", err)
 		return
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var accountID string
+		var entryID string
 		var bytes int64
-		if err := rows.Scan(&accountID, &bytes); err != nil {
+		if err := rows.Scan(&entryID, &bytes); err != nil {
 			continue
 		}
 		_, err := db.Exec(`
-INSERT INTO billing_storage_samples (account_id, period_ym, sampled_at, stored_bytes)
+INSERT INTO billing_storage_samples (entry_id, period_ym, sampled_at, stored_bytes)
 VALUES (?, ?, ?, ?)
-ON CONFLICT(account_id, sampled_at) DO UPDATE SET stored_bytes = excluded.stored_bytes, period_ym = excluded.period_ym`,
-			accountID, period, hourBucket, bytes)
+ON CONFLICT(entry_id, sampled_at) DO UPDATE SET stored_bytes = excluded.stored_bytes, period_ym = excluded.period_ym`,
+			entryID, period, hourBucket, bytes)
 		if err != nil {
-			slog.Warn("storage sample insert failed", "account", accountID, "error", err)
+			slog.Warn("storage sample insert failed", "entry", entryID, "error", err)
 		}
 		_, _ = db.Exec(`
-INSERT INTO billing_period_egress (account_id, period_ym, egress_bytes)
+INSERT INTO billing_period_egress (entry_id, period_ym, egress_bytes)
 VALUES (?, ?, 0)
-ON CONFLICT(account_id, period_ym) DO NOTHING`, accountID, period)
+ON CONFLICT(entry_id, period_ym) DO NOTHING`, entryID, period)
 	}
-	// Drop samples older than two months (keep current + previous for audit).
 	cutoff := now.AddDate(0, -2, 0).Format("2006-01")
 	_, _ = db.Exec(`DELETE FROM billing_storage_samples WHERE period_ym < ?`, cutoff)
 	_, _ = db.Exec(`DELETE FROM billing_period_egress WHERE period_ym < ?`, cutoff)
 }
 
-// RecordEgress adds successful download bytes to the account’s current UTC month.
-func RecordEgress(db *database.DB, accountID string, bytes int64) {
-	if db == nil || accountID == "" || bytes <= 0 {
+// entryIdentitiesMatch is a SQL condition (with the given luna_ids alias li
+// and lunas alias e) for an identity belonging to the entry: its entry_id
+// matches, or it predates entry ids and its bound device is the entry's
+// current device.
+func entryIdentitiesMatch(li, e string) string {
+	return "(" + li + ".entry_id = " + e + ".id OR ((" + li + ".entry_id IS NULL OR " + li + ".entry_id = '') AND " + e + ".device_id IS NOT NULL AND li.device_id = " + e + ".device_id))"
+}
+
+// entryStoredBytesSQL is the stored-bytes expression for a lunas row aliased
+// e: its identities' packs, records and pending-delete bytes.
+func entryStoredBytesSQL(e string) string {
+	match := "(" + e + ".account_id = li.account_id AND " + entryIdentitiesMatch("li", e) + ")"
+	ids := "(SELECT luna_id FROM luna_ids li WHERE " + match + ")"
+	return "COALESCE((SELECT SUM(size) FROM storage_packs p WHERE p.account_id = " + e + ".account_id AND p.luna_id IN " + ids + "), 0)" +
+		" + COALESCE((SELECT SUM(bytes) FROM storage_records r WHERE r.account_id = " + e + ".account_id AND r.luna_id IN " + ids + "), 0)" +
+		" + COALESCE((SELECT SUM(size) FROM storage_pending_deletes q WHERE q.account_id = " + e + ".account_id AND q.luna_id IN " + ids + "), 0)"
+}
+
+// EntryStoredBytes returns one entry's current stored bytes (packs, records
+// and pending-delete bytes of its identities), for callers outside this
+// package that need the same figure the sampler uses.
+func EntryStoredBytes(db *database.DB, entryID string) int64 {
+	if db == nil || entryID == "" {
+		return 0
+	}
+	var n int64
+	_ = db.QueryRow(`SELECT `+entryStoredBytesSQL("e")+` FROM lunas e WHERE e.id = ?`, entryID).Scan(&n)
+	return n
+}
+
+// RecordEgress adds successful download bytes to the entry's current UTC month.
+func RecordEgress(db *database.DB, entryID string, bytes int64) {
+	if db == nil || entryID == "" || bytes <= 0 {
 		return
 	}
 	period := PeriodKeyUTC(time.Now())
 	_, err := db.Exec(`
-INSERT INTO billing_period_egress (account_id, period_ym, egress_bytes)
+INSERT INTO billing_period_egress (entry_id, period_ym, egress_bytes)
 VALUES (?, ?, ?)
-ON CONFLICT(account_id, period_ym) DO UPDATE SET egress_bytes = egress_bytes + excluded.egress_bytes`,
-		accountID, period, bytes)
+ON CONFLICT(entry_id, period_ym) DO UPDATE SET egress_bytes = egress_bytes + excluded.egress_bytes`,
+		entryID, period, bytes)
 	if err != nil {
-		slog.Warn("egress record failed", "account", accountID, "error", err)
+		slog.Warn("egress record failed", "entry", entryID, "error", err)
 	}
 }
 
-// PeriodUsage holds average storage and egress for one account in a period.
+// PeriodUsage holds average storage and egress for one Luna entry in a period.
 type PeriodUsage struct {
+	EntryID         string
 	AccountID       string
 	CustomerID      string
 	AvgStorageBytes int64
@@ -198,44 +227,43 @@ type PeriodUsage struct {
 	SampleCount     int64
 }
 
-// LoadPeriodUsage returns month-to-date average storage + egress for billed accounts.
-func LoadPeriodUsage(db *database.DB, period string) ([]PeriodUsage, error) {
-	return loadPeriodUsage(db, period, "")
+// LoadEntryPeriodUsage returns month-to-date average storage + egress for
+// billed entries.
+func LoadEntryPeriodUsage(db *database.DB, period string) ([]PeriodUsage, error) {
+	return loadEntryPeriodUsage(db, period, "")
 }
 
-// loadPeriodUsage is LoadPeriodUsage for every billed account, or, when
-// accountID is set, for that one account whatever its subscription state. The
-// final charge needs the latter: "Turn off payment" detaches the subscription
-// from the account before it reports the month's last usage.
-func loadPeriodUsage(db *database.DB, period, accountID string) ([]PeriodUsage, error) {
+// loadEntryPeriodUsage is LoadEntryPeriodUsage for every billed entry, or,
+// when entryID is set, for that one entry whatever its subscription state.
+// The final charge needs the latter: "Turn off payment" detaches the
+// subscription from the entry before it reports the month's last usage.
+func loadEntryPeriodUsage(db *database.DB, period, entryID string) ([]PeriodUsage, error) {
 	if db == nil {
 		return nil, nil
 	}
 	if period == "" {
 		period = PeriodKeyUTC(time.Now())
 	}
-	where := `a.stripe_customer_id IS NOT NULL AND a.stripe_customer_id != ''
-  AND a.stripe_subscription_id IS NOT NULL AND a.stripe_subscription_id != ''
-  AND a.has_card = 1`
+	where := `e.stripe_customer_id IS NOT NULL AND e.stripe_customer_id != ''
+  AND e.stripe_subscription_id IS NOT NULL AND e.stripe_subscription_id != ''
+  AND e.has_card = 1`
 	args := []any{period, period}
-	if accountID != "" {
-		where = `a.stripe_customer_id IS NOT NULL AND a.stripe_customer_id != '' AND a.id = ?`
-		args = append(args, accountID)
+	if entryID != "" {
+		where = `e.stripe_customer_id IS NOT NULL AND e.stripe_customer_id != '' AND e.id = ?`
+		args = append(args, entryID)
 	}
 	rows, err := db.Query(`
-SELECT a.id, a.stripe_customer_id,
+SELECT e.id, e.account_id, e.stripe_customer_id,
        COALESCE(s.sample_sum, 0), COALESCE(s.sample_count, 0),
-       COALESCE(e.egress_bytes, 0),
-       COALESCE((SELECT SUM(size) FROM storage_packs WHERE account_id = a.id), 0)
-     + COALESCE((SELECT SUM(bytes) FROM storage_records WHERE account_id = a.id), 0)
-     + COALESCE((SELECT SUM(size) FROM storage_pending_deletes WHERE account_id = a.id), 0)
-FROM accounts a
+       COALESCE(e2.egress_bytes, 0),
+       `+entryStoredBytesSQL("e")+`
+FROM lunas e
 LEFT JOIN (
-  SELECT account_id, SUM(stored_bytes) AS sample_sum, COUNT(*) AS sample_count
+  SELECT entry_id, SUM(stored_bytes) AS sample_sum, COUNT(*) AS sample_count
   FROM billing_storage_samples WHERE period_ym = ?
-  GROUP BY account_id
-) s ON s.account_id = a.id
-LEFT JOIN billing_period_egress e ON e.account_id = a.id AND e.period_ym = ?
+  GROUP BY entry_id
+) s ON s.entry_id = e.id
+LEFT JOIN billing_period_egress e2 ON e2.entry_id = e.id AND e2.period_ym = ?
 WHERE `+where, args...)
 	if err != nil {
 		return nil, err
@@ -245,14 +273,13 @@ WHERE `+where, args...)
 	for rows.Next() {
 		var u PeriodUsage
 		var sum, count, currentBytes int64
-		if err := rows.Scan(&u.AccountID, &u.CustomerID, &sum, &count, &u.EgressBytes, &currentBytes); err != nil {
+		if err := rows.Scan(&u.EntryID, &u.AccountID, &u.CustomerID, &sum, &count, &u.EgressBytes, &currentBytes); err != nil {
 			continue
 		}
 		u.SampleCount = count
 		if count > 0 {
 			u.AvgStorageBytes = AverageStoredBytes(sum, count)
 		} else {
-			// No samples yet this period — use live size so first report is sane.
 			u.AvgStorageBytes = currentBytes
 		}
 		out = append(out, u)
@@ -260,24 +287,24 @@ WHERE `+where, args...)
 	return out, nil
 }
 
-// AccountPeriodUsage returns average storage + egress for one account (UI).
-func AccountPeriodUsage(db *database.DB, accountID string) (avgBytes, egressBytes int64) {
-	if db == nil || accountID == "" {
+// EntryPeriodUsage returns average storage + egress for one Luna entry (UI).
+func EntryPeriodUsage(db *database.DB, entryID string) (avgBytes, egressBytes int64) {
+	if db == nil || entryID == "" {
 		return 0, 0
 	}
 	period := PeriodKeyUTC(time.Now())
 	var sum, count sql.NullInt64
 	_ = db.QueryRow(`
 SELECT SUM(stored_bytes), COUNT(*) FROM billing_storage_samples
-WHERE account_id = ? AND period_ym = ?`, accountID, period).Scan(&sum, &count)
+WHERE entry_id = ? AND period_ym = ?`, entryID, period).Scan(&sum, &count)
 	if count.Valid && count.Int64 > 0 && sum.Valid {
 		avgBytes = AverageStoredBytes(sum.Int64, count.Int64)
 	} else {
-		_ = db.QueryRow(`SELECT COALESCE((SELECT SUM(size) FROM storage_packs WHERE account_id = ?), 0) + COALESCE((SELECT SUM(bytes) FROM storage_records WHERE account_id = ?), 0) + COALESCE((SELECT SUM(size) FROM storage_pending_deletes WHERE account_id = ?), 0)`, accountID, accountID, accountID).Scan(&avgBytes)
+		avgBytes = EntryStoredBytes(db, entryID)
 	}
 	_ = db.QueryRow(`
 SELECT COALESCE(egress_bytes,0) FROM billing_period_egress
-WHERE account_id = ? AND period_ym = ?`, accountID, period).Scan(&egressBytes)
+WHERE entry_id = ? AND period_ym = ?`, entryID, period).Scan(&egressBytes)
 	return avgBytes, egressBytes
 }
 
@@ -288,7 +315,7 @@ func ReportUsage(db *database.DB) {
 		return
 	}
 	// Sampling feeds the month average and must run even when Stripe is off.
-	SampleStorage(db)
+	SampleEntryStorage(db)
 	providers.RefreshStripe()
 	st := config.Stripe()
 	if !st.Ready() {
@@ -303,13 +330,13 @@ func ReportUsage(db *database.DB) {
 	reportUsageFor(db, "", storageMeter)
 }
 
-// ReportAccountUsage sends one account's month-so-far usage to Stripe right
+// ReportEntryUsage sends one entry's month-so-far usage to Stripe right
 // away and returns the quantities it sent (ok is false when nothing was sent).
 // Stripe processes meter events with a delay of about a minute, so before a
 // final invoice wait with WaitForReportedUsage: an invoice cut right away bills
 // whatever Stripe had processed by then.
-func ReportAccountUsage(db *database.DB, accountID string) (storageGB, overGB int64, ok bool) {
-	if db == nil || accountID == "" {
+func ReportEntryUsage(db *database.DB, entryID string) (storageGB, overGB int64, ok bool) {
+	if db == nil || entryID == "" {
 		return 0, 0, false
 	}
 	providers.RefreshStripe()
@@ -322,17 +349,17 @@ func ReportAccountUsage(db *database.DB, accountID string) (storageGB, overGB in
 		slog.Warn("stripe meter events skipped: meter_event_name not set")
 		return 0, 0, false
 	}
-	sent := reportUsageFor(db, accountID, storageMeter)
-	q, ok := sent[accountID]
+	sent := reportUsageFor(db, entryID, storageMeter)
+	q, ok := sent[entryID]
 	return q[0], q[1], ok
 }
 
-// reportUsageFor reports every billed account, or only accountID when it is
-// set, and returns the storage and egress quantities sent per account.
-func reportUsageFor(db *database.DB, accountID, storageMeter string) map[string][2]int64 {
+// reportUsageFor reports every billed entry, or only entryID when it is
+// set, and returns the storage and egress quantities sent per entry.
+func reportUsageFor(db *database.DB, entryID, storageMeter string) map[string][2]int64 {
 	sent := map[string][2]int64{}
 	period := PeriodKeyUTC(time.Now())
-	usages, err := loadPeriodUsage(db, period, accountID)
+	usages, err := loadEntryPeriodUsage(db, period, entryID)
 	if err != nil {
 		slog.Warn("usage query failed", "error", err)
 		return sent
@@ -342,7 +369,7 @@ func reportUsageFor(db *database.DB, accountID, storageMeter string) map[string]
 	egressMeter := strings.TrimSpace(st.EgressMeterEventName)
 	now := time.Now().Unix()
 	for _, u := range usages {
-		if accountID != "" && u.AccountID != accountID {
+		if entryID != "" && u.EntryID != entryID {
 			continue
 		}
 		if !strings.HasPrefix(u.CustomerID, "cus_") {
@@ -373,7 +400,7 @@ func reportUsageFor(db *database.DB, accountID, storageMeter string) map[string]
 		}
 
 		if egressMeter == "" {
-			sent[u.AccountID] = [2]int64{storageGB, 0}
+			sent[u.EntryID] = [2]int64{storageGB, 0}
 			continue
 		}
 		eident := fmt.Sprintf("%s-egress-%s-%d", u.CustomerID, period, now)
@@ -390,7 +417,7 @@ func reportUsageFor(db *database.DB, accountID, storageMeter string) map[string]
 			slog.Warn("stripe egress meter event failed", "customer", u.CustomerID, "error", err)
 			continue
 		}
-		sent[u.AccountID] = [2]int64{storageGB, overGB}
+		sent[u.EntryID] = [2]int64{storageGB, overGB}
 	}
 	return sent
 }

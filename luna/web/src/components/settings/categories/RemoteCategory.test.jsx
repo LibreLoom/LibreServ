@@ -98,7 +98,7 @@ describe("RemoteCategory", () => {
     });
     renderPage();
 
-    expect(await screen.findByDisplayValue("https://photos.luna.servers.libreloom.org")).toBeTruthy();
+    expect(await screen.findByDisplayValue("photos.luna.servers.libreloom.org")).toBeTruthy();
     expect(screen.getByText("Connected")).toBeTruthy();
     expect(screen.getByRole("link", { name: /Manage on Luna Connect/i })).toHaveAttribute(
       "href",
@@ -116,7 +116,7 @@ describe("RemoteCategory", () => {
     });
     renderPage();
 
-    expect(await screen.findByDisplayValue("https://photos.luna.servers.libreloom.org")).toBeTruthy();
+    expect(await screen.findByDisplayValue("photos.luna.servers.libreloom.org")).toBeTruthy();
     expect(screen.getByText(/Remote access is set up, but it is not running yet/)).toBeTruthy();
   });
 

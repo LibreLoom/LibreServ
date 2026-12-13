@@ -1,4 +1,6 @@
+import { useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
+import { api } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useTheme } from "../context/ThemeContext.jsx";
 import { Button } from "./ui/button.jsx";
@@ -6,7 +8,7 @@ import { Separator } from "./ui/separator.jsx";
 import { HardDrive, Cloud, LogOut, Sun, Moon } from "lucide-react";
 
 const navItems = [
-  { to: "/", label: "Devices", icon: HardDrive },
+  { to: "/", label: "Lunas", icon: HardDrive },
   { to: "/backups", label: "Cloud backups", icon: Cloud },
 ];
 
@@ -14,6 +16,9 @@ export function Layout({ children }) {
   const { logout, me } = useAuth();
   const { theme, toggle } = useTheme();
   const navigate = useNavigate();
+  const [confirmSignOutAll, setConfirmSignOutAll] = useState(false);
+  const [signingOutAll, setSigningOutAll] = useState(false);
+  const [signOutAllError, setSignOutAllError] = useState("");
   const prefersDark =
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function" &&
@@ -72,6 +77,62 @@ export function Layout({ children }) {
             <LogOut className="h-4 w-4" />
             Sign out
           </Button>
+          {confirmSignOutAll ? (
+            <div className="rounded-large-element border border-border bg-muted px-3 py-3 space-y-2" data-testid="sign-out-everywhere-confirm">
+              <p className="text-xs leading-relaxed">
+                This signs you out everywhere you are signed in. You will need to sign in again on each phone and computer.
+              </p>
+              {signOutAllError && (
+                <p className="text-xs text-error" role="alert">{signOutAllError}</p>
+              )}
+              <div className="flex flex-col gap-1">
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  className="w-full justify-start"
+                  loading={signingOutAll}
+                  onClick={async () => {
+                    setSigningOutAll(true);
+                    setSignOutAllError("");
+                    try {
+                      await api("/api/v1/account/logout-all", { method: "POST", body: "{}" });
+                    } catch (err) {
+                      // Do not sign out locally either: claiming every device
+                      // was signed out when other sessions remain would be
+                      // false. Stay put and say it did not happen.
+                      setSignOutAllError(err.message || "Could not sign out everywhere. Try again.");
+                      setSigningOutAll(false);
+                      return;
+                    }
+                    await logout();
+                    navigate("/login");
+                  }}
+                >
+                  <LogOut className="h-4 w-4" />
+                  Sign out everywhere
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="w-full justify-start"
+                  disabled={signingOutAll}
+                  onClick={() => setConfirmSignOutAll(false)}
+                >
+                  Keep signed in
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="w-full justify-start text-muted-foreground"
+              onClick={() => setConfirmSignOutAll(true)}
+            >
+              <LogOut className="h-4 w-4" />
+              Sign out everywhere
+            </Button>
+          )}
         </div>
       </aside>
       <main className="flex-1 ml-64 p-8 animate-fade-in">

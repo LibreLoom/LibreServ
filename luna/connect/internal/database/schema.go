@@ -5,14 +5,7 @@ CREATE TABLE IF NOT EXISTS accounts (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
-  stripe_customer_id TEXT,
-  stripe_subscription_id TEXT,
-  backup_quota_bytes INTEGER,
-  has_card INTEGER NOT NULL DEFAULT 0,
-  billing_status TEXT NOT NULL DEFAULT 'none',
   email_verified INTEGER NOT NULL DEFAULT 0,
-  backup_purge_after INTEGER,
-  purge_mail_day INTEGER,
   onboarding_path TEXT,
   onboarding_step TEXT,
   created_at INTEGER NOT NULL
@@ -58,6 +51,29 @@ CREATE TABLE IF NOT EXISTS devices (
 );
 CREATE INDEX IF NOT EXISTS idx_devices_account ON devices(account_id);
 CREATE INDEX IF NOT EXISTS idx_devices_auth_token ON devices(auth_token_hash);
+-- lunas is the account-owned entry for one Luna, distinct from its device token
+-- row and from each cloud identity. device_id points at the device currently (or
+-- most recently) linked to the entry. The entry survives unlinking, so past Lunas
+-- keep their setup progress and their identities stay grouped under it.
+CREATE TABLE IF NOT EXISTS lunas (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  device_id TEXT UNIQUE,
+  name TEXT NOT NULL DEFAULT '',
+  subdomain TEXT UNIQUE,
+  onboarding_path TEXT NOT NULL DEFAULT '',
+  onboarding_step TEXT NOT NULL DEFAULT '',
+  stripe_customer_id TEXT,
+  stripe_subscription_id TEXT,
+  has_card INTEGER NOT NULL DEFAULT 0,
+  billing_status TEXT NOT NULL DEFAULT 'none',
+  backup_quota_bytes INTEGER,
+  backup_purge_after INTEGER,
+  purge_mail_day INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lunas_account ON lunas(account_id);
 CREATE TABLE IF NOT EXISTS device_pairings (
   id TEXT PRIMARY KEY,
   device_id TEXT NOT NULL UNIQUE REFERENCES devices(id) ON DELETE CASCADE,
@@ -65,6 +81,7 @@ CREATE TABLE IF NOT EXISTS device_pairings (
   -- reopen marks a window opened for a Luna that is still on the account. It
   -- keeps the link, name, address, tunnel, and port when the window closes.
   reopen INTEGER NOT NULL DEFAULT 0,
+  entry_id TEXT,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
@@ -93,10 +110,13 @@ CREATE TABLE IF NOT EXISTS guess_attempts (
   last INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS oss_payments (
-  account_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  entry_id TEXT NOT NULL,
   payment_intent_id TEXT NOT NULL,
   status TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  checkout_session_id TEXT,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (account_id, entry_id)
 );
 CREATE TABLE IF NOT EXISTS admin_accounts (
   id TEXT PRIMARY KEY,
@@ -141,18 +161,18 @@ CREATE TABLE IF NOT EXISTS device_backup_buckets (
   provisioned_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS billing_storage_samples (
-  account_id TEXT NOT NULL,
+  entry_id TEXT NOT NULL,
   period_ym TEXT NOT NULL,
   sampled_at INTEGER NOT NULL,
   stored_bytes INTEGER NOT NULL,
-  PRIMARY KEY (account_id, sampled_at)
+  PRIMARY KEY (entry_id, sampled_at)
 );
-CREATE INDEX IF NOT EXISTS idx_billing_storage_period ON billing_storage_samples (account_id, period_ym);
+CREATE INDEX IF NOT EXISTS idx_billing_storage_period ON billing_storage_samples (entry_id, period_ym);
 CREATE TABLE IF NOT EXISTS billing_period_egress (
-  account_id TEXT NOT NULL,
+  entry_id TEXT NOT NULL,
   period_ym TEXT NOT NULL,
   egress_bytes INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (account_id, period_ym)
+  PRIMARY KEY (entry_id, period_ym)
 );
 CREATE TABLE IF NOT EXISTS storage_packs (
   account_id TEXT NOT NULL,
@@ -189,11 +209,12 @@ CREATE TABLE IF NOT EXISTS storage_record_versions (
   version INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(account_id, luna_id)
 );
--- purge_after: unix time when this Luna's storage is due to be purged; no code sets a date here (unlinking keeps backups, and the account's own backup_purge_after governs deletion), 0 = never.
+-- purge_after: unix time when this Luna's storage is due to be purged; no code sets a date here (unlinking keeps backups, and the entry's own backup_purge_after governs deletion), 0 = never.
 CREATE TABLE IF NOT EXISTS luna_ids (
   account_id TEXT NOT NULL,
   luna_id TEXT NOT NULL,
   device_id TEXT NOT NULL,
+  entry_id TEXT,
   signing_public TEXT NOT NULL DEFAULT '',
   -- name: the Luna's display name, kept after its device is unlinked.
   name TEXT NOT NULL DEFAULT '',
@@ -238,14 +259,7 @@ CREATE TABLE IF NOT EXISTS accounts (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
-  stripe_customer_id TEXT,
-  stripe_subscription_id TEXT,
-  backup_quota_bytes BIGINT,
-  has_card INTEGER NOT NULL DEFAULT 0,
-  billing_status TEXT NOT NULL DEFAULT 'none',
   email_verified INTEGER NOT NULL DEFAULT 0,
-  backup_purge_after BIGINT,
-  purge_mail_day INTEGER,
   onboarding_path TEXT,
   onboarding_step TEXT,
   created_at BIGINT NOT NULL
@@ -290,6 +304,29 @@ CREATE TABLE IF NOT EXISTS devices (
 );
 CREATE INDEX IF NOT EXISTS idx_devices_account ON devices(account_id);
 CREATE INDEX IF NOT EXISTS idx_devices_auth_token ON devices(auth_token_hash);
+-- lunas is the account-owned entry for one Luna, distinct from its device token
+-- row and from each cloud identity. device_id points at the device currently (or
+-- most recently) linked to the entry. The entry survives unlinking, so past Lunas
+-- keep their setup progress and their identities stay grouped under it.
+CREATE TABLE IF NOT EXISTS lunas (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  device_id TEXT UNIQUE,
+  name TEXT NOT NULL DEFAULT '',
+  subdomain TEXT UNIQUE,
+  onboarding_path TEXT NOT NULL DEFAULT '',
+  onboarding_step TEXT NOT NULL DEFAULT '',
+  stripe_customer_id TEXT,
+  stripe_subscription_id TEXT,
+  has_card INTEGER NOT NULL DEFAULT 0,
+  billing_status TEXT NOT NULL DEFAULT 'none',
+  backup_quota_bytes BIGINT,
+  backup_purge_after BIGINT,
+  purge_mail_day INTEGER,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lunas_account ON lunas(account_id);
 CREATE TABLE IF NOT EXISTS device_pairings (
   id TEXT PRIMARY KEY,
   device_id TEXT NOT NULL UNIQUE REFERENCES devices(id) ON DELETE CASCADE,
@@ -297,6 +334,7 @@ CREATE TABLE IF NOT EXISTS device_pairings (
   -- reopen marks a window opened for a Luna that is still on the account. It
   -- keeps the link, name, address, tunnel, and port when the window closes.
   reopen INTEGER NOT NULL DEFAULT 0,
+  entry_id TEXT,
   created_at BIGINT NOT NULL,
   expires_at BIGINT NOT NULL
 );
@@ -325,10 +363,13 @@ CREATE TABLE IF NOT EXISTS guess_attempts (
   last BIGINT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS oss_payments (
-  account_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  entry_id TEXT NOT NULL,
   payment_intent_id TEXT NOT NULL,
   status TEXT NOT NULL,
-  created_at BIGINT NOT NULL
+  checkout_session_id TEXT,
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (account_id, entry_id)
 );
 CREATE TABLE IF NOT EXISTS admin_accounts (
   id TEXT PRIMARY KEY,
@@ -372,18 +413,18 @@ CREATE TABLE IF NOT EXISTS device_backup_buckets (
   provisioned_at BIGINT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS billing_storage_samples (
-  account_id TEXT NOT NULL,
+  entry_id TEXT NOT NULL,
   period_ym TEXT NOT NULL,
   sampled_at BIGINT NOT NULL,
   stored_bytes BIGINT NOT NULL,
-  PRIMARY KEY (account_id, sampled_at)
+  PRIMARY KEY (entry_id, sampled_at)
 );
-CREATE INDEX IF NOT EXISTS idx_billing_storage_period ON billing_storage_samples (account_id, period_ym);
+CREATE INDEX IF NOT EXISTS idx_billing_storage_period ON billing_storage_samples (entry_id, period_ym);
 CREATE TABLE IF NOT EXISTS billing_period_egress (
-  account_id TEXT NOT NULL,
+  entry_id TEXT NOT NULL,
   period_ym TEXT NOT NULL,
   egress_bytes BIGINT NOT NULL DEFAULT 0,
-  PRIMARY KEY (account_id, period_ym)
+  PRIMARY KEY (entry_id, period_ym)
 );
 CREATE TABLE IF NOT EXISTS storage_packs (
   account_id TEXT NOT NULL,
@@ -420,11 +461,12 @@ CREATE TABLE IF NOT EXISTS storage_record_versions (
   version BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY(account_id, luna_id)
 );
--- purge_after: unix time when this Luna's storage is due to be purged; no code sets a date here (unlinking keeps backups, and the account's own backup_purge_after governs deletion), 0 = never.
+-- purge_after: unix time when this Luna's storage is due to be purged; no code sets a date here (unlinking keeps backups, and the entry's own backup_purge_after governs deletion), 0 = never.
 CREATE TABLE IF NOT EXISTS luna_ids (
   account_id TEXT NOT NULL,
   luna_id TEXT NOT NULL,
   device_id TEXT NOT NULL,
+  entry_id TEXT,
   signing_public TEXT NOT NULL DEFAULT '',
   -- name: the Luna's display name, kept after its device is unlinked.
   name TEXT NOT NULL DEFAULT '',

@@ -7,10 +7,10 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"gt.plainskill.net/LibreLoom/LunaConnect/internal/billing"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/config"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/database"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/domainname"
@@ -80,11 +80,18 @@ func (h DeviceHandler) Unbind(w http.ResponseWriter, r *http.Request) {
 	// nothing deleted, so the person can simply try again.
 	billingMessage := ""
 	if req.CancelBilling {
-		msg, ok := AccountHandler{Deps: h.Deps}.cancelBillingFor(w, acct)
-		if !ok {
+		entry, found, err := entryForDeviceOnAccount(h.DB, acct.ID, d.ID)
+		if err != nil {
+			JSONError(w, http.StatusInternalServerError, "Could not turn off payment for this Luna. Nothing was charged or deleted, so try again in a few minutes.")
 			return
 		}
-		billingMessage = msg
+		if found {
+			msg, ok := AccountHandler{Deps: h.Deps}.cancelBillingFor(w, acct, entry)
+			if !ok {
+				return
+			}
+			billingMessage = msg
+		}
 	}
 	if err := unbindDevice(h.Deps, d, acct.ID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -129,7 +136,7 @@ func (h DeviceHandler) SetDomain(w http.ResponseWriter, r *http.Request) {
 	// A name that fails the local check never reaches Cloudflare, so it is not
 	// counted against the allowance.
 	normalized := domainname.Normalize(req.Subdomain)
-	if current != "" && current != normalized && domainname.Validate(normalized) == "" && !allowDomainChange(h.DB, acct.ID) {
+	if current != "" && current != normalized && domainname.Validate(normalized) == "" && !allowDomainChange(h.DB, id) {
 		JSONError(w, http.StatusTooManyRequests, domainChangeMsg)
 		return
 	}
@@ -140,6 +147,9 @@ func (h DeviceHandler) SetDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	if status == http.StatusCreated {
 		_, _ = h.DB.Exec(`UPDATE accounts SET onboarding_step = CASE WHEN onboarding_step IS NULL OR onboarding_step IN ('verify','bind','domain') THEN 'backup' ELSE onboarding_step END WHERE id = ?`, acct.ID)
+		if entryID, err := lunaEntryIDForDeviceTx(h.DB, acct.ID, id); err == nil && entryID != "" {
+			_, _ = h.DB.Exec(`UPDATE lunas SET onboarding_step = CASE WHEN onboarding_step IS NULL OR onboarding_step IN ('verify','bind','domain') THEN 'backup' ELSE onboarding_step END, updated_at = ? WHERE id = ?`, time.Now().Unix(), entryID)
+		}
 	}
 	JSON(w, status, out)
 }
@@ -178,10 +188,9 @@ func (h DeviceHandler) Status(w http.ResponseWriter, r *http.Request) {
 	}
 
 	unlocked := false
-	var hasCard int
-	var status string
-	_ = h.DB.QueryRow(`SELECT has_card, billing_status FROM accounts WHERE id = ?`, dev.AccountID.String).Scan(&hasCard, &status)
-	unlocked = billing.BackupsUnlocked(hasCard == 1, status)
+	if entry, found, err := entryForDeviceOnAccount(h.DB, dev.AccountID.String, dev.ID); err == nil && found {
+		unlocked = backupUnlockedForEntry(entry)
+	}
 
 	var sealed, sub sql.NullString
 	var tunnelID string
@@ -296,7 +305,7 @@ func (h DeviceHandler) Domain(w http.ResponseWriter, r *http.Request) {
 	}
 	// Moving an address drives the shared Cloudflare token, so one account
 	// cannot loop it. Choosing the first address is setup and is not counted.
-	if dev.Subdomain != "" && sub != dev.Subdomain && !allowDomainChange(h.DB, dev.AccountID.String) {
+	if dev.Subdomain != "" && sub != dev.Subdomain && !allowDomainChange(h.DB, dev.ID) {
 		JSONError(w, http.StatusTooManyRequests, domainChangeMsg)
 		return
 	}
@@ -348,6 +357,35 @@ func itoa(n int) string {
 		b[i] = '-'
 	}
 	return string(b[i:])
+}
+
+// RegenerateTunnel rotates one bound Luna's tunnel connection token at the
+// account owner's request. The device must be on the signed-in verified
+// account, and the expected-device fence pins the binding it started from.
+func (h DeviceHandler) RegenerateTunnel(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	acct, ok := AccountFrom(r.Context())
+	if !ok || !acct.EmailVerified {
+		JSONError(w, http.StatusForbidden, "Verify your email address to continue.")
+		return
+	}
+	deviceID := strings.TrimSpace(chi.URLParam(r, "deviceID"))
+	d, found, err := loadAccountDevice(h.DB, deviceID, acct.ID)
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not rotate this Luna's connection. Try again.")
+		return
+	}
+	if !found {
+		JSONError(w, http.StatusNotFound, "That Luna is not on this account.")
+		return
+	}
+	expected := Device{ID: d.ID, State: d.State, AccountID: d.AccountID, Subdomain: d.Subdomain}
+	out, status, msg := regenerateDeviceTunnel(h.Deps, deviceID, expected)
+	if msg != "" {
+		JSONError(w, status, msg)
+		return
+	}
+	JSON(w, status, out)
 }
 
 // insertDeviceIdentity mints a factory or DIY device token. Its hash is the

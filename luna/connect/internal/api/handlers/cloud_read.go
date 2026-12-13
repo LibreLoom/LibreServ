@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"gt.plainskill.net/LibreLoom/LunaConnect/internal/billing"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/store"
 )
 
@@ -71,7 +70,7 @@ func (h CloudReadHandler) ListLunas(w http.ResponseWriter, r *http.Request) {
 	// is decrypted. Both grouped joins filter by account, so each one reads only
 	// this account's rows through their (account_id, luna_id) keys.
 	rows, err := h.DB.Query(`SELECT l.luna_id, l.name, d.name,
-CASE WHEN d.id IS NULL THEN 0 ELSE 1 END, l.purge_after, l.device_id, l.created_at, l.unlinked_at,
+CASE WHEN d.id IS NULL THEN 0 ELSE 1 END, l.purge_after, l.device_id, COALESCE(l.entry_id, ''), l.created_at, l.unlinked_at,
 COALESCE(sz.bytes, 0), COALESCE(lb.last_at, 0)
 FROM luna_ids l
 LEFT JOIN devices d ON d.id = l.device_id AND d.account_id = l.account_id
@@ -101,6 +100,7 @@ WHERE l.account_id = ? ORDER BY l.created_at, l.luna_id`,
 	defer rows.Close()
 	type lunaItem struct {
 		LunaID     string `json:"luna_id"`
+		EntryID    string `json:"entry_id"`
 		Name       string `json:"name"`
 		Linked     bool   `json:"linked"`
 		PurgeAfter int64  `json:"purge_after"`
@@ -113,6 +113,10 @@ WHERE l.account_id = ? ORDER BY l.created_at, l.luna_id`,
 		LastBackupAt int64 `json:"last_backup_at"`
 	}
 	out := make([]lunaItem, 0)
+	// Legacy identities carry no entry_id until their device writes again.
+	// Resolve them read-only within this account so the website can group
+	// them under their Luna; never create or move an entry on a listing path.
+	resolvedEntries := map[string]string{}
 	deviceOf := make([]string, 0)
 	storedNames := make([]string, 0)
 	deviceNames := make([]string, 0)
@@ -123,12 +127,22 @@ WHERE l.account_id = ? ORDER BY l.created_at, l.luna_id`,
 		var deviceName sql.NullString
 		var linked int
 		var deviceID string
-		if err := rows.Scan(&it.LunaID, &storedName, &deviceName, &linked, &it.PurgeAfter, &deviceID,
+		if err := rows.Scan(&it.LunaID, &storedName, &deviceName, &linked, &it.PurgeAfter, &deviceID, &it.EntryID,
 			&it.CreatedAt, &it.UnlinkedAt, &it.Size, &it.LastBackupAt); err != nil {
 			JSONError(w, http.StatusInternalServerError, "Cloud storage could not list your Lunas. Try again.")
 			return
 		}
 		it.Linked = linked == 1
+		if it.EntryID == "" && deviceID != "" {
+			if resolved, ok := resolvedEntries[deviceID]; ok {
+				it.EntryID = resolved
+			} else if resolved, err := lunaEntryIDForDeviceTx(h.DB, accountID, deviceID); err == nil {
+				it.EntryID = resolved
+				resolvedEntries[deviceID] = resolved
+			} else {
+				resolvedEntries[deviceID] = ""
+			}
+		}
 		// -1 means a purge is running (or stopped mid-run): the browser only needs to know it is not scheduled.
 		if it.PurgeAfter < 0 {
 			it.PurgeAfter = 0
@@ -332,7 +346,7 @@ func writeRecords(d Deps, w http.ResponseWriter, r *http.Request, s readScope, k
 		out = append(out, recordItem{Name: rec.Name, Data: base64.StdEncoding.EncodeToString(rec.Data)})
 	}
 	if egressBytes > 0 {
-		billing.RecordEgress(d.DB, s.AccountID, egressBytes)
+		recordEgressForIdentity(d.DB, s.AccountID, s.LunaID, egressBytes)
 	}
 	var next any
 	if page := offset + pageLen; page < recordCount && pageLen > 0 {
@@ -440,7 +454,7 @@ func writePack(d Deps, w http.ResponseWriter, s readScope, packID, linkID, token
 	w.Header().Set("Content-Type", "application/octet-stream")
 	n, _ := io.Copy(w, rc)
 	if n > 0 {
-		billing.RecordEgress(d.DB, s.AccountID, n)
+		recordEgressForIdentity(d.DB, s.AccountID, s.LunaID, n)
 	}
 	return n
 }

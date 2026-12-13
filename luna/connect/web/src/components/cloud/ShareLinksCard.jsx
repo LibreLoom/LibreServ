@@ -12,9 +12,9 @@ import { formatWhen } from "../../lib/cloudTree.js";
  * One Luna's share link: make it, copy it once, or turn it off. The link reaches
  * the Luna's encrypted backups; the recipient still needs a recovery phrase to
  * open anything. Making a new link turns the old one off.
- * @param {{ lunaId: string }} props
+ * @param {{ lunaId: string, purgeAfter?: number }} props
  */
-export function ShareLinksCard({ lunaId }) {
+export function ShareLinksCard({ lunaId, purgeAfter = 0 }) {
   const fieldId = useId();
   const [links, setLinks] = useState([]);
   const [loaded, setLoaded] = useState(false);
@@ -124,8 +124,18 @@ export function ShareLinksCard({ lunaId }) {
       </CardHeader>
       <CardContent className="space-y-3">
         <p className="text-sm leading-relaxed">
-          Anyone with this link and the matching recovery phrase can open everything that phrase opens on this Luna,
-          for 7 days. Send it to the person whose phrase opens the backups; the link alone opens nothing.
+          {purgeAfter > 0 ? (
+            <>
+              Anyone with this link and the matching recovery phrase can open everything that phrase opens on this
+              Luna, until these copies are deleted on {formatWhen(purgeAfter)}. Send it to the person whose phrase
+              opens the backups; the link alone opens nothing.
+            </>
+          ) : (
+            <>
+              Anyone with this link and the matching recovery phrase can open everything that phrase opens on this Luna,
+              for 7 days. Send it to the person whose phrase opens the backups; the link alone opens nothing.
+            </>
+          )}
         </p>
 
         {link ? (
@@ -135,8 +145,8 @@ export function ShareLinksCard({ lunaId }) {
               <Input id={fieldId} readOnly value={link.url} className="bg-card" onFocus={(e) => e.target.select()} />
             </div>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              This link turns off {formatWhen(link.expiresAt)}. It is shown only once, so copy it now; Done or leaving
-              this Luna hides it.
+              This link turns off {formatWhen(link.expiresAt)}. It is shown only once, so copy it now; Done or switching
+              to another Luna here hides it.
             </p>
             <div className="flex flex-wrap gap-2">
               <Button type="button" variant="outline" size="sm" onClick={copy} aria-live="polite">

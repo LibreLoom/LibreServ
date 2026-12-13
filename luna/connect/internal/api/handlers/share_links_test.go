@@ -420,7 +420,11 @@ func TestShareEgressRecordedWhenClientStopsEarly(t *testing.T) {
 		t.Fatalf("link egress %d, want the 3 bytes that were written", used)
 	}
 	var billed int64
-	if err := d.DB.QueryRow(`SELECT COALESCE(SUM(egress_bytes), 0) FROM billing_period_egress WHERE account_id = ?`, owner).Scan(&billed); err != nil {
+	entryID, entryErr := entryIDForLunaIdentity(d.DB, owner, "home-luna")
+	if entryErr != nil {
+		t.Fatal(entryErr)
+	}
+	if err := d.DB.QueryRow(`SELECT COALESCE(SUM(egress_bytes), 0) FROM billing_period_egress WHERE entry_id = ?`, entryID).Scan(&billed); err != nil {
 		t.Fatal(err)
 	}
 	if billed != 3 {

@@ -33,8 +33,8 @@ func TestAutoKeepsLocalObjectsAfterB2Enabled(t *testing.T) {
 	if err := database.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = db.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, created_at)
-VALUES ('acct_1', 'a@example.com', 'x', 1, 'active', 1)`)
+	_, _ = db.Exec(`INSERT INTO accounts (id, email, password_hash, created_at)
+VALUES ('acct_1', 'a@example.com', 'x', 1)`)
 	_, _ = db.Exec(`INSERT INTO devices (id, account_id, code_hash, name, subdomain, local_port, created_at)
 VALUES ('dev_autotest000001', 'acct_1', 'th', 'Luna', 'den', 8090, 1)`)
 
@@ -181,8 +181,8 @@ func TestAutoGetMissingObjectIsNotExist(t *testing.T) {
 	if err := database.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = db.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, created_at)
-VALUES ('acct_1', 'a@example.com', 'x', 1, 'active', 1)`)
+	_, _ = db.Exec(`INSERT INTO accounts (id, email, password_hash, created_at)
+VALUES ('acct_1', 'a@example.com', 'x', 1)`)
 
 	local, err := NewLocal(filepath.Join(dir, "data"))
 	if err != nil {
@@ -233,8 +233,8 @@ func TestAutoOverwriteMigratesOffOldBackend(t *testing.T) {
 	if err := database.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = db.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, created_at)
-VALUES ('acct_1', 'a@example.com', 'x', 1, 'active', 1)`)
+	_, _ = db.Exec(`INSERT INTO accounts (id, email, password_hash, created_at)
+VALUES ('acct_1', 'a@example.com', 'x', 1)`)
 	_, _ = db.Exec(`INSERT INTO devices (id, account_id, code_hash, name, subdomain, local_port, created_at)
 VALUES ('dev_migrate0000001', 'acct_1', 'th', 'Luna', 'den', 8090, 1)`)
 
