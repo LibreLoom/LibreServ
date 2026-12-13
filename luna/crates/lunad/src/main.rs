@@ -891,9 +891,18 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
     }
     let app = app
         .with_state(state.clone())
-        .fallback(axum::routing::get(|uri: axum::http::Uri| async move {
-            lunad::system::staticweb::handle(uri.path())
-        }))
+        .fallback(axum::routing::get(
+            |uri: axum::http::Uri, headers: axum::http::HeaderMap| async move {
+                let accept_encoding = headers
+                    .get(axum::http::header::ACCEPT_ENCODING)
+                    .and_then(|v| v.to_str().ok());
+                lunad::system::staticweb::handle_encoded(
+                    uri.path(),
+                    lunad::system::staticweb::accepts_coding(accept_encoding, "br"),
+                    lunad::system::staticweb::accepts_coding(accept_encoding, "gzip"),
+                )
+            },
+        ))
         // A no-op unless perf is enabled.
         .layer(axum::middleware::from_fn(lunad::perf::http_timing));
 

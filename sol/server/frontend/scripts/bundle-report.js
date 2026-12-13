@@ -74,11 +74,17 @@ export function writeBundleReport({ distDir = DEFAULT_DIST, resultsDir = RESULTS
       const gz = existsSync(path.join(distDir, `${file}.gz`))
         ? statSync(path.join(distDir, `${file}.gz`)).size
         : gzipSync(bytes, { level: 9 }).length;
-      // What actually crosses the wire: the backend serves a .gz sibling for
-      // JS/CSS when gzipAssets emitted one, and the raw file otherwise. Fonts
-      // are never gzipped by that step.
-      const hasGz = existsSync(path.join(distDir, `${file}.gz`));
-      const wire = FONT_RE.test(file) || !hasGz ? bytes.length : gz;
+      // What actually crosses the wire: the backend serves the .br sibling
+      // when the build wrote one and the client accepts brotli (every
+      // modern browser does), else .gz, else the raw file. Fonts never get
+      // siblings.
+      const sibling = (ext) => {
+        const p = path.join(distDir, `${file}${ext}`);
+        return existsSync(p) ? statSync(p).size : null;
+      };
+      const brSize = FONT_RE.test(file) ? null : sibling(".br");
+      const gzSize = FONT_RE.test(file) ? null : sibling(".gz");
+      const wire = FONT_RE.test(file) ? bytes.length : (brSize ?? gzSize ?? bytes.length);
       return { file, group: initial.has(file) ? "initial" : "lazy", bytes: bytes.length, gzip: gz, wire };
     })
     .sort((a, b) => b.bytes - a.bytes);
@@ -96,7 +102,7 @@ export function writeBundleReport({ distDir = DEFAULT_DIST, resultsDir = RESULTS
   const report = {
     generated_at: new Date().toISOString(),
     dist: distDir,
-    note: "initial = entry JS, preloads, CSS and all shipped font faces; lazy = route chunks. A font face is only fetched when something uses it, so this is an upper bound on a real first load. 'wire' is what the server sends: .gz bytes for JS/CSS, raw bytes for fonts.",
+    note: "initial = entry JS, preloads, CSS and all shipped font faces; lazy = route chunks. A font face is only fetched when something uses it, so this is an upper bound on a real first load; the regular/oblique faces split by unicode-range, so an English page fetches only the base tier. 'wire' is what the server sends: .br bytes for JS/CSS when present (else .gz), raw bytes for fonts.",
     totals: { initial: total("initial"), lazy: total("lazy") },
     files,
   };

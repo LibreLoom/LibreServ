@@ -157,3 +157,103 @@ An instrumented container runtime also exercised the dashboard refresh with
 40 running apps. Container listing calls fell from 40 to one. Both versions
 made 40 stats calls and returned the same CPU and memory values for the
 sampled app. This counts runtime calls without measuring Podman latency.
+
+## First-load bytes and backend memory (2026-12-10)
+
+Same basis as the font pass above: the shipped faces are an upper bound, and
+the honest first-load figure is what a dashboard actually fetches (entry JS/
+CSS plus preloads plus the regular face). Three changes move it:
+
+- The regular and oblique WOFF2 faces are split into base/symbols/extended
+  tiers by `unicode-range` (`sol/perf/subset-fonts.py`). An English dashboard
+  fetches only the 38,192 B base tier instead of the 189,468 B full face. No
+  glyph is dropped; the tiers partition the TTF cmap.
+- The build writes `.br` siblings next to `.gz`, and `serveStaticPath`
+  serves brotli first (then gzip, then raw) based on a token parse of
+  `Accept-Encoding`.
+- The shared shortcuts sheet (ModalCard tree) is lazy-loaded on first `?`
+  open in both apps, out of the entry chunk.
+
+| Sol basis | Before | After | Ratio |
+|---|---|---|---|
+| Initial load, regular face actually fetched | 334,950 B | 161,844 B | 2.07x |
+| Dashboard chain (initial + MainLayout + Dashboard + shared chunk) | 383,324 B | 204,906 B | 1.87x |
+| Initial load, all shipped faces (upper bound) | 589,082 B | 609,468 B | 0.97x |
+
+The upper-bound row goes the wrong way on purpose: the tiers ship 42,216 B
+(about 41 KiB: regular tiers +23,520 B, oblique tiers +18,696 B over the
+single faces) more font data, but an English page never fetches the symbols
+or extended tiers. Entry JS also shrank (283,388 B to 272,506 B raw, same
+reports as the table) with the lazy sheet. The siblings cost disk instead:
+about 0.7 MiB of `.br`/`.gz` next to Sol's dist.
+
+Runtime check: the rebuilt backend served the entry asset as brotli
+(272,506 B raw -> 75,203 B br, 86,849 B gz), gzip when brotli was not
+accepted, and raw otherwise; both compressed bodies decode byte-identical
+to the raw file.
+
+Backend memory, idle after the same workload (40 rounds of the entry asset
+plus `/`, fresh database each run, three interleaved pairs on this host):
+process-owned anonymous memory (heap plus stacks, from `smaps_rollup`) fell
+in every pair.
+
+| Run | Before (KiB) | After (KiB) |
+|---|---|---|
+| Median | 18,460 | 15,404 (-16.6%) |
+| Mean of 3 | 18,427 | 16,180 (-12.2%) |
+
+Total RSS medians were 44,820 KiB before and 42,092 KiB after (-6.1%), with
+run-to-run variance of about +/-5% from file-backed page residency on this
+shared host, so the anonymous figure is the reliable one. The changes: GC
+goal `GOGC` 50 -> 25 (code default and Docker image), `debug.FreeOSMemory()`
+after startup initialization, and the SQLite page cache on the single
+connection from the 2 MiB default to 512 KiB. The follow-up protocol below
+found the GC goal itself made no idle difference across 0/10/25/50, so the
+idle drop should be attributed to `FreeOSMemory()` returning startup
+transients plus the smaller SQLite cache.
+
+Verification: `./ci check -r` passes 9 of 10 checks. `luna-pq-guardrails`
+fails building its CI image on this ARM host (the image downloads x86_64
+Node/Rust and the shell reports `Exec format error`); the guardrail script
+itself passes on the host under Rust 1.99.1 (`ring` is in neither graph).
+As before, no Wyse 3040 wall-clock journey was re-run: on LAN the remaining
+time is JS parse and round trips (the earlier pass measured 1.10x wall-clock
+for a font-only change), so the 2x claim here is first-load bytes fetched,
+which is what a slow or remote link pays.
+
+### Wall-clock and RSS follow-up measurements (2026-12-10)
+
+Throttled-browser journeys (Playwright Chromium, CPU throttle 4x, fresh
+context per run, marker = setup screen usable, 8 samples per side in
+interleaved before/after blocks with the serving binary on the port
+verified per block), plus a tighter RSS protocol (persistent database,
+same workload, 4 interleaved pairs):
+
+| Journey (median ms) | Before | After | Ratio |
+|---|---|---|---|
+| Sol remote (80 ms RTT, 20 Mbit/s), to setup | 1675 | 1634 | 1.03x |
+| Sol LAN (CPU throttle only), to setup | 1614 | 1469 | 1.10x |
+| Sol FCP, LAN | 700 | 610 | 1.15x |
+
+The wall-clock ratio is not 2x on either profile, and the breakdown shows
+why: first paint lands at ~600-700 ms on both sides, and the remaining
+~900 ms to the usable setup screen is raw JS parse/execute (~560 KB to
+this marker) plus sequential API round trips and the lazy setup chunk —
+all unchanged by compression, which only reduces wire bytes (worth ~70 ms
+at 20 Mbit/s). Halving wall-clock would require halving the raw JS parsed
+to first screen; the framework floor (react-dom, router, query, shared
+chrome) is most of it. The 2.07x figure above stands as first-load wire
+bytes fetched, which is what a bandwidth-bound link pays in time.
+
+| Sol idle memory after workload (median KiB) | Before | After | Ratio |
+|---|---|---|---|
+| RSS | 42,166 | 38,786 | 0.920 |
+| PSS | 40,940 | 37,576 | 0.918 |
+| Anonymous (heap + stacks) | 16,330 | 12,436 | 0.762 |
+| Peak (VmHWM) | 42,166 | 40,952 | 0.971 |
+
+The process-owned (anonymous) memory is 76% of before. Total RSS is 92%
+because ~26 MiB of the resident set is file-backed binary pages, which
+are reclaimable page cache on the 2 GiB target rather than process-owned
+memory; GC goal changes made no further difference at idle (live-heap
+dominated, verified at GOGC 0/10/25/50).

@@ -91,11 +91,14 @@ caches) except W2 (a reload) and W16 (one session clicking the navbar).
 (`crates/lunad/web/dist`), or `LUNA_BUNDLE_REPORT=1 npm run build` writes it
 right after building. It prints the bytes for the initial load, per-page chunks
 and the largest lazy chunks, and writes `perf/results/bundle-latest.json`.
-Lunad serves embedded `dist` files verbatim, so JS/CSS and fonts are both
-counted at raw size. The initial-load figure includes **every shipped font face
-under `fonts/` (an upper bound)**, not only the faces W1 actually fetches; a TTF
-beside a WOFF2 is a fallback and is not counted. Excalidraw's canvas fonts are
-lazy assets and are not part of W1.
+Lunad serves the build's precompressed `.br` sibling when the client accepts
+brotli (else `.gz`, else the raw file), so JS/CSS wire size is the sibling
+size and fonts count at raw size. The initial-load figure includes **every
+shipped font face under `fonts/` (an upper bound)**, not only the faces W1
+actually fetches; a TTF beside a WOFF2 is a fallback and is not counted. The
+regular and oblique WOFF2 faces split into base/symbols/extended tiers by
+unicode-range (`sol/perf/subset-fonts.py`), so an English W1 fetches only the
+base tier. Excalidraw's canvas fonts are lazy assets and are not part of W1.
 
 ## lunad (crates/lunad)
 

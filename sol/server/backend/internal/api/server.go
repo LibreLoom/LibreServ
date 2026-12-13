@@ -486,14 +486,29 @@ func (s *Server) serveStaticPath(w http.ResponseWriter, r *http.Request, path st
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 	}
 
-	if acceptsGzip(r) {
-		gzPath := path + ".gz"
-		if _, err := fs.Stat(s.staticFS, gzPath); err == nil {
-			addVaryHeader(w.Header(), "Accept-Encoding")
-			w.Header().Set("Content-Encoding", "gzip")
-			s.serveFSPath(w, r, gzPath, path)
-			return
+	// Serve the precompressed sibling the build wrote when the client
+	// accepts it: brotli first, gzip as the fallback. Vary goes out whenever
+	// a sibling exists, accepted or not, so caches never mix the variants.
+	var hasSibling bool
+	for _, enc := range []struct{ token, ext, coding string }{
+		{"br", ".br", "br"},
+		{"gzip", ".gz", "gzip"},
+	} {
+		sibPath := path + enc.ext
+		if _, err := fs.Stat(s.staticFS, sibPath); err != nil {
+			continue
 		}
+		hasSibling = true
+		if !acceptsCoding(r, enc.token) {
+			continue
+		}
+		addVaryHeader(w.Header(), "Accept-Encoding")
+		w.Header().Set("Content-Encoding", enc.coding)
+		s.serveFSPath(w, r, sibPath, path)
+		return
+	}
+	if hasSibling {
+		addVaryHeader(w.Header(), "Accept-Encoding")
 	}
 
 	s.serveFSPath(w, r, path, path)
@@ -535,8 +550,36 @@ func (s *Server) serveFSPath(w http.ResponseWriter, r *http.Request, fsPath, nam
 	http.ServeContent(w, r, name, info.ModTime(), reader)
 }
 
-func acceptsGzip(r *http.Request) bool {
-	return strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")
+// acceptsCoding reports whether Accept-Encoding accepts token. An explicit
+// entry for the token decides on its own (q=0 refuses it, even beside a *);
+// the wildcard applies only when no explicit entry is present. A token that
+// merely contains the name does not count.
+func acceptsCoding(r *http.Request, token string) bool {
+	wildcard := false
+	hasWildcard := false
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		fields := strings.Split(part, ";")
+		name := strings.TrimSpace(fields[0])
+		refused := false
+		for _, p := range fields[1:] {
+			k, v, ok := strings.Cut(p, "=")
+			if !ok || !strings.EqualFold(strings.TrimSpace(k), "q") {
+				continue
+			}
+			v = strings.TrimSpace(v)
+			if v == "0" || (strings.HasPrefix(v, "0.") && strings.Trim(v[2:], "0") == "") {
+				refused = true
+			}
+		}
+		if strings.EqualFold(name, token) {
+			return !refused
+		}
+		if name == "*" {
+			wildcard = !refused
+			hasWildcard = true
+		}
+	}
+	return hasWildcard && wildcard
 }
 
 func addVaryHeader(header http.Header, value string) {
