@@ -90,7 +90,7 @@ put("/api/v1/connect/device-token", ({ world, user, body }) => {
   // A saved token is consent to use Connect, so lunad records the managed marker too.
   world.connect = { ...world.connect, device_token: token, managed: true };
   if (changed) clearConnectLink(world);
-  return { ok: true, message: "Luna will use this device token to pair with Luna Connect. Keep this page open." };
+  return { ok: true };
 });
 
 post("/api/v1/connect/device-token/reveal", ({ world, user, body }) => {

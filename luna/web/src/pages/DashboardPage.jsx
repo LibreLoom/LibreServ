@@ -376,7 +376,7 @@ export default function DashboardPage() {
               addToast(PHRASE_CHECKED_TOAST);
               closeCheck();
             }}
-            onLost={() => navigate("/settings#cloud_backup")}
+            onLost={() => navigate("/settings#luna_connect")}
             onClose={closeCheck}
           />
         )}

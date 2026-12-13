@@ -57,7 +57,7 @@ export default function ResetLunaCard({ index = 0 }) {
         variant="danger"
         icon={RotateCcw}
         title="Reset this Luna?"
-        message="Everyone is signed out and backups stop. Files on your drives are not deleted, and cloud backups are left alone."
+        message="Everyone is signed out and backups stop. This Luna stays linked to Luna Connect and keeps its device token; unlink it on the Luna Connect website. Files on your drives are not deleted, and cloud backups are left alone."
         confirmLabel="Reset this Luna"
         loading={reset.isPending}
         disabledConfirm={!password.trim()}
@@ -65,7 +65,7 @@ export default function ResetLunaCard({ index = 0 }) {
         initialFocusRef={passwordRef}
       >
         <label className="block text-sm" htmlFor="reset-luna-password">
-          <span className="block translate-x-5">Type your password to confirm</span>
+          <span className="block pl-5">Type your password to confirm</span>
         </label>
         <input
           id="reset-luna-password"
@@ -76,9 +76,6 @@ export default function ResetLunaCard({ index = 0 }) {
           ref={passwordRef}
           onChange={(e) => setPassword(e.target.value)}
         />
-        <p className="mt-3 text-sm text-primary">
-          If this Luna is linked, you can disconnect it on the Luna Connect website.
-        </p>
       </ConfirmModal>
     </SettingsCard>
   );

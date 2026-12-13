@@ -61,11 +61,20 @@ describe("RemoteCategory", () => {
 
     expect(await screen.findByText(/Set the device token in/)).toBeInTheDocument();
     expect(screen.getByText("Advanced")).toBeInTheDocument();
+    expect(screen.getAllByText("Device token").length).toBeGreaterThan(0);
     expect(screen.getByRole("link", { name: /Open Device token/i })).toHaveAttribute(
       "href",
-      "/settings#about",
+      "/settings?focus=device-token#about",
     );
     expect(screen.queryByRole("link", { name: /Open Luna Connect/i })).not.toBeInTheDocument();
+  });
+
+  it("titles the first card by what it holds, under the Luna Connect page title", async () => {
+    answer({ state: "unbound", paired: false, connect_active: false, device_token_set: false });
+    renderPage();
+
+    expect(await screen.findByRole("heading", { name: "Pairing and address" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Luna Connect" })).not.toBeInTheDocument();
   });
 
   it("waits while Luna Connect finishes pairing", async () => {
@@ -150,7 +159,7 @@ describe("RemoteCategory", () => {
     renderPage();
 
     expect(await screen.findByText("Luna Connect needs attention.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Open Device token/i })).toHaveAttribute("href", "/settings#about");
+    expect(screen.getByRole("link", { name: /Open Device token/i })).toHaveAttribute("href", "/settings?focus=device-token#about");
   });
 
   it("sends a revoked Luna to the Luna Connect website even when Connect also sends an error", async () => {

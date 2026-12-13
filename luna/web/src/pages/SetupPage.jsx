@@ -281,14 +281,14 @@ function FormField({ id, label, hint, children, error, shake, loading = false })
       <label
         htmlFor={id}
         className={cn(
-          "block text-primary font-sans text-sm text-left translate-x-5 mb-1 m-state",
+          "block text-primary font-sans text-sm text-left pl-5 mb-1 m-state",
           labelError && "text-error",
         )}
       >
         {label}
       </label>
       {children}
-      {hint && <p className="text-xs text-primary mt-1.5 translate-x-5">{hint}</p>}
+      {hint && <p className="text-xs text-primary mt-1.5 pl-5">{hint}</p>}
     </div>
   );
 }
@@ -306,7 +306,7 @@ FormField.propTypes = {
 // Focus is sent immediately to the visible text entry box on mount and
 // on every substep transition.
 
-function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet = null }) {
+function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet = null, onRetryDeviceToken }) {
   const { user, register, login } = useAuth();
   const { addToast } = useToast();
   const navigate = useNavigate();
@@ -416,7 +416,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
       hint: "You are setting up from outside your home network, so Luna needs its device token. It is printed in the quick-start guide that came with your Luna.",
       name: "device_token",
       type: "text",
-      placeholder: "7K4M-2Q9X-R8N3-6T5W-1PZH",
+      placeholder: "****-****-****-****-****",
       autoComplete: "off",
       valid: isValidDeviceToken(form.device_token),
       inlineError: form.device_token.trim() && !isValidDeviceToken(form.device_token)
@@ -605,6 +605,22 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
     );
   }
 
+  if (noDeviceToken) {
+    return (
+      <>
+        <div className="mb-8">
+          <h2 className="font-mono text-3xl font-normal text-primary">Create your account</h2>
+        </div>
+        <PageNotice variant="warning" className="mb-6">
+          This Luna has no device token, so finish setup from the same network as Luna.
+        </PageNotice>
+        <Button variant="outline" surface="secondary" onClick={onRetryDeviceToken}>
+          Try again
+        </Button>
+      </>
+    );
+  }
+
   return (
     <>
       {/* Header */}
@@ -621,12 +637,6 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
           </div>
         )}
       </div>
-
-      {noDeviceToken ? (
-        <PageNotice variant="warning" className="mb-6">
-          This Luna has no device token. Set it up from the same network as Luna.
-        </PageNotice>
-      ) : null}
 
       {/* Substep progress */}
       <div className="w-full mb-8">
@@ -656,7 +666,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
           >
             <label
               htmlFor={currentAuthField.id}
-              className="block font-mono text-xl text-primary mb-5 leading-snug translate-x-5"
+              className="block font-mono text-xl text-primary mb-5 leading-snug pl-5"
             >
               {currentAuthField.question}
             </label>
@@ -797,6 +807,7 @@ AccountStep.propTypes = {
   deviceToken: PropTypes.string,
   offLan: PropTypes.bool,
   deviceTokenSet: PropTypes.bool,
+  onRetryDeviceToken: PropTypes.func,
 };
 
 // ─── STEP: Name ───────────────────────────────────────────────────────────────
@@ -981,6 +992,7 @@ export default function SetupPage() {
   const [hydrated, setHydrated] = useState(false);
   const [offLan, setOffLan] = useState(false);
   const [deviceTokenSet, setDeviceTokenSet] = useState(null);
+  const [statusCheck, setStatusCheck] = useState(0);
   const [deviceToken] = useState(() => readSetupTokenFromHash(location.hash));
   const consumedSetupTokenRef = useRef(false);
   // The resume effect below runs once on mount. useNavigate() returns a new
@@ -1031,7 +1043,7 @@ export default function SetupPage() {
       })
       .catch(() => { /* offline — the account step will surface the error */ });
     return () => request.abort();
-  }, [user]);
+  }, [user, statusCheck]);
 
   // Restore wizard position from the device so a refresh mid-setup continues
   // where the user left off (same behavior as Sol). Runs once on mount: the
@@ -1194,6 +1206,7 @@ export default function SetupPage() {
         deviceToken={deviceToken}
         offLan={offLan}
         deviceTokenSet={deviceTokenSet}
+        onRetryDeviceToken={() => setStatusCheck((count) => count + 1)}
       />
     );
   } else if (shownStep === STEP.NAME) {

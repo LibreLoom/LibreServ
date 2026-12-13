@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { TriangleAlert } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import PropTypes from "prop-types";
@@ -6,6 +7,7 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
+import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
@@ -18,13 +20,14 @@ import { useOptionalAuth } from "../../../context/AuthContext";
 const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
 
 /** A working link, not just a saved state: a rejected credential is already disconnected. */
-const CONNECTED_COPY = "Luna stops contacting Luna Connect and stays in your account until you disconnect it there.";
+const CONNECTED_COPY =
+  "Luna's address and cloud backups stop. It stays in your account until you remove it on the Luna Connect website.";
 
 /** A pairing window closes with the token, and Connect can reopen it from the website later. */
 const PAIRING_COPY =
   "Luna stops contacting Luna Connect. This pairing window will lapse, and you can pair again later.";
 
-const NEUTRAL_COPY = "Saved on Luna only. Connect and remote access do not change.";
+const REMOVED_COPY = "Removing it does not change Luna Connect or remote access.";
 
 /** One row on the page-colored pill, matching the Updates rows above it. */
 function PillRow({ label, description, children }) {
@@ -61,6 +64,17 @@ export default function DeviceTokenAdvanced({ className = "" }) {
   const [revealError, setRevealError] = useState(null);
   const [copied, setCopied] = useState(false);
   const revealAttempt = useRef(0);
+  const location = useLocation();
+  const focusToken = new URLSearchParams(location.search).get("focus") === "device-token";
+  const sectionRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+
+  useEffect(() => {
+    if (!focusToken) return undefined;
+    const frame = requestAnimationFrame(() => {
+      sectionRef.current?.scrollIntoView?.({ block: "center" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusToken]);
 
   const status = useQuery({
     queryKey: ["connect-status"],
@@ -152,88 +166,101 @@ export default function DeviceTokenAdvanced({ className = "" }) {
   const state = connectState(status.data);
   const connected = isConnectBound(status.data);
   const pairing = state === "pairing";
-  const removeCopy = connected ? CONNECTED_COPY : pairing ? PAIRING_COPY : NEUTRAL_COPY;
   // A revoked Luna always carries the credential-rejected error, but the fix is on the website.
   const problem = state === "revoked" ? "" : (status.data?.connect_error || "");
+  const rowDescription = tokenSet && connected
+    ? "Changing or removing it disconnects this Luna from Luna Connect."
+    : "Identifies this Luna to Luna Connect.";
+  const tokenInvalid = tokenInput.trim() !== "" && !isValidDeviceToken(tokenInput);
 
   return (
     <>
-      <CollapsibleSection title="Device token" mono pill className={className}>
-        {status.isError ? (
-          <PageNotice variant="error" className="mb-3">
-            Luna couldn&apos;t load the device token. Try again.
-          </PageNotice>
-        ) : null}
-        {state === "revoked" ? (
-          <PageNotice variant="error" className="mb-3">
-            Reconnect this Luna on the{" "}
-            <a
-              className="underline"
-              href={LUNA_CONNECT_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Luna Connect website
-            </a>
-            .
-          </PageNotice>
-        ) : null}
-        {problem ? <PageNotice variant="error" className="mb-3">{problem}</PageNotice> : null}
-        <div className="space-y-3 mb-1">
-        <PillRow
-          label="Device token"
-          description="Identifies this Luna to Luna Connect. It stays on Luna after a reset."
-        >
-          <div className="flex items-center gap-2">
-            <InlinePill>{tokenSet ? "Set" : "Not set"}</InlinePill>
-            {isAdmin && tokenSet ? (
-              <Button variant="outline" surface="primary" size="sm" onClick={openReveal}>
-                Show token
+      <div
+        ref={sectionRef}
+        data-settings-item="row"
+        data-settings-focus="device-token"
+        className={className}
+      >
+        <span data-settings-label className="sr-only" aria-hidden="true">Device token</span>
+        <CollapsibleSection key={focusToken ? "focused" : "collapsed"} title="Device token" mono pill defaultOpen={focusToken}>
+          {status.isPending ? (
+            <p className="text-primary text-sm mb-3" role="status">
+              Checking the device token…
+            </p>
+          ) : status.isError ? (
+            <PageNotice variant="error" className="mb-3">
+              <p>Luna couldn&apos;t load the device token.</p>
+              <Button
+                variant="outline"
+                surface="primary"
+                size="sm"
+                onClick={() => status.refetch()}
+              >
+                Try again
               </Button>
-            ) : null}
-          </div>
-        </PillRow>
-        {isAdmin && state !== "revoked" ? (
-          <PillRow
-            label={tokenSet ? "Replace device token" : "Set device token"}
-            description={connected && tokenSet
-              ? "Changing it disconnects this Luna from Luna Connect."
-              : "Saved on Luna only. Connect and remote access do not change."}
-          >
-            <Button
-              variant="outline"
-              surface="primary"
-              onClick={() => {
-                setError(null);
-                saveToken.reset();
-                setTokenInput("");
-                setOpen(true);
-              }}
-            >
-              {tokenSet ? "Replace token" : "Set token"}
-            </Button>
-          </PillRow>
-        ) : null}
-        {isAdmin && tokenSet && state !== "revoked" ? (
-          <PillRow
-            label="Remove device token"
-            description={removeCopy}
-          >
-            <Button
-              variant="danger"
-              surface="primary"
-              onClick={() => {
-                setRemoveError(null);
-                removeToken.reset();
-                setRemoveOpen(true);
-              }}
-            >
-              Remove device token
-            </Button>
-          </PillRow>
-        ) : null}
-        </div>
-      </CollapsibleSection>
+            </PageNotice>
+          ) : (
+            <>
+              {state === "revoked" ? (
+                <PageNotice variant="error" className="mb-3">
+                  Reconnect this Luna on the{" "}
+                  <a
+                    className="underline"
+                    href={LUNA_CONNECT_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Luna Connect website
+                  </a>{" "}
+                  to repair the account link.
+                </PageNotice>
+              ) : null}
+              {problem ? <PageNotice variant="error" className="mb-3">{problem}</PageNotice> : null}
+              <div className="mb-1">
+                <PillRow label="Device token" description={rowDescription}>
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <InlinePill>{tokenSet ? "Set" : "Not set"}</InlinePill>
+                    {isAdmin && tokenSet ? (
+                      <Button variant="outline" surface="primary" size="sm" onClick={openReveal}>
+                        Show token
+                      </Button>
+                    ) : null}
+                    {isAdmin ? (
+                      <Button
+                        variant="outline"
+                        surface="primary"
+                        size="sm"
+                        onClick={() => {
+                          setError(null);
+                          saveToken.reset();
+                          setTokenInput("");
+                          setOpen(true);
+                        }}
+                      >
+                        {tokenSet ? "Replace token" : "Set token"}
+                      </Button>
+                    ) : null}
+                    {isAdmin && tokenSet ? (
+                      <Button
+                        variant="danger"
+                        surface="primary"
+                        size="sm"
+                        onClick={() => {
+                          setRemoveError(null);
+                          removeToken.reset();
+                          setRemoveOpen(true);
+                        }}
+                      >
+                        Remove token
+                      </Button>
+                    ) : null}
+                  </div>
+                </PillRow>
+              </div>
+            </>
+          )}
+        </CollapsibleSection>
+      </div>
 
       <ConfirmModal
         open={removeOpen}
@@ -244,7 +271,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
           ? `${CONNECTED_COPY} Your files are not affected.`
           : pairing
             ? `${PAIRING_COPY} Your files are not affected.`
-            : "Removing it does not change Luna Connect or remote access. Your files are not affected."}
+            : `${REMOVED_COPY} Your files are not affected.`}
         confirmLabel="Remove device token"
         loading={removeToken.isPending}
         error={removeError}
@@ -276,7 +303,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
             </PageNotice>
           ) : null}
           <div className="space-y-1">
-            <label className="block text-sm text-primary translate-x-5" htmlFor="device-token-input">
+            <label className="block text-sm text-primary pl-5" htmlFor="device-token-input">
               Device token
             </label>
             <input
@@ -292,8 +319,11 @@ export default function DeviceTokenAdvanced({ className = "" }) {
                 setError(null);
               }}
               placeholder="****-****-****-****-****"
-              aria-invalid={Boolean(tokenInput.trim() && !isValidDeviceToken(tokenInput))}
+              aria-invalid={tokenInvalid}
             />
+            {tokenInvalid ? (
+              <InlineError>A device token has 20 letters and numbers.</InlineError>
+            ) : null}
           </div>
           {error ? <PageNotice variant="error">{error}</PageNotice> : null}
           <div className="flex gap-2">
@@ -344,7 +374,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
               Enter your Luna password to see the device token.
             </p>
             <div className="space-y-1">
-              <label className="block text-sm text-primary translate-x-5" htmlFor="device-token-password">
+              <label className="block text-sm text-primary pl-5" htmlFor="device-token-password">
                 Your Luna password
               </label>
               <input

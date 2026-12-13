@@ -244,7 +244,7 @@ function deviceTokenItem(error, revoked = false) {
     detail: error,
     action: revoked
       ? { label: "Open Luna Connect", href: LUNA_CONNECT_URL }
-      : { label: "Open Device token", href: "/settings#about" },
+      : { label: "Open Device token", href: "/settings?focus=device-token#about" },
   };
 }
 

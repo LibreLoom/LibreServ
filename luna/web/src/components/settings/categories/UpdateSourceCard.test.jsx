@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
+import { MemoryRouter } from "react-router-dom";
 import UpdateSourceCard from "./UpdateSourceCard.jsx";
 
 const DEFAULT_KEY = '{"v":1,"keys":[{"key_id":"0000000000000000","ml_dsa":"AA==","slh_dsa":"AA=="}]}';
@@ -45,7 +46,9 @@ function renderCard() {
   return render(
     <ToastProvider>
       <QueryClientProvider client={client}>
-        <UpdateSourceCard />
+        <MemoryRouter>
+          <UpdateSourceCard />
+        </MemoryRouter>
       </QueryClientProvider>
     </ToastProvider>,
   );

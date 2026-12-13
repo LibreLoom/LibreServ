@@ -504,22 +504,58 @@ describe("SetupPage", () => {
 
     const token = await openDeviceTokenField();
     expect(token).toHaveValue("");
+    expect(token).toHaveAttribute("placeholder", "****-****-****-****-****");
     expect(screen.getByText(/quick-start guide/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: /Create account/i })).toBeDisabled();
     expect(screen.queryByLabelText(/setup key/i)).toBeNull();
   });
 
-  it("says setup needs the home network when Luna has no device token", async () => {
+  it("replaces the account form when Luna has no device token", async () => {
     vi.stubGlobal("fetch", stubFetch({
       network: { ethernet_connected: true, has_default_route: true, ipv4: ["192.168.1.8"] },
+      setup: {
+        name: "Luna",
+        setup_completed: false,
+        current_step: "account",
+        step_data: { network_connected: true, preflight_passed: true },
+      },
       offLan: true,
       deviceTokenSet: false,
     }));
     renderSetup();
 
-    await openDeviceTokenField({ asked: false });
-    expect(screen.getByText("This Luna has no device token. Set it up from the same network as Luna.")).toBeTruthy();
-    expect(screen.queryByLabelText(/^Device token/i)).toBeNull();
+    expect(
+      await screen.findByText("This Luna has no device token, so finish setup from the same network as Luna."),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText(/What's your name/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Create account/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /Try again/i })).toBeTruthy();
+  });
+
+  it("reloads the status from Try again and shows the form once a token exists", async () => {
+    let tokenSet = false;
+    const base = stubFetch({
+      network: { ethernet_connected: true, has_default_route: true, ipv4: ["192.168.1.8"] },
+      setup: {
+        name: "Luna",
+        setup_completed: false,
+        current_step: "account",
+        step_data: { network_connected: true, preflight_passed: true },
+      },
+      offLan: true,
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      if (String(url).includes("/auth/status")) {
+        return jsonResponse({ has_admin: false, connect_active: false, setup_off_lan: true, device_token_set: tokenSet });
+      }
+      return base(url, init);
+    }));
+    renderSetup();
+
+    await screen.findByText("This Luna has no device token, so finish setup from the same network as Luna.");
+    tokenSet = true;
+    fireEvent.click(screen.getByRole("button", { name: /Try again/i }));
+    expect(await screen.findByLabelText(/What's your name/i)).toBeTruthy();
   });
 
   it("never asks for a device token on the home network", async () => {

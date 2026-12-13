@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Rss } from "lucide-react";
+import { AlertTriangle, Rss, SlidersHorizontal } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
@@ -74,7 +74,7 @@ export default function UpdateSourceCard({ index = 3 }) {
   });
 
   return (
-    <SettingsCard icon={AlertTriangle} title="Advanced" padding={false} index={index}>
+    <SettingsCard icon={SlidersHorizontal} title="Advanced" padding={false} index={index}>
       <div className="px-5 py-4 space-y-4">
         {/* One section for everything about updates: the channel the release
             comes down from and where Luna reads it. Each control is its own
@@ -257,7 +257,7 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
           </p>
 
           <div className="space-y-1">
-            <label className="block text-sm text-primary translate-x-5" htmlFor="us-feed-url">
+            <label className="block text-sm text-primary pl-5" htmlFor="us-feed-url">
               Feed address{" "}
               <InfoHint
                 label="What the feed address is"
@@ -277,7 +277,7 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
           </div>
 
           <div className="space-y-1">
-            <label className="block text-sm text-primary translate-x-5" htmlFor="us-keys">
+            <label className="block text-sm text-primary pl-5" htmlFor="us-keys">
               Signing keys{" "}
               <InfoHint
                 label="What signing keys do"

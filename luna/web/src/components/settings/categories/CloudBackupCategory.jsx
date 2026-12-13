@@ -23,6 +23,7 @@ import BackupStatusNotice from "../../common/BackupStatusNotice.jsx";
 import RecoveryPhraseCard from "../../cloud/RecoveryPhraseCard.jsx";
 
 const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
+const DEVICE_TOKEN_HREF = "/settings?focus=device-token#about";
 
 /**
  * One cloud backup, memoized: a row only redraws when its own data, its own
@@ -153,6 +154,7 @@ export default function CloudBackupCategory() {
   // Connect still has this Luna's device token but no longer links it: only the website can
   // relink it, so never send the person to enter a token they already have.
   const linkGone = connectLinkGone(connect.data);
+  const tokenSet = Boolean(connect.data?.device_token_set);
   const cloudQuery = useQuery({
     queryKey: ["cloud-backups"],
     queryFn: () => getJson("/api/v1/cloud/backups"),
@@ -284,21 +286,23 @@ export default function CloudBackupCategory() {
                       : linkGone
                         ? LINK_AGAIN_REASON
                         : isAdmin
-                          ? "Cloud backup needs Luna Connect. Pair this Luna with its device token."
+                          ? tokenSet
+                            ? "Cloud backup needs Luna Connect. Pair this Luna on the Luna Connect website."
+                            : "Cloud backup needs Luna Connect. Pair this Luna with its device token."
                           : "Cloud backup needs Luna Connect. An Admin can pair this Luna."}
               </p>
               {isAdmin && state !== "pairing" && (
                 <Button variant="outline" surface="secondary" size="sm" asChild>
-                  {state === "revoked" || linkGone ? (
+                  {state === "unbound" && !tokenSet ? (
+                    <Link to={DEVICE_TOKEN_HREF}>
+                      <span>Open Device token</span>
+                      <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
+                    </Link>
+                  ) : (
                     <a href={LUNA_CONNECT_URL} target="_blank" rel="noopener noreferrer">
                       <span>Open Luna Connect</span>
                       <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
                     </a>
-                  ) : (
-                    <Link to="/settings#about">
-                      <span>Open Device token</span>
-                      <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
-                    </Link>
                   )}
                 </Button>
               )}

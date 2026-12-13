@@ -143,6 +143,9 @@ describe("AboutCategory", () => {
     expect(screen.getByText("Update source")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Edit update source/i })).toBeTruthy();
     expect(await screen.findByRole("heading", { name: "System checks" })).toBeTruthy();
+    const heart = document.querySelector(".lucide-heart");
+    expect(heart).toBeTruthy();
+    expect(heart?.getAttribute("class")).not.toMatch(/text-error/);
   });
 
   it("orders the About page: updates, support, addresses, advanced, checks, then Luna", async () => {

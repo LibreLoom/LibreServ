@@ -45,7 +45,7 @@ export default function DiscoveryPaths({ name = "" }) {
   });
   const ipv4 = (netStatus.data?.ipv4 || []).filter(Boolean);
   // Local links depend on Luna's reported Connect binding, not on whether a
-  // human-readable pairing code happens to be saved on disk.
+  // device token happens to be saved on disk.
   const lanBlocked = Boolean(
     isConnectBound(connectStatus.data) && !connectStatus.data?.lan_override,
   );

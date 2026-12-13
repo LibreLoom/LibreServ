@@ -62,6 +62,10 @@ export const PAUSED_FROM_DRIVE_HINT =
 
 /** lunad's reason while cloud backups wait for a Luna Connect device token. */
 const CONNECT_NOT_SET_UP =
+  "Connect this Luna to Luna Connect to use cloud backups.";
+
+/** Older lunad releases sent this longer reason, with the settings path spelled out. */
+const CONNECT_NOT_SET_UP_LEGACY =
   "Connect this Luna to Luna Connect in Settings -> About -> Advanced to use cloud backups.";
 
 /** What a cloud backup says once the link is gone but the device token is still saved. */
@@ -99,7 +103,9 @@ export function withConnectLinkReason(backup, connect) {
  * @param {{ kind?: string, last_error?: string, waiting_reason?: string | null }} backup
  */
 export function backupWaitingReason({ kind, last_error: error, waiting_reason: reason }) {
-  if (reason !== undefined) return reason;
+  if (reason !== undefined) {
+    return reason === CONNECT_NOT_SET_UP_LEGACY ? CONNECT_NOT_SET_UP : reason;
+  }
   if (!error || (kind !== "drive" && kind !== "cloud")) return null;
   if (error.startsWith("Waiting: ")) return error.slice("Waiting: ".length);
   if (kind !== "cloud") return null;
@@ -116,6 +122,7 @@ export function backupWaitingReason({ kind, last_error: error, waiting_reason: r
     return "Cloud storage is full. Delete a cloud backup you no longer need or ask Luna Connect support to raise the limit.";
   }
   if (error.startsWith("Cloud storage is full.")) return error;
+  if (error === CONNECT_NOT_SET_UP_LEGACY) return CONNECT_NOT_SET_UP;
   if (
     error === CONNECT_NOT_SET_UP ||
     error.startsWith("Add a payment card at connect.luna.libreloom.org") ||

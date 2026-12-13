@@ -15,6 +15,7 @@ import { useOptionalAuth } from "../../../context/AuthContext";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
+const DEVICE_TOKEN_HREF = "/settings?focus=device-token#about";
 
 const STATUS = {
   loading: { label: "Loading", variant: "muted" },
@@ -60,7 +61,7 @@ export default function RemoteCategory() {
   return (
     <SettingsCard
       icon={Globe2}
-      title="Luna Connect"
+      title="Pairing and address"
       headerActions={<Pill variant={pill.variant}>{pill.label}</Pill>}
     >
       <div className="space-y-4 px-4 pb-4">
@@ -118,7 +119,7 @@ export default function RemoteCategory() {
                   </p>
                   {isAdmin && tokenSet && connectError && !revoked ? (
                     <Button variant="outline" surface="primary" asChild>
-                      <Link to="/settings#about">
+                      <Link to={DEVICE_TOKEN_HREF}>
                         Open Device token
                         <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
                       </Link>
@@ -175,7 +176,10 @@ export default function RemoteCategory() {
                   ) : (
                     <>
                       Set the device token in{" "}
-                      <PathTrail steps={["Settings", "About", "Advanced"]} /> first.
+                      <PathTrail
+                        steps={["Settings", "About", "Advanced", "Device token"]}
+                      />{" "}
+                      first.
                     </>
                   )
                 ) : (
@@ -205,7 +209,7 @@ export default function RemoteCategory() {
               </>
             ) : isAdmin && !tokenSet && !revoked ? (
               <Button variant="primary" fullWidth asChild className="justify-between m-late">
-                <Link to="/settings#about">
+                <Link to={DEVICE_TOKEN_HREF}>
                   <span>Open Device token</span>
                   <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
                 </Link>
