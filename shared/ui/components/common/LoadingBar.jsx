@@ -9,8 +9,17 @@ const PHASE = {
   EXITING: "exiting",
 };
 
+// The bar's lifetime, matching the m-loading-bar recipe: it flips to open a
+// frame after appearing (so the rise-in transitions instead of snapping),
+// stays for the navigation window, then sinks back out over EXIT_MS before
+// it is hidden.
+const ENTER_FRAME_MS = 10;
+const SHOW_MS = 500;
+/** Matches the closed-state duration of m-loading-bar. */
+const EXIT_MS = 200;
+
 const getClassName = () =>
-  "fixed bottom-0 left-0 right-0 z-[9999] h-1 bg-[var(--color-primary)] overflow-hidden";
+  "m-loading-bar fixed bottom-0 left-0 right-0 z-[9999] h-1 overflow-hidden bg-[var(--color-primary)]";
 
 export default function LoadingBar() {
   const location = useLocation();
@@ -26,8 +35,11 @@ export default function LoadingBar() {
     const bar = barRef.current;
     if (!bar) return;
 
-    // Update DOM classes directly based on phase
+    // Update DOM classes directly based on phase. Only VISIBLE is open: the
+    // entering frame starts closed so the flip to open transitions, and the
+    // exiting frame is closed so the bar sinks and fades out.
     bar.className = getClassName();
+    bar.dataset.state = newPhase === PHASE.VISIBLE ? "open" : "closed";
     bar.style.display = newPhase === PHASE.HIDDEN ? "none" : "block";
   }, []);
 
@@ -50,18 +62,18 @@ export default function LoadingBar() {
       // Start animation sequence
       updatePhase(PHASE.ENTERING);
 
-      // Transition to visible after enter animation
+      // Transition to visible after the entering frame has painted closed
       enterTimeoutRef.current = setTimeout(() => {
         updatePhase(PHASE.VISIBLE);
-      }, 10);
+      }, ENTER_FRAME_MS);
 
       // Start exit after delay
       timeoutRef.current = setTimeout(() => {
         updatePhase(PHASE.EXITING);
         exitTimeoutRef.current = setTimeout(() => {
           updatePhase(PHASE.HIDDEN);
-        }, 200);
-      }, 500);
+        }, EXIT_MS);
+      }, SHOW_MS);
     },
     [location.key, updatePhase],
   );
@@ -70,6 +82,7 @@ export default function LoadingBar() {
     <div
       ref={setBarRef}
       className={getClassName()}
+      data-state="closed"
       style={{ display: "none" }}
     >
       <div className="m-progress-bar-1 m-progress-bar absolute left-0 top-0 bottom-0 h-full bg-[var(--color-accent)]" />

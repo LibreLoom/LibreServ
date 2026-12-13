@@ -138,7 +138,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | `Table` | Row press, `useFlipList` reorder |
 | `Toggle`, `SegmentedControl`, `AnimatedCheckbox` | Switch spring, `m-indicator`, `m-check` |
 | `CollapsibleSection`, `SlideCollapse` | `m-expand`, `m-slide` |
-| `Spinner`, `LinearProgress`, `LoadingBar` | `m-comet`, `m-progress-*` |
+| `Spinner`, `LinearProgress`, `LoadingBar` | `m-comet`, `m-progress-*`, `m-loading-bar` |
 | `RollingNumber` | `m-indicator` odometer |
 | `SettingsSidebar`, `SettingsSearch`, `SettingsCard` | `useFlipList`, `m-late`, height glide |
 

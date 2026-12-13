@@ -478,6 +478,25 @@
     transform-origin: left center;
   }
 
+  /* The route loading bar at the bottom edge. It rises and fades into place
+     on a navigation (100ms) and sinks back out when the page lands (200ms):
+     the leaving duration sits on the closed state, so arriving uses the base
+     duration and leaving uses the longer one. `translate` moves the whole
+     4px strip by its own height, while the bars inside keep their own
+     transform animation. Leaving it on `data-state` (not a keyframe) means a
+     second navigation mid-exit reverses from wherever the bar is. */
+  .m-loading-bar {
+    opacity: 1;
+    translate: none;
+    transition: opacity var(--m3-duration-short2) var(--m3-easing-standard-decelerate),
+      translate var(--m3-duration-short2) var(--m3-easing-emphasized-decelerate);
+  }
+  .m-loading-bar[data-state="closed"] {
+    opacity: 0;
+    translate: 0 100%;
+    transition-duration: var(--m3-duration-short4);
+  }
+
   .m-progress-bar {
     width: 100%;
     will-change: transform;
@@ -840,6 +859,7 @@
   .m-panel-in,
   .m-flex-resize,
   .m-fade,
+  .m-loading-bar,
   .m-progress-fill,
   .m-tick,
   .m-check {
