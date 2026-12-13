@@ -147,6 +147,11 @@ const PROVIDERS: [Provider; 7] = [FASTMAIL, GMAIL, ICLOUD, YAHOO, OUTLOOK, PROTO
 /// a domain that only has a null MX, get the generic provider; a mail filter
 /// in front of a mailbox looks unknown too, and setup always lets the person
 /// switch to generic.
+///
+/// Microsoft publishes two MX families: `*.mail.protection.outlook.com` for
+/// a work mailbox and `*.olc.protection.outlook.com` for an outlook.com,
+/// hotmail.com, live.com or msn.com address. Both end in
+/// `.protection.outlook.com`, so one suffix covers them.
 pub fn for_mx_host(host: &str) -> Provider {
     let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
 
@@ -155,7 +160,7 @@ pub fn for_mx_host(host: &str) -> Provider {
         || host.ends_with(".google.com")
     {
         GMAIL
-    } else if host.ends_with(".mail.protection.outlook.com") {
+    } else if host.ends_with(".protection.outlook.com") {
         OUTLOOK
     } else if host.ends_with(".messagingengine.com") {
         FASTMAIL
@@ -271,6 +276,20 @@ mod tests {
             provider_id("example-com.mail.protection.outlook.com"),
             "outlook"
         );
+        // The consumer domains (outlook.com, hotmail.com, live.com, msn.com)
+        // publish hosts under olc.protection.outlook.com instead.
+        assert_eq!(
+            provider_id("outlook-com.olc.protection.outlook.com"),
+            "outlook"
+        );
+        assert_eq!(
+            provider_id("hotmail-com.olc.protection.outlook.com."),
+            "outlook"
+        );
+        assert_eq!(
+            provider_id("OUTLOOK-COM.OLC.PROTECTION.OUTLOOK.COM"),
+            "outlook"
+        );
     }
 
     #[test]
@@ -301,6 +320,7 @@ mod tests {
         assert_eq!(provider_id("notgoogle.com"), "generic");
         assert_eq!(provider_id("google.com.evil.test"), "generic");
         assert_eq!(provider_id("yahoo.com.evil.test"), "generic");
+        assert_eq!(provider_id("protection.outlook.com.evil.test"), "generic");
         assert!(!for_mx_host("mail.example.test").unsupported);
     }
 
