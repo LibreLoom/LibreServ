@@ -222,6 +222,21 @@ export default function Wizard({ file, canWrite, onDone }) {
     );
   }
 
+  // Setup writes the sign-in, so a Read-only person gets the sentence that
+  // says who can do it instead of a wizard whose first step cannot be saved.
+  if (!canWrite) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-4">
+        <Card className="w-full max-w-[560px]">
+          <div className="space-y-4">
+            <h3 className="font-mono text-base">Set up this email backup</h3>
+            <p className="text-sm">Ask someone with Write access to set this backup up.</p>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
   const canContinue = step === "start" ? true : validByStep[step] === true;
 
   return (

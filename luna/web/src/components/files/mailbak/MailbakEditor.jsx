@@ -140,6 +140,13 @@ export default function MailbakEditor({
   }
 
   if (statusQuery.isError) {
+    // A backup that has not been set up (a brand-new empty file: Luna
+    // answers before its tables exist) opens the wizard, not an error. The
+    // wizard is the way to set it up; a notice telling the person to do it
+    // would leave them nowhere to go.
+    if (statusQuery.error && "code" in statusQuery.error && statusQuery.error.code === "not_set_up") {
+      return <Wizard file={file} canWrite={canWrite} />;
+    }
     return (
       <div className="p-3">
         <PageNotice variant="error">

@@ -143,6 +143,19 @@ describe("MailbakEditor", () => {
     expect(screen.getByRole("status", { name: "Opening Fastmail.lunamailbak" })).toBeInTheDocument();
   });
 
+  it("opens the wizard when Luna answers that the backup is not set up", () => {
+    const error = Object.assign(new Error("Finish setting up this backup first."), {
+      code: "not_set_up",
+      status: 409,
+    });
+    mockStatus(undefined, { isError: true, error });
+    renderEditor();
+
+    expect(screen.getByTestId("wizard-screen")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByText("Finish setting up this backup first.")).toBeNull();
+  });
+
   it("offers Retry when the status cannot load", () => {
     const refetch = vi.fn();
     mockStatus(undefined, { isError: true, error: new Error("offline"), refetch });
