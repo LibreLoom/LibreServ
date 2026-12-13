@@ -173,6 +173,32 @@ describe("SetupPage", () => {
     expect(screen.getByRole("button", { name: /Begin setup/i })).toBeTruthy();
   });
 
+  it("lands on Welcome when the saved setup read never answers, instead of holding the loading card", async () => {
+    const base = stubFetch();
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "GET" && String(url).endsWith("/api/v1/setup")) {
+        throw new TypeError("Failed to fetch");
+      }
+      return base(url, init);
+    }));
+    renderSetup();
+    expect(await screen.findByRole("heading", { name: "Welcome." })).toBeTruthy();
+  });
+
+  it("lands on the account step when the setup read needs sign-in but an Admin exists", async () => {
+    const base = stubFetch({ hasAdmin: true });
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "GET" && String(url).endsWith("/api/v1/setup")) {
+        return jsonResponse({ error: "Sign in to view setup." }, 401);
+      }
+      return base(url, init);
+    }));
+    renderSetup();
+    expect(await screen.findByRole("heading", { name: /Sign in to continue/i })).toBeTruthy();
+  });
+
   it("advances to system check then Create your account when Begin setup is clicked", async () => {
     const fetchMock = stubFetch();
     vi.stubGlobal("fetch", fetchMock);

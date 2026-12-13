@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Agentation } from "agentation";
 import { Navigate, Outlet, useLocation } from "react-router-dom";
@@ -11,6 +11,7 @@ import { ShortcutsProvider, useShortcut } from "@libreloom/ui/context/ShortcutsC
 import Toaster from "@libreloom/ui/components/common/Toaster.jsx";
 import { OPEN_FILE_SEARCH_EVENT } from "./lib/fileSearch.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Navbar from "./components/ui/Navbar";
 import LoadingBar from "@libreloom/ui/components/common/LoadingBar.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
@@ -67,9 +68,68 @@ function preloadNav(to) {
   if (!savesData()) NAV_PAGES[to.split("#")[0]]?.preload().catch(() => {});
 }
 
+function RouteFallback() {
+  return (
+    <div className="grid min-h-[50dvh] place-items-center">
+      <Spinner label="Loading Luna" />
+    </div>
+  );
+}
+
+const CHUNK_RELOAD_KEY = "luna:chunk-reload-at";
+
+/**
+ * A page chunk that fails to load (Luna updated mid-visit, a tunnel blip)
+ * used to throw past every boundary and leave a blank page until a manual
+ * reload. Reload once for that failure; a second failure in 30 seconds
+ * shows the reload choice instead of looping.
+ */
+class RouteErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  componentDidCatch(error) {
+    const message = String(error?.message || error || "");
+    if (!/dynamically imported module|module script failed|importing a module script/i.test(message)) return;
+    try {
+      const last = Number(window.sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0);
+      if (Date.now() - last < 30_000) return;
+      window.sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+    } catch { /* reload anyway */ }
+    window.location.reload();
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="grid min-h-screen place-items-center surface-primary px-4">
+        <div className="surface-secondary rounded-large-element px-10 py-10 text-center max-w-md">
+          <h1 className="font-mono text-2xl font-normal text-primary mb-3">Luna could not finish loading.</h1>
+          <p className="text-sm text-primary mb-8">Reload Luna and try again.</p>
+          <Button variant="primary" onClick={() => window.location.reload()} className="px-9 py-4 font-mono">
+            Reload Luna
+          </Button>
+        </div>
+      </div>
+    );
+  }
+}
+
 function RequireAuth({ children }) {
   const { user, setup, hasAdmin, loading } = useAuth();
-  if (loading) return null;
+  if (loading) {
+    return (
+      <div className="grid min-h-screen place-items-center surface-primary">
+        <Spinner label="Loading Luna" />
+      </div>
+    );
+  }
   if (setup?.setup_completed === false || (!user && hasAdmin === false)) {
     return <Navigate to="/setup" replace />;
   }
@@ -250,7 +310,8 @@ export default function App() {
             <FileOpsProvider>
             <ShortcutsProvider>
             <AuthProvider>
-            <Suspense fallback={null}>
+            <RouteErrorBoundary>
+            <Suspense fallback={<RouteFallback />}>
             <Routes>
               <Route path="/login" element={<LoginRoute />} />
               <Route path="/recover" element={<RecoveryWizardPage />} />
@@ -271,6 +332,7 @@ export default function App() {
               <Route path="*" element={<NotFoundPage />} />
             </Routes>
             </Suspense>
+            </RouteErrorBoundary>
             <Toaster />
             </AuthProvider>
             </ShortcutsProvider>

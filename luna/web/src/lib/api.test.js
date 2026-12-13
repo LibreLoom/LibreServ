@@ -255,6 +255,23 @@ describe("apiFetch cancel", () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new DOMException("Aborted", "AbortError"));
     await expect(apiFetch("/api/v1/x")).rejects.toMatchObject({ name: "AbortError" });
   });
+
+  it("aborts a stalled request at timeoutMs instead of waiting forever", async () => {
+    vi.stubGlobal("fetch", vi.fn((_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+    })));
+    await expect(apiFetch("/api/v1/setup", { timeoutMs: 20 })).rejects.toMatchObject({ name: "AbortError" });
+    vi.unstubAllGlobals();
+  });
+
+  it("passes a deadline signal a fast request can answer within", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      /** @type {any} */ (new Response("{}", { status: 200 })),
+    );
+    const res = await apiFetch("/api/v1/setup", { timeoutMs: 10_000 });
+    expect(res.status).toBe(200);
+    expect(typeof fetchSpy.mock.calls[0][1].signal?.addEventListener).toBe("function");
+  });
 });
 
 describe("401 handling", () => {

@@ -5,7 +5,7 @@ import { useReducedMotion } from "motion/react";
 import { AlertCircle, ArrowRight, Check, ChevronLeft, Eye, EyeOff, Lock, X } from "lucide-react";
 import PropTypes from "prop-types";
 import { LunaMark } from "@libreloom/ui/components/common/ProductMark.jsx";
-import { getJson, postJson, ApiError } from "../lib/api";
+import { STARTUP_TIMEOUT_MS, getJson, postJson, ApiError } from "../lib/api";
 import { isValidDeviceToken, normalizeDeviceToken } from "../lib/deviceIdentity.js";
 import {
   PASSWORD_POLICY_HINT,
@@ -967,6 +967,14 @@ export default function SetupPage() {
   const [deviceTokenSet, setDeviceTokenSet] = useState(null);
   const [deviceToken] = useState(() => readSetupTokenFromHash(location.hash));
   const consumedSetupTokenRef = useRef(false);
+  // The resume effect below runs once on mount. useNavigate() returns a new
+  // function whenever the pathname changes (it closes over it), so depending
+  // on it aborted the in-flight resume read and left the wizard on its
+  // loading card. The ref holds the latest navigate without re-running.
+  const navigateRef = useRef(navigate);
+  useEffect(() => {
+    navigateRef.current = navigate;
+  }, [navigate]);
 
   // Read the device token before the wizard renders and remove it from the
   // visible URL immediately. Query-string secrets are stripped, never accepted.
@@ -998,7 +1006,7 @@ export default function SetupPage() {
   // signs in). Re-checked whenever the signed-in user changes.
   useEffect(() => {
     const request = new AbortController();
-    getJson("/api/v1/auth/status", { signal: request.signal })
+    getJson("/api/v1/auth/status", { signal: request.signal, timeoutMs: STARTUP_TIMEOUT_MS })
       .then((data) => {
         if (request.signal.aborted) return;
         setHasAdmin(Boolean(data?.has_admin));
@@ -1010,18 +1018,20 @@ export default function SetupPage() {
   }, [user]);
 
   // Restore wizard position from the device so a refresh mid-setup continues
-  // where the user left off (same behavior as Sol).
+  // where the user left off (same behavior as Sol). Runs once on mount: the
+  // bounded reads fall back to the first step instead of holding the loading
+  // card when Luna is restarting and does not answer.
   useEffect(() => {
     const request = new AbortController();
     const { signal } = request;
     (async () => {
       try {
-        const setup = await getJson("/api/v1/setup", { signal });
+        const setup = await getJson("/api/v1/setup", { signal, timeoutMs: STARTUP_TIMEOUT_MS });
         if (signal.aborted) return;
         if (setup?.name) setDeviceName(setup.name);
 
         if (setup?.setup_completed) {
-          navigate("/", { replace: true });
+          navigateRef.current("/", { replace: true });
           return;
         }
 
@@ -1044,22 +1054,26 @@ export default function SetupPage() {
         if (next === STEP.DONE) next = STEP.NAME;
         // Read the signed-in person fresh: the `user` captured on mount may be from before sign-in finished.
         if (next === STEP.NAME || (next === STEP.ACCOUNT && savedData.account_completed)) {
-          const me = user || await getJson("/api/v1/auth/me", { signal }).catch(() => null);
+          const me = user || await getJson("/api/v1/auth/me", { signal, timeoutMs: STARTUP_TIMEOUT_MS }).catch(() => null);
           if (signal.aborted) return;
           if (me) next = STEP.NAME;
           else {
-            const status = await getJson("/api/v1/auth/status", { signal }).catch(() => null);
+            const status = await getJson("/api/v1/auth/status", { signal, timeoutMs: STARTUP_TIMEOUT_MS }).catch(() => null);
             if (signal.aborted) return;
             if (status?.has_admin) next = STEP.ACCOUNT;
           }
         }
         setStep(next);
-      } catch {
+      } catch (err) {
         // After the first account exists, setup reads are signed-in only. If an
         // admin exists but this browser isn't signed in, land on the account
-        // step so they can sign in and finish — not Welcome.
+        // step so they can sign in and finish — not Welcome. When Luna never
+        // answered (status 0: unreachable or timed out), a second probe would
+        // only double the wait, so land on Welcome straight away.
         if (signal.aborted) return;
-        const status = await getJson("/api/v1/auth/status", { signal }).catch(() => null);
+        const status = /** @type {any} */ (err)?.status === 0
+          ? null
+          : await getJson("/api/v1/auth/status", { signal, timeoutMs: STARTUP_TIMEOUT_MS }).catch(() => null);
         if (signal.aborted) return;
         setStep(status?.has_admin ? STEP.ACCOUNT : STEP.WELCOME);
       } finally {
@@ -1068,7 +1082,7 @@ export default function SetupPage() {
     })();
     return () => request.abort();
   // eslint-disable-next-line react-hooks/exhaustive-deps -- resume once on mount
-  }, [navigate]);
+  }, []);
 
   useEffect(() => {
     const handler = (e) => {
