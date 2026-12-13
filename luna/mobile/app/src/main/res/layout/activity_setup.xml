@@ -543,7 +543,7 @@
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/setupNotifyAllow"
-                        style="@style/Widget.Luna.Button.Outline"
+                        style="@style/Widget.Luna.Button"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
@@ -594,7 +594,7 @@
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/setupBackgroundAllow"
-                        style="@style/Widget.Luna.Button.Outline"
+                        style="@style/Widget.Luna.Button"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"

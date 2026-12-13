@@ -256,38 +256,22 @@
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/contactsRestoreButton"
-                style="@style/Widget.Luna.Button.Outline"
+                style="@style/Widget.Luna.Button"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
                 android:text="@string/contacts_restore" />
 
-            <com.google.android.material.button.MaterialButton
-                style="@style/Widget.Luna.Button"
-                android:id="@+id/contactsRestoreButtonFilled"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:text="@string/contacts_restore"
-                android:visibility="gone" />
         </LinearLayout>
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/contactsSetup"
-            style="@style/Widget.Luna.Button.Outline"
+            style="@style/Widget.Luna.Button"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:text="@string/contacts_setup"
             android:visibility="gone" />
 
-        <com.google.android.material.button.MaterialButton
-            style="@style/Widget.Luna.Button"
-            android:id="@+id/contactsSetupFilled"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="@string/contacts_setup"
-            android:visibility="gone" />
     </LinearLayout>
 </ScrollView>
