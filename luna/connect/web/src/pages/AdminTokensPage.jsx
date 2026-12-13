@@ -8,9 +8,10 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../co
 import { PaginationControls } from "../components/ui/pagination.jsx";
 import DeviceTokenReveal from "../components/DeviceTokenReveal.jsx";
 import TokenReveal from "../components/TokenReveal.jsx";
+import { ActionTooltipGroup, Tooltip } from "../components/ui/Tooltip.jsx";
 import { normalizeDeviceToken } from "../lib/devicePairing.js";
 import { adminApi } from "../context/AdminAuthContext.jsx";
-import { Search, X } from "lucide-react";
+import { Ban, Search, Trash2, Unplug, X } from "lucide-react";
 
 function downloadTokensFile(tokens) {
   const body = `${tokens.map(normalizeDeviceToken).join("\n")}\n`;
@@ -392,35 +393,48 @@ export default function AdminTokensPage() {
                         {r.device_hostname || "None"}
                       </td>
                       <td className="px-3 py-2 whitespace-nowrap">{formatWhen(r.created_at)}</td>
-                      <td className="px-3 py-2 text-right space-x-1 whitespace-nowrap">
-                        {r.can_revoke && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            loading={revokeBusy === r.id}
-                            onClick={() => revoke(r)}
-                          >
-                            Revoke
-                          </Button>
-                        )}
-                        {r.status === "bound" && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            loading={unlinkBusy === r.id}
-                            onClick={() => unlink(r)}
-                          >
-                            Disconnect
-                          </Button>
-                        )}
-                        <Button
-                          size="sm"
-                          variant="destructive"
-                          loading={purgeBusy === r.id}
-                          onClick={() => purge(r)}
-                        >
-                          Purge
-                        </Button>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          <ActionTooltipGroup>
+                            {r.can_revoke && (
+                              <Tooltip content="Revoke">
+                                <Button
+                                  size="icon-sm"
+                                  variant="ghost"
+                                  loading={revokeBusy === r.id}
+                                  onClick={() => revoke(r)}
+                                  aria-label={`Revoke ${r.order_ref || r.hint || r.id}`}
+                                >
+                                  <Ban className="h-4 w-4" aria-hidden="true" />
+                                </Button>
+                              </Tooltip>
+                            )}
+                            {r.status === "bound" && (
+                              <Tooltip content="Disconnect">
+                                <Button
+                                  size="icon-sm"
+                                  variant="ghost"
+                                  loading={unlinkBusy === r.id}
+                                  onClick={() => unlink(r)}
+                                  aria-label={`Disconnect ${r.device_hostname || r.order_ref || r.hint || r.id}`}
+                                >
+                                  <Unplug className="h-4 w-4" aria-hidden="true" />
+                                </Button>
+                              </Tooltip>
+                            )}
+                            <Tooltip content="Purge">
+                              <Button
+                                size="icon-sm"
+                                variant="destructive"
+                                loading={purgeBusy === r.id}
+                                onClick={() => purge(r)}
+                                aria-label={`Purge ${r.device_hostname || r.order_ref || r.hint || r.id}`}
+                              >
+                                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                              </Button>
+                            </Tooltip>
+                          </ActionTooltipGroup>
+                        </div>
                       </td>
                     </tr>
                   ))}

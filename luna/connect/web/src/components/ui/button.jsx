@@ -1,5 +1,6 @@
 import { cva } from "class-variance-authority";
 import { Slot } from "@radix-ui/react-slot";
+import { Loader2 } from "lucide-react";
 import { cn } from "../../lib/utils.js";
 
 const buttonVariants = cva(
@@ -19,6 +20,7 @@ const buttonVariants = cva(
         md: "h-10 rounded-pill px-5",
         lg: "h-12 rounded-pill px-6 text-lg",
         icon: "h-10 w-10 rounded-pill",
+        "icon-sm": "h-8 w-8 rounded-pill",
       },
     },
     defaultVariants: {
@@ -31,13 +33,21 @@ const buttonVariants = cva(
 /** @param {any} props */
 export function Button({ className = "", variant, size, asChild = false, loading = false, disabled = false, children, ...props }) {
   const Comp = asChild ? Slot : "button";
+  // Icon buttons have no room for the word "Loading...", so they spin the
+  // icon's slot instead and keep their aria-label as the name.
+  const iconOnly = size === "icon" || size === "icon-sm";
   return (
     <Comp
       className={cn(buttonVariants({ variant, size, className }))}
       disabled={loading || disabled}
+      aria-busy={loading || undefined}
       {...props}
     >
-      {loading ? "Loading..." : children}
+      {loading ? (
+        iconOnly ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : "Loading..."
+      ) : (
+        children
+      )}
     </Comp>
   );
 }
