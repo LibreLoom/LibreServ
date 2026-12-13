@@ -100,7 +100,7 @@ export default function SetPasswordForm({ user, onSuccess, onCancel }) {
         </p>
       </div>
 
-      <ShakeTarget shake={newPasswordError || errors.form}>
+      <ShakeTarget shake={newPasswordError}>
         <div>
           <label
             htmlFor="newPassword"

@@ -22,7 +22,10 @@ export default function useShakeOnError(trigger, ref, options) {
   const usesLoadingCycle = options != null && "loading" in options;
   const activeTrigger = serializeShakeTrigger(trigger);
 
-  const previousTrigger = useRef("");
+  // `null` until the first effect run: a trigger already present at mount is
+  // not a new failure (stale state a step mounts with, a prompt mistaken for an
+  // error), so it must not shake. Only a change after mount shakes.
+  const previousTrigger = useRef(/** @type {string | null} */ (null));
   const latest = useRef({ trigger: activeTrigger, loading });
   /** @type {import("react").MutableRefObject<{ sawLoading: boolean, shook: boolean } | null>} */
   const attempt = useRef(null);
@@ -80,6 +83,10 @@ export default function useShakeOnError(trigger, ref, options) {
   useEffect(() => {
     if (!activeTrigger) {
       previousTrigger.current = "";
+      return;
+    }
+    if (previousTrigger.current === null) {
+      previousTrigger.current = activeTrigger;
       return;
     }
     if (activeTrigger !== previousTrigger.current) {

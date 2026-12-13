@@ -5,7 +5,6 @@ import { Plug, PlugZap, ExternalLink, LogOut, CircleHelp } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import Callout from "@libreloom/ui/components/common/Callout.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
@@ -74,15 +73,13 @@ export default function ConnectStatusCard({
               </button>{" "}
               to create an account and get your Connect key. Paste it here.
             </p>
-            <ShakeTarget shake={error}>
-              <input
-                type="text"
-                value={connectKey}
-                onChange={(e) => setConnectKey(e.target.value)}
-                placeholder="Paste your Connect key here"
-                className="w-full px-4 py-3 rounded-pill surface-primary border-2 border-secondary/20 focus:border-accent focus:outline-none motion-safe:transition-colors"
-              />
-            </ShakeTarget>
+            <input
+              type="text"
+              value={connectKey}
+              onChange={(e) => setConnectKey(e.target.value)}
+              placeholder="Paste your Connect key here"
+              className="w-full px-4 py-3 rounded-pill surface-primary border-2 border-secondary/20 focus:border-accent focus:outline-none motion-safe:transition-colors"
+            />
             {error && (
               <Callout tone="error" rounded="large-element">
                 <span className="block">{error}</span>

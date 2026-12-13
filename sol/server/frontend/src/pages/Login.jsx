@@ -78,6 +78,7 @@ function ForgotPasswordModal({ isOpen, onClose }) {
               surface="secondary"
               error={error}
               shake={error}
+              shakeEnabled={false}
               loading={loading}
               required
             />

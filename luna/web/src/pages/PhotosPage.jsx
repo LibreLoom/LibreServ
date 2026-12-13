@@ -501,6 +501,7 @@ export default function PhotosPage() {
   const [shareAlbum, setShareAlbum] = useState(null);
   const [albumPick, setAlbumPick] = useState(/** @type {object[]|null} */ (null));
   const [newAlbumOpen, setNewAlbumOpen] = useState(false);
+  const [albumError, setAlbumError] = useState(null);
   const [newAlbumName, setNewAlbumName] = useState("");
   const [newAlbumSeed, setNewAlbumSeed] = useState(/** @type {object[]|null} */ (null));
   const [shareAfterCreate, setShareAfterCreate] = useState(false);
@@ -1221,6 +1222,7 @@ export default function PhotosPage() {
     },
     onSuccess: (album) => {
       addToast({ type: "success", message: "Album created." });
+      setAlbumError(null);
       setNewAlbumOpen(false);
       setNewAlbumName("");
       setNewAlbumSeed(null);
@@ -1234,7 +1236,7 @@ export default function PhotosPage() {
     },
     onError: (err) => {
       haptic("error");
-      setError(apiErrorMessage(err));
+      setAlbumError(apiErrorMessage(err));
     },
   });
 
@@ -2431,6 +2433,7 @@ export default function PhotosPage() {
           setNewAlbumOpen(false);
           setNewAlbumSeed(null);
           setShareAfterCreate(false);
+          setAlbumError(null);
           setError(null);
         }}>
           {({ close }) => (
@@ -2438,18 +2441,27 @@ export default function PhotosPage() {
               className="space-y-4"
               onSubmit={(e) => {
                 e.preventDefault();
+                const name = newAlbumName.trim();
+                if (!name) {
+                  setAlbumError("Give the album a name.");
+                  return;
+                }
+                setAlbumError(null);
                 createAlbum.mutate({
-                  name: newAlbumName.trim(),
+                  name,
                   items: newAlbumSeed || undefined,
                 });
               }}
             >
-              <ShakeTarget shake={error}>
+              <ShakeTarget shake={albumError}>
                 <label className="block text-sm">
                   <span className="block translate-x-5">Album name</span>
                   <input
                     value={newAlbumName}
-                    onChange={(e) => setNewAlbumName(e.target.value)}
+                    onChange={(e) => {
+                      setNewAlbumName(e.target.value);
+                      setAlbumError(null);
+                    }}
                     placeholder="e.g. Family Trip to Beijing"
                     className="mt-1 w-full rounded-large-element surface-primary border-2 border-secondary/30 px-3 py-2 focus:border-accent focus:outline-none"
                     autoFocus
@@ -2462,7 +2474,7 @@ export default function PhotosPage() {
                   Adds {newAlbumSeed.length} selected {newAlbumSeed.length === 1 ? "photo" : "photos"}.
                 </p>
               ) : null}
-              <ModalErrorNotice error={error} />
+              <ModalErrorNotice error={albumError} />
               <div className="flex gap-2">
                 <Button type="submit" loading={createAlbum.isPending}>
                   Create

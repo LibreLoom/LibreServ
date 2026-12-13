@@ -11,6 +11,9 @@ export default function ChangeEmailForm({ user, onSuccess, onCancel }) {
   const [email, setEmail] = useState(user?.email || "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  // Only the 400 branch proves the email value wrong; 404/generic failures
+  // keep displaying via `error` without shaking.
+  const [shakeError, setShakeError] = useState("");
 
   const handleSubmit = useCallback(
     async (e) => {
@@ -22,6 +25,7 @@ export default function ChangeEmailForm({ user, onSuccess, onCancel }) {
 
       setLoading(true);
       setError("");
+      setShakeError("");
 
       try {
         await request(`/users/${user.id}`, {
@@ -37,6 +41,7 @@ export default function ChangeEmailForm({ user, onSuccess, onCancel }) {
           setError("User not found");
         } else if (status === 400) {
           setError("Invalid email address");
+          setShakeError("Invalid email address");
         } else {
           setError("Failed to change email. Please try again.");
         }
@@ -58,7 +63,7 @@ export default function ChangeEmailForm({ user, onSuccess, onCancel }) {
         </p>
       </div>
 
-      <ShakeTarget shake={error}>
+      <ShakeTarget shake={shakeError}>
         <div>
           <label
             htmlFor="email"
@@ -79,6 +84,7 @@ export default function ChangeEmailForm({ user, onSuccess, onCancel }) {
               onChange={(e) => {
                 setEmail(e.target.value);
                 setError("");
+                setShakeError("");
               }}
               placeholder="e.g. user@example.com"
               className={cn(

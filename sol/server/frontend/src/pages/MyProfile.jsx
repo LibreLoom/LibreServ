@@ -26,6 +26,9 @@ export default function MyProfile() {
 
   const [email, setEmail] = useState(me?.email || "");
   const [emailError, setEmailError] = useState("");
+  // Only the proven email-specific branches (409/400) may shake; generic
+  // failures display the same message without shaking.
+  const [emailShake, setEmailShake] = useState("");
   const [emailSaving, setEmailSaving] = useState(false);
 
   const [pw, setPw] = useState({ old: "", new: "" });
@@ -40,6 +43,7 @@ export default function MyProfile() {
     e.preventDefault();
     setEmailSaving(true);
     setEmailError("");
+    setEmailShake("");
     try {
       await request("/auth/profile", {
         method: "PUT",
@@ -49,10 +53,14 @@ export default function MyProfile() {
       addToast({ type: "success", message: "Email updated" });
     } catch (err) {
       const status = err.cause?.status;
-      if (status === 409) setEmailError("Email is already in use");
-      else if (status === 400)
-        setEmailError(err.message || "Please enter a valid email");
-      else setEmailError(err.message || "Couldn't update email. Please try again.");
+      if (status === 409) {
+        setEmailError("Email is already in use");
+        setEmailShake("Email is already in use");
+      } else if (status === 400) {
+        const msg = err.message || "Please enter a valid email";
+        setEmailError(msg);
+        setEmailShake(msg);
+      } else setEmailError(err.message || "Couldn't update email. Please try again.");
     } finally {
       setEmailSaving(false);
     }
@@ -132,10 +140,12 @@ export default function MyProfile() {
                 onChange={(e) => {
                   setEmail(e.target.value);
                   setEmailError("");
+                  setEmailShake("");
                 }}
                 placeholder="e.g. you@example.com"
                 error={emailError}
-                shake={emailError}
+                shake={emailShake || undefined}
+                shakeEnabled={Boolean(emailShake)}
                 icon="email"
                 disabled={emailSaving}
               />
@@ -182,7 +192,7 @@ export default function MyProfile() {
               onBlur={() => breach.run(pw.new)}
               placeholder={PASSWORD_POLICY_HINT}
               error={pwErrors.new || breach.breachMessageFor(pw.new) || undefined}
-              shake={pwErrors.new || breach.breachMessageFor(pw.new) || pwErrors.form}
+              shake={pwErrors.new || breach.breachMessageFor(pw.new) || undefined}
               icon="password"
               required
               disabled={pwSaving}

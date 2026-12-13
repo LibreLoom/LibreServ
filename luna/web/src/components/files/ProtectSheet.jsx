@@ -11,7 +11,6 @@ import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import LayeredPill from "@libreloom/ui/components/ui/LayeredPill.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import IconCircle from "@libreloom/ui/components/ui/IconCircle.jsx";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import { InfoHint, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import BackupNotes from "../protect/BackupNotes.jsx";
 import PausedByLockNote from "../protect/PausedByLockNote.jsx";
@@ -589,16 +588,14 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                 ))}
                 {!blockedCreate && availableTargets.length > 0 && (
                   <div className="space-y-3">
-                    <ShakeTarget shake={error}>
-                      <Dropdown
-                        options={availableTargets.map((d) => ({ value: d.id, label: d.label }))}
-                        value={targetDrive}
-                        onChange={setTargetDrive}
-                        placeholder="Choose a drive"
-                        fullWidth
-                        bg="secondary"
-                      />
-                    </ShakeTarget>
+                    <Dropdown
+                      options={availableTargets.map((d) => ({ value: d.id, label: d.label }))}
+                      value={targetDrive}
+                      onChange={setTargetDrive}
+                      placeholder="Choose a drive"
+                      fullWidth
+                      bg="secondary"
+                    />
                     <Button
                       size="sm"
                       variant="secondary"

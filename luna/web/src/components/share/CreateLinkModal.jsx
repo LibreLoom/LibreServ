@@ -6,7 +6,6 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import CopyableValue from "@libreloom/ui/components/ui/CopyableValue.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import { patchJson, postJson, apiErrorMessage } from "../../lib/api";
 import { capsHint, capsLabel, capsOptions, rememberLinkUrl } from "../../lib/access.js";
 import { isFormFile } from "../../lib/fileKinds.js";
@@ -171,17 +170,15 @@ export default function CreateLinkModal({
           <p className="text-primary text-xs">
             {capsHint(picked, { album: isAlbum, file: isFile, form: isForm })}
           </p>
-          <ShakeTarget shake={error}>
-            <input
-              type="password"
-              className="w-full rounded-pill surface-primary border-2 border-secondary/30 px-4 py-2 text-sm"
-              placeholder={editing ? "New password (leave blank to keep)" : "Optional password"}
-              aria-label="Link password"
-              autoComplete="new-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-          </ShakeTarget>
+          <input
+            type="password"
+            className="w-full rounded-pill surface-primary border-2 border-secondary/30 px-4 py-2 text-sm"
+            placeholder={editing ? "New password (leave blank to keep)" : "Optional password"}
+            aria-label="Link password"
+            autoComplete="new-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
           {editing && link.has_password && (
             <label className="flex items-center gap-2 text-primary text-sm">
               <input

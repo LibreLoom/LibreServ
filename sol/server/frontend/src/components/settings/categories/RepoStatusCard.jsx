@@ -5,7 +5,6 @@ import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import api from "../../../lib/api";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -81,18 +80,16 @@ function AddRepoModal({ onClose, onAdded }) {
           <label htmlFor="repo-url" className="text-sm text-primary block mb-1">
             Repository URL
           </label>
-          <ShakeTarget shake={error}>
-            <input
-              id="repo-url"
-              type="text"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://github.com/user/apps"
-              className={inputClasses}
-              disabled={adding}
-              autoFocus
-            />
-          </ShakeTarget>
+          <input
+            id="repo-url"
+            type="text"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://github.com/user/apps"
+            className={inputClasses}
+            disabled={adding}
+            autoFocus
+          />
           <p className="text-xs text-primary mt-1.5">
             The <GitLink /> URL of the repository, starting with http:// or https://.
           </p>

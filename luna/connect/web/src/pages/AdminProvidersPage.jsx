@@ -5,7 +5,6 @@ import { Badge } from "../components/ui/badge.jsx";
 import { Button } from "../components/ui/button.jsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card.jsx";
 import { Input } from "../components/ui/input.jsx";
-import ShakeTarget from "../components/ui/shake-target.jsx";
 import { Label } from "../components/ui/label.jsx";
 import { adminApi } from "../context/AdminAuthContext.jsx";
 
@@ -342,34 +341,30 @@ export default function AdminProvidersPage() {
                       {spec.credentials.map((f) => (
                         <div key={f.key}>
                           <Label htmlFor={`${service}-${f.key}`}>{f.label}</Label>
-                          <ShakeTarget shake={formError}>
-                            <Input
-                              id={`${service}-${f.key}`}
-                              type={f.type || "text"}
-                              placeholder={
-                                isEditing && f.type === "password"
-                                  ? "Leave blank to keep current"
-                                  : f.placeholder
-                              }
-                              autoComplete="off"
-                              value={form.credentials[f.key] || ""}
-                              onChange={(e) => updateField(service, "credentials", f.key, e.target.value)}
-                            />
-                          </ShakeTarget>
+                          <Input
+                            id={`${service}-${f.key}`}
+                            type={f.type || "text"}
+                            placeholder={
+                              isEditing && f.type === "password"
+                                ? "Leave blank to keep current"
+                                : f.placeholder
+                            }
+                            autoComplete="off"
+                            value={form.credentials[f.key] || ""}
+                            onChange={(e) => updateField(service, "credentials", f.key, e.target.value)}
+                          />
                         </div>
                       ))}
                       {spec.settings.map((f) => (
                         <div key={f.key}>
                           <Label htmlFor={`${service}-${f.key}`}>{f.label}</Label>
-                          <ShakeTarget shake={formError}>
-                            <Input
-                              id={`${service}-${f.key}`}
-                              placeholder={f.placeholder}
-                              autoComplete="off"
-                              value={form.settings[f.key] || ""}
-                              onChange={(e) => updateField(service, "settings", f.key, e.target.value)}
-                            />
-                          </ShakeTarget>
+                          <Input
+                            id={`${service}-${f.key}`}
+                            placeholder={f.placeholder}
+                            autoComplete="off"
+                            value={form.settings[f.key] || ""}
+                            onChange={(e) => updateField(service, "settings", f.key, e.target.value)}
+                          />
                         </div>
                       ))}
                     </div>

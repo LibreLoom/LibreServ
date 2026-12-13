@@ -29,6 +29,20 @@ describe("useShakeOnError", () => {
     expect(animate).toHaveBeenCalledTimes(1);
   });
 
+  it("does not shake when mounted with a trigger already present", () => {
+    const { el, animate } = mockElement();
+    const ref = { current: el };
+
+    const { rerender } = renderHook(({ trigger }) => useShakeOnError(trigger, ref), {
+      initialProps: { trigger: "Stale error" },
+    });
+    expect(animate).not.toHaveBeenCalled();
+
+    // A genuinely new failure after mount still shakes.
+    rerender({ trigger: "Different error" });
+    expect(animate).toHaveBeenCalledTimes(1);
+  });
+
   it("shakes again on form resubmit while the trigger is unchanged", () => {
     const form = document.createElement("form");
     const { el, animate } = mockElement();
@@ -38,9 +52,9 @@ describe("useShakeOnError", () => {
 
     const { rerender } = renderHook(
       ({ trigger, loading }) => useShakeOnError(trigger, ref, { loading }),
-      { initialProps: { trigger: "401", loading: false } },
+      { initialProps: { trigger: null, loading: false } },
     );
-
+    rerender({ trigger: "401", loading: false });
     expect(animate).toHaveBeenCalledTimes(1);
 
     act(() => {
@@ -64,10 +78,10 @@ describe("useShakeOnError", () => {
     document.body.appendChild(form);
     const ref = { current: el };
 
-    renderHook(({ trigger }) => useShakeOnError(trigger, ref), {
-      initialProps: { trigger: "Required" },
+    const { rerender } = renderHook(({ trigger }) => useShakeOnError(trigger, ref), {
+      initialProps: { trigger: null },
     });
-
+    rerender({ trigger: "Required" });
     expect(animate).toHaveBeenCalledTimes(1);
 
     act(() => {
@@ -92,8 +106,9 @@ describe("useShakeOnError", () => {
     const ref = { current: el };
 
     const { rerender } = renderHook(({ trigger }) => useShakeOnError(trigger, ref), {
-      initialProps: { trigger: "Required" },
+      initialProps: { trigger: null },
     });
+    rerender({ trigger: "Required" });
     expect(animate).toHaveBeenCalledTimes(1);
 
     act(() => {
@@ -119,8 +134,9 @@ describe("useShakeOnError", () => {
 
     const { rerender } = renderHook(
       ({ trigger, loading }) => useShakeOnError(trigger, ref, { loading }),
-      { initialProps: { trigger: "401", loading: false } },
+      { initialProps: { trigger: null, loading: false } },
     );
+    rerender({ trigger: "401", loading: false });
     expect(animate).toHaveBeenCalledTimes(1);
 
     act(() => {
@@ -143,8 +159,9 @@ describe("useShakeOnError", () => {
 
     const { rerender } = renderHook(
       ({ trigger, loading }) => useShakeOnError(trigger, ref, { loading }),
-      { initialProps: { trigger: "401", loading: false } },
+      { initialProps: { trigger: null, loading: false } },
     );
+    rerender({ trigger: "401", loading: false });
     expect(animate).toHaveBeenCalledTimes(1);
 
     act(() => {
@@ -167,8 +184,10 @@ describe("useShakeOnError", () => {
 
     const { rerender } = renderHook(
       ({ trigger, loading }) => useShakeOnError(trigger, ref, { loading }),
-      { initialProps: { trigger: "401", loading: false } },
+      { initialProps: { trigger: null, loading: false } },
     );
+    rerender({ trigger: "401", loading: false });
+    expect(animate).toHaveBeenCalledTimes(1);
 
     // First a real resubmit, shaken at the end of the attempt.
     act(() => {
@@ -194,9 +213,11 @@ describe("useShakeOnError", () => {
     document.body.appendChild(form);
     const ref = { current: el };
 
-    renderHook(({ trigger, loading }) => useShakeOnError(trigger, ref, { loading }), {
-      initialProps: { trigger: "Enter a name", loading: false },
-    });
+    const { rerender } = renderHook(
+      ({ trigger, loading }) => useShakeOnError(trigger, ref, { loading }),
+      { initialProps: { trigger: null, loading: false } },
+    );
+    rerender({ trigger: "Enter a name", loading: false });
     expect(animate).toHaveBeenCalledTimes(1);
 
     act(() => {

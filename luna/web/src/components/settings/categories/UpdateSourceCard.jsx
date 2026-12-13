@@ -225,7 +225,6 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
       : null;
   const keysShake =
     saveError && saveError.includes("signing keys") ? saveError : null;
-  const generalSaveShake = saveError && !feedShake && !keysShake ? saveError : null;
 
   return (
     <ModalCard open={open} title="Update source" onClose={onClose}>
@@ -265,7 +264,7 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
                 content="The web address of the folder that holds Luna's update lists. Luna adds luna/ and your channel (stable or beta) to find the right list."
               />
             </label>
-            <ShakeTarget shake={feedShake || generalSaveShake}>
+            <ShakeTarget shake={feedShake}>
               <input
                 id="us-feed-url"
                 type="text"
@@ -285,7 +284,7 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
                 content="Luna installs an update only if its signature matches one of these public keys. This proves that the update comes from the project and did not change on the way."
               />
             </label>
-            <ShakeTarget shake={keysShake || generalSaveShake}>
+            <ShakeTarget shake={keysShake}>
               <textarea
                 id="us-keys"
                 value={keysText}

@@ -396,32 +396,30 @@ export default function NetworkStep({ name, onContinue }) {
 
             {selected && !wifiConnected && (
               <div className="space-y-3 pt-2 animate-in fade-in slide-in-from-bottom-1 duration-200">
-                <ShakeTarget shake={error && error !== PICK_NETWORK_ERROR ? error : null}>
-                  <div className="relative">
-                    <input
-                      type={showPassword ? "text" : "password"}
-                      value={password}
-                      onChange={(e) => { setPassword(e.target.value); setError(""); }}
-                      placeholder="Wi-Fi password"
-                      autoComplete="off"
-                      disabled={connecting}
-                      className={cn(
-                        "w-full pl-4 pr-11 py-3 rounded-pill font-mono text-sm",
-                        "surface-primary border-2 border-accent/30",
-                        "focus:border-accent focus:outline-none",
-                        "motion-safe:transition-colors"
-                      )}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((v) => !v)}
-                      aria-label={showPassword ? "Hide password" : "Show password"}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 hover:text-secondary motion-safe:transition-colors"
-                    >
-                      {showPassword ? <EyeOff size={ICON_SIZE.md} /> : <Eye size={ICON_SIZE.md} />}
-                    </button>
-                  </div>
-                </ShakeTarget>
+                <div className="relative">
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    value={password}
+                    onChange={(e) => { setPassword(e.target.value); setError(""); }}
+                    placeholder="Wi-Fi password"
+                    autoComplete="off"
+                    disabled={connecting}
+                    className={cn(
+                      "w-full pl-4 pr-11 py-3 rounded-pill font-mono text-sm",
+                      "surface-primary border-2 border-accent/30",
+                      "focus:border-accent focus:outline-none",
+                      "motion-safe:transition-colors"
+                    )}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 hover:text-secondary motion-safe:transition-colors"
+                  >
+                    {showPassword ? <EyeOff size={ICON_SIZE.md} /> : <Eye size={ICON_SIZE.md} />}
+                  </button>
+                </div>
                 <p className="text-xs">
                   That password is the one on the sticker of your router or modem. We never show or store it in plain sight.
                 </p>

@@ -18,6 +18,7 @@ export default function AdminSecurityPage() {
   const [message, setMessage] = useState("");
   const [pwd, setPwd] = useState({ current: "", next: "", confirm: "" });
   const [pwdError, setPwdError] = useState("");
+  const [pwdMismatch, setPwdMismatch] = useState("");
   const [pwdSuccess, setPwdSuccess] = useState("");
   const [admins, setAdmins] = useState([]);
   const [adminsError, setAdminsError] = useState("");
@@ -77,9 +78,10 @@ export default function AdminSecurityPage() {
 
   const changePassword = async () => {
     setPwdError("");
+    setPwdMismatch("");
     setPwdSuccess("");
     if (pwd.next !== pwd.confirm) {
-      setPwdError("New passwords do not match.");
+      setPwdMismatch("New passwords do not match.");
       return;
     }
     setBusy("password");
@@ -187,19 +189,17 @@ export default function AdminSecurityPage() {
          >
           <div>
             <Label htmlFor="current-password">Current password</Label>
-            <ShakeTarget shake={pwdError}>
-              <Input
-                id="current-password"
-                type="password"
-                placeholder="Enter current password"
-                value={pwd.current}
-                onChange={(e) => setPwd({ ...pwd, current: e.target.value })}
-              />
-            </ShakeTarget>
+            <Input
+              id="current-password"
+              type="password"
+              placeholder="Enter current password"
+              value={pwd.current}
+              onChange={(e) => setPwd({ ...pwd, current: e.target.value })}
+            />
           </div>
           <div>
             <Label htmlFor="new-password">New password</Label>
-            <ShakeTarget shake={pwdError || pwdBreachMessage}>
+            <ShakeTarget shake={pwdMismatch || pwdBreachMessage}>
               <Input
                 id="new-password"
                 type="password"
@@ -213,7 +213,7 @@ export default function AdminSecurityPage() {
           </div>
           <div>
             <Label htmlFor="confirm-password">Confirm new password</Label>
-            <ShakeTarget shake={pwdError}>
+            <ShakeTarget shake={pwdMismatch}>
               <Input
                 id="confirm-password"
                 type="password"
@@ -223,7 +223,7 @@ export default function AdminSecurityPage() {
               />
             </ShakeTarget>
           </div>
-          {pwdError && <p className="text-sm text-error">{pwdError}</p>}
+          {(pwdMismatch || pwdError) && <p className="text-sm text-error">{pwdMismatch || pwdError}</p>}
           {pwdSuccess && <p className="text-sm text-success">{pwdSuccess}</p>}
           <Button type="submit" loading={busy === "password"}>
             Update password
@@ -330,39 +330,33 @@ export default function AdminSecurityPage() {
             <div className="space-y-3 max-w-md rounded-large-element border border-border p-4">
               <div>
                 <Label htmlFor="admin-name">Name</Label>
-                <ShakeTarget shake={adminFormError}>
-                  <Input
-                    id="admin-name"
-                    placeholder="Their name"
-                    value={newAdmin.name}
-                    onChange={(e) => setNewAdmin({ ...newAdmin, name: e.target.value })}
-                  />
-                </ShakeTarget>
+                <Input
+                  id="admin-name"
+                  placeholder="Their name"
+                  value={newAdmin.name}
+                  onChange={(e) => setNewAdmin({ ...newAdmin, name: e.target.value })}
+                />
               </div>
               <div>
                 <Label htmlFor="admin-email">Email</Label>
-                <ShakeTarget shake={adminFormError}>
-                  <Input
-                    id="admin-email"
-                    type="email"
-                    placeholder="admin@example.com"
-                    value={newAdmin.email}
-                    onChange={(e) => setNewAdmin({ ...newAdmin, email: e.target.value })}
-                  />
-                </ShakeTarget>
+                <Input
+                  id="admin-email"
+                  type="email"
+                  placeholder="admin@example.com"
+                  value={newAdmin.email}
+                  onChange={(e) => setNewAdmin({ ...newAdmin, email: e.target.value })}
+                />
               </div>
               <div>
                 <Label htmlFor="admin-password">Password</Label>
-                <ShakeTarget shake={adminFormError}>
-                  <Input
-                    id="admin-password"
-                    type="password"
-                    value={newAdmin.password}
-                    onChange={(e) => setNewAdmin({ ...newAdmin, password: e.target.value })}
-                    onBlur={() => adminBreach.run(newAdmin.password)}
-                    placeholder="At least 12 characters"
-                  />
-                </ShakeTarget>
+                <Input
+                  id="admin-password"
+                  type="password"
+                  value={newAdmin.password}
+                  onChange={(e) => setNewAdmin({ ...newAdmin, password: e.target.value })}
+                  onBlur={() => adminBreach.run(newAdmin.password)}
+                  placeholder="At least 12 characters"
+                />
                 {adminBreachMessage && <p className="mt-1 text-sm text-error">{adminBreachMessage}</p>}
               </div>
               {adminFormError && <p className="text-sm text-error">{adminFormError}</p>}

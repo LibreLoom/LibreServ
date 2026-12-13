@@ -5,7 +5,6 @@ import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Toggle from "@libreloom/ui/components/common/Toggle.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import { getConnectWarning } from "./connect-utils.js";
 import { updateConnectService } from "../../lib/connect-api.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -110,15 +109,13 @@ export default function DomainServiceModal({ open, onClose, onSaved, service, co
             </p>
             <div>
               <label className="block text-xs font-medium mb-1.5 px-4">Your domain</label>
-              <ShakeTarget shake={error}>
-                <input
-                  type="text"
-                  value={form.domain}
-                  onChange={(e) => setForm({ ...form, domain: e.target.value })}
-                  placeholder="yourdomain.com"
-                  className="w-full px-4 py-2.5 rounded-pill surface-primary border-2 border-secondary/20 focus:border-accent focus:outline-none motion-safe:transition-colors text-sm"
-                />
-              </ShakeTarget>
+              <input
+                type="text"
+                value={form.domain}
+                onChange={(e) => setForm({ ...form, domain: e.target.value })}
+                placeholder="yourdomain.com"
+                className="w-full px-4 py-2.5 rounded-pill surface-primary border-2 border-secondary/20 focus:border-accent focus:outline-none motion-safe:transition-colors text-sm"
+              />
             </div>
             <div>
               <label className="block text-xs font-medium mb-1.5 px-4">DNS Provider</label>
@@ -133,15 +130,13 @@ export default function DomainServiceModal({ open, onClose, onSaved, service, co
             </div>
             <div>
               <label className="block text-xs font-medium mb-1.5 px-4">API Token</label>
-              <ShakeTarget shake={error}>
-                <input
-                  type="password"
-                  value={form.apiToken}
-                  onChange={(e) => setForm({ ...form, apiToken: e.target.value })}
-                  placeholder="DNS provider API token"
-                  className="w-full px-4 py-2.5 rounded-pill surface-primary border-2 border-secondary/20 focus:border-accent focus:outline-none motion-safe:transition-colors text-sm"
-                />
-              </ShakeTarget>
+              <input
+                type="password"
+                value={form.apiToken}
+                onChange={(e) => setForm({ ...form, apiToken: e.target.value })}
+                placeholder="DNS provider API token"
+                className="w-full px-4 py-2.5 rounded-pill surface-primary border-2 border-secondary/20 focus:border-accent focus:outline-none motion-safe:transition-colors text-sm"
+              />
               <p className="text-xs mt-1.5">
                 Your API token is on <PathTrail steps={["cloudflare.com", "Profile", "API Tokens", "Create Token"]} />.
               </p>

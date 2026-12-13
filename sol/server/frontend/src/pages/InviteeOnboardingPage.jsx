@@ -100,7 +100,7 @@ export default function InviteeOnboardingPage() {
 
   const isAdmin = invite.role === "admin";
   const usernameShake = error && /username/i.test(error) ? error : null;
-  const passwordShake = breachMessage || (error && !usernameShake ? error : null);
+  const passwordShake = breachMessage || null;
 
   return (
     <main className="fixed inset-0 grid place-items-center surface-primary px-4 overflow-auto" id="main-content" tabIndex={-1} data-slot="invitee-onboarding">

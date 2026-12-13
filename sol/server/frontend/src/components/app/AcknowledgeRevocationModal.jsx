@@ -4,7 +4,6 @@ import { ShieldAlert, AlertTriangle } from "lucide-react";
 import { useAuth } from "../../hooks/useAuth";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 export default function AcknowledgeRevocationModal({ app, onClose, onAcknowledged }) {
@@ -104,22 +103,20 @@ export default function AcknowledgeRevocationModal({ app, onClose, onAcknowledge
               </p>
             </div>
 
-            <ShakeTarget shake={error}>
-              <div>
-                <label className="text-sm block mb-2">
-                  Type <strong className="text-primary">I understand</strong> to enable the Continue button:
-                </label>
-                <input
-                  type="text"
-                  value={typedText}
-                  onChange={(e) => setTypedText(e.target.value)}
-                  placeholder='Type "I understand"'
-                  className="w-full px-4 py-2 border-2 rounded-pill surface-primary outline-none border-primary/30 focus:border-accent"
-                  disabled={acknowledging}
-                  autoFocus
-                />
-              </div>
-            </ShakeTarget>
+            <div>
+              <label className="text-sm block mb-2">
+                Type <strong className="text-primary">I understand</strong> to enable the Continue button:
+              </label>
+              <input
+                type="text"
+                value={typedText}
+                onChange={(e) => setTypedText(e.target.value)}
+                placeholder='Type "I understand"'
+                className="w-full px-4 py-2 border-2 rounded-pill surface-primary outline-none border-primary/30 focus:border-accent"
+                disabled={acknowledging}
+                autoFocus
+              />
+            </div>
 
             {error && (
               <p className="text-sm text-error">{error}</p>

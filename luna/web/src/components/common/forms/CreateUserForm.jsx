@@ -193,7 +193,7 @@ export default function CreateUserForm({
           onBlur={() => breach.run(formData.password)}
           placeholder={PASSWORD_FIELD_PLACEHOLDER}
           error={passwordDisplayError}
-          shake={passwordDisplayError || errors.form}
+          shake={passwordDisplayError}
           icon="password"
           required
           disabled={busy}

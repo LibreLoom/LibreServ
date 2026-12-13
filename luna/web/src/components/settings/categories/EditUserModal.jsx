@@ -155,6 +155,7 @@ function EditUserBody({ target, onClose }) {
             onChange={(e) => setName(e.target.value)}
             placeholder="Their name"
             error={nameError}
+            shakeEnabled={false}
             hint="Shown around Luna, like on shared folders."
             surface="primary"
             required
@@ -167,6 +168,7 @@ function EditUserBody({ target, onClose }) {
             onChange={(e) => setUsername(e.target.value)}
             autoComplete="off"
             error={usernameError}
+            shakeEnabled={false}
             hint={
               usernameClean !== target.username
                 ? `They'll sign in as "${usernameClean}" from now on.`
@@ -220,6 +222,7 @@ function EditUserBody({ target, onClose }) {
             autoComplete="new-password"
             surface="primary"
             error={passwordProblem}
+            shakeEnabled={false}
           />
           {password ? <PasswordStrengthChecklist password={password} surface="primary" /> : null}
           {password ? (

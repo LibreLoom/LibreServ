@@ -23,6 +23,10 @@ export default function InviteUserForm({ onSuccess } = {}) {
   const [role, setRole] = useState("user");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  // Only the proven 409 branch (this email already has a pending invitation)
+  // may shake the email field; SMTP-not-configured, session and generic
+  // failures display the same message without shaking.
+  const [shakeError, setShakeError] = useState(null);
 
   const handleSubmit = useCallback(
     async (e) => {
@@ -30,6 +34,7 @@ export default function InviteUserForm({ onSuccess } = {}) {
       if (!email.trim() || loading) return;
       setLoading(true);
       setError(null);
+      setShakeError(null);
       try {
         await request("/users/invites", {
           method: "POST",
@@ -52,7 +57,9 @@ export default function InviteUserForm({ onSuccess } = {}) {
               </>,
           );
         } else if (status === 409) {
-          setError(err.message || "That email already has a pending invitation.");
+          const msg = err.message || "That email already has a pending invitation.";
+          setError(msg);
+          setShakeError(msg);
         } else {
           setError(err.message || "Couldn't send the invitation. Please try again.");
         }
@@ -76,10 +83,14 @@ export default function InviteUserForm({ onSuccess } = {}) {
         name="email"
         type="email"
         value={email}
-        onChange={(e) => setEmail(e.target.value)}
+        onChange={(e) => {
+          setEmail(e.target.value);
+          setShakeError(null);
+        }}
         placeholder="e.g. john@example.com"
         error={error}
-        shake={error}
+        shake={shakeError || undefined}
+        shakeEnabled={Boolean(shakeError)}
         icon="email"
         required
         disabled={loading}

@@ -152,7 +152,7 @@ export default function ResetPasswordForm({ user, onSuccess, onCancel }) {
         </div>
       </ShakeTarget>
 
-      <ShakeTarget shake={newPasswordError || errors.form}>
+      <ShakeTarget shake={newPasswordError}>
         <div>
           <label
             htmlFor="newPassword"

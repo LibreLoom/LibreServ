@@ -203,17 +203,21 @@ export async function loadEuroOfficeDocsApi(
     document.head.appendChild(marker);
 
     // Execute the already-fetched body (allowed by CSP
-    // `script-src 'self' 'unsafe-inline'`). A script element inserted from
-    // the DOM runs on a later task, not during appendChild, so wait for its
-    // load before trusting window.DocsAPI.
+    // `script-src 'self' 'unsafe-inline'`). Browsers run an inline script
+    // synchronously as it is inserted and never fire `load` for one — waiting
+    // on that event hung every open until the caller's timeout. The append is
+    // the completion signal (the extra task covers an engine that defers it);
+    // window.DocsAPI is the only proof the body really ran.
     const exec = document.createElement("script");
     exec.textContent = code;
     try {
-      await new Promise((resolve, reject) => {
-        exec.onload = () => resolve(undefined);
-        exec.onerror = () => reject(new EuroOfficeUnavailableError());
-        document.head.appendChild(exec);
-      });
+      document.head.appendChild(exec);
+      if (!w.DocsAPI?.DocEditor) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      if (!w.DocsAPI?.DocEditor) {
+        throw new EuroOfficeUnavailableError();
+      }
     } catch (err) {
       marker.remove();
       delete w.DocsAPI;
@@ -222,11 +226,6 @@ export async function loadEuroOfficeDocsApi(
       exec.remove();
     }
 
-    if (!w.DocsAPI?.DocEditor) {
-      marker.remove();
-      delete w.DocsAPI;
-      throw new EuroOfficeUnavailableError();
-    }
     return w.DocsAPI;
   })();
 

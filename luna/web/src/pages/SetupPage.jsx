@@ -320,6 +320,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
   const [showPw, setShowPw]         = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [fieldError, setFieldError] = useState(null);
+  const [formError, setFormError] = useState(null);
   const [authSubStep, setAuthSubStep] = useState(0);
   const [authSubDir, setAuthSubDir]   = useState("right");
   // Luna says when this page is reached from outside the home network; only
@@ -358,6 +359,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
   const setField = (name, value) => {
     setForm((f) => ({ ...f, [name]: value }));
     if (fieldError) setFieldError(null);
+    if (formError) setFormError(null);
   };
 
   const authFields = [
@@ -476,6 +478,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
     }
     setSubmitting(true);
     setFieldError(null);
+    setFormError(null);
     try {
       const displayName = form.display_name.trim() || form.username.trim();
       const created = await register(form.username.trim(), displayName, pw, offLan ? normalizeDeviceToken(form.device_token) || undefined : undefined);
@@ -489,9 +492,9 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
       onContinue();
     } catch (err) {
       const message = err?.message || "Couldn't create your account. Try again.";
-      setFieldError(message);
       // Luna refused the device token — reveal the field so it can be corrected.
       if (offLan && /token/i.test(message)) {
+        setFieldError(message);
         setTokenRefused(true);
         authSubAnimatedRef.current = true;
         setAuthSubDir("right");
@@ -499,11 +502,18 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
       } else {
         const lower = message.toLowerCase();
         if (lower.includes("username") || lower.includes("user name")) {
+          setFieldError(message);
           jumpToField("username");
         } else if (lower.includes("password")) {
+          setFieldError(message);
           jumpToField("password");
         } else if (lower.includes("name") && !lower.includes("user")) {
+          setFieldError(message);
           jumpToField("display_name");
+        } else {
+          // Not attributed to any field: show it without shaking the
+          // confirm field the user is left on.
+          setFormError(message);
         }
       }
       setSubmitting(false);
@@ -523,6 +533,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
       return;
     }
     setFieldError(null);
+    setFormError(null);
     if (currentAuthField.name === "password") {
       const verdict = await breach.run(pw);
       if (verdict === "breached") {
@@ -738,6 +749,13 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
           </div>
         )}
 
+        {formError && (
+          <div className="flex items-start gap-2.5 p-4 rounded-card border border-error/25 bg-error/10 mt-6 m-late">
+            <AlertCircle className="w-4 h-4 text-error flex-shrink-0 mt-0.5" />
+            <p className="text-sm text-primary">{formError}</p>
+          </div>
+        )}
+
         <div className="flex items-center gap-3 mt-8">
           {authSubStep > 0 && (
             <Button
@@ -817,26 +835,24 @@ function NameStep({ initialName, onFinish }) {
       </div>
 
         <form onSubmit={handleSubmit} className="space-y-5">
-          <ShakeTarget shake={error}>
-            <div className="">
-              <FormField id="luna_name" label="Name" hint="1-40 characters">
-                <input
-                  ref={nameInputRef}
-                  id="luna_name"
-                  type="text"
-                  maxLength={40}
-                  autoComplete="off"
-                  placeholder="e.g. Family Luna"
-                  value={name}
-                  onChange={(e) => { setName(e.target.value); if (error) setError(null); }}
-                  disabled={saving}
-                  required
-                  autoFocus
-                  className={WIZARD_INPUT_CLASS}
-                />
-              </FormField>
-            </div>
-          </ShakeTarget>
+          <div className="">
+            <FormField id="luna_name" label="Name" hint="1-40 characters">
+              <input
+                ref={nameInputRef}
+                id="luna_name"
+                type="text"
+                maxLength={40}
+                autoComplete="off"
+                placeholder="e.g. Family Luna"
+                value={name}
+                onChange={(e) => { setName(e.target.value); if (error) setError(null); }}
+                disabled={saving}
+                required
+                autoFocus
+                className={WIZARD_INPUT_CLASS}
+              />
+            </FormField>
+          </div>
 
           {/* Inline error */}
           {error && (

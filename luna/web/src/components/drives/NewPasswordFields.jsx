@@ -19,6 +19,10 @@ import FormInput from "../common/forms/FormInput.jsx";
  * }} props
  */
 export default function NewPasswordFields({ idPrefix, password, again, onPassword, onAgain, label = "Password", error = "", surface = "secondary" }) {
+  // newPasswordProblem's empty-password message belongs to the first field;
+  // a mismatch belongs to the "once more" field.
+  const firstError = error === "Enter a password." ? error : "";
+  const againError = firstError ? "" : error;
   return (
     <div>
       <FormInput
@@ -29,6 +33,7 @@ export default function NewPasswordFields({ idPrefix, password, again, onPasswor
         autoComplete="new-password"
         value={password}
         onChange={(e) => onPassword(e.target.value)}
+        error={firstError}
         surface={surface}
         className="mb-4"
       />
@@ -40,7 +45,7 @@ export default function NewPasswordFields({ idPrefix, password, again, onPasswor
         autoComplete="new-password"
         value={again}
         onChange={(e) => onAgain(e.target.value)}
-        error={error}
+        error={againError}
         surface={surface}
         className="mb-0"
       />

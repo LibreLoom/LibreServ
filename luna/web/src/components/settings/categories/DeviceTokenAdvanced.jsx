@@ -8,7 +8,6 @@ import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage, deleteJson, getJson, postJson, putJson } from "../../../lib/api";
@@ -280,23 +279,21 @@ export default function DeviceTokenAdvanced({ className = "" }) {
             <label className="block text-sm text-primary translate-x-5" htmlFor="device-token-input">
               Device token
             </label>
-            <ShakeTarget shake={error}>
-              <input
-                id="device-token-input"
-                type="text"
-                autoComplete="off"
-                autoCapitalize="characters"
-                spellCheck={false}
-                className="w-full rounded-pill surface-primary px-4 py-2 font-mono"
-                value={tokenInput}
-                onChange={(e) => {
-                  setTokenInput(e.target.value.toUpperCase());
-                  setError(null);
-                }}
-                placeholder="****-****-****-****-****"
-                aria-invalid={Boolean(tokenInput.trim() && !isValidDeviceToken(tokenInput))}
-              />
-            </ShakeTarget>
+            <input
+              id="device-token-input"
+              type="text"
+              autoComplete="off"
+              autoCapitalize="characters"
+              spellCheck={false}
+              className="w-full rounded-pill surface-primary px-4 py-2 font-mono"
+              value={tokenInput}
+              onChange={(e) => {
+                setTokenInput(e.target.value.toUpperCase());
+                setError(null);
+              }}
+              placeholder="****-****-****-****-****"
+              aria-invalid={Boolean(tokenInput.trim() && !isValidDeviceToken(tokenInput))}
+            />
           </div>
           {error ? <PageNotice variant="error">{error}</PageNotice> : null}
           <div className="flex gap-2">

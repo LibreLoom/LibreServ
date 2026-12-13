@@ -147,7 +147,6 @@ export default function PhraseWriteDown({
       setSaved(true);
     } catch (err) {
       setError(apiErrorMessage(err, SAVE_FAILED));
-      shakeElement(formRef.current);
     } finally {
       setSaving(false);
     }

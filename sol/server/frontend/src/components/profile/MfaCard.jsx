@@ -18,7 +18,6 @@ import useMfaAvailability from "../../hooks/useMfaAvailability";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import LayeredPill from "@libreloom/ui/components/ui/LayeredPill.jsx";
 import Alert from "@libreloom/ui/components/common/Alert.jsx";
 import OtpInput from "../ui/OtpInput";
@@ -389,6 +388,9 @@ export function EnrollFlow({ type, onCancel, onEnrolled, onSessionExpired = unde
   const [step, setStep] = useState("setup"); // setup | verify | done
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  // Only a verify-code rejection sets this; send/resend/session/setup failures
+  // display via `error` without shaking the OTP field.
+  const [verifyError, setVerifyError] = useState(null);
   const [code, setCode] = useState("");
   const [totp, setTotp] = useState(/** @type {{secret?:string, otpauth_uri?:string, qr_image?:string}|null} */ (null));
   const [webauthnName, setWebauthnName] = useState("");
@@ -439,6 +441,7 @@ export function EnrollFlow({ type, onCancel, onEnrolled, onSessionExpired = unde
   const sendEmailCode = useCallback(async (toastEmail = "") => {
     setBusy(true);
     setError(null);
+    setVerifyError(null);
     try {
       const res = await request("/auth/mfa/email/setup", { method: "POST" });
       if (!res.ok) {
@@ -522,6 +525,7 @@ export function EnrollFlow({ type, onCancel, onEnrolled, onSessionExpired = unde
     if (!code) return;
     setBusy(true);
     setError(null);
+    setVerifyError(null);
     try {
       const path = type === "totp" ? "/auth/mfa/totp/verify" : "/auth/mfa/email/verify";
       const res = await request(path, {
@@ -541,7 +545,13 @@ export function EnrollFlow({ type, onCancel, onEnrolled, onSessionExpired = unde
         setError("Your session expired. Please log in again.");
         return;
       }
-      setError(err.message || "Verification failed. Try again.");
+      const msg = err.message || "Verification failed. Try again.";
+      setError(msg);
+      // Shake only a server rejection of the submitted code: the manual
+      // !res.ok throw (no cause) or an explicit 400/401 from the verify
+      // endpoint. Network (status 0) and other failures display without it.
+      const status = err.cause?.status;
+      if (!err.cause || status === 400 || status === 401) setVerifyError(msg);
     } finally {
       setBusy(false);
     }
@@ -652,28 +662,26 @@ export function EnrollFlow({ type, onCancel, onEnrolled, onSessionExpired = unde
                 }}
                 className="space-y-3"
               >
-                <ShakeTarget shake={error}>
-                  <div>
-                    <label
-                      htmlFor="mfa_webauthn_name"
-                      className="font-sans text-sm text-left translate-x-5 motion-safe:transition-all mb-1 block"
-                    >
-                      Name
-                    </label>
-                    <input
-                      id="mfa_webauthn_name"
-                      type="text"
-                      value={webauthnName}
-                      onChange={(e) => setWebauthnName(e.target.value)}
-                      placeholder={label}
-                      className={inputClass}
-                      autoFocus
-                    />
-                    <p className="text-xs mt-1 px-5">
-                      For example "My phone" or "Office key".
-                    </p>
-                  </div>
-                </ShakeTarget>
+                <div>
+                  <label
+                    htmlFor="mfa_webauthn_name"
+                    className="font-sans text-sm text-left translate-x-5 motion-safe:transition-all mb-1 block"
+                  >
+                    Name
+                  </label>
+                  <input
+                    id="mfa_webauthn_name"
+                    type="text"
+                    value={webauthnName}
+                    onChange={(e) => setWebauthnName(e.target.value)}
+                    placeholder={label}
+                    className={inputClass}
+                    autoFocus
+                  />
+                  <p className="text-xs mt-1 px-5">
+                    For example "My phone" or "Office key".
+                  </p>
+                </div>
                 <Button type="submit" variant="primary" fullWidth className="group py-3">
                   Register {label}
                   <ArrowRight className="w-4 h-4 motion-safe:transition-transform motion-safe:duration-200 group-hover:translate-x-0.5" />
@@ -822,7 +830,7 @@ export function EnrollFlow({ type, onCancel, onEnrolled, onSessionExpired = unde
             maxLength={6}
             disabled={busy}
             autoFocus
-            shake={error}
+            shake={verifyError}
           />
           <Button
             type="submit"

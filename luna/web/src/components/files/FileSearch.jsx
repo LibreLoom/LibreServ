@@ -12,7 +12,6 @@ import { holdsPrivateOf } from "../../lib/holdsPrivate.js";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import LinearProgress from "@libreloom/ui/components/common/LinearProgress.jsx";
 import { showPageLevelError } from "../../lib/modalScopedError";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import FileSearchRow from "./FileSearchRow.jsx";
@@ -595,35 +594,30 @@ export default function FileSearch({ initialRequest }) {
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-center gap-2 px-4 pt-4 pb-3 shrink-0 border-b border-primary/20">
-              <ShakeTarget
-                shake={showPageLevelError(actionError, actionModalOpen) ? actionError : null}
-                className="min-w-0 flex-1"
-              >
-                <label className="block min-w-0">
-                  <span className="sr-only">Search for a file</span>
-                  <span className="flex items-center gap-3 rounded-pill surface-primary border-2 border-transparent px-4 py-2.5 focus-within:border-accent m-state">
-                    <Search size={18} className="shrink-0" aria-hidden="true" />
-                    <span className="flex-1 min-w-0">
-                      <input
-                        ref={inputRef}
-                        className="file-search-input w-full min-w-0 appearance-none bg-transparent text-secondary text-sm border-0 shadow-none outline-none no-focus-outline"
-                        placeholder="Search your files"
-                        value={typed}
-                        onChange={(e) => {
-                          perfStart("W10");
-                          perfStart("W11");
-                          setTyped(e.target.value);
-                        }}
-                        onKeyDown={handleInputKeyDown}
-                        aria-label="Search for a file"
-                        autoComplete="off"
-                        autoCorrect="off"
-                        spellCheck={false}
-                      />
-                    </span>
+              <label className="block min-w-0 flex-1">
+                <span className="sr-only">Search for a file</span>
+                <span className="flex items-center gap-3 rounded-pill surface-primary border-2 border-transparent px-4 py-2.5 focus-within:border-accent m-state">
+                  <Search size={18} className="shrink-0" aria-hidden="true" />
+                  <span className="flex-1 min-w-0">
+                    <input
+                      ref={inputRef}
+                      className="file-search-input w-full min-w-0 appearance-none bg-transparent text-secondary text-sm border-0 shadow-none outline-none no-focus-outline"
+                      placeholder="Search your files"
+                      value={typed}
+                      onChange={(e) => {
+                        perfStart("W10");
+                        perfStart("W11");
+                        setTyped(e.target.value);
+                      }}
+                      onKeyDown={handleInputKeyDown}
+                      aria-label="Search for a file"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      spellCheck={false}
+                    />
                   </span>
-                </label>
-              </ShakeTarget>
+                </span>
+              </label>
               <Button
                 variant="ghost"
                 surface="secondary"
@@ -805,12 +799,10 @@ export default function FileSearch({ initialRequest }) {
       >
         {({ close }) => (
           <>
-            <ShakeTarget shake={actionError}>
-              <p className="text-primary text-sm">
-                <InlinePill>{deleteTarget?.name}</InlinePill> will move to
-                Luna&apos;s trash on its drive. You can get it back later from Trash.
-              </p>
-            </ShakeTarget>
+            <p className="text-primary text-sm">
+              <InlinePill>{deleteTarget?.name}</InlinePill> will move to
+              Luna&apos;s trash on its drive. You can get it back later from Trash.
+            </p>
             {actionHold
               ? <HoldsPrivateNotice hold={actionHold} />
               : <ModalErrorNotice error={actionError} />}

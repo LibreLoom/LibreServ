@@ -156,9 +156,9 @@ AccessTokenItem.propTypes = {
  * card after this closes, so it stays on screen until the person is done.
  * The caller re-keys it per opening, so every opening starts blank.
  *
- * @param {{ open: boolean, busy: boolean, error: string|null, onClose: () => void, onSubmit: (body: { name: string, days: string }) => void }} props
+ * @param {{ open: boolean, busy: boolean, error: string|null, onClose: () => void, onSubmit: (body: { name: string, days: string }) => void, onClearError?: () => void }} props
  */
-function CreateTokenModal({ open, busy, error, onClose, onSubmit }) {
+function CreateTokenModal({ open, busy, error, onClose, onSubmit, onClearError }) {
   const [name, setName] = useState("");
   const [days, setDays] = useState("");
   const nameRef = useRef(/** @type {HTMLInputElement|null} */ (null));
@@ -168,10 +168,13 @@ function CreateTokenModal({ open, busy, error, onClose, onSubmit }) {
         className="space-y-3"
         onSubmit={(e) => {
           e.preventDefault();
-          if (name.trim()) onSubmit({ name: name.trim(), days });
+          if (name.trim()) {
+            onClearError?.();
+            onSubmit({ name: name.trim(), days });
+          }
         }}
       >
-        <ShakeTarget shake={error}>
+        <ShakeTarget shake={error} loading={busy}>
           <label className="block text-primary text-sm" htmlFor="token-name">
             <span className="block translate-x-5">Name this app so you can recognize it later</span>
           </label>
@@ -182,7 +185,10 @@ function CreateTokenModal({ open, busy, error, onClose, onSubmit }) {
             value={name}
             maxLength={100}
             ref={nameRef}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              setName(e.target.value);
+              onClearError?.();
+            }}
           />
         </ShakeTarget>
         <Dropdown
@@ -213,6 +219,7 @@ CreateTokenModal.propTypes = {
   error: PropTypes.string,
   onClose: PropTypes.func.isRequired,
   onSubmit: PropTypes.func.isRequired,
+  onClearError: PropTypes.func,
 };
 
 /**
@@ -321,6 +328,7 @@ function ProfileCard() {
               autoComplete="name"
               placeholder="Your name"
               error={nameError}
+              shakeEnabled={false}
               required
             />
           </div>
@@ -363,6 +371,8 @@ function ProfileCard() {
             }}
             autoComplete="current-password"
             placeholder="Enter current password"
+            error={passwordError}
+            shakeEnabled={false}
           />
           <FormInput
             label="New password"
@@ -378,7 +388,7 @@ function ProfileCard() {
             onBlur={() => breach.run(newPassword)}
             autoComplete="new-password"
             placeholder="Pick a new password"
-            error={passwordError || breach.breachMessageFor(newPassword) || null}
+            error={breach.breachMessageFor(newPassword) || null}
           />
         </div>
         {newPassword ? (
@@ -635,7 +645,11 @@ export default function AccessCategory() {
             setCreating(false);
             setTokenError(null);
           }}
-          onSubmit={(body) => createToken.mutate(body)}
+          onClearError={() => setTokenError(null)}
+          onSubmit={(body) => {
+            setTokenError(null);
+            createToken.mutate(body);
+          }}
         />
       </SettingsCard>
     </div>

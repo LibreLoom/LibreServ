@@ -1056,9 +1056,10 @@ describe("editor modified-flag helpers", () => {
 });
 
 describe("loadEuroOfficeDocsApi", () => {
-  // jsdom under Vitest does not run a script element inserted from the DOM,
-  // while a browser runs the fetched DocsAPI body and then fires its load
-  // event. Run the body here and fire load, so the loader's wait path is real.
+  // jsdom under Vitest does not run a script element inserted from the DOM.
+  // A browser runs an inline script synchronously as it is inserted and
+  // never fires `load` for it, so run the body here and fire nothing: the
+  // loader must resolve from the execution alone.
   /** @type {() => void} */
   let restoreScriptRunner = () => {};
 
@@ -1068,13 +1069,7 @@ describe("loadEuroOfficeDocsApi", () => {
     const spy = vi.spyOn(document.head, "appendChild").mockImplementation((node) => {
       const out = append(node);
       if (node instanceof HTMLScriptElement && node.textContent && !node.src) {
-        queueMicrotask(() => {
-          try {
-            (/** @type {any} */ (window)).eval(node.textContent);
-          } finally {
-            node.dispatchEvent(new Event("load"));
-          }
-        });
+        (/** @type {any} */ (window)).eval(node.textContent);
       }
       return out;
     });
@@ -1096,6 +1091,33 @@ describe("loadEuroOfficeDocsApi", () => {
       headers: { "content-type": "application/javascript" },
     });
   }
+
+  it("opens from the inline execution alone, which never fires load", async () => {
+    const { loadEuroOfficeDocsApi } = await import("./euroOfficeApi.js");
+    const src =
+      "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js";
+    vi.mocked(apiFetch).mockResolvedValueOnce(
+      jsRes(`window.DocsAPI = { version: "inline", DocEditor: function() {} };`),
+    );
+
+    const api = await loadEuroOfficeDocsApi(src, 1000);
+
+    expect(api.version).toBe("inline");
+    expect(document.querySelector('script[data-luna-eurooffice="1"]')?.getAttribute("src")).toBe(src);
+  });
+
+  it("reports an unusable pack when the body leaves DocsAPI undefined", async () => {
+    const { loadEuroOfficeDocsApi } = await import("./euroOfficeApi.js");
+    vi.mocked(apiFetch).mockResolvedValueOnce(jsRes(`window.__notDocsApi = true;`));
+
+    await expect(
+      loadEuroOfficeDocsApi(
+        "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js",
+        1000,
+      ),
+    ).rejects.toBeInstanceOf(EuroOfficeUnavailableError);
+    expect(document.querySelector('script[data-luna-eurooffice="1"]')).toBeNull();
+  });
 
   it("serializes overlapping loads across version changes so the newer script wins", async () => {
     const { loadEuroOfficeDocsApi } = await import("./euroOfficeApi.js");

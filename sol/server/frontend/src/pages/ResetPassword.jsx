@@ -27,6 +27,9 @@ export default function ResetPassword() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  // Only proven local failures (mismatch/length) set this; server, token and
+  // network messages in `error` display without shaking the new-password field.
+  const [shakeError, setShakeError] = useState(null);
   const [success, setSuccess] = useState(false);
   const [validating, setValidating] = useState(true);
   const [tokenValid, setTokenValid] = useState(false);
@@ -72,16 +75,19 @@ export default function ResetPassword() {
 
     if (password !== confirmPassword) {
       setError("Passwords don't match");
+      setShakeError("Passwords don't match");
       return;
     }
 
     if (password.length < 8) {
       setError("Password must be at least 8 characters");
+      setShakeError("Password must be at least 8 characters");
       return;
     }
 
     setLoading(true);
     setError(null);
+    setShakeError(null);
 
     if ((await breach.run(password)) === "breached") {
       setLoading(false);
@@ -109,6 +115,7 @@ export default function ResetPassword() {
       }, 3000);
     } catch (err) {
       setError(err.message);
+      setShakeError(null);
       addToast({ type: "error", message: err.message });
     } finally {
       setLoading(false);
@@ -203,7 +210,8 @@ export default function ResetPassword() {
               autoComplete="new-password"
               surface="primary"
               error={error || breachMessage}
-              shake={error || breachMessage}
+              shake={shakeError || breachMessage || undefined}
+              shakeEnabled={Boolean(shakeError || breachMessage)}
             />
 
             <FormInput

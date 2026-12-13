@@ -170,7 +170,7 @@ export default function PhraseReplaceFlow({
       }
       startNewPhrase();
     } catch (err) {
-      fail(err?.message || "Could not check your password. Try again.");
+      setLocalError(err?.message || "Could not check your password. Try again.");
     } finally {
       setProving(false);
     }

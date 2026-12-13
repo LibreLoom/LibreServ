@@ -14,7 +14,7 @@ const ICONS = {
 };
 
 /**
- * @param {{ label?: any, name: any, type?: string, value: any, onChange: any, onBlur?: any, placeholder?: any, error?: any, shake?: unknown, loading?: boolean, icon?: any, required?: boolean, disabled?: boolean, autoComplete?: any, minLength?: number, min?: string, step?: string, inputMode?: any, hint?: string, className?: string, surface?: "primary"|"secondary" }} _
+ * @param {{ label?: any, name: any, type?: string, value: any, onChange: any, onBlur?: any, placeholder?: any, error?: any, shake?: unknown, shakeEnabled?: boolean, loading?: boolean, icon?: any, required?: boolean, disabled?: boolean, autoComplete?: any, minLength?: number, min?: string, step?: string, inputMode?: any, hint?: string, className?: string, surface?: "primary"|"secondary" }} _
  */
 export default function FormInput({
   label,
@@ -26,6 +26,7 @@ export default function FormInput({
   placeholder,
   error,
   shake,
+  shakeEnabled = true,
   loading = false,
   icon,
   required = false,
@@ -62,7 +63,12 @@ export default function FormInput({
   const shakeOptions = loading !== undefined ? { loading } : undefined;
 
   // One hook for both signals: two on the same field would shake and buzz twice.
-  useShakeOnError(serializeShakeTrigger(error) || serializeShakeTrigger(shake), fieldRef, shakeOptions);
+  // `shakeEnabled={false}` still shows the error and reddens the label, but
+  // never shakes: for errors that are not proven to be this field's fault.
+  const shakeTrigger = shakeEnabled
+    ? serializeShakeTrigger(error) || serializeShakeTrigger(shake)
+    : "";
+  useShakeOnError(shakeTrigger, fieldRef, shakeOptions);
 
   return (
     <div className={cn("mb-4", className)}>

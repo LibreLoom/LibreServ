@@ -121,7 +121,7 @@ export default function RecoveryPhraseCheck({
       setRefused(false);
       onVerified?.(phrase);
     } catch (err) {
-      fail(err?.message || "Could not check your phrase. Try again.");
+      setError(err?.message || "Could not check your phrase. Try again.");
     } finally {
       setChecking(false);
     }

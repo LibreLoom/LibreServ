@@ -5,7 +5,6 @@ import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import Toggle from "@libreloom/ui/components/common/Toggle.jsx";
 import { postJson, apiErrorMessage } from "../../lib/api";
 import { capsHint, joinShareCaps } from "../../lib/access.js";
@@ -68,17 +67,15 @@ export default function AddPersonModal({
       {({ close }) => (
         <div className="space-y-3">
           {error && <InlineError>{error}</InlineError>}
-          <ShakeTarget shake={error}>
-            <Dropdown
-              options={peopleOptions}
-              value={personId}
-              onChange={setPersonId}
-              placeholder="Pick someone"
-              fullWidth
-              bg="primary"
-              aria-label="Person"
-            />
-          </ShakeTarget>
+          <Dropdown
+            options={peopleOptions}
+            value={personId}
+            onChange={setPersonId}
+            placeholder="Pick someone"
+            fullWidth
+            bg="primary"
+            aria-label="Person"
+          />
           <Dropdown
             options={options}
             value={picked}

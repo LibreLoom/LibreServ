@@ -403,7 +403,7 @@ export default function RouteModal({ open, onClose, mode, route, defaultDomain, 
 
         {/* Destination — the one thing a route actually needs. */}
         <div className="rounded-large-element bg-primary/5 border border-primary/10 p-4 space-y-3">
-          <ShakeTarget shake={errors.destination || errors.form}>
+          <ShakeTarget shake={errors.destination}>
             <div>
               <label
                 htmlFor="destination"

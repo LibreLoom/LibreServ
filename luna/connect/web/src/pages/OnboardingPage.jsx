@@ -329,6 +329,9 @@ export default function OnboardingPage() {
   });
   const [direction, setDirection] = useState("right");
   const [error, setError] = useState("");
+  const [signedInEmailShake, setSignedInEmailShake] = useState("");
+  const [tokenShake, setTokenShake] = useState("");
+  const [nameShake, setNameShake] = useState("");
   const { outerRef, innerRef } = useAnimatedHeight();
 
   // The device token is never restored from storage — the user re-enters it.
@@ -830,6 +833,7 @@ export default function OnboardingPage() {
         }
         return;
       }
+      setError("");
       setAuthSubDir("right");
       setAuthSubStep((s) => s + 1);
       return;
@@ -1021,9 +1025,11 @@ export default function OnboardingPage() {
               const nextEmail = email.trim();
               if (!emailOk(nextEmail)) {
                 setError("Enter a valid email address.");
+                setSignedInEmailShake("Enter a valid email address.");
                 return;
               }
               setError("");
+              setSignedInEmailShake("");
               setLoading(true);
               try {
                 if (nextEmail !== me?.email) {
@@ -1031,13 +1037,15 @@ export default function OnboardingPage() {
                 }
                 goTo("verify");
               } catch (err) {
-                setError(err.message || "Could not update your email. Check it and try again.");
+                const message = err.message || "Could not update your email. Check it and try again.";
+                setError(message);
+                setSignedInEmailShake(message);
               } finally {
                 setLoading(false);
               }
             }}
           >
-            <ShakeTarget shake={error} loading={loading}>
+            <ShakeTarget shake={signedInEmailShake} loading={loading}>
               <div>
                 <label htmlFor="signed-in-email" className="block font-mono text-xl text-card-foreground mb-3 leading-snug">
                   Email address
@@ -1229,19 +1237,22 @@ export default function OnboardingPage() {
             e.preventDefault();
             if (!detailsValid || waiting) return;
             setError("");
+            setTokenShake("");
             setPairingPhase("idle");
             setLoading(true);
             try {
               await startPairing();
             } catch (err) {
               setPairingPhase("error");
-              setError(err.message || "Luna Connect could not start pairing. Try again.");
+              const message = err.message || "Luna Connect could not start pairing. Try again.";
+              setError(message);
+              setTokenShake(message);
             } finally {
               setLoading(false);
             }
           }}
         >
-          <ShakeTarget shake={error} loading={loading} className="space-y-5">
+          <ShakeTarget shake={tokenShake} loading={loading} className="space-y-5">
             <div>
               <label htmlFor="device-token" className="block font-mono text-xl text-card-foreground mb-3 leading-snug">
                 Device token
@@ -1253,6 +1264,7 @@ export default function OnboardingPage() {
                 onChange={(e) => {
                   setDeviceToken(e.target.value.toUpperCase());
                   setError("");
+                  setTokenShake("");
                   if (pairingPhase === "error") setPairingPhase("idle");
                 }}
                 onBlur={() => {
@@ -1265,7 +1277,7 @@ export default function OnboardingPage() {
                 autoFocus
                 disabled={waiting}
                 readOnly={diyGenerated}
-                aria-invalid={Boolean(error && !isValidDeviceToken(deviceToken))}
+                aria-invalid={Boolean(tokenShake && !isValidDeviceToken(deviceToken))}
               />
               {diyGenerated ? (
                 <Button
@@ -1317,6 +1329,7 @@ export default function OnboardingPage() {
         onSubmit={async (e) => {
           e.preventDefault();
           setError("");
+          setNameShake("");
           setLoading(true);
           try {
             let id = deviceId;
@@ -1337,12 +1350,13 @@ export default function OnboardingPage() {
             goTo("backup");
           } catch (err) {
             setError(err.message);
+            setNameShake(err.message);
           } finally {
             setLoading(false);
           }
         }}
       >
-        <ShakeTarget shake={error} loading={loading}>
+        <ShakeTarget shake={nameShake} loading={loading}>
           <div>
             <label htmlFor="name" className="block font-mono text-xl text-card-foreground mb-3 leading-snug">
               Name
