@@ -49,6 +49,7 @@ vi.mock("../lib/shareLinks.js", async (importOriginal) => ({
 
 const HOME = {
   luna_id: "l1",
+  entry_id: "entry_1",
   name: "Home",
   linked: true,
   before_reset: false,
@@ -78,18 +79,47 @@ function makeBackup(overrides = {}) {
   };
 }
 
-function renderTab(props) {
+const ENTRY_ID = "entry_1";
+
+/**
+ * Every account serves its billing state as `me.lunas`. Tests set the account
+ * fields directly, so wrap them in one Luna entry and attach the identities.
+ */
+function grouped({ me = { has_card: true, estimated_month: 0 }, lunas = [HOME] } = {}) {
+  if (Array.isArray(me.lunas)) return { me, lunas };
+  const entry = {
+    entry_id: ENTRY_ID,
+    device_id: "",
+    name: "Home",
+    hostname: "",
+    billing_status: "active",
+    has_card: false,
+    estimated_month: 0,
+    credit_balance_cents: 0,
+    stored_bytes: 0,
+    backup_purge_after: 0,
+    payment_fix_url: "",
+    ...me,
+  };
+  return {
+    me: { ...me, lunas: [entry] },
+    lunas: Array.isArray(lunas) ? lunas.map((luna) => ({ entry_id: ENTRY_ID, ...luna })) : lunas,
+  };
+}
+
+function renderTab(props = {}) {
+  const { me: meProp, lunas: lunasProp, ...rest } = props;
+  const account = grouped({ me: meProp, lunas: lunasProp });
   return render(
     <BackupsTab
-      me={{ has_card: true, estimated_month: 0 }}
-      lunas={[HOME]}
       paired
       onRefresh={vi.fn()}
       reloadLunas={vi.fn()}
-      setError={vi.fn()}
       error=""
       stepUp={{ ready: true, steppedUp: true, refresh: vi.fn() }}
-      {...props}
+      {...rest}
+      me={account.me}
+      lunas={account.lunas}
     />,
   );
 }
@@ -102,10 +132,11 @@ describe("BackupsPage", () => {
     loadTree.mockResolvedValue([]);
   });
 
-  it("asks for a card when nothing is stored yet", () => {
+  it("asks for a card when nothing is stored yet, with one pricing table", () => {
     renderTab({ me: { has_card: false }, lunas: [] });
-    expect(screen.getByTestId("backups-gated")).toBeTruthy();
-    expect(screen.queryByTestId("backups-files")).toBeNull();
+    expect(screen.getByTestId(`backups-gated-${ENTRY_ID}`)).toBeTruthy();
+    expect(screen.queryByTestId(/^backups-files-/)).toBeNull();
+    expect(screen.getAllByTestId("backup-pricing-table")).toHaveLength(1);
     expect(screen.getByText(/\$8 \/ terabyte \/ month/i)).toBeTruthy();
     expect(screen.getByText(/\$3 per Luna, once it stores something/i)).toBeTruthy();
     expect(screen.getByText(/Free up to 3× what this Luna stores/i)).toBeTruthy();
@@ -116,8 +147,8 @@ describe("BackupsPage", () => {
 
   it("shows the monthly cost and the unlock card when unlocked", () => {
     renderTab({ me: { has_card: true, estimated_month: 3.5 } });
-    expect(screen.getByTestId("backups-open")).toBeTruthy();
-    expect(screen.getByTestId("backups-files")).toBeTruthy();
+    expect(screen.getByTestId(`backups-open-${ENTRY_ID}`)).toBeTruthy();
+    expect(screen.getByTestId(`backups-files-${ENTRY_ID}`)).toBeTruthy();
     expect(screen.getByTestId("backup-monthly-cost")).toBeTruthy();
     expect(screen.getByText("$3.50")).toBeTruthy();
     expect(screen.getByText(/This month/i)).toBeTruthy();
@@ -146,14 +177,14 @@ describe("BackupsPage", () => {
   it("opens a confirmation panel before turning payment off", () => {
     renderTab({ me: { has_card: true, estimated_month: 0 } });
     fireEvent.click(screen.getByRole("button", { name: /Turn off payment/i }));
-    expect(screen.getByTestId("backup-cancel-confirm")).toBeTruthy();
+    expect(screen.getByTestId(`backup-cancel-confirm-${ENTRY_ID}`)).toBeTruthy();
     expect(screen.getByRole("button", { name: /Keep payment on/i })).toBeTruthy();
   });
 
   it("says turning payment off charges the month and deletes stored copies", () => {
     renderTab({ me: { has_card: true, estimated_month: 4.2, stored_bytes: 5_000_000_000 } });
     fireEvent.click(screen.getByRole("button", { name: /Turn off payment/i }));
-    expect(screen.getByText(/delete your cloud copies\?/i)).toBeTruthy();
+    expect(screen.getByText(/delete this Luna's cloud copies\?/i)).toBeTruthy();
     expect(screen.getByText(/about \$4\.20/)).toBeTruthy();
     expect(screen.getByText(/can't be undone/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Charge and delete copies" })).toBeTruthy();
@@ -173,8 +204,8 @@ describe("BackupsPage", () => {
       lunas: [{ ...HOME, linked: false }],
       paired: false,
     });
-    expect(screen.getByTestId("backups-purging")).toBeTruthy();
-    expect(screen.getByTestId("backups-files")).toBeTruthy();
+    expect(screen.getByTestId(`backups-purging-${ENTRY_ID}`)).toBeTruthy();
+    expect(screen.getByTestId(`backups-files-${ENTRY_ID}`)).toBeTruthy();
     expect(screen.getByText(/10 more days/i)).toBeTruthy();
     expect(screen.getByText(/Download anything you need/i)).toBeTruthy();
     // The unlinked note stays visible while the group is collapsed, and nothing
@@ -182,7 +213,7 @@ describe("BackupsPage", () => {
     const toggle = within(screen.getByTestId("backup-group-l1")).getByRole("button", { name: /Home/ });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByText(/no longer linked/i)).toBeTruthy();
-    expect(screen.queryByText(/We keep these backups/)).toBeNull();
+    expect(screen.queryByText(/Payment keeps these copies/)).toBeNull();
     expect(screen.queryByTestId("backup-monthly-cost")).toBeNull();
     expect(screen.getByRole("button", { name: /Add a payment card/i })).toBeTruthy();
   });
@@ -191,7 +222,7 @@ describe("BackupsPage", () => {
     const later = Math.floor(Date.now() / 1000) + 10 * 86400;
     renderTab({ me: { has_card: false, billing_status: "past_due", backup_purge_after: later } });
     expect(screen.getByText("Payment didn't go through")).toBeTruthy();
-    const link = screen.getByTestId("backup-update-card");
+    const link = screen.getByTestId(`backup-update-card-${ENTRY_ID}`);
     expect(link.getAttribute("href")).toBe("https://app.link.com");
     expect(screen.getByText(/Pay the bill to keep them/i)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Add a payment card/i })).toBeNull();
@@ -202,7 +233,7 @@ describe("BackupsPage", () => {
     renderTab({
       me: { has_card: false, billing_status: "past_due", backup_purge_after: later, payment_fix_url: "https://invoice.stripe.com/i/abc" },
     });
-    const link = screen.getByTestId("backup-update-card");
+    const link = screen.getByTestId(`backup-update-card-${ENTRY_ID}`);
     expect(link.getAttribute("href")).toBe("https://invoice.stripe.com/i/abc");
     expect(link.textContent).toBe("Pay the bill");
     expect(screen.getByText(/confirm the payment with your bank or use a different card/i)).toBeTruthy();
@@ -213,7 +244,7 @@ describe("BackupsPage", () => {
     // refreshed mid-delete and said "Payment didn't go through".
     const now = Math.floor(Date.now() / 1000);
     renderTab({ me: { has_card: false, billing_status: "canceling", backup_purge_after: now } });
-    expect(screen.getByTestId("backups-canceling")).toBeTruthy();
+    expect(screen.getByTestId(`backups-canceling-${ENTRY_ID}`)).toBeTruthy();
     expect(screen.queryByText("Payment didn't go through")).toBeNull();
   });
 
@@ -226,7 +257,7 @@ describe("BackupsPage", () => {
 
   it("says payment is being turned off while the final bill is pending", () => {
     renderTab({ me: { has_card: false, billing_status: "canceling" } });
-    expect(screen.getByTestId("backups-canceling")).toBeTruthy();
+    expect(screen.getByTestId(`backups-canceling-${ENTRY_ID}`)).toBeTruthy();
     expect(screen.getByText(/within about an hour/i)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Add a payment card/i })).toBeNull();
   });
@@ -250,7 +281,7 @@ describe("BackupsPage", () => {
     for (const id of ["l3", "l4"]) {
       const group = screen.getByTestId(`backup-group-${id}`);
       expect(within(group).getByText(/no longer linked/)).toBeTruthy();
-      expect(within(group).getByText(/stay only while payment for/i)).toBeTruthy();
+      expect(within(group).getByText(/Copies stay while payment is on/i)).toBeTruthy();
     }
     // Payment governs deletion, so no purge deadline is shown for a past identity.
     expect(screen.queryByText(/deleted on/i)).toBeNull();
@@ -324,22 +355,22 @@ describe("BackupsPage", () => {
     const cost = screen.getByTestId("backup-monthly-cost");
     const group = screen.getByTestId("backup-group-l1");
     expect(cost.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const note = screen.getByText("We keep these backups and bill for storing them while payment is on. Delete a past Luna's backups to stop storing them.");
+    const note = screen.getByText("Payment keeps these copies. Delete a past Luna's backups to stop storing them.");
     expect(cost.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // It is not repeated in the payment card below the groups.
-    expect(within(screen.getByTestId("backups-open")).queryByTestId("backup-monthly-cost")).toBeNull();
+    expect(within(screen.getByTestId(`backups-open-${ENTRY_ID}`)).queryByTestId("backup-monthly-cost")).toBeNull();
   });
 
   it("leaves out the billing line and the cost when payment is off", () => {
     const later = Math.floor(Date.now() / 1000) + 10 * 86400;
     renderTab({ me: { has_card: false, backup_purge_after: later }, lunas: [HOME], paired: false });
-    expect(screen.queryByText(/We keep these backups/)).toBeNull();
+    expect(screen.queryByText(/Payment keeps these copies/)).toBeNull();
     expect(screen.queryByTestId("backup-monthly-cost")).toBeNull();
   });
 
   it("leaves out the billing line when there is no card", () => {
     renderTab({ me: { has_card: false }, lunas: [HOME] });
-    expect(screen.queryByText(/We keep these backups/)).toBeNull();
+    expect(screen.queryByText(/Payment keeps these copies/)).toBeNull();
     expect(screen.queryByTestId("backup-monthly-cost")).toBeNull();
   });
 
@@ -364,17 +395,17 @@ describe("BackupsPage", () => {
 
   it("hides the backup card when no Luna is linked", () => {
     renderTab({ lunas: [] });
-    expect(screen.queryByTestId("backups-files")).toBeNull();
+    expect(screen.queryByTestId(/^backups-files-/)).toBeNull();
     expect(screen.queryByLabelText("Recovery phrase")).toBeNull();
-    expect(screen.queryByText(/We keep these backups/)).toBeNull();
+    expect(screen.queryByText(/Payment keeps these copies/)).toBeNull();
     expect(screen.queryAllByTestId(/^backup-group-/)).toHaveLength(0);
   });
 
   it("hides the backup card for a Luna that stores nothing yet", () => {
     renderTab({ lunas: [{ ...HOME, size: 0, last_backup_at: 0 }] });
-    expect(screen.queryByTestId("backups-files")).toBeNull();
+    expect(screen.queryByTestId(/^backups-files-/)).toBeNull();
     expect(screen.queryByLabelText("Recovery phrase")).toBeNull();
-    expect(screen.getByTestId("backups-open")).toBeTruthy();
+    expect(screen.getByTestId(`backups-open-${ENTRY_ID}`)).toBeTruthy();
     expect(screen.getByText("On Luna, choose folders or a whole drive to back up.")).toBeTruthy();
   });
 
@@ -431,7 +462,7 @@ describe("BackupsPage", () => {
       stepUp: { ready: true, steppedUp: false, refresh: vi.fn() },
     });
     expect(screen.getByTestId("backups-step-up")).toBeTruthy();
-    expect(screen.queryByTestId("backups-files")).toBeNull();
+    expect(screen.queryByTestId(/^backups-files-/)).toBeNull();
     expect(screen.queryByLabelText("Recovery phrase")).toBeNull();
   });
 
@@ -458,7 +489,7 @@ describe("BackupsPage", () => {
     const toggle = within(group).getByRole("button", { name: /Home/ });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(within(group).getByText(/no longer linked/i)).toBeTruthy();
-    expect(within(group).getByText(/stay only while payment for/i)).toBeTruthy();
+    expect(within(group).getByText(/Copies stay while payment is on/i)).toBeTruthy();
     fireEvent.click(toggle);
     expect(within(group).getByText(/no longer linked/i)).toBeTruthy();
   });
@@ -697,6 +728,10 @@ describe("BackupsPage per-Luna entries", () => {
     expect(within(entryless).getByRole("heading", { name: "Old box" })).toBeTruthy();
     expect(within(entryless).queryByTestId("backups-open-entry_1")).toBeNull();
     expect(within(entryless).queryByRole("button", { name: /Add a payment card/i })).toBeNull();
+    // Pricing is page-wide, so it appears once above every entry.
+    expect(screen.getAllByTestId("backup-pricing-table")).toHaveLength(1);
+    expect(within(home).queryByTestId("backup-pricing-table")).toBeNull();
+    expect(within(cabin).queryByTestId("backup-pricing-table")).toBeNull();
   });
 
   it("cancels only this Luna's payment with its entry_id", async () => {
@@ -826,7 +861,23 @@ describe("BackupsPage opened from a Past Lunas link", () => {
   });
 
   it("deletes a past identity's backups, reloads the list, and keeps the cost as it was", async () => {
-    pageState.me = { ...pageState.me, estimated_month: 3.5 };
+    pageState.me = {
+      ...pageState.me,
+      estimated_month: 3.5,
+      lunas: [
+        {
+          entry_id: "entry_1",
+          name: "Home",
+          billing_status: "active",
+          has_card: true,
+          estimated_month: 3.5,
+          credit_balance_cents: 0,
+          stored_bytes: 0,
+          backup_purge_after: 0,
+          payment_fix_url: "",
+        },
+      ],
+    };
     listLunas
       .mockResolvedValueOnce([HOME, { ...HOME, luna_id: "l3", name: "Old box", linked: false }])
       .mockResolvedValueOnce([HOME]);
@@ -865,7 +916,7 @@ describe("BackupsPage opened from a Past Lunas link", () => {
     fireEvent.click(within(group).getByRole("button", { name: "Delete backups" }));
 
     await waitFor(() => expect(screen.queryByTestId("backup-group-l3")).toBeNull());
-    expect(screen.queryByTestId("backups-files")).toBeNull();
+    expect(screen.queryByTestId(/^backups-files-/)).toBeNull();
     expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent(/are deleted\./);
   });
 });

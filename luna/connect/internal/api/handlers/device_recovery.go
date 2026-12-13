@@ -135,7 +135,7 @@ func (h DeviceHandler) RevealDeviceToken(w http.ResponseWriter, r *http.Request)
 	}
 	var hint, sealed string
 	err := h.DB.QueryRowContext(r.Context(),
-		`SELECT COALESCE(code_hint,''), COALESCE(code_sealed,'') FROM devices WHERE id = ? AND account_id = ?`,
+		`SELECT COALESCE(device_token_hint,''), COALESCE(device_token_sealed,'') FROM devices WHERE id = ? AND account_id = ?`,
 		strings.TrimSpace(chi.URLParam(r, "deviceID")), acct.ID).Scan(&hint, &sealed)
 	if errors.Is(err, sql.ErrNoRows) {
 		JSONError(w, http.StatusNotFound, "That Luna is not on this account.")
@@ -158,8 +158,8 @@ func (h DeviceHandler) RevealDeviceToken(w http.ResponseWriter, r *http.Request)
 	}
 	slog.Info("device token revealed by account owner", "account_id", acct.ID, "device_id", strings.TrimSpace(chi.URLParam(r, "deviceID")))
 	JSON(w, http.StatusOK, map[string]any{
-		"device_token": security.GroupCrockford(norm),
-		"hint":         hint,
+		"device_token":      security.GroupCrockford(norm),
+		"device_token_hint": hint,
 	})
 }
 
@@ -218,7 +218,7 @@ func recoverDevicePairing(ctx context.Context, db *database.DB, deviceID, accoun
 		return "", 0, err
 	}
 	var owner, state, tokenHash string
-	err = tx.QueryRow(`SELECT COALESCE(account_id,''), COALESCE(state,''), COALESCE(code_hash,'')
+	err = tx.QueryRow(`SELECT COALESCE(account_id,''), COALESCE(state,''), COALESCE(device_token_hash,'')
 FROM devices WHERE id = ?`, deviceID).Scan(&owner, &state, &tokenHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", http.StatusNotFound, nil
@@ -364,7 +364,7 @@ func reopenDevicePairing(ctx context.Context, db *database.DB, deviceID, account
 		return "", 0, err
 	}
 	var owner, state, tokenHash string
-	err = tx.QueryRow(`SELECT COALESCE(account_id,''), COALESCE(state,'unbound'), COALESCE(code_hash,'')
+	err = tx.QueryRow(`SELECT COALESCE(account_id,''), COALESCE(state,'unbound'), COALESCE(device_token_hash,'')
 FROM devices WHERE id = ?`, deviceID).Scan(&owner, &state, &tokenHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", http.StatusNotFound, nil

@@ -34,7 +34,7 @@ func storageFixture(t *testing.T, name string, quota int64) (http.Handler, Deps,
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = d.DB.Exec(`INSERT INTO devices (id, account_id, code_hash, state, auth_token_hash, auth_token_sealed, name, subdomain, local_port, created_at)
+	_, err = d.DB.Exec(`INSERT INTO devices (id, account_id, device_token_hash, state, auth_token_hash, auth_token_sealed, name, subdomain, local_port, created_at)
 VALUES (?, ?, ?, 'bound', ?, ?, 'Luna', ?, 8090, ?)`, "dev_"+name, acctID, security.HashToken(uid), security.HashToken(tok), sealed, name, time.Now().Unix())
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +82,7 @@ func addStorageDevice(t *testing.T, d Deps, name, tok string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = d.DB.Exec(`INSERT INTO devices (id, account_id, code_hash, state, auth_token_hash, auth_token_sealed, name, subdomain, local_port, created_at)
+	_, err = d.DB.Exec(`INSERT INTO devices (id, account_id, device_token_hash, state, auth_token_hash, auth_token_sealed, name, subdomain, local_port, created_at)
 VALUES (?, ?, ?, 'bound', ?, ?, 'Second Luna', ?, 8091, ?)`, "dev_"+name+"-2", acctID, security.HashToken(uid), security.HashToken(tok2), sealed, name+"-2", time.Now().Unix())
 	if err != nil {
 		t.Fatal(err)

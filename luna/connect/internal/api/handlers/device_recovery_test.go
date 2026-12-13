@@ -483,7 +483,7 @@ func TestAccountRevealDeviceTokenAfterPasswordStepUp(t *testing.T) {
 	if list.Code != http.StatusOK {
 		t.Fatalf("devices %d %s", list.Code, list.Body.String())
 	}
-	if strings.Contains(list.Body.String(), deviceToken) || strings.Contains(list.Body.String(), "code_sealed") {
+	if strings.Contains(list.Body.String(), deviceToken) || strings.Contains(list.Body.String(), "device_token_sealed") {
 		t.Fatalf("devices list leaked the device token: %s", list.Body.String())
 	}
 	var listed struct {
@@ -495,8 +495,8 @@ func TestAccountRevealDeviceTokenAfterPasswordStepUp(t *testing.T) {
 	if listed.Devices[0]["can_reveal_device_token"] != true {
 		t.Fatalf("minted token should be revealable: %v", listed.Devices[0])
 	}
-	if listed.Devices[0]["code_hint"] != security.TokenHint(deviceToken) {
-		t.Fatalf("hint %v want %v", listed.Devices[0]["code_hint"], security.TokenHint(deviceToken))
+	if listed.Devices[0]["device_token_hint"] != security.TokenHint(deviceToken) {
+		t.Fatalf("hint %v want %v", listed.Devices[0]["device_token_hint"], security.TokenHint(deviceToken))
 	}
 
 	if rec := revealAccountDeviceTokenRequest(t, acctH, devH, cookie, devID, ""); rec.Code != http.StatusBadRequest {
@@ -538,7 +538,7 @@ func TestAccountRevealDeviceTokenLegacyRow(t *testing.T) {
 	verifyEmailFor(t, acctH, email)
 	devID, deviceToken := mintDevice(t, d, "official")
 	pairDeviceForAccount(t, acctH, devH, cookie, deviceToken)
-	if _, err := d.DB.Exec(`UPDATE devices SET code_sealed = '' WHERE id = ?`, devID); err != nil {
+	if _, err := d.DB.Exec(`UPDATE devices SET device_token_sealed = '' WHERE id = ?`, devID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -816,7 +816,7 @@ func TestReopenPairingRefusesWithoutDeviceToken(t *testing.T) {
 	devID, uid := mintDevice(t, d, "official")
 	_, token := pairDeviceForAccount(t, acctH, devH, cookie, uid)
 	insertDeviceRemoteDetails(t, d, devID, "Attic Luna", "attic-luna", "tun_attic", "sealed_attic", 8123)
-	if _, err := d.DB.Exec(`UPDATE devices SET code_hash = '' WHERE id = ?`, devID); err != nil {
+	if _, err := d.DB.Exec(`UPDATE devices SET device_token_hash = '' WHERE id = ?`, devID); err != nil {
 		t.Fatal(err)
 	}
 

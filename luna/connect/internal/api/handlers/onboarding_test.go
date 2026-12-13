@@ -116,7 +116,7 @@ func TestMintDIYReturnsOneTokenOnceAndStoresOnlyItsHash(t *testing.T) {
 		t.Fatalf("DIY mint output: %v", out)
 	}
 	var hash string
-	if err := d.DB.QueryRow(`SELECT code_hash FROM devices WHERE id = ?`, out["device_id"]).Scan(&hash); err != nil || hash != security.HashToken(norm) {
+	if err := d.DB.QueryRow(`SELECT device_token_hash FROM devices WHERE id = ?`, out["device_id"]).Scan(&hash); err != nil || hash != security.HashToken(norm) {
 		t.Fatalf("stored hash %q err=%v", hash, err)
 	}
 	// The minted token pairs, typed with grouping and lowercase.

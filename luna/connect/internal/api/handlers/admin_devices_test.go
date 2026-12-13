@@ -180,7 +180,7 @@ VALUES ('acct_view', 'view@b.co', 'x', 1, ?)`, now)
 	if _, has := body["code"]; has {
 		t.Fatalf("device detail must not ship the full token: %v", body["code"])
 	}
-	for _, leaked := range []string{"device_token", "device_uid", "verification_code", "code_sealed", "device_code_prefix"} {
+	for _, leaked := range []string{"device_token", "device_uid", "verification_code", "device_token_sealed", "device_code_prefix"} {
 		if _, has := body[leaked]; has {
 			t.Fatalf("device detail has %q: %v", leaked, body)
 		}
@@ -188,9 +188,9 @@ VALUES ('acct_view', 'view@b.co', 'x', 1, ?)`, now)
 	if body["can_reveal"] != true {
 		t.Fatalf("minted device should be revealable: %v", body)
 	}
-	hint, _ := body["hint"].(string)
+	hint, _ := body["device_token_hint"].(string)
 	if hint != security.TokenHint(token) {
-		t.Fatalf("expected hint %q, got %v", security.TokenHint(token), body["hint"])
+		t.Fatalf("expected hint %q, got %v", security.TokenHint(token), body["device_token_hint"])
 	}
 }
 

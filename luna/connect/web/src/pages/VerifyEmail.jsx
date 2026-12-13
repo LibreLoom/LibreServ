@@ -4,6 +4,7 @@ import { Loader2, MailCheck, X } from "lucide-react";
 import { api } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { Button } from "../components/ui/button.jsx";
+import { InlineError } from "../components/ui/inline-error.jsx";
 import { notifyEmailVerifiedCrossTab } from "../lib/emailVerifiedSync.js";
 
 /** The token is in the query for verification and in the fragment for step-up. */
@@ -92,17 +93,19 @@ export default function VerifyEmail() {
             <h1 className="font-mono text-2xl text-foreground">
               {stepUp ? "You're confirmed!" : "Email verified!"}
             </h1>
-            <p className="text-muted-foreground text-sm leading-relaxed max-w-sm">
-              {stepUp
-                ? "Go back to the page where you asked to view or share backups. It updates on its own."
-                : fromOnboarding
-                  ? "Your email address is confirmed. Go back to finish setting up Luna."
-                  : "Your email address is confirmed. Sign in to continue."}
-            </p>
+            {stepUp ? (
+              <p className="text-muted-foreground text-sm leading-relaxed max-w-sm">
+                Go back to the page where you started; it updates on its own.
+              </p>
+            ) : fromOnboarding ? (
+              <p className="text-muted-foreground text-sm leading-relaxed max-w-sm">
+                Go back to finish setting up Luna.
+              </p>
+            ) : null}
             <Button
               size="lg"
               className="mt-2"
-              onClick={() => navigate(stepUp ? "/backups" : fromOnboarding ? "/onboarding" : "/", { replace: true })}
+              onClick={() => navigate(stepUp ? "/backups" : fromOnboarding ? "/onboarding" : "/login", { replace: true })}
             >
               {stepUp ? "Back to backups" : fromOnboarding ? "Back to setup" : "Sign in to continue"}
             </Button>
@@ -117,7 +120,7 @@ export default function VerifyEmail() {
             <h1 className="font-mono text-2xl text-foreground">
               {stepUp ? "Confirmation failed" : "Verification failed"}
             </h1>
-            <p role="alert" className="text-error text-sm leading-relaxed max-w-sm">{error}</p>
+            <InlineError className="w-full max-w-sm text-left">{error}</InlineError>
             <div className="flex gap-3 mt-2">
               {stepUp ? (
                 <Button variant="outline" onClick={() => navigate("/backups", { replace: true })}>

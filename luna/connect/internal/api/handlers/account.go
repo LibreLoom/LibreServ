@@ -574,7 +574,7 @@ func (h AccountHandler) Devices(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rows, err := h.DB.Query(`SELECT d.id, COALESCE(d.state,'unbound'), COALESCE(d.name,''),
- COALESCE(d.subdomain,''), COALESCE(d.code_hint,''), COALESCE(d.code_sealed,''), COALESCE(d.last_seen_at,0), d.kind,
+ COALESCE(d.subdomain,''), COALESCE(d.device_token_hint,''), COALESCE(d.device_token_sealed,''), COALESCE(d.last_seen_at,0), d.kind,
  COALESCE(p.id,''), COALESCE(p.expires_at,0), COALESCE(p.reopen,0),
  COALESCE(d.account_id,''), COALESCE(d.auth_token_hash,''), COALESCE(d.auth_token_sealed,'')
 FROM devices d LEFT JOIN device_pairings p ON p.device_id = d.id
@@ -614,7 +614,7 @@ WHERE d.account_id = ?`, acct.ID)
 			"state":                   state,
 			"name":                    name,
 			"kind":                    kind,
-			"code_hint":               hint,
+			"device_token_hint":       hint,
 			"can_reveal_device_token": revealableDeviceToken(sealed),
 			"last_seen_at":            lastSeen,
 			"online":                  !needsReconnect && state == "bound" && lastSeen > 0 && now-lastSeen <= OnlineWithinSec,

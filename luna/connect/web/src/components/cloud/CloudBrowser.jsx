@@ -7,6 +7,7 @@ import { baseName, filesUnder, formatSize, formatWhen, listFolder, versionLabel 
 import { Chip, ROW_CLASS, RowIcon } from "./Chip.jsx";
 import { BackupRow } from "./BackupRow.jsx";
 import { PrivateItemsRow } from "./PrivateItemsRow.jsx";
+import { InlineError } from "../ui/inline-error.jsx";
 
 const SELECT_CLASS =
   "h-8 rounded-pill border border-border bg-secondary px-4 font-mono text-sm text-foreground outline-none transition-colors focus-visible:border-ring";
@@ -175,10 +176,10 @@ export function CloudBrowser({ source, backups, showPrivateArea = false, groupAc
         </Button>
       </div>
       {downloading ? <p role="status" className="text-sm text-muted-foreground">Decrypting and downloading…</p> : null}
-      {downloadError ? <p role="alert" className="text-sm text-error">{downloadError}</p> : null}
+      {downloadError ? <InlineError>{downloadError}</InlineError> : null}
 
       {loading && !treeError ? <p className="text-sm text-muted-foreground">Opening this version…</p> : null}
-      {treeError ? <p role="alert" className="text-sm text-error">{treeError}</p> : null}
+      {treeError ? <InlineError>{treeError}</InlineError> : null}
 
       {listing ? (
         <div className="space-y-2">

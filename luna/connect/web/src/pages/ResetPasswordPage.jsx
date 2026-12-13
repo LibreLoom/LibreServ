@@ -6,6 +6,7 @@ import { Button } from "../components/ui/button.jsx";
 import { Input } from "../components/ui/input.jsx";
 import { Label } from "../components/ui/label.jsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card.jsx";
+import { InlineError } from "../components/ui/inline-error.jsx";
 import ShakeTarget from "../components/ui/shake-target.jsx";
 import { PASSWORD_POLICY_HELPER, meetsPasswordPolicy } from "../lib/passwordPolicy.js";
 
@@ -137,16 +138,16 @@ export default function ResetPasswordPage() {
                   />
                 </div>
               </ShakeTarget>
-              {error && <p className="text-sm text-error" role="alert">{error}</p>}
+              {error && <InlineError>{error}</InlineError>}
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                This signs this account out everywhere.
+              </p>
               <Button type="submit" className="w-full" loading={loading}>
                 <KeyRound className="h-4 w-4" />
                 Set new password
               </Button>
-              <p className="text-center text-xs text-muted-foreground leading-relaxed">
-                This signs this account out everywhere.
-              </p>
               <p className="text-center text-sm text-muted-foreground">
-                <Link to="/login" className="font-mono text-foreground underline-offset-4 hover:underline">Back to sign in</Link>
+                <Link to="/login" className="text-foreground underline-offset-4 hover:underline">Back to sign in</Link>
               </p>
             </form>
           ) : sent ? (
@@ -175,12 +176,12 @@ export default function ResetPasswordPage() {
                   autoFocus
                 />
               </div>
-              {error && <p className="text-sm text-error" role="alert">{error}</p>}
+              {error && <InlineError>{error}</InlineError>}
               <Button type="submit" className="w-full" loading={loading} disabled={!emailOk(email)}>
                 Send reset link
               </Button>
               <p className="text-center text-sm text-muted-foreground">
-                <Link to="/login" className="font-mono text-foreground underline-offset-4 hover:underline">Back to sign in</Link>
+                <Link to="/login" className="text-foreground underline-offset-4 hover:underline">Back to sign in</Link>
               </p>
             </form>
           )}

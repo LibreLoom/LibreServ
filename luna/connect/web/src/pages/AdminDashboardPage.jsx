@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AdminLayout } from "../components/AdminLayout.jsx";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card.jsx";
+import { InlineError } from "../components/ui/inline-error.jsx";
 import { adminApi } from "../context/AdminAuthContext.jsx";
 
 function formatBytes(n) {
@@ -37,7 +38,7 @@ export default function AdminDashboardPage() {
       {loading ? (
         <p className="font-mono text-sm text-muted-foreground animate-pulse">Loading dashboard…</p>
       ) : error ? (
-        <p className="text-sm text-error">{error}</p>
+        <InlineError>{error}</InlineError>
       ) : (
         <div className="grid gap-4 md:grid-cols-3">
           <Card>

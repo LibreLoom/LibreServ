@@ -76,7 +76,7 @@ func TestAccountDevicesExposeThePairingWindow(t *testing.T) {
 	if item["state"] != "pairing" {
 		t.Fatalf("fresh window state=%v", item["state"])
 	}
-	for _, field := range []string{"id", "state", "name", "kind", "code_hint", "last_seen_at", "online", "subdomain"} {
+	for _, field := range []string{"id", "state", "name", "kind", "device_token_hint", "last_seen_at", "online", "subdomain"} {
 		if _, ok := item[field]; !ok {
 			t.Fatalf("device list lost field %q: %v", field, item)
 		}
@@ -218,7 +218,7 @@ VALUES ('acct_order', 'order@b.co', 'hash', ?)`, now); err != nil {
 	}
 	// Inserted in the opposite order, so a rowid-ordered scan would differ.
 	for _, id := range []string{"dev_zulu", "dev_alpha"} {
-		if _, err := d.DB.Exec(`INSERT INTO devices (id, account_id, code_hash, state, kind, local_port, created_at)
+		if _, err := d.DB.Exec(`INSERT INTO devices (id, account_id, device_token_hash, state, kind, local_port, created_at)
 VALUES (?, 'acct_order', ?, 'pairing', 'official', 8090, ?)`, id, "hash_"+id, now); err != nil {
 			t.Fatal(err)
 		}
@@ -318,7 +318,7 @@ func TestAccountDevicesNeedsReconnectAfterLapsedReopen(t *testing.T) {
 		t.Fatalf("closed window still exposed: %v/%v", item["pairing_id"], item["pairing_reopen"])
 	}
 	// Keep every existing field, and nothing was cleared by the lapse.
-	for _, field := range []string{"id", "state", "name", "kind", "code_hint", "last_seen_at", "online", "subdomain", "pairing_id", "pairing_reopen", "needs_reconnect"} {
+	for _, field := range []string{"id", "state", "name", "kind", "device_token_hint", "last_seen_at", "online", "subdomain", "pairing_id", "pairing_reopen", "needs_reconnect"} {
 		if _, ok := item[field]; !ok {
 			t.Fatalf("device list lost field %q: %v", field, item)
 		}

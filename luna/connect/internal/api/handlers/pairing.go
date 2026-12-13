@@ -49,7 +49,7 @@ func decodePairingInput(r *http.Request) (pairingInput, bool) {
 	return req, true
 }
 
-// tokenHash is the lookup and comparison value stored in devices.code_hash.
+// tokenHash is the lookup and comparison value stored in devices.device_token_hash.
 func (p pairingInput) tokenHash() string {
 	return security.HashToken(p.DeviceToken)
 }
@@ -68,7 +68,7 @@ func pairingContextForRequest(db *database.DB, req pairingInput, accountID strin
 		return ctx
 	}
 	_ = db.QueryRow(`SELECT p.account_id FROM device_pairings p JOIN devices d ON d.id = p.device_id
-WHERE d.code_hash = ?`, req.tokenHash()).Scan(&ctx.accountID)
+WHERE d.device_token_hash = ?`, req.tokenHash()).Scan(&ctx.accountID)
 	return ctx
 }
 
@@ -276,7 +276,7 @@ func startDevicePairing(ctx context.Context, db *database.DB, accountID string, 
 	// write, makes SQLite fail the lock upgrade under concurrent claims
 	// instead of waiting. The transaction below starts with LockDevice.
 	var deviceID string
-	err := db.QueryRow(`SELECT id FROM devices WHERE code_hash = ?`, req.tokenHash()).Scan(&deviceID)
+	err := db.QueryRow(`SELECT id FROM devices WHERE device_token_hash = ?`, req.tokenHash()).Scan(&deviceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		allowed, err := recordInvalidPairingAttempt(db, rate, now)
 		if err != nil {
@@ -523,7 +523,7 @@ func cancelPairClaimByDevice(ctx context.Context, db *database.DB, req pairingIn
 		}
 	}()
 	var deviceID string
-	if err := tx.QueryRow(`SELECT id FROM devices WHERE code_hash = ?`, req.tokenHash()).Scan(&deviceID); err != nil {
+	if err := tx.QueryRow(`SELECT id FROM devices WHERE device_token_hash = ?`, req.tokenHash()).Scan(&deviceID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			if err := reservePairingRate(tx, rate, now); err != nil {
 				return err
@@ -595,7 +595,7 @@ func claimDevicePairing(ctx context.Context, db *database.DB, req pairingInput, 
 	// first statement is the write lock (LockDevice); SQLite cannot upgrade a
 	// read snapshot to a writer while another claim holds it.
 	var deviceID string
-	err := db.QueryRow(`SELECT id FROM devices WHERE code_hash = ?`, req.tokenHash()).Scan(&deviceID)
+	err := db.QueryRow(`SELECT id FROM devices WHERE device_token_hash = ?`, req.tokenHash()).Scan(&deviceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		allowed, err := recordInvalidPairingAttempt(db, rate, now)
 		if err != nil {

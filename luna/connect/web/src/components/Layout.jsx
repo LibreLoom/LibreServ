@@ -5,6 +5,7 @@ import { useAuth } from "../context/AuthContext.jsx";
 import { useTheme } from "../context/ThemeContext.jsx";
 import { Button } from "./ui/button.jsx";
 import { Separator } from "./ui/separator.jsx";
+import { InlineError } from "./ui/inline-error.jsx";
 import { HardDrive, Cloud, LogOut, Sun, Moon } from "lucide-react";
 
 const navItems = [
@@ -83,7 +84,7 @@ export function Layout({ children }) {
                 This signs you out everywhere you are signed in. You will need to sign in again on each phone and computer.
               </p>
               {signOutAllError && (
-                <p className="text-xs text-error" role="alert">{signOutAllError}</p>
+                <InlineError>{signOutAllError}</InlineError>
               )}
               <div className="flex flex-col gap-1">
                 <Button

@@ -4,6 +4,7 @@ import {
   Check,
   ChevronLeft,
   Copy,
+  CreditCard,
   EthernetPort,
   Globe,
   HardDrive,
@@ -24,8 +25,9 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api.js";
 import { CHECKOUT_CONTEXT_KEY, startCheckout, useCheckoutReturn } from "../billing/checkout.js";
 import { Button } from "../components/ui/button.jsx";
+import { InlineError } from "../components/ui/inline-error.jsx";
 import ShakeTarget from "../components/ui/shake-target.jsx";
-import { TermHint } from "../components/ui/Tooltip.jsx";
+import { InfoHint, TermHint } from "../components/ui/Tooltip.jsx";
 import { BackupPricingTable } from "../components/BackupPricingTable.jsx";
 import { CheckoutButton } from "../components/CheckoutButton.jsx";
 import { ProvisioningDomainAnimation } from "../components/ProvisioningDomainAnimation.jsx";
@@ -59,7 +61,7 @@ const PAIRING_TIMEOUT_MS = 10 * 60 * 1000;
 const OFFICIAL_STEPS = [
   { id: "welcome", label: "Welcome" },
   { id: "account", label: "Account" },
-  { id: "code", label: "Pair" },
+  { id: "code", label: "Token" },
   { id: "domain", label: "Name" },
   { id: "backup", label: "Backup" },
   { id: "done", label: "Done" },
@@ -67,8 +69,8 @@ const OFFICIAL_STEPS = [
 
 const DIY_STEPS = [
   { id: "account", label: "Account" },
-  { id: "card", label: "Confirm" },
-  { id: "diy-code", label: "Pair" },
+  { id: "card", label: "Card" },
+  { id: "diy-code", label: "Token" },
   { id: "domain", label: "Name" },
   { id: "backup", label: "Backup" },
   { id: "done", label: "Done" },
@@ -235,25 +237,24 @@ function pathFromLocation(pathname) {
 
 function progressIndex(stepId, path) {
   const steps = path === "diy" ? DIY_STEPS : OFFICIAL_STEPS;
-  const map = {
+  const firstStep = path === "diy" ? "account" : "welcome";
+  // Each rendered step maps to exactly one bar step. Verify sits inside
+  // Account, and plug-in is still finishing Backup, so Done never lights early.
+  const mapped = {
     welcome: "welcome",
     account: "account",
     verify: "account",
     card: "card",
-    "diy-code": "diy-code",
     code: "code",
-    pair: path === "diy" ? "diy-code" : "code",
-    bind: "diy-code",
+    "diy-code": "diy-code",
+    bind: path === "diy" ? "diy-code" : "code",
     domain: "domain",
-    name: "domain",
     backup: "backup",
-    copies: "backup",
-    "plug-in": "done",
+    "plug-in": "backup",
     done: "done",
-  };
-  const mapped = map[stepId] || (path === "diy" ? "account" : "welcome");
+  }[stepId] || firstStep;
   const idx = steps.findIndex((s) => s.id === mapped);
-  return idx < 0 ? 0 : idx;
+  return idx < 0 ? steps.findIndex((s) => s.id === firstStep) : idx;
 }
 
 function ProgressBar({ stepId, path }) {
@@ -270,7 +271,7 @@ function ProgressBar({ stepId, path }) {
                 i < step
                   ? "bg-foreground text-background"
                   : i === step
-                    ? "bg-foreground text-background scale-110 shadow-[0_0_0_5px_var(--ring-soft)]"
+                    ? "bg-foreground text-background ring-2 ring-ring"
                     : "bg-muted text-muted-foreground",
               )}
               aria-current={i === step ? "step" : undefined}
@@ -307,23 +308,21 @@ function ProgressBar({ stepId, path }) {
 function ErrorBanner({ error }) {
   if (!error) return null;
   return (
-    <div className="rounded-large-element bg-error/10 border-2 border-error/30 p-4 mb-8 animate-fade-in-up">
-      <p className="text-sm text-error leading-relaxed">{error}</p>
-    </div>
+    <InlineError className="mb-8 animate-fade-in-up">{error}</InlineError>
   );
 }
 
-/** @param {{ icon: import("react").ElementType, title: string, className?: string, fullWidth?: boolean, children?: import("react").ReactNode }} props */
-function StepShell({ icon: Icon, title, className, fullWidth = false, children }) {
+/** @param {{ icon: import("react").ElementType, title: string, className?: string, children?: import("react").ReactNode }} props */
+function StepShell({ icon: Icon, title, className, children }) {
   return (
-    <div className={cn("flex flex-col items-center text-center", fullWidth ? "w-[calc(100%+3rem)] sm:w-[calc(100%+6rem)] -mx-6 sm:-mx-12" : "w-full")}>
+    <div className="flex flex-col items-center text-center w-full">
       <div className="w-14 h-14 rounded-full bg-muted flex items-center justify-center mb-6 animate-step-icon">
         <Icon size={26} className="text-foreground" strokeWidth={1.75} />
       </div>
       <h1 className="font-mono text-[1.75rem] leading-snug font-normal text-card-foreground tracking-tight mb-3 text-balance px-6 sm:px-12">
         {title}
       </h1>
-      <div className={cn(fullWidth ? "w-full" : "w-full max-w-sm", className)}>
+      <div className={cn("w-full max-w-sm", className)}>
         {children}
       </div>
     </div>
@@ -421,7 +420,9 @@ export default function OnboardingPage() {
     }
     return resumeStepFromServer("official", null, local) || "welcome";
   });
-  const [direction, setDirection] = useState("right");
+  // Motion explains a change, never the opening paint: the first screen is
+  // still, and every step after it fades in.
+  const [fadeContent, setFadeContent] = useState(false);
   const [error, setError] = useState("");
   const [signedInEmailShake, setSignedInEmailShake] = useState("");
   const [tokenShake, setTokenShake] = useState("");
@@ -465,7 +466,6 @@ export default function OnboardingPage() {
   const pairingStartedAtRef = useRef(0);
   const [isLoginMode, setIsLoginMode] = useState(false);
   const [authSubStep, setAuthSubStep] = useState(0);
-  const [authSubDir, setAuthSubDir] = useState("right");
   const [copied, setCopied] = useState("");
   const [checkingVerification, setCheckingVerification] = useState(false);
   const [resendState, setResendState] = useState("idle");
@@ -514,8 +514,8 @@ export default function OnboardingPage() {
 
   const emailVerified = Boolean(me?.email_verified);
 
-  const goTo = useCallback((next, dir = "right") => {
-    setDirection(dir);
+  const goTo = useCallback((next) => {
+    setFadeContent(true);
     setStep(next);
   }, []);
 
@@ -1097,7 +1097,7 @@ export default function OnboardingPage() {
             method: "POST",
             body: JSON.stringify({ email: email.trim() }),
           });
-          setAuthSubDir("right");
+          setFadeContent(true);
           setAuthSubStep((s) => s + 1);
         } catch (err) {
           setError(err.message || "Could not continue. Check your details and try again.");
@@ -1107,7 +1107,7 @@ export default function OnboardingPage() {
         return;
       }
       setError("");
-      setAuthSubDir("right");
+      setFadeContent(true);
       setAuthSubStep((s) => s + 1);
       return;
     }
@@ -1178,12 +1178,12 @@ export default function OnboardingPage() {
       return;
     }
     if (step === "account" && authSubStep > 0) {
-      setAuthSubDir("left");
+      setFadeContent(true);
       setAuthSubStep((s) => s - 1);
       return;
     }
     if (backPastLink) return;
-    goTo(backStep(), "left");
+    goTo(backStep());
   };
 
   const renderWelcome = () => (
@@ -1215,43 +1215,30 @@ export default function OnboardingPage() {
   const renderAccount = () => (
     <StepShell
       icon={User}
-      title={isLoginMode ? "Welcome back" : path === "diy" ? "Set up your own hardware" : "Create your account"}
+      title={isLoginMode ? "Welcome back" : path === "diy" ? "Set up a Luna I installed myself" : "Create your account"}
     >
-      <div className="w-full mb-10">
-        <div className="flex items-center justify-between mb-2.5">
-          <span className="text-xs font-mono text-muted-foreground">
-            {authSubStep + 1} of {authFields.length}
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              setIsLoginMode(!isLoginMode);
-              setError("");
-              setAuthSubStep(0);
-              setAuthSubDir("left");
-            }}
-            className="text-xs text-muted-foreground hover:text-card-foreground underline underline-offset-4 motion-safe:transition-colors"
-          >
-            {isLoginMode ? "Need an account? Register" : "Already have an account? Sign in"}
-          </button>
-        </div>
-        <div className="flex gap-1.5">
-          {authFields.map((f, i) => (
-            <div key={f.id} className="flex-1 h-1 rounded-full bg-muted overflow-hidden">
-              <div
-                className="h-full bg-foreground motion-safe:transition-[width] motion-safe:duration-500"
-                style={{ width: i <= authSubStep ? "100%" : "0%" }}
-              />
-            </div>
-          ))}
-        </div>
+      <div className="flex w-full items-center justify-between mb-8">
+        <span className="text-xs font-mono text-muted-foreground">
+          {authSubStep + 1} of {authFields.length}
+        </span>
+        <button
+          type="button"
+          onClick={() => {
+            setIsLoginMode(!isLoginMode);
+            setError("");
+            setFadeContent(true);
+            setAuthSubStep(0);
+          }}
+          className="text-xs text-muted-foreground hover:text-card-foreground underline underline-offset-4 motion-safe:transition-colors"
+        >
+          {isLoginMode ? "Need an account? Register" : "Already have an account? Sign in"}
+        </button>
       </div>
       <form onSubmit={handleAuth} className="w-full text-left">
         <ShakeTarget shake={error} loading={loading}>
           <div
             key={`${isLoginMode ? "login" : "register"}-${authSubStep}`}
-            className={cn(authSubDir === "left" ? "slide-in-from-left-pop" : "slide-in-from-right-pop")}
-            style={{ animationDuration: "300ms", animationFillMode: "both" }}
+            className={cn(fadeContent && "animate-fade-in")}
           >
             <label htmlFor={currentAuthField.id} className="block font-mono text-xl text-card-foreground mb-5 leading-snug">
               {currentAuthField.question}
@@ -1387,10 +1374,9 @@ export default function OnboardingPage() {
             Set up another Luna on this account.
           </p>
         ) : null}
-        <p className="font-mono text-sm text-card-foreground mb-8 break-all">{me?.email}</p>
         <Button
           size="lg"
-          className="w-full"
+          className="w-full mt-6"
           loading={loading}
           onClick={async () => {
             setError("");
@@ -1498,20 +1484,6 @@ export default function OnboardingPage() {
               </>
             )}
           </p>
-          <p className="text-center text-sm text-muted-foreground">
-            Want to change your email?{" "}
-            <button
-              type="button"
-              className="underline underline-offset-2 hover:text-card-foreground motion-safe:transition-colors"
-              onClick={() => {
-                setError("");
-                if (!email && displayEmail) setEmail(displayEmail);
-                goTo("account", "left");
-              }}
-            >
-              Go back
-            </button>
-          </p>
         </div>
       </StepShell>
     );
@@ -1526,11 +1498,11 @@ export default function OnboardingPage() {
         <p className="text-muted-foreground text-sm leading-relaxed mb-5 text-pretty">
           {path === "diy"
             ? diyGenerated
-              ? <>Copy this device token now, then enter it on Luna in <PathTrail steps={["Settings", "About", "Advanced", "Device token"]} /> and select Pair Luna here. Staff can show it again if you lose it.</>
+              ? <>Copy this device token now, then enter it on Luna in <PathTrail steps={["Settings", "About", "Advanced", "Device token"]} /> and select Pair Luna here.</>
               : "Enter the device token you saved for this Luna."
             : isAddFresh
-              ? "Enter the device token from the card in this new Luna's box. Plug Luna into power and your router or modem with the included Ethernet cable, then enter the token here."
-              : "Enter the device token from the card in Luna's box. Plug Luna into power and your router or modem with the included Ethernet cable, then enter the token here."}
+              ? "Enter the device token from the card in this new Luna's box. Plug Luna into power and your router or modem with the included Ethernet cable."
+              : "Enter the device token from the card in Luna's box. Plug Luna into power and your router or modem with the included Ethernet cable."}
         </p>
         <form
           className="space-y-5 text-left"
@@ -1574,7 +1546,7 @@ export default function OnboardingPage() {
                 onBlur={() => {
                   if (isValidDeviceToken(deviceToken)) setDeviceToken(formatDeviceToken(deviceToken));
                 }}
-                placeholder="7K4M-2Q9X-R8N3-6T5W-1PZH"
+                placeholder="****-****-****-****-****"
                 autoComplete="off"
                 autoCapitalize="characters"
                 spellCheck={false}
@@ -1585,7 +1557,12 @@ export default function OnboardingPage() {
               />
               {!diyGenerated ? (
                 <p className="mt-2 text-xs text-muted-foreground leading-relaxed">
-                  Use the 20 characters from the card, with dashes as shown. Letters I, L, and O are read as 1, 1, and 0.
+                  Use the 20 characters from the card.
+                  <InfoHint
+                    className="ml-1"
+                    label="About letters in a device token"
+                    content="Letters I, L, and O in a device token are read as 1, 1, and 0."
+                  />
                 </p>
               ) : null}
               {diyGenerated ? (
@@ -1638,14 +1615,9 @@ export default function OnboardingPage() {
       !trimmedName.endsWith("-");
     return (
     <StepShell icon={Globe} title="Name this Luna">
-      <p className={cn("text-muted-foreground text-sm leading-relaxed text-pretty", pairingPhase === "bound" ? "mb-4" : "mb-8")}>
+      <p className="text-muted-foreground text-sm leading-relaxed text-pretty mb-8">
         This name becomes the address that opens Luna from anywhere. Use 3 to 32 letters, numbers, or dashes.
       </p>
-      {pairingPhase === "bound" ? (
-        <p className="text-muted-foreground text-sm leading-relaxed mb-8 text-pretty">
-          This Luna is linked. To pair a different Luna, finish setup or open the Lunas page.
-        </p>
-      ) : null}
       <form
         className="space-y-5 text-left"
         onSubmit={async (e) => {
@@ -1657,7 +1629,7 @@ export default function OnboardingPage() {
             const id = deviceId || resumeDevice;
             if (!id) {
               setError("We could not find a paired Luna yet. Go back and enter the device token again.");
-              goTo(path === "diy" ? "diy-code" : "code", "left");
+              goTo(path === "diy" ? "diy-code" : "code");
               return;
             }
             const created = await api(`/api/v1/devices/${id}/domain`, {
@@ -1712,9 +1684,9 @@ export default function OnboardingPage() {
   const renderBackup = () => (
     <StepShell icon={HardDrive} title="Optional cloud backup">
       {cancelledPayment ? (
-        <p className="text-sm text-error leading-relaxed mb-6 text-pretty" role="alert">
+        <InlineError className="mb-6">
           That payment was not finished. Try again, or use a different card on Stripe&apos;s payment page.
-        </p>
+        </InlineError>
       ) : null}
       <p className="text-sm text-foreground leading-relaxed mb-6 text-pretty">
         Add a card to back up the files on Luna to the cloud.
@@ -1735,13 +1707,10 @@ export default function OnboardingPage() {
       >
         Turn on cloud backup
       </CheckoutButton>
-      <p className="text-sm text-foreground leading-relaxed mt-3">
-        You add the card on Stripe&apos;s payment page, then come back here.
-      </p>
       {checkout.status === "checking" && (
         <p className="text-sm text-foreground mt-3" role="status">Checking your payment with Stripe…</p>
       )}
-      {checkout.error && <p className="text-sm text-error mt-3">{checkout.error}</p>}
+      {checkout.error && <InlineError className="mt-3">{checkout.error}</InlineError>}
       <Button
         variant="outline"
         size="lg"
@@ -1791,10 +1760,6 @@ export default function OnboardingPage() {
             <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
             <span>Waiting…</span>
           </div>
-          <p className="text-sm text-muted-foreground leading-relaxed mt-4 text-left">
-            Luna is still offline. Check that Luna has power and an Ethernet cable to your router or modem, then
-            leave this page open or finish later from the Lunas page.
-          </p>
           <Button variant="outline" className="w-full mt-6" asChild>
             <Link to="/">Finish later</Link>
           </Button>
@@ -1807,7 +1772,7 @@ export default function OnboardingPage() {
       const chosenDomain =
         name || (hostname ? hostname.split(".")[0] : "") || "kitchen";
       return (
-        <StepShell icon={Globe} title="Setting up your address..." className="max-w-lg">
+        <StepShell icon={Globe} title="Setting up the address" className="max-w-lg">
           <p className="text-sm text-foreground leading-relaxed mb-6 text-pretty text-left">
             We are setting up the address for this Luna. This can take up to 10 minutes, and this page will continue
             by itself.
@@ -1822,7 +1787,7 @@ export default function OnboardingPage() {
 
     // State 3: Domain provisioned, connecting securely to Luna
     return (
-      <StepShell icon={Radio} title="Finishing up..." className="max-w-lg">
+      <StepShell icon={Radio} title="Finishing the connection" className="max-w-lg">
         <p className="text-sm text-foreground leading-relaxed mb-6 text-pretty text-left">
           Luna is connecting to its new address. This usually takes a moment.
         </p>
@@ -1897,11 +1862,11 @@ export default function OnboardingPage() {
   else if (step === "verify") body = renderVerify();
   else if (step === "card") {
     body = (
-      <StepShell icon={User} title="Verify your card">
+      <StepShell icon={CreditCard} title="Verify your card">
         {cancelledPayment ? (
-          <p className="text-sm text-error mb-6 leading-relaxed" role="alert">
+          <InlineError className="mb-6">
             That payment was not finished. Try again, or use a different card on Stripe&apos;s payment page.
-          </p>
+          </InlineError>
         ) : null}
         <p className="text-sm text-foreground mb-6 leading-relaxed">
           We charge $1 once, plus any sales tax or VAT, to confirm your card works. That $1 becomes credit for this
@@ -1934,7 +1899,7 @@ export default function OnboardingPage() {
         {checkout.status === "checking" && (
           <p className="text-sm text-foreground mt-3" role="status">Checking your payment with Stripe…</p>
         )}
-        {checkout.error && <p className="text-sm text-error mt-3">{checkout.error}</p>}
+        {checkout.error && <InlineError className="mt-3">{checkout.error}</InlineError>}
       </StepShell>
     );
   } else if (step === "diy-code" || step === "code" || step === "bind") body = renderPairing();
@@ -1958,7 +1923,7 @@ export default function OnboardingPage() {
   );
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex flex-col">
+    <div className="relative min-h-screen bg-background text-foreground flex flex-col">
       <button
         type="button"
         onClick={toggle}
@@ -1972,15 +1937,14 @@ export default function OnboardingPage() {
       <div className="flex-1 flex items-start sm:items-center justify-center px-4 pb-8">
         <div
           ref={outerRef}
-          className="w-full max-w-xl rounded-large-element border border-border bg-card text-card-foreground shadow-[0_32px_80px_rgba(0,0,0,0.12)] overflow-hidden transition-[height] ease-[cubic-bezier(0.05,0.7,0.1,1)]"
+          className="w-full max-w-xl rounded-large-element border border-border bg-card text-card-foreground overflow-hidden transition-[height] ease-[cubic-bezier(0.05,0.7,0.1,1)]"
           style={{ transitionDuration: "300ms" }}
         >
           <div ref={innerRef} className="px-6 sm:px-12 py-12">
             <ErrorBanner error={error} />
             <div
               key={step}
-              className={cn(direction === "left" ? "slide-in-from-left-pop" : "slide-in-from-right-pop")}
-              style={{ animationDuration: "300ms", animationFillMode: "both" }}
+              className={cn(fadeContent && "animate-fade-in")}
             >
               {authReady ? (
                 body
@@ -2005,7 +1969,7 @@ export default function OnboardingPage() {
       )}
       {import.meta.env.DEV && (
         <div
-          className="fixed bottom-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-muted border border-border text-xs font-mono shadow-lg text-foreground"
+          className="fixed bottom-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-muted border border-border text-xs font-mono text-foreground"
           role="region"
           aria-label="Dev state switcher"
         >

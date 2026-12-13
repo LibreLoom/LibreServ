@@ -7,6 +7,7 @@ import ShakeTarget from "../components/ui/shake-target.jsx";
 import { Input } from "../components/ui/input.jsx";
 import { Label } from "../components/ui/label.jsx";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../components/ui/card.jsx";
+import { InlineError } from "../components/ui/inline-error.jsx";
 import { Sun, Moon } from "lucide-react";
 
 export default function Login() {
@@ -68,20 +69,20 @@ export default function Login() {
                 <Input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Enter your password" />
               </div>
             </ShakeTarget>
-            {error && <p className="text-sm text-error">{error}</p>}
+            {error && <InlineError>{error}</InlineError>}
             <Button type="submit" className="w-full" loading={loading}>Sign in</Button>
           </form>
           <p className="mt-4 text-sm text-muted-foreground text-center">
-            <Link to="/reset-password" className="font-mono text-foreground underline-offset-4 hover:underline">Forgot your password?</Link>
+            <Link to="/reset-password" className="text-foreground underline-offset-4 hover:underline">Forgot your password?</Link>
           </p>
           <p className="mt-4 text-sm text-muted-foreground text-center space-y-1">
             <span className="block">
               New here?{" "}
-              <Link to="/onboarding" className="font-mono text-foreground underline-offset-4 hover:underline">Set up Luna</Link>
+              <Link to="/onboarding" className="text-foreground underline-offset-4 hover:underline">Set up Luna</Link>
             </span>
             <span className="block">
               Installing on your own computer?{" "}
-              <Link to="/diyonboarding" className="font-mono text-foreground underline-offset-4 hover:underline">Bring your own device</Link>
+              <Link to="/diyonboarding" className="text-foreground underline-offset-4 hover:underline">Set up a Luna I installed myself</Link>
             </span>
           </p>
         </CardContent>

@@ -400,7 +400,7 @@ func insertDeviceIdentity(db deviceExecer, kind, orderRef string) (id, token str
 	}
 	id = security.NewID("dev")
 	_, err = db.Exec(`INSERT INTO devices (
- id, code_hash, code_sealed, code_hint, state, kind, order_ref, local_port, created_at
+ id, device_token_hash, device_token_sealed, device_token_hint, state, kind, order_ref, local_port, created_at
 ) VALUES (?, ?, ?, ?, 'unbound', ?, ?, 8090, ?)`,
 		id, security.HashToken(token), sealed, security.TokenHint(token), kind, nullIfEmpty(orderRef), time.Now().Unix())
 	if err != nil {

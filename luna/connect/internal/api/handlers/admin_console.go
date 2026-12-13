@@ -74,7 +74,7 @@ func (h AdminConsoleHandler) Devices(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := h.DB.Query(`
 SELECT d.id, COALESCE(d.state, 'unbound'), COALESCE(d.name, ''), COALESCE(d.subdomain, ''), d.account_id, COALESCE(a.email, ''), d.created_at,
-  COALESCE(d.code_hint, ''), COALESCE(d.code_sealed, ''), d.kind, COALESCE(d.last_seen_at, 0)
+  COALESCE(d.device_token_hint, ''), COALESCE(d.device_token_sealed, ''), d.kind, COALESCE(d.last_seen_at, 0)
 FROM devices d
 LEFT JOIN accounts a ON a.id = d.account_id
 ORDER BY d.created_at DESC
@@ -104,20 +104,20 @@ LIMIT ? OFFSET ?`, limit, offset)
 			hostname = sub + "." + zone
 		}
 		list = append(list, map[string]any{
-			"id":            id,
-			"state":         state,
-			"name":          name,
-			"subdomain":     sub,
-			"hostname":      hostname,
-			"account_id":    acctID,
-			"account_email": email,
-			"code_hint":     hint,
-			"can_reveal":    revealableDeviceToken(sealed),
-			"kind":          kind,
-			"last_seen_at":  lastSeen,
-			"online":        state == "bound" && lastSeen > 0 && now-lastSeen <= OnlineWithinSec,
-			"revoked":       state == "revoked",
-			"created_at":    created,
+			"id":                id,
+			"state":             state,
+			"name":              name,
+			"subdomain":         sub,
+			"hostname":          hostname,
+			"account_id":        acctID,
+			"account_email":     email,
+			"device_token_hint": hint,
+			"can_reveal":        revealableDeviceToken(sealed),
+			"kind":              kind,
+			"last_seen_at":      lastSeen,
+			"online":            state == "bound" && lastSeen > 0 && now-lastSeen <= OnlineWithinSec,
+			"revoked":           state == "revoked",
+			"created_at":        created,
 		})
 	}
 	JSON(w, http.StatusOK, map[string]any{
@@ -139,7 +139,7 @@ WHERE 1=1`
 	args := []any{}
 	if q != "" {
 		filter := ` AND (a.email LIKE ? OR a.id LIKE ? OR EXISTS (
-			SELECT 1 FROM devices d WHERE d.account_id = a.id AND (d.subdomain LIKE ? OR d.id LIKE ? OR d.code_hint LIKE ?)
+			SELECT 1 FROM devices d WHERE d.account_id = a.id AND (d.subdomain LIKE ? OR d.id LIKE ? OR d.device_token_hint LIKE ?)
 		))`
 		like := "%" + q + "%"
 		countQuery += filter
@@ -397,7 +397,7 @@ WHERE id = ? AND (stripe_customer_id IS NULL OR stripe_customer_id = '')`, cust,
 
 func (h AdminConsoleHandler) listAccountDevices(accountID string) ([]map[string]any, error) {
 	rows, err := h.DB.Query(`
-SELECT d.id, COALESCE(d.state, 'unbound'), COALESCE(d.name, ''), COALESCE(d.subdomain, ''), COALESCE(d.tunnel_id, ''), COALESCE(d.code_hint, ''), COALESCE(d.code_sealed, ''), d.kind,
+SELECT d.id, COALESCE(d.state, 'unbound'), COALESCE(d.name, ''), COALESCE(d.subdomain, ''), COALESCE(d.tunnel_id, ''), COALESCE(d.device_token_hint, ''), COALESCE(d.device_token_sealed, ''), d.kind,
   COALESCE(d.last_seen_at, 0), d.created_at, COALESCE(d.order_ref, ''),
   COALESCE(l.id, ''), COALESCE(l.billing_status, ''), COALESCE(l.has_card, 0)
 FROM devices d
@@ -427,8 +427,8 @@ ORDER BY d.created_at DESC`, accountID)
 	return list, nil
 }
 
-// DeviceCodes lists provisioned device identities for support and printing.
-func (h AdminConsoleHandler) DeviceCodes(w http.ResponseWriter, r *http.Request) {
+// DeviceTokens lists provisioned device tokens for support and printing.
+func (h AdminConsoleHandler) DeviceTokens(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	status := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
 	all := strings.EqualFold(r.URL.Query().Get("all"), "1") ||
@@ -437,7 +437,7 @@ func (h AdminConsoleHandler) DeviceCodes(w http.ResponseWriter, r *http.Request)
 
 	query := `
 SELECT d.id, d.kind, COALESCE(d.state, 'unbound'),
-  COALESCE(d.code_hint, ''), COALESCE(d.code_sealed, ''), d.account_id, COALESCE(a.email, ''), COALESCE(d.subdomain, ''), COALESCE(d.order_ref, ''), d.created_at
+  COALESCE(d.device_token_hint, ''), COALESCE(d.device_token_sealed, ''), d.account_id, COALESCE(a.email, ''), COALESCE(d.subdomain, ''), COALESCE(d.order_ref, ''), d.created_at
 FROM devices d
 LEFT JOIN accounts a ON a.id = d.account_id
 WHERE 1=1`
@@ -455,7 +455,7 @@ WHERE 1=1`
 
 	if q != "" {
 		like := "%" + q + "%"
-		filter := ` AND (d.code_hint LIKE ? OR d.order_ref LIKE ? OR a.email LIKE ? OR d.id LIKE ? OR d.subdomain LIKE ?)`
+		filter := ` AND (d.device_token_hint LIKE ? OR d.order_ref LIKE ? OR a.email LIKE ? OR d.id LIKE ? OR d.subdomain LIKE ?)`
 		query += filter
 		countQuery += filter
 		args = append(args, like, like, like, like, like)
@@ -493,16 +493,16 @@ WHERE 1=1`
 			hostname = subdomain + "." + zone
 		}
 		item := map[string]any{
-			"id":              id,
-			"kind":            kind,
-			"status":          status,
-			"hint":            hint,
-			"account_id":      acctID,
-			"account_email":   email,
-			"device_hostname": hostname,
-			"order_ref":       orderRef,
-			"created_at":      created,
-			"can_revoke":      status == "unbound",
+			"id":                id,
+			"kind":              kind,
+			"status":            status,
+			"device_token_hint": hint,
+			"account_id":        acctID,
+			"account_email":     email,
+			"device_hostname":   hostname,
+			"order_ref":         orderRef,
+			"created_at":        created,
+			"can_revoke":        status == "unbound",
 			// Never ship the token itself in a list. A row that can be revealed
 			// needs a staff password step-up for that one device.
 			"can_reveal": revealableDeviceToken(sealed),
@@ -561,14 +561,14 @@ func (h AdminConsoleHandler) RevealDeviceToken(w http.ResponseWriter, r *http.Re
 		JSONError(w, status, message)
 		return
 	}
-	id := strings.TrimSpace(chi.URLParam(r, "codeID"))
+	id := strings.TrimSpace(chi.URLParam(r, "tokenID"))
 	if id == "" {
 		JSONError(w, http.StatusBadRequest, "Device id is required.")
 		return
 	}
 	var hint, sealed string
 	err := h.DB.QueryRowContext(r.Context(),
-		`SELECT COALESCE(code_hint,''), COALESCE(code_sealed,'') FROM devices WHERE id = ?`, id).
+		`SELECT COALESCE(device_token_hint,''), COALESCE(device_token_sealed,'') FROM devices WHERE id = ?`, id).
 		Scan(&hint, &sealed)
 	if err == sql.ErrNoRows {
 		JSONError(w, http.StatusNotFound, "That device identity was not found.")
@@ -590,13 +590,13 @@ func (h AdminConsoleHandler) RevealDeviceToken(w http.ResponseWriter, r *http.Re
 	}
 	slog.Info("device token revealed by staff", "admin_id", adminID, "device_id", id)
 	JSON(w, http.StatusOK, map[string]any{
-		"device_token": security.GroupCrockford(norm),
-		"hint":         hint,
+		"device_token":      security.GroupCrockford(norm),
+		"device_token_hint": hint,
 	})
 }
 
-func (h AdminConsoleHandler) RevokeDeviceCode(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(chi.URLParam(r, "codeID"))
+func (h AdminConsoleHandler) RevokeDeviceToken(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "tokenID"))
 	if id == "" {
 		JSONError(w, http.StatusBadRequest, "Device id is required.")
 		return
@@ -658,10 +658,10 @@ func (h AdminConsoleHandler) RevokeDeviceCode(w http.ResponseWriter, r *http.Req
 	JSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "status": "revoked"})
 }
 
-// UnlinkDeviceCode detaches a Luna from its customer account and stops its remote
+// UnlinkDeviceToken detaches a Luna from its customer account and stops its remote
 // access, but keeps its device token so it can be paired again.
-func (h AdminConsoleHandler) UnlinkDeviceCode(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(chi.URLParam(r, "codeID"))
+func (h AdminConsoleHandler) UnlinkDeviceToken(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "tokenID"))
 	if id == "" {
 		JSONError(w, http.StatusBadRequest, "Device id is required.")
 		return
@@ -687,9 +687,9 @@ func (h AdminConsoleHandler) UnlinkDeviceCode(w http.ResponseWriter, r *http.Req
 	JSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "status": "unbound"})
 }
 
-// PurgeDeviceCode removes a device identity and its live Connect state. Backups stay.
-func (h AdminConsoleHandler) PurgeDeviceCode(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(chi.URLParam(r, "codeID"))
+// PurgeDeviceToken removes a device identity and its live Connect state. Backups stay.
+func (h AdminConsoleHandler) PurgeDeviceToken(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "tokenID"))
 	if id == "" {
 		JSONError(w, http.StatusBadRequest, "Device id is required.")
 		return

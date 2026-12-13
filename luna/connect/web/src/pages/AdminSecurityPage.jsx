@@ -4,7 +4,9 @@ import { Badge } from "../components/ui/badge.jsx";
 import { Button } from "../components/ui/button.jsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card.jsx";
 import { Input } from "../components/ui/input.jsx";
+import ConfirmDialog from "../components/ui/confirm-dialog.jsx";
 import ShakeTarget from "../components/ui/shake-target.jsx";
+import { InlineError } from "../components/ui/inline-error.jsx";
 import { Label } from "../components/ui/label.jsx";
 import { adminApi, useAdminAuth } from "../context/AdminAuthContext.jsx";
 import usePasswordBreachCheck from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
@@ -24,6 +26,7 @@ export default function AdminSecurityPage() {
   const [adminsError, setAdminsError] = useState("");
   const [adminFormError, setAdminFormError] = useState("");
   const [showAdminForm, setShowAdminForm] = useState(false);
+  const [confirmAdmin, setConfirmAdmin] = useState(null);
   const [newAdmin, setNewAdmin] = useState({ email: "", password: "", name: "" });
   const [busy, setBusy] = useState("");
   // Asked when a new password is first entered (leaving the field), not after Update/Create.
@@ -126,8 +129,11 @@ export default function AdminSecurityPage() {
     }
   };
 
-  const deactivateAdmin = async (id) => {
-    if (!window.confirm("Deactivate this admin account?")) return;
+  const requestDeactivate = (admin) => setConfirmAdmin(admin);
+
+  const runDeactivate = async () => {
+    if (!confirmAdmin) return;
+    const id = confirmAdmin.id;
     setBusy(`del-${id}`);
     setAdminsError("");
     try {
@@ -137,6 +143,7 @@ export default function AdminSecurityPage() {
       setAdminsError(err.message);
     } finally {
       setBusy("");
+      setConfirmAdmin(null);
     }
   };
 
@@ -209,7 +216,7 @@ export default function AdminSecurityPage() {
                 onBlur={() => pwdBreach.run(pwd.next)}
               />
             </ShakeTarget>
-            {pwdBreachMessage && <p className="mt-1 text-sm text-error">{pwdBreachMessage}</p>}
+            {pwdBreachMessage && <InlineError className="mt-1">{pwdBreachMessage}</InlineError>}
           </div>
           <div>
             <Label htmlFor="confirm-password">Confirm new password</Label>
@@ -223,8 +230,8 @@ export default function AdminSecurityPage() {
               />
             </ShakeTarget>
           </div>
-          {(pwdMismatch || pwdError) && <p className="text-sm text-error">{pwdMismatch || pwdError}</p>}
-          {pwdSuccess && <p className="text-sm text-success">{pwdSuccess}</p>}
+          {(pwdMismatch || pwdError) && <InlineError>{pwdMismatch || pwdError}</InlineError>}
+          {pwdSuccess && <p className="text-sm text-muted-foreground">{pwdSuccess}</p>}
           <Button type="submit" loading={busy === "password"}>
             Update password
           </Button>
@@ -276,7 +283,7 @@ export default function AdminSecurityPage() {
       )}
 
       {account?.has_2fa && message && (
-        <p className="mb-6 text-sm text-success">{message}</p>
+        <p className="mb-6 text-sm text-muted-foreground">{message}</p>
       )}
 
       <Card>
@@ -287,7 +294,7 @@ export default function AdminSecurityPage() {
           <CardDescription>People who can create device tokens and manage this Luna Connect site.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          {adminsError && <p className="text-sm text-error">{adminsError}</p>}
+          {adminsError && <InlineError>{adminsError}</InlineError>}
           <ul className="space-y-2">
             {admins.map((a) => (
               <li
@@ -310,7 +317,7 @@ export default function AdminSecurityPage() {
                       variant="ghost"
                       size="sm"
                       loading={busy === `del-${a.id}`}
-                      onClick={() => deactivateAdmin(a.id)}
+                      onClick={() => requestDeactivate(a)}
                     >
                       <Trash2 className="h-4 w-4" />
                       Deactivate
@@ -357,9 +364,9 @@ export default function AdminSecurityPage() {
                   onBlur={() => adminBreach.run(newAdmin.password)}
                   placeholder="At least 12 characters"
                 />
-                {adminBreachMessage && <p className="mt-1 text-sm text-error">{adminBreachMessage}</p>}
+                {adminBreachMessage && <InlineError className="mt-1">{adminBreachMessage}</InlineError>}
               </div>
-              {adminFormError && <p className="text-sm text-error">{adminFormError}</p>}
+              {adminFormError && <InlineError>{adminFormError}</InlineError>}
               <div className="flex gap-2">
                 <Button loading={busy === "create-admin"} onClick={createAdmin}>
                   Create
@@ -372,6 +379,17 @@ export default function AdminSecurityPage() {
           )}
         </CardContent>
       </Card>
+
+      <ConfirmDialog
+        open={Boolean(confirmAdmin)}
+        title={`Deactivate ${confirmAdmin?.email || "admin"}`}
+        description="They lose access to this site right away."
+        confirmLabel="Deactivate"
+        variant="danger"
+        loading={Boolean(confirmAdmin && busy === `del-${confirmAdmin.id}`)}
+        onCancel={() => setConfirmAdmin(null)}
+        onConfirm={runDeactivate}
+      />
     </AdminLayout>
   );
 }

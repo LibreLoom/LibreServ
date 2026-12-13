@@ -168,7 +168,7 @@ func (h OnboardingHandler) MintDIY(w http.ResponseWriter, r *http.Request) {
 func (h OnboardingHandler) respondDIYToken(w http.ResponseWriter, acct Account, entry lunaEntry) {
 	w.Header().Set("Cache-Control", "no-store")
 	var kind, state, sealed string
-	if err := h.DB.QueryRow(`SELECT kind, COALESCE(state, 'unbound'), COALESCE(code_sealed, '')
+	if err := h.DB.QueryRow(`SELECT kind, COALESCE(state, 'unbound'), COALESCE(device_token_sealed, '')
 FROM devices WHERE id = ?`, entry.DeviceID).Scan(&kind, &state, &sealed); err != nil {
 		JSONError(w, http.StatusConflict, "This Luna's device token cannot be read. Contact support.")
 		return

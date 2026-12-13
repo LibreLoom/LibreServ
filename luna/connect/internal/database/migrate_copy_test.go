@@ -25,7 +25,7 @@ func TestMigrateSQLiteToPostgresCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = src.Exec(`INSERT INTO devices (id, code_hash, kind, local_port, created_at) VALUES ('dev1', 'hash1', 'official', 8090, ?)`, now)
+	_, err = src.Exec(`INSERT INTO devices (id, device_token_hash, kind, local_port, created_at) VALUES ('dev1', 'hash1', 'official', 8090, ?)`, now)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,7 +3,9 @@ package database
 import "fmt"
 
 // Migrate creates the schema. Connect is in early development with no data to
-// preserve, so the schema is rewritten in place rather than migrated.
+// preserve, so the schema is rewritten in place rather than migrated. The one
+// exception is the device-code to device-token column rename, which keeps the
+// hash, hint, and sealed token already stored.
 func Migrate(db *DB) error {
 	if db == nil {
 		return fmt.Errorf("migrate: nil db")
@@ -15,6 +17,12 @@ func Migrate(db *DB) error {
 		name = "postgres"
 	}
 	if err := rejectOldDeviceModel(db); err != nil {
+		return err
+	}
+	// Checked before the schema runs: CREATE TABLE IF NOT EXISTS leaves an old
+	// devices table alone, so its device-code column names would survive a
+	// fresh CREATE. Rename them in place, sealed token included.
+	if err := renameDeviceTokenColumns(db); err != nil {
 		return err
 	}
 	// Checked before the schema runs: CREATE TABLE IF NOT EXISTS leaves an old
@@ -48,24 +56,65 @@ func Migrate(db *DB) error {
 	return nil
 }
 
-// ensureDeviceSealedColumn adds the sealed copy of a device token to a devices
-// table created before Connect kept one. A fresh database already has it.
-func ensureDeviceSealedColumn(db *DB) error {
+// renameDeviceTokenColumns moves a database from the discarded device-code
+// vocabulary to the current device-token names. SQLite and PostgreSQL both
+// rename a column in place, so the hash, the hint, and the sealed token keep
+// their data. A database that already uses the current names is untouched.
+func renameDeviceTokenColumns(db *DB) error {
+	renames := []struct{ from, to string }{
+		{"code_hash", "device_token_hash"},
+		{"code_hint", "device_token_hint"},
+		{"code_sealed", "device_token_sealed"},
+	}
+	for _, rename := range renames {
+		fromExists, err := deviceColumnExists(db, rename.from)
+		if err != nil {
+			return err
+		}
+		if !fromExists {
+			continue
+		}
+		toExists, err := deviceColumnExists(db, rename.to)
+		if err != nil {
+			return err
+		}
+		if toExists {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE devices RENAME COLUMN ` + rename.from + ` TO ` + rename.to); err != nil {
+			return fmt.Errorf("migrate: rename devices.%s to %s: %w", rename.from, rename.to, err)
+		}
+	}
+	return nil
+}
+
+// deviceColumnExists reports whether the devices table has the named column.
+func deviceColumnExists(db *DB, column string) (bool, error) {
 	var n int
 	var err error
 	if db.driver == DriverPostgres {
 		err = db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns
-WHERE table_schema = current_schema() AND table_name = 'devices' AND column_name = 'code_sealed'`).Scan(&n)
+WHERE table_schema = current_schema() AND table_name = 'devices' AND column_name = ?`, column).Scan(&n)
 	} else {
-		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name = 'code_sealed'`).Scan(&n)
+		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name = ?`, column).Scan(&n)
 	}
 	if err != nil {
-		return fmt.Errorf("migrate: check sealed token column: %w", err)
+		return false, fmt.Errorf("migrate: check devices.%s: %w", column, err)
 	}
-	if n > 0 {
+	return n > 0, nil
+}
+
+// ensureDeviceSealedColumn adds the sealed copy of a device token to a devices
+// table created before Connect kept one. A fresh database already has it.
+func ensureDeviceSealedColumn(db *DB) error {
+	exists, err := deviceColumnExists(db, "device_token_sealed")
+	if err != nil {
+		return err
+	}
+	if exists {
 		return nil
 	}
-	if _, err := db.Exec(`ALTER TABLE devices ADD COLUMN code_sealed TEXT`); err != nil {
+	if _, err := db.Exec(`ALTER TABLE devices ADD COLUMN device_token_sealed TEXT`); err != nil {
 		return fmt.Errorf("migrate: add sealed token column: %w", err)
 	}
 	return nil

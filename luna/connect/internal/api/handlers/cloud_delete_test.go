@@ -148,7 +148,7 @@ func TestDeleteLunaRefusesTheCurrentIdentityOfALinkedLuna(t *testing.T) {
 	cookie, owner := deleteLunaAccount(t, d, acctH, "delete-linked@b.co")
 	cloudLuna(t, d, owner, "home-luna", "Living room drive")
 	var devID, codeHash string
-	if err := d.DB.QueryRow(`SELECT l.device_id, COALESCE(d.code_hash,'') FROM luna_ids l
+	if err := d.DB.QueryRow(`SELECT l.device_id, COALESCE(d.device_token_hash,'') FROM luna_ids l
 JOIN devices d ON d.id = l.device_id WHERE l.luna_id = 'home-luna'`).Scan(&devID, &codeHash); err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ VALUES ('sl_linked', ?, 'home-luna', 'hash_linked', 1, 2)`, owner); err != nil {
 		}
 	}
 	var storedHash, storedOwner string
-	if err := d.DB.QueryRow(`SELECT COALESCE(code_hash,''), COALESCE(account_id,'') FROM devices WHERE id = ?`, devID).
+	if err := d.DB.QueryRow(`SELECT COALESCE(device_token_hash,''), COALESCE(account_id,'') FROM devices WHERE id = ?`, devID).
 		Scan(&storedHash, &storedOwner); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestDeleteLunaDeletesAnUnlinkedIdentity(t *testing.T) {
 	cloudLuna(t, d, owner, "home-luna", "Living room drive")
 	cloudLuna(t, d, owner, "spare-luna", "Spare drive")
 	var devID, codeHash string
-	if err := d.DB.QueryRow(`SELECT l.device_id, COALESCE(d.code_hash,'') FROM luna_ids l
+	if err := d.DB.QueryRow(`SELECT l.device_id, COALESCE(d.device_token_hash,'') FROM luna_ids l
 JOIN devices d ON d.id = l.device_id WHERE l.luna_id = 'home-luna'`).Scan(&devID, &codeHash); err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ VALUES ('sl_past', ?, 'home-luna', 'hash_past', 1, 2)`, owner); err != nil {
 
 	// The Luna itself stays: only its past backups were deleted, not the device or its token.
 	var storedHash string
-	if err := d.DB.QueryRow(`SELECT COALESCE(code_hash,'') FROM devices WHERE id = ?`, devID).Scan(&storedHash); err != nil {
+	if err := d.DB.QueryRow(`SELECT COALESCE(device_token_hash,'') FROM devices WHERE id = ?`, devID).Scan(&storedHash); err != nil {
 		t.Fatalf("device row was deleted: %v", err)
 	}
 	if storedHash != codeHash {

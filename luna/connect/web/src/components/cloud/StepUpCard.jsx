@@ -5,6 +5,7 @@ import { Button } from "../ui/button.jsx";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card.jsx";
 import { Input } from "../ui/input.jsx";
 import { Label } from "../ui/label.jsx";
+import { InlineError } from "../ui/inline-error.jsx";
 import { startStepUp } from "../../lib/stepUp.js";
 
 /**
@@ -101,9 +102,7 @@ export function StepUpCard({ stepUp }) {
           </form>
         )}
         {error ? (
-          <p role="alert" className="text-sm text-error">
-            {error}
-          </p>
+          <InlineError>{error}</InlineError>
         ) : null}
       </CardContent>
     </Card>

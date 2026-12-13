@@ -3,6 +3,7 @@ import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import { Button } from "../ui/button.jsx";
 import { Lock } from "lucide-react";
 import { Label } from "../ui/label.jsx";
+import { InlineError } from "../ui/inline-error.jsx";
 import { CONNECT_HOST, PHISHING_LINE } from "../../lib/connectHost.js";
 
 /**
@@ -65,7 +66,7 @@ export function UnlockCard({ title = "Your backups are locked", description, onU
         <InlinePill>{CONNECT_HOST}</InlinePill>
         {phishingAfter}
       </p>
-      {error ? <p role="alert" className="text-sm text-error">{error}</p> : null}
+      {error ? <InlineError>{error}</InlineError> : null}
       <Button variant="default" loading={busy} disabled={!words.trim()} onClick={submit}>
         Unlock backups
       </Button>

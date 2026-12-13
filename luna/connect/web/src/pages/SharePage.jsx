@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "../components/ui/button.jsx";
+import { InlineError } from "../components/ui/inline-error.jsx";
 import { UnlockCard } from "../components/cloud/UnlockCard.jsx";
 import { CloudBrowser } from "../components/cloud/CloudBrowser.jsx";
 import { getShareInfo, shareSource } from "../lib/cloudSource.js";
@@ -43,15 +44,13 @@ export default function SharePage() {
   let body;
   if (!token) {
     body = (
-      <p role="alert" className="text-sm text-error">
+      <InlineError>
         This link is not complete. Ask the person who sent it to copy the whole link again.
-      </p>
+      </InlineError>
     );
   } else if (loadError) {
     body = (
-      <p role="alert" className="text-sm text-error">
-        {loadError}
-      </p>
+      <InlineError>{loadError}</InlineError>
     );
   } else if (!info) {
     body = <p className="text-sm text-muted-foreground">Checking the link...</p>;

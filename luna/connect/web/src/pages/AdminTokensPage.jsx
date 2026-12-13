@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { AdminLayout } from "../components/AdminLayout.jsx";
 import { Badge, DeviceTokenStatusBadge } from "../components/ui/badge.jsx";
 import { Button } from "../components/ui/button.jsx";
@@ -6,6 +6,8 @@ import { Input } from "../components/ui/input.jsx";
 import { Label } from "../components/ui/label.jsx";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../components/ui/card.jsx";
 import { PaginationControls } from "../components/ui/pagination.jsx";
+import ConfirmDialog from "../components/ui/confirm-dialog.jsx";
+import { InlineError } from "../components/ui/inline-error.jsx";
 import DeviceTokenReveal from "../components/DeviceTokenReveal.jsx";
 import TokenReveal from "../components/TokenReveal.jsx";
 import { ActionTooltipGroup, Tooltip } from "../components/ui/Tooltip.jsx";
@@ -42,11 +44,17 @@ function kindLabel(kind) {
   return kind || "Unknown";
 }
 
+function rowLabel(row) {
+  return row.device_hostname || row.order_ref || row.device_token_hint || row.id;
+}
+
 export default function AdminTokensPage() {
   const [minted, setMinted] = useState("");
   const [orderRef, setOrderRef] = useState("");
   const [bulkOrderRef, setBulkOrderRef] = useState("");
-  const [error, setError] = useState("");
+  const [mintError, setMintError] = useState("");
+  const [bulkError, setBulkError] = useState("");
+  const [rowError, setRowError] = useState("");
   const [bulkCount, setBulkCount] = useState("100");
   const [bulkTokens, setBulkTokens] = useState([]);
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -57,6 +65,8 @@ export default function AdminTokensPage() {
   const [revokeBusy, setRevokeBusy] = useState("");
   const [purgeBusy, setPurgeBusy] = useState("");
   const [unlinkBusy, setUnlinkBusy] = useState("");
+  const [confirm, setConfirm] = useState(null);
+  const [expandedRow, setExpandedRow] = useState(null);
   const [filter, setFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
@@ -66,6 +76,7 @@ export default function AdminTokensPage() {
 
   const loadTokens = useCallback(async (overrides = {}) => {
     setListError("");
+    setRowError("");
     setListLoading(true);
     const p = overrides.page ?? page;
     const ps = overrides.pageSize ?? pageSize;
@@ -79,7 +90,7 @@ export default function AdminTokensPage() {
       if (f && f !== "all") params.set("status", f);
       if (q) params.set("q", q);
 
-      const data = await adminApi(`/admin/device-codes?${params.toString()}`);
+      const data = await adminApi(`/admin/device-tokens?${params.toString()}`);
       setRows(data.tokens || []);
       setPagination(data.pagination || { total: data.tokens?.length || 0, has_more: false });
     } catch (err) {
@@ -111,54 +122,63 @@ export default function AdminTokensPage() {
     setPage(1);
   };
 
-  const revoke = async (row) => {
-    const label = row.order_ref || row.hint || row.id;
-    if (!window.confirm(`Revoke the unused Luna ${label}? It can no longer be paired after this.`)) return;
-    setRevokeBusy(row.id);
-    setError("");
+  const revoke = (row) => setConfirm({ action: "revoke", row });
+  const unlink = (row) => setConfirm({ action: "unlink", row });
+  const purge = (row) => setConfirm({ action: "purge", row });
+
+  const runConfirmedAction = async () => {
+    if (!confirm) return;
+    const { action, row } = confirm;
+    const setBusy = action === "revoke" ? setRevokeBusy : action === "unlink" ? setUnlinkBusy : setPurgeBusy;
+    const path =
+      action === "revoke"
+        ? `/admin/device-tokens/${encodeURIComponent(row.id)}`
+        : `/admin/device-tokens/${encodeURIComponent(row.id)}/${action}`;
+    const method = action === "revoke" ? "DELETE" : "POST";
+    setBusy(row.id);
+    setRowError("");
     try {
-      await adminApi(`/admin/device-codes/${encodeURIComponent(row.id)}`, { method: "DELETE" });
+      await adminApi(path, { method });
+      setConfirm(null);
       await loadTokens();
     } catch (err) {
-      setError(err.message);
+      setRowError(err.message);
+      setConfirm(null);
     } finally {
-      setRevokeBusy("");
+      setBusy("");
     }
   };
 
-  const unlink = async (row) => {
-    const label = row.device_hostname || row.order_ref || row.hint || row.id;
-    if (!window.confirm(`Disconnect ${label} from ${row.account_email || "its account"}? Remote access stops, the device token stays valid, and the Luna can be paired again.`)) return;
-    setUnlinkBusy(row.id);
-    setError("");
-    try {
-      await adminApi(`/admin/device-codes/${encodeURIComponent(row.id)}/unlink`, { method: "POST" });
-      await loadTokens();
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setUnlinkBusy("");
-    }
-  };
+  const confirmRow = confirm?.row;
+  const confirmConfig =
+    confirm?.action === "revoke"
+      ? {
+          title: `Revoke ${rowLabel(confirmRow)}`,
+          description: "This token can no longer pair a Luna.",
+          confirmLabel: "Revoke token",
+          variant: "danger",
+        }
+      : confirm?.action === "unlink"
+        ? {
+            title: `Disconnect ${rowLabel(confirmRow)}`,
+            description: "Remote access stops. The device token stays valid, so Luna can pair again.",
+            confirmLabel: "Disconnect",
+            variant: "danger",
+          }
+        : confirm?.action === "purge"
+          ? {
+              title: `Purge ${rowLabel(confirmRow)}`,
+              description:
+                confirmRow?.status === "bound"
+                  ? "Remote access stops and the token is deleted. Cloud backups stay in storage."
+                  : "The token is deleted and this Luna can no longer be paired.",
+              confirmLabel: "Purge token",
+              variant: "danger",
+            }
+          : null;
 
-  const purge = async (row) => {
-    const label = row.device_hostname || row.order_ref || row.hint || row.id;
-    const bound = row.status === "bound";
-    const msg = bound
-      ? `Purge ${label}? This disconnects the Luna, stops remote access, and deletes it. Cloud backups stay in storage.`
-      : `Purge ${label}? This deletes the device token permanently, and this Luna can no longer be paired.`;
-    if (!window.confirm(msg)) return;
-    setPurgeBusy(row.id);
-    setError("");
-    try {
-      await adminApi(`/admin/device-codes/${encodeURIComponent(row.id)}/purge`, { method: "POST" });
-      await loadTokens();
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setPurgeBusy("");
-    }
-  };
+  const parsedBulkCount = Number.parseInt(bulkCount, 10);
+  const bulkTokenCount = Number.isFinite(parsedBulkCount) && parsedBulkCount > 0 ? parsedBulkCount : 0;
 
   return (
     <AdminLayout>
@@ -170,7 +190,7 @@ export default function AdminTokensPage() {
       <Card className="mb-6">
         <CardHeader>
           <CardTitle>Single device token</CardTitle>
-          <CardDescription>Create one for a retail box or support. Every new token is saved, so find a Luna by its order reference or hint, then show the token with your password.</CardDescription>
+          <CardDescription>Every token is saved; find a Luna by its order reference, then show the token with your password.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="max-w-xs">
@@ -185,10 +205,10 @@ export default function AdminTokensPage() {
           <Button
             loading={singleBusy}
             onClick={async () => {
-              setError("");
+              setMintError("");
               setSingleBusy(true);
               try {
-                const data = await adminApi("/admin/device-codes", {
+                const data = await adminApi("/admin/device-tokens", {
                   method: "POST",
                   body: JSON.stringify(orderRef.trim() ? { order_ref: orderRef.trim() } : {}),
                   cache: "no-store",
@@ -199,14 +219,15 @@ export default function AdminTokensPage() {
                 setMinted(data.device_token);
                 await loadTokens();
               } catch (err) {
-                setError(err.message);
+                setMintError(err.message);
               } finally {
                 setSingleBusy(false);
               }
             }}
           >
-            New token
+            Create device token
           </Button>
+          {mintError ? <InlineError>{mintError}</InlineError> : null}
           {minted ? <TokenReveal token={minted} /> : null}
         </CardContent>
       </Card>
@@ -215,7 +236,7 @@ export default function AdminTokensPage() {
         <CardHeader>
           <CardTitle>Bulk factory tokens</CardTitle>
           <CardDescription>
-            Create up to 500 for the installer USB. Each TOKENS line is one device token; the file is shown once, and every token stays in the list below.
+            Create up to 500 for the installer USB; every token stays in the list below.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -244,11 +265,11 @@ export default function AdminTokensPage() {
             <Button
               loading={bulkBusy}
               onClick={async () => {
-                setError("");
+                setBulkError("");
                 setBulkBusy(true);
                 try {
                   const n = Number.parseInt(bulkCount, 10);
-                  const data = await adminApi("/admin/device-codes/bulk", {
+                  const data = await adminApi("/admin/device-tokens/bulk", {
                     method: "POST",
                     body: JSON.stringify(bulkOrderRef.trim() ? { count: n, order_ref: bulkOrderRef.trim() } : { count: n }),
                     cache: "no-store",
@@ -256,13 +277,13 @@ export default function AdminTokensPage() {
                   setBulkTokens(data.tokens || []);
                   await loadTokens();
                 } catch (err) {
-                  setError(err.message);
+                  setBulkError(err.message);
                 } finally {
                   setBulkBusy(false);
                 }
               }}
             >
-              Create list
+              {bulkTokenCount > 0 ? `Create ${bulkTokenCount} device tokens` : "Create device tokens"}
             </Button>
             <Button
               variant="secondary"
@@ -272,10 +293,11 @@ export default function AdminTokensPage() {
               Download TOKENS
             </Button>
           </div>
+          {bulkError ? <InlineError>{bulkError}</InlineError> : null}
           {bulkTokens.length > 0 && (
             <div className="rounded-large-element border border-border bg-background p-4">
               <p className="font-mono text-sm text-muted-foreground mb-2">
-                {bulkTokens.length} Lunas · file name TOKENS
+                {bulkTokens.length} device token{bulkTokens.length === 1 ? "" : "s"}
               </p>
               <pre className="font-mono text-sm max-h-64 overflow-auto whitespace-pre-wrap break-all">
                 {bulkTokens.join("\n")}
@@ -294,24 +316,31 @@ export default function AdminTokensPage() {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap gap-2">
-              {[
-                { id: "all", label: "All" },
-                { id: "unbound", label: "Unused" },
-                { id: "pairing", label: "Pairing" },
-                { id: "bound", label: "In use" },
-                { id: "revoked", label: "Revoked" },
-              ].map((f) => (
-                <Button
-                  key={f.id}
-                  size="sm"
-                  variant={filter === f.id ? "default" : "outline"}
-                  onClick={() => handleFilterChange(f.id)}
-                >
-                  {f.label}
-                </Button>
-              ))}
-              <Button size="sm" variant="ghost" onClick={() => loadTokens()}>
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="group"
+                aria-label="Filter device tokens"
+                className="inline-flex flex-wrap items-center gap-1 rounded-pill border border-border p-1"
+              >
+                {[
+                  { id: "all", label: "All" },
+                  { id: "unbound", label: "Unused" },
+                  { id: "pairing", label: "Pairing" },
+                  { id: "bound", label: "In use" },
+                  { id: "revoked", label: "Revoked" },
+                ].map((f) => (
+                  <Button
+                    key={f.id}
+                    size="sm"
+                    variant={filter === f.id ? "default" : "ghost"}
+                    aria-pressed={filter === f.id}
+                    onClick={() => handleFilterChange(f.id)}
+                  >
+                    {f.label}
+                  </Button>
+                ))}
+              </div>
+              <Button size="sm" variant="outline" onClick={() => loadTokens()}>
                 Refresh
               </Button>
             </div>
@@ -345,102 +374,146 @@ export default function AdminTokensPage() {
           </div>
 
           {listLoading ? (
-            <p className="font-mono text-sm text-muted-foreground animate-pulse">Loading device tokens…</p>
+            <p className="text-sm text-muted-foreground">Loading device tokens…</p>
           ) : listError ? (
-            <p className="text-sm text-error">{listError}</p>
+            <InlineError>{listError}</InlineError>
           ) : rows.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               {appliedQuery ? "No device tokens match your search." : "No device tokens in this filter."}
             </p>
           ) : (
-            <div className="overflow-x-auto rounded-large-element border border-border">
-              <table className="w-full min-w-[60rem] text-sm">
-                <thead className="bg-card border-b border-border">
-                  <tr className="text-left font-mono text-xs text-muted-foreground">
-                    <th className="px-3 py-2">Order reference</th>
-                    <th className="px-3 py-2">Device token</th>
-                    <th className="px-3 py-2 whitespace-nowrap">Kind</th>
-                    <th className="px-3 py-2 whitespace-nowrap">Status</th>
-                    <th className="px-3 py-2">Account</th>
-                    <th className="px-3 py-2">Address</th>
-                    <th className="px-3 py-2 whitespace-nowrap">Created</th>
-                    <th className="px-3 py-2" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((r) => (
-                    <tr key={r.id} className="border-b border-border last:border-0 align-middle">
-                      <td className="px-3 py-2">
-                        <span className="font-mono break-all">{r.order_ref || "None"}</span>
-                      </td>
-                      <td className="px-3 py-2">
-                        <DeviceTokenReveal
-                          deviceId={r.id}
-                          hint={r.hint}
-                          canReveal={r.can_reveal !== false}
-                        />
-                      </td>
-                      <td className="px-3 py-2 whitespace-nowrap">
-                        <Badge variant="outline">{kindLabel(r.kind)}</Badge>
-                      </td>
-                      <td className="px-3 py-2 whitespace-nowrap">
-                        <DeviceTokenStatusBadge status={r.status} />
-                      </td>
-                      <td className="px-3 py-2 font-mono break-all max-w-[14rem]">
-                        {r.account_email || "None"}
-                      </td>
-                      <td className="px-3 py-2 font-mono break-all max-w-[14rem]">
-                        {r.device_hostname || "None"}
-                      </td>
-                      <td className="px-3 py-2 whitespace-nowrap">{formatWhen(r.created_at)}</td>
-                      <td className="px-3 py-2 whitespace-nowrap">
-                        <div className="flex items-center justify-end gap-1">
-                          <ActionTooltipGroup>
-                            {r.can_revoke && (
-                              <Tooltip content="Revoke">
-                                <Button
-                                  size="icon-sm"
-                                  variant="ghost"
-                                  loading={revokeBusy === r.id}
-                                  onClick={() => revoke(r)}
-                                  aria-label={`Revoke ${r.order_ref || r.hint || r.id}`}
-                                >
-                                  <Ban className="h-4 w-4" aria-hidden="true" />
-                                </Button>
-                              </Tooltip>
-                            )}
-                            {r.status === "bound" && (
-                              <Tooltip content="Disconnect">
-                                <Button
-                                  size="icon-sm"
-                                  variant="ghost"
-                                  loading={unlinkBusy === r.id}
-                                  onClick={() => unlink(r)}
-                                  aria-label={`Disconnect ${r.device_hostname || r.order_ref || r.hint || r.id}`}
-                                >
-                                  <Unplug className="h-4 w-4" aria-hidden="true" />
-                                </Button>
-                              </Tooltip>
-                            )}
-                            <Tooltip content="Purge">
-                              <Button
-                                size="icon-sm"
-                                variant="destructive"
-                                loading={purgeBusy === r.id}
-                                onClick={() => purge(r)}
-                                aria-label={`Purge ${r.device_hostname || r.order_ref || r.hint || r.id}`}
-                              >
-                                <Trash2 className="h-4 w-4" aria-hidden="true" />
-                              </Button>
-                            </Tooltip>
-                          </ActionTooltipGroup>
-                        </div>
-                      </td>
+            <>
+              {rowError ? <InlineError>{rowError}</InlineError> : null}
+              <div className="overflow-x-auto rounded-large-element border border-border">
+                <table className="w-full min-w-[60rem] text-sm">
+                  <thead className="bg-card border-b border-border">
+                    <tr className="text-left font-mono text-xs text-muted-foreground">
+                      <th className="px-3 py-2">Order reference</th>
+                      <th className="px-3 py-2">Device token</th>
+                      <th className="px-3 py-2 whitespace-nowrap">Kind</th>
+                      <th className="px-3 py-2 whitespace-nowrap">Status</th>
+                      <th className="px-3 py-2">Account</th>
+                      <th className="px-3 py-2">Address</th>
+                      <th className="px-3 py-2 whitespace-nowrap">Created</th>
+                      <th className="px-3 py-2">
+                        <span className="sr-only">Actions</span>
+                      </th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {rows.map((r) => (
+                      <Fragment key={r.id}>
+                        <tr className="border-b border-border align-middle">
+                          <td className="px-3 py-2">
+                            {r.order_ref ? (
+                              <span className="font-mono break-all">{r.order_ref}</span>
+                            ) : (
+                              <span className="text-muted-foreground">Not set</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {r.device_token_hint ? (
+                                <span className="text-xs text-muted-foreground">Device token hint</span>
+                              ) : null}
+                              <span className={r.device_token_hint ? "font-mono text-sm" : "text-muted-foreground"}>
+                                {r.device_token_hint || "Not set"}
+                              </span>
+                              {r.can_reveal !== false ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  aria-expanded={expandedRow === r.id}
+                                  onClick={() => setExpandedRow(expandedRow === r.id ? null : r.id)}
+                                >
+                                  {expandedRow === r.id ? "Hide token" : "Show token"}
+                                </Button>
+                              ) : null}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            <Badge variant="outline">{kindLabel(r.kind)}</Badge>
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            <DeviceTokenStatusBadge status={r.status} />
+                          </td>
+                          <td className="px-3 py-2 max-w-[14rem]">
+                            {r.account_email ? (
+                              <span className="font-mono break-all">{r.account_email}</span>
+                            ) : (
+                              <span className="text-muted-foreground">Not set</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 max-w-[14rem]">
+                            {r.device_hostname ? (
+                              <span className="font-mono break-all">{r.device_hostname}</span>
+                            ) : (
+                              <span className="text-muted-foreground">Not set</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap">{formatWhen(r.created_at)}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            <div className="flex items-center justify-end gap-1">
+                              <ActionTooltipGroup>
+                                {r.can_revoke && (
+                                  <Tooltip content="Revoke">
+                                    <Button
+                                      size="icon-sm"
+                                      variant="ghost"
+                                      loading={revokeBusy === r.id}
+                                      onClick={() => revoke(r)}
+                                      aria-label={`Revoke ${rowLabel(r)}`}
+                                    >
+                                      <Ban className="h-4 w-4" aria-hidden="true" />
+                                    </Button>
+                                  </Tooltip>
+                                )}
+                                {r.status === "bound" && (
+                                  <Tooltip content="Disconnect">
+                                    <Button
+                                      size="icon-sm"
+                                      variant="ghost"
+                                      loading={unlinkBusy === r.id}
+                                      onClick={() => unlink(r)}
+                                      aria-label={`Disconnect ${rowLabel(r)}`}
+                                    >
+                                      <Unplug className="h-4 w-4" aria-hidden="true" />
+                                    </Button>
+                                  </Tooltip>
+                                )}
+                                <Tooltip content="Purge">
+                                  <Button
+                                    size="icon-sm"
+                                    variant="destructive"
+                                    loading={purgeBusy === r.id}
+                                    onClick={() => purge(r)}
+                                    aria-label={`Purge ${rowLabel(r)}`}
+                                  >
+                                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                                  </Button>
+                                </Tooltip>
+                              </ActionTooltipGroup>
+                            </div>
+                          </td>
+                        </tr>
+                        {expandedRow === r.id ? (
+                          <tr className="border-b border-border bg-muted/30">
+                            <td colSpan={8} className="px-3 py-3">
+                              <DeviceTokenReveal
+                                deviceId={r.id}
+                                hint={r.device_token_hint}
+                                canReveal={r.can_reveal !== false}
+                              />
+                            </td>
+                          </tr>
+                        ) : null}
+                      </Fragment>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
 
           {!listError && (
@@ -462,7 +535,16 @@ export default function AdminTokensPage() {
         </CardContent>
       </Card>
 
-      {error && <p className="mt-4 text-sm text-error">{error}</p>}
+      <ConfirmDialog
+        open={Boolean(confirm)}
+        title={confirmConfig?.title || "Confirm"}
+        description={confirmConfig?.description}
+        confirmLabel={confirmConfig?.confirmLabel || "Confirm"}
+        variant={confirmConfig?.variant === "danger" ? "danger" : "default"}
+        loading={Boolean(revokeBusy || unlinkBusy || purgeBusy)}
+        onCancel={() => setConfirm(null)}
+        onConfirm={runConfirmedAction}
+      />
     </AdminLayout>
   );
 }

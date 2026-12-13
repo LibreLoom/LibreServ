@@ -32,13 +32,18 @@ function mount() {
   );
 }
 
+/** True when `first` sits before `second` in the document. */
+function comesBefore(first, second) {
+  return Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+}
+
 function boundDevice(overrides = {}) {
   return {
     id: "dev_1",
     state: "bound",
     hostname: "photos.luna.servers.libreloom.org",
     online: true,
-    code_hint: "…1PZH",
+    device_token_hint: "…1PZH",
     can_reveal_device_token: true,
     ...overrides,
   };
@@ -55,16 +60,61 @@ describe("LunaPage one Luna", () => {
     mount();
     expect(await screen.findByRole("heading", { name: "Lunas" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Lunas" })).toBeTruthy();
-    expect(await screen.findByText(/No Luna paired yet/i)).toBeTruthy();
-    expect(screen.getByRole("heading", { name: /My Luna/i })).toBeTruthy();
+    expect(await screen.findByText("No Lunas yet")).toBeTruthy();
+    expect(screen.getByText("Pair a Luna with its device token, or set up one you installed yourself.")).toBeTruthy();
     expect(screen.getByRole("link", { name: /Start setup/i }).getAttribute("href")).toBe("/onboarding");
     expect(screen.getByRole("link", { name: /I installed Luna myself/i }).getAttribute("href")).toBe(
       "/diyonboarding",
     );
+    expect(screen.queryByText(/My Luna/i)).toBeNull();
+    expect(screen.queryByText(/No Luna paired yet/i)).toBeNull();
+    expect(screen.queryByText(/Signed in as/i)).toBeNull();
+    expect(screen.queryByTestId("luna-device-loading")).toBeNull();
+    expect(screen.queryByTestId("luna-device-error")).toBeNull();
+    expect(screen.queryByTestId("device-tokens")).toBeNull();
     expect(screen.queryByTestId("add-a-luna")).toBeNull();
     expect(screen.queryByRole("button", { name: /Get a new device token/i })).toBeNull();
     expect(screen.queryByText(/Your Lunas/i)).toBeNull();
     expect(screen.queryByText(/Connect another Luna/i)).toBeNull();
+  });
+
+  it("gives loading, a failed read, and an empty account their own cards", async () => {
+    let resolveDevices;
+    api.mockImplementation((path) => {
+      if (path === "/api/v1/account/devices") {
+        return new Promise((resolve) => {
+          resolveDevices = resolve;
+        });
+      }
+      return Promise.resolve({});
+    });
+    mount();
+
+    expect(await screen.findByTestId("luna-device-loading")).toBeTruthy();
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(screen.getByText("Loading…")).not.toHaveClass("animate-pulse");
+
+    await act(async () => {
+      resolveDevices({ devices: [] });
+    });
+    expect(await screen.findByTestId("luna-device-empty")).toBeTruthy();
+    expect(screen.queryByTestId("luna-device-loading")).toBeNull();
+  });
+
+  it("shows only the error and Try again when the account cannot be read", async () => {
+    api.mockImplementation(async (path) => {
+      if (path === "/api/v1/account/devices") throw new Error("Luna Connect could not read this account's Lunas. Try again.");
+      return {};
+    });
+    mount();
+
+    const card = await screen.findByTestId("luna-device-error");
+    expect(within(card).getByRole("alert")).toHaveTextContent("Luna Connect could not read this account's Lunas.");
+    expect(within(card).getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(screen.queryByTestId("luna-device-empty")).toBeNull();
+    expect(screen.queryByRole("link", { name: /Start setup/i })).toBeNull();
+    expect(screen.queryByRole("link", { name: /I installed Luna myself/i })).toBeNull();
+    expect(screen.queryByTestId("device-tokens")).toBeNull();
   });
 
   it("shows a resume banner when onboarding is incomplete", async () => {
@@ -79,7 +129,7 @@ describe("LunaPage one Luna", () => {
     expect(screen.getByRole("link", { name: /Resume setup/i }).getAttribute("href")).toBe("/diyonboarding");
   });
 
-  it("shows one card per bound Luna, plus an Add a Luna section", async () => {
+  it("shows one card per bound Luna, plus account-level tokens and an Add a Luna section", async () => {
     api.mockResolvedValue({
       devices: [
         boundDevice(),
@@ -98,7 +148,18 @@ describe("LunaPage one Luna", () => {
     expect(screen.getByRole("link", { name: "Set up another Luna" }).getAttribute("href")).toBe("/onboarding?add=1");
     expect(screen.getByRole("link", { name: "Add a Luna I installed myself" }).getAttribute("href")).toBe("/diyonboarding?add=1");
     expect(screen.getAllByRole("button", { name: /^Disconnect$/ })).toHaveLength(2);
-    expect(screen.getAllByRole("button", { name: /Show token/i })).toHaveLength(2);
+
+    // Showing a token is an account-level action, never a block in every card.
+    for (const card of screen.getAllByTestId("luna-device-card")) {
+      expect(within(card).queryByTestId("device-token-reveal")).toBeNull();
+    }
+    const tokens = screen.getByTestId("device-tokens");
+    expect(within(tokens).getByRole("heading", { name: "Device tokens" })).toBeTruthy();
+    expect(within(tokens).getAllByTestId("luna-device-token")).toHaveLength(2);
+    expect(within(tokens).getAllByRole("button", { name: /Show token/i })).toHaveLength(2);
+    // Tokens sit after the Luna cards and before Add a Luna.
+    expect(comesBefore(screen.getAllByTestId("luna-device-card")[1], tokens)).toBe(true);
+    expect(comesBefore(tokens, screen.getByTestId("add-a-luna"))).toBe(true);
   });
 
   it("disconnecting one Luna removes only that card", async () => {
@@ -118,7 +179,7 @@ describe("LunaPage one Luna", () => {
     const firstCard = (await screen.findAllByTestId("luna-device-card"))[0];
     fireEvent.click(within(firstCard).getByRole("button", { name: /^Disconnect$/ }));
     const confirm = within(firstCard).getByTestId("luna-disconnect-confirm");
-    expect(within(confirm).getByText(/disconnects this Luna from your account/i)).toBeTruthy();
+    expect(within(confirm).getByText(/disconnects photos from your account/i)).toBeTruthy();
     fireEvent.click(within(confirm).getByRole("button", { name: /^Disconnect$/ }));
 
     await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/devices/dev_1", { method: "DELETE" }));
@@ -151,6 +212,8 @@ describe("LunaPage one Luna", () => {
     expect(screen.getByRole("link", { name: /Resume setup/i }).getAttribute("href")).toBe(
       "/onboarding?add=1&resume_device=dev_1",
     );
+    // One resume action, not a second "Finish setup" link in the address block.
+    expect(screen.queryByRole("link", { name: "Finish setup" })).toBeNull();
   });
 
   it("resets only this Luna's tunnel link after inline confirmation", async () => {
@@ -161,9 +224,14 @@ describe("LunaPage one Luna", () => {
     });
     mount();
     const card = await screen.findByTestId("luna-device-card");
-    fireEvent.click(within(card).getByRole("button", { name: "Reset tunnel link" }));
+    const toolbar = within(card).getByTestId("luna-device-toolbar");
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Reset tunnel link" }));
     const confirm = within(card).getByTestId("luna-reset-tunnel-confirm");
-    expect(within(confirm).getByText(/new tunnel link/i)).toBeTruthy();
+    // The trigger stays mounted while its confirm is open.
+    const trigger = within(toolbar).getByRole("button", { name: "Reset tunnel link" });
+    expect(trigger).toBeDisabled();
+    expect(within(confirm).getByText(/gets a new tunnel link/i)).toBeTruthy();
+    expect(within(confirm).getByText(/within about 5 minutes/i)).toBeTruthy();
     fireEvent.click(within(confirm).getByRole("button", { name: "Reset tunnel link" }));
     await waitFor(() => expect(api).toHaveBeenCalledWith(
       "/api/v1/devices/dev_1/regenerate-tunnel",
@@ -287,8 +355,8 @@ describe("LunaPage one Luna", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/password is wrong/i);
-    expect(alert.querySelector("p")).toHaveClass("text-foreground");
-    expect(alert.querySelector("p")).not.toHaveClass("text-error");
+    expect(alert).toHaveClass("text-foreground");
+    expect(alert).not.toHaveClass("text-error");
     expect(screen.getByText("Reconnect required")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "photos.luna.servers.libreloom.org" })).toBeNull();
   });
@@ -313,7 +381,9 @@ describe("LunaPage one Luna", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Show token" }));
     const section = screen.getByTestId("luna-device-token");
-    expect(within(section).getByText("Enter your Luna Connect account password to show this token.")).toBeTruthy();
+    expect(within(section).getByText("Device token hint")).toBeTruthy();
+    expect(within(section).getByText("…1PZH")).toBeTruthy();
+    expect(within(section).getByLabelText("Luna Connect password")).toBeTruthy();
     fireEvent.change(within(section).getByLabelText("Luna Connect password"), { target: { value: "wrong" } });
     fireEvent.click(within(section).getByRole("button", { name: "Show token" }));
     expect(await within(section).findByRole("alert")).toHaveTextContent("That password is wrong. The device token was not shown.");
@@ -341,7 +411,10 @@ describe("LunaPage one Luna", () => {
     const section = await screen.findByTestId("luna-device-token");
     expect(within(section).getByText("Device token hint")).toBeTruthy();
     expect(within(section).getByText("…1PZH")).toBeTruthy();
-    expect(within(section).getByText(/Only a hint was saved here/)).toBeTruthy();
+    // Recovery lives in this row, not in the value slot.
+    expect(section).toHaveTextContent("The full token is on Luna in");
+    expect(section).toHaveTextContent("Settings");
+    expect(section).toHaveTextContent("Device token");
     expect(within(section).queryByRole("button", { name: /Show token/i })).toBeNull();
     expect(api.mock.calls.some(([path]) => String(path).includes("/reveal"))).toBe(false);
   });
@@ -356,8 +429,9 @@ describe("LunaPage one Luna", () => {
 
     fireEvent.click(within(await screen.findByTestId("luna-device-toolbar")).getByRole("button", { name: /Disconnect/i }));
     const confirm = screen.getByTestId("luna-disconnect-confirm");
-    expect(within(confirm).getByText(/pair it again later/i)).toBeTruthy();
-    expect(within(confirm).getByText(/device token/i)).toBeTruthy();
+    expect(within(confirm).getByText(
+      "This disconnects photos from your account. You can pair it again with its device token.",
+    )).toBeTruthy();
     expect(api.mock.calls.some(([path]) => String(path).includes("/code"))).toBe(false);
     fireEvent.click(within(confirm).getByRole("button", { name: /Disconnect/i }));
 
@@ -365,7 +439,7 @@ describe("LunaPage one Luna", () => {
     expect(refreshMe).toHaveBeenCalled();
   });
 
-  it("offers to cancel billing when disconnecting a paying account", async () => {
+  it("keeps payment on when a paying account disconnects with the box unchecked", async () => {
     authState.me = { ...authState.me, has_card: true };
     api.mockImplementation(async (path, opts) => {
       if (path === "/api/v1/account/devices") return { devices: [boundDevice({ online: false })] };
@@ -376,9 +450,33 @@ describe("LunaPage one Luna", () => {
 
     fireEvent.click(within(await screen.findByTestId("luna-device-toolbar")).getByRole("button", { name: /Disconnect/i }));
     const confirm = screen.getByTestId("luna-disconnect-confirm");
-    expect(within(confirm).getByText(/deletes this Luna's cloud backups right away/i)).toBeTruthy();
-    expect(within(confirm).getByRole("button", { name: "Disconnect and keep backups" })).toBeTruthy();
-    fireEvent.click(within(confirm).getByRole("button", { name: "Disconnect and turn off payment" }));
+    expect(within(confirm).getByText("Disconnecting photos keeps its cloud backups and payment on.")).toBeTruthy();
+    const box = within(confirm).getByRole("checkbox", {
+      name: /Also turn off payment and delete this Luna's cloud copies/i,
+    });
+    expect(box).not.toBeChecked();
+    // One destructive button, not two.
+    expect(within(confirm).getAllByRole("button", { name: /^Disconnect$/ })).toHaveLength(1);
+    fireEvent.click(within(confirm).getByRole("button", { name: /^Disconnect$/ }));
+
+    await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/devices/dev_1", { method: "DELETE" }));
+  });
+
+  it("turns off payment and deletes cloud copies when the checkbox is ticked", async () => {
+    authState.me = { ...authState.me, has_card: true };
+    api.mockImplementation(async (path, opts) => {
+      if (path === "/api/v1/account/devices") return { devices: [boundDevice({ online: false })] };
+      if (path === "/api/v1/devices/dev_1" && opts?.method === "DELETE") return { ok: true };
+      return {};
+    });
+    mount();
+
+    fireEvent.click(within(await screen.findByTestId("luna-device-toolbar")).getByRole("button", { name: /Disconnect/i }));
+    const confirm = screen.getByTestId("luna-disconnect-confirm");
+    fireEvent.click(within(confirm).getByRole("checkbox", {
+      name: /Also turn off payment and delete this Luna's cloud copies/i,
+    }));
+    fireEvent.click(within(confirm).getByRole("button", { name: /^Disconnect$/ }));
 
     await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/devices/dev_1", {
       method: "DELETE",
@@ -401,7 +499,7 @@ describe("LunaPage one Luna", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/could not disconnect this Luna/i);
-    expect(alert.querySelector("p")).toHaveClass("text-foreground");
+    expect(alert).toHaveClass("text-foreground");
     expect(confirm).toBeInTheDocument();
   });
 
@@ -444,7 +542,7 @@ describe("LunaPage one Luna", () => {
     fireEvent.click(save);
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toMatch(/already taken/i);
-    expect(alert.querySelector("p")).toHaveClass("text-foreground");
+    expect(alert).toHaveClass("text-foreground");
   });
 
   it("hides Past Lunas when every identity is still linked", async () => {
@@ -490,10 +588,9 @@ describe("LunaPage one Luna", () => {
     const section = await screen.findByTestId("past-lunas");
     const toggle = within(section).getByRole("button", { name: /Past Lunas/ });
     expect(within(section).getByText("3")).toBeTruthy();
-    expect(section).toHaveTextContent(
-      "Lunas that are no longer linked to this account. Their cloud backups stay only while payment for that Luna is on.",
-    );
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    // The description belongs inside the collapsed body.
+    expect(within(section).getByText(/Lunas that are no longer linked/)).not.toBeVisible();
     // The body always exists for aria-controls; hidden rows stay out of the accessibility tree.
     expect(toggle.getAttribute("aria-controls")).toBeTruthy();
     expect(document.getElementById(toggle.getAttribute("aria-controls"))).toBeTruthy();
@@ -502,6 +599,7 @@ describe("LunaPage one Luna", () => {
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(within(section).getByText(/Lunas that are no longer linked/)).toBeVisible();
     expect(within(section).getByText("Old box")).toBeVisible();
     expect(within(section).getByText("Attic box")).toBeVisible();
     expect(within(section).getByText("Luna")).toBeVisible();
@@ -594,12 +692,16 @@ describe("LunaPage one Luna", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Pair this Luna again" }));
     const form = screen.getByTestId("luna-reopen-form");
-    expect(within(form).getByText(
-      "Use this if Luna lost its connection, for example after a restore from backup. It keeps its name and address.",
-    )).toBeTruthy();
-    expect(within(form).getByText("Enter your Luna Connect account password to pair this Luna again.")).toBeTruthy();
+    expect(within(form).getByText("Enter your Luna Connect password to pair this Luna again.")).toBeTruthy();
+    // The after-a-restore reason is one step in, not a second paragraph.
+    expect(within(form).queryByText(/restore from backup/i)).toBeNull();
+    fireEvent.click(within(form).getByRole("button", { name: "More about this" }));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(/restore from backup/i);
     expect(within(form).getByRole("button", { name: "Pair this Luna again" })).toBeDisabled();
-    expect(within(screen.getByTestId("luna-device-toolbar")).queryByRole("button", { name: "Pair this Luna again" })).toBeNull();
+    // The trigger stays mounted and is disabled in place.
+    expect(
+      within(screen.getByTestId("luna-device-toolbar")).getByRole("button", { name: "Pair this Luna again" }),
+    ).toBeDisabled();
   });
 
   it("does not reopen pairing without a password", async () => {
@@ -749,7 +851,7 @@ describe("LunaPage one Luna", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("That password is wrong. Pairing was not reopened.");
-    expect(alert.querySelector("p")).toHaveClass("text-foreground");
+    expect(alert).toHaveClass("text-foreground");
     expect(screen.getByTestId("luna-reopen-form")).toBeTruthy();
     expect(screen.queryByText(/Pairing reopened/)).toBeNull();
   });
@@ -802,6 +904,11 @@ describe("LunaPage one Luna", () => {
     mount();
 
     expect(await screen.findByText("Online")).toBeTruthy();
+    // The dot carries the state color; the label stays in the foreground color.
+    const status = screen.getByTestId("luna-device-status");
+    expect(status.querySelector(".bg-success")).toBeTruthy();
+    expect(status).not.toHaveClass("text-success");
+    expect(screen.getByText("Online")).not.toHaveClass("text-success");
     expect(screen.getByText(/This Luna is connected to your account/i)).toBeTruthy();
     expect(screen.queryByText("Waiting to reconnect")).toBeNull();
     expect(screen.queryByText("Luna has not reconnected yet. Pair it again when Luna is ready.")).toBeNull();

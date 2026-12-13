@@ -5,6 +5,8 @@ import { Button } from "../components/ui/button.jsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card.jsx";
 import { Input } from "../components/ui/input.jsx";
 import { PaginationControls } from "../components/ui/pagination.jsx";
+import ConfirmDialog from "../components/ui/confirm-dialog.jsx";
+import { InlineError } from "../components/ui/inline-error.jsx";
 import DeviceTokenReveal from "../components/DeviceTokenReveal.jsx";
 import { adminApi } from "../context/AdminAuthContext.jsx";
 import { ChevronDown, ChevronUp, ExternalLink, RefreshCw, Search, Shield, Trash2, Users, Wallet, X } from "lucide-react";
@@ -22,6 +24,11 @@ function dollars(cents) {
   return `$${(Number(cents || 0) / 100).toFixed(2)}`;
 }
 
+function ValueOrNotSet({ value, className = "" }) {
+  if (!value) return <span className="text-muted-foreground">Not set</span>;
+  return <span className={className}>{value}</span>;
+}
+
 /** Lunas a credit can belong to, from the account detail when it carries entries. */
 function creditLunaOptions(detail) {
   const options = [];
@@ -36,7 +43,7 @@ function creditLunaOptions(detail) {
   }
   if (!options.length) {
     for (const device of detail?.devices || []) {
-      add(device?.entry_id, device?.device_hostname || device?.subdomain || device?.hint || device?.id);
+      add(device?.entry_id, device?.device_hostname || device?.subdomain || device?.device_token_hint || device?.id);
     }
   }
   return options;
@@ -115,7 +122,7 @@ function CreditSection({ accountId, accountEmail = "", credits, loadError = "", 
       <p className="text-sm text-muted-foreground mb-3">
         Stripe takes credit off this Luna&apos;s cloud backup bills, before tax. Unused credit carries over to the next month.
       </p>
-      {loadError && <p className="text-sm text-error mb-3">{loadError}</p>}
+      {loadError && <InlineError className="mb-3">{loadError}</InlineError>}
       <dl className="space-y-2 text-sm">
         <div className="flex justify-between gap-4">
           <dt className="text-muted-foreground">
@@ -182,7 +189,7 @@ function CreditSection({ accountId, accountEmail = "", credits, loadError = "", 
               {reason.trim() ? <> for this reason: {reason.trim()}</> : null}?
             </p>
             <div className="flex flex-wrap gap-2">
-              <Button type="submit" variant="destructive" loading={busy}>
+              <Button type="submit" loading={busy}>
                 Add {dollars(centsPreview > 0 ? centsPreview : 0)} credit to {selectedLabel}
               </Button>
               <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirmCredit(false)}>
@@ -191,7 +198,7 @@ function CreditSection({ accountId, accountEmail = "", credits, loadError = "", 
             </div>
           </div>
         ) : null}
-        {error && <p className="text-sm text-error">{error}</p>}
+        {error && <InlineError>{error}</InlineError>}
       </form>
 
       {!showingPrimaryHistory ? (
@@ -253,6 +260,7 @@ function LinkedLunaRow({ device, onRefresh }) {
   const [subdomain, setSubdomain] = useState(device.subdomain || "");
   const [domainBusy, setDomainBusy] = useState(false);
   const [regenBusy, setRegenBusy] = useState(false);
+  const [confirmRegen, setConfirmRegen] = useState(false);
   const [actionMsg, setActionMsg] = useState("");
 
   useEffect(() => {
@@ -283,18 +291,15 @@ function LinkedLunaRow({ device, onRefresh }) {
     }
   };
 
-  const regenerateTunnel = async () => {
-    const host = device.device_hostname || "this Luna";
-    const msg =
-      `Create a new secure connection for ${host}? ` +
-      "Remote access stops until Luna picks it up, within about 5 minutes. The public address stays the same.";
-    if (!window.confirm(msg)) return;
+  const regenerateTunnel = () => setConfirmRegen(true);
+
+  const runRegenerate = async () => {
     setRegenBusy(true);
     setActionMsg("");
     setDetailError("");
     try {
       await adminApi(`/admin/devices/${encodeURIComponent(device.id)}/regenerate-tunnel`, { method: "POST" });
-      setActionMsg("New secure connection created. Luna picks it up within about 5 minutes.");
+      setActionMsg("Luna picks up the new connection within about 5 minutes.");
       setDetail(null);
       if (expanded) await loadDetail();
       onRefresh();
@@ -302,6 +307,7 @@ function LinkedLunaRow({ device, onRefresh }) {
       setDetailError(err.message);
     } finally {
       setRegenBusy(false);
+      setConfirmRegen(false);
     }
   };
 
@@ -348,7 +354,7 @@ function LinkedLunaRow({ device, onRefresh }) {
               <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
             </a>
           ) : (
-            <span className="font-mono truncate">{device.hint || device.id}</span>
+            <span className="font-mono truncate">{device.device_token_hint || device.id}</span>
           )}
           <p className="text-xs text-muted-foreground mt-1">
             {kindLabel(device.kind)}
@@ -367,7 +373,7 @@ function LinkedLunaRow({ device, onRefresh }) {
       <div className="flex flex-wrap gap-2">
         <Button variant="outline" size="sm" onClick={toggleView}>
           {expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-          {expanded ? "Hide details" : "View"}
+          {expanded ? "Hide details" : "Details"}
         </Button>
         {device.subdomain && (
           <Button variant="outline" size="sm" loading={regenBusy} onClick={regenerateTunnel}>
@@ -380,74 +386,90 @@ function LinkedLunaRow({ device, onRefresh }) {
       {expanded && (
         <div className="rounded-large-element border border-border bg-muted/30 p-3 space-y-3" data-testid={`luna-detail-${device.id}`}>
           {detailLoading ? (
-            <p className="text-xs text-muted-foreground animate-pulse">Loading Luna details…</p>
+            <p className="text-sm text-muted-foreground">Loading Luna details…</p>
           ) : detail ? (
-            <dl className="space-y-1 text-xs">
-              <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">Luna ID</dt>
-                <dd className="font-mono break-all text-right">{detail.id}</dd>
-              </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">Connection ID</dt>
-                <dd className="font-mono break-all text-right">{detail.tunnel_id || "None"}</dd>
-              </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">Account</dt>
-                <dd className="font-mono break-all text-right">{detail.account_email || "None"}</dd>
-              </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">Created</dt>
-                <dd className="font-mono">{formatWhen(detail.created_at)}</dd>
-              </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">Last seen</dt>
-                <dd className="font-mono">{formatWhen(detail.last_seen_at, "Never")}</dd>
-              </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">Order reference</dt>
-                <dd className="font-mono break-all text-right">{detail.order_ref || device.order_ref || "None"}</dd>
-              </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">Device token</dt>
-                <dd className="text-right">
-                  <DeviceTokenReveal
-                    deviceId={device.id}
-                    hint={detail.hint || device.hint}
-                    canReveal={(detail.can_reveal ?? device.can_reveal) !== false}
-                  />
-                </dd>
-              </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">Status</dt>
-                <dd>{detail.online ? "Online now" : "Not online recently"}</dd>
-              </div>
-            </dl>
+            <>
+              <dl className="space-y-1 text-xs">
+                <div className="flex justify-between gap-4">
+                  <dt className="text-muted-foreground">Luna ID</dt>
+                  <dd className="font-mono break-all text-right">{detail.id}</dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-muted-foreground">Connection ID</dt>
+                  <dd className="text-right">
+                    <ValueOrNotSet value={detail.tunnel_id} className="font-mono break-all" />
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-muted-foreground">Account</dt>
+                  <dd className="text-right">
+                    <ValueOrNotSet value={detail.account_email} className="font-mono break-all" />
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-muted-foreground">Created</dt>
+                  <dd className="font-mono">{formatWhen(detail.created_at)}</dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-muted-foreground">Last seen</dt>
+                  <dd className="font-mono">{formatWhen(detail.last_seen_at, "Never")}</dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-muted-foreground">Order reference</dt>
+                  <dd className="text-right">
+                    <ValueOrNotSet value={detail.order_ref || device.order_ref} className="font-mono break-all" />
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-muted-foreground">Status</dt>
+                  <dd>{detail.online ? "Online now" : "Not online recently"}</dd>
+                </div>
+              </dl>
+              <section className="space-y-1" aria-label="Device token">
+                <h4 className="text-xs text-muted-foreground">Device token</h4>
+                <DeviceTokenReveal
+                  deviceId={device.id}
+                  hint={detail.device_token_hint || device.device_token_hint}
+                  canReveal={(detail.can_reveal ?? device.can_reveal) !== false}
+                />
+              </section>
+            </>
           ) : null}
-          {detailError && <p className="text-xs text-error">{detailError}</p>}
+          {detailError && <InlineError className="text-xs">{detailError}</InlineError>}
+
+          <div className="space-y-2 border-t border-border pt-3">
+            <p className="text-xs text-muted-foreground">
+              Luna moves to the new address within about 5 minutes.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                value={subdomain}
+                onChange={(e) => setSubdomain(e.target.value)}
+                placeholder="myluna"
+                className="max-w-[200px]"
+                aria-label="Subdomain"
+              />
+              <span className="text-xs text-muted-foreground font-mono">.luna.servers.libreloom.org</span>
+              <Button variant="secondary" size="sm" loading={domainBusy} onClick={saveAddress}>
+                Save address
+              </Button>
+            </div>
+          </div>
         </div>
       )}
 
-      <div className="space-y-2">
-        <p className="text-xs text-muted-foreground">
-          Change the subdomain (the part before .luna.servers.libreloom.org). Luna moves to the new address within about 5 minutes.
-        </p>
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            value={subdomain}
-            onChange={(e) => setSubdomain(e.target.value)}
-            placeholder="myluna"
-            className="max-w-[200px]"
-            aria-label="Subdomain"
-          />
-          <span className="text-xs text-muted-foreground font-mono">.luna.servers.libreloom.org</span>
-          <Button variant="secondary" size="sm" loading={domainBusy} onClick={saveAddress}>
-            Save address
-          </Button>
-        </div>
-      </div>
+      {actionMsg && <p className="text-xs text-muted-foreground">{actionMsg}</p>}
+      {!expanded && detailError && <InlineError className="text-xs">{detailError}</InlineError>}
 
-      {actionMsg && <p className="text-xs text-success">{actionMsg}</p>}
-      {!expanded && detailError && <p className="text-xs text-error">{detailError}</p>}
+      <ConfirmDialog
+        open={confirmRegen}
+        title="Create new connection"
+        description="Remote access stops until Luna picks it up, within about 5 minutes."
+        confirmLabel="Create connection"
+        loading={regenBusy}
+        onCancel={() => setConfirmRegen(false)}
+        onConfirm={runRegenerate}
+      />
     </li>
   );
 }
@@ -461,6 +483,7 @@ export default function AdminAccountsPage() {
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
   const [page, setPage] = useState(1);
@@ -525,12 +548,10 @@ export default function AdminAccountsPage() {
     setPage(1);
   };
 
-  const deleteAccount = async () => {
+  const deleteAccount = () => setConfirmDelete(true);
+
+  const runDeleteAccount = async () => {
     if (!selectedId || !detail) return;
-    const lunaCount = (detail.lunas || detail.devices || []).length;
-    const payingCount = (detail.lunas || []).filter((luna) => luna.has_card).length;
-    const msg = `Delete ${detail.email} and its ${lunaCount} ${lunaCount === 1 ? "Luna" : "Lunas"}? Stripe charges each paying Luna (${payingCount}) for this month so far, every cloud backup is deleted, and the account is removed. Device tokens stay valid, and this cannot be undone.`;
-    if (!window.confirm(msg)) return;
     setDeleteBusy(true);
     setDetailError("");
     try {
@@ -542,6 +563,7 @@ export default function AdminAccountsPage() {
       setDetailError(err.message);
     } finally {
       setDeleteBusy(false);
+      setConfirmDelete(false);
     }
   };
 
@@ -593,9 +615,9 @@ export default function AdminAccountsPage() {
             </form>
 
             {loading ? (
-              <p className="font-mono text-sm text-muted-foreground animate-pulse">Loading accounts…</p>
+              <p className="text-sm text-muted-foreground">Loading accounts…</p>
             ) : error ? (
-              <p className="text-sm text-error">{error}</p>
+              <InlineError>{error}</InlineError>
             ) : accounts.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 {appliedQuery ? "No customer accounts match your search." : "No customer accounts yet."}
@@ -607,8 +629,8 @@ export default function AdminAccountsPage() {
                     <button
                       type="button"
                       onClick={() => setSelectedId(a.id)}
-                      className={`w-full text-left rounded-large-element border border-border px-4 py-3 transition-colors hover:bg-accent/30 ${
-                        selectedId === a.id ? "ring-2 ring-ring" : ""
+                      className={`w-full text-left rounded-large-element border px-4 py-3 transition-colors hover:bg-accent/30 ${
+                        selectedId === a.id ? "border-transparent ring-2 ring-ring" : "border-border"
                       }`}
                     >
                       <p className="font-mono text-sm break-all">{a.email}</p>
@@ -659,9 +681,9 @@ export default function AdminAccountsPage() {
             </CardHeader>
             <CardContent className="space-y-6">
               {detailLoading ? (
-                <p className="font-mono text-sm text-muted-foreground animate-pulse">Loading account…</p>
+                <p className="text-sm text-muted-foreground">Loading account…</p>
               ) : detailError && !detail ? (
-                <p className="text-sm text-error">{detailError}</p>
+                <InlineError>{detailError}</InlineError>
               ) : detail ? (
                 <>
                   <dl className="space-y-2 text-sm">
@@ -707,15 +729,26 @@ export default function AdminAccountsPage() {
                       <Trash2 className="h-4 w-4" /> Delete account
                     </h3>
                     <p className="text-sm text-muted-foreground mb-3">
-                      Remove this customer account and all its cloud backups. Its Lunas are disconnected, but their device tokens stay valid. Stripe charges the month so far.
+                      This removes the account and its cloud backups.
                     </p>
                     <Button variant="destructive" loading={deleteBusy} onClick={deleteAccount}>
                       Delete account
                     </Button>
                   </section>
+
+                  <ConfirmDialog
+                    open={confirmDelete}
+                    title="Delete account"
+                    description="Every cloud backup is deleted, and Stripe charges the month so far. Device tokens stay valid."
+                    confirmLabel="Delete account"
+                    variant="danger"
+                    loading={deleteBusy}
+                    onCancel={() => setConfirmDelete(false)}
+                    onConfirm={runDeleteAccount}
+                  />
                 </>
               ) : null}
-              {detailError && detail && <p className="text-sm text-error">{detailError}</p>}
+              {detailError && detail && <InlineError>{detailError}</InlineError>}
             </CardContent>
           </Card>
         )}

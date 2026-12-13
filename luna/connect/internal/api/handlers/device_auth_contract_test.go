@@ -96,7 +96,7 @@ func TestRollingTokenRotationAndLostResponseOverlap(t *testing.T) {
 	if rec := statusWithToken(devH, third); rec.Code != http.StatusOK {
 		t.Fatalf("latest token failed status: %d", rec.Code)
 	}
-	_, _ = d.DB.Exec(`UPDATE devices SET previous_auth_token_valid_until = ? WHERE code_hash = ?`, now-1, security.HashToken(uid))
+	_, _ = d.DB.Exec(`UPDATE devices SET previous_auth_token_valid_until = ? WHERE device_token_hash = ?`, now-1, security.HashToken(uid))
 	if _, err := refreshDeviceToken(context.Background(), d.DB, second, now); err == nil {
 		t.Fatal("expired overlap token was accepted")
 	}
@@ -227,7 +227,7 @@ func TestProvisioningOutputsOneDeviceTokenAndStoresHashAndSealedCopy(t *testing.
 	d := testDeps(t)
 	onb := OnboardingHandler{Deps: d}
 	single := httptest.NewRecorder()
-	onb.AdminMint(single, httptest.NewRequest(http.MethodPost, "/admin/device-codes", strings.NewReader(`{}`)))
+	onb.AdminMint(single, httptest.NewRequest(http.MethodPost, "/admin/device-tokens", strings.NewReader(`{}`)))
 	if single.Code != http.StatusCreated {
 		t.Fatalf("single mint %d %s", single.Code, single.Body.String())
 	}
@@ -246,7 +246,7 @@ func TestProvisioningOutputsOneDeviceTokenAndStoresHashAndSealedCopy(t *testing.
 		}
 	}
 	var storedHash, storedSealed, storedHint string
-	if err := d.DB.QueryRow(`SELECT code_hash, COALESCE(code_sealed,''), code_hint FROM devices WHERE id = ?`, one["id"]).Scan(&storedHash, &storedSealed, &storedHint); err != nil {
+	if err := d.DB.QueryRow(`SELECT device_token_hash, COALESCE(device_token_sealed,''), device_token_hint FROM devices WHERE id = ?`, one["id"]).Scan(&storedHash, &storedSealed, &storedHint); err != nil {
 		t.Fatal(err)
 	}
 	if storedHash != security.HashToken(security.NormalizeDeviceToken(token)) || storedHint != security.TokenHint(token) {
@@ -264,7 +264,7 @@ func TestProvisioningOutputsOneDeviceTokenAndStoresHashAndSealedCopy(t *testing.
 	}
 
 	bulk := httptest.NewRecorder()
-	onb.AdminMintBulk(bulk, httptest.NewRequest(http.MethodPost, "/admin/device-codes/bulk", strings.NewReader(`{"count":2}`)))
+	onb.AdminMintBulk(bulk, httptest.NewRequest(http.MethodPost, "/admin/device-tokens/bulk", strings.NewReader(`{"count":2}`)))
 	if bulk.Code != http.StatusCreated {
 		t.Fatalf("bulk mint %d %s", bulk.Code, bulk.Body.String())
 	}

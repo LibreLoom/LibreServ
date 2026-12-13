@@ -93,7 +93,7 @@ AND state IN ('bound', 'pairing')`, accountID); err == nil {
 	}
 	rows, err := db.Query(`SELECT l.id, COALESCE(l.device_id, ''), COALESCE(l.name, ''),
 COALESCE(l.subdomain, ''), COALESCE(d.state, ''), l.onboarding_path, l.onboarding_step,
-l.has_card, l.billing_status, COALESCE(l.backup_purge_after, 0), COALESCE(d.code_hint, '')
+l.has_card, l.billing_status, COALESCE(l.backup_purge_after, 0), COALESCE(d.device_token_hint, '')
 FROM lunas l LEFT JOIN devices d ON d.id = l.device_id
 WHERE l.account_id = ?
   AND NOT (l.device_id IS NULL AND COALESCE(l.stripe_subscription_id, '') = ''
@@ -106,10 +106,10 @@ ORDER BY l.created_at, l.id`, accountID)
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var entryID, deviceID, name, sub, state, path, step, billingStatus, codeHint string
+		var entryID, deviceID, name, sub, state, path, step, billingStatus, tokenHint string
 		var hasCard int
 		var purgeAfter int64
-		if err := rows.Scan(&entryID, &deviceID, &name, &sub, &state, &path, &step, &hasCard, &billingStatus, &purgeAfter, &codeHint); err != nil {
+		if err := rows.Scan(&entryID, &deviceID, &name, &sub, &state, &path, &step, &hasCard, &billingStatus, &purgeAfter, &tokenHint); err != nil {
 			continue
 		}
 		hostname := ""
@@ -129,7 +129,7 @@ ORDER BY l.created_at, l.id`, accountID)
 			"billing_status":     billingStatus,
 			"has_card":           hasCard == 1,
 			"backup_purge_after": purgeAfter,
-			"code_hint":          codeHint,
+			"device_token_hint":  tokenHint,
 		})
 	}
 	if err := rows.Err(); err != nil {

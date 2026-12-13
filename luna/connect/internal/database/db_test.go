@@ -39,7 +39,7 @@ func TestMigrateFreshDBInsertsUnboundDevice(t *testing.T) {
 	if err := Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec(`INSERT INTO devices (id, code_hash, kind, local_port, created_at)
+	_, err = db.Exec(`INSERT INTO devices (id, device_token_hash, kind, local_port, created_at)
 VALUES ('dev1', 'hash1', 'diy', 8090, ?)`, time.Now().Unix())
 	if err != nil {
 		t.Fatalf("fresh unbound insert: %v", err)
@@ -54,7 +54,7 @@ func TestMigrateAddsSealedTokenColumn(t *testing.T) {
 	defer db.Close()
 	// Build the current schema with one column missing, like a database from
 	// before Connect kept the sealed token copy.
-	old := strings.Replace(schemaSQLite, "\n  code_sealed TEXT,", "", 1)
+	old := strings.Replace(schemaSQLite, "\n  device_token_sealed TEXT,", "", 1)
 	if _, err := db.Exec(old); err != nil {
 		t.Fatalf("old schema: %v", err)
 	}
@@ -62,11 +62,53 @@ func TestMigrateAddsSealedTokenColumn(t *testing.T) {
 		t.Fatalf("Migrate: %v", err)
 	}
 	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name = 'code_sealed'`).Scan(&n); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name = 'device_token_sealed'`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 1 {
-		t.Fatalf("code_sealed column count = %d", n)
+		t.Fatalf("device_token_sealed column count = %d", n)
+	}
+}
+
+func TestMigrateRenamesDeviceCodeColumns(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "rename.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// Build the current schema with the discarded device-code column names,
+	// like a database from before the device-token vocabulary.
+	old := strings.NewReplacer(
+		"device_token_hash", "code_hash",
+		"device_token_hint", "code_hint",
+		"device_token_sealed", "code_sealed",
+	).Replace(schemaSQLite)
+	if _, err := db.Exec(old); err != nil {
+		t.Fatalf("old schema: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO devices (id, code_hash, code_hint, code_sealed, created_at)
+VALUES ('dev1', 'hash1', '…ABCD', 'sealed1', ?)`, time.Now().Unix()); err != nil {
+		t.Fatalf("old row: %v", err)
+	}
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	var hash, hint, sealed string
+	if err := db.QueryRow(`SELECT device_token_hash, device_token_hint, device_token_sealed
+FROM devices WHERE id = 'dev1'`).Scan(&hash, &hint, &sealed); err != nil {
+		t.Fatalf("renamed columns: %v", err)
+	}
+	if hash != "hash1" || hint != "…ABCD" || sealed != "sealed1" {
+		t.Fatalf("renamed values = %q %q %q", hash, hint, sealed)
+	}
+	for _, column := range []string{"code_hash", "code_hint", "code_sealed"} {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name = ?`, column).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Fatalf("old column %s still present", column)
+		}
 	}
 }
 
@@ -76,7 +118,7 @@ func TestMigrateRejectsOldDeviceModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`CREATE TABLE devices (id TEXT PRIMARY KEY, device_uid TEXT, code_hash TEXT)`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE devices (id TEXT PRIMARY KEY, device_uid TEXT, device_token_hash TEXT)`); err != nil {
 		t.Fatal(err)
 	}
 	err = Migrate(db)

@@ -5,6 +5,7 @@ import { Input } from "../ui/input.jsx";
 import { Label } from "../ui/label.jsx";
 import { Chip, ROW_CLASS, RowIcon } from "./Chip.jsx";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card.jsx";
+import { InlineError } from "../ui/inline-error.jsx";
 import { createShareLink, listShareLinks, revokeShareLink, shareUrl } from "../../lib/shareLinks.js";
 import { formatWhen } from "../../lib/cloudTree.js";
 
@@ -126,14 +127,12 @@ export function ShareLinksCard({ lunaId, purgeAfter = 0 }) {
         <p className="text-sm leading-relaxed">
           {purgeAfter > 0 ? (
             <>
-              Anyone with this link and the matching recovery phrase can open everything that phrase opens on this
-              Luna, until these copies are deleted on {formatWhen(purgeAfter)}. Send it to the person whose phrase
-              opens the backups; the link alone opens nothing.
+              Anyone with this link and the matching recovery phrase can open these backups. It stops after 7 days, or
+              when the copies are deleted on {formatWhen(purgeAfter)}.
             </>
           ) : (
             <>
-              Anyone with this link and the matching recovery phrase can open everything that phrase opens on this Luna,
-              for 7 days. Send it to the person whose phrase opens the backups; the link alone opens nothing.
+              Anyone with this link and the matching recovery phrase can open these backups. It stops after 7 days.
             </>
           )}
         </p>
@@ -145,8 +144,7 @@ export function ShareLinksCard({ lunaId, purgeAfter = 0 }) {
               <Input id={fieldId} readOnly value={link.url} className="bg-card" onFocus={(e) => e.target.select()} />
             </div>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              This link turns off {formatWhen(link.expiresAt)}. It is shown only once, so copy it now; Done or switching
-              to another Luna here hides it.
+              This link turns off {formatWhen(link.expiresAt)}. It is shown only once, so copy it now.
             </p>
             <div className="flex flex-wrap gap-2">
               <Button type="button" variant="outline" size="sm" onClick={copy} aria-live="polite">
@@ -187,7 +185,7 @@ export function ShareLinksCard({ lunaId, purgeAfter = 0 }) {
                 <p className="text-sm leading-relaxed">
                   {confirmAction === "off"
                     ? "Turn off this link? Anyone using it loses access now."
-                    : "Make a new link? The old one turns off now, so anyone using it loses access."}
+                    : "Make a new link? Anyone using the old one loses access now."}
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <Button
@@ -226,9 +224,7 @@ export function ShareLinksCard({ lunaId, purgeAfter = 0 }) {
         ) : null}
 
         {error ? (
-          <p role="alert" className="text-sm text-error">
-            {error}
-          </p>
+          <InlineError>{error}</InlineError>
         ) : null}
       </CardContent>
     </Card>

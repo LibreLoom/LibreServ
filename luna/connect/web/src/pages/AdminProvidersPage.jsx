@@ -6,6 +6,8 @@ import { Button } from "../components/ui/button.jsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card.jsx";
 import { Input } from "../components/ui/input.jsx";
 import { Label } from "../components/ui/label.jsx";
+import ConfirmDialog from "../components/ui/confirm-dialog.jsx";
+import { InlineError } from "../components/ui/inline-error.jsx";
 import { adminApi } from "../context/AdminAuthContext.jsx";
 
 /**
@@ -84,6 +86,14 @@ const SERVICE_FIELDS = {
 
 const SERVICE_ORDER = ["stripe", "smtp", "backup", "cloudflare"];
 
+/** What happens when a saved connection is removed. */
+const REMOVE_FALLBACK = {
+  stripe: "Billing falls back to the config file, if it has Stripe keys.",
+  cloudflare: "Remote access falls back to the config file, if it has Cloudflare keys.",
+  backup: "New cloud backups go to this server's disk.",
+  smtp: "Luna Connect stops sending verification emails.",
+};
+
 function emptyForm(service) {
   const spec = SERVICE_FIELDS[service];
   const credentials = {};
@@ -106,6 +116,7 @@ export default function AdminProvidersPage() {
   const [formError, setFormError] = useState("");
   const [loading, setLoading] = useState(true);
   const [editingId, setEditingId] = useState(null);
+  const [confirmRemove, setConfirmRemove] = useState(null);
   const [busy, setBusy] = useState("");
   const [forms, setForms] = useState(() => {
     const init = {};
@@ -207,16 +218,13 @@ export default function AdminProvidersPage() {
     }
   }
 
-  async function removeProvider(id, service) {
-    const fallback = {
-      stripe: "Billing falls back to the config file, if it has Stripe keys.",
-      cloudflare: "Remote access falls back to the config file, if it has Cloudflare keys.",
-      backup: "New cloud backups go to this server's disk.",
-      smtp: "Luna Connect stops sending verification emails.",
-    };
-    if (!window.confirm(`Remove this connection? ${fallback[service] || ""}`.trim())) {
-      return;
-    }
+  function removeProvider(provider) {
+    setConfirmRemove(provider);
+  }
+
+  async function runRemoveProvider() {
+    if (!confirmRemove) return;
+    const id = confirmRemove.id;
     setBusy(`del-${id}`);
     setError("");
     try {
@@ -227,6 +235,7 @@ export default function AdminProvidersPage() {
       setError(err.message);
     } finally {
       setBusy("");
+      setConfirmRemove(null);
     }
   }
 
@@ -264,7 +273,7 @@ export default function AdminProvidersPage() {
       {loading ? (
         <p className="font-mono text-sm text-muted-foreground animate-pulse">Loading connections…</p>
       ) : null}
-      {error ? <p className="text-sm text-error mb-4">{error}</p> : null}
+      {error ? <InlineError className="mb-4">{error}</InlineError> : null}
 
       <div className="space-y-8">
         {SERVICE_ORDER.map((service) => {
@@ -311,7 +320,7 @@ export default function AdminProvidersPage() {
                         variant="destructive"
                         size="sm"
                         loading={busy === `del-${p.id}`}
-                        onClick={() => removeProvider(p.id, p.service)}
+                        onClick={() => removeProvider(p)}
                       >
                         Delete
                       </Button>
@@ -368,7 +377,7 @@ export default function AdminProvidersPage() {
                         </div>
                       ))}
                     </div>
-                    {formError && <p className="text-sm text-error">{formError}</p>}
+                    {formError && <InlineError>{formError}</InlineError>}
                     <label className="mt-4 flex items-center gap-2 font-mono text-sm">
                       <input
                         type="checkbox"
@@ -413,6 +422,17 @@ export default function AdminProvidersPage() {
           );
         })}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(confirmRemove)}
+        title={`Remove ${confirmRemove?.name || "connection"}`}
+        description={confirmRemove ? REMOVE_FALLBACK[confirmRemove.service] || "" : ""}
+        confirmLabel="Remove connection"
+        variant="danger"
+        loading={Boolean(confirmRemove && busy === `del-${confirmRemove.id}`)}
+        onCancel={() => setConfirmRemove(null)}
+        onConfirm={runRemoveProvider}
+      />
     </AdminLayout>
   );
 }

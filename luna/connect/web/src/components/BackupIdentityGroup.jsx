@@ -151,7 +151,7 @@ export function BackupIdentityGroup({ luna, forceOpen = false, onDelete, childre
             </p>
           ) : null}
           <p className="rounded-large-element border border-warning/30 bg-warning/20 px-4 py-3 text-sm leading-relaxed text-foreground">
-            These files are from {name}, which is no longer linked. {name} copies stay only while payment for {name} is on.
+            These files are from {name}, which is no longer linked. Copies stay while payment is on.
           </p>
         </div>
       ) : null}

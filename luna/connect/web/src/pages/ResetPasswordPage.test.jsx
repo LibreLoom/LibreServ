@@ -54,6 +54,15 @@ describe("ResetPasswordPage", () => {
     expect(window.location.hash).toBe("");
   });
 
+  it("gives the sign-out consequence before the submit button", () => {
+    window.history.replaceState(null, "", "/reset-password#token=abc123");
+    renderPage();
+
+    const note = screen.getByText("This signs this account out everywhere.");
+    const submit = screen.getByRole("button", { name: "Set new password" });
+    expect(note.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("refuses mismatched passwords without a request", async () => {
     window.history.replaceState(null, "", "/reset-password#token=abc123");
     renderPage();

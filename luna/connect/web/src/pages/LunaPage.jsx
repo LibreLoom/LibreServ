@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { AlertCircle, Check, ChevronDown, Copy, ExternalLink } from "lucide-react";
+import { Check, ChevronDown, Copy, ExternalLink } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { api } from "../api.js";
+import DeviceTokenReveal from "../components/DeviceTokenReveal.jsx";
 import { Layout } from "../components/Layout.jsx";
-import UserDeviceTokenReveal from "../components/UserDeviceTokenReveal.jsx";
 import { Badge } from "../components/ui/badge.jsx";
 import { Button } from "../components/ui/button.jsx";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../components/ui/card.jsx";
 import { Input } from "../components/ui/input.jsx";
+import { InlineError } from "../components/ui/inline-error.jsx";
 import ShakeTarget from "../components/ui/shake-target.jsx";
+import { InfoHint } from "../components/ui/Tooltip.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { listLunas } from "../lib/cloudSource.js";
 import { formatWhen } from "../lib/cloudTree.js";
@@ -77,10 +79,7 @@ function ChangeAddressForm({ deviceId, hostname, onSaved, onCancel }) {
         Use 3 to 32 letters, numbers, or dashes. The old address stops working at once, and Luna moves to the new one within about 5 minutes.
       </p>
       {error && (
-        <div className="rounded-large-element border border-error/30 bg-error/10 px-3 py-3 flex items-start gap-2" role="alert">
-          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-error" aria-hidden="true" />
-          <p className="text-sm text-foreground">{error}</p>
-        </div>
+        <InlineError>{error}</InlineError>
       )}
       <div className="flex flex-col sm:flex-row gap-2">
         <Button type="submit" loading={busy} disabled={trimmed.length < 3 || trimmed === current}>
@@ -106,20 +105,20 @@ function DeviceStatusRow({ online, status, needsReconnect }) {
             ? "Online"
             : "Offline"
           : "Not paired";
+  const dot = needsReconnect || status === "pairing" || (status === "bound" && !online)
+    ? "bg-warning"
+    : status === "revoked"
+      ? "bg-error"
+      : status === "bound"
+        ? "bg-success"
+        : "bg-muted-foreground";
   return (
     <div
-      className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground"
+      className="inline-flex items-center gap-2 rounded-pill border border-border bg-muted px-2.5 py-0.5 text-xs text-foreground"
       data-testid="luna-device-status"
     >
-      <span
-        className={`inline-flex items-center rounded-pill px-2.5 py-0.5 text-xs font-mono ${
-          status === "bound" && online && !needsReconnect
-            ? "bg-success/20 border border-success/30 text-success"
-            : "bg-accent/20 border border-border text-muted-foreground"
-        }`}
-      >
-        {label}
-      </span>
+      <span className={`size-2 rounded-pill ${dot}`} aria-hidden="true" />
+      <span>{label}</span>
     </div>
   );
 }
@@ -156,7 +155,20 @@ function HostnameHero({ hostname, copied, onCopy }) {
   );
 }
 
-function DeviceToolbar({ hostname, action, quietAction, showResetTunnel, onResetTunnel, onChangeAddress }) {
+/**
+ * Every trigger stays mounted; one that has its panel open is disabled in
+ * place, so the toolbar never reflows or loses an action under the pointer.
+ */
+function DeviceToolbar({
+  hostname,
+  action,
+  quietAction,
+  showResetTunnel,
+  resetTunnelDisabled,
+  onResetTunnel,
+  onChangeAddress,
+  changeAddressDisabled,
+}) {
   return (
     <div
       className="flex flex-wrap items-center gap-2 pt-4 border-t border-border"
@@ -171,12 +183,12 @@ function DeviceToolbar({ hostname, action, quietAction, showResetTunnel, onReset
         </Button>
       ) : null}
       {hostname ? (
-        <Button variant="outline" size="sm" onClick={onChangeAddress}>
+        <Button variant="outline" size="sm" disabled={changeAddressDisabled} onClick={onChangeAddress}>
           Change address
         </Button>
       ) : null}
       {showResetTunnel ? (
-        <Button variant="outline" size="sm" onClick={onResetTunnel}>
+        <Button variant="outline" size="sm" disabled={resetTunnelDisabled} onClick={onResetTunnel}>
           Reset tunnel link
         </Button>
       ) : null}
@@ -184,13 +196,14 @@ function DeviceToolbar({ hostname, action, quietAction, showResetTunnel, onReset
         <Button
           variant={action.tone === "danger" ? "destructive" : "outline"}
           size="sm"
+          disabled={action.disabled}
           onClick={action.onClick}
         >
           {action.label}
         </Button>
       ) : null}
       {quietAction ? (
-        <Button variant="ghost" size="sm" onClick={quietAction.onClick}>
+        <Button variant="ghost" size="sm" disabled={quietAction.disabled} onClick={quietAction.onClick}>
           {quietAction.label}
         </Button>
       ) : null}
@@ -223,10 +236,10 @@ function PastLunasCard({ lunas }) {
           />
         </button>
       </h3>
-      <p className="px-6 pb-4 text-sm leading-relaxed text-muted-foreground">
-        Lunas that are no longer linked to this account. Their cloud backups stay only while payment for that Luna is on.
-      </p>
       <div id={bodyId} hidden={!open} className="space-y-3 border-t border-border px-6 py-4">
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          Lunas that are no longer linked to this account. Their cloud backups stay only while payment for that Luna is on.
+        </p>
         {lunas.map((luna) => {
           const unlinkedAt = Number(luna.unlinked_at || 0);
           return (
@@ -287,6 +300,43 @@ function AddLunaSection() {
   );
 }
 
+function lunaTitle(luna, entry, lunaNumber, hostname = luna?.hostname) {
+  return entry?.name || luna?.name || subdomainOf(hostname) || (lunaNumber ? `Luna ${lunaNumber}` : "Luna");
+}
+
+/**
+ * One account-level home for every token. Showing a token is rare, so it
+ * lives here instead of in each Luna card's body.
+ */
+function DeviceTokensCard({ rows }) {
+  return (
+    <Card className="mt-6 animate-fade-in-up" data-testid="device-tokens">
+      <CardHeader>
+        <CardTitle>Device tokens</CardTitle>
+        <CardDescription>Show a Luna's device token with your account password.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {rows.map(({ device, name }) => (
+          <div
+            key={device.id}
+            className="flex flex-wrap items-center justify-between gap-2"
+            data-testid="luna-device-token"
+          >
+            <span className="font-mono text-sm break-all">{name}</span>
+            <DeviceTokenReveal
+              audience="account"
+              compact
+              deviceId={device.id}
+              hint={device.device_token_hint || ""}
+              canReveal={device.can_reveal_device_token !== false}
+            />
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
 function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, onRefreshMe, onLoadPast }) {
   const navigate = useNavigate();
   const [error, setError] = useState("");
@@ -305,6 +355,7 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
   const [addressNotice, setAddressNotice] = useState("");
   const [confirmResetTunnel, setConfirmResetTunnel] = useState(false);
   const [resettingTunnel, setResettingTunnel] = useState(false);
+  const [turnOffPayment, setTurnOffPayment] = useState(false);
   const reopenRequested = useRef(false);
   const lastState = useRef(null);
   const uid = useId().replace(/:/g, "");
@@ -334,11 +385,14 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
     && state !== "pairing" && state !== "revoked" && !stateUnavailable,
   );
   const resumeHref = `${resumeBase}?add=1&resume_device=${encodeURIComponent(luna.id)}`;
-  const cardTitle = entry?.name || luna?.name || subdomainOf(publicHostname) || (lunaNumber ? `Luna ${lunaNumber}` : "My Luna");
+  const cardTitle = lunaTitle(luna, entry, lunaNumber, publicHostname);
   const purgeAfter = Number(entry?.backup_purge_after || 0);
 
   useEffect(() => {
-    if (!canDisconnect) setConfirmDisconnect(false);
+    if (!canDisconnect) {
+      setConfirmDisconnect(false);
+      setTurnOffPayment(false);
+    }
     if (!canCancelPairing) setConfirmCancelPairing(false);
     if (state !== "revoked") {
       setRecoverOpen(false);
@@ -483,60 +537,69 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
             ? "This Luna is not paired to your account."
             : "Luna Connect could not read this Luna's status.";
 
-  const toolbarAction = recoverOpen || confirmDisconnect || confirmCancelPairing || reopenOpen
-    ? null
-    : canCancelPairing
+  // One panel at a time. Its trigger stays mounted, disabled in place.
+  const panelOpen = recoverOpen || reopenOpen || confirmDisconnect || confirmCancelPairing
+    || confirmResetTunnel || changingAddress;
+
+  const toolbarAction = canCancelPairing
+    ? {
+        label: "Cancel pairing",
+        tone: "default",
+        disabled: panelOpen,
+        onClick: () => {
+          setError("");
+          setReopenOpen(false);
+          setReopenPassword("");
+          setConfirmCancelPairing(true);
+        },
+      }
+    : canDisconnect
       ? {
-          label: "Cancel pairing",
-          tone: "default",
+          label: "Disconnect",
+          tone: "danger",
+          disabled: panelOpen,
           onClick: () => {
             setError("");
+            setTurnOffPayment(false);
             setReopenOpen(false);
             setReopenPassword("");
-            setConfirmCancelPairing(true);
+            setConfirmDisconnect(true);
           },
         }
-      : canDisconnect
+      : state === "revoked"
         ? {
-            label: "Disconnect",
-            tone: "danger",
+            label: "Reconnect",
+            tone: "default",
+            disabled: panelOpen,
             onClick: () => {
               setError("");
               setReopenOpen(false);
               setReopenPassword("");
-              setConfirmDisconnect(true);
+              setRecoverPassword("");
+              setRecoverOpen(true);
             },
           }
-        : state === "revoked"
+        : state === "unbound"
           ? {
-              label: "Reconnect",
+              label: "Pair this Luna",
               tone: "default",
+              disabled: panelOpen,
               onClick: () => {
-                setError("");
-                setReopenOpen(false);
-                setReopenPassword("");
-                setRecoverPassword("");
-                setRecoverOpen(true);
+                const base = luna?.kind === "diy" ? "/diyonboarding" : "/onboarding";
+                navigate(`${base}?add=1&resume_device=${encodeURIComponent(luna.id)}`);
               },
             }
-          : state === "unbound"
-            ? {
-                label: "Pair this Luna",
-                tone: "default",
-                onClick: () => {
-                  const base = luna?.kind === "diy" ? "/diyonboarding" : "/onboarding";
-                  navigate(`${base}?add=1&resume_device=${encodeURIComponent(luna.id)}`);
-                },
-              }
-            : null;
+          : null;
 
-  const quietAction = canReopenPairing && !reopenOpen && !recoverOpen && !confirmDisconnect && !confirmCancelPairing
+  const quietAction = canReopenPairing
     ? {
         label: needsReconnect ? "Reopen pairing" : "Pair this Luna again",
+        disabled: panelOpen,
         onClick: () => {
           setError("");
           setAddressNotice("");
           setConfirmDisconnect(false);
+          setTurnOffPayment(false);
           setConfirmCancelPairing(false);
           setRecoverOpen(false);
           setRecoverPassword("");
@@ -567,19 +630,15 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
         </CardHeader>
         <CardContent className="space-y-4">
           {error && (
-            <div className="rounded-large-element border border-error/30 bg-error/10 px-3 py-3 flex items-start gap-2" role="alert">
-              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-error" aria-hidden="true" />
-              <p className="text-sm text-foreground">{error}</p>
-            </div>
+            <InlineError>{error}</InlineError>
           )}
           {stateUnavailable ? (
-            <div className="rounded-large-element border border-error/30 bg-error/10 px-4 py-4 space-y-3" role="alert" data-testid="luna-state-unavailable">
-              <div className="flex items-start gap-2">
-                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-error" aria-hidden="true" />
-                <p className="text-sm text-foreground">Luna Connect could not read this Luna&apos;s status. Refresh and try again.</p>
+            <InlineError data-testid="luna-state-unavailable">
+              <div className="space-y-3">
+                <p>Luna Connect could not read this Luna&apos;s status. Refresh and try again.</p>
+                <Button type="button" variant="outline" size="sm" onClick={() => onReload?.()}>Try again</Button>
               </div>
-              <Button type="button" variant="outline" size="sm" onClick={() => onReload?.()}>Try again</Button>
-            </div>
+            </InlineError>
           ) : (
             <div className="space-y-4">
               <DeviceStatusRow online={!needsReconnect && Boolean(luna.online)} status={state} needsReconnect={needsReconnect} />
@@ -603,11 +662,6 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
                         : state === "bound"
                           ? "Paired, but no address yet."
                           : "This Luna is not paired to your account."}
-                    {needsResume ? (
-                      <>
-                        {" "}<Link className="underline text-foreground" to={resumeHref}>Finish setup</Link>
-                      </>
-                    ) : null}
                   </p>
                 </div>
               )}
@@ -616,7 +670,8 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
                 hostname={publicHostname}
                 action={toolbarAction}
                 quietAction={quietAction}
-                showResetTunnel={Boolean(publicHostname) && !confirmResetTunnel}
+                showResetTunnel={Boolean(publicHostname)}
+                resetTunnelDisabled={panelOpen || resettingTunnel}
                 onResetTunnel={() => {
                   setError("");
                   setConfirmResetTunnel(true);
@@ -625,33 +680,8 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
                   setAddressNotice("");
                   setChangingAddress(true);
                 }}
+                changeAddressDisabled={panelOpen}
               />
-
-              {addressNotice && !changingAddress && (
-                <p className="text-sm leading-relaxed text-foreground" role="status">
-                  {addressNotice}
-                </p>
-              )}
-
-              <UserDeviceTokenReveal
-                key={luna.id}
-                deviceId={luna.id}
-                hint={luna.code_hint || ""}
-                canReveal={luna.can_reveal_device_token !== false}
-              />
-
-              {changingAddress && publicHostname && (
-                <ChangeAddressForm
-                  deviceId={luna.id}
-                  hostname={publicHostname}
-                  onCancel={() => setChangingAddress(false)}
-                  onSaved={async (newHostname) => {
-                    await onReload?.();
-                    setChangingAddress(false);
-                    setAddressNotice(`Address changed to ${newHostname}. Luna moves to it within about 5 minutes.`);
-                  }}
-                />
-              )}
 
               {confirmResetTunnel && (
                 <div
@@ -659,7 +689,7 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
                   data-testid="luna-reset-tunnel-confirm"
                 >
                   <p className="text-sm leading-relaxed text-foreground">
-                    This Luna gets a new tunnel link. Remote access stops until Luna picks it up, within about 5 minutes. Its address stays the same.
+                    {cardTitle} gets a new tunnel link. Remote access stops until Luna picks it up, within about 5 minutes.
                   </p>
                   <div className="flex flex-col sm:flex-row gap-2">
                     <Button loading={resettingTunnel} onClick={resetTunnel}>
@@ -700,21 +730,35 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
                 >
                   <p className="text-sm leading-relaxed text-foreground">
                     {purgeAfter > 0
-                      ? `Disconnecting ${cardTitle} does not stop the delete date. ${cardTitle} copies are deleted on ${formatWhen(purgeAfter)} unless payment for ${cardTitle} is turned back on.`
+                      ? `Disconnecting ${cardTitle} does not stop the delete date. Its cloud copies are deleted on ${formatWhen(purgeAfter)} unless you turn payment back on.`
                       : paysForBackups
-                        ? `Disconnecting ${cardTitle} keeps its backups and payment going unless you turn payment off here. Turning payment off charges this month so far, deletes this Luna's cloud backups right away, and leaves your other Lunas unchanged.`
-                        : "This disconnects this Luna from your account, and you can pair it again later with its device token."}
+                        ? `Disconnecting ${cardTitle} keeps its cloud backups and payment on.`
+                        : `This disconnects ${cardTitle} from your account. You can pair it again with its device token.`}
                   </p>
+                  {paysForBackups ? (
+                    <label className="flex items-start gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5 h-4 w-4 shrink-0 rounded-sm border border-border"
+                        checked={turnOffPayment}
+                        disabled={disconnecting}
+                        onChange={(event) => setTurnOffPayment(event.target.checked)}
+                      />
+                      Also turn off payment and delete this Luna&apos;s cloud copies.
+                    </label>
+                  ) : null}
                   <div className="flex flex-col sm:flex-row gap-2">
-                    <Button variant="destructive" loading={disconnecting} onClick={() => disconnect(false)}>
-                      {paysForBackups ? "Disconnect and keep backups" : "Disconnect"}
+                    <Button
+                      variant="destructive"
+                      loading={disconnecting}
+                      onClick={() => disconnect(paysForBackups && turnOffPayment)}
+                    >
+                      Disconnect
                     </Button>
-                    {paysForBackups && (
-                      <Button variant="destructive" disabled={disconnecting} onClick={() => disconnect(true)}>
-                        Disconnect and turn off payment
-                      </Button>
-                    )}
-                    <Button variant="outline" disabled={disconnecting} onClick={() => setConfirmDisconnect(false)}>
+                    <Button variant="outline" disabled={disconnecting} onClick={() => {
+                      setConfirmDisconnect(false);
+                      setTurnOffPayment(false);
+                    }}>
                       Keep this Luna
                     </Button>
                   </div>
@@ -764,11 +808,9 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
                   data-testid="luna-reopen-form"
                   onSubmit={reopenPairing}
                 >
-                  <p className="text-sm leading-relaxed text-foreground">
-                    Use this if Luna lost its connection, for example after a restore from backup. It keeps its name and address.
-                  </p>
-                  <p className="text-sm leading-relaxed text-foreground">
-                    Enter your Luna Connect account password to pair this Luna again.
+                  <p className="flex flex-wrap items-center gap-1 text-sm leading-relaxed text-foreground">
+                    <span>Enter your Luna Connect password to pair this Luna again.</span>
+                    <InfoHint content="Use this if Luna lost its connection, for example after a restore from backup. It keeps its name and address." />
                   </p>
                   <label htmlFor={reopenPasswordId} className="block text-sm">
                     Luna Connect password
@@ -797,6 +839,25 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
                   </div>
                 </form>
               ) : null}
+
+              {addressNotice && !changingAddress && (
+                <p className="text-sm leading-relaxed text-foreground" role="status">
+                  {addressNotice}
+                </p>
+              )}
+
+              {changingAddress && publicHostname && (
+                <ChangeAddressForm
+                  deviceId={luna.id}
+                  hostname={publicHostname}
+                  onCancel={() => setChangingAddress(false)}
+                  onSaved={async (newHostname) => {
+                    await onReload?.();
+                    setChangingAddress(false);
+                    setAddressNotice(`Address changed to ${newHostname}. Luna moves to it within about 5 minutes.`);
+                  }}
+                />
+              )}
             </div>
           )}
 
@@ -877,19 +938,22 @@ export default function LunaPage() {
   const legacySetupPath = legacyResumePath === "diy" ? "/diyonboarding" : "/onboarding";
   const legacyNeedsResume = !loading && devices.length === 0 && legacyResumePath && legacyResumeStep && legacyResumeStep !== "done";
 
-  const emptyDescription = "Pair this Luna with its device token, then Luna picks up its address when it comes online.";
+  const hasLunas = devices.length > 0 && !loadError;
+  const tokenRows = devices.map((device, index) => ({
+    device,
+    name: lunaTitle(device, entryByDevice.get(device.id) || null, index + 1),
+  }));
 
   return (
     <Layout>
-      <h1 className="font-mono text-3xl mb-2">Lunas</h1>
-      <p className="text-muted-foreground mb-2">Signed in as {me?.email}.</p>
-      {me && !me.email_verified ? (
-        <p className="text-sm text-foreground mb-8" role="status">
-          Verify your email address to pair a Luna or use cloud backups.
-        </p>
-      ) : (
-        <div className="mb-6" />
-      )}
+      <header className="mb-8">
+        <h1 className="font-mono text-3xl">Lunas</h1>
+        {me && !me.email_verified ? (
+          <p className="mt-2 text-sm text-foreground" role="status">
+            Verify your email address to pair a Luna or use cloud backups.
+          </p>
+        ) : null}
+      </header>
 
       {legacyNeedsResume && (
         <Card className="mb-6 animate-fade-in-up border-accent">
@@ -904,36 +968,36 @@ export default function LunaPage() {
         </Card>
       )}
 
-      {loading || loadError || devices.length === 0 ? (
+      {loading ? (
+        <Card className="animate-fade-in-up" data-testid="luna-device-loading">
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        </Card>
+      ) : loadError ? (
+        <Card className="animate-fade-in-up" data-testid="luna-device-error">
+          <InlineError>
+            <div className="space-y-3">
+              <p>{loadError}</p>
+              <Button type="button" variant="outline" size="sm" onClick={reload}>Try again</Button>
+            </div>
+          </InlineError>
+        </Card>
+      ) : devices.length === 0 ? (
         <Card className="animate-fade-in-up" data-testid="luna-device-empty">
           <CardHeader>
-            <CardTitle>My Luna</CardTitle>
-            <CardDescription>{emptyDescription}</CardDescription>
+            <CardTitle>No Lunas yet</CardTitle>
+            <CardDescription>
+              Pair a Luna with its device token, or set up one you installed yourself.
+            </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-4">
-            {loading ? (
-              <p className="font-mono text-sm text-muted-foreground animate-pulse">Loading…</p>
-            ) : loadError ? (
-              <div className="rounded-large-element border border-error/30 bg-error/10 px-4 py-4 space-y-3" role="alert">
-                <div className="flex items-start gap-2">
-                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-error" aria-hidden="true" />
-                  <p className="text-sm text-foreground">{loadError}</p>
-                </div>
-                <Button type="button" variant="outline" size="sm" onClick={reload}>Try again</Button>
-              </div>
-            ) : (
-              <div className="rounded-large-element border border-dashed border-border px-6 py-10 text-center space-y-3">
-                <p className="font-mono text-sm">No Luna paired yet.</p>
-                <div className="flex flex-col sm:flex-row gap-2 justify-center">
-                  <Button asChild>
-                    <Link to="/onboarding">Start setup</Link>
-                  </Button>
-                  <Button variant="outline" asChild>
-                    <Link to="/diyonboarding">I installed Luna myself</Link>
-                  </Button>
-                </div>
-              </div>
-            )}
+          <CardContent>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <Button asChild>
+                <Link to="/onboarding">Start setup</Link>
+              </Button>
+              <Button variant="outline" asChild>
+                <Link to="/diyonboarding">I installed Luna myself</Link>
+              </Button>
+            </div>
           </CardContent>
         </Card>
       ) : (
@@ -952,7 +1016,9 @@ export default function LunaPage() {
         ))
       )}
 
-      {devices.length > 0 ? <AddLunaSection /> : null}
+      {hasLunas ? <DeviceTokensCard rows={tokenRows} /> : null}
+
+      {hasLunas ? <AddLunaSection /> : null}
 
       {pastLunas.length > 0 ? <PastLunasCard lunas={pastLunas} /> : null}
     </Layout>

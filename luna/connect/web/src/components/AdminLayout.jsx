@@ -65,7 +65,7 @@ export function AdminLayout({ children }) {
           {account && (
             <div className="px-4 py-2">
               <p className="font-mono text-xs text-muted-foreground">{account.email || "Staff"}</p>
-              {account.has_2fa && <p className="font-mono text-xs text-success">2FA enabled</p>}
+              {account.has_2fa && <p className="font-mono text-xs text-muted-foreground">2FA enabled</p>}
             </div>
           )}
           <Button variant="ghost" size="sm" className="w-full justify-start" onClick={toggle}>
