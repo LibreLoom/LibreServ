@@ -2,21 +2,21 @@
   "format": 1,
   "unit": "luna-desktop",
   "channel": "stable",
-  "version": "0.0.3",
-  "published": "2026-12-10T06:43:59Z",
-  "seq": 1,
-  "prev": "1325b389989509859f5bda61559f4eab4c0dce46aefa2d75030b40f23a966b59",
-  "notes": "- fix(luna-desktop): give the Flatpak its vendored ureq source\n- feat(luna): post-quantum feed signing, 24-word phrases, hedged signatures\n- fix(luna-desktop): ship MSYS2's MinGW runtime and pixbuf cache on Windows\n- feat(luna): switch TLS to aws-lc-rs and require TLS 1.3\n",
+  "version": "0.0.4",
+  "published": "2026-12-13T09:23:12Z",
+  "seq": 2,
+  "prev": "70a573a6aba86001138a2fcecef1b4d7d29b2b6cfcfea01c7095e814cf58051f",
+  "notes": "",
   "parts": [
     {
       "name": "flatpak",
       "os": "linux",
       "arch": "amd64",
       "file": "luna-desktop-server-input-x86_64.flatpak",
-      "size": 2744992,
-      "sha256": "f8d94f049df5b344a8badb6f8ccdabc28abbda1c1a967af4d03f956714e71d07",
+      "size": 2744232,
+      "sha256": "454259a26ef10c71fde6e8ba0a7ead5296f5091b8b43236613d6f31156b516fb",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-desktop/0.0.3/luna-desktop-server-input-x86_64.flatpak"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-desktop/0.0.4/luna-desktop-server-input-x86_64.flatpak"
       ]
     },
     {
@@ -24,10 +24,10 @@
       "os": "windows",
       "arch": "amd64",
       "file": "Luna-Desktop-Setup-x86_64.exe",
-      "size": 22145822,
-      "sha256": "173e144f372a6ca2dcb648f45b4efb2eb2e8601fca88aa4a8b8826aa9b972773",
+      "size": 22142934,
+      "sha256": "ff48149deeae82885f90f6fd8a9a210572833b84155567ecfad7443e911beeff",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-desktop/0.0.3/Luna-Desktop-Setup-x86_64.exe"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-desktop/0.0.4/Luna-Desktop-Setup-x86_64.exe"
       ]
     }
   ]
