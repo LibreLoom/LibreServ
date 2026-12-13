@@ -13,6 +13,16 @@ export const HEIGHT_MAX_MS = M3_TIME.page;
 export const HEIGHT_EASING = M3_EASING.emphasizedDecelerate;
 /** Attribute set on the outer element while a resize is in flight. */
 export const HEIGHT_ANIMATING_ATTR = "data-height-animating";
+/**
+ * Tallest box (either end of the change) that still glides. Beyond a few
+ * thousand pixels a glide is a sweep nobody can read as one motion, and
+ * animating the height of a box that large re-lays-out the page under it on
+ * every frame (the file listing's virtual spacer is 235,658px for a
+ * 5,000-file folder). Such changes pin straight to the new height instead:
+ * the box is still never wrong, it just does not travel. Short listings
+ * (every non-virtual folder, at most ~3,900px) stay under this and glide.
+ */
+export const HEIGHT_GLIDE_MAX_PX = 4000;
 
 /** @param {number} distance */
 export function heightDurationMs(distance) {
@@ -181,7 +191,16 @@ export function useAnimatedHeight(enabled = true) {
       // covers open. Later px -> px changes do.
       if (Number.isNaN(prevHeight)) return;
       const from = Number.isFinite(shownHeight) ? shownHeight : prevHeight;
-      if (Math.abs(from - targetHeight) > 0.5) play(outer, from, targetHeight);
+      // A box taller than HEIGHT_GLIDE_MAX_PX at either end pins instead of
+      // gliding (see the constant). The pin above already put it at the new
+      // height, so nothing else is owed.
+      if (
+        Math.abs(from - targetHeight) > 0.5
+        && from <= HEIGHT_GLIDE_MAX_PX
+        && targetHeight <= HEIGHT_GLIDE_MAX_PX
+      ) {
+        play(outer, from, targetHeight);
+      }
     };
 
     const onWindowResize = () => {

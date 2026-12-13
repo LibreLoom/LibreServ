@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useRef } from "react";
 import { render, act, renderHook } from "@testing-library/react";
-import { HEIGHT_ANIMATING_ATTR, HEIGHT_MAX_MS, HEIGHT_MIN_MS, heightDurationMs, resolvedMaxHeightPx, useAnimatedHeight } from "./useAnimatedHeight.jsx";
+import { HEIGHT_ANIMATING_ATTR, HEIGHT_GLIDE_MAX_PX, HEIGHT_MAX_MS, HEIGHT_MIN_MS, heightDurationMs, resolvedMaxHeightPx, useAnimatedHeight } from "./useAnimatedHeight.jsx";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -173,6 +173,72 @@ describe("useAnimatedHeight", () => {
 
       played[0].onfinish?.();
       expect(outer.hasAttribute(HEIGHT_ANIMATING_ATTR)).toBe(false);
+    } finally {
+      delete (/** @type {any} */ (HTMLElement.prototype)).animate;
+    }
+  });
+
+  it("pins without gliding when either end is over the glide height limit, then glides again under it", async () => {
+    /** @type {ResizeObserverCallback[]} */
+    const callbacks = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        /** @param {ResizeObserverCallback} cb */
+        constructor(cb) {
+          this.cb = cb;
+          callbacks.push(cb);
+        }
+        observe() {
+          this.cb([], this);
+        }
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    /** @type {{ frames: Keyframe[], options: any, onfinish: (() => void) | null, oncancel: (() => void) | null, cancel: () => void, pause: () => void, play: () => void }[]} */
+    const played = [];
+    HTMLElement.prototype.animate = /** @type {any} */ (function animate(frames, options) {
+      const anim = {
+        frames,
+        options,
+        onfinish: null,
+        oncancel: null,
+        cancel() {},
+        pause: vi.fn(),
+        play: vi.fn(),
+      };
+      played.push(anim);
+      return anim;
+    });
+
+    try {
+      const report = () => act(() => callbacks.forEach((cb) => cb([], /** @type {ResizeObserver} */ ({}))));
+      const { getByTestId, rerender } = render(<Probe innerHeight={64} />);
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(r));
+      });
+      expect(played).toHaveLength(0);
+
+      // Growing past the limit (the virtual listing's spacer): the box pins
+      // at the new height and no glide is created.
+      rerender(<Probe innerHeight={HEIGHT_GLIDE_MAX_PX + 1000} />);
+      report();
+      expect(getByTestId("outer").style.height).toBe(`${HEIGHT_GLIDE_MAX_PX + 1000}px`);
+      expect(played).toHaveLength(0);
+      expect(getByTestId("outer").hasAttribute(HEIGHT_ANIMATING_ATTR)).toBe(false);
+
+      // Shrinking back under the limit from over it: still a pin, no glide.
+      rerender(<Probe innerHeight={240} />);
+      report();
+      expect(getByTestId("outer").style.height).toBe("240px");
+      expect(played).toHaveLength(0);
+
+      // Both ends under the limit again: the glide is back.
+      rerender(<Probe innerHeight={320} />);
+      report();
+      expect(played).toHaveLength(1);
+      expect(played[0].frames).toEqual([{ height: "240px" }, { height: "320px" }]);
     } finally {
       delete (/** @type {any} */ (HTMLElement.prototype)).animate;
     }
