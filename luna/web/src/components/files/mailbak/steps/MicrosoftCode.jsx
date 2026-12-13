@@ -2,11 +2,10 @@
 // it on their phone or computer. The refresh token is saved by the server.
 import { useCallback, useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { Check, RefreshCw } from "lucide-react";
+import { Check, ExternalLink, RefreshCw } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
-import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -15,6 +14,13 @@ import { microsoftPoll, microsoftStart } from "../api.js";
 
 /** The server's requested poll gap, in seconds, with a floor so a bad answer cannot spin. */
 const MIN_POLL_SECONDS = 1;
+
+/** The page without its scheme, so the address reads as something to retype. */
+function readAddress(url) {
+  return String(url || "")
+    .replace(/^https?:\/\//, "")
+    .replace(/\/+$/, "");
+}
 
 /**
  * @param {{
@@ -103,18 +109,26 @@ export default function MicrosoftCode({ file, onValid }) {
       {challenge && status !== "starting" && status !== "failed" && (
         <Card surface="primary" padding={false}>
           <div className="flex flex-col items-center gap-3 px-4 py-6 text-center">
-            <p className="font-mono text-2xl">{challenge.user_code}</p>
-            <p className="text-sm">
-              On any phone or computer, go to <InlinePill>{challenge.verify_url}</InlinePill> and
-              enter this code.
-            </p>
+            <div className="flex flex-col items-center">
+              <p className="text-xs">Your code</p>
+              <p className="font-mono text-3xl">{challenge.user_code}</p>
+            </div>
             {status === "waiting" && (
-              <Pill variant="info">
-                <span className="m-spin inline-flex shrink-0" aria-hidden="true">
-                  <RefreshCw size={ICON_SIZE.xs} />
-                </span>
-                Waiting for you to sign in
-              </Pill>
+              <>
+                <Button asChild variant="secondary" surface="primary">
+                  <a href={challenge.verify_url} target="_blank" rel="noopener noreferrer">
+                    <ExternalLink size={ICON_SIZE.sm} aria-hidden="true" />
+                    Open {readAddress(challenge.verify_url)}
+                  </a>
+                </Button>
+                <p className="text-xs">Enter the code there, then sign in.</p>
+                <Pill variant="info">
+                  <span className="m-spin inline-flex shrink-0" aria-hidden="true">
+                    <RefreshCw size={ICON_SIZE.xs} />
+                  </span>
+                  Waiting for you to sign in
+                </Pill>
+              </>
             )}
             {status === "done" && (
               <Pill variant="success">

@@ -48,6 +48,17 @@ describe("MicrosoftCode", () => {
     expect(screen.getByText("Signed in")).toBeTruthy();
   });
 
+  it("opens the sign-in page from a button that names it", async () => {
+    mocks.microsoftStart.mockResolvedValue(challenge);
+    mocks.microsoftPoll.mockResolvedValue({ status: "waiting" });
+    renderCode();
+
+    const link = await screen.findByRole("link", { name: "Open microsoft.com/devicelogin" });
+    expect(link.getAttribute("href")).toBe(challenge.verify_url);
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(screen.getByText("Enter the code there, then sign in.")).toBeTruthy();
+  });
+
   it("offers a new code once this one expires", async () => {
     mocks.microsoftStart.mockResolvedValue(challenge);
     mocks.microsoftPoll.mockResolvedValue({ status: "expired" });
