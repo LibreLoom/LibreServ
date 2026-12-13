@@ -77,7 +77,7 @@ export default function TestStep({ value, onChange, ctx }) {
       setSteps(Array.isArray(data.steps) ? data.steps : []);
       setFailure({
         code: err?.code || "",
-        message: apiErrorMessage(err, "The test didn't pass."),
+        message: apiErrorMessage(err, "Luna could not finish the test. Try again."),
         fingerprint: typeof data.fingerprint === "string" ? data.fingerprint : null,
         canTrust: data.can_trust !== false,
       });

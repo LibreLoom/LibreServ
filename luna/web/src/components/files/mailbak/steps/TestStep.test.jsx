@@ -145,4 +145,14 @@ describe("TestStep", () => {
       expect(onChange).toHaveBeenCalledWith({ trust_fingerprint: "4F:A1:9C:E2" }),
     );
   });
+
+  it("says the test could not finish when Luna gave no reason", async () => {
+    // A 500 with no sentence is the one answer the card cannot explain, so it
+    // says that instead of repeating the step's heading.
+    mocks.setupTest.mockRejectedValue(Object.assign(new Error(""), { status: 500, data: {} }));
+    renderStep();
+
+    expect(await screen.findByText("Luna could not finish the test. Try again.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
 });

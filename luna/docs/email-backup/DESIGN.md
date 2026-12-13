@@ -239,7 +239,10 @@ the folders found. A failure carries the steps so far and, for
 provider's own sentence (`app_passwords_off` for Fastmail, `yahoo_use_app_password`
 for Yahoo, `sign_in_refused` otherwise). When Settings re-tests a finished
 backup, the saved credential is used and the test does not need the password
-again.
+again. A file the wizard has not finished yet has no saved server, so its test
+uses the answers in the draft; for a Microsoft account it signs in with the
+refresh token the approved code already saved, and says to go back and finish
+the sign-in when there is none.
 
 `PUT /setup/finish` validates the provider, sign-in, folder list and schedule,
 saves the account fields and settings, saves the credential (Microsoft's
