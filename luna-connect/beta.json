@@ -2,21 +2,21 @@
   "format": 1,
   "unit": "luna-connect",
   "channel": "beta",
-  "version": "0.0.9",
-  "published": "2026-12-10T23:29:28Z",
-  "seq": 1,
-  "prev": "95fd92902242d139b491abadcb0510d319e6cf46f3eea9e6a1c2a44f91265e99",
-  "notes": "- test(ui,connect,luna,ci): match the suite to the shipped behavior\n- fix(luna-connect): clarify legacy tokens and tighten reveal\n- feat(luna-connect): show device tokens after step-up\n- feat(release): migrate luna-connect and the Flatpak watcher to PQ feeds\n- feat(luna): post-quantum feed signing, 24-word phrases, hedged signatures\n- fix(connect): retry a transient mail refusal and keep addresses out of logs\n- fix(connect): page shared records and cool down signup mail\n- test(connect): cover waiting for the auth request before verify\n- fix(connect): wait for the auth request before posting a verify link\n",
+  "version": "0.0.10",
+  "published": "2026-12-13T09:30:17Z",
+  "seq": 2,
+  "prev": "a57033d1e3181e068c088b02ef7b24859674ed0b3b8182e33a95b2ac108e4507",
+  "notes": "- fix(luna-connect-web): make multi-Luna flows read as one story\n- fix(luna-connect): name the Luna in payment and token messages\n- fix(luna-connect-web): thread the new Luna entry through onboarding and billing\n- fix(luna-connect): harden entry resolution, billing races, and old-database refusal\n- feat(luna-connect-web): let one account manage several Lunas\n- feat(luna-connect): bill each Luna independently\n- feat(luna-connect): give each Luna its own entry for pairing and setup\n- fix(ui): shake fields only on proven faults of that field\n- feat(luna-connect): let account owners show their device token\n- fix(luna-connect): call address setup provisioning\n- fix(luna): hide the device token on the HDMI console while bound\n",
   "parts": [
     {
       "name": "server",
       "os": "linux",
       "arch": "amd64",
       "file": "luna-connect-server-linux-amd64",
-      "size": 18845856,
-      "sha256": "5696ab6911666803c7cc5f98afe25043f1c1a2bc556fe6cdf98341d38920f583",
+      "size": 19021984,
+      "sha256": "c3b3c78716fdb6a66bfb857da21a1172fd46ea095044c65c279b742755fe06e7",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.9/luna-connect-server-linux-amd64"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.10/luna-connect-server-linux-amd64"
       ]
     },
     {
@@ -24,10 +24,10 @@
       "os": "any",
       "arch": "any",
       "file": "luna-connect-web.tar.gz",
-      "size": 1543136,
-      "sha256": "19cf9e62afd2c0a0936400190989a38bdf4f6cb1095f05d2824e138baae15f18",
+      "size": 1547177,
+      "sha256": "437abacc87d5cb9d761b8b15dff0759bc256ba8413e9cfb8a93c575b11031a7f",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.9/luna-connect-web.tar.gz"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.10/luna-connect-web.tar.gz"
       ]
     }
   ]
