@@ -979,8 +979,8 @@ describe("OnboardingPage finish flow", () => {
     await advanceToBackupStep();
     fireEvent.click(screen.getByRole("button", { name: /^Skip for now$/i }));
 
-    expect(await screen.findByRole("heading", { name: /Making your address\.\.\./i })).toBeTruthy();
-    expect(screen.getByText(/Cloudflare is making the address for this Luna/i)).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /Provisioning your address\.\.\./i })).toBeTruthy();
+    expect(screen.getByText(/Cloudflare is provisioning the address for this Luna/i)).toBeTruthy();
     expect(screen.getByText(/\.luna\.servers\.libreloom\.org/)).toBeTruthy();
   });
 

@@ -1450,9 +1450,9 @@ export default function OnboardingPage() {
       const chosenDomain =
         name || (hostname ? hostname.split(".")[0] : "") || "kitchen";
       return (
-        <StepShell icon={Globe} title="Making your address..." className="max-w-lg">
+        <StepShell icon={Globe} title="Provisioning your address..." className="max-w-lg">
           <p className="text-sm text-foreground leading-relaxed mb-6 text-pretty text-left">
-            Cloudflare is making the address for this Luna. This can take up to 10 minutes.
+            Cloudflare is provisioning the address for this Luna. This can take up to 10 minutes.
           </p>
           <ProvisioningDomainAnimation domain={chosenDomain} />
         </StepShell>
