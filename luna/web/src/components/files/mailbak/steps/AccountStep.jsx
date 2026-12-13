@@ -41,7 +41,9 @@ export default function AccountStep({ value, onChange, ctx }) {
   const looksValid = EMAIL_RE.test(trimmed);
   /** The answer only counts for the address it was asked about. */
   const found = value.check && value.check.address === trimmed ? value.check : null;
-  const [pending, setPending] = useState(false);
+  /** The address whose answer is on its way, so the loading card names it. */
+  const [checking, setChecking] = useState(null);
+  const pending = checking !== null;
   const [error, setError] = useState(null);
 
   // The callbacks come from a parent that re-renders on every keystroke; refs
@@ -53,7 +55,7 @@ export default function AccountStep({ value, onChange, ctx }) {
   onChangeRef.current = onChange;
   const addressRef = useRef(trimmed);
   addressRef.current = trimmed;
-  /** The address whose answer is on its way, so one address is asked once. */
+  /** The address already being asked about, so one address is asked once. */
   const inFlight = useRef(null);
   /** Addresses already asked about, so a refusal does not retry in a loop. */
   const attempted = useRef(null);
@@ -63,7 +65,7 @@ export default function AccountStep({ value, onChange, ctx }) {
     if (inFlight.current || (!retry && attempted.current === nextAddress)) return;
     attempted.current = nextAddress;
     inFlight.current = nextAddress;
-    setPending(true);
+    setChecking(nextAddress);
     setError(null);
     try {
       const answer = await checkAddress(fileRef.current, nextAddress);
@@ -83,7 +85,7 @@ export default function AccountStep({ value, onChange, ctx }) {
     } finally {
       if (inFlight.current === nextAddress) {
         inFlight.current = null;
-        setPending(false);
+        setChecking(null);
       }
     }
   }, []);
@@ -110,6 +112,8 @@ export default function AccountStep({ value, onChange, ctx }) {
 
   const useGeneric = () => onChange({ provider: "generic", signin: "password" });
   const generic = found && (value.provider === "generic" || found.provider === "generic");
+  /** The domain whose answer is on its way, or "" when the field moved on. */
+  const askingDomain = checking && checking === trimmed ? checking.split("@")[1] : "";
 
   return (
     <div className="space-y-3">
@@ -144,7 +148,7 @@ export default function AccountStep({ value, onChange, ctx }) {
       </div>
 
       {error && (
-        <Card surface="primary" padding={false}>
+        <Card surface="primary" padding={false} late>
           <div className="flex items-start gap-3 px-4 py-3">
             <X size={ICON_SIZE.md} className="mt-0.5 shrink-0 text-error" aria-hidden="true" />
             <p className="text-sm">{error}</p>
@@ -152,8 +156,22 @@ export default function AccountStep({ value, onChange, ctx }) {
         </Card>
       )}
 
+      {!error && !found && askingDomain && (
+        <Card surface="primary" padding={false} late>
+          <div className="flex items-start gap-3 px-4 py-3" role="status">
+            <Spinner size="md" decorative className="mt-0.5" />
+            <div className="min-w-0 flex-1">
+              <p>Checking who hosts this mail</p>
+              <p className="text-sm">
+                Reading the mail records for <InlinePill>{askingDomain}</InlinePill>.
+              </p>
+            </div>
+          </div>
+        </Card>
+      )}
+
       {!error && found && generic && (
-        <Card surface="primary" padding={false}>
+        <Card surface="primary" padding={false} late>
           <div className="px-4 py-3">
             {found.provider === "generic" ? (
               <>
@@ -173,7 +191,7 @@ export default function AccountStep({ value, onChange, ctx }) {
       )}
 
       {!error && found && !generic && (
-        <Card surface="primary" padding={false}>
+        <Card surface="primary" padding={false} late>
           <div className="flex items-start gap-3 px-4 py-3">
             <Check size={ICON_SIZE.md} className="mt-0.5 shrink-0 text-success" aria-hidden="true" />
             <div className="min-w-0 flex-1">
