@@ -25,6 +25,9 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
 use crate::mailbak::auth::password::Credential;
 use crate::mailbak::errors::MailbakError;
 use crate::secrets;
@@ -127,6 +130,9 @@ pub enum PollResult {
 pub struct AccessToken {
     token: Zeroizing<String>,
     expires_in: u64,
+    /// The address the token was issued for, read from its own claims. Lets a
+    /// refused sign-in say when the approved account is not the backup's.
+    account: Option<String>,
 }
 
 impl AccessToken {
@@ -139,6 +145,11 @@ impl AccessToken {
     pub fn expires_in(&self) -> u64 {
         self.expires_in
     }
+
+    /// The Microsoft account the token belongs to, when its claims name one.
+    pub fn account(&self) -> Option<&str> {
+        self.account.as_deref()
+    }
 }
 
 impl fmt::Debug for AccessToken {
@@ -146,6 +157,7 @@ impl fmt::Debug for AccessToken {
         f.debug_struct("AccessToken")
             .field("token", &"<hidden>")
             .field("expires_in", &self.expires_in)
+            .field("account", &self.account)
             .finish()
     }
 }
@@ -257,9 +269,11 @@ impl MicrosoftSignIn {
                 if let Some(token) = rotated {
                     self.store(&Credential::microsoft_refresh(token.as_str()))?;
                 }
+                let account = account_from_token(access_token.as_str());
                 Ok(AccessToken {
                     token: access_token,
                     expires_in,
+                    account,
                 })
             }
             TokenOutcome::Expired => Err(MailbakError::TokenExpired),
@@ -344,6 +358,24 @@ fn parse_token(status: u16, body: &[u8]) -> Result<TokenOutcome, MailbakError> {
 
 fn is_temporary(status: u16) -> bool {
     status == 429 || (500..600).contains(&status)
+}
+
+/// The address an access token was issued for, read from the token's own
+/// claims. The token came from Microsoft over TLS, so this is read without
+/// checking the signature: it only decides which sentence a refused sign-in
+/// gets, never whether the sign-in is allowed.
+fn account_from_token(token: &str) -> Option<String> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    for key in ["preferred_username", "upn", "unique_name", "email"] {
+        if let Some(value) = claims.get(key).and_then(serde_json::Value::as_str)
+            && value.contains('@')
+        {
+            return Some(value.to_string());
+        }
+    }
+    None
 }
 
 /// Microsoft's own sentence for the log; the person reads the taxonomy text.
@@ -648,6 +680,36 @@ mod tests {
             device_code: Zeroizing::new("GQ-device-code".into()),
             started_at: Instant::now(),
         }
+    }
+
+    /// An access token shaped like Microsoft's, with the given claims.
+    fn token_with_claims(claims: &str) -> String {
+        format!(
+            "header.{}.signature",
+            URL_SAFE_NO_PAD.encode(claims.as_bytes())
+        )
+    }
+
+    #[test]
+    fn an_access_token_names_the_account_it_was_issued_for() {
+        let token = token_with_claims(r#"{"preferred_username":"maria@outlook.example"}"#);
+        assert_eq!(
+            account_from_token(&token).as_deref(),
+            Some("maria@outlook.example")
+        );
+        // A v1 token carries the account as `unique_name`.
+        let token = token_with_claims(r#"{"unique_name":"maria@outlook.example"}"#);
+        assert_eq!(
+            account_from_token(&token).as_deref(),
+            Some("maria@outlook.example")
+        );
+        // Anything unreadable says nothing instead of guessing.
+        assert_eq!(account_from_token("not-a-token"), None);
+        assert_eq!(account_from_token("header..signature"), None);
+        assert_eq!(
+            account_from_token(&token_with_claims(r#"{"name":"Maria"}"#)),
+            None
+        );
     }
 
     #[test]

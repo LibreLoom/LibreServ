@@ -61,9 +61,10 @@ export default function TestStep({ value, onChange, ctx }) {
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
-  const perform = useCallback(async (trustFingerprint) => {
+  const perform = useCallback(async (trustFingerprint, patch) => {
     try {
-      const answer = await setupTest(fileRef.current, testBody(valueRef.current, trustFingerprint));
+      const body = testBody({ ...valueRef.current, ...patch }, trustFingerprint);
+      const answer = await setupTest(fileRef.current, body);
       setSteps(Array.isArray(answer?.steps) ? answer.steps : []);
       setFailure(null);
       onValidRef.current?.(true);
@@ -77,9 +78,10 @@ export default function TestStep({ value, onChange, ctx }) {
       setSteps(Array.isArray(data.steps) ? data.steps : []);
       setFailure({
         code: err?.code || "",
-        message: apiErrorMessage(err, "Luna could not finish the test. Try again."),
+        message: apiErrorMessage(err, "Check the sign-in details and try again."),
         fingerprint: typeof data.fingerprint === "string" ? data.fingerprint : null,
         canTrust: data.can_trust !== false,
+        signedIn: typeof data.signed_in === "string" ? data.signed_in : null,
       });
       onValidRef.current?.(false);
     } finally {
@@ -87,8 +89,12 @@ export default function TestStep({ value, onChange, ctx }) {
     }
   }, []);
 
-  /** Test again from a button: clear the last answer while the new one runs. */
-  const run = (trustFingerprint) => {
+  /**
+   * Test again from a button: clear the last answer while the new one runs.
+   * `patch` is merged into the draft for this run only, so a correction can be
+   * tested before the parent has re-rendered with it.
+   */
+  const run = (trustFingerprint, patch) => {
     setRunning(true);
     setFailure(null);
     setSteps([]);
@@ -97,7 +103,19 @@ export default function TestStep({ value, onChange, ctx }) {
     if (trustFingerprint) {
       onChangeRef.current?.({ trust_fingerprint: trustFingerprint });
     }
-    perform(trustFingerprint);
+    perform(trustFingerprint, patch);
+  };
+
+  /**
+   * The Microsoft account that signed in is not the address the wizard is for.
+   * Pointing the backup at the account that actually signed in fixes it
+   * without asking the person to approve another code.
+   */
+  const useSignedInAccount = () => {
+    const address = failure?.signedIn;
+    if (!address) return;
+    onChangeRef.current?.({ address });
+    run(undefined, { address });
   };
 
   // The wizard tests as soon as the step opens; Settings asks first, unless
@@ -153,6 +171,18 @@ export default function TestStep({ value, onChange, ctx }) {
       {failure && !running && <SignInFailure error={failure.message} />}
 
       <div className="flex flex-wrap gap-2">
+        {failure?.code === "microsoft_account_mismatch" &&
+          failure.signedIn &&
+          ctx.mode === "wizard" && (
+            <Button
+              variant="outline"
+              size="sm"
+              surface="secondary"
+              onClick={useSignedInAccount}
+            >
+              Use the signed-in account
+            </Button>
+          )}
         {failure?.code === "certificate_not_trusted" &&
           fingerprint &&
           failure.canTrust !== false &&

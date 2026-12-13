@@ -205,6 +205,8 @@ struct TestBody {
 struct TestPlan {
     host: String,
     port: u16,
+    /// The address this backup is for, which a Microsoft token must match.
+    address: String,
     username: String,
     credential: Credential,
     signin: SigninMethod,
@@ -350,6 +352,7 @@ async fn test_server(
     let plan = TestPlan {
         host,
         port,
+        address,
         username,
         credential,
         signin,
@@ -371,6 +374,28 @@ async fn test_server(
         })?
         .map_err(TestFailure::into_api_error)?;
     Ok(Json(outcome.into_json()))
+}
+
+/// The sentence for a refused Microsoft sign-in. A refusal with a token that
+/// names a different account is the common setup mistake: the person approved
+/// the code with the wrong Microsoft account, so say that instead of blaming
+/// the code.
+fn microsoft_refusal(
+    error: MailbakError,
+    signed_in: Option<String>,
+    address: &str,
+) -> MailbakError {
+    match (error, signed_in) {
+        (MailbakError::TokenExpired, Some(signed_in))
+            if signed_in.trim().to_ascii_lowercase() != address.trim().to_ascii_lowercase() =>
+        {
+            MailbakError::MicrosoftAccountMismatch {
+                signed_in,
+                address: address.trim().to_string(),
+            }
+        }
+        (error, _) => error,
+    }
 }
 
 /// The steps the test reached, in order, and the folders it found.
@@ -407,6 +432,11 @@ impl TestFailure {
             body["fingerprint"] = json!(fingerprint);
             body["can_trust"] = json!(can_trust);
         }
+        // The wizard offers to point the backup at the account that signed in,
+        // so it needs the address Microsoft named.
+        if let MailbakError::MicrosoftAccountMismatch { signed_in, .. } = &self.error {
+            body["signed_in"] = json!(signed_in);
+        }
         (self.error.status(), Json(body))
     }
 }
@@ -441,26 +471,27 @@ fn run_test(plan: TestPlan) -> Result<TestOutcome, TestFailure> {
     };
     steps.push(step("Reached the server", true));
 
-    let signed_in = match plan.signin {
+    let (signed_in, signed_in_as) = match plan.signin {
         SigninMethod::Microsoft => match plan.microsoft.as_ref() {
             Some(sign_in) if matches!(&plan.credential, Credential::MicrosoftRefresh(_)) => {
                 match sign_in.refresh(plan.credential.secret()) {
                     Ok(access) => {
+                        let account = access.account().map(str::to_string);
                         let sasl = xoauth2_string(&plan.username, access.token());
-                        client.authenticate_xoauth2(sasl.as_str())
+                        (client.authenticate_xoauth2(sasl.as_str()), account)
                     }
-                    Err(error) => Err(error),
+                    Err(error) => (Err(error), None),
                 }
             }
-            _ => Err(MailbakError::NeedsReconnect),
+            _ => (Err(MailbakError::NeedsReconnect), None),
         },
         SigninMethod::AppPassword | SigninMethod::Password => {
-            client.login(&plan.username, plan.credential.secret())
+            (client.login(&plan.username, plan.credential.secret()), None)
         }
     };
     if let Err(error) = signed_in {
         let error = if plan.signin == SigninMethod::Microsoft {
-            error
+            microsoft_refusal(error, signed_in_as, &plan.address)
         } else if error == MailbakError::SignInRefused {
             // Fastmail's Basic plan and Yahoo's ordinary password need their
             // own sentence, not the generic one.
@@ -1531,6 +1562,27 @@ mod tests {
     }
 
     #[test]
+    fn an_account_mismatch_carries_the_signed_in_address() {
+        let failure = TestFailure {
+            error: MailbakError::MicrosoftAccountMismatch {
+                signed_in: "other@outlook.example".to_string(),
+                address: "maria@outlook.example".to_string(),
+            },
+            steps: vec![step("Reached the server", true), step("Signed in", false)],
+        };
+        let (status, body) = failure.into_api_error();
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body.0["code"], "microsoft_account_mismatch");
+        assert_eq!(body.0["signed_in"], "other@outlook.example");
+        assert!(
+            body.0["error"]
+                .as_str()
+                .unwrap()
+                .contains("maria@outlook.example")
+        );
+    }
+
+    #[test]
     fn a_saved_sign_in_uses_only_the_server_saved_with_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("maria.lunamailbak");
@@ -1667,6 +1719,49 @@ mod tests {
         assert_eq!(
             body.0["error"],
             "Microsoft sign-in uses a code, not a password."
+        );
+    }
+
+    #[test]
+    fn a_microsoft_refusal_names_the_account_when_it_is_the_wrong_one() {
+        let error = microsoft_refusal(
+            MailbakError::TokenExpired,
+            Some("other@outlook.example".into()),
+            "maria@outlook.example",
+        );
+        assert!(matches!(
+            error,
+            MailbakError::MicrosoftAccountMismatch { .. }
+        ));
+        assert_eq!(error.code(), "microsoft_account_mismatch");
+
+        // The same account in other capitals is the code's fault, not the
+        // person's, so the old sentence stands.
+        assert_eq!(
+            microsoft_refusal(
+                MailbakError::TokenExpired,
+                Some("Maria@Outlook.Example".into()),
+                "maria@outlook.example",
+            ),
+            MailbakError::TokenExpired
+        );
+        // A token that names no account cannot prove a mismatch.
+        assert_eq!(
+            microsoft_refusal(MailbakError::TokenExpired, None, "maria@outlook.example"),
+            MailbakError::TokenExpired
+        );
+        // A Microsoft outage is never rewritten as the person's mistake.
+        assert_eq!(
+            microsoft_refusal(
+                MailbakError::CannotReachServer {
+                    host: "login.microsoftonline.com".into()
+                },
+                Some("other@outlook.example".into()),
+                "maria@outlook.example",
+            ),
+            MailbakError::CannotReachServer {
+                host: "login.microsoftonline.com".into()
+            }
         );
     }
 

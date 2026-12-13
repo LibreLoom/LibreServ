@@ -242,7 +242,10 @@ backup, the saved credential is used and the test does not need the password
 again. A file the wizard has not finished yet has no saved server, so its test
 uses the answers in the draft; for a Microsoft account it signs in with the
 refresh token the approved code already saved, and says to go back and finish
-the sign-in when there is none.
+the sign-in when there is none. A Microsoft sign-in the mail server refuses is
+compared with the account named in the access token: when the code was approved
+with a different Microsoft account, the answer says so, names both addresses,
+and carries the signed-in address so the wizard can offer it.
 
 `PUT /setup/finish` validates the provider, sign-in, folder list and schedule,
 saves the account fields and settings, saves the credential (Microsoft's
@@ -286,10 +289,11 @@ Feature errors use `{ "error": "<plain sentence>", "code": "<code>" }` and
 the agreed status. The codes are `no_mail_servers` and `provider_unsupported`
 (422), `cannot_reach_server` and `certificate_not_trusted` (502),
 `sign_in_refused`, `app_passwords_off`, `yahoo_use_app_password` and
-`token_expired` (401), `not_set_up`, `needs_reconnect` and `busy` (409), plus
-`internal` (500), which the contract table did not list but `/status` needs so
-a `problem.code` is always one of the set. Path and permission failures use a
-plain `{ "error": ... }` from `json_error`.
+`token_expired` (401), `not_set_up`, `needs_reconnect` and `busy` (409),
+`microsoft_account_mismatch` (422, the approved Microsoft account is not the
+address the backup is for), plus `internal` (500), which the contract table did
+not list but `/status` needs so a `problem.code` is always one of the set. Path
+and permission failures use a plain `{ "error": ... }` from `json_error`.
 
 `/status` returns the state, address, provider and display name, sign-in
 method, last sync, running flag, next run, counts, problem, pending-delete
