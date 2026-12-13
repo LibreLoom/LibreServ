@@ -129,7 +129,7 @@ func (h DeviceHandler) SetDomain(w http.ResponseWriter, r *http.Request) {
 	// A name that fails the local check never reaches Cloudflare, so it is not
 	// counted against the allowance.
 	normalized := domainname.Normalize(req.Subdomain)
-	if current != "" && current != normalized && domainname.Validate(normalized) == "" && !allowDomainChange(h.DB, acct.ID) {
+	if current != "" && current != normalized && domainname.Validate(normalized) == "" && !allowDomainChange(h.DB, id) {
 		JSONError(w, http.StatusTooManyRequests, domainChangeMsg)
 		return
 	}
@@ -140,6 +140,9 @@ func (h DeviceHandler) SetDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	if status == http.StatusCreated {
 		_, _ = h.DB.Exec(`UPDATE accounts SET onboarding_step = CASE WHEN onboarding_step IS NULL OR onboarding_step IN ('verify','bind','domain') THEN 'backup' ELSE onboarding_step END WHERE id = ?`, acct.ID)
+		if entryID, err := lunaEntryIDForDeviceTx(h.DB, acct.ID, id); err == nil && entryID != "" {
+			_, _ = h.DB.Exec(`UPDATE lunas SET onboarding_step = CASE WHEN onboarding_step IS NULL OR onboarding_step IN ('verify','bind','domain') THEN 'backup' ELSE onboarding_step END, updated_at = ? WHERE id = ?`, time.Now().Unix(), entryID)
+		}
 	}
 	JSON(w, status, out)
 }
@@ -296,7 +299,7 @@ func (h DeviceHandler) Domain(w http.ResponseWriter, r *http.Request) {
 	}
 	// Moving an address drives the shared Cloudflare token, so one account
 	// cannot loop it. Choosing the first address is setup and is not counted.
-	if dev.Subdomain != "" && sub != dev.Subdomain && !allowDomainChange(h.DB, dev.AccountID.String) {
+	if dev.Subdomain != "" && sub != dev.Subdomain && !allowDomainChange(h.DB, dev.ID) {
 		JSONError(w, http.StatusTooManyRequests, domainChangeMsg)
 		return
 	}

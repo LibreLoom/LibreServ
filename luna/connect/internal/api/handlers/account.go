@@ -274,6 +274,7 @@ func (h AccountHandler) Me(w http.ResponseWriter, r *http.Request) {
 		"skip_code_entry":        status["skip_code_entry"],
 		"onboarding_device_id":   status["device_id"],
 		"onboarding_hostname":    status["hostname"],
+		"lunas":                  accountLunaEntries(h.DB, acct.ID),
 		"stripe_publishable_key": stripePublishableKey(),
 		"stripe_enabled":         config.Stripe().Enabled,
 	})

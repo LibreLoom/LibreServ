@@ -24,6 +24,8 @@ Scope storage access, quota, usage, backup status, and retention jobs to the ent
 
 Use one Stripe customer per Luna so metered usage, subscriptions, invoices, and credit are isolated. Check that Checkout and Link can distinguish Lunas and verify that credits, final invoices, and cancellation events apply to the intended Luna. Saved-card reuse is a convenience to verify before promising it in onboarding. If the billing setup cannot isolate Lunas, bring that decision back for review.
 
+Findings (2026-12-13): billing meters aggregate per Stripe customer, not per subscription, so one customer with several subscriptions lumps metered usage together and cannot attribute it per Luna; the shared-customer alternative is out. Stripe Organizations customer sharing covers several Stripe accounts, not several customers on one account, so it does not apply. Link is user-level across businesses, so at a new Luna's checkout the customer can authenticate with Link and pick the saved card, which then attaches to that Luna's customer. Reuse is therefore a one-choice step in hosted Checkout, never an automatic backend attach, and onboarding copy must say no more than that.
+
 Each DIY Luna costs **$1 plus tax** to add. Credit **$1 toward cloud backup for that Luna**. A completed activation checkout issues one linked device token and one credit, even if the return handler and webhook both run or are retried. Validate the checkout's account, Luna, and Stripe customer before fulfillment. A retail Luna uses the device token on its quick-start card and has no activation fee.
 
 ## Phase 3. Let existing accounts add a Luna
@@ -39,3 +41,11 @@ Keep email verification, bind rate limits, and token validation for off-LAN firs
 ## Remaining choices
 
 The [decision handoff](../backups/HANDOFF.md) covers cloud identity, reset behavior, and billing choices. Carry the current pricing forward unless a change is approved. Companion-app switching is outside this Connect rollout.
+
+## Decisions made (2026-12-13)
+
+- **Entry cap:** 25 active Lunas per account. Active means linked (bound or pairing). Past, unlinked Lunas stay listed for downloads and do not count. The separate cap of 25 cloud identities per account stays account-level because it protects the shared B2 bucket limit.
+- **Luna-side entry key:** the Connect `device_id`, which lunad already stores. Luna never needs to store or send back an entry id. lunad binds cloud identity to the claimed device instead of the account, on every identity path, and clears its local cloud index when the device changes.
+- **Address changes:** one per Luna per week, counted per Luna rather than per account.
+- **Saved card:** per-Luna Stripe customers stand. Reuse happens only as a Link choice inside hosted Checkout (see Phase 2 findings); nothing is promised beyond that.
+- **PR #261** (`feat/luna-multi-luna-account`) is not salvaged: its model (per-device onboarding rows plus one pending-setup slot on the account, billing samples still account-keyed) conflicts with the entry model above, and most of its diff duplicates billing hardening that landed on main separately. Its regression-test ideas carry over; the code does not.

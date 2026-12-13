@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/billing"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/security"
@@ -15,11 +16,28 @@ type OnboardingHandler struct {
 
 // Backups skips the optional cloud backup step. Turning backup on goes
 // through StartCheckout (kind "backup"), which finishes onboarding once paid.
+// An optional device_id finishes that Luna's setup; without one it finishes
+// the account's setup, as before.
 func (h OnboardingHandler) Backups(w http.ResponseWriter, r *http.Request) {
 	acct, ok := AccountFrom(r.Context())
 	if !ok {
 		JSONError(w, http.StatusUnauthorized, "Sign in to continue.")
 		return
+	}
+	var req struct {
+		DeviceID string `json:"device_id"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if req.DeviceID != "" {
+		if !deviceOnAccount(h.DB, acct.ID, req.DeviceID) {
+			JSONError(w, http.StatusNotFound, "That Luna is not on this account.")
+			return
+		}
+		entryID, _, _, _ := entryOnboardingForDevice(h.DB, acct.ID, req.DeviceID)
+		if entryID == "" {
+			entryID, _ = ensureLunaEntryTx(h.DB, acct.ID, req.DeviceID, time.Now().Unix())
+		}
+		_ = setLunaEntryOnboardingTx(h.DB, entryID, "", "done", time.Now().Unix())
 	}
 	_, _ = h.DB.Exec(`UPDATE accounts SET onboarding_step = 'done' WHERE id = ?`, acct.ID)
 	JSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": false})
@@ -128,10 +146,40 @@ func (h OnboardingHandler) Status(w http.ResponseWriter, r *http.Request) {
 		JSONError(w, http.StatusUnauthorized, "Sign in to continue.")
 		return
 	}
+	// With a device_id the status is that Luna's own: its entry's stored
+	// progress resolved against its own device state, never another Luna's.
+	if deviceID := r.URL.Query().Get("device_id"); deviceID != "" {
+		dev, found := loadDeviceForOnboarding(h.DB, acct.ID, deviceID)
+		if !found {
+			JSONError(w, http.StatusNotFound, "That Luna is not on this account.")
+			return
+		}
+		path, step, entryID, hasEntry := entryOnboardingForDevice(h.DB, acct.ID, deviceID)
+		if !hasEntry {
+			path, step = acct.OnboardingPath, acct.OnboardingStep
+		}
+		resolvedPath, resolvedStep := ResolveOnboarding(path, step, dev)
+		if hasEntry {
+			_ = setLunaEntryOnboardingTx(h.DB, entryID, resolvedPath, resolvedStep, time.Now().Unix())
+		}
+		out := onboardingStatusFields(resolvedPath, resolvedStep, dev)
+		out["device_id"] = deviceID
+		out["entry_id"] = entryID
+		if dev.Hostname != "" {
+			out["hostname"] = dev.Hostname
+		}
+		JSON(w, http.StatusOK, out)
+		return
+	}
 	dev := loadBoundDevice(h.DB, acct.ID)
 	resolvedPath, resolvedStep := ResolveOnboarding(acct.OnboardingPath, acct.OnboardingStep, dev)
 	persistOnboardingIfChanged(h.DB, acct.ID, acct.OnboardingPath, acct.OnboardingStep, resolvedPath, resolvedStep)
-	JSON(w, http.StatusOK, onboardingStatusFields(resolvedPath, resolvedStep, dev))
+	out := onboardingStatusFields(resolvedPath, resolvedStep, dev)
+	if dev.HasBound {
+		_, _, entryID, _ := entryOnboardingForDevice(h.DB, acct.ID, dev.ID)
+		out["entry_id"] = entryID
+	}
+	JSON(w, http.StatusOK, out)
 }
 
 func (h OnboardingHandler) SetOnboardingProgress(w http.ResponseWriter, r *http.Request) {
@@ -141,8 +189,9 @@ func (h OnboardingHandler) SetOnboardingProgress(w http.ResponseWriter, r *http.
 		return
 	}
 	var req struct {
-		Path string `json:"path"`
-		Step string `json:"step"`
+		Path     string `json:"path"`
+		Step     string `json:"step"`
+		DeviceID string `json:"device_id"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	path := strings.TrimSpace(req.Path)
@@ -162,10 +211,33 @@ func (h OnboardingHandler) SetOnboardingProgress(w http.ResponseWriter, r *http.
 		storedPath = path
 	}
 	dev := loadBoundDevice(h.DB, acct.ID)
+	if req.DeviceID != "" {
+		specific, found := loadDeviceForOnboarding(h.DB, acct.ID, req.DeviceID)
+		if !found {
+			JSONError(w, http.StatusNotFound, "That Luna is not on this account.")
+			return
+		}
+		dev = specific
+		if entryPath, _, _, hasEntry := entryOnboardingForDevice(h.DB, acct.ID, req.DeviceID); hasEntry && entryPath != "" {
+			storedPath = entryPath
+			if path != "" {
+				storedPath = path
+			}
+		}
+	}
 	if dev.HasBound && isOnboardingCodeStep(step) {
 		_, step = ResolveOnboarding(storedPath, step, dev)
 	}
 	_, _ = h.DB.Exec(`UPDATE accounts SET onboarding_path = COALESCE(NULLIF(?, ''), onboarding_path), onboarding_step = COALESCE(NULLIF(?, ''), onboarding_step) WHERE id = ?`,
 		path, step, acct.ID)
-	JSON(w, http.StatusOK, map[string]any{"ok": true, "path": storedPath, "step": step})
+	out := map[string]any{"ok": true, "path": storedPath, "step": step}
+	if req.DeviceID != "" {
+		entryID, err := ensureLunaEntryTx(h.DB, acct.ID, req.DeviceID, time.Now().Unix())
+		if err == nil {
+			_ = setLunaEntryOnboardingTx(h.DB, entryID, path, step, time.Now().Unix())
+			out["entry_id"] = entryID
+			out["device_id"] = req.DeviceID
+		}
+	}
+	JSON(w, http.StatusOK, out)
 }

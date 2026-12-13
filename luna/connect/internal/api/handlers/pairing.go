@@ -242,7 +242,7 @@ func (h DeviceHandler) StartPair(w http.ResponseWriter, r *http.Request) {
 	}
 	pairingID, err := startDevicePairing(r.Context(), h.DB, acct.ID, req, rate, now)
 	if errors.Is(err, errPairingAccountFull) {
-		JSONError(w, http.StatusConflict, "This account already has a Luna. Unbind it first to pair a different Luna.")
+		JSONError(w, http.StatusConflict, "This account already has 25 Lunas. Unbind one first to pair a different Luna.")
 		return
 	}
 	if errors.Is(err, errPairingRateLimited) {
@@ -346,11 +346,11 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state, &currentAccount)
 		return "", errPairingInvalid
 	}
 
-	var other int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM devices WHERE account_id = ? AND id != ?`, accountID, deviceID).Scan(&other); err != nil {
+	other, err := countActiveLunasTx(tx, accountID, deviceID)
+	if err != nil {
 		return "", err
 	}
-	if other >= MaxDevicesPerAccount {
+	if other >= MaxLunasPerAccount {
 		if err := refundPairingRate(tx, rate); err != nil {
 			return "", err
 		}
@@ -369,6 +369,12 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state, &currentAccount)
 			return "", err
 		}
 	}
+	// The entry is created (or resumed) with the pairing attempt, so setup
+	// progress and the active-Luna slot belong to this Luna from the start.
+	entryID, err := ensureLunaEntryTx(tx, accountID, deviceID, now)
+	if err != nil {
+		return "", err
+	}
 	res, err := tx.Exec(`UPDATE devices SET state = 'pairing', revoked = 0, account_id = ?,
   auth_token_hash = NULL, auth_token_sealed = NULL,
   previous_auth_token_hash = NULL, previous_auth_token_valid_until = NULL,
@@ -385,11 +391,18 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state, &currentAccount)
 	if n != 1 {
 		return "", errPairingInvalid
 	}
+	if _, err := tx.Exec(`UPDATE lunas SET name = '', subdomain = NULL, updated_at = ?
+WHERE id = ?`, now, entryID); err != nil {
+		return "", err
+	}
+	if err := setLunaEntryOnboardingTx(tx, entryID, "", "pair", now); err != nil {
+		return "", err
+	}
 	if _, err := tx.Exec(`DELETE FROM device_pairings WHERE device_id = ?`, deviceID); err != nil {
 		return "", err
 	}
-	_, err = tx.Exec(`INSERT INTO device_pairings (id, device_id, account_id, reopen, created_at, expires_at)
-VALUES (?, ?, ?, 0, ?, ?)`, pairingID, deviceID, accountID, now, now+int64(pairingLifetime/time.Second))
+	_, err = tx.Exec(`INSERT INTO device_pairings (id, device_id, account_id, reopen, entry_id, created_at, expires_at)
+VALUES (?, ?, ?, 0, ?, ?, ?)`, pairingID, deviceID, accountID, entryID, now, now+int64(pairingLifetime/time.Second))
 	if err != nil {
 		return "", err
 	}
@@ -705,11 +718,11 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state); err != nil {
 		committed = true
 		return nil, errPairingInvalid
 	}
-	var other int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM devices WHERE account_id = ? AND id != ?`, accountID, deviceID).Scan(&other); err != nil {
+	other, err := countActiveLunasTx(tx, accountID, deviceID)
+	if err != nil {
 		return nil, err
 	}
-	if other >= MaxDevicesPerAccount {
+	if other >= MaxLunasPerAccount {
 		if err := refundPairingRate(tx, rate); err != nil {
 			return nil, err
 		}
@@ -748,6 +761,22 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state); err != nil {
 	_, _ = tx.Exec(`UPDATE accounts SET onboarding_step = CASE
   WHEN onboarding_step IS NULL OR onboarding_step IN ('verify','bind','diy-code','code','pair') THEN 'domain'
   ELSE onboarding_step END WHERE id = ?`, accountID)
+	entryID := pairing.entryID
+	if entryID == "" {
+		var err error
+		entryID, err = ensureLunaEntryTx(tx, accountID, deviceID, now)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE lunas SET onboarding_step = CASE
+  WHEN onboarding_step IS NULL OR onboarding_step IN ('verify','bind','diy-code','code','pair') THEN 'domain'
+  ELSE onboarding_step END, updated_at = ? WHERE id = ?`, now, entryID); err != nil {
+		return nil, err
+	}
+	if err := mirrorLunaEntryNameTx(tx, deviceID, now); err != nil {
+		return nil, err
+	}
 	if err := refundPairingRate(tx, rate); err != nil {
 		return nil, err
 	}
@@ -759,6 +788,7 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state); err != nil {
 		"auth_token":            token,
 		"device_id":             deviceID,
 		"account_id":            accountID,
+		"entry_id":              entryID,
 		"refresh_after_seconds": authRefreshAfterSeconds,
 	}, nil
 }
@@ -791,6 +821,7 @@ func (h DeviceHandler) PairStatus(w http.ResponseWriter, r *http.Request) {
 type lockedPairing struct {
 	id         string
 	accountID  string
+	entryID    string
 	expiresAt  int64
 	reopen     bool
 	state      string
@@ -800,10 +831,10 @@ type lockedPairing struct {
 func readLockedPairing(tx *database.Tx, deviceID string) (lockedPairing, bool, error) {
 	var pairing lockedPairing
 	var reopen int
-	err := tx.QueryRow(`SELECT p.id, p.account_id, p.expires_at, COALESCE(p.reopen,0),
+	err := tx.QueryRow(`SELECT p.id, p.account_id, COALESCE(p.entry_id,''), p.expires_at, COALESCE(p.reopen,0),
  COALESCE(d.state,'unbound'), COALESCE(d.auth_token_hash,'')
 FROM device_pairings p JOIN devices d ON d.id = p.device_id WHERE p.device_id = ?`, deviceID).
-		Scan(&pairing.id, &pairing.accountID, &pairing.expiresAt, &reopen, &pairing.state, &pairing.credential)
+		Scan(&pairing.id, &pairing.accountID, &pairing.entryID, &pairing.expiresAt, &reopen, &pairing.state, &pairing.credential)
 	if errors.Is(err, sql.ErrNoRows) {
 		return lockedPairing{}, false, nil
 	}
@@ -863,7 +894,15 @@ func closePairingWindow(tx *database.Tx, deviceID string, reopen bool) (bool, er
   subdomain = NULL, tunnel_id = NULL, tunnel_token = NULL, name = NULL, local_port = 8090,
   last_seen_at = NULL, last_public_ip = NULL, last_public_ip_at = NULL
  WHERE id = ? AND state = 'pairing'`, deviceID)
-	return false, err
+	if err != nil {
+		return false, err
+	}
+	// The entry stays as this account's past Luna for the device; its address
+	// mirror goes with the device row's cleared fields.
+	if err := clearLunaEntryAddressTx(tx, deviceID, time.Now().Unix()); err != nil {
+		return false, err
+	}
+	return false, nil
 }
 
 // lockedPairingStatus re-reads the pairing after the device lock. A request

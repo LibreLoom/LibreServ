@@ -71,7 +71,7 @@ func (h CloudReadHandler) ListLunas(w http.ResponseWriter, r *http.Request) {
 	// is decrypted. Both grouped joins filter by account, so each one reads only
 	// this account's rows through their (account_id, luna_id) keys.
 	rows, err := h.DB.Query(`SELECT l.luna_id, l.name, d.name,
-CASE WHEN d.id IS NULL THEN 0 ELSE 1 END, l.purge_after, l.device_id, l.created_at, l.unlinked_at,
+CASE WHEN d.id IS NULL THEN 0 ELSE 1 END, l.purge_after, l.device_id, COALESCE(l.entry_id, ''), l.created_at, l.unlinked_at,
 COALESCE(sz.bytes, 0), COALESCE(lb.last_at, 0)
 FROM luna_ids l
 LEFT JOIN devices d ON d.id = l.device_id AND d.account_id = l.account_id
@@ -101,6 +101,7 @@ WHERE l.account_id = ? ORDER BY l.created_at, l.luna_id`,
 	defer rows.Close()
 	type lunaItem struct {
 		LunaID     string `json:"luna_id"`
+		EntryID    string `json:"entry_id"`
 		Name       string `json:"name"`
 		Linked     bool   `json:"linked"`
 		PurgeAfter int64  `json:"purge_after"`
@@ -123,7 +124,7 @@ WHERE l.account_id = ? ORDER BY l.created_at, l.luna_id`,
 		var deviceName sql.NullString
 		var linked int
 		var deviceID string
-		if err := rows.Scan(&it.LunaID, &storedName, &deviceName, &linked, &it.PurgeAfter, &deviceID,
+		if err := rows.Scan(&it.LunaID, &storedName, &deviceName, &linked, &it.PurgeAfter, &deviceID, &it.EntryID,
 			&it.CreatedAt, &it.UnlinkedAt, &it.Size, &it.LastBackupAt); err != nil {
 			JSONError(w, http.StatusInternalServerError, "Cloud storage could not list your Lunas. Try again.")
 			return

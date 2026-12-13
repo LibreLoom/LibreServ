@@ -184,6 +184,9 @@ func unbindDeviceOnce(deps Deps, d Device, accountID string) error {
 	if _, err := tx.Exec(`DELETE FROM device_pairings WHERE device_id = ?`, d.ID); err != nil {
 		return err
 	}
+	if err := clearLunaEntryAddressTx(tx, d.ID, time.Now().Unix()); err != nil {
+		return err
+	}
 	// Keep the device fence through provider teardown. Re-pairing cannot publish
 	// the same hostname while the old DNS deletion is still in flight.
 	teardownDeviceRemoteFenced(deps, tx, d.ID, current.subdomain, current.tunnelID)
@@ -237,6 +240,9 @@ func revokeDevice(deps Deps, d Device, accountID string) error {
 		return sql.ErrNoRows
 	}
 	if _, err := tx.Exec(`DELETE FROM device_pairings WHERE device_id = ?`, d.ID); err != nil {
+		return err
+	}
+	if err := clearLunaEntryAddressTx(tx, d.ID, time.Now().Unix()); err != nil {
 		return err
 	}
 	teardownDeviceRemoteFenced(deps, tx, d.ID, current.subdomain, current.tunnelID)

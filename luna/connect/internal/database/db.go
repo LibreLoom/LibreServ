@@ -95,13 +95,13 @@ func rejectOldLunaIdentities(db *DB) error {
 	var err error
 	if db.driver == DriverPostgres {
 		err = db.QueryRow(`SELECT COUNT(DISTINCT column_name) FROM information_schema.columns
-WHERE table_schema = current_schema() AND table_name = 'luna_ids' AND column_name IN ('name', 'unlinked_at')`).Scan(&identityColumns)
+WHERE table_schema = current_schema() AND table_name = 'luna_ids' AND column_name IN ('name', 'unlinked_at', 'entry_id')`).Scan(&identityColumns)
 		if err == nil {
 			err = db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns
 WHERE table_schema = current_schema() AND table_name = 'device_pairings' AND column_name = 'reopen'`).Scan(&pairingReopen)
 		}
 	} else {
-		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('luna_ids') WHERE name IN ('name', 'unlinked_at')`).Scan(&identityColumns)
+		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('luna_ids') WHERE name IN ('name', 'unlinked_at', 'entry_id')`).Scan(&identityColumns)
 		if err == nil {
 			err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('device_pairings') WHERE name = 'reopen'`).Scan(&pairingReopen)
 		}
@@ -109,7 +109,7 @@ WHERE table_schema = current_schema() AND table_name = 'device_pairings' AND col
 	if err != nil {
 		return fmt.Errorf("migrate: check schema columns: %w", err)
 	}
-	if identityColumns < 2 {
+	if identityColumns < 3 {
 		return fmt.Errorf("migrate: this database has an old luna_ids table; start with a fresh database")
 	}
 	if pairingReopen < 1 {

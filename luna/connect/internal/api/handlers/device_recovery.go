@@ -255,8 +255,19 @@ FROM devices WHERE id = ?`, deviceID).Scan(&owner, &state, &tokenHash)
 	if _, err := tx.Exec(`DELETE FROM device_pairings WHERE device_id = ?`, deviceID); err != nil {
 		return "", 0, err
 	}
-	_, err = tx.Exec(`INSERT INTO device_pairings (id, device_id, account_id, reopen, created_at, expires_at)
-VALUES (?, ?, ?, 0, ?, ?)`, pairingID, deviceID, accountID, now, now+int64(pairingLifetime/time.Second))
+	entryID, err := ensureLunaEntryTx(tx, accountID, deviceID, now)
+	if err != nil {
+		return "", 0, err
+	}
+	if _, err := tx.Exec(`UPDATE lunas SET name = '', subdomain = NULL, updated_at = ?
+WHERE id = ?`, now, entryID); err != nil {
+		return "", 0, err
+	}
+	if err := setLunaEntryOnboardingTx(tx, entryID, "", "pair", now); err != nil {
+		return "", 0, err
+	}
+	_, err = tx.Exec(`INSERT INTO device_pairings (id, device_id, account_id, reopen, entry_id, created_at, expires_at)
+VALUES (?, ?, ?, 0, ?, ?, ?)`, pairingID, deviceID, accountID, entryID, now, now+int64(pairingLifetime/time.Second))
 	if err != nil {
 		return "", 0, err
 	}
@@ -419,8 +430,12 @@ FROM devices WHERE id = ?`, deviceID).Scan(&owner, &state, &tokenHash)
 	if _, err := tx.Exec(`DELETE FROM device_pairings WHERE device_id = ?`, deviceID); err != nil {
 		return "", 0, err
 	}
-	_, err = tx.Exec(`INSERT INTO device_pairings (id, device_id, account_id, reopen, created_at, expires_at)
-VALUES (?, ?, ?, 1, ?, ?)`, pairingID, deviceID, accountID, now, now+int64(pairingLifetime/time.Second))
+	entryID, err := ensureLunaEntryTx(tx, accountID, deviceID, now)
+	if err != nil {
+		return "", 0, err
+	}
+	_, err = tx.Exec(`INSERT INTO device_pairings (id, device_id, account_id, reopen, entry_id, created_at, expires_at)
+VALUES (?, ?, ?, 1, ?, ?, ?)`, pairingID, deviceID, accountID, entryID, now, now+int64(pairingLifetime/time.Second))
 	if err != nil {
 		return "", 0, err
 	}

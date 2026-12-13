@@ -58,6 +58,22 @@ CREATE TABLE IF NOT EXISTS devices (
 );
 CREATE INDEX IF NOT EXISTS idx_devices_account ON devices(account_id);
 CREATE INDEX IF NOT EXISTS idx_devices_auth_token ON devices(auth_token_hash);
+-- lunas is the account-owned entry for one Luna, distinct from its device token
+-- row and from each cloud identity. device_id points at the device currently (or
+-- most recently) linked to the entry. The entry survives unlinking, so past Lunas
+-- keep their setup progress and their identities stay grouped under it.
+CREATE TABLE IF NOT EXISTS lunas (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  device_id TEXT UNIQUE,
+  name TEXT NOT NULL DEFAULT '',
+  subdomain TEXT UNIQUE,
+  onboarding_path TEXT NOT NULL DEFAULT '',
+  onboarding_step TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lunas_account ON lunas(account_id);
 CREATE TABLE IF NOT EXISTS device_pairings (
   id TEXT PRIMARY KEY,
   device_id TEXT NOT NULL UNIQUE REFERENCES devices(id) ON DELETE CASCADE,
@@ -65,6 +81,7 @@ CREATE TABLE IF NOT EXISTS device_pairings (
   -- reopen marks a window opened for a Luna that is still on the account. It
   -- keeps the link, name, address, tunnel, and port when the window closes.
   reopen INTEGER NOT NULL DEFAULT 0,
+  entry_id TEXT,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
@@ -194,6 +211,7 @@ CREATE TABLE IF NOT EXISTS luna_ids (
   account_id TEXT NOT NULL,
   luna_id TEXT NOT NULL,
   device_id TEXT NOT NULL,
+  entry_id TEXT,
   signing_public TEXT NOT NULL DEFAULT '',
   -- name: the Luna's display name, kept after its device is unlinked.
   name TEXT NOT NULL DEFAULT '',
@@ -290,6 +308,22 @@ CREATE TABLE IF NOT EXISTS devices (
 );
 CREATE INDEX IF NOT EXISTS idx_devices_account ON devices(account_id);
 CREATE INDEX IF NOT EXISTS idx_devices_auth_token ON devices(auth_token_hash);
+-- lunas is the account-owned entry for one Luna, distinct from its device token
+-- row and from each cloud identity. device_id points at the device currently (or
+-- most recently) linked to the entry. The entry survives unlinking, so past Lunas
+-- keep their setup progress and their identities stay grouped under it.
+CREATE TABLE IF NOT EXISTS lunas (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  device_id TEXT UNIQUE,
+  name TEXT NOT NULL DEFAULT '',
+  subdomain TEXT UNIQUE,
+  onboarding_path TEXT NOT NULL DEFAULT '',
+  onboarding_step TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lunas_account ON lunas(account_id);
 CREATE TABLE IF NOT EXISTS device_pairings (
   id TEXT PRIMARY KEY,
   device_id TEXT NOT NULL UNIQUE REFERENCES devices(id) ON DELETE CASCADE,
@@ -297,6 +331,7 @@ CREATE TABLE IF NOT EXISTS device_pairings (
   -- reopen marks a window opened for a Luna that is still on the account. It
   -- keeps the link, name, address, tunnel, and port when the window closes.
   reopen INTEGER NOT NULL DEFAULT 0,
+  entry_id TEXT,
   created_at BIGINT NOT NULL,
   expires_at BIGINT NOT NULL
 );
@@ -425,6 +460,7 @@ CREATE TABLE IF NOT EXISTS luna_ids (
   account_id TEXT NOT NULL,
   luna_id TEXT NOT NULL,
   device_id TEXT NOT NULL,
+  entry_id TEXT,
   signing_public TEXT NOT NULL DEFAULT '',
   -- name: the Luna's display name, kept after its device is unlinked.
   name TEXT NOT NULL DEFAULT '',

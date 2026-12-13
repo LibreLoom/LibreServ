@@ -150,17 +150,23 @@ func validStorageName(s string) bool {
 }
 
 // bindLuna returns the device that owns a Luna's cloud storage. The first device
-// to bind a Luna id claims it.
+// to bind a Luna id claims it, under that device's Luna entry. An identity whose
+// entry now belongs to a different device can never be rebound: the entry check
+// in authorizeLuna refuses it, and Luna mints a fresh identity for a new device.
 func bindLuna(exec storageQueryExec, accountID, lunaID, deviceID string) (boundDevice string, err error) {
 	const query = `SELECT device_id FROM luna_ids WHERE account_id = ? AND luna_id = ?`
 	err = exec.QueryRow(query, accountID, lunaID).Scan(&boundDevice)
 	if errors.Is(err, sql.ErrNoRows) {
+		entryID, err := ensureLunaEntryTx(exec, accountID, deviceID, time.Now().Unix())
+		if err != nil {
+			return "", err
+		}
 		// One statement counts and inserts, so parallel claims cannot pass the cap together.
 		// The Luna keeps the device's name at this point so it still has one after unlinking.
-		if _, err = exec.Exec(`INSERT INTO luna_ids (account_id, luna_id, device_id, signing_public, name, created_at)
-SELECT ?, ?, ?, '', COALESCE((SELECT name FROM devices WHERE id = ?), ''), ?
+		if _, err = exec.Exec(`INSERT INTO luna_ids (account_id, luna_id, device_id, entry_id, signing_public, name, created_at)
+SELECT ?, ?, ?, ?, '', COALESCE((SELECT name FROM devices WHERE id = ?), ''), ?
 WHERE (SELECT COUNT(*) FROM luna_ids WHERE account_id = ?) < ?
-ON CONFLICT(account_id, luna_id) DO NOTHING`, accountID, lunaID, deviceID, deviceID, time.Now().Unix(),
+ON CONFLICT(account_id, luna_id) DO NOTHING`, accountID, lunaID, deviceID, entryID, deviceID, time.Now().Unix(),
 			accountID, maxLunasPerAccount); err != nil {
 			return "", err
 		}
@@ -168,8 +174,22 @@ ON CONFLICT(account_id, luna_id) DO NOTHING`, accountID, lunaID, deviceID, devic
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", errLunaLimit
 		}
+		return boundDevice, nil
 	}
-	return boundDevice, err
+	if err != nil {
+		return "", err
+	}
+	// Backfill the entry on identities recorded before entries existed, so the
+	// entry check covers them from their first write under the entry model.
+	// Only the owning device may stamp its entry onto the identity.
+	if boundDevice == deviceID {
+		if entryID, err := ensureLunaEntryTx(exec, accountID, deviceID, time.Now().Unix()); err == nil {
+			_, _ = exec.Exec(`UPDATE luna_ids SET entry_id = ?
+WHERE account_id = ? AND luna_id = ? AND (entry_id IS NULL OR entry_id = '')`,
+				entryID, accountID, lunaID)
+		}
+	}
+	return boundDevice, nil
 }
 
 // lookupLuna reads a Luna's owner and signing key without claiming or changing it.
@@ -198,13 +218,13 @@ func writeLunaBindError(w http.ResponseWriter, err error) {
 // authorizeLuna lets the owning device use a Luna's storage. A PUT claims an
 // unclaimed Luna. Other requests leave unknown Luna IDs unclaimed.
 func authorizeLuna(exec storageQueryExec, w http.ResponseWriter, accountID, lunaID, deviceID string, write bool) bool {
-	var bound string
+	var bound, entryID string
 	var err error
 	if write {
 		bound, err = bindLuna(exec, accountID, lunaID, deviceID)
 	} else {
-		err = exec.QueryRow(`SELECT device_id FROM luna_ids WHERE account_id = ? AND luna_id = ?`,
-			accountID, lunaID).Scan(&bound)
+		err = exec.QueryRow(`SELECT device_id, COALESCE(entry_id, '') FROM luna_ids WHERE account_id = ? AND luna_id = ?`,
+			accountID, lunaID).Scan(&bound, &entryID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return true
 		}
@@ -214,6 +234,27 @@ func authorizeLuna(exec storageQueryExec, w http.ResponseWriter, accountID, luna
 		return false
 	}
 	if bound != deviceID {
+		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another device on your account.")
+		return false
+	}
+	// Storage access derives from the device's current entry link, not from
+	// the X-Luna-Id header alone: an identity whose entry has moved to another
+	// device (or been detached) is refused even when presented by a device
+	// that was once bound to it.
+	if entryID == "" && write {
+		err = exec.QueryRow(`SELECT COALESCE(entry_id, '') FROM luna_ids WHERE account_id = ? AND luna_id = ?`,
+			accountID, lunaID).Scan(&entryID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			writeLunaBindError(w, err)
+			return false
+		}
+	}
+	allowed, err := lunaEntryDeviceAllows(exec, entryID, deviceID)
+	if err != nil {
+		writeLunaBindError(w, err)
+		return false
+	}
+	if !allowed {
 		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another device on your account.")
 		return false
 	}

@@ -121,19 +121,22 @@ func tunnelName(sub, deviceID string) string {
 // person would never see our message. 503 passes through untouched.
 const providerFailureStatus = http.StatusServiceUnavailable
 
-// Address changes per account per hour. Every change deletes and recreates the
-// Cloudflare tunnel and DNS records on the one credential pair every Luna
-// shares, so a loop from one account can make address setup fail for everyone.
+// Address changes are limited to one per Luna per week. Every change deletes
+// and recreates the Cloudflare tunnel and DNS records on the one credential
+// pair every Luna shares, and an address is a name other people may already
+// use to reach this Luna, so casual renames are not a household action. The
+// budget is per Luna, not per account: naming a second Luna never spends the
+// first one's change.
 const (
-	domainChangeMax    = 5
-	domainChangeWindow = 3600
-	domainChangeMsg    = "Too many address changes. Wait an hour, then try again."
+	domainChangeMax    = 1
+	domainChangeWindow = 7 * 24 * 3600
+	domainChangeMsg    = "That address was changed less than a week ago. Wait a week, then try again."
 )
 
-// allowDomainChange records one address change for this account and reports
+// allowDomainChange records one address change for this Luna and reports
 // whether it may go ahead. First-time setup is not a change and is not counted.
-func allowDomainChange(db *database.DB, accountID string) bool {
-	return allowGuess(db, "domain-change:"+accountID, domainChangeMax, domainChangeWindow)
+func allowDomainChange(db *database.DB, deviceID string) bool {
+	return allowGuess(db, "domain-change-luna:"+deviceID, domainChangeMax, domainChangeWindow)
 }
 
 func cloudflareDomainReady() (int, string) {
@@ -438,6 +441,10 @@ func applyDeviceDomain(deps Deps, deviceID, sub string, port int, expected ...De
 		cleanup()
 		return nil, http.StatusConflict, "The address changed while it was being set up. Try again."
 	}
+	if err := mirrorLunaEntryNameTx(tx, deviceID, time.Now().Unix()); err != nil {
+		cleanup()
+		return nil, http.StatusInternalServerError, "Could not save the address. Try again."
+	}
 	// Retire the previous remote resources before releasing the device fence, so
 	// a replacement account cannot publish the old hostname into the deletion.
 	oldHost := ""
@@ -656,6 +663,10 @@ func moveDeviceDomain(deps Deps, expected Device, sub string) (map[string]any, i
 	if n != 1 {
 		restore()
 		return nil, http.StatusConflict, "The address changed while it was being set up. Try again."
+	}
+	if err := mirrorLunaEntryNameTx(tx, d.ID, time.Now().Unix()); err != nil {
+		restore()
+		return nil, http.StatusInternalServerError, "Could not save the address. Try again."
 	}
 	if d.Subdomain != "" && d.Subdomain != sub {
 		if !ownsDomainReservation(tx, oldHost, d.ID) {
