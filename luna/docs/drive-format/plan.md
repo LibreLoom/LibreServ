@@ -107,7 +107,9 @@ affected backup rules are cleared (lift `invalidate_formatted_contents`).
 - Startup never mounts an encrypted drive; after a boot they're all locked.
   After a daemon-only restart, check mapper + mount + marker before deciding.
   Locked drives must be visible: a dashboard notice ("2 drives are locked, so
-  backups are paused") so nobody finds out weeks later.
+  backups are paused") so nobody finds out weeks later. Any LUKS drive that is
+  not open belongs in the Locked drives section, whether or not Luna has added
+  it; unlocking and adding an unregistered one is Admin only.
 - One gate: `files::drive_root()` refuses a locked drive (HTTP 423), which covers
   browse, uploads, WebDAV, gallery, search and backups.
 - Per-user, per-drive unlock rate limit (five tries).

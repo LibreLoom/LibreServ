@@ -40,7 +40,7 @@ import { withDevMockDetected, isMockUnknownDrive, mockInspectResult } from "../l
 import { DRIVE_POLL_MS, detectedDrivesQueryOptions } from "../hooks/detectedDrives.js";
 import { describeDriveHealth } from "../lib/driveHealth";
 import { formatBytes } from "../lib/formatBytes.js";
-import { isLocked, isUnopenable, isWaitingForPassword } from "../lib/drives.js";
+import { isEncryptedDrive, isLocked, isUnopenable, isWaitingForPassword } from "../lib/drives.js";
 import useDriveHealth from "../hooks/useDriveHealth.js";
 import DriveHealthDetails from "../components/files/DriveHealthDetails.jsx";
 import { ROOT_TERM_HINT } from "../lib/rootTerm.js";
@@ -658,9 +658,8 @@ export default function FilesPage() {
   const protectDrive = useCallback((drive) => setProtectingDrive({ id: drive.id, path: "" }), []);
   const grants = useMemo(() => memberAccessRoots(access.data).filter((grant) => grant.kind !== KIND_ALBUM), [access.data]);
   const lockedDriveIds = useMemo(() => new Set((drives.data || []).filter(isLocked).map((drive) => drive.id)), [drives.data]);
-  // An added encrypted drive gets its own group, above unrecognized drives, so
-  // the two can't be mistaken for each other. One being erased stays in the
-  // main list, where its progress shows.
+  // Anything LUKS-encrypted and not open belongs here, added to Luna or not.
+  // A drive being erased stays in the main list, where its progress shows.
   const lockedDrives = useMemo(
     () => (drives.data || []).filter((drive) => isLocked(drive) && !drive.formatting),
     [drives.data],
@@ -668,6 +667,14 @@ export default function FilesPage() {
   const otherDrives = useMemo(
     () => (drives.data || []).filter((drive) => !isLocked(drive) || drive.formatting),
     [drives.data],
+  );
+  const lockedDetected = useMemo(
+    () => unknownDrives.filter((drive) => isEncryptedDrive(drive) && !drive.formatting),
+    [unknownDrives],
+  );
+  const unrecognizedDrives = useMemo(
+    () => unknownDrives.filter((drive) => !isEncryptedDrive(drive) || drive.formatting),
+    [unknownDrives],
   );
 
   const eject = useMutation({
@@ -789,6 +796,15 @@ export default function FilesPage() {
     />
   );
 
+  const renderDetected = (/** @type {any} */ drive) => (
+    <DetectedCard
+      key={drive.name}
+      drive={drive}
+      onShowProgress={showDetectedProgress}
+      onOpen={openDetectedDrive}
+    />
+  );
+
   return (
     <Page title="Files" titleId="files-title" rightContent={<FileSearchButton />}>
       {drives.isError && !drives.data && (
@@ -816,31 +832,25 @@ export default function FilesPage() {
         </div>
       )}
 
-      {lockedDrives.length > 0 && (
+      {(lockedDrives.length > 0 || (isAdmin && lockedDetected.length > 0)) && (
         <div className="m-late"><DriveGroup
           id="locked-drives"
           title="Locked drives"
-          hint="These drives are already added to Luna."
+          hint="These drives are protected with a password and closed."
         >
           {lockedDrives.map(renderDrive)}
+          {isAdmin && lockedDetected.map(renderDetected)}
         </DriveGroup></div>
       )}
 
-      {isAdmin && unknownDrives.length > 0 && (
+      {isAdmin && unrecognizedDrives.length > 0 && (
         <div className="m-late"><DriveGroup
           id="unrecognized-drives"
           title="Unrecognized drives"
           hint="Luna shows what's on a drive before adding it, and changes nothing until you confirm."
           headingRef={unrecognizedRef}
         >
-          {unknownDrives.map((drive) => (
-            <DetectedCard
-              key={drive.name}
-              drive={drive}
-              onShowProgress={showDetectedProgress}
-              onOpen={openDetectedDrive}
-            />
-          ))}
+          {unrecognizedDrives.map(renderDetected)}
         </DriveGroup></div>
       )}
 

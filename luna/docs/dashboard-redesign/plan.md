@@ -40,7 +40,7 @@ Recents                        │ Drives
 | A backup failed or its source is missing | `needsALook` rows from `lib/backupRows.js` | Open (ProtectSheet) | inside BackupsCard |
 | Device token problem | `connect.device_token_error` | Change the device token (`/settings#about`) | inside ConnectionCard |
 | No internet route (only when true) | `network.has_default_route === false` | — / Settings | ConnectionCard headline |
-| New drive detected | `/api/v1/drives/detected` | Add drive (opens the Files page at its Unrecognized drives section) | "New drive detected" card after the drive cards, not a Needs you row |
+| New drive detected | `/api/v1/drives/detected` | Add drive (opens the Files page at its Unrecognized or Locked drives section) | "New drive detected" card after the drive cards, not a Needs you row |
 | Drive almost full | drive summary `free_bytes` / `total_bytes` (already fetched) | Browse files | not flagged |
 | Check your recovery phrase | `phrase.check_due` + a cloud backup exists | Check now (RecoveryPhraseCheck) | inside BackupsCard |
 | No drives yet (first run) | no adopted drives | "Plug a USB drive into Luna to get started." | separate EmptyState |

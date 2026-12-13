@@ -48,6 +48,9 @@ struct DetectedDriveJson {
     usb: bool,
     mount_point: Option<String>,
     fs_type: Option<String>,
+    /// The drive is LUKS-encrypted and not open. It belongs with the other
+    /// locked drives whether or not Luna has registered it yet.
+    encrypted: bool,
     /// The system mounted it read-only (e.g. a locked SD card).
     read_only: bool,
     /// The drive is being erased right now. Sent only while true.
@@ -283,6 +286,10 @@ async fn detected(
                     removable: d.removable,
                     usb: d.usb,
                     mount_point: d.mount_point,
+                    encrypted: d
+                        .fs_type
+                        .as_deref()
+                        .is_some_and(crate::drives::fsprobe::is_luks_type),
                     fs_type: d.fs_type,
                     read_only: d.mount_readonly,
                 }

@@ -388,6 +388,33 @@ describe("FilesPage", () => {
     expect(within(locked).getByText("SanDisk Cruzer")).toBeInTheDocument();
     expect(within(locked).getByRole("heading", { name: "Unlock this drive" })).toBeInTheDocument();
     expect(within(locked).queryByText(D1.label)).not.toBeInTheDocument();
+    expect(within(unrecognized).getByText("Lexar USB Flash Drive")).toBeInTheDocument();
+  });
+
+  it("puts a password-protected drive Luna hasn't added under Locked drives too", async () => {
+    stubDrivesApi({
+      fetch: (u) => {
+        if (u.endsWith("/drives/detected")) {
+          return new Response(JSON.stringify([{
+            name: "sdq", model: "Samsung portable SSD", size_bytes: 500000000000,
+            removable: true, usb: true, mount_point: null, fs_type: "crypto_LUKS",
+            encrypted: true,
+          }]), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (u.endsWith("/peek")) {
+          return new Response(JSON.stringify({
+            readable: false, encrypted: true, fs_type: "crypto_LUKS", has_marker: false,
+            needs_setup: false, folders: 0, files: 0, sample: [],
+          }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return null;
+      },
+    });
+    renderPage();
+    const locked = await screen.findByRole("region", { name: "Locked drives" });
+    expect(within(locked).getByText("Samsung portable SSD")).toBeInTheDocument();
+    expect(within(locked).getByRole("button", { name: "Add drive" })).toBeEnabled();
+    expect(screen.queryByRole("region", { name: "Unrecognized drives" })).not.toBeInTheDocument();
   });
 
   it("keeps an unplugged locked drive in Locked drives without asking for a password", async () => {
@@ -540,6 +567,35 @@ describe("FilesPage", () => {
     expect(opens[0]).toHaveAttribute("href", "/files/d1");
     expect(opens[1]).toHaveAttribute("href", "/files/d1?path=DCIM");
     expect(screen.queryByText(/Unrecognized Drives/i)).not.toBeInTheDocument();
+  });
+
+  it("never offers a member the drive add or unlock flow", async () => {
+    stubDrivesApi({
+      fetch: (u) => {
+        if (u.endsWith("/auth/me") || u.endsWith("/api/v1/auth/me")) {
+          return new Response(JSON.stringify({ id: "2", role: "user", username: "sam" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (u.endsWith("/me/access")) {
+          return new Response("[]", {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (u.endsWith("/drives/detected")) {
+          return new Response(JSON.stringify([{
+            name: "sdq", model: "Samsung portable SSD", fs_type: "crypto_LUKS", encrypted: true,
+          }]), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return null;
+      },
+    });
+    renderPage();
+    expect(await screen.findByText(/Nothing shared with you yet/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add drive" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Locked drives" })).not.toBeInTheDocument();
   });
 
   it("opens a single-file share at the file, not its folder", async () => {

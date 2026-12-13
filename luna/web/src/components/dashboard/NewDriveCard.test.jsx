@@ -22,6 +22,14 @@ describe("NewDriveCard", () => {
     );
   });
 
+  it("sends a password-protected drive to the Locked drives section", () => {
+    renderCard([{ name: "sdq", model: "Samsung", fs_type: "crypto_LUKS" }]);
+    expect(screen.getByRole("link", { name: "Add drive" })).toHaveAttribute(
+      "href",
+      "/files#locked-drives",
+    );
+  });
+
   it("counts several new drives", () => {
     renderCard([
       { name: "sdb", model: "SanDisk" },

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MOCK_UNKNOWN_PSSD_NAME } from "./devMockDrives.js";
 import {
+  isEncryptedDrive,
   isLocked,
   isPresentDrive,
   isUnopenable,
@@ -45,6 +46,16 @@ describe("locked drives", () => {
     expect(isWaitingForPassword(locked)).toBe(true);
     expect(isWaitingForPassword({ ...locked, state: "missing" })).toBe(false);
     expect(isWaitingForPassword({ ...locked, state: "ejected" })).toBe(false);
+  });
+});
+
+describe("encrypted drives", () => {
+  it("knows a LUKS drive from its flag or its file system", () => {
+    expect(isEncryptedDrive({ encrypted: true })).toBe(true);
+    expect(isEncryptedDrive({ fs_type: "crypto_LUKS" })).toBe(true);
+    expect(isEncryptedDrive({ fs_type: "crypto_luks" })).toBe(true);
+    expect(isEncryptedDrive({ encrypted: false, fs_type: "exfat" })).toBe(false);
+    expect(isEncryptedDrive({})).toBe(false);
   });
 });
 

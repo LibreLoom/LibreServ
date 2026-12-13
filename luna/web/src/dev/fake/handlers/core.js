@@ -377,7 +377,9 @@ get("/api/v1/drives/detected", ({ world, user }) => {
   driveGate(user);
   return world.detected.map((d) => ({
     name: d.name, model: d.model ?? "", size_bytes: d.size_bytes ?? 0, removable: d.removable ?? true, usb: d.usb ?? true,
-    mount_point: d.mount_point ?? null, fs_type: d.fs_type ?? null, read_only: Boolean(d.read_only),
+    mount_point: d.mount_point ?? null, fs_type: d.fs_type ?? null,
+    encrypted: Boolean(d.encrypted) || String(d.fs_type ?? "").toLowerCase() === "crypto_luks",
+    read_only: Boolean(d.read_only),
     ...formatFields(world, user, d.name),
   }));
 });
