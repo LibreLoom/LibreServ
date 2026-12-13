@@ -73,14 +73,14 @@ describe("AdminTokensPage", () => {
     expect(screen.getByTestId("bulk-tokens")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Create list/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Download TOKENS/i })).toBeTruthy();
-    expect(screen.getByLabelText(/Search devices/i)).toBeTruthy();
+    expect(screen.getByLabelText(/Search Lunas/i)).toBeTruthy();
     expect(screen.getByTestId("pagination-controls")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Previous page/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Next page/i })).toBeTruthy();
     expect(await screen.findByText("7K4M-…")).toBeTruthy();
     expect(screen.getByText("ORDER-1001")).toBeTruthy();
     expect(screen.queryByText(/Show pairing details|Verification code|Device ID/i)).toBeNull();
-    expect(screen.getByText(/Showing 1–2 of 2 devices/i)).toBeTruthy();
+    expect(screen.getByText(/Showing 1–2 of 2 Lunas/i)).toBeTruthy();
   });
 
   it("shows a newly minted token and keeps a copy staff can reveal later", async () => {
@@ -157,7 +157,7 @@ describe("AdminTokensPage", () => {
       </MemoryRouter>,
     );
     await screen.findByText("7K4M-…");
-    const searchInput = screen.getByLabelText(/Search devices/i);
+    const searchInput = screen.getByLabelText(/Search Lunas/i);
     fireEvent.change(searchInput, { target: { value: "mydevice" } });
     fireEvent.click(screen.getByRole("button", { name: /^Search$/i }));
 

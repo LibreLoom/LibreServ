@@ -56,8 +56,13 @@ func cloudLuna(t *testing.T, d Deps, accountID, lunaID, deviceName string) {
 	if _, err := d.DB.Exec(`UPDATE devices SET account_id = ?, name = ? WHERE id = ?`, accountID, deviceName, devID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.DB.Exec(`INSERT INTO luna_ids (account_id, luna_id, device_id, signing_public, purge_after, created_at)
-VALUES (?, ?, ?, '', 0, ?)`, accountID, lunaID, devID, time.Now().Unix()); err != nil {
+	now := time.Now().Unix()
+	entryID, err := ensureLunaEntryTx(d.DB, accountID, devID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.DB.Exec(`INSERT INTO luna_ids (account_id, luna_id, device_id, entry_id, signing_public, purge_after, created_at)
+VALUES (?, ?, ?, ?, '', 0, ?)`, accountID, lunaID, devID, entryID, now); err != nil {
 		t.Fatal(err)
 	}
 }

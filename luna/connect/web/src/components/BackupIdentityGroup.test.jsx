@@ -89,9 +89,9 @@ describe("BackupIdentityGroup", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     const status = within(group).getByText("Disconnected");
     expect(status.className).toContain("border-border");
-    expect(within(group).getByText(/no longer linked to this account/)).toBeTruthy();
+    expect(within(group).getByText(/no longer linked/)).toBeTruthy();
     fireEvent.click(toggle);
-    expect(within(group).getByText(/no longer linked to this account/)).toBeTruthy();
+    expect(within(group).getByText(/no longer linked/)).toBeTruthy();
   });
 
   it("shows when an unlinked identity was unlinked", () => {

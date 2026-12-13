@@ -905,7 +905,7 @@ export default function LunaPage() {
       )}
 
       {loading || loadError || devices.length === 0 ? (
-        <Card className="animate-fade-in-up" data-testid="luna-device-card">
+        <Card className="animate-fade-in-up" data-testid="luna-device-empty">
           <CardHeader>
             <CardTitle>My Luna</CardTitle>
             <CardDescription>{emptyDescription}</CardDescription>

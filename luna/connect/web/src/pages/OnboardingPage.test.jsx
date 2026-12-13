@@ -441,7 +441,7 @@ describe("OnboardingPage DIY verify", () => {
     mount("/diyonboarding?add=1");
     fireEvent.click(await screen.findByRole("button", { name: /^Continue/i }));
 
-    const pay = await screen.findByRole("button", { name: /Pay \$1 on Stripe/i });
+    const pay = await screen.findByRole("button", { name: /Pay \$1 plus tax on Stripe/i });
     fireEvent.click(pay);
 
     await waitFor(() => {
@@ -518,7 +518,7 @@ describe("OnboardingPage DIY verify", () => {
     mount();
     expect(screen.getByRole("heading", { name: /Set up your Luna/i })).toBeTruthy();
     expect(screen.getByText(/recommended way to set up Luna/i)).toBeTruthy();
-    expect(screen.getByText(/quick-start guide/i)).toBeTruthy();
+    expect(screen.getByText(/guide in this Luna/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: /Get Started/i })).toBeTruthy();
     expect(screen.queryByLabelText(/email/i)).toBeNull();
     expect(screen.queryByRole("button", { name: /set this computer up myself/i })).toBeNull();
@@ -610,7 +610,7 @@ describe("OnboardingPage DIY verify", () => {
       expect(register).toHaveBeenCalled();
     });
     expect(api.mock.calls.map((c) => c[0])).not.toContain(CHECKOUT);
-    const pay = await screen.findByRole("button", { name: /Pay \$1 on Stripe/i });
+    const pay = await screen.findByRole("button", { name: /Pay \$1 plus tax on Stripe/i });
     expect(screen.getByText(/plus any sales tax or VAT/i)).toBeTruthy();
 
     fireEvent.click(pay);
@@ -671,7 +671,7 @@ describe("OnboardingPage DIY verify", () => {
       cache: "no-store",
     });
     expect(screen.getByRole("button", { name: /Copy device token/i })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Pay \$1 on Stripe/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Pay \$1 plus tax on Stripe/i })).toBeNull();
   });
 
   it("starts pairing and goes to name when Luna claims the DIY details", async () => {
@@ -732,7 +732,7 @@ describe("OnboardingPage DIY verify", () => {
       });
     });
     expect(api.mock.calls.map((c) => c[0])).not.toContain(CHECKOUT);
-    expect(screen.queryByRole("button", { name: /Pay \$1 on Stripe/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Pay \$1 plus tax on Stripe/i })).toBeNull();
     expect(await screen.findByLabelText(/^Name$/i)).toBeTruthy();
   });
 
@@ -787,7 +787,7 @@ describe("OnboardingPage DIY verify", () => {
 
     expect(await screen.findByText(/This pairing expired/)).toBeTruthy();
     expect(screen.getByText(
-      "This pairing expired. Check the device token and start again.",
+      "This pairing expired before Luna answered. Check that Luna is plugged in and online, then start again.",
     )).toBeTruthy();
     expect(screen.queryByText(/Open pairing again/)).toBeNull();
     expect(screen.getByRole("button", { name: /Pair Luna/i })).toBeEnabled();

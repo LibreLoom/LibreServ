@@ -198,7 +198,7 @@ describe("LunaPage one Luna", () => {
     fireEvent.click(within(screen.getByTestId("luna-device-toolbar")).getByRole("button", { name: "Cancel pairing" }));
     const confirm = screen.getByTestId("luna-cancel-pairing-confirm");
     expect(within(confirm).getByText(
-      "This closes the pairing window. Luna keeps its device token, and you can pair it again later.",
+      "This closes pairing again. This Luna stays on your account with its name and address.",
     )).toBeTruthy();
     fireEvent.click(within(confirm).getByRole("button", { name: "Cancel pairing" }));
 
@@ -475,11 +475,11 @@ describe("LunaPage one Luna", () => {
         return {
           lunas: [
             { luna_id: "l1", name: "Home", linked: true },
-            { luna_id: "l3", name: "Old box", linked: false, unlinked_at: 1700000000 },
-            { luna_id: "l4", name: "", linked: false },
+            { luna_id: "l3", name: "Old box", linked: false, unlinked_at: 1700000000, size: 10 },
+            { luna_id: "l4", name: "", linked: false, size: 20 },
             // An unlinked identity from before a reset is listed too: rows are
             // identities, so one past Luna can appear more than once.
-            { luna_id: "l5", name: "Attic box", linked: false, before_reset: true, unlinked_at: 1700300000 },
+            { luna_id: "l5", name: "Attic box", linked: false, before_reset: true, unlinked_at: 1700300000, size: 30 },
           ],
         };
       }
@@ -491,7 +491,7 @@ describe("LunaPage one Luna", () => {
     const toggle = within(section).getByRole("button", { name: /Past Lunas/ });
     expect(within(section).getByText("3")).toBeTruthy();
     expect(section).toHaveTextContent(
-      "Lunas that are no longer linked to this account. Their cloud backups stay while payment is on.",
+      "Lunas that are no longer linked to this account. Their cloud backups stay only while payment for that Luna is on.",
     );
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     // The body always exists for aria-controls; hidden rows stay out of the accessibility tree.
@@ -595,7 +595,7 @@ describe("LunaPage one Luna", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Pair this Luna again" }));
     const form = screen.getByTestId("luna-reopen-form");
     expect(within(form).getByText(
-      "Use this if Luna lost its connection to Luna Connect, for example after it was restored from a backup. It keeps its name and address, and it must still have its current device token.",
+      "Use this if Luna lost its connection, for example after a restore from backup. It keeps its name and address.",
     )).toBeTruthy();
     expect(within(form).getByText("Enter your Luna Connect account password to pair this Luna again.")).toBeTruthy();
     expect(within(form).getByRole("button", { name: "Pair this Luna again" })).toBeDisabled();
@@ -678,13 +678,13 @@ describe("LunaPage one Luna", () => {
         await vi.advanceTimersByTimeAsync(30000);
       });
 
-      expect(await screen.findByText("Pairing closed. Pair this Luna again.")).toBeTruthy();
+      expect(await screen.findByText("Pairing closed. Turn Luna on, connect it to the internet, then pair it again.")).toBeTruthy();
       expect(screen.queryByText(/Pairing reopened/)).toBeNull();
 
       // Opening a new window drops the closed notice.
       fireEvent.click(screen.getByRole("button", { name: "Pair this Luna again" }));
       expect(screen.getByTestId("luna-reopen-form")).toBeTruthy();
-      expect(screen.queryByText("Pairing closed. Pair this Luna again.")).toBeNull();
+      expect(screen.queryByText("Pairing closed. Turn Luna on, connect it to the internet, then pair it again.")).toBeNull();
     } finally {
       vi.useRealTimers();
     }

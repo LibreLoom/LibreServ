@@ -28,7 +28,6 @@ func storageFixture(t *testing.T, name string, quota int64) (http.Handler, Deps,
 	_ = registerAccount(t, acctH, name+"@s.co")
 	var acctID string
 	_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = ?`, name+"@s.co").Scan(&acctID)
-	updateTestEntryBilling(t, d, acctID, "has_card = 1, billing_status = 'active', backup_quota_bytes = ?", quota)
 	tok := security.AuthToken()
 	uid := security.DeviceToken()
 	sealed, err := security.SealString(tok)
@@ -40,6 +39,10 @@ VALUES (?, ?, ?, 'bound', ?, ?, 'Luna', ?, 8090, ?)`, "dev_"+name, acctID, secur
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Bill the entry the device uses: billing belongs to the Luna, so the
+	// entry must exist (and be the one the device resolves to) before the
+	// storage routes can see a card.
+	updateTestEntryBilling(t, d, acctID, "has_card = 1, billing_status = 'active', backup_quota_bytes = ?", quota)
 
 	return storageRouter(d), d, tok
 }

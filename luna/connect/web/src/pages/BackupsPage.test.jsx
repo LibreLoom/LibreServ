@@ -249,8 +249,8 @@ describe("BackupsPage", () => {
     });
     for (const id of ["l3", "l4"]) {
       const group = screen.getByTestId(`backup-group-${id}`);
-      expect(within(group).getByText(/no longer linked to this account/)).toBeTruthy();
-      expect(within(group).getByText(/stay while payment is on/i)).toBeTruthy();
+      expect(within(group).getByText(/no longer linked/)).toBeTruthy();
+      expect(within(group).getByText(/stay only while payment for/i)).toBeTruthy();
     }
     // Payment governs deletion, so no purge deadline is shown for a past identity.
     expect(screen.queryByText(/deleted on/i)).toBeNull();
@@ -287,7 +287,7 @@ describe("BackupsPage", () => {
     // An earlier setup and an unlinked identity start closed; the unlinked note shows anyway.
     expect(within(groups[2]).getByRole("button", { name: /Attic/ }).getAttribute("aria-expanded")).toBe("false");
     expect(within(groups[3]).getByRole("button", { name: /Old box/ }).getAttribute("aria-expanded")).toBe("false");
-    expect(within(groups[3]).getByText(/no longer linked to this account/)).toBeTruthy();
+    expect(within(groups[3]).getByText(/no longer linked/)).toBeTruthy();
   });
 
   it("chooses the live Luna by default when an unlinked identity comes first", () => {
@@ -457,15 +457,15 @@ describe("BackupsPage", () => {
     const group = screen.getByTestId("backup-group-l1");
     const toggle = within(group).getByRole("button", { name: /Home/ });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(within(group).getByText(/no longer linked to this account/i)).toBeTruthy();
-    expect(within(group).getByText(/stay while payment is on/i)).toBeTruthy();
+    expect(within(group).getByText(/no longer linked/i)).toBeTruthy();
+    expect(within(group).getByText(/stay only while payment for/i)).toBeTruthy();
     fireEvent.click(toggle);
-    expect(within(group).getByText(/no longer linked to this account/i)).toBeTruthy();
+    expect(within(group).getByText(/no longer linked/i)).toBeTruthy();
   });
 
   it("does not show the unpaired note for a linked Luna", () => {
     renderTab({ lunas: [HOME] });
-    expect(screen.queryByText(/no longer linked to this account/i)).toBeNull();
+    expect(screen.queryByText(/no longer linked/i)).toBeNull();
   });
 
   it("offers deleting a whole group only on past identities", () => {
@@ -684,8 +684,8 @@ describe("BackupsPage per-Luna entries", () => {
     expect(screen.getByTestId("backups-gated-entry_2")).toBeTruthy();
     const home = screen.getByTestId("backup-entry-group-entry_1");
     const cabin = screen.getByTestId("backup-entry-group-entry_2");
-    expect(within(home).getByText("Home")).toBeTruthy();
-    expect(within(cabin).getByText("Cabin")).toBeTruthy();
+    expect(within(home).getByRole("heading", { name: "Home" })).toBeTruthy();
+    expect(within(cabin).getByRole("heading", { name: "Cabin" })).toBeTruthy();
     expect(within(home).getByTestId("backup-monthly-cost")).toHaveTextContent("$3.50");
     expect(within(home).getByTestId("backup-credit")).toHaveTextContent("$5.00 in credit");
     expect(within(cabin).queryByTestId("backup-monthly-cost")).toBeNull();
@@ -693,8 +693,8 @@ describe("BackupsPage per-Luna entries", () => {
     expect(within(home).getByLabelText("Recovery phrase")).toBeTruthy();
     expect(within(cabin).getByRole("button", { name: "Show files" })).toBeTruthy();
     // The entry-less identity sits in a final group with no billing card.
-    const entryless = screen.getByTestId("backup-entry-group-entryless");
-    expect(within(entryless).getByText("Old box")).toBeTruthy();
+    const entryless = screen.getByTestId("backup-entry-group-identity-l3");
+    expect(within(entryless).getByRole("heading", { name: "Old box" })).toBeTruthy();
     expect(within(entryless).queryByTestId("backups-open-entry_1")).toBeNull();
     expect(within(entryless).queryByRole("button", { name: /Add a payment card/i })).toBeNull();
   });
@@ -705,7 +705,7 @@ describe("BackupsPage per-Luna entries", () => {
     const home = screen.getByTestId("backup-entry-group-entry_1");
     fireEvent.click(within(home).getByRole("button", { name: /Turn off payment/i }));
     const confirm = screen.getByTestId("backup-cancel-confirm-entry_1");
-    expect(within(confirm).getByText(/this Luna's cloud copies/i)).toBeTruthy();
+    expect(within(confirm).getAllByText(/this Luna's cloud copies/i).length).toBeGreaterThan(0);
     fireEvent.click(within(confirm).getByRole("button", { name: "Charge and delete copies" }));
     await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/billing/cancel", {
       method: "POST",

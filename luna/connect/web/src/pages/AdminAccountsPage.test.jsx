@@ -102,7 +102,7 @@ describe("AdminAccountsPage", () => {
     rows[0].click();
     expect(await screen.findByTestId("account-detail")).toBeTruthy();
     // The detail panel opens before the account has loaded, so wait for the content.
-    expect(await screen.findByText("myluna.luna.servers.libreloom.org")).toBeTruthy();
+    expect((await screen.findAllByText("myluna.luna.servers.libreloom.org")).length).toBeGreaterThan(0);
     expect(await screen.findByText("Online")).toBeTruthy();
   });
 
