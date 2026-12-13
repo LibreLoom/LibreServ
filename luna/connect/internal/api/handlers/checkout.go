@@ -158,7 +158,7 @@ func (h AccountHandler) StartCheckout(w http.ResponseWriter, r *http.Request) {
 		JSONError(w, http.StatusNotFound, "That Luna is not on this account.")
 		return
 	}
-	failMsg := "Could not open the payment page. Try again in a few minutes."
+	failMsg := "Could not open the payment page for " + entryMailLabel(entry) + ". Try again in a few minutes."
 	switch kind {
 	case billing.CheckoutCardCheck:
 		if humanVerified(h.DB, entry.ID) {
@@ -174,7 +174,7 @@ func (h AccountHandler) StartCheckout(w http.ResponseWriter, r *http.Request) {
 			JSON(w, http.StatusOK, map[string]any{"ok": true, "done": true, "dev": true, "entry_id": entry.ID})
 			return
 		}
-		failMsg = "Could not open the $1 card check. Try again in a few minutes."
+		failMsg = "Could not open the $1 card check for " + entryMailLabel(entry) + ". Try again in a few minutes."
 	case billing.CheckoutBackup:
 		if entry.StripeSub != "" && entry.BillingStatus == "canceling" {
 			// "Turn off payment" scheduled the old subscription to end. A new
@@ -182,7 +182,7 @@ func (h AccountHandler) StartCheckout(w http.ResponseWriter, r *http.Request) {
 			// ended and the webhook never came, finish it here.
 			status, err := billing.SubscriptionStatus(entry.StripeSub)
 			if err != nil {
-				writeBillingErr(w, err, "Could not check your last cloud backup payment. Try again in a few minutes.")
+				writeBillingErr(w, err, "Could not check the last cloud backup payment for "+entryMailLabel(entry)+". Try again in a few minutes.")
 				return
 			}
 			if status != "canceled" {
@@ -203,9 +203,9 @@ func (h AccountHandler) StartCheckout(w http.ResponseWriter, r *http.Request) {
 			// A second subscription would bill the same storage twice. The
 			// existing one has an unpaid bill; its Stripe page fixes it.
 			fix := paymentFixURL(acct.ID, entry.StripeSub)
-			msg := "Your last cloud backup payment didn't go through. Pay that bill first: you can confirm it with your bank or use a different card."
+			msg := "The last cloud backup payment for " + entryMailLabel(entry) + " didn't go through. Pay that bill first: you can confirm it with your bank or use a different card."
 			if fix == LinkManageURL {
-				msg = "Your last cloud backup payment didn't go through. Update your card at link.com, where Stripe keeps it for cloud backup."
+				msg = "The last cloud backup payment for " + entryMailLabel(entry) + " didn't go through. Update your card at link.com, where Stripe keeps it for cloud backup."
 			}
 			JSON(w, http.StatusConflict, map[string]any{"error": msg, "manage_url": fix})
 			return
@@ -219,7 +219,7 @@ func (h AccountHandler) StartCheckout(w http.ResponseWriter, r *http.Request) {
 			JSON(w, http.StatusOK, map[string]any{"ok": true, "done": true, "dev": true, "entry_id": entry.ID})
 			return
 		}
-		failMsg = "Could not open the cloud backup payment page. Try again in a few minutes."
+		failMsg = "Could not open the cloud backup payment page for " + entryMailLabel(entry) + ". Try again in a few minutes."
 	}
 	cust, err := billing.EnsureCustomer(acct.Email, entry.StripeCustomer)
 	if err != nil {
@@ -311,7 +311,7 @@ func (h AccountHandler) CompleteCheckout(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if !found || entry.AccountID != acct.ID {
-			JSONError(w, http.StatusNotFound, "That payment belongs to a different Luna on this account.")
+			JSONError(w, http.StatusNotFound, "That payment is not for a Luna on this account. Start again from this page.")
 			return
 		}
 	}

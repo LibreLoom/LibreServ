@@ -336,11 +336,11 @@ func (h AdminConsoleHandler) AddAccountCredit(w http.ResponseWriter, r *http.Req
 		return primaryEntryForAccount(h.DB, accountID)
 	}()
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Could not load that Luna entry.")
+		JSONError(w, http.StatusInternalServerError, "Could not load that Luna. Try again.")
 		return
 	}
 	if strings.TrimSpace(req.EntryID) != "" && !found {
-		JSONError(w, http.StatusNotFound, "That Luna entry is not on this account.")
+		JSONError(w, http.StatusNotFound, "That Luna is not on this account.")
 		return
 	}
 	if !found {

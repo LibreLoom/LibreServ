@@ -174,7 +174,7 @@ FROM devices WHERE id = ?`, entry.DeviceID).Scan(&kind, &state, &sealed); err !=
 		return
 	}
 	if kind != "diy" || state == "bound" {
-		JSONError(w, http.StatusForbidden, "That token is shown on the Devices page after you enter your password.")
+		JSONError(w, http.StatusForbidden, "That token is shown on the Lunas page after you enter your password.")
 		return
 	}
 	if !humanVerified(h.DB, entry.ID) && !billing.DevBypass() {

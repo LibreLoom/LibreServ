@@ -234,7 +234,7 @@ func authorizeLuna(exec storageQueryExec, w http.ResponseWriter, accountID, luna
 		return false
 	}
 	if bound != deviceID {
-		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another device on your account.")
+		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another Luna on your account.")
 		return false
 	}
 	// Storage access derives from the device's current entry link, not from
@@ -255,7 +255,7 @@ func authorizeLuna(exec storageQueryExec, w http.ResponseWriter, accountID, luna
 		return false
 	}
 	if !allowed {
-		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another device on your account.")
+		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another Luna on your account.")
 		return false
 	}
 	keepLunaWith(exec, accountID, lunaID)
@@ -296,7 +296,7 @@ func setSigningPublic(exec storageQueryExec, w http.ResponseWriter, accountID, l
 		return false
 	}
 	if bound != deviceID {
-		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another device on your account.")
+		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another Luna on your account.")
 		return false
 	}
 	// Check the key and owner in the write itself so concurrent registrations
@@ -384,7 +384,7 @@ func (h StorageHandler) putPackPrecheck(w http.ResponseWriter, r *http.Request) 
 		return 0, false, false
 	}
 	if found && bound != deviceIDFrom(r) {
-		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another device on your account.")
+		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another Luna on your account.")
 		return 0, false, false
 	}
 	entry, entryFound := resolveEntryReadOnly(h.DB, accountID, lunaID, deviceIDFrom(r))
@@ -1156,7 +1156,7 @@ func (h StorageHandler) SetSigningPublic(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if !allowed {
-			JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another device on your account.")
+			JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another Luna on your account.")
 			return
 		}
 		if !backupUnlockedForEntry(entry) {

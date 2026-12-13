@@ -584,7 +584,7 @@ func (h AccountHandler) PasswordResetConfirm(w http.ResponseWriter, r *http.Requ
 	if email != "" {
 		clearSignInAccountAttempts(h.DB, signInAccountKey("customer", email))
 	}
-	JSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Your password is reset. Sign in with your new password."})
+	JSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Your password is reset, and you are signed out everywhere. Sign in with your new password."})
 }
 
 // sendVerificationEmail sends a verification token in the background and logs a

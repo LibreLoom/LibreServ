@@ -368,7 +368,7 @@ func (h AccountHandler) CancelBilling(w http.ResponseWriter, r *http.Request) {
 	entry, found, err := h.resolveEntryForBilling(acct.ID, strings.TrimSpace(req.EntryID))
 	if err != nil {
 		slog.Error("cancel billing: could not resolve the Luna entry", "account", acct.ID, "error", err)
-		JSONError(w, http.StatusInternalServerError, "Could not turn off payment. Nothing was charged or deleted. Try again in a few minutes.")
+		JSONError(w, http.StatusInternalServerError, "Could not turn off payment for this Luna. Nothing was charged or deleted, so try again in a few minutes.")
 		return
 	}
 	if !found {
@@ -414,7 +414,7 @@ func (h AccountHandler) cancelBillingFor(w http.ResponseWriter, acct Account, en
 	// fields so a concurrent webhook state is respected.
 	current, found, err := loadEntryBilling(h.DB, entry.ID)
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Could not turn off payment. Nothing was charged or deleted. Try again in a few minutes.")
+		JSONError(w, http.StatusInternalServerError, "Could not turn off payment for this Luna. Nothing was charged or deleted, so try again in a few minutes.")
 		return "", false
 	}
 	if found {
@@ -432,7 +432,7 @@ func (h AccountHandler) cancelBillingFor(w http.ResponseWriter, acct Account, en
 		// the subscription can't turn them back on or start a countdown, and
 		// a new subscription waits (it would bill the same meters).
 		if _, err := h.DB.Exec(`UPDATE lunas SET has_card = 0, billing_status = 'canceling' WHERE id = ?`, entry.ID); err != nil {
-			JSONError(w, http.StatusInternalServerError, "Could not turn off payment. Nothing was charged or deleted. Try again in a few minutes.")
+			JSONError(w, http.StatusInternalServerError, "Could not turn off payment for this Luna. Nothing was charged or deleted, so try again in a few minutes.")
 			return "", false
 		}
 		if _, _, ok := billing.ReportEntryUsage(h.DB, entry.ID); !ok {
@@ -440,7 +440,7 @@ func (h AccountHandler) cancelBillingFor(w http.ResponseWriter, acct Account, en
 		}
 		if _, err := billing.ScheduleFinalCharge(entry.StripeSub); err != nil {
 			_, _ = h.DB.Exec(`UPDATE lunas SET has_card = ?, billing_status = ? WHERE id = ?`, boolToInt(entry.HasCard), entry.BillingStatus, entry.ID)
-			writeBillingErr(w, err, "Could not turn off payment. Nothing was charged or deleted. Try again in a few minutes.")
+			writeBillingErr(w, err, "Could not turn off payment for this Luna. Nothing was charged or deleted, so try again in a few minutes.")
 			return "", false
 		}
 		if billing.DevBypass() {
@@ -453,13 +453,13 @@ func (h AccountHandler) cancelBillingFor(w http.ResponseWriter, acct Account, en
 		// Nothing stored and nothing owed: stop at once. Detach first, so the
 		// webhooks for this cancel match no entry.
 		if _, err := h.DB.Exec(`UPDATE lunas SET has_card = 0, billing_status = 'canceled', stripe_subscription_id = '' WHERE id = ?`, entry.ID); err != nil {
-			JSONError(w, http.StatusInternalServerError, "Could not turn off payment. Nothing was charged or deleted. Try again in a few minutes.")
+			JSONError(w, http.StatusInternalServerError, "Could not turn off payment for this Luna. Nothing was charged or deleted, so try again in a few minutes.")
 			return "", false
 		}
 		if err := billing.CancelSubscription(entry.StripeSub); err != nil {
 			_, _ = h.DB.Exec(`UPDATE lunas SET has_card = ?, billing_status = ?, stripe_subscription_id = ? WHERE id = ?`,
 				boolToInt(entry.HasCard), entry.BillingStatus, entry.StripeSub, entry.ID)
-			writeBillingErr(w, err, "Could not turn off payment. Nothing was charged or deleted. Try again in a few minutes.")
+			writeBillingErr(w, err, "Could not turn off payment for this Luna. Nothing was charged or deleted, so try again in a few minutes.")
 			return "", false
 		}
 	}
@@ -562,7 +562,7 @@ func (h AccountHandler) Devices(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().Unix()
 	lapsed, err := lapsedPairingDeviceIDs(h.DB, acct.ID, now)
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Could not load this Luna.")
+		JSONError(w, http.StatusInternalServerError, "Could not load this Luna. Try again.")
 		return
 	}
 	if len(lapsed) > 0 {
@@ -580,7 +580,7 @@ func (h AccountHandler) Devices(w http.ResponseWriter, r *http.Request) {
 FROM devices d LEFT JOIN device_pairings p ON p.device_id = d.id
 WHERE d.account_id = ?`, acct.ID)
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Could not load this Luna.")
+		JSONError(w, http.StatusInternalServerError, "Could not load this Luna. Try again.")
 		return
 	}
 	defer rows.Close()
@@ -592,7 +592,7 @@ WHERE d.account_id = ?`, acct.ID)
 		var accountID, authHash, authSealed string
 		if err := rows.Scan(&id, &state, &name, &sub, &hint, &sealed, &lastSeen, &kind,
 			&pairingID, &pairingExpires, &pairingReopen, &accountID, &authHash, &authSealed); err != nil {
-			JSONError(w, http.StatusInternalServerError, "Could not load this Luna.")
+			JSONError(w, http.StatusInternalServerError, "Could not load this Luna. Try again.")
 			return
 		}
 		// Only a live window on a device that is still pairing is cancellable.
@@ -629,7 +629,7 @@ WHERE d.account_id = ?`, acct.ID)
 		out = append(out, item)
 	}
 	if err := rows.Err(); err != nil {
-		JSONError(w, http.StatusInternalServerError, "Could not load this Luna.")
+		JSONError(w, http.StatusInternalServerError, "Could not load this Luna. Try again.")
 		return
 	}
 	JSON(w, http.StatusOK, map[string]any{"devices": out})

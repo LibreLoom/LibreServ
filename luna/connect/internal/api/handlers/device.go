@@ -82,7 +82,7 @@ func (h DeviceHandler) Unbind(w http.ResponseWriter, r *http.Request) {
 	if req.CancelBilling {
 		entry, found, err := entryForDeviceOnAccount(h.DB, acct.ID, d.ID)
 		if err != nil {
-			JSONError(w, http.StatusInternalServerError, "Could not turn off payment for this Luna. Nothing was charged or deleted. Try again.")
+			JSONError(w, http.StatusInternalServerError, "Could not turn off payment for this Luna. Nothing was charged or deleted, so try again in a few minutes.")
 			return
 		}
 		if found {

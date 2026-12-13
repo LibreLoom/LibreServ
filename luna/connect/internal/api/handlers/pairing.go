@@ -242,7 +242,7 @@ func (h DeviceHandler) StartPair(w http.ResponseWriter, r *http.Request) {
 	}
 	pairingID, err := startDevicePairing(r.Context(), h.DB, acct.ID, req, rate, now)
 	if errors.Is(err, errPairingAccountFull) {
-		JSONError(w, http.StatusConflict, "This account already has 25 Lunas. Unbind one first to pair a different Luna.")
+		JSONError(w, http.StatusConflict, "This account already has 25 Lunas. Disconnect one first to pair a different Luna.")
 		return
 	}
 	if errors.Is(err, errPairingRateLimited) {
