@@ -20,7 +20,7 @@ This is the canonical description of what Luna's backup system is, what it does,
 | Checked | A run compares size and modification time. Copies are not read back (**gap** against "Luna proves copies are readable"; see REVIEW F-20) | A random sample of packs is downloaded and verified every day, and on request. The Backups card shows "copies last tested" |
 | Restored from | The Backups folder on the backup drive, inside Luna | The Luna Connect website only |
 
-Cloud storage is billed by use ($8 per terabyte per month). Luna Connect also keeps a per-account safety cap (2 TB by default). When Connect stops accepting uploads because the account is unpaid, or the cap is reached, backups wait and **nothing old is deleted to make room**. Connect shows the stored total; Luna shows only per-backup status.
+Cloud storage is billed by use ($8 per terabyte per month). Luna Connect also keeps a per-Luna safety cap (2 TB by default). When Connect stops accepting uploads because that Luna's payment is off or overdue, or the cap is reached, backups wait and **nothing old is deleted to make room**. Connect shows each Luna's stored total; Luna shows only per-backup status.
 
 A drive backup lives entirely on the backup drive: if the drive moves to another Luna, the backup travels with it (section 9).
 
