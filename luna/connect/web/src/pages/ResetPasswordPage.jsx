@@ -67,6 +67,11 @@ export default function ResetPasswordPage() {
         method: "POST",
         body: JSON.stringify({ token, password }),
       });
+      // The reset ended every sign-in, including this browser's. Drop the
+      // spent token from the address bar, and send the person through a full
+      // reload to sign-in below so no cached account routes them to the
+      // dashboard with a dead session.
+      window.history.replaceState({}, "", window.location.pathname);
       setDone(true);
     } catch (err) {
       setError(err.message || "This reset link is invalid or has expired. Request a new one.");
@@ -95,8 +100,13 @@ export default function ResetPasswordPage() {
               <p className="text-sm leading-relaxed">
                 Your password is changed. Sign in with your new password.
               </p>
-              <Button asChild className="w-full">
-                <Link to="/login">Sign in</Link>
+              <Button
+                className="w-full"
+                onClick={() => {
+                  window.location.assign("/login");
+                }}
+              >
+                Sign in
               </Button>
             </div>
           ) : token ? (

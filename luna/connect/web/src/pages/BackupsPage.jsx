@@ -284,6 +284,7 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, paired, hasBa
       });
       setConfirmCancel(false);
       await onRefresh?.();
+      reportError("");
     } catch (err) {
       reportError(err.message);
     } finally {
@@ -298,7 +299,10 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, paired, hasBa
         returnTo="backups"
         entryId={entryId || undefined}
         className=""
-        onDone={onRefresh}
+        onDone={async (...args) => {
+          reportError("");
+          await onRefresh?.(...args);
+        }}
         onError={(err) => reportError(err.message)}
       >
         Add a payment card
@@ -562,11 +566,12 @@ function GroupedBackups({ groups, focusLunaId, reloadLunas, onNotice, paired, on
                 paired={paired || Boolean(entry.device_id)}
                 hasBackups={groupHasBackups}
                 onRefresh={onRefresh}
-                onExternalError={onNotice}
+                error=""
+                onExternalError={() => {}}
               />
             ) : null}
             {groupHasBackups && showFiles ? (
-              <Card className="animate-fade-in-up" data-testid="backups-files">
+              <Card className="animate-fade-in-up" data-testid={`backups-files-${group.key}`}>
                 <CardContent className="space-y-4 pt-6">
                   {paying ? (
                     <MonthlyCostHighlight amount={sourceForEntry.estimated_month} creditCents={sourceForEntry.credit_balance_cents} />

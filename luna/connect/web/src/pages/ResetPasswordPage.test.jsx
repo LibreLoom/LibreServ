@@ -50,7 +50,8 @@ describe("ResetPasswordPage", () => {
       body: JSON.stringify({ token: "abc123", password: "newpassword123" }),
     }));
     expect(await screen.findByText(/Your password is changed/i)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Sign in" }).getAttribute("href")).toBe("/login");
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy();
+    expect(window.location.hash).toBe("");
   });
 
   it("refuses mismatched passwords without a request", async () => {

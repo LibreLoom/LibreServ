@@ -382,11 +382,15 @@ export default function OnboardingPage() {
     return saved.current?.deviceId || "";
   });
   const [entryId, setEntryId] = useState(() => {
-    if (saved.current?.entryId && (!resumeDevice || savedForThisLuna)) return saved.current.entryId;
+    // A fresh add starts with no entry: the previous Luna's saved entry id
+    // must never be reused for checkout or minting. Only a resumed Luna may
+    // adopt its own saved entry, or the entry the account lists for it.
+    if (isAddFresh && !resumeDevice) return "";
+    if (savedForThisLuna && saved.current?.entryId) return saved.current.entryId;
     const entry = (me?.lunas || []).find(
       (item) => item?.device_id && item.device_id === (resumeDevice || saved.current?.deviceId || ""),
     );
-    return entry?.entry_id || me?.entry_id || "";
+    return entry?.entry_id || "";
   });
   const [hostname, setHostname] = useState(
     isAddFresh || (resumeDevice && !savedForThisLuna) ? "" : saved.current?.hostname || "",
@@ -438,9 +442,9 @@ export default function OnboardingPage() {
     setStep(next);
   }, []);
 
-  const goToFinish = useCallback(async () => {
+  const goToFinish = useCallback(async (idOverride) => {
     try {
-      const status = await fetchDeviceSetupReadiness(api, deviceId);
+      const status = await fetchDeviceSetupReadiness(api, idOverride || deviceId);
       setReadiness(status);
       if (status.hostname && !hostname) setHostname(status.hostname);
       goTo(status.ready ? "done" : "plug-in");
@@ -477,7 +481,6 @@ export default function OnboardingPage() {
       return;
     }
     if (account.onboarding_device_id) setDeviceId(account.onboarding_device_id);
-    if (account.entry_id) setEntryId(account.entry_id);
     const ownEntry = entryForDevice(account, account.onboarding_device_id || deviceId);
     if (ownEntry?.entry_id) setEntryId(ownEntry.entry_id);
     if (account.onboarding_hostname) {
@@ -534,6 +537,10 @@ export default function OnboardingPage() {
 
   useEffect(() => {
     if (step === "welcome" && !email) return;
+    // A fresh add has no Luna of its own yet: saving now would key the
+    // welcome state under whatever ids are still empty or stale, and could
+    // overwrite the previous Luna's saved progress in this browser.
+    if (isAddFresh && !resumeDevice && !deviceId && !entryId) return;
     saveProgress({
       step,
       path,
@@ -544,7 +551,7 @@ export default function OnboardingPage() {
       entryId,
       resumeDevice,
     });
-  }, [step, path, email, name, deviceId, hostname, entryId, resumeDevice]);
+  }, [step, path, email, name, deviceId, hostname, entryId, resumeDevice, isAddFresh]);
 
   useEffect(() => {
     if (step === "welcome" || step === "account" || step === "verify" || step === "plug-in") return;
@@ -718,7 +725,6 @@ export default function OnboardingPage() {
       if (extra.entry_id) setEntryId(extra.entry_id);
     }
     const account = await refresh();
-    if (account?.entry_id) setEntryId(account.entry_id);
     if (shouldSkipCodeEntry(account)) {
       seedFromOnboardingAccount(account);
       goTo(stepAfterBind(account, path));
@@ -728,7 +734,7 @@ export default function OnboardingPage() {
       goTo("diy-code");
       return;
     }
-    await mintDiyToken(extra?.entry_id || account?.entry_id);
+    await mintDiyToken(extra?.entry_id);
   }
 
   async function afterDiyAccount(account) {
@@ -763,7 +769,7 @@ export default function OnboardingPage() {
       if (kind === "card_check") await finishDiyVerify(extra);
       else if (kind === "backup") {
         await refresh();
-        await goToFinish();
+        await goToFinish(extra?.device_id);
       }
     } catch (err) {
       setError(err.message);

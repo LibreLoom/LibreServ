@@ -47,7 +47,7 @@ function creditLunaOptions(detail) {
  * more. A credit is how we make a wrong bill right, so every credit needs a
  * reason. Credit lives in Stripe (credit grants); the list shows what was given.
  */
-function CreditSection({ accountId, credits, loadError = "", onChanged, lunaOptions = [] }) {
+function CreditSection({ accountId, credits, loadError = "", onChanged, lunaOptions = [], primaryEntryId = "", lunaSummaries = [] }) {
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -55,9 +55,15 @@ function CreditSection({ accountId, credits, loadError = "", onChanged, lunaOpti
   const [selectedEntryId, setSelectedEntryId] = useState("");
   const balance = credits?.balance_cents || 0;
   const entries = credits?.entries || [];
+  // Default to the primary Luna: that is the entry whose balance the summary
+  // above shows, so the selector and the balance never silently disagree.
   const effectiveEntryId = lunaOptions.some((option) => option.entry_id === selectedEntryId)
     ? selectedEntryId
-    : lunaOptions[0]?.entry_id || "";
+    : lunaOptions.some((option) => option.entry_id === primaryEntryId)
+      ? primaryEntryId
+      : lunaOptions[0]?.entry_id || "";
+  const selectedSummary = (lunaSummaries || []).find((entry) => entry?.entry_id === effectiveEntryId);
+  const shownBalance = selectedSummary ? selectedSummary.credit_balance_cents || 0 : balance;
 
   const submit = async (e) => {
     e.preventDefault();
@@ -103,7 +109,7 @@ function CreditSection({ accountId, credits, loadError = "", onChanged, lunaOpti
       <dl className="space-y-2 text-sm">
         <div className="flex justify-between gap-4">
           <dt className="text-muted-foreground">Balance</dt>
-          <dd className="font-mono" data-testid="credit-balance">{dollars(balance)}</dd>
+          <dd className="font-mono" data-testid="credit-balance">{dollars(shownBalance)}</dd>
         </div>
       </dl>
 
@@ -115,7 +121,7 @@ function CreditSection({ accountId, credits, loadError = "", onChanged, lunaOpti
               id="credit-luna"
               value={effectiveEntryId}
               onChange={(e) => setSelectedEntryId(e.target.value)}
-              className="h-9 w-full rounded-pill border border-border bg-background px-3 text-sm font-mono text-foreground outline-none transition-colors hover:bg-accent/30 focus-visible:border-ring"
+              className="h-9 w-full rounded-pill border border-border bg-background px-3 text-sm font-mono text-foreground outline-none transition-colors hover:bg-muted focus-visible:border-ring"
             >
               {lunaOptions.map((option) => (
                 <option key={option.entry_id} value={option.entry_id}>
@@ -642,7 +648,9 @@ export default function AdminAccountsPage() {
                     credits={detail.credits}
                     loadError={detail.credits_error || ""}
                     lunaOptions={creditLunaOptions(detail)}
-                    onChanged={(credits) => setDetail((d) => (d ? { ...d, credits, credits_error: "" } : d))}
+                    primaryEntryId={detail.primary_entry_id || ""}
+                    lunaSummaries={detail.lunas || []}
+                    onChanged={() => loadDetail()}
                   />
 
                   <section className="rounded-large-element border border-error/30 bg-error/10 p-4">

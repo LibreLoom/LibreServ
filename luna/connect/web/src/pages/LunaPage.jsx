@@ -318,11 +318,14 @@ function DeviceCard({ device: luna, entry, me, onRemoved, onReload, onRefreshMe,
   const paysForBackups = Boolean(billing?.has_card || billing?.billing_status === "active");
   const publicHostname = state === "bound" ? (luna?.hostname || entry?.hostname || "") : "";
   const boundComplete = Boolean(publicHostname);
-  const resumePath = entry ? entry.onboarding_path : me?.onboarding_path;
-  const resumeStep = entry ? entry.onboarding_step : me?.onboarding_step;
+  // Resume is this Luna's own entry progress only. The account-level legacy
+  // step describes whichever Luna it was written for, so per-card banners
+  // must never fall back to it (every card would claim the same setup).
+  const resumePath = entry?.onboarding_path || (luna?.kind === "diy" ? "diy" : "official");
+  const resumeStep = entry?.onboarding_step || "";
   const resumeBase = resumePath === "diy" ? "/diyonboarding" : "/onboarding";
   const needsResume = Boolean(
-    resumeStep && resumeStep !== "done" && !boundComplete
+    entry && resumeStep && resumeStep !== "done" && !boundComplete
     && state !== "pairing" && state !== "revoked" && !stateUnavailable,
   );
   const resumeHref = `${resumeBase}?add=1&resume_device=${encodeURIComponent(luna.id)}`;
@@ -789,16 +792,24 @@ export default function LunaPage() {
   const [loading, setLoading] = useState(true);
   const [pastLunas, setPastLunas] = useState([]);
 
+  // Sequence guard: the 30s poll and per-card reloads overlap with user
+  // actions, and a slow earlier response must never overwrite a newer one
+  // (a disconnected card coming back, or a just-saved address reverting).
+  const loadSeq = useRef(0);
   const load = useCallback(() => {
+    const seq = ++loadSeq.current;
     return api("/api/v1/account/devices")
       .then((data) => {
+        if (seq !== loadSeq.current) return;
         if (!Array.isArray(data?.devices)) {
           throw new Error("Luna Connect could not read this account's Lunas. Try again.");
         }
         setDevices(data.devices);
         setLoadError("");
       })
-      .catch((err) => setLoadError(err.message));
+      .catch((err) => {
+        if (seq === loadSeq.current) setLoadError(err.message);
+      });
   }, []);
 
   const loadPast = useCallback(() => {
@@ -826,14 +837,17 @@ export default function LunaPage() {
   );
 
   async function handleRemoved(deviceId) {
+    loadSeq.current += 1;
     setDevices((current) => current.filter((device) => device.id !== deviceId));
     await refreshMe?.();
     await loadPast();
   }
 
   function reload() {
-    setLoading(true);
-    return load().finally(() => setLoading(false));
+    // Keep the current cards mounted while reloading: flipping the whole
+    // page to its loading state would unmount every card and lose typed
+    // passwords and open confirmations.
+    return load();
   }
 
   // Legacy account-level resume, only while no device card can carry its own banner.

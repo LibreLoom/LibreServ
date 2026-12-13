@@ -18,6 +18,7 @@ export function Layout({ children }) {
   const navigate = useNavigate();
   const [confirmSignOutAll, setConfirmSignOutAll] = useState(false);
   const [signingOutAll, setSigningOutAll] = useState(false);
+  const [signOutAllError, setSignOutAllError] = useState("");
   const prefersDark =
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function" &&
@@ -81,6 +82,9 @@ export function Layout({ children }) {
               <p className="text-xs leading-relaxed">
                 This signs this account out on every device. You will need to sign in again everywhere.
               </p>
+              {signOutAllError && (
+                <p className="text-xs text-error" role="alert">{signOutAllError}</p>
+              )}
               <div className="flex flex-col gap-1">
                 <Button
                   variant="destructive"
@@ -89,10 +93,16 @@ export function Layout({ children }) {
                   loading={signingOutAll}
                   onClick={async () => {
                     setSigningOutAll(true);
+                    setSignOutAllError("");
                     try {
                       await api("/api/v1/account/logout-all", { method: "POST", body: "{}" });
-                    } catch {
-                      /* the local sign-out below still clears this browser */
+                    } catch (err) {
+                      // Do not sign out locally either: claiming every device
+                      // was signed out when other sessions remain would be
+                      // false. Stay put and say it did not happen.
+                      setSignOutAllError(err.message || "Could not sign out everywhere. Try again.");
+                      setSigningOutAll(false);
+                      return;
                     }
                     await logout();
                     navigate("/login");
