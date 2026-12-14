@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, Ellipsis, Mail, Paperclip, Users } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -16,6 +16,7 @@ import { apiErrorMessage } from "../../../../lib/api.js";
 import * as api from "../api.js";
 import Avatar from "../Avatar.jsx";
 import ListRow from "../ListRow.jsx";
+import SearchField from "../SearchField.jsx";
 import { formatWhen } from "../format.js";
 import { invalidateAll, usePeople, usePerson } from "../queries.js";
 import useIsMdUp from "../useIsMdUp.js";
@@ -214,18 +215,35 @@ function PersonDetail({ file, personKey, canWrite, goTo, people, onSelectPerson 
   const { addToast } = useToast();
   const [mergeOpen, setMergeOpen] = useState(false);
   const [candidate, setCandidate] = useState(null);
+  const [query, setQuery] = useState("");
+  const searchRef = useRef(null);
   const merge = useMutation({
     mutationFn: (/** @type {string[]} */ keys) => api.mergePeople(file, keys),
     onSuccess: async () => {
       await invalidateAll(queryClient, file);
       setMergeOpen(false);
       setCandidate(null);
+      setQuery("");
       addToast({ type: "success", message: "People merged." });
       // The merged person may answer to either key; the refreshed list picks
       // the name and counts that survived.
       onSelectPerson(null);
     },
   });
+
+  const closeMerge = () => {
+    setMergeOpen(false);
+    setCandidate(null);
+    setQuery("");
+    merge.reset();
+  };
+
+  const openMerge = () => {
+    merge.reset();
+    setCandidate(null);
+    setQuery("");
+    setMergeOpen(true);
+  };
 
   if (personQuery.isPending) return <Loading label="Loading this person" />;
   if (personQuery.isError) {
@@ -251,6 +269,17 @@ function PersonDetail({ file, personKey, canWrite, goTo, people, onSelectPerson 
     (other) =>
       !aliases.has(other.key) && !(other.addrs || []).some((alias) => aliases.has(alias)),
   );
+  // A name, an address, or part of either. The list can be long enough that
+  // scrolling for one person is the slow way to merge.
+  const term = query.trim().toLowerCase();
+  const matches = term
+    ? candidates.filter((other) =>
+        [personName(other), other.key, ...(other.addrs || [])]
+          .join(" ")
+          .toLowerCase()
+          .includes(term),
+      )
+    : candidates;
 
   return (
     <>
@@ -280,11 +309,7 @@ function PersonDetail({ file, personKey, canWrite, goTo, people, onSelectPerson 
                 options={[
                   { value: "merge", label: "Merge with another person", icon: Users },
                 ]}
-                onChange={() => {
-                  merge.reset();
-                  setCandidate(null);
-                  setMergeOpen(true);
-                }}
+                onChange={openMerge}
               />
             ) : null}
           </div>
@@ -347,22 +372,15 @@ function PersonDetail({ file, personKey, canWrite, goTo, people, onSelectPerson 
         open={mergeOpen}
         title="Merge with another person"
         overlayClassName={NESTED_OVERLAY_CLASS}
-        onClose={() => {
-          setMergeOpen(false);
-          setCandidate(null);
-          merge.reset();
-        }}
+        initialFocusRef={searchRef}
+        onClose={closeMerge}
         footer={(
           <div className="flex items-center justify-end gap-2">
             <Button
               variant="outline"
               surface="secondary"
               size="sm"
-              onClick={() => {
-                setMergeOpen(false);
-                setCandidate(null);
-                merge.reset();
-              }}
+              onClick={closeMerge}
             >
               Cancel
             </Button>
@@ -381,20 +399,41 @@ function PersonDetail({ file, personKey, canWrite, goTo, people, onSelectPerson 
           </div>
         )}
       >
-        <div className="space-y-3">
-          <p className="text-sm">Pick another person to merge with this one.</p>
+        <div className="space-y-4">
+          <p className="text-sm">Pick someone to add to this person. This person's name stays.</p>
+          <SearchField
+            inputRef={searchRef}
+            value={query}
+            onChange={setQuery}
+            label="Search people"
+            placeholder="Search by name or address"
+            surface="secondary"
+          />
           <Card surface="primary" padding={false}>
-            <div className="max-h-64 overflow-y-auto p-1">
-              {candidates.map((other) => (
-                <ListRow
-                  key={other.key}
-                  selected={other.key === candidate}
-                  onClick={() => setCandidate(other.key)}
-                  leading={<Avatar name={personName(other)} />}
-                  title={personName(other)}
-                  meta={Number(other.count || 0).toLocaleString()}
-                />
-              ))}
+            <div className="max-h-72 space-y-2 overflow-y-auto overscroll-contain p-2">
+              {matches.length > 0 ? (
+                matches.map((other) => {
+                  const otherName = personName(other);
+                  const otherAddr = other.addrs?.[0] || other.key;
+                  return (
+                    <ListRow
+                      key={other.key}
+                      selected={other.key === candidate}
+                      onClick={() => setCandidate(other.key)}
+                      leading={<Avatar name={otherName} />}
+                      title={otherName}
+                      subtitle={
+                        otherAddr.toLowerCase() === otherName.toLowerCase() ? undefined : otherAddr
+                      }
+                      meta={Number(other.count || 0).toLocaleString()}
+                    />
+                  );
+                })
+              ) : (
+                <p className="px-2 py-3 text-sm">
+                  No one matches “{query.trim()}”. Try another name or address.
+                </p>
+              )}
             </div>
           </Card>
           {merge.isError ? (

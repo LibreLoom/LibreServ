@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import PeopleView from "./PeopleView.jsx";
@@ -130,5 +130,25 @@ describe("PeopleView", () => {
     expect(goTo).toHaveBeenNthCalledWith(2, "attachments", {
       from: "maria@chenbuilds.example",
     });
+  });
+
+  it("searches the people to merge with", async () => {
+    renderView();
+    await screen.findByRole("heading", { name: "Maria Chen" });
+
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Merge with another person/ }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Merge with another person" });
+    const search = within(dialog).getByRole("textbox", { name: "Search people" });
+    expect(within(dialog).getByRole("button", { name: /Dev Patel/ })).toBeInTheDocument();
+
+    fireEvent.change(search, { target: { value: "dev@" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Dev Patel/ }));
+    expect(within(dialog).getByRole("button", { name: "Merge" })).toBeEnabled();
+
+    fireEvent.change(search, { target: { value: "nobody" } });
+    expect(within(dialog).queryByRole("button", { name: /Dev Patel/ })).not.toBeInTheDocument();
+    expect(within(dialog).getByText(/No one matches/)).toBeInTheDocument();
   });
 });
