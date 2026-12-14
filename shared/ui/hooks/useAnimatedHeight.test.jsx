@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useRef } from "react";
 import { render, act, renderHook } from "@testing-library/react";
-import { HEIGHT_ANIMATING_ATTR, HEIGHT_GLIDE_MAX_PX, HEIGHT_MAX_MS, HEIGHT_MIN_MS, heightDurationMs, resolvedMaxHeightPx, useAnimatedHeight } from "./useAnimatedHeight.jsx";
+import { HEIGHT_ANIMATING_ATTR, HEIGHT_GLIDE_MAX_PX, HEIGHT_MAX_MS, HEIGHT_MIN_MS, hasRunningChildHeightAnimation, heightDurationMs, resolvedMaxHeightPx, useAnimatedHeight } from "./useAnimatedHeight.jsx";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -436,5 +436,117 @@ describe("useAnimatedHeight", () => {
     expect(getByTestId("outer").style.height).toBe("312px");
     expect(getByTestId("outer").getAttribute("data-needs-scroll")).toBe("0");
     expect(resolvedMaxHeightPx(getByTestId("outer"))).toBeNull();
+  });
+
+  it("tracks child height transitions directly instead of starting a competing outer glide", async () => {
+    /** @type {ResizeObserverCallback[]} */
+    const callbacks = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        /** @param {ResizeObserverCallback} cb */
+        constructor(cb) {
+          this.cb = cb;
+          callbacks.push(cb);
+        }
+        observe() {
+          this.cb([], this);
+        }
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    /** @type {any[]} */
+    const played = [];
+    HTMLElement.prototype.animate = /** @type {any} */ (function animate(frames, options) {
+      const anim = {
+        frames,
+        options,
+        onfinish: null,
+        oncancel: null,
+        cancel() {},
+        pause: vi.fn(),
+        play: vi.fn(),
+      };
+      played.push(anim);
+      return anim;
+    });
+
+    let now = 1000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+
+    try {
+      const report = () => act(() => callbacks.forEach((cb) => cb([], /** @type {ResizeObserver} */ ({}))));
+      const { getByTestId, rerender } = render(<Probe innerHeight={120} />);
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(r));
+      });
+      const inner = getByTestId("inner");
+      const outer = getByTestId("outer");
+
+      /** @type {any[]} */
+      let childAnims = [{ playState: "running", transitionProperty: "grid-template-rows" }];
+      inner.getAnimations = /** @type {any} */ (() => childAnims);
+
+      // While a child `.m-expand` grid-row transition is running, outer follows
+      // every frame directly with no WAAPI glide.
+      rerender(<Probe innerHeight={180} />);
+      report();
+      expect(outer.style.height).toBe("180px");
+      expect(played).toHaveLength(0);
+      expect(outer.hasAttribute(HEIGHT_ANIMATING_ATTR)).toBe(false);
+
+      now += 16;
+      rerender(<Probe innerHeight={240} />);
+      report();
+      expect(outer.style.height).toBe("240px");
+      expect(played).toHaveLength(0);
+
+      // Final settle frame right after the transition finishes also pins
+      // cleanly instead of playing a tiny tail glide.
+      now += 16;
+      childAnims = [];
+      rerender(<Probe innerHeight={242} />);
+      report();
+      expect(outer.style.height).toBe("242px");
+      expect(played).toHaveLength(0);
+
+      // After the settle window, a discrete resize glides normally again, even
+      // if an unrelated child transition (like chevron rotation) is running.
+      now += 100;
+      childAnims = [{ playState: "running", transitionProperty: "rotate" }];
+      rerender(<Probe innerHeight={320} />);
+      report();
+      expect(outer.style.height).toBe("320px");
+      expect(played).toHaveLength(1);
+      expect(played[0].frames).toEqual([{ height: "242px" }, { height: "320px" }]);
+    } finally {
+      nowSpy.mockRestore();
+      delete (/** @type {any} */ (HTMLElement.prototype)).animate;
+    }
+  });
+
+  it("detects running child height transitions and nested height keyframes only", () => {
+    const el = document.createElement("div");
+    expect(hasRunningChildHeightAnimation(el)).toBe(false);
+
+    el.getAnimations = /** @type {any} */ (() => [
+      { playState: "running", transitionProperty: "opacity" },
+      { playState: "finished", transitionProperty: "grid-template-rows" },
+    ]);
+    expect(hasRunningChildHeightAnimation(el)).toBe(false);
+
+    el.getAnimations = /** @type {any} */ (() => [
+      { playState: "running", transitionProperty: "grid-template-rows" },
+    ]);
+    expect(hasRunningChildHeightAnimation(el)).toBe(true);
+
+    el.getAnimations = /** @type {any} */ (() => [
+      {
+        playState: "running",
+        effect: { getKeyframes: () => [{ height: "100px" }, { height: "200px" }] },
+      },
+    ]);
+    expect(hasRunningChildHeightAnimation(el)).toBe(true);
   });
 });

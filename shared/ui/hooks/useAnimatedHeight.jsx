@@ -24,6 +24,47 @@ export const HEIGHT_ANIMATING_ATTR = "data-height-animating";
  */
 export const HEIGHT_GLIDE_MAX_PX = 4000;
 
+/**
+ * Grace window (ms) after a child height transition finishes so its final
+ * settle frame pins directly instead of starting a tiny tail glide.
+ */
+const CHILD_ANIM_SETTLE_MS = 50;
+
+const CHILD_HEIGHT_TRANSITION_PROPS = new Set([
+  "grid-template-rows",
+  "height",
+  "max-height",
+]);
+
+/**
+ * True while a descendant of `inner` is already animating its own height
+ * (for example `CollapsibleSection` / `.m-expand` or `SlideCollapse`
+ * transitioning `grid-template-rows`, or a nested `useAnimatedHeight` card).
+ * Gliding the outer box on top of a frame-by-frame child resize cancels and
+ * re-pauses the outer animation on every frame, freezing the outer box until
+ * the child finishes and then playing a second delayed glide.
+ *
+ * @param {HTMLElement} inner
+ * @returns {boolean}
+ */
+export function hasRunningChildHeightAnimation(inner) {
+  if (typeof inner.getAnimations !== "function") return false;
+  return inner.getAnimations({ subtree: true }).some((anim) => {
+    if (anim.playState !== "running") return false;
+    const transitionProp = /** @type {{ transitionProperty?: string }} */ (anim).transitionProperty;
+    if (transitionProp) {
+      return CHILD_HEIGHT_TRANSITION_PROPS.has(transitionProp);
+    }
+    const effect = anim.effect;
+    if (effect && typeof (/** @type {any} */ (effect)).getKeyframes === "function") {
+      return /** @type {KeyframeEffect} */ (effect)
+        .getKeyframes()
+        .some((frame) => "height" in frame || "maxHeight" in frame || "gridTemplateRows" in frame);
+    }
+    return false;
+  });
+}
+
 /** @param {number} distance */
 export function heightDurationMs(distance) {
   return Math.round(Math.min(HEIGHT_MAX_MS, Math.max(HEIGHT_MIN_MS, 120 + Math.abs(distance) * 0.5)));
@@ -101,6 +142,8 @@ export function useAnimatedHeight(enabled = true) {
 
     /** @type {HTMLElement | null} */
     let outerAtBind = null;
+    /** Timestamp (ms) of the last resize observed while a child height animation was running. */
+    let lastChildAnimAt = -Infinity;
 
     const stopAnimation = () => {
       if (playRaf != null) {
@@ -190,6 +233,20 @@ export function useAnimatedHeight(enabled = true) {
       // First paint (no prior px height) does not glide — the dialog's pop-in
       // covers open. Later px -> px changes do.
       if (Number.isNaN(prevHeight)) return;
+
+      // When a descendant is already animating its own height (e.g. a
+      // CollapsibleSection's `.m-expand` grid-row transition), track its height
+      // directly instead of starting a competing outer glide.
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const childAnimating = hasRunningChildHeightAnimation(inner);
+      if (childAnimating) {
+        lastChildAnimAt = now;
+        return;
+      }
+      if (now - lastChildAnimAt < CHILD_ANIM_SETTLE_MS) {
+        return;
+      }
+
       const from = Number.isFinite(shownHeight) ? shownHeight : prevHeight;
       // A box taller than HEIGHT_GLIDE_MAX_PX at either end pins instead of
       // gliding (see the constant). The pin above already put it at the new
