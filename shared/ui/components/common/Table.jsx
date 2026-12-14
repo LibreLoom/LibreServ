@@ -313,6 +313,10 @@ export default function Table({
                     const isLast = colIndex === columns.length - 1;
                     const cellClasses = [
                       CELL_BASE,
+                      // The header label and its values are aligned the same
+                      // way; a right-aligned column of numbers left-aligned
+                      // under its label reads as a broken table.
+                      ALIGN[col.align] || ALIGN.left,
                       striped && rowIndex % 2 === 1 ? CELL_BG_STRIPE : CELL_BG,
                       columnInsets(colIndex, columns.length),
                       isFirst ? CELL_FIRST : "",
