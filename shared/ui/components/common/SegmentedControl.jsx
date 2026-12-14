@@ -90,19 +90,23 @@ export default function SegmentedControl({
       : event.key === "ArrowLeft" || event.key === "ArrowUp"
         ? -1
         : 0;
+    const current = event.target instanceof Element
+      ? event.target.closest('[role="radio"]')
+      : null;
+    const currentIndex = current ? buttonRefs.current.indexOf(current) : -1;
+    // The segment the key came from, not the selected one: a controlled parent
+    // may not have applied the previous pick yet.
+    const from = currentIndex >= 0 ? currentIndex : selectedIndex;
     let next = null;
     if (event.key === "Home") next = nextEnabled(-1, 1);
     else if (event.key === "End") next = nextEnabled(options.length, -1);
-    else if (step !== 0) {
-      const current = event.target instanceof Element
-        ? event.target.closest('[role="radio"]')
-        : null;
-      const from = current ? buttonRefs.current.indexOf(current) : selectedIndex;
-      next = nextEnabled(from, step);
-    }
+    else if (step !== 0) next = nextEnabled(from, step);
     if (next == null) return;
     event.preventDefault();
-    if (next !== selectedIndex) {
+    // Emit unless the key both started on and lands on the selected segment:
+    // an off-segment focus still moves the selection even when the parent has
+    // not applied the previous controlled value yet.
+    if (next !== from || next !== selectedIndex) {
       haptic("selection");
       onChange(options[next].value);
     }
