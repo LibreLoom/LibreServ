@@ -268,6 +268,7 @@ export default function SubscriptionsView({ file, canWrite = false, goTo }) {
           ) : null}
 
           <Table
+            className="m-late"
             columns={columns}
             data={rows}
             rowKey="key"

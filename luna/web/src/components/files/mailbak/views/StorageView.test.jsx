@@ -96,6 +96,31 @@ describe("StorageView", () => {
     expect(screen.queryByText("ShopRight Deals")).toBeNull();
   });
 
+  it("keeps the current breakdown on screen until the new grouping arrives", async () => {
+    renderView();
+    expect(await screen.findByText("ShopRight Deals")).toBeInTheDocument();
+
+    /** @type {(answer: any) => void} */
+    let answer = () => {};
+    vi.mocked(api.storage).mockImplementationOnce(
+      () => new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("radio", { name: "By year" }));
+    await waitFor(() => expect(api.storage).toHaveBeenCalledWith(FILE, "year"));
+
+    // The rows already on screen stay put while the new grouping loads, instead
+    // of the view dropping to a spinner and coming back blank.
+    expect(screen.getByText("ShopRight Deals")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing to show")).toBeNull();
+
+    answer(BY_YEAR);
+    expect(await screen.findByText("2026")).toBeInTheDocument();
+    expect(screen.queryByText("ShopRight Deals")).toBeNull();
+  });
+
   it("confirms before deleting a sender", async () => {
     renderView();
     fireEvent.click((await screen.findAllByRole("button", { name: "Delete" }))[1]);

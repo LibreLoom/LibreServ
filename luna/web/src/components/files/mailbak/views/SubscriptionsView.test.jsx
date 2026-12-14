@@ -91,6 +91,36 @@ describe("SubscriptionsView", () => {
     await waitFor(() => expect(api.subscriptions).toHaveBeenCalledWith(FILE, { sort: "count" }));
   });
 
+  it("keeps the rows on screen while a new sort loads, then reorders the same rows", async () => {
+    renderView();
+    const dailyBrief = (await screen.findByText("The Daily Brief")).closest("tr");
+
+    /** @type {(rows: any) => void} */
+    let answer = () => {};
+    vi.mocked(api.subscriptions).mockImplementationOnce(
+      () => new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("radio", { name: "By count" }));
+    await waitFor(() => expect(api.subscriptions).toHaveBeenCalledWith(FILE, { sort: "count" }));
+
+    // While the new order is on its way the table stays exactly as it was: no
+    // spinner, no blank frame, and the rows keep their place.
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByText("The Daily Brief").closest("tr")).toBe(dailyBrief);
+
+    // The answer moves the same rows into their new places; the elements are
+    // not rebuilt, so the table animates the move instead of reloading.
+    answer([ROWS[2], ROWS[0], ROWS[1]]);
+    await waitFor(() => {
+      const rows = within(screen.getByRole("table", { name: "Subscriptions" })).getAllByRole("row");
+      expect(within(rows[1]).getByText("GitHub notifications")).toBeInTheDocument();
+    });
+    expect(screen.getByText("The Daily Brief").closest("tr")).toBe(dailyBrief);
+  });
+
   it("asks before deleting a sender, then stages all their mail", async () => {
     renderView();
 

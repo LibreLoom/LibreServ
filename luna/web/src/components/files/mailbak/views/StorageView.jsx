@@ -106,6 +106,11 @@ export default function StorageView({ file, canWrite = false, goTo }) {
 
   const reclaimable = Number(storage.reclaimable_bytes) || 0;
   const maxBytes = Math.max(...rows.map((row) => Number(row.bytes) || 0), 1);
+  // A grouping change replaces every key, so the list is keyed on the answer it
+  // shows: the old rows stay put while the new grouping loads, then the new
+  // list fades in once. A refetch of the same grouping keeps its key and both
+  // changes in place.
+  const groupingKey = `${by}:${rows[0]?.key ?? ""}`;
   const pendingCount = Number(deletesQuery.data?.count) || 0;
   const stagedRows = rows.filter((row) => row.pending_delete);
   const singleStaged = stagedRows.length === 1 ? stagedRows[0] : null;
@@ -225,7 +230,7 @@ export default function StorageView({ file, canWrite = false, goTo }) {
       />
 
       <Card surface="primary" padding={false}>
-        <div className="divide-y divide-secondary/10">
+        <div key={groupingKey} className="m-late divide-y divide-secondary/10">
           {rows.map((row) => {
             const struck = row.pending_delete;
             const labelClass = cn(

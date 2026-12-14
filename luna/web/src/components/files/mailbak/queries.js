@@ -1,7 +1,13 @@
 // React Query wrappers for the email backup. A view asks for the thing it
 // shows; these hooks name the cache entry, page the lists and refetch what a
 // change touched. Every hook takes the backup `file` first.
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import * as api from "./api.js";
 
 /**
@@ -210,6 +216,9 @@ export function useSubscriptions(file, params) {
   return useQuery({
     queryKey: key(file, "subscriptions", params ?? null),
     queryFn: () => api.subscriptions(file, params),
+    // A new sort keeps the rows on screen while its answer arrives, so the
+    // table reorders in place instead of vanishing for a spinner.
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -234,6 +243,9 @@ export function useStorage(file, by) {
   return useQuery({
     queryKey: key(file, "storage", by ?? null),
     queryFn: () => api.storage(file, by),
+    // A new grouping keeps the rows on screen while its answer arrives, so the
+    // list swaps once instead of vanishing for a spinner.
+    placeholderData: keepPreviousData,
   });
 }
 
