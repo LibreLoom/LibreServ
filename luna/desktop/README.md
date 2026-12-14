@@ -9,6 +9,8 @@ Luna) and **Sync** (two-way keep a Luna folder and a local folder up to date).
    Your Luna password is not stored.
 2. **Backup** — pick folders on this computer and a folder on Luna (create one
    if you need). You can run several backup jobs to different destinations.
+   Desktop says how much there is and asks before it starts an upload of
+   100 GB or 100,000 files.
 3. **Sync** — pick a folder on Luna, then a parent folder on this computer.
    Desktop creates a child folder there and keeps both sides in sync. If both
    sides change the same file, both copies are kept with a clear conflict name.

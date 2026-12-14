@@ -34,6 +34,46 @@ pub struct BackupJob {
     pub running: bool,
 }
 
+/// What the chosen folders hold, so a large first copy can be announced
+/// before it starts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct SourceEstimate {
+    pub bytes: u64,
+    pub files: u64,
+}
+
+/// Walk the chosen folders without following symlinks. Entries Luna cannot
+/// read are skipped: the upload retries them by itself, and a warning about a
+/// folder that is partly unreadable must not be the thing that stops it.
+pub fn estimate_sources(sources: &[String]) -> SourceEstimate {
+    let mut total = SourceEstimate::default();
+    for source in sources {
+        add_tree(Path::new(source), &mut total);
+    }
+    total
+}
+
+fn add_tree(dir: &Path, total: &mut SourceEstimate) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            add_tree(&path, total);
+        } else if meta.is_file() {
+            total.files = total.files.saturating_add(1);
+            total.bytes = total.bytes.saturating_add(meta.len());
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct BackupProgress {
     pub job_id: String,
@@ -617,6 +657,21 @@ mod tests {
         l.record("last", 2, 2);
         l.flush(&path);
         assert!(Ledger::load(&path).is_current("last", 2, 2));
+    }
+
+    #[test]
+    fn estimate_sums_files_and_bytes_without_following_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), b"12345").unwrap();
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("b.txt"), b"123").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&sub, dir.path().join("link")).unwrap();
+
+        let estimate = estimate_sources(&[dir.path().to_string_lossy().into_owned()]);
+        assert_eq!(estimate.files, 2);
+        assert_eq!(estimate.bytes, 8);
     }
 
     #[test]
