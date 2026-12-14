@@ -14,12 +14,12 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Surface | Change | Recipe |
 | --- | --- | --- |
 | Every route (`App.jsx`) | New page after the first paint | `m-page-enter` |
-| Shared tabs (`SharedPage.jsx`) | Shared with you / Manage sharing | `SlidePages`, 400ms M3 page curve |
+| Shared tabs (`SharedPage.jsx`) | Shared with you / Manage sharing | `SlidePages`, 240ms switch spring |
 | Photos segments and detail (`PhotosPage.jsx`) | Library / Albums / Places / Favorites / detail | `SlidePages` |
 | Settings categories (`SettingsPage.jsx`) | Desktop and mobile category change | `m-page-enter` fade, not a page slide |
 | Settings mobile list to content | Open a category, Back | `m-axis-x` gated on the change |
-| Form builder tabs (`FormBuilder.jsx`) | Questions / Responses | `SlidePages`, 400ms M3 page curve |
-| Mailbak views (`MailbakShell.jsx`) | Mail, People, Attachments, Calendar, Storage, Settings | `SlidePages`, 400ms M3 page curve |
+| Form builder tabs (`FormBuilder.jsx`) | Questions / Responses | `SlidePages`, 240ms switch spring |
+| Mailbak views (`MailbakShell.jsx`) | Mail, People, Attachments, Calendar, Storage, Settings | `SlidePages`, 240ms switch spring |
 | Mailbak phone list to reading pane (`MailView.jsx`) | Open a message, Back | `m-page-enter` fade, not a page slide |
 | Form responder stages (`FormResponder.jsx`) | Picking / form / done | Motion `AnimatePresence` + `StageMotion` |
 | Setup steps (`SetupPage.jsx`) | Each wizard step | `m-axis-x`, first step still |
@@ -112,7 +112,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Shared page body | Access query resolves | `m-late` |
 | Shared table rows | Sort / filter | `useFlipList` |
 | Share sheet | Sections and rows arrive | `ModalCard` height glide, `m-late` |
-| Settings category content | Switch | `SlidePages` |
+| Settings category content | Switch | `m-page-enter` fade |
 | Settings search results | Query resolves / reorders | `m-late`, `useFlipList` |
 | Settings search clear button | Query appears | `SlideCollapse` |
 | Settings sidebar | Category inserted / removed | `useFlipList` |

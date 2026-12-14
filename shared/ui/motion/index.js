@@ -48,11 +48,6 @@ export const M3_EASING = {
 /** @type {[number, number, number, number]} */
 export const M3_SPRING_CURVE = [0.34, 1.56, 0.64, 1];
 
-/** M3 emphasized, as a tuple. A whole page uses this, not the switch spring:
- *  a full-width slide at switch speed reads as a jerk, not a transition. */
-/** @type {[number, number, number, number]} */
-export const M3_PAGE_CURVE = [0.2, 0, 0, 1];
-
 /** Semantic durations, matching the `--m3-duration-*` recipe tokens. */
 export const M3_TIME = {
   state: M3_DURATION.short2,

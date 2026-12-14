@@ -11,8 +11,9 @@ The scheme is hybrid M3: standard and emphasized curves for surfaces, pages
 and controls; M3's web conversions of the expressive springs only for direct
 manipulation such as a switch, a segmented indicator, a drag or a swipe. House
 durations stay quick: 100-200ms for effects and surfaces, 250-300ms for resizes
-and page changes, 400ms only for a large container transform. Nothing that does
-a job runs longer than 400ms.
+and page changes, 240ms when a page follows its selector on the switch spring,
+400ms only for a large container transform. Nothing that does a job runs longer
+than 400ms.
 
 ## The two categories
 
@@ -72,7 +73,7 @@ case that a specific M3 token is needed.
 | `--m3-duration-page` | 300ms | route, tab, wizard step |
 | `--m3-duration-large` | 400ms | a large container transform |
 | `--m3-duration-direct` | 350ms | direct manipulation that is not a switch |
-| `--m3-duration-switch` | 240ms | switch and segmented indicator |
+| `--m3-duration-switch` | 240ms | switch, segmented indicator, and the page they switch |
 | `--m3-duration-theme` | 250ms shared; Luna overrides to 1500ms | the palette fade (Luna: the slow root-variable melt in its appearance switcher) |
 
 The JS constants in `shared/ui/motion/index.js` mirror these for the places
@@ -107,11 +108,11 @@ that time an unmount or a Web Animation. Keep them in step.
   `[data-palette-dot]` in Luna's CSS. This fade restyles the page per frame
   by design (measured before in `luna/web/perf/motion/reports/32-theme.md`);
   it is kept in Luna because the slow change is the point there.
-- `SlidePages`: a multiselector's pages, and only those. It pushes the old
-  page out and the new one in on the M3 emphasized curve over the 400ms large
-  duration, fully opaque. The switch thumb keeps its 240ms spring: a whole
-  page moved at switch speed is a jerk, not a transition. A page opened from
-  a sidebar or a list uses a fade, not this slide.
+- `SlidePages`: a multiselector's pages, and only those. It slides the old page
+  out and the new one in on the same `--m3-easing-spring` and
+  `--m3-duration-switch` the control uses, so the page and the pill move with
+  one physics; the pages stay fully opaque. A page opened from a sidebar or a
+  list uses a fade, not this slide.
 - `m-progress-fill`, `m-progress-bar-1`, `m-progress-bar-2`: determinate and
   indeterminate progress.
 - `m-comet`, `m-comet-dot`: the seven-dot Luna spinner. Pause it when idle.
