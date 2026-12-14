@@ -32,6 +32,7 @@ describe("DevicesCard", () => {
     expect(await screen.findByRole("link", { name: "Download for Android" })).toHaveAttribute("href", MOBILE_APP_DOWNLOAD_URL);
     expect(screen.getByRole("link", { name: "Download Luna Desktop" })).toHaveAttribute("href", DESKTOP_APP_DOWNLOAD_URL);
     expect(screen.getByRole("link", { name: "Create an access token" })).toHaveAttribute("href", "/settings#security");
+    expect(document.querySelector('[data-slot="path-trail"]')).toHaveTextContent("SettingsSecurity");
   });
 
   it("stays away once an access token exists", async () => {
