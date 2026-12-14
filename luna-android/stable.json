@@ -2,21 +2,21 @@
   "format": 1,
   "unit": "luna-android",
   "channel": "stable",
-  "version": "0.0.6",
-  "published": "2026-12-13T09:26:14Z",
-  "seq": 3,
-  "prev": "f5a70ca8a92f4407a5d1c7a9227c687b02d96d65c1aa43edc52c14dfb89a6df3",
-  "notes": "- fix(luna-mobile): make sole and primary actions solid, not outline\n- fix(luna-mobile): ask only for the permissions this phone is missing\n- fix(luna-mobile): open and close the account picker like the web modal\n- fix(luna-mobile): use the web button styles, no ghost buttons\n- fix(luna-mobile): switch pages immediately instead of after the sidebar closes\n",
+  "version": "0.0.7",
+  "published": "2026-12-14T08:57:29Z",
+  "seq": 4,
+  "prev": "2347554cd50b9db7ca0637ad2302ce6ed7f66cfa73d8a0b50f770d42c45814f5",
+  "notes": "- fix(luna-android): immediate page switches and simpler folder setup\n",
   "parts": [
     {
       "name": "apk",
       "os": "android",
       "arch": "any",
       "file": "luna-android.apk",
-      "size": 7449988,
-      "sha256": "b467f824773f9c49f89016b87767030c7ab6add6a1ed92d99ad2fe656f7f23a0",
+      "size": 7454084,
+      "sha256": "bc68db53517c573160f25fd72a4fa814fcb2ee1c6d5bf12d173bb05827927845",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-android/0.0.6/luna-android.apk"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-android/0.0.7/luna-android.apk"
       ]
     }
   ]
