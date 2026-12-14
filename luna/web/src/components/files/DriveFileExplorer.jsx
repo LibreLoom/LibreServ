@@ -52,6 +52,7 @@ import { CAP_MANAGE, canSeeLinks, capsBits } from "../../lib/access.js";
 import { isPresentDrive, isWritableDrive } from "../../lib/drives.js";
 import { useFileOps } from "../../context/FileOpsContext.jsx";
 import { parseCreateName } from "../../lib/createName.js";
+import { recordCreateUse } from "../../lib/createUsage.js";
 import { renameExtensionWarning } from "../../lib/renameExtension.js";
 import { blankOfficeStub } from "../../lib/officeStubs.js";
 import {
@@ -341,10 +342,15 @@ export default function DriveFileExplorer({
   }
 
   const mkdirMutation = useMutation({
-    mutationFn: (/** @type {string} */ fullPath) =>
-      source.mkdir(driveId, fullPath, createKind?.private ? { private: true } : undefined),
-    onSuccess: () => {
-      addToast({ type: "success", message: createKind?.private ? "Private folder created." : "Folder created." });
+    mutationFn: (
+      /** @type {{ fullPath: string, kind: import("../../lib/createKinds.js").CreateKind }} */ {
+        fullPath,
+        kind,
+      },
+    ) => source.mkdir(driveId, fullPath, kind.private ? { private: true } : undefined),
+    onSuccess: (_data, { kind }) => {
+      recordCreateUse(kind.id);
+      addToast({ type: "success", message: kind.private ? "Private folder created." : "Folder created." });
       invalidate();
     },
     onError: (err) => {
@@ -354,23 +360,24 @@ export default function DriveFileExplorer({
   });
 
   const createFileMutation = useMutation({
-    mutationFn: async (/** @type {string} */ fullPath) => {
-      if (
-        createKind?.stub ||
-        createKind?.initialContent ||
-        createKind?.initialBytes
-      ) {
+    mutationFn: async (
+      /** @type {{ fullPath: string, kind: import("../../lib/createKinds.js").CreateKind }} */ {
+        fullPath,
+        kind,
+      },
+    ) => {
+      if (kind.stub || kind.initialContent || kind.initialBytes) {
         const folder = fullPath.includes("/")
           ? fullPath.slice(0, fullPath.lastIndexOf("/"))
           : "";
         const name = fullPath.split("/").pop() || fullPath;
-        const blob = createKind.initialBytes
-          ? new Blob([new Uint8Array(createKind.initialBytes())], {
+        const blob = kind.initialBytes
+          ? new Blob([new Uint8Array(kind.initialBytes())], {
               type: "application/vnd.sqlite3",
             })
-          : createKind.initialContent
-            ? new Blob([createKind.initialContent()], { type: "application/json" })
-            : blankOfficeStub(createKind.stub);
+          : kind.initialContent
+            ? new Blob([kind.initialContent()], { type: "application/json" })
+            : blankOfficeStub(kind.stub);
         const file = new File([blob], name, { type: blob.type || "application/octet-stream" });
         await source.uploadFile(driveId, file, folder, name);
         return fullPath;
@@ -378,10 +385,11 @@ export default function DriveFileExplorer({
       await source.createFile(driveId, fullPath);
       return fullPath;
     },
-    onSuccess: (_data, fullPath) => {
+    onSuccess: (_data, { fullPath, kind }) => {
+      recordCreateUse(kind.id);
       addToast({ type: "success", message: "File created." });
       invalidate();
-      if (createKind?.openAfter === "text" || createKind?.openAfter === "viewer") {
+      if (kind.openAfter === "text" || kind.openAfter === "viewer") {
         setViewerPath(fullPath);
       }
     },
@@ -418,7 +426,7 @@ export default function DriveFileExplorer({
     }
     const fullPath = joinPath(path, parsed.name);
     const mutation = createKind.action === "create-file" ? createFileMutation : mkdirMutation;
-    return mutation.mutateAsync(fullPath).then(() => undefined);
+    return mutation.mutateAsync({ fullPath, kind: createKind }).then(() => undefined);
   }
 
   const renameMutation = useMutation({

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FORM_DOC_VERSION } from "./formDocument.js";
-import { CREATE_KINDS, createKindsFor, groupedCreateKinds } from "./createKinds.js";
+import { CREATE_KINDS, createKindsFor } from "./createKinds.js";
 
 /**
  * Text a create kind starts from. Byte kinds (the email backup) return an
@@ -12,9 +12,8 @@ const contentText = (content) => (typeof content === "string" ? content : "");
 
 describe("createKinds", () => {
   it("lists folder, text, office types, and forms", () => {
-    // Files (text, database) sit below Office on purpose, so the New menu's
-    // groups read Organize, Office, Files (efd05de7). The grouping test below
-    // asserts that same order.
+    // The catalog is the source list; the New menu itself orders its choices
+    // by this device's weekly use, then alphabetically (createUsage.js).
     expect(CREATE_KINDS.map((kind) => kind.id)).toEqual([
       "folder",
       "private-folder",
@@ -40,21 +39,6 @@ describe("createKinds", () => {
   it("filters the catalog for pickers that only need a folder", () => {
     expect(createKindsFor(["folder"]).map((kind) => kind.id)).toEqual(["folder"]);
     expect(createKindsFor(null)).toEqual(CREATE_KINDS.filter((kind) => !kind.private));
-  });
-
-  it("groups kinds under Organize, Office, and Files, with private folders in Organize", () => {
-    const groups = groupedCreateKinds();
-    expect(groups.map((group) => group.label)).toEqual(["Organize", "Office", "Files"]);
-    expect(groups[0].items.map((kind) => kind.id)).toEqual(["folder", "private-folder"]);
-    expect(groups[2].items.map((kind) => kind.id)).toEqual(["text", "database", "mailbak"]);
-    expect(groups[1].items.map((kind) => kind.id)).toEqual([
-      "document",
-      "spreadsheet",
-      "presentation",
-      "diagram",
-      "whiteboard",
-      "form",
-    ]);
   });
 
   it("marks office kinds to open in the viewer with OOXML stubs", () => {
