@@ -17,14 +17,27 @@
     <!-- Media backup page -->
     <string name="backup_automatically">Back up automatically</string>
     <string name="backup_now">Back up now</string>
-    <string name="last_upload_label">Last backup</string>
-    <string name="last_upload_none">None yet</string>
     <string name="photo_access_title">Only some photos and videos</string>
     <string name="photo_access_allow">Allow all photos and videos</string>
-    <string name="status_idle_hint">Tap Back up now to look for new photos and videos.</string>
-    <string name="status_paused_hint">Backup is paused. Turn on Back up automatically to resume.</string>
+    <string name="media_count_label">photos and videos on this phone</string>
+    <string name="media_count_label_one">photo or video on this phone</string>
+    <string name="media_state_idle">Up to date.</string>
+    <string name="media_state_running">Copying to Luna...</string>
+    <string name="media_state_off">Backup is off.</string>
+    <string name="media_state_failed">Last backup failed.</string>
     <string name="media_state_not_set_up">Not backed up yet.</string>
     <string name="media_state_detail_not_set_up">Keep a copy of your photos and videos on Luna.</string>
+    <string name="media_state_none">No photos or videos on this phone.</string>
+    <string name="media_state_detail_none">Nothing to back up.</string>
+    <string name="media_state_denied">Photos and videos can\'t be backed up yet.</string>
+    <string name="media_state_detail_denied">Luna needs access to your photos and videos.</string>
+    <string name="media_running_detail">This can take a minute.</string>
+    <string name="media_last_backup_fmt">Last backup %1$s</string>
+    <string name="media_last_backup_none">No backup yet.</string>
+    <string name="media_saved_to">Saved to %1$s</string>
+    <string name="media_permission_title">Luna can\'t see your photos and videos.</string>
+    <string name="media_permission_body">Allow access so Luna can copy them.</string>
+    <string name="media_permission_allow">Allow access</string>
     <string name="media_setup">Set up media backup</string>
 
     <!-- Contacts backup page -->
@@ -114,7 +127,6 @@
     <string name="setup_restore_contacts_body">Put back a copy from Luna. People already on this phone are merged, not duplicated.</string>
     <string name="setup_skip_media">Skip media for now</string>
     <string name="setup_not_now">Not now</string>
-    <string name="setup_change">Change</string>
     <string name="setup_backup_this_phone">Back up this phone instead</string>
     <string name="setup_backup_this_phone_body">Keep a copy of this phone\'s contacts on Luna.</string>
     <string name="setup_this_phone_title">This phone</string>
@@ -122,7 +134,6 @@
     <string name="setup_this_phone_notify_body">Tells you when a backup stops.</string>
     <string name="setup_this_phone_background_body">Lets backups run when Luna is closed.</string>
     <string name="setup_where_to_save">Where to save</string>
-    <string name="setup_private_folder_note">Luna creates this folder for you. Only you can see it.</string>
     <string name="setup_shared_folder_warning">Anyone with access to this folder can see your contacts.</string>
     <string name="setup_choose_another">Choose another</string>
     <string name="setup_looking">Looking for a copy on Luna...</string>
