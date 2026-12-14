@@ -7,13 +7,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import StepTransition from "@libreloom/ui/components/common/StepTransition.jsx";
-import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { apiErrorMessage } from "../../../lib/api.js";
 import { setupFinish } from "./api.js";
 import { invalidateAll } from "./queries.js";
+import InsetRow from "./InsetRow.jsx";
 import AccountStep from "./steps/AccountStep.jsx";
 import FoldersStep from "./steps/FoldersStep.jsx";
 import ScheduleStep from "./steps/ScheduleStep.jsx";
@@ -194,12 +194,12 @@ export default function Wizard({ file, canWrite, onDone }) {
   } else {
     body = (
       <div className="space-y-3">
-        <div>
-          <SettingsRow label="Account">
+        <Card surface="primary" padding={false}>
+          <InsetRow label="Account">
             {draft.address ? <InlinePill>{draft.address}</InlinePill> : "Not set"}
-          </SettingsRow>
-          <SettingsRow label="Sign-in">{signInLabel(draft.signin)}</SettingsRow>
-          <SettingsRow label="Folders">
+          </InsetRow>
+          <InsetRow label="Sign-in">{signInLabel(draft.signin)}</InsetRow>
+          <InsetRow label="Folders">
             {draft.folders.length > 0 ? (
               <span className="flex max-w-[240px] flex-wrap justify-end gap-1">
                 {draft.folders.map((name) => (
@@ -209,14 +209,12 @@ export default function Wizard({ file, canWrite, onDone }) {
             ) : (
               "None"
             )}
-          </SettingsRow>
-          <SettingsRow label="Check">
-            {SCHEDULE_LABELS[draft.schedule] || "Every hour"}
-          </SettingsRow>
-          <SettingsRow label="In search and Photos" hideDivider>
+          </InsetRow>
+          <InsetRow label="Check">{SCHEDULE_LABELS[draft.schedule] || "Every hour"}</InsetRow>
+          <InsetRow label="In search and Photos" hideDivider>
             {searchOn(draft) ? "On" : "Off"}
-          </SettingsRow>
-        </div>
+          </InsetRow>
+        </Card>
         <p className="text-sm">Mail will show up in search and Photos. Change this in Settings.</p>
       </div>
     );
