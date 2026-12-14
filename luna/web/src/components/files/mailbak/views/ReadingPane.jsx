@@ -9,6 +9,7 @@ import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage } from "../../../../lib/api.js";
 import { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import FolderPickerModal from "../../FolderPickerModal.jsx";
@@ -234,14 +235,18 @@ export default function ReadingPane({ file, id = null, canWrite = false, onOpenP
               <Avatar name={senderName} surface="primary" size="lg" />
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-1">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    surface="primary"
-                    onClick={() => onOpenPerson?.(sender.addr || "")}
+                  {/* The sender reads like a file name in the explorer: mono,
+                      a link that underlines on hover, no pill around it. */}
+                  <button
+                    type="button"
+                    className="max-w-full truncate rounded-pill text-left font-mono text-sm underline-offset-4 decoration-accent hover:underline"
+                    onClick={() => {
+                      haptic("medium");
+                      onOpenPerson?.(sender.addr || "");
+                    }}
                   >
                     {senderName}
-                  </Button>
+                  </button>
                   {onFilters ? (
                     <Button
                       variant="ghost"
