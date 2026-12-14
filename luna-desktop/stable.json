@@ -2,21 +2,21 @@
   "format": 1,
   "unit": "luna-desktop",
   "channel": "stable",
-  "version": "0.0.4",
-  "published": "2026-12-13T09:23:12Z",
-  "seq": 2,
-  "prev": "70a573a6aba86001138a2fcecef1b4d7d29b2b6cfcfea01c7095e814cf58051f",
-  "notes": "",
+  "version": "0.0.5",
+  "published": "2026-12-14T08:54:52Z",
+  "seq": 3,
+  "prev": "7d9280f9d3b7f7f95e3414b1f6e61ad79ceadfdc927eb9975ab2abadc32b909c",
+  "notes": "- feat(luna-desktop): warn before a large folder upload\n- fix(luna-desktop): allow duplication unless uploads or syncs would collide\n- fix(luna): clean up quick-start tokens and desktop access-token naming\n",
   "parts": [
     {
       "name": "flatpak",
       "os": "linux",
       "arch": "amd64",
       "file": "luna-desktop-server-input-x86_64.flatpak",
-      "size": 2744232,
-      "sha256": "454259a26ef10c71fde6e8ba0a7ead5296f5091b8b43236613d6f31156b516fb",
+      "size": 2750568,
+      "sha256": "1c966c3f58311a49f8929904fc7f9c3102b44323f86a87ec0cab8b8fd3b5ac8c",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-desktop/0.0.4/luna-desktop-server-input-x86_64.flatpak"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-desktop/0.0.5/luna-desktop-server-input-x86_64.flatpak"
       ]
     },
     {
@@ -24,10 +24,10 @@
       "os": "windows",
       "arch": "amd64",
       "file": "Luna-Desktop-Setup-x86_64.exe",
-      "size": 22142934,
-      "sha256": "ff48149deeae82885f90f6fd8a9a210572833b84155567ecfad7443e911beeff",
+      "size": 22151346,
+      "sha256": "9a2a469c832d79b01bb9202526b89d908efef052ad6d7e65990ad905023aca09",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-desktop/0.0.4/Luna-Desktop-Setup-x86_64.exe"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-desktop/0.0.5/Luna-Desktop-Setup-x86_64.exe"
       ]
     }
   ]
