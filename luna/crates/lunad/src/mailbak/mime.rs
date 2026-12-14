@@ -10,8 +10,10 @@
 //! Bodies are decoded by `mail-parser`. Everything after that is ours and has
 //! to be safe for the reader:
 //!
-//! - [`sanitize_html`] removes scripts, forms, remote images and remote
-//!   styles, so the message frame may render the HTML in a sandboxed iframe.
+//! - [`sanitize_html`] removes scripts, forms and remote styles, and parks
+//!   every remote image address in `data-remote-src`, so the message frame may
+//!   render the HTML in a sandboxed iframe and load a web image only when the
+//!   reader asks for it.
 //! - [`clean_text`] strips quoted reply history and the signature, for the
 //!   160-character snippet and the content index.
 //! - [`extract_ics`] reads the `text/calendar` parts into the event table.
@@ -244,14 +246,20 @@ fn part_bytes(part: MessagePart<'_>) -> Cow<'_, [u8]> {
     }
 }
 
+/// The attribute a web image's address is parked in until the reader asks for
+/// it. Nothing in the sandboxed frame reads it on its own; the web UI's
+/// `MessageBody` is the only reader, and it reads this exact name.
+const REMOTE_IMAGE_ATTR: &str = "data-remote-src";
+
 /// Make an HTML body safe to render in a sandboxed frame.
 ///
 /// Removed: comments, script elements, `@import` and remote `url(...)` values
 /// inside style blocks, forms and their controls, frames and objects, remote
-/// images, remote stylesheets, `javascript:` and `vbscript:` URLs, and every
-/// `on*` event handler attribute. Remote images are dropped as whole tags;
-/// every other remote source (video, audio, backgrounds) is dropped as an
-/// attribute.
+/// stylesheets, `javascript:` and `vbscript:` URLs, and every `on*` event
+/// handler attribute. A remote image (`img src`) keeps its tag but loses its
+/// address to `data-remote-src`: the frame is forbidden from loading it, and
+/// the reader may switch the address back on for this message. Every other
+/// remote source (video, audio, backgrounds) is dropped as an attribute.
 ///
 /// `cid:` and relative images stay; [`parse`] replaces a `cid:` source whose
 /// part it found with an inline `data:` URI, so the frame never asks the
@@ -333,9 +341,6 @@ fn sanitize_html_with_images(html: &str, images: &HashMap<String, String>) -> St
             "form" | "input" | "button" | "select" | "textarea" | "optgroup" | "option"
             | "link" | "base" | "meta" | "iframe" | "frameset" | "frame" | "object" | "embed"
             | "applet" | "noscript" => {
-                i = next;
-            }
-            "img" if !closing && tag_has_remote_source(tag) => {
                 i = next;
             }
             _ => {
@@ -1113,7 +1118,12 @@ fn scrub_tag(tag: &str, images: &HashMap<String, String>) -> String {
     out.push_str(&tag[..i]);
     for attr in attributes(tag) {
         let lower = attr.name.to_ascii_lowercase();
-        if lower.starts_with("on") || matches!(lower.as_str(), "srcdoc" | "srcset" | "formaction") {
+        if lower.starts_with("on")
+            || matches!(
+                lower.as_str(),
+                "srcdoc" | "srcset" | "formaction" | REMOTE_IMAGE_ATTR
+            )
+        {
             continue;
         }
         let Some(value) = attr.value else {
@@ -1143,6 +1153,17 @@ fn scrub_tag(tag: &str, images: &HashMap<String, String>) -> String {
         if matches!(lower.as_str(), "src" | "poster" | "background" | "data")
             && is_remote_url(trimmed)
         {
+            // A web image in the body keeps its tag and its alt text, but the
+            // address waits in `data-remote-src` until the reader asks the
+            // frame to load images. Nothing in the frame can follow it on its
+            // own: scripts never run there, and its policy allows no host.
+            if tag_name == "img" && lower == "src" {
+                out.push(' ');
+                out.push_str(REMOTE_IMAGE_ATTR);
+                out.push_str("=\"");
+                out.push_str(&escape_attribute(&decode_entities(trimmed)));
+                out.push('"');
+            }
             continue;
         }
         // An `href` is a link on `a`/`area`; everywhere else (`image`, `use`,
@@ -1175,21 +1196,20 @@ fn scrub_tag(tag: &str, images: &HashMap<String, String>) -> String {
     out
 }
 
-fn tag_has_remote_source(tag: &str) -> bool {
-    attributes(tag).into_iter().any(|attr| {
-        let name = attr.name.to_ascii_lowercase();
-        let Some(value) = attr.value else {
-            return false;
-        };
-        match name.as_str() {
-            "src" | "poster" | "background" => is_remote_url(value),
-            "srcset" => value.split(',').any(|candidate| {
-                let url = candidate.split_ascii_whitespace().next().unwrap_or("");
-                is_remote_url(url)
-            }),
-            _ => false,
+/// Put a value into a double-quoted attribute so the browser reads back the
+/// same address: one `&` escape, whatever entities the sender used.
+fn escape_attribute(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
         }
-    })
+    }
+    out
 }
 
 /// Remove `@import` rules and remote `url(...)` values from a CSS fragment.
@@ -1271,7 +1291,9 @@ fn is_script_url(url: &str) -> bool {
         || lower.starts_with("data:text/html")
 }
 
-/// Decode just enough HTML entities to see through a hidden URL scheme.
+/// Decode just enough HTML entities to read a URL the way a browser will:
+/// the ones that can hide a scheme, plus the ones that change how the value
+/// is escaped back into an attribute.
 ///
 /// An entity name is short. The scan is bounded to a small window so a value
 /// made of thousands of bare `&` characters cannot make every `&` search the
@@ -1315,6 +1337,10 @@ fn decode_entities(value: &str) -> String {
                 "tab" => Some('\t'),
                 "newline" => Some('\n'),
                 "amp" => Some('&'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
                 _ => None,
             }
         };
@@ -1395,8 +1421,12 @@ mod tests {
         assert!(html.contains("Thanks for the call."));
         assert!(!html.contains("<script"), "scripts are removed: {html}");
         assert!(
-            !html.contains("tracker.example"),
-            "remote images are removed"
+            html.contains("data-remote-src=\"https://tracker.example/p.gif\""),
+            "a web image keeps its address for the reader: {html}"
+        );
+        assert!(
+            !html.contains(" src=\"https://tracker.example"),
+            "the frame cannot load a web image on its own: {html}"
         );
         assert!(html.contains("cid:logo"), "inline images stay");
 
@@ -1620,7 +1650,11 @@ mod tests {
         assert!(!clean.contains("alert(1)"), "{clean}");
         assert!(!clean.contains("<form"), "{clean}");
         assert!(!clean.contains("<input"), "{clean}");
-        assert!(!clean.contains("tracker.example"), "{clean}");
+        assert!(
+            clean.contains("data-remote-src=\"https://tracker.example/p.gif\""),
+            "the web image address is parked, not dropped: {clean}"
+        );
+        assert!(!clean.contains(" src=\"https://tracker.example"), "{clean}");
         assert!(clean.contains("cid:logo"), "{clean}");
         assert!(!clean.contains("javascript:"), "{clean}");
         assert!(!clean.contains("onclick"), "{clean}");
@@ -1629,6 +1663,50 @@ mod tests {
         assert!(!clean.contains("example/b.png"), "{clean}");
         assert!(clean.contains("<style>"), "{clean}");
         assert!(clean.contains("<p style=\"color:red\">"), "{clean}");
+    }
+
+    #[test]
+    fn a_web_image_address_reads_back_as_the_sender_wrote_it() {
+        let clean = sanitize_html(
+            "<img src=\"https://example/i.png?a=1&amp;b=2\">\
+             <img src=\"https://example/q.png?a=1&b=&quot;2&quot;\">",
+        );
+        assert!(
+            clean.contains("data-remote-src=\"https://example/i.png?a=1&amp;b=2\""),
+            "{clean}"
+        );
+        // A quote in the address cannot end the attribute early, and an entity
+        // is escaped exactly once, so the frame reads the same URL.
+        assert!(
+            clean.contains("data-remote-src=\"https://example/q.png?a=1&amp;b=&quot;2&quot;\""),
+            "{clean}"
+        );
+    }
+
+    #[test]
+    fn the_sender_cannot_choose_the_parked_address() {
+        let clean = sanitize_html(
+            "<img data-remote-src=\"https://attacker.example/x.png\" src=\"https://tracker.example/p.gif\">\
+             <div DATA-REMOTE-SRC=\"https://attacker.example/y.png\">text</div>",
+        );
+        assert!(!clean.contains("attacker.example"), "{clean}");
+        assert!(
+            clean.contains("data-remote-src=\"https://tracker.example/p.gif\""),
+            "{clean}"
+        );
+    }
+
+    #[test]
+    fn only_images_keep_a_web_address() {
+        let clean = sanitize_html(concat!(
+            "<video src=\"https://example/v.mp4\" poster=\"https://example/p.jpg\"></video>",
+            "<table background=\"https://example/b.png\"><tr><td>text</td></tr></table>",
+            "<picture><source srcset=\"https://example/s.png 2x\"><img src=\"cid:logo\"></picture>",
+        ));
+        assert!(!clean.contains("example/v.mp4"), "{clean}");
+        assert!(!clean.contains("example/p.jpg"), "{clean}");
+        assert!(!clean.contains("example/b.png"), "{clean}");
+        assert!(!clean.contains("example/s.png"), "{clean}");
     }
 
     #[test]

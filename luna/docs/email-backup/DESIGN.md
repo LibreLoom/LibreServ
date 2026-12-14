@@ -321,7 +321,11 @@ body that says the same thing in other words still appears. `/message` returns
 the sanitized HTML, plain text, attachment index, thread ids, `left_folder` and
 `pending_delete`; the client renders HTML only in a fully sandboxed iframe
 whose own `default-src 'none'` content policy is the second wall behind the
-sanitizer.
+sanitizer. A picture hosted on the web keeps its tag and alt text but loses
+its address to `data-remote-src`, which the frame has no permission to follow;
+the reader's Load images button puts the address back for that message and
+limits the policy to the origins those pictures name, so no other host can
+load and the sender learns nothing until the reader asks.
 `/message/raw` is the original `.eml`; `/attachment` and `/attachment/thumb`
 serve bytes; `/attachment/save` copies an attachment into another drive,
 requiring upload permission there and adding " (2)" on a name clash.
