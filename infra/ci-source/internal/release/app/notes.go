@@ -21,7 +21,6 @@ var unitPaths = map[string][]string{
 }
 
 const (
-	maxDraftLines = 25
 	// maxDraftHistory bounds how many commits are looked at at all.
 	maxDraftHistory = 400
 )
@@ -34,8 +33,6 @@ type NotesDraft struct {
 	// FirstRelease is true when the unit has no release made with this tool
 	// yet, so the draft is only a starting point.
 	FirstRelease bool
-	// Omitted counts the changes left out to keep the list short.
-	Omitted int
 }
 
 // Hint is a plain sentence for the person writing the notes ("" when the
@@ -58,8 +55,8 @@ func isBotAuthor(name string) bool {
 }
 
 // NotesDraft lists the conventional-commit subjects since the unit's last
-// tag (or its newest old-style tag) that touched the unit's own paths, left
-// out: bot commits and release commits; capped in length.
+// tag (or its newest old-style tag) that touched the unit's own paths, leaving
+// out bot commits and release commits.
 func (a *App) NotesDraft(ctx context.Context, unit string) (NotesDraft, error) {
 	var d NotesDraft
 	paths, ok := unitPaths[unit]
@@ -85,7 +82,6 @@ func (a *App) NotesDraft(ctx context.Context, unit string) (NotesDraft, error) {
 		return d, fmt.Errorf("git log: %w: %s", err, strings.TrimSpace(errb.String()))
 	}
 	var b strings.Builder
-	n := 0
 	for _, l := range strings.Split(out.String(), "\n") {
 		author, subject, _ := strings.Cut(l, "\t")
 		subject = strings.TrimSpace(subject)
@@ -93,15 +89,7 @@ func (a *App) NotesDraft(ctx context.Context, unit string) (NotesDraft, error) {
 			strings.HasPrefix(subject, "Merge ") {
 			continue
 		}
-		if n >= maxDraftLines {
-			d.Omitted++
-			continue
-		}
-		n++
 		b.WriteString("- " + subject + "\n")
-	}
-	if d.Omitted > 0 {
-		b.WriteString(fmt.Sprintf("- …and %d more changes\n", d.Omitted))
 	}
 	d.Text = b.String()
 	return d, nil
