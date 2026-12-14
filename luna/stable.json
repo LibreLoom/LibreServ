@@ -2,21 +2,21 @@
   "format": 1,
   "unit": "luna",
   "channel": "stable",
-  "version": "0.0.17",
-  "published": "2026-12-13T09:15:00Z",
-  "seq": 4,
-  "prev": "dd95f66ef0cb1612c28295a8ffc6463618fb977b95cfc838c2923f623febb640",
-  "notes": "- fix(luna): say for this Luna in Luna Connect settings\n- feat(luna-connect): give each Luna its own entry for pairing and setup\n- fix(luna): bind cloud identity to the claimed device, not only the account\n",
+  "version": "0.0.18",
+  "published": "2026-12-14T08:51:04Z",
+  "seq": 5,
+  "prev": "6dbad6015146c3841601f5a3ef17f05f3e7dd0bcf0956f6e45f088628b3abac6",
+  "notes": "- fix(luna): compare the Microsoft sign-in address case-insensitively\n- fix(luna): retry a mail sign-in the server refuses as temporary\n- feat(luna-web): list email results under their own heading, after files\n- fix(luna): slide a page on the multiselector's spring\n- fix(luna-web): keep mailbak views steady while their data loads\n- feat(luna): load a message's web images when the reader asks\n- fix(luna-web): keep the people list while a new sort loads\n- fix(luna-web): give a person one flat card, not stacked inverted panels\n- fix(luna): keep mail rankings on screen while a new order loads\n- feat(luna-web): search and room to breathe in the merge people dialog\n- fix(luna): drop the subscriptions header explainer\n- fix(luna): read the mail sender as a mono link, not a ghost button\n- feat(luna-web): order the New menu by weekly use, then name\n- feat(mailbak): slide between Conversations and the flat list\n- feat(mailbak): fold the schedule picker into one layered pill\n- feat(luna): make the email backup view tabs one multiselector\n- feat(mailbak): put the settings tables on their own inset cards\n- fix(luna-web): put the mail backup summary in a card\n- docs(audit): record the applied device-token fixes\n- fix(luna): clean up quick-start tokens and desktop access-token naming\n- fix(luna-web): make the device token control safe and reachable\n- fix(mailbak): say when the Microsoft account is not the backup's\n- fix(mailbak): test a Microsoft setup with the token its sign-in saved\n- feat(mailbak): show a loading card while the address check runs\n- fix(luna): give the Microsoft device-code step a real button for the sign-in page\n- …and 9 more changes\n",
   "parts": [
     {
       "name": "os",
       "os": "linux",
       "arch": "amd64",
       "file": "luna-os-x86_64.img.zst",
-      "size": 617198925,
-      "sha256": "54ade34165d431b7b81402ce6517cb741d2a72176057896631258df89565f459",
+      "size": 625763836,
+      "sha256": "5c9ec2cc1891048d468014c59b97ef72ef030f0691a5ae2c3a6f2bf0c63cd5e0",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.17/luna-os-x86_64.img.zst"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.18/luna-os-x86_64.img.zst"
       ]
     },
     {
@@ -24,10 +24,10 @@
       "os": "linux",
       "arch": "amd64",
       "file": "luna-rapidinstall-x86_64.iso.xz",
-      "size": 867473168,
-      "sha256": "08f1a51829cb252651b26e9ad860d0ddf671b4ad1d3667ea6badbd93862b8c5e",
+      "size": 876024708,
+      "sha256": "ea083f2db5ba472826be546162de5ff2f903c50993eea50a07c81287ebc6481e",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.17/luna-rapidinstall-x86_64.iso.xz"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.18/luna-rapidinstall-x86_64.iso.xz"
       ]
     }
   ],
