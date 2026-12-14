@@ -387,7 +387,7 @@ fn microsoft_refusal(
 ) -> MailbakError {
     match (error, signed_in) {
         (MailbakError::TokenExpired, Some(signed_in))
-            if signed_in.trim().to_ascii_lowercase() != address.trim().to_ascii_lowercase() =>
+            if !signed_in.trim().eq_ignore_ascii_case(address.trim()) =>
         {
             MailbakError::MicrosoftAccountMismatch {
                 signed_in,
