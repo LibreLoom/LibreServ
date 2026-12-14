@@ -110,7 +110,9 @@ describe("SegmentedControl", () => {
       <SegmentedControl layout="fit" options={OPTIONS} value="library" onChange={vi.fn()} />
     );
 
-    const track = container.querySelector('[data-slot="segmented-control"]');
+    const track = /** @type {HTMLElement} */ (
+      container.querySelector('[data-slot="segmented-control"]')
+    );
     expect(track).toHaveClass("inline-flex");
     expect(track.style.gridTemplateColumns).toBe("");
     for (const button of screen.getAllByRole("radio")) expect(button).toHaveClass("shrink-0");
