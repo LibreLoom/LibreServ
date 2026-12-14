@@ -86,12 +86,16 @@ pub fn accepts_coding(value: Option<&str>, token: &str) -> bool {
             let mut it = part.split(';');
             let name = it.next().unwrap_or("").trim().to_string();
             let refused = it.any(|p| {
-                let Some((k, v)) = p.split_once('=') else { return false };
+                let Some((k, v)) = p.split_once('=') else {
+                    return false;
+                };
                 if !k.trim().eq_ignore_ascii_case("q") {
                     return false;
                 }
                 let v = v.trim();
-                v == "0" || v.strip_prefix("0.").is_some_and(|rest| rest.chars().all(|c| c == '0'))
+                v == "0"
+                    || v.strip_prefix("0.")
+                        .is_some_and(|rest| rest.chars().all(|c| c == '0'))
             });
             (name, refused)
         })
@@ -111,7 +115,12 @@ pub fn accepts_coding(value: Option<&str>, token: &str) -> bool {
 }
 
 /// `policy` overrides the path-based choice of content policy.
-fn serve(path: &str, policy: Option<&'static str>, accept_br: bool, accept_gz: bool) -> Response<Body> {
+fn serve(
+    path: &str,
+    policy: Option<&'static str>,
+    accept_br: bool,
+    accept_gz: bool,
+) -> Response<Body> {
     let path = path.trim_start_matches('/');
     let policy = policy.unwrap_or_else(|| csp_for(path));
     let asset = if path.is_empty() {
@@ -158,7 +167,15 @@ fn encoded(
     accept_br: bool,
     accept_gz: bool,
 ) -> Response<Body> {
-    encoded_with(file, dist_path, "text/html; charset=utf-8".to_string(), "no-cache", policy, accept_br, accept_gz)
+    encoded_with(
+        file,
+        dist_path,
+        "text/html; charset=utf-8".to_string(),
+        "no-cache",
+        policy,
+        accept_br,
+        accept_gz,
+    )
 }
 
 fn encoded_with(
@@ -172,14 +189,13 @@ fn encoded_with(
 ) -> Response<Body> {
     let br = DIST.get_file(format!("{dist_path}.br"));
     let gz = DIST.get_file(format!("{dist_path}.gz"));
-    let (body, coding): (&'static [u8], Option<&'static str>) =
-        if accept_br && let Some(f) = br {
-            (f.contents(), Some("br"))
-        } else if accept_gz && let Some(f) = gz {
-            (f.contents(), Some("gzip"))
-        } else {
-            (file.contents(), None)
-        };
+    let (body, coding): (&'static [u8], Option<&'static str>) = if accept_br && let Some(f) = br {
+        (f.contents(), Some("br"))
+    } else if accept_gz && let Some(f) = gz {
+        (f.contents(), Some("gzip"))
+    } else {
+        (file.contents(), None)
+    };
     let mut builder = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
