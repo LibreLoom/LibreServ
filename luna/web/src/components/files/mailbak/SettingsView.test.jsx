@@ -113,6 +113,21 @@ describe("SettingsView", () => {
     ).toBeChecked();
   });
 
+  it("puts the account and file tables on an inset card", async () => {
+    renderSettings();
+    await screen.findByText("maria@chenfamily.example");
+
+    for (const label of [
+      "maria@chenfamily.example",
+      "Last successful check",
+      "Size",
+      "Messages",
+      "Deleted, not yet freed",
+    ]) {
+      expect(screen.getByText(label).closest('[data-slot="inset-row"]')).not.toBeNull();
+    }
+  });
+
   it("saves a switch change after a short pause", async () => {
     renderSettings();
     await screen.findByText("maria@chenfamily.example");

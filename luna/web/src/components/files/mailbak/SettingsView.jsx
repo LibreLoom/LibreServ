@@ -7,13 +7,13 @@ import { ChevronLeft } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
+import Card from "@libreloom/ui/components/cards/Card.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
-import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
@@ -21,6 +21,7 @@ import { apiErrorMessage } from "../../../lib/api.js";
 import { checkAddress, putSettings, setCredentials, stopSyncing as stopSync } from "./api.js";
 import { invalidateAll, useCompact, useSettings, useStorage } from "./queries.js";
 import { formatAgo, formatBytes } from "./format.js";
+import InsetRow from "./InsetRow.jsx";
 import FoldersStep from "./steps/FoldersStep.jsx";
 import ScheduleStep from "./steps/ScheduleStep.jsx";
 import SearchStep from "./steps/SearchStep.jsx";
@@ -425,61 +426,76 @@ function SettingsBody({
       <div className="grid gap-3 lg:grid-cols-2">
         <div className="flex min-w-0 flex-col gap-3">
           <SettingsCard title="Account" index={0}>
-            <SettingsRow label={status?.address || "This backup"}>
-              <Pill
-                variant={
-                  needsSignIn
-                    ? "error"
-                    : status?.state === "paused"
-                      ? "muted"
-                      : needsAttention
-                        ? "warning"
-                        : "success"
-                }
-              >
-                {needsSignIn
-                  ? "Needs sign-in"
-                  : status?.state === "paused"
-                    ? "Paused"
-                    : needsAttention
-                      ? "Needs attention"
-                      : "Connected"}
-              </Pill>
-            </SettingsRow>
-            {needsAttention && status?.problem?.message ? (
-              <SettingsRow label="Problem">{status.problem.message}</SettingsRow>
-            ) : null}
-            <SettingsRow label="Provider">{status?.provider_name || "Unknown"}</SettingsRow>
-            {status?.provider === "generic" && status?.host ? (
-              <SettingsRow label="Server">
-                <InfoHint
-                  content={`${status.host}${status.port ? `:${status.port}` : ""}`}
-                  label="Server address"
-                />
-              </SettingsRow>
-            ) : null}
-            <SettingsRow label="Sign-in">
-              {SIGNIN_LABELS[status?.signin] || SIGNIN_LABELS.app_password}
-            </SettingsRow>
-            {isGmail && (
-              <div className="px-4 pb-3 text-sm">
-                Google can stop allowing app passwords. If it does, Luna asks you to sign in
-                another way.
-              </div>
-            )}
-            <SettingsRow label="Last successful check">
-              {status?.last_sync_at ? formatAgo(status.last_sync_at) : "Not yet"}
-            </SettingsRow>
-            {canWrite && (
-              <div className="flex flex-wrap gap-2 px-4 py-3">
-                <Button variant="outline" size="sm" onClick={() => openConnection(true)}>
-                  Test connection
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => openConnection(false)}>
-                  {signInAction}
-                </Button>
-              </div>
-            )}
+            <div className="space-y-3">
+              <Card surface="primary" padding={false}>
+                <InsetRow label={status?.address || "This backup"}>
+                  <Pill
+                    variant={
+                      needsSignIn
+                        ? "error"
+                        : status?.state === "paused"
+                          ? "muted"
+                          : needsAttention
+                            ? "warning"
+                            : "success"
+                    }
+                  >
+                    {needsSignIn
+                      ? "Needs sign-in"
+                      : status?.state === "paused"
+                        ? "Paused"
+                        : needsAttention
+                          ? "Needs attention"
+                          : "Connected"}
+                  </Pill>
+                </InsetRow>
+                {needsAttention && status?.problem?.message ? (
+                  <InsetRow label="Problem">{status.problem.message}</InsetRow>
+                ) : null}
+                <InsetRow label="Provider">{status?.provider_name || "Unknown"}</InsetRow>
+                {status?.provider === "generic" && status?.host ? (
+                  <InsetRow label="Server">
+                    <InfoHint
+                      surface="primary"
+                      content={`${status.host}${status.port ? `:${status.port}` : ""}`}
+                      label="Server address"
+                    />
+                  </InsetRow>
+                ) : null}
+                <InsetRow label="Sign-in">
+                  {SIGNIN_LABELS[status?.signin] || SIGNIN_LABELS.app_password}
+                </InsetRow>
+                <InsetRow label="Last successful check" hideDivider={!canWrite}>
+                  {status?.last_sync_at ? formatAgo(status.last_sync_at) : "Not yet"}
+                </InsetRow>
+                {canWrite && (
+                  <div className="flex flex-wrap justify-end gap-2 px-4 py-3">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      surface="primary"
+                      onClick={() => openConnection(true)}
+                    >
+                      Test connection
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      surface="primary"
+                      onClick={() => openConnection(false)}
+                    >
+                      {signInAction}
+                    </Button>
+                  </div>
+                )}
+              </Card>
+              {isGmail && (
+                <p className="text-sm">
+                  Google can stop allowing app passwords. If it does, Luna asks you to sign in
+                  another way.
+                </p>
+              )}
+            </div>
           </SettingsCard>
 
           <SettingsCard title="Folders" index={1}>
@@ -497,49 +513,56 @@ function SettingsBody({
           </SettingsCard>
 
           <SettingsCard title="Backup file" index={4}>
-            <SettingsRow label="Size">{formatBytes(storage?.file_bytes)}</SettingsRow>
-            <SettingsRow label="Messages">
-              {(Number(counts.messages) || 0).toLocaleString()}
-            </SettingsRow>
-            <SettingsRow label="Attachments">
-              {(Number(counts.attachments) || 0).toLocaleString()}
-            </SettingsRow>
-            <SettingsRow label="Moved or deleted">
-              {typeof goTo === "function" ? (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => goTo("left")}
-                >
-                  {leftCount.toLocaleString()}
-                </Button>
-              ) : (
-                leftCount.toLocaleString()
-              )}
-            </SettingsRow>
-            {skippedCount > 0 ? (
-              <SettingsRow label="Too large to back up">
-                <span className="flex items-center gap-2">
-                  <span>{skippedCount.toLocaleString()}</span>
-                  <InfoHint content="Luna skips single messages over 64 MB. They are still in your email account." />
-                </span>
-              </SettingsRow>
-            ) : null}
-            <SettingsRow label="Deleted, not yet freed" hideDivider>
-              <span className="flex items-center gap-3">
-                <span>{formatBytes(reclaimable)}</span>
-                {canWrite && reclaimable > 0 && (
+            <Card surface="primary" padding={false}>
+              <InsetRow label="Size">{formatBytes(storage?.file_bytes)}</InsetRow>
+              <InsetRow label="Messages">
+                {(Number(counts.messages) || 0).toLocaleString()}
+              </InsetRow>
+              <InsetRow label="Attachments">
+                {(Number(counts.attachments) || 0).toLocaleString()}
+              </InsetRow>
+              <InsetRow label="Moved or deleted">
+                {typeof goTo === "function" ? (
                   <Button
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
-                    loading={compact.isPending}
-                    onClick={freeUp}
+                    surface="primary"
+                    onClick={() => goTo("left")}
                   >
-                    Free up space
+                    {leftCount.toLocaleString()}
                   </Button>
+                ) : (
+                  leftCount.toLocaleString()
                 )}
-              </span>
-            </SettingsRow>
+              </InsetRow>
+              {skippedCount > 0 ? (
+                <InsetRow label="Too large to back up">
+                  <span className="flex items-center gap-2">
+                    <span>{skippedCount.toLocaleString()}</span>
+                    <InfoHint
+                      surface="primary"
+                      content="Luna skips single messages over 64 MB. They are still in your email account."
+                    />
+                  </span>
+                </InsetRow>
+              ) : null}
+              <InsetRow label="Deleted, not yet freed" hideDivider>
+                <span className="flex items-center gap-3">
+                  <span>{formatBytes(reclaimable)}</span>
+                  {canWrite && reclaimable > 0 && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      surface="primary"
+                      loading={compact.isPending}
+                      onClick={freeUp}
+                    >
+                      Free up space
+                    </Button>
+                  )}
+                </span>
+              </InsetRow>
+            </Card>
           </SettingsCard>
 
           <SettingsCard title="Stop syncing" index={5}>
