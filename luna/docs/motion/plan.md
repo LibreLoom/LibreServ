@@ -82,7 +82,10 @@ that time an unmount or a Web Animation. Keep them in step.
 
 - `m-state`, `m-state-slow`: colour only.
 - `m-press`, `m-press-row`, `m-press-card`: shrink in place.
-- `m-indicator`, `m-switch-thumb`: direct manipulation.
+- `m-indicator`, `m-indicator-fit`, `m-switch-thumb`: direct manipulation.
+  `m-indicator` slides a fixed share of a segmented control's track;
+  `m-indicator-fit` moves and resizes the same pill when the segments are as
+  wide as their labels.
 - `m-late`: content that arrives after the page is visible. Never first paint.
 - `m-late-down`: the same, for a bar that drops in from above.
 - `m-expand`, `m-chevron`: a grid row between 0fr and 1fr, plus a rotating

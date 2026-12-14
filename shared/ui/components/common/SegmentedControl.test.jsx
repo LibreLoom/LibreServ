@@ -104,4 +104,49 @@ describe("SegmentedControl", () => {
     const label = btn.querySelector("span");
     expect(label).toHaveClass("truncate", "text-center", "w-full");
   });
+
+  it("sizes fit segments to their labels and measures the selected one", () => {
+    const { container, rerender } = render(
+      <SegmentedControl layout="fit" options={OPTIONS} value="library" onChange={vi.fn()} />
+    );
+
+    const track = container.querySelector('[data-slot="segmented-control"]');
+    expect(track).toHaveClass("inline-flex");
+    expect(track.style.gridTemplateColumns).toBe("");
+    for (const button of screen.getAllByRole("radio")) expect(button).toHaveClass("shrink-0");
+
+    // jsdom has no layout: give every button a size, then change the selection
+    // so the layout effect measures the segment that is picked now.
+    for (const button of screen.getAllByRole("radio")) {
+      Object.defineProperty(button, "offsetLeft", { configurable: true, value: 100 });
+      Object.defineProperty(button, "offsetWidth", { configurable: true, value: 76 });
+    }
+    rerender(<SegmentedControl layout="fit" options={OPTIONS} value="favorites" onChange={vi.fn()} />);
+
+    const indicator = /** @type {HTMLElement} */ (
+      container.querySelector('[data-slot="segmented-control-indicator"]')
+    );
+    expect(indicator).toHaveClass("m-indicator-fit");
+    expect(indicator.style.left).toBe("100px");
+    expect(indicator.style.width).toBe("76px");
+  });
+
+  it("moves the selection with the arrow keys", () => {
+    const onChange = vi.fn();
+    render(<SegmentedControl options={OPTIONS} value="places" onChange={onChange} />);
+    const library = screen.getByRole("radio", { name: "Library" });
+
+    fireEvent.keyDown(library, { key: "ArrowRight" });
+    expect(onChange).toHaveBeenLastCalledWith("favorites");
+    expect(screen.getByRole("radio", { name: "Favorites" })).toHaveFocus();
+
+    fireEvent.keyDown(library, { key: "ArrowLeft" });
+    expect(onChange).toHaveBeenLastCalledWith("albums");
+
+    fireEvent.keyDown(library, { key: "End" });
+    expect(onChange).toHaveBeenLastCalledWith("albums");
+
+    fireEvent.keyDown(library, { key: "Home" });
+    expect(onChange).toHaveBeenLastCalledWith("library");
+  });
 });

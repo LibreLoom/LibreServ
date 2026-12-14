@@ -149,6 +149,14 @@
       rotate var(--m3-duration-switch) var(--m3-easing-spring);
   }
 
+  /* A multiselector whose segments are as wide as their labels: the indicator
+     has to travel and change width at the same time, so it moves on `left`
+     and `width` instead of a share of the track. */
+  .m-indicator-fit {
+    transition: left var(--m3-duration-switch) var(--m3-easing-spring),
+      width var(--m3-duration-switch) var(--m3-easing-spring);
+  }
+
   /* A switch handle stretches while it is held, the way M3's handle does. */
   .m-switch-thumb {
     transition: translate var(--m3-duration-switch) var(--m3-easing-spring),
@@ -835,6 +843,7 @@
   .m-press-row,
   .m-press-card,
   .m-indicator,
+  .m-indicator-fit,
   .m-switch-thumb,
   .m-morph,
   .m-late,

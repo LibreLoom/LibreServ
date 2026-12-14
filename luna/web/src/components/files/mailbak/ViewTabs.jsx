@@ -1,6 +1,7 @@
-// The seven views as one tab row. The active tab is the solid secondary fill:
-// the page behind the row is primary, so a solid primary tab would vanish into
-// it (the sketch draws the same card-coloured pill on the page).
+// The seven views as one multiselector: a single pill track with the pick
+// sliding inside it, the same control the mail list uses for Conversations /
+// Flat list. Segments size to their labels, so on a narrow screen the row
+// scrolls instead of truncating a view's name.
 import PropTypes from "prop-types";
 import {
   CalendarDays,
@@ -11,9 +12,8 @@ import {
   Paperclip,
   Users,
 } from "lucide-react";
-import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
-import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 
 const VIEWS = [
   { id: "mail", label: "Mail", icon: Mail },
@@ -33,51 +33,23 @@ const VIEWS = [
  * }} props
  */
 export default function ViewTabs({ view, onPick, leftCount = 0 }) {
-  /** Left and Right move to the next tab and put focus on it, as a tab row does. */
-  const handleKeyDown = (event) => {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    const current = event.target instanceof Element
-      ? event.target.closest('[role="tab"]')
-      : null;
-    if (!current) return;
-    const tabs = [...event.currentTarget.querySelectorAll('[role="tab"]')];
-    const index = tabs.indexOf(current);
-    if (index < 0) return;
-    event.preventDefault();
-    const step = event.key === "ArrowRight" ? 1 : -1;
-    const next = (index + step + tabs.length) % tabs.length;
-    onPick?.(VIEWS[next].id);
-    tabs[next]?.focus();
-  };
-
   return (
-    <div
-      role="tablist"
-      aria-label="Email backup views"
-      onKeyDown={handleKeyDown}
-      className="flex items-center gap-1 overflow-x-auto"
-    >
-      {VIEWS.map(({ id, label, icon: Icon }) => {
-        const active = view === id;
-        return (
-          <Button
-            key={id}
-            role="tab"
-            aria-selected={active}
-            variant={active ? "secondary" : "ghost"}
-            surface="primary"
-            size="sm"
-            className="shrink-0"
-            onClick={() => onPick?.(id)}
-          >
-            <Icon size={ICON_SIZE.sm} aria-hidden="true" />
-            {label}
-            {id === "left" && leftCount > 0 ? (
-              <Pill variant="muted">{leftCount.toLocaleString()}</Pill>
-            ) : null}
-          </Button>
-        );
-      })}
+    <div className="flex items-center overflow-x-auto">
+      <SegmentedControl
+        layout="fit"
+        surface="primary"
+        aria-label="Email backup views"
+        value={view}
+        onChange={(next) => onPick?.(next)}
+        options={VIEWS.map(({ id, label, icon }) => ({
+          value: id,
+          label,
+          icon,
+          meta: id === "left" && leftCount > 0
+            ? <Pill variant="muted">{leftCount.toLocaleString()}</Pill>
+            : undefined,
+        }))}
+      />
     </div>
   );
 }
