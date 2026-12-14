@@ -223,12 +223,19 @@ export default function FileSearch({ initialRequest }) {
     const folders = { label: "Folders", hits: [] };
     const files = { label: "Files", hits: [] };
     const images = { label: "Image files", hits: [] };
+    const emails = { label: "Emails", hits: [] };
     for (let i = 1; i < hits.length; i += 1) {
       const hit = hits[i];
-      const group = hit.kind === "dir" ? folders : isImageFile(hit.name) ? images : files;
+      const group = hit.kind === "dir"
+        ? folders
+        : hit.kind === "message"
+          ? emails
+          : isImageFile(hit.name) ? images : files;
       group.hits.push(hit);
     }
-    return [best, folders, files, images].filter((group) => group.hits.length > 0);
+    // Mail is its own kind, not a file, and one mailbox can answer with
+    // hundreds of messages, so it sits last and never pushes files down.
+    return [best, folders, files, images, emails].filter((group) => group.hits.length > 0);
   }, [hits]);
 
   // Pace a fresh search (new text or kind) and a materially different answer
@@ -709,7 +716,7 @@ export default function FileSearch({ initialRequest }) {
                     className="mt-1"
                     surface="primary"
                     title="Nothing matched"
-                    description="Try other words, or open a drive and browse. Luna shows only the files you can open."
+                    description="Try other words, or open a drive and browse. Luna shows only the files and emails you can open."
                   />
                 )
               )}
@@ -773,7 +780,7 @@ export default function FileSearch({ initialRequest }) {
 
               {trimmed.length === 0 && (
                 <div className="py-6 text-center font-mono text-primary">
-                  <p className="block text-sm">Search every file and folder you can open.</p>
+                  <p className="block text-sm">Search every file, folder and email you can open.</p>
                   <p className="mt-2 text-xs">Press / on any page to open search.</p>
                 </div>
               )}
