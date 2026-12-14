@@ -191,104 +191,107 @@ export default function StorageView({ file, canWrite = false, goTo }) {
   const canDeleteGroup = canWrite && (by === "sender" || by === "largest");
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto surface-primary">
-      <ViewHeader
-        title={`${formatBytes(storage.file_bytes)} used`}
-        subtitle={`${(Number(storage.messages) || 0).toLocaleString()} messages and ${(
-          Number(storage.attachments) || 0
-        ).toLocaleString()} attachments in this file`}
-        actions={
-          reclaimable > 0 ? (
-            <>
-              <p className="text-sm">
-                Deleted messages still take up {formatBytes(reclaimable)} until you free up space.
-              </p>
-              {canWrite ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  surface="secondary"
-                  loading={compact.isPending}
-                  onClick={freeUp}
-                >
-                  Free up space
-                </Button>
-              ) : null}
-            </>
-          ) : undefined
-        }
-      />
-
-      <PendingBanner count={pendingCount} label={bannerLabel} onUndo={bannerUndo} />
-
-      <SegmentedControl
-        aria-label="Group storage by"
-        options={GROUPINGS}
-        value={by}
-        onChange={setBy}
-        surface="primary"
-      />
-
-      <Card surface="primary" padding={false}>
-        <div key={groupingKey} className="m-late divide-y divide-secondary/10">
-          {rows.map((row) => {
-            const struck = row.pending_delete;
-            const labelClass = cn(
-              "w-32 shrink-0 truncate sm:w-44",
-              struck && "line-through",
-            );
-            return (
-              <div
-                key={row.key}
-                className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2"
-              >
-                {by === "largest" && goTo ? (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    surface="primary"
-                    title={row.label}
-                    className={cn(
-                      "w-32 shrink-0 justify-start truncate px-1 text-left sm:w-44",
-                      struck && "line-through",
-                    )}
-                    onClick={() => goTo("mail", { messageId: Number(row.key) })}
-                  >
-                    {row.label}
-                  </Button>
-                ) : (
-                  <span className={labelClass} title={row.label}>
-                    {row.label}
-                  </span>
-                )}
-                <LinearProgress
-                  value={((Number(row.bytes) || 0) / maxBytes) * 100}
-                  label={`${row.label} share of the file`}
-                  surface="primary"
-                  className="min-w-16 flex-1"
-                />
-                <span className="w-16 shrink-0 text-right text-sm">
-                  {formatBytes(row.bytes)}
-                </span>
-                {canDeleteGroup ? (
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto surface-primary">
+      <div className="flex w-full max-w-4xl flex-col gap-4">
+        <ViewHeader
+          title={`${formatBytes(storage.file_bytes)} used`}
+          subtitle={`${(Number(storage.messages) || 0).toLocaleString()} messages and ${(
+            Number(storage.attachments) || 0
+          ).toLocaleString()} attachments in this file`}
+          actions={
+            reclaimable > 0 ? (
+              <>
+                <p className="text-sm">
+                  Deleted messages still take up {formatBytes(reclaimable)} until you free up space.
+                </p>
+                {canWrite ? (
                   <Button
                     variant="outline"
                     size="sm"
-                    surface="primary"
-                    onClick={() => (by === "largest" ? deleteMessage(row) : setConfirmRow(row))}
+                    surface="secondary"
+                    loading={compact.isPending}
+                    onClick={freeUp}
                   >
-                    Delete
+                    Free up space
                   </Button>
                 ) : null}
-              </div>
-            );
-          })}
-        </div>
-      </Card>
+              </>
+            ) : undefined
+          }
+        />
 
-      <p className="text-sm">
-        Deleting here removes the copy in this backup only. It never touches the email account.
-      </p>
+        <PendingBanner count={pendingCount} label={bannerLabel} onUndo={bannerUndo} />
+
+        <SegmentedControl
+          aria-label="Group storage by"
+          options={GROUPINGS}
+          value={by}
+          onChange={setBy}
+          surface="primary"
+          className="max-w-lg self-start"
+        />
+
+        <Card surface="primary" padding={false}>
+          <div key={groupingKey} className="m-late divide-y divide-secondary/10">
+            {rows.map((row) => {
+              const struck = row.pending_delete;
+              const labelClass = cn(
+                "w-32 shrink-0 truncate sm:w-44",
+                struck && "line-through",
+              );
+              return (
+                <div
+                  key={row.key}
+                  className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5"
+                >
+                  {by === "largest" && goTo ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      surface="primary"
+                      title={row.label}
+                      className={cn(
+                        "w-32 shrink-0 justify-start truncate px-0 text-left sm:w-44",
+                        struck && "line-through",
+                      )}
+                      onClick={() => goTo("mail", { messageId: Number(row.key) })}
+                    >
+                      {row.label}
+                    </Button>
+                  ) : (
+                    <span className={labelClass} title={row.label}>
+                      {row.label}
+                    </span>
+                  )}
+                  <LinearProgress
+                    value={((Number(row.bytes) || 0) / maxBytes) * 100}
+                    label={`${row.label} share of the file`}
+                    surface="primary"
+                    className="min-w-16 flex-1"
+                  />
+                  <span className="w-16 shrink-0 text-right text-sm">
+                    {formatBytes(row.bytes)}
+                  </span>
+                  {canDeleteGroup ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      surface="primary"
+                      onClick={() => (by === "largest" ? deleteMessage(row) : setConfirmRow(row))}
+                    >
+                      Delete
+                    </Button>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+
+        <p className="text-sm">
+          Deleting here removes the copy in this backup only. It never touches the email account.
+        </p>
+      </div>
 
       <DeleteConfirm
         open={confirmRow != null}

@@ -183,8 +183,8 @@ describe("LeftView", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Folder" }));
     fireEvent.click(await screen.findByRole("option", { name: "Archive" }));
-    // Choosing a folder refetches the list; the header and its button return
-    // once the new view has loaded.
+    // Choosing a folder refetches the list; the header, its button and the
+    // rows stay on screen while the new view loads.
     fireEvent.click(await screen.findByRole("button", { name: "Delete all in this view" }));
 
     const confirm = await screen.findByRole("dialog", { name: "Delete from backup?" });

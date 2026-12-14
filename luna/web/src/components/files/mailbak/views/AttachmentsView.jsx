@@ -1,10 +1,11 @@
 // Attachments view: every file attached to the backed-up mail, as one grid
 // with type, sender, year and order filters. A tile toggles selection; a
-// selected set can be saved to Files or opened at its message in Mail.
-import { useMemo, useState } from "react";
+// single selected file can be downloaded, and a selected set can be saved to
+// Files or opened at its message in Mail.
+import { useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { useQuery } from "@tanstack/react-query";
-import { Paperclip } from "lucide-react";
+import { Download, Paperclip } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
@@ -12,7 +13,9 @@ import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
+import { useFlipList } from "@libreloom/ui/motion/useFlip.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage, getDrives } from "../../../../lib/api.js";
@@ -158,6 +161,11 @@ export default function AttachmentsView({ file, canWrite: _canWrite, initialFrom
     ];
   }, [peopleQuery.data]);
 
+  // A new order keeps the tiles it already has and glides them into place;
+  // the grid never blanks to a spinner for a filter change.
+  const listRef = useRef(/** @type {HTMLDivElement|null} */ (null));
+  useFlipList(listRef, items.map((item) => item.id).join("\u0000"));
+
   /** Every filter change starts a new set of results, so an old selection goes. */
   function changeFilter(setValue, value) {
     setValue(value);
@@ -174,8 +182,16 @@ export default function AttachmentsView({ file, canWrite: _canWrite, initialFrom
     });
   }
 
-  function openAttachment(attachment) {
-    window.open(attachmentUrl(file, attachment.id), "_blank", "noopener,noreferrer");
+  // The server sends attachment bytes as a download, so there is no preview
+  // to open. Double-clicking a tile (or pressing Enter on it) downloads it,
+  // and the selection bar names that action Download.
+  function downloadAttachment(attachment) {
+    const link = document.createElement("a");
+    link.href = attachmentUrl(file, attachment.id);
+    link.download = attachment.name || "attachment";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   }
 
   async function saveToFiles(dest) {
@@ -271,20 +287,21 @@ export default function AttachmentsView({ file, canWrite: _canWrite, initialFrom
         />
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
+          <div ref={listRef} className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
             {items.map((attachment) => {
               const isSelected = selected.has(attachment.id);
               return (
                 <button
                   key={attachment.id}
+                  data-flip-key={attachment.id}
                   type="button"
                   aria-pressed={isSelected}
                   onClick={() => toggle(attachment)}
-                  onDoubleClick={() => openAttachment(attachment)}
+                  onDoubleClick={() => downloadAttachment(attachment)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
                       event.preventDefault();
-                      openAttachment(attachment);
+                      downloadAttachment(attachment);
                     }
                   }}
                   className={cn(
@@ -328,12 +345,14 @@ export default function AttachmentsView({ file, canWrite: _canWrite, initialFrom
           <Card noHeightAnim padding={false} className="flex flex-wrap items-center gap-3 px-4 py-2">
             <span className="min-w-0 flex-1">{chosen.length} selected</span>
             {chosen.length === 1 ? (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => openAttachment(chosen[0])}
-              >
-                Open
+              <Button asChild variant="outline" size="sm">
+                <a
+                  href={attachmentUrl(file, chosen[0].id)}
+                  download={chosen[0].name || "attachment"}
+                >
+                  <Download size={ICON_SIZE.sm} aria-hidden="true" />
+                  Download
+                </a>
               </Button>
             ) : null}
             <Button

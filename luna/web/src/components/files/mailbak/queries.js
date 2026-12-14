@@ -152,6 +152,9 @@ export function useConversations(file, params) {
       api.conversations(file, { ...filters, offset: pageParam, limit: CONVERSATION_PAGE }),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => nextOffset(lastPage, allPages),
+    // A new folder, search or list mode keeps the rows on screen while its
+    // answer arrives, so the page slides in with content instead of a spinner.
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -208,6 +211,9 @@ export function useAttachments(file, params) {
       api.attachments(file, { ...filters, offset: pageParam, limit: ATTACHMENT_PAGE }),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => nextOffset(lastPage, allPages),
+    // A new type, sender, year or order keeps the tiles on screen while its
+    // answer arrives, so the grid swaps once instead of vanishing for a spinner.
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -235,6 +241,9 @@ export function useEvents(file, from, to) {
   return useQuery({
     queryKey: key(file, "events", { from, to }),
     queryFn: () => api.events(file, from, to),
+    // Stepping to another month keeps the calendar on screen while its events
+    // arrive, so the grid does not vanish for a spinner.
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -265,6 +274,9 @@ export function useLeft(file, params) {
       api.left(file, { ...filters, offset: pageParam, limit: LEFT_PAGE }),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => nextOffset(lastPage, allPages),
+    // A new folder or year keeps the rows on screen while its answer arrives,
+    // so the list swaps once instead of vanishing for a spinner.
+    placeholderData: keepPreviousData,
   });
 }
 
