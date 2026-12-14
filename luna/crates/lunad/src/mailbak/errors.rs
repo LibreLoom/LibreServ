@@ -34,6 +34,12 @@ pub enum MailbakError {
         fingerprint: String,
         can_trust: bool,
     },
+    /// The server is reachable but says it cannot take a sign-in right now:
+    /// too many attempts or connections, or its own temporary trouble. The
+    /// credentials may be perfectly good, so the run is retried instead of
+    /// stopping and asking the person for the password again.
+    #[error("The mail server is not accepting sign-ins right now. Try again in a few minutes.")]
+    ServerBusy,
     /// The server said NO to LOGIN.
     #[error(
         "The server said no. Check the password, and that it is an app password, not your usual one."
@@ -91,6 +97,7 @@ impl MailbakError {
             Self::ProviderUnsupported => "provider_unsupported",
             Self::CannotReachServer { .. } => "cannot_reach_server",
             Self::CertificateNotTrusted { .. } => "certificate_not_trusted",
+            Self::ServerBusy => "server_busy",
             Self::SignInRefused => "sign_in_refused",
             Self::AppPasswordsOff => "app_passwords_off",
             Self::YahooUseAppPassword => "yahoo_use_app_password",
@@ -114,6 +121,7 @@ impl MailbakError {
             Self::CannotReachServer { .. } | Self::CertificateNotTrusted { .. } => {
                 StatusCode::BAD_GATEWAY
             }
+            Self::ServerBusy => StatusCode::SERVICE_UNAVAILABLE,
             Self::SignInRefused
             | Self::AppPasswordsOff
             | Self::YahooUseAppPassword
@@ -171,7 +179,7 @@ mod tests {
     use super::*;
 
     /// Every variant, with the code and status from the contract.
-    fn samples() -> [(MailbakError, &'static str, u16); 16] {
+    fn samples() -> [(MailbakError, &'static str, u16); 17] {
         [
             (
                 MailbakError::NoMailServers {
@@ -200,6 +208,7 @@ mod tests {
                 "certificate_not_trusted",
                 502,
             ),
+            (MailbakError::ServerBusy, "server_busy", 503),
             (MailbakError::SignInRefused, "sign_in_refused", 401),
             (MailbakError::AppPasswordsOff, "app_passwords_off", 401),
             (

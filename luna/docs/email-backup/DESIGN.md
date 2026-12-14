@@ -104,9 +104,19 @@ pauses, keeping every message already in the file.
 | `setup` | no address has been saved |
 | `ready` | everything else |
 
-A credential-class sync failure is stored as `needs_reconnect` whatever its
-specific cause, so the scheduler stops trying and the editor shows the
-sign-in card. `/status` exposes that as `problem: { code, message }`.
+A credential-class sync failure is stored under the `needs_reconnect` code,
+whatever its specific cause, so the scheduler stops trying and the editor shows
+the sign-in card. The specific sentence (a refused password, a revoked
+Microsoft token, or a missing saved sign-in) stays in `last_error_text`, and
+`/status` exposes both as `problem: { code, message }`.
+
+A `NO` to `LOGIN` is not always a password decision: Gmail and other servers
+answer `[LIMIT]`, `[UNAVAILABLE]`, `[SERVERBUG]`, or
+`[AUTHENTICATIONFAILED] Too many simultaneous connections` when they are
+temporarily limiting sign-ins. Those refusals become `server_busy`, not a
+credential failure: the backup stays `ready`, the saved password stays in
+place, and the scheduler retries on its normal 15-minute window (the UI shows
+the reason as the problem until a run succeeds).
 
 ## Registry and scheduling
 
@@ -288,6 +298,7 @@ a read, because that open is what creates the schema.
 Feature errors use `{ "error": "<plain sentence>", "code": "<code>" }` and
 the agreed status. The codes are `no_mail_servers` and `provider_unsupported`
 (422), `cannot_reach_server` and `certificate_not_trusted` (502),
+`server_busy` (503, a sign-in the server refused as its own temporary trouble),
 `sign_in_refused`, `app_passwords_off`, `yahoo_use_app_password` and
 `token_expired` (401), `not_set_up`, `needs_reconnect` and `busy` (409),
 `microsoft_account_mismatch` (422, the approved Microsoft account is not the
