@@ -168,10 +168,10 @@ describe("CloudBackupCategory", () => {
     expect(section.className).toMatch(/\bborder\b/);
   });
 
-  it("does not include the Luna Connect card", async () => {
+  it("does not offer a Luna Connect link once this Luna is connected", async () => {
     stubApi({ connected: true });
     renderCard();
-    await screen.findByText("Cloud backup");
+    await screen.findByText(/Nothing is backed up to the cloud yet/);
     expect(screen.queryByText("Open Luna Connect")).toBeNull();
   });
 

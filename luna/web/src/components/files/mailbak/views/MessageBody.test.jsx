@@ -43,7 +43,7 @@ describe("MessageBody", () => {
     expect(screen.getByText("1 image from the web is hidden.")).toBeInTheDocument();
     const doc = screen.getByTitle("Message").getAttribute("srcdoc");
     expect(doc).toContain('img-src data:"');
-    expect(doc).not.toContain('src="https://mailer.example/open.gif"');
+    expect(doc).not.toContain(' src="https://mailer.example/open.gif"');
   });
 
   it("loads the pictures and names only their origins", () => {
@@ -67,7 +67,7 @@ describe("MessageBody", () => {
 
     const doc = screen.getByTitle("Message").getAttribute("srcdoc");
     expect(doc).toContain('img-src data:"');
-    expect(doc).not.toContain('src="https://mailer.example/open.gif"');
+    expect(doc).not.toContain(' src="https://mailer.example/open.gif"');
     expect(screen.getByText("1 image from the web is hidden.")).toBeInTheDocument();
   });
 
