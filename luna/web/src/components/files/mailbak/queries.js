@@ -176,6 +176,9 @@ export function usePeople(file, params) {
   return useQuery({
     queryKey: key(file, "people", params ?? null),
     queryFn: () => api.people(file, params),
+    // A new sort keeps the rows on screen while its answer arrives, so the
+    // list reorders in place instead of the view vanishing for a spinner.
+    placeholderData: keepPreviousData,
   });
 }
 

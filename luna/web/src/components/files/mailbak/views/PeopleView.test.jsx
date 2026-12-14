@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import PeopleView from "./PeopleView.jsx";
@@ -81,7 +81,7 @@ describe("PeopleView", () => {
   it("lists people and opens the busiest person", async () => {
     renderView();
 
-    expect(await screen.findByText("Most messages")).toBeInTheDocument();
+    expect(await screen.findByText("Volume")).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "Maria Chen" })).toBeInTheDocument();
     expect(mocks.person).toHaveBeenCalledWith(FILE, "maria@chenbuilds.example");
     expect(screen.getByText("maria@chenbuilds.example")).toBeInTheDocument();
@@ -150,5 +150,59 @@ describe("PeopleView", () => {
     fireEvent.change(search, { target: { value: "nobody" } });
     expect(within(dialog).queryByRole("button", { name: /Dev Patel/ })).not.toBeInTheDocument();
     expect(within(dialog).getByText(/No one matches/)).toBeInTheDocument();
+  });
+
+  it("keeps the rows on screen while a new sort loads, then reorders them", async () => {
+    renderView();
+    const maria = await screen.findByRole("button", { name: /Maria Chen/ });
+
+    /** @type {(rows: any) => void} */
+    let answer = () => {};
+    mocks.people.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("radio", { name: "Recent" }));
+    await waitFor(() => expect(mocks.people).toHaveBeenCalledWith(FILE, { sort: "recent" }));
+
+    // While the new order is on its way the list stays exactly as it was: no
+    // spinner, no blank frame, and the sort control keeps its place.
+    expect(screen.queryByRole("status", { name: "Loading people" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: /Maria Chen|Dev Patel/ })).toHaveLength(2);
+
+    // The answer moves the same rows into their new places; the elements are
+    // not rebuilt, so the list animates the move instead of reloading.
+    answer([PEOPLE[1], PEOPLE[0]]);
+    await waitFor(() => {
+      const rows = screen.getAllByRole("button", { name: /Maria Chen|Dev Patel/ });
+      expect(rows[0]).toHaveAccessibleName(/Dev Patel/);
+    });
+    expect(screen.getAllByRole("button", { name: /Maria Chen|Dev Patel/ })[1]).toBe(maria);
+  });
+
+  it("paints the person from their row while the detail loads", async () => {
+    renderView();
+    await screen.findByRole("heading", { name: "Maria Chen" });
+
+    /** @type {(person: any) => void} */
+    let answer = () => {};
+    mocks.person.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Dev Patel/ }));
+
+    // The name, addresses and counts come from the row that was just picked,
+    // so the card never drops to a spinner between people.
+    expect(await screen.findByRole("heading", { name: "Dev Patel" })).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Loading this person" })).toBeNull();
+
+    answer(DETAIL["dev@example.com"]);
+    expect(await screen.findByRole("img", { name: "Messages per year: 2020 has 31." }))
+      .toBeInTheDocument();
   });
 });
