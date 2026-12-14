@@ -18,10 +18,6 @@ impl LunaRef {
             path: normalize_remote(path),
         }
     }
-
-    pub fn key(&self) -> String {
-        format!("{}:{}", self.drive_id, self.path)
-    }
 }
 
 pub fn normalize_remote(path: &str) -> String {
@@ -72,15 +68,6 @@ pub fn validate_local_dirs(paths: &[String]) -> Result<Vec<PathBuf>, String> {
             ));
         }
         out.push(path);
-    }
-    for i in 0..out.len() {
-        for j in (i + 1)..out.len() {
-            if local_paths_overlap(&out[i], &out[j]) {
-                return Err(
-                    "Two folders to upload sit inside each other. Pick separate folders.".into(),
-                );
-            }
-        }
     }
     Ok(out)
 }
@@ -170,57 +157,102 @@ pub fn sync_local_basename(remote_path: &str, drive_label: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct ExistingJobs {
-    pub backup_sources: Vec<PathBuf>,
-    pub backup_dests: Vec<LunaRef>,
-    pub sync_locals: Vec<PathBuf>,
-    pub sync_remotes: Vec<LunaRef>,
+/// A saved folder upload, kept whole so a sync can be checked against both
+/// sides of it.
+#[derive(Debug, Clone)]
+pub struct ExistingBackup {
+    pub sources: Vec<PathBuf>,
+    pub dest: LunaRef,
 }
 
+/// A saved sync pair, kept whole so an upload can be checked against both
+/// sides of it.
+#[derive(Debug, Clone)]
+pub struct ExistingSync {
+    pub local: PathBuf,
+    pub remote: LunaRef,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ExistingJobs {
+    pub backups: Vec<ExistingBackup>,
+    pub syncs: Vec<ExistingSync>,
+}
+
+/// Where a sync pair puts the contents of `remote` on this computer, or `None`
+/// when the two folders are on different drives or do not overlap at all.
+///
+/// When `remote` sits inside the pair's Luna folder, the pair copies exactly
+/// that folder down to the matching local subfolder. When `remote` is a
+/// parent, the pair copies only its synced child, so the whole local root is
+/// the place a matching upload could land. An upload touching that place is
+/// what closes the loop; anything else is a copy.
+fn synced_local_path(local: &Path, pair_remote: &LunaRef, remote: &LunaRef) -> Option<PathBuf> {
+    if pair_remote.drive_id != remote.drive_id {
+        return None;
+    }
+    let base = normalize_remote(&pair_remote.path);
+    let target = normalize_remote(&remote.path);
+    if target.is_empty() {
+        // The drive root contains every synced folder.
+        return Some(local.to_path_buf());
+    }
+    if base.is_empty() || target == base || target.starts_with(&(base.clone() + "/")) {
+        let rel = if base.is_empty() {
+            target.as_str()
+        } else if target == base {
+            ""
+        } else {
+            target.strip_prefix(&(base + "/"))?
+        };
+        return Some(if rel.is_empty() {
+            local.to_path_buf()
+        } else {
+            local.join(rel)
+        });
+    }
+    if base.starts_with(&(target + "/")) {
+        // `remote` is a parent of the synced folder: an upload into it may
+        // still land in the synced folder, whose local copy is the root.
+        return Some(local.to_path_buf());
+    }
+    None
+}
+
+/// Check a new folder upload. Only two things are refused: another upload
+/// writing into the same Luna folder (they would overwrite each other), and
+/// an upload into a folder a sync copies back down over the uploaded files
+/// (an endless copy loop). Overlap anywhere else is duplication, which is
+/// allowed.
 pub fn check_backup_against(
     sources: &[PathBuf],
     dest: &LunaRef,
     existing: &ExistingJobs,
-    skip_backup_dest_key: Option<&str>,
 ) -> Result<(), String> {
-    for src in sources {
-        for sync_local in &existing.sync_locals {
-            if local_paths_overlap(src, sync_local) {
-                return Err(
-                    "That folder is already used by Sync. Pick a different folder to upload."
-                        .into(),
-                );
-            }
-        }
-    }
-    for other in &existing.backup_dests {
-        if skip_backup_dest_key == Some(other.key().as_str()) {
+    for sync in &existing.syncs {
+        let Some(mapped) = synced_local_path(&sync.local, &sync.remote, dest) else {
             continue;
-        }
-        if other.drive_id != dest.drive_id {
-            continue;
-        }
-        if other.path == dest.path {
+        };
+        if sources.iter().any(|src| local_paths_overlap(src, &mapped)) {
             return Err(
-                "Another folder upload already uses this Luna folder. Choose a different folder."
-                    .into(),
-            );
-        }
-        if paths_overlap(&other.path, &dest.path) {
-            return Err(
-                "That Luna folder sits inside another folder upload's folder (or the other way around). Choose a separate folder."
+                "This upload would copy a synced folder back into itself. Choose another folder on Luna, or stop that sync first."
                     .into(),
             );
         }
     }
-    for remote in &existing.sync_remotes {
-        if remote.drive_id != dest.drive_id {
+    for other in &existing.backups {
+        if other.dest.drive_id != dest.drive_id {
             continue;
         }
-        if paths_overlap(&remote.path, &dest.path) {
+        if other.dest.path == dest.path {
             return Err(
-                "That Luna folder is already used by Sync. Choose a different folder to upload to."
+                "Another folder upload already writes to this Luna folder. Two uploads in one place would overwrite each other's files."
+                    .into(),
+            );
+        }
+        if paths_overlap(&other.dest.path, &dest.path) {
+            return Err(
+                "This Luna folder sits inside another folder upload's folder (or the other way around). Two uploads in one place would overwrite each other's files."
                     .into(),
             );
         }
@@ -228,51 +260,34 @@ pub fn check_backup_against(
     Ok(())
 }
 
+/// Check a new sync. Two syncs sharing a local folder (or one inside the
+/// other) would fight over the same files, and a sync that would pull a
+/// folder upload down over the files it uploads would loop. Other overlap is
+/// duplication, which is allowed.
 pub fn check_sync_against(
     local: &Path,
     remote: &LunaRef,
     existing: &ExistingJobs,
-    skip_sync_remote_key: Option<&str>,
 ) -> Result<(), String> {
-    for src in &existing.backup_sources {
-        if local_paths_overlap(local, src) {
-            return Err(
-                "That folder overlaps a folder upload. Pick a different place for Sync.".into(),
-            );
-        }
-    }
-    for other in &existing.sync_locals {
-        if skip_sync_remote_key.is_some() && other == local {
+    for backup in &existing.backups {
+        let Some(mapped) = synced_local_path(local, remote, &backup.dest) else {
             continue;
-        }
-        if local_paths_overlap(local, other) {
+        };
+        if backup
+            .sources
+            .iter()
+            .any(|src| local_paths_overlap(&mapped, src))
+        {
             return Err(
-                "That sync folder overlaps another sync. Pick a different folder on this computer."
+                "This sync would put a folder upload back inside itself. Choose another folder on this computer or on Luna, or stop that folder upload first."
                     .into(),
             );
         }
     }
-    for other in &existing.sync_remotes {
-        if skip_sync_remote_key == Some(other.key().as_str()) {
-            continue;
-        }
-        if other.drive_id != remote.drive_id {
-            continue;
-        }
-        if paths_overlap(&other.path, &remote.path) {
+    for other in &existing.syncs {
+        if local_paths_overlap(local, &other.local) {
             return Err(
-                "That Luna folder is already synced (or sits inside another sync). Choose a different folder."
-                    .into(),
-            );
-        }
-    }
-    for dest in &existing.backup_dests {
-        if dest.drive_id != remote.drive_id {
-            continue;
-        }
-        if paths_overlap(&dest.path, &remote.path) {
-            return Err(
-                "That Luna folder overlaps a folder upload's destination. Choose a different folder to sync."
+                "Another sync already uses this folder on this computer. Two syncs on one folder would fight over the same files."
                     .into(),
             );
         }
@@ -323,5 +338,207 @@ mod tests {
     fn drive_root_overlaps_every_folder_on_drive() {
         assert!(paths_overlap("", "photos"));
         assert!(paths_overlap("photos", ""));
+    }
+
+    fn luna(drive: &str, path: &str) -> LunaRef {
+        LunaRef::normalized(drive, path)
+    }
+
+    fn upload(sources: &[&str], drive: &str, dest: &str) -> ExistingBackup {
+        ExistingBackup {
+            sources: sources.iter().map(PathBuf::from).collect(),
+            dest: luna(drive, dest),
+        }
+    }
+
+    fn sync(local: &str, drive: &str, remote: &str) -> ExistingSync {
+        ExistingSync {
+            local: PathBuf::from(local),
+            remote: luna(drive, remote),
+        }
+    }
+
+    #[test]
+    fn uploads_may_reuse_a_synced_folder_elsewhere() {
+        let existing = ExistingJobs {
+            syncs: vec![sync("/home/me/Box", "d1", "Photos")],
+            ..ExistingJobs::default()
+        };
+        // Same local folder as a sync, but a different Luna folder: duplication, not a loop.
+        check_backup_against(
+            &[PathBuf::from("/home/me/Box")],
+            &luna("d1", "Archive"),
+            &existing,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn upload_into_the_sync_of_the_same_folder_is_refused() {
+        let existing = ExistingJobs {
+            syncs: vec![sync("/home/me/Box", "d1", "Photos")],
+            ..ExistingJobs::default()
+        };
+        for dest in ["Photos", "Photos/Upload", ""] {
+            let err = check_backup_against(
+                &[PathBuf::from("/home/me/Box")],
+                &luna("d1", dest),
+                &existing,
+            )
+            .unwrap_err();
+            assert!(
+                err.contains("synced folder back into itself"),
+                "{dest}: {err}"
+            );
+        }
+        // A folder outside the sync's local tree, or a sibling of the folder
+        // the sync copies down, is a copy, not a loop.
+        for (source, dest) in [
+            ("/home/me/Other", "Photos/Upload"),
+            ("/home/me/Box/Other", "Photos/Upload"),
+        ] {
+            check_backup_against(&[PathBuf::from(source)], &luna("d1", dest), &existing).unwrap();
+        }
+    }
+
+    #[test]
+    fn only_the_matching_sync_subfolder_closes_the_loop() {
+        let existing = ExistingJobs {
+            syncs: vec![sync("/home/me/Box", "d1", "Photos")],
+            ..ExistingJobs::default()
+        };
+        // Photos/Upload comes down into Box/Upload, which this source covers.
+        let err = check_backup_against(
+            &[PathBuf::from("/home/me/Box/Upload")],
+            &luna("d1", "Photos/Upload"),
+            &existing,
+        )
+        .unwrap_err();
+        assert!(err.contains("synced folder back into itself"), "{err}");
+        // A sibling folder is duplicated, not fed back.
+        check_backup_against(
+            &[PathBuf::from("/home/me/Box/Other")],
+            &luna("d1", "Photos/Upload"),
+            &existing,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn two_uploads_into_one_folder_are_refused() {
+        let existing = ExistingJobs {
+            backups: vec![upload(&["/home/me/Box"], "d1", "Archive")],
+            ..ExistingJobs::default()
+        };
+        for dest in ["Archive", "Archive/Inside", ""] {
+            let err = check_backup_against(
+                &[PathBuf::from("/home/me/Other")],
+                &luna("d1", dest),
+                &existing,
+            )
+            .unwrap_err();
+            assert!(err.contains("Two uploads in one place"), "{dest}: {err}");
+        }
+        // Same path on another drive is a separate place.
+        check_backup_against(
+            &[PathBuf::from("/home/me/Other")],
+            &luna("d2", "Archive"),
+            &existing,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn uploads_may_share_a_source() {
+        let existing = ExistingJobs {
+            backups: vec![upload(&["/home/me/Box"], "d1", "Archive")],
+            ..ExistingJobs::default()
+        };
+        check_backup_against(
+            &[PathBuf::from("/home/me/Box")],
+            &luna("d1", "Other"),
+            &existing,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn sync_may_write_into_an_uploaded_folder_elsewhere() {
+        let existing = ExistingJobs {
+            backups: vec![upload(&["/home/me/Box"], "d1", "Archive")],
+            ..ExistingJobs::default()
+        };
+        // The backup does not write into the synced Luna folder, so there is no loop.
+        check_sync_against(
+            &PathBuf::from("/home/me/Box"),
+            &luna("d1", "Sync"),
+            &existing,
+        )
+        .unwrap();
+        // The synced folder sits inside the upload's destination, but the
+        // upload reads a different local folder, so nothing comes back.
+        check_sync_against(
+            &PathBuf::from("/home/me/Elsewhere"),
+            &luna("d1", "Archive/Inside"),
+            &existing,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn sync_that_would_loop_is_refused() {
+        let existing = ExistingJobs {
+            backups: vec![upload(&["/home/me/Box"], "d1", "Archive")],
+            ..ExistingJobs::default()
+        };
+        for remote in ["Archive", "Archive/Inside"] {
+            let err = check_sync_against(
+                &PathBuf::from("/home/me/Box"),
+                &luna("d1", remote),
+                &existing,
+            )
+            .unwrap_err();
+            assert!(
+                err.contains("folder upload back inside itself"),
+                "{remote}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_syncs_may_not_share_a_local_folder() {
+        let existing = ExistingJobs {
+            syncs: vec![sync("/home/me/Box", "d1", "Photos")],
+            ..ExistingJobs::default()
+        };
+        for local in ["/home/me/Box", "/home/me/Box/Inside"] {
+            let err = check_sync_against(&PathBuf::from(local), &luna("d1", "Music"), &existing)
+                .unwrap_err();
+            assert!(err.contains("Two syncs on one folder"), "{local}: {err}");
+        }
+    }
+
+    #[test]
+    fn two_syncs_may_sync_the_same_luna_folder() {
+        let existing = ExistingJobs {
+            syncs: vec![sync("/home/me/A", "d1", "Photos")],
+            ..ExistingJobs::default()
+        };
+        for remote in ["Photos", "Photos/Family"] {
+            check_sync_against(&PathBuf::from("/home/me/B"), &luna("d1", remote), &existing)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn nested_sources_may_go_to_one_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let sources = vec![
+            dir.path().to_string_lossy().into_owned(),
+            sub.to_string_lossy().into_owned(),
+        ];
+        assert_eq!(validate_local_dirs(&sources).unwrap().len(), 2);
     }
 }
