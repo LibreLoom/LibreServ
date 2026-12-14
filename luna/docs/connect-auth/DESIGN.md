@@ -152,7 +152,7 @@ A token is created in exactly two places:
 - **Staff:** the admin console mints unbound tokens, singly or in bulk, optionally against an order reference and kind. Each token is returned for the `TOKENS` magazine or quick-start print, and staff can show it again later with their password.
 - **DIY:** after the one-time $1 card check, the DIY flow mints one token for that account and shows it once. The account owns the device from the start.
 
-Connect stores `hash(token)` as the lookup and comparison value, a short non-secret hint for support, and the full token sealed with `server.at_rest_key` (`code_sealed`). The account owner reveals the token for their own linked Luna on the Lunas page by re-entering their Luna Connect account password; support looks up devices by order reference, hint, or the Luna's address, then reveals the token for that one device by re-entering their staff password. Lists and device details never carry the token. Every read of a full token requires that step-up.
+Connect stores `hash(token)` as the lookup and comparison value, a short non-secret hint for support, and the full token sealed with `server.at_rest_key` (`device_token_sealed`). The account owner reveals the token for their own linked Luna on the Lunas page by re-entering their Luna Connect account password; support looks up devices by order reference, hint, or the Luna's address, then reveals the token for that one device by re-entering their staff password. Lists and device details never carry the token. Every read of a full token requires that step-up.
 
 ## Pairing rate limits
 

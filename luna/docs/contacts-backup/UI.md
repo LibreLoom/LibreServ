@@ -145,16 +145,17 @@ Contacts backup is the new item; Media backup is the renamed first item; Setting
 
 ### Media backup page
 
-Unchanged except:
+The page mirrors Contacts:
 
 - The toolbar title and the drawer item are `Media backup`.
-- The verbs become "back up": `Back up automatically`, `Back up now`, `Last backup`.
-- The `Background upload` row leaves the controls card. When background use is off, a notice card appears above the controls: "Background use is off, so backups stop when Luna is closed." with `Open Settings`. The grant lives in Settings -> This phone, once for both features.
-- The photo-access card is unchanged.
+- The hero holds a photo and video count, the live state ("Up to date.", "Copying to Luna...", "Backup is off.", "Last backup failed.", "No photos or videos on this phone.") and one detail line (last backup, "Nothing to back up.", or the error). Running shows the same indeterminate bar as Contacts.
+- A missing-permission card owns the only action while Android hides the library.
+- The verbs are "back up": `Back up automatically`, `Back up now`. `Back up now` is hidden when the phone has no photos or videos.
+- The `Background upload` row leaves the controls card. When background use is off, a notice card appears: "Background use is off, so backups stop when Luna is closed." with `Open Settings`. The grant lives in Settings -> This phone, once for both features.
+- The controls card holds the auto switch and a saved-destination line, "Saved to <chosen folder>".
+- The photo-access card is unchanged, and appears when only some photos and videos are allowed.
 
-Order: hero status, photo-access card if any, `Back up now`, background notice if any, controls card.
-
-The page deliberately does not gain a destination line. Photos can legitimately live in a shared folder, so there is no privacy promise to make on the page; Settings still shows drive and folder.
+Order: hero, permission card if any, photo-access card if any, `Back up now`, setup button when not configured, background notice if any, controls card.
 
 ### Contacts backup page
 
@@ -200,7 +201,7 @@ The access-missing row in the table is the configured page. Before setup, the he
 
 Back up automatically    [ o ]  card
 ------------------------------------
-Saved to Phone/Contacts - Private
+Saved to Contacts - Private
 
 [ Restore                      ]  card
   Pixel 8 - 1 December, 09:14
@@ -273,7 +274,7 @@ Contacts backup                    [Off]
 | Wi-Fi only                    [ o ]  |
 | Only while charging           [ o ]  |
 | Drive                    Kitchen     |
-| Folder           Phone/Contacts      |
+| Folder                   Contacts    |
 |                    [Private]         |
 +--------------------------------------+
 [ Choose drive and folder ]              outlined
@@ -377,26 +378,9 @@ A copy from Pixel 8 is on Luna.       14sp
 
 The found-copy search runs when the contacts step opens. The step shows a single "Looking for a copy on Luna..." line while it runs, then renders the cards in the right order; waiting avoids a visible card shuffle a moment after the screen appears. A short timeout falls back to the backup-first order, and a failed search is not an error on this screen: the restore card simply falls back to the finder.
 
-**Contacts backup folder step**
+**Contacts folder picker**
 
-```text
-Where to save                        20sp mono
-
-+--------------------------------------+
-| Drive                    Kitchen     |
-| ------------------------------------ |
-| Folder             Phone/Contacts    |
-|                    [Private]         |
-+--------------------------------------+
-              Change                   link
-
-Luna creates this folder for you.
-Only you can see it.                  14sp
-
-[            Continue            ]     filled
-```
-
-The `Change` link opens the folder picker. Choosing a folder that is not private shows one confirm dialog: "Anyone with access to this folder can see your contacts." with `Choose another` and `Use this folder`. The warning is about other people's data, so it is a decision, not a notice.
+`Back up contacts` opens the folder picker directly. There is no "Where to save" confirmation screen and no default folder filled in: the picker starts at the contacts folder already saved, or at the drive root, and the person picks an existing folder or makes one. The picker offers `New private folder` and a shared `New folder`; choosing a folder that is not private, including one made with `New folder`, shows one confirm dialog: "Anyone with access to this folder can see your contacts." with `Choose another` and `Use this folder`. The warning is about other people's data, so it is a decision, not a notice. Backing out of the picker returns to the Contacts choice (first run) or the page that opened setup.
 
 **This phone step**
 
@@ -448,13 +432,13 @@ Luna found these copies.
 | Pixel 8                          >   |  copy card
 | 1 December, 09:14                    |
 | 412 contacts - 24 MB                 |
-| Phone/Contacts                       |
+| Contacts                             |
 +--------------------------------------+
 +--------------------------------------+
 | Pixel 6                          >   |
 | 3 March, 18:02                       |
 | 388 contacts - 21 MB                 |
-| Phone/Contacts                       |
+| Contacts                             |
 +--------------------------------------+
            Choose a folder             link
 ```
@@ -568,7 +552,7 @@ Show names                            link
 +--------------------------------------+
 | Keep backing up contacts     [ o ]   |
 | Luna will copy this phone's          |
-| contacts to Phone/Contacts.          |
+| contacts to the chosen folder.       |
 +--------------------------------------+
 
 [               Done               ]   filled
@@ -725,11 +709,9 @@ Check contrast for: ink on page, page on ink, a 12sp chip on both surfaces, a 13
 | `setup_restore_contacts_body` | Put back a copy from Luna. People already on this phone are merged, not duplicated. |
 | `setup_skip_media` | Skip media for now |
 | `setup_not_now` | Not now |
-| `setup_change` | Change |
 | `setup_backup_this_phone` | Back up this phone instead |
 | `setup_backup_this_phone_body` | Keep a copy of this phone's contacts on Luna. |
 | `setup_this_phone_body` | Luna needs these to keep backups running. |
-| `setup_private_folder_note` | Luna creates this folder for you. Only you can see it. |
 | `setup_shared_folder_warning` | Anyone with access to this folder can see your contacts. |
 | `setup_choose_another` | Choose another |
 | `notice_background_off` | Background use is off, so backups stop when Luna is closed. |
@@ -779,7 +761,7 @@ Check contrast for: ink on page, page on ink, a 12sp chip on both surfaces, a 13
 | `account_this_phone` | This phone only |
 | `account_this_phone_body` | Keeps contacts on this phone. |
 
-The app's existing `cancel` and `use_this_folder` strings are reused; they are not repeated here. The rename touches existing keys rather than adding new ones: `backup_automatically` becomes "Back up automatically", `backup_now` becomes "Back up now", and `last_upload_label` becomes "Last backup". The count label uses two explicit strings (`contacts_count_label` and `contacts_count_label_one`) rather than a plural, because the number is rendered separately at a different size. Counts use `<plurals>` for `restore_confirm_title`, `restore_progress_count`, `restore_stop_body`, `restore_result_title` and `restore_partial_title`; the table shows the plural form.
+The app's existing `cancel` and `use_this_folder` strings are reused; they are not repeated here. The rename touches existing keys rather than adding new ones: `backup_automatically` becomes "Back up automatically" and `backup_now` becomes "Back up now"; the last-backup line uses `media_last_backup_fmt` / `contacts_last_backup_fmt`, with a "No backup yet." fallback. The count label uses two explicit strings (`contacts_count_label` and `contacts_count_label_one`) rather than a plural, because the number is rendered separately at a different size. Counts use `<plurals>` for `restore_confirm_title`, `restore_progress_count`, `restore_stop_body`, `restore_result_title` and `restore_partial_title`; the table shows the plural form.
 
 ## What this plan does not do
 
@@ -790,4 +772,4 @@ The app's existing `cancel` and `use_this_folder` strings are reused; they are n
 - No status dots or badges in the drawer.
 - No count-up animation, no confetti, no success illustration.
 - No second settings surface. The page shows the destination; Settings owns the choice.
-- No redesign of the media page beyond the rename, the verb sweep and the shared background notice.
+- No new media screen: the media page keeps its structure and gains the shared count/state hero, the permission card, the saved-destination line and the background notice.
