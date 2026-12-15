@@ -13,7 +13,7 @@ import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage, deleteJson, getJson, postJson } from "../../../lib/api";
-import { backupWaitingReason, connectLinkGone, LINK_AGAIN_REASON, withConnectLinkReason } from "../../../lib/backupRows.js";
+import { backupIsRunning, backupWaitingReason, connectLinkGone, LINK_AGAIN_REASON, withConnectLinkReason } from "../../../lib/backupRows.js";
 import { connectState } from "../../../lib/connectState.js";
 import { formatBytes } from "../../../lib/formatBytes.js";
 import { useOptionalAuth } from "../../../context/AuthContext";
@@ -56,6 +56,7 @@ function CloudBackupRowBase({ backup, needsPayment, onRun, onCheck, onDelete, pe
   const running = pending === "run";
   const checking = pending === "check";
   const busy = running || checking;
+  const backingUp = backupIsRunning(backup);
   return (
     <BackupItem
       backup={item}
@@ -87,11 +88,11 @@ function CloudBackupRowBase({ backup, needsPayment, onRun, onCheck, onDelete, pe
           size="sm"
           variant="outline"
           surface="primary"
-          loading={running || backup.running}
-          disabled={busy || backup.running}
+          loading={running}
+          disabled={busy || backingUp}
           onClick={() => onRun(backup)}
         >
-          Back up now
+          {backingUp ? "Backing up" : "Back up now"}
         </Button>
       )}
       {active && (
@@ -100,7 +101,7 @@ function CloudBackupRowBase({ backup, needsPayment, onRun, onCheck, onDelete, pe
           variant="outline"
           surface="primary"
           loading={checking}
-          disabled={busy || backup.running}
+          disabled={busy || backingUp}
           onClick={() => onCheck(backup)}
         >
           Check

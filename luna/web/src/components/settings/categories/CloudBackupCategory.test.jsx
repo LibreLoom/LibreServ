@@ -314,6 +314,20 @@ describe("CloudBackupCategory", () => {
     expect(screen.getAllByText("Not backed up yet.").length).toBeGreaterThan(0);
   });
 
+  it("says First backup in progress and labels the button Backing up while a run is in flight", async () => {
+    stubApi({
+      connected: true,
+      backups: [{ ...sampleBackup, last_ok_at: 0, state: "ok", first_done: false, running: true }],
+    });
+    renderCard();
+    expect(await screen.findByText("First backup in progress")).toBeInTheDocument();
+    expect(screen.getByText("Backing up…")).toBeInTheDocument();
+    expect(screen.queryByText("Not backed up yet.")).not.toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Backing up" });
+    expect(button).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Back up now" })).not.toBeInTheDocument();
+  });
+
   it("runs a backup through the new run route", async () => {
     const fetchMock = stubApi({ connected: true, backups: [sampleBackup] });
     renderCard();

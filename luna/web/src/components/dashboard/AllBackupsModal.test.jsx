@@ -205,7 +205,7 @@ describe("AllBackupsModal", () => {
     );
   });
 
-  it("shows a first cloud upload as busy on its Back up now button", async () => {
+  it("shows a first cloud upload as First backup in progress and labels its button Backing up", async () => {
     renderModal([
       backup({
         id: "c1",
@@ -216,9 +216,27 @@ describe("AllBackupsModal", () => {
         last_ok_at: 0,
       }),
     ]);
-    const button = await screen.findByRole("button", { name: /Back up now/ });
+    expect(await screen.findByText("First backup in progress")).toBeInTheDocument();
+    expect(screen.getByText("Backing up…")).toBeInTheDocument();
+    expect(screen.queryByText("Not backed up yet.")).not.toBeInTheDocument();
+    const button = await screen.findByRole("button", { name: "Backing up" });
     expect(button).toBeDisabled();
-    expect(button).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByRole("button", { name: "Back up now" })).not.toBeInTheDocument();
+  });
+
+  it("says Backing up while a later cloud backup is running", async () => {
+    renderModal([
+      backup({
+        id: "c2",
+        kind: "cloud",
+        destination: "Cloud",
+        state: "ok",
+        first_done: true,
+        running: true,
+      }),
+    ]);
+    expect((await screen.findAllByText("Backing up")).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "Backing up" })).toBeDisabled();
   });
 
   it("a private items row per owner with a combined status and no names of items", async () => {
