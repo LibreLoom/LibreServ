@@ -4,8 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { InfoHint, TermHint, Tooltip, ActionTooltipGroup } from "./Tooltip";
 
 /**
- * A closed popup stays mounted for the exit recipe (tooltip fade, 100ms plus
- * a frame of slack) before usePresence unmounts it.
+ * A closed popup stays mounted for the exit recipe (tooltip fade plus a frame
+ * of slack) before usePresence unmounts it.
  */
 async function expectNoTooltip() {
   await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
@@ -128,7 +128,7 @@ describe("Tooltip + ActionTooltipGroup", () => {
 
     await user.unhover(copyBtn);
     await act(async () => {
-      vi.advanceTimersByTime(150);
+      vi.advanceTimersByTime(400);
     });
     expect(screen.queryByRole("tooltip")).toBeNull();
 

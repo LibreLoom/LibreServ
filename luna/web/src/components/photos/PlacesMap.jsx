@@ -427,12 +427,12 @@ export default function PlacesMap({
         className="@container relative isolate flex min-h-0 flex-1 flex-col overflow-hidden border-2 border-secondary/30"
       >
         <div
-          className="flex flex-1 items-center justify-center gap-3 py-20 text-secondary"
+          className="flex flex-1 items-center justify-center gap-3 py-20"
           role="status"
           aria-live="polite"
         >
           <p className="text-sm font-mono">Loading places…</p>
-          <Spinner size="lg" decorative className="text-secondary" />
+          <Spinner size="lg" decorative />
         </div>
       </Card>
     );

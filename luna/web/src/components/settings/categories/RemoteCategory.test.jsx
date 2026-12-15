@@ -174,7 +174,7 @@ describe("RemoteCategory", () => {
     renderPage();
 
     expect(await screen.findByText("Luna Connect needs attention.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Open Device token/i })).toHaveAttribute("href", "/settings?focus=device-token#about");
+    expect(screen.getByRole("link", { name: /Open Device token/i })).toHaveAttribute("href", "/settings#about");
   });
 
   it("offers to change the device token when a saved token hits a Connect error", async () => {

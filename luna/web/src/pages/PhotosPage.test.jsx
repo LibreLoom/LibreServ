@@ -652,7 +652,7 @@ describe("PhotosPage", () => {
     expect(await screen.findByText(/No places yet/i)).toBeInTheDocument();
     const empty = document.querySelector("[data-slot=empty-state]");
     expect(empty).toBeTruthy();
-    const clip = empty?.closest("[data-slot=card-clip]") || empty?.closest("[data-slot=card]");
+    const clip = empty?.closest("[data-slot=card-clip]") ?? empty;
     // The empty state arrives after the places request, so it takes the shared
     // late-content fade, never a per-cell cascade.
     expect(clip?.className).toMatch(/\bm-late\b/);

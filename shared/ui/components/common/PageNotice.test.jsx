@@ -28,7 +28,7 @@ describe("PageNotice", () => {
 
   it("is its own opaque surface with the status tint layered on top", () => {
     const { container } = render(<PageNotice variant="error">Error message</PageNotice>);
-    const card = container.querySelector("[data-slot=card]");
+    const card = container.querySelector("[data-slot=page-notice]");
     expect(card.className).toContain("surface-primary");
     expect(card.className).toContain("from-error/20");
     expect(card.className).toContain("border-error/50");
@@ -42,7 +42,7 @@ describe("PageNotice", () => {
       const { container, unmount } = render(
         <PageNotice variant={variant} surface="secondary">On a card</PageNotice>,
       );
-      expect(container.querySelector("[data-slot=card]").className).toContain("surface-secondary");
+      expect(container.querySelector("[data-slot=page-notice]").className).toContain("surface-secondary");
       unmount();
     }
   });

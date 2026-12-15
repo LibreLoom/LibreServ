@@ -405,7 +405,7 @@ describe("PhotoLightbox swipe navigation", () => {
       swipe(stage(), 700, 100);
       expect(onIndexChange).toHaveBeenLastCalledWith(1);
       act(() => { vi.advanceTimersByTime(120); });
-      flick(stage(), 800, 100);
+      flick(stage(), 700, 300);
       act(() => { vi.advanceTimersByTime(1500); });
 
       expect(onIndexChange).toHaveBeenLastCalledWith(2);

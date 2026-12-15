@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
+import Toaster from "@libreloom/ui/components/common/Toaster.jsx";
 import PropertiesSheet from "./PropertiesSheet.jsx";
 
 function renderSheet(stat) {
@@ -90,6 +91,7 @@ describe("PropertiesSheet folder exclusions", () => {
             <PropertiesSheet driveId="d1" driveLabel="Drive" path="Trips" onClose={() => {}} />
           </MemoryRouter>
         </QueryClientProvider>
+        <Toaster />
       </ToastProvider>,
     );
     return { calls };
