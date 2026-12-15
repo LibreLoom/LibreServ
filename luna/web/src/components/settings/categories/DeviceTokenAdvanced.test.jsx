@@ -36,6 +36,7 @@ function stubApi(tokenSet = true, extra = {}) {
   return fetchMock;
 }
 
+/** @param {string | { pathname: string, hash?: string, state?: unknown }} [initialEntry] */
 function renderSection(initialEntry = "/settings#about") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return render(
@@ -332,9 +333,13 @@ describe("DeviceTokenAdvanced", () => {
     expect(screen.queryByText("Luna couldn't load the device token.")).not.toBeInTheDocument();
   });
 
-  it("opens the section from the device-token deep link and marks it for search", async () => {
+  it("opens the section once from the device-token link and marks it for search", async () => {
     stubApi(false);
-    renderSection("/settings?focus=device-token#about");
+    renderSection({
+      pathname: "/settings",
+      hash: "#about",
+      state: { focus: "device-token" },
+    });
 
     const toggle = await screen.findByRole("button", { name: "Device token" });
     await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "true"));

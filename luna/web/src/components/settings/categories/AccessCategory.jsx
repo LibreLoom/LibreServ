@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Globe2, History, KeyRound, LogOut, Pencil, Plus, QrCode, Save, Shield, Smartphone, Trash2, User, UserRound, X } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -18,6 +17,7 @@ import PairingQrModal from "../PairingQrModal.jsx";
 import FormInput from "../../common/forms/FormInput";
 import { getJson, postJson, deleteJson, patchJson, apiErrorMessage } from "../../../lib/api";
 import { meetsPasswordPolicy, passwordPolicyError } from "@libreloom/ui/lib/passwordPolicy.js";
+import useNavigationIntent from "../../../hooks/useNavigationIntent.js";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
@@ -495,14 +495,13 @@ export default function AccessCategory() {
   const [nowUnix] = useState(() => Math.floor(Date.now() / 1000));
 
   // The dashboard's "Create an access token" button asks for the window straight away, once.
-  const location = useLocation();
-  const openedFor = useRef("");
+  const { pending: openCreateToken, consume: consumeOpenCreateToken } = useNavigationIntent("openCreateToken");
   useEffect(() => {
-    if (!location.state?.openCreateToken || openedFor.current === location.key) return;
-    openedFor.current = location.key;
+    if (!openCreateToken) return;
+    consumeOpenCreateToken();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- opens the window the dashboard asked for
     setCreating(true);
-  }, [location.state, location.key]);
+  }, [openCreateToken, consumeOpenCreateToken]);
 
   const tokens = useQuery({
     queryKey: ["device-tokens"],

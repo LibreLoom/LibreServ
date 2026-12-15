@@ -15,6 +15,7 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage, deleteJson, getJson, postJson } from "../../../lib/api";
 import { backupIsRunning, backupWaitingReason, connectLinkGone, LINK_AGAIN_REASON, withConnectLinkReason } from "../../../lib/backupRows.js";
 import { connectState } from "../../../lib/connectState.js";
+import { DEVICE_TOKEN_HREF, DEVICE_TOKEN_STATE } from "../../../lib/deviceTokenLink.js";
 import { formatBytes } from "../../../lib/formatBytes.js";
 import { useOptionalAuth } from "../../../context/AuthContext";
 import useConnectActive from "../../../hooks/useConnectActive";
@@ -23,7 +24,6 @@ import BackupStatusNotice from "../../common/BackupStatusNotice.jsx";
 import RecoveryPhraseCard from "../../cloud/RecoveryPhraseCard.jsx";
 
 const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
-const DEVICE_TOKEN_HREF = "/settings?focus=device-token#about";
 
 /**
  * One cloud backup, memoized: a row only redraws when its own data, its own
@@ -298,7 +298,7 @@ export default function CloudBackupCategory() {
               {isAdmin && state !== "pairing" && (
                 <Button variant="outline" surface="secondary" size="sm" asChild>
                   {state === "unbound" && !tokenSet ? (
-                    <Link to={DEVICE_TOKEN_HREF}>
+                    <Link to={DEVICE_TOKEN_HREF} state={DEVICE_TOKEN_STATE}>
                       <span>Open Device token</span>
                       <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
                     </Link>

@@ -1,6 +1,7 @@
 import { describeDriveHealth } from "./driveHealth.js";
 import { isUnopenable } from "./drives.js";
 import { formatBytes } from "./formatBytes.js";
+import { DEVICE_TOKEN_HREF, DEVICE_TOKEN_STATE } from "./deviceTokenLink.js";
 import { withConnectLinkReason } from "./backupRows.js";
 import { buildBackupItems, buildPhraseItem, visibleBackupRows } from "./needsYouBackups.js";
 import { isPausedByLock, lockedDrives, lockedDrivesTitle } from "./driveCrypt.js";
@@ -13,7 +14,7 @@ import { buildSystemCheckItems } from "./needsYouChecks.js";
  *   tone: "problem" | "warning" | "info",
  *   title: Array<string | { name: string }>,
  *   detail?: string | Array<string | { name: string }>,
- *   action?: { label: string, ariaLabel?: string, href?: string, intent?: "open-backup" | "check-phrase", payload?: any },
+ *   action?: { label: string, ariaLabel?: string, href?: string, state?: any, intent?: "open-backup" | "check-phrase", payload?: any },
  * }} NeedsYouItem
  */
 
@@ -284,7 +285,7 @@ function deviceTokenItem(error, revoked = false) {
     detail: error,
     action: revoked
       ? { label: "Open Luna Connect", href: LUNA_CONNECT_URL }
-      : { label: "Open Device token", href: "/settings?focus=device-token#about" },
+      : { label: "Open Device token", href: DEVICE_TOKEN_HREF, state: DEVICE_TOKEN_STATE },
   };
 }
 

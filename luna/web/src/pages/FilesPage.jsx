@@ -26,6 +26,7 @@ import UnlockPrompt from "../components/drives/UnlockPrompt.jsx";
 import DriveCard from "../components/drives/DriveCard.jsx";
 import DriveStorageBar from "../components/drives/DriveStorageBar.jsx";
 import useCanProtect from "../hooks/useCanProtect";
+import useNavigationIntent from "../hooks/useNavigationIntent.js";
 import FileSearchButton from "../components/files/FileSearchButton.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { InfoHint, TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
@@ -639,15 +640,15 @@ export default function FilesPage() {
     inspectDrive(drive);
   }, [resetInspect, resetAdopt, inspectDrive]);
   // The dashboard's single-drive "Add drive" button asks for the window straight away, once.
-  const openedFor = useRef("");
+  const { pending: openAddDrive, consume: consumeOpenAddDrive } = useNavigationIntent("openAddDrive");
   useEffect(() => {
-    if (!location.state?.openAddDrive || openedFor.current === location.key) return;
+    if (!openAddDrive) return;
     const ready = unknownDrives.filter((d) => !d.formatting && d.size_bytes);
     if (unknownDrives.length !== 1 || ready.length !== 1) return;
-    openedFor.current = location.key;
+    consumeOpenAddDrive();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- opens the window the dashboard asked for
     openDetectedDrive(ready[0]);
-  }, [location.state, location.key, unknownDrives, openDetectedDrive]);
+  }, [openAddDrive, consumeOpenAddDrive, unknownDrives, openDetectedDrive]);
   const showDetectedProgress = useCallback((drive) => {
     setEraseDevice({ name: drive.name, model: drive.model, label: drive.model || "", format_id: drive.format_id });
   }, []);

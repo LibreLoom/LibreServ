@@ -517,7 +517,7 @@ describe("Connect state, no route, new drive, and no drives (Admin)", () => {
         tone: "problem",
         title: ["Luna Connect needs attention"],
         detail: "Luna Connect did not accept this device token.",
-        action: { label: "Open Device token", href: "/settings?focus=device-token#about" },
+        action: { label: "Open Device token", href: "/settings#about", state: { focus: "device-token" } },
       },
     ]);
   });

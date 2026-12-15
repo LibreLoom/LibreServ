@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
 import { Check, Eye, RefreshCw, Save, Trash2, TriangleAlert, X } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import PropTypes from "prop-types";
@@ -17,8 +16,10 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { copyWithFeedback } from "@libreloom/ui/utils/clipboard.js";
 import { apiErrorMessage, deleteJson, getJson, postJson, putJson } from "../../../lib/api";
 import { connectState, isConnectBound } from "../../../lib/connectState.js";
+import { DEVICE_TOKEN_FOCUS } from "../../../lib/deviceTokenLink.js";
 import { formatDeviceToken, isValidDeviceToken, normalizeDeviceToken } from "../../../lib/deviceIdentity.js";
 import { useOptionalAuth } from "../../../context/AuthContext";
+import useNavigationIntent from "../../../hooks/useNavigationIntent.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
@@ -68,17 +69,27 @@ export default function DeviceTokenAdvanced({ className = "" }) {
   const [revealError, setRevealError] = useState(null);
   const [copied, setCopied] = useState(false);
   const revealAttempt = useRef(0);
-  const location = useLocation();
-  const focusToken = new URLSearchParams(location.search).get("focus") === "device-token";
+  const { pending, value: focusValue, consume: consumeFocusIntent, locationKey } = useNavigationIntent("focus");
+  const focusToken = pending && focusValue === DEVICE_TOKEN_FOCUS;
+  const [focusRequest, setFocusRequest] = useState(focusToken ? 1 : 0);
+  const seenFocusKey = useRef(focusToken ? locationKey : "");
+  if (focusToken && seenFocusKey.current !== locationKey) {
+    seenFocusKey.current = locationKey;
+    setFocusRequest((count) => count + 1);
+  }
   const sectionRef = useRef(/** @type {HTMLDivElement | null} */ (null));
 
   useEffect(() => {
-    if (!focusToken) return undefined;
+    if (focusToken) consumeFocusIntent();
+  }, [focusToken, consumeFocusIntent]);
+
+  useEffect(() => {
+    if (!focusRequest) return undefined;
     const frame = requestAnimationFrame(() => {
       sectionRef.current?.scrollIntoView?.({ block: "center" });
     });
     return () => cancelAnimationFrame(frame);
-  }, [focusToken]);
+  }, [focusRequest]);
 
   const status = useQuery({
     queryKey: ["connect-status"],
@@ -180,7 +191,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
         className={className}
       >
         <span data-settings-label className="sr-only" aria-hidden="true">Device token</span>
-        <CollapsibleSection key={focusToken ? "focused" : "collapsed"} title="Device token" mono pill defaultOpen={focusToken}>
+        <CollapsibleSection key={focusRequest} title="Device token" mono pill defaultOpen={focusRequest > 0}>
           {status.isPending ? (
             <p className="text-primary text-sm mb-3" role="status">
               Checking the device token…

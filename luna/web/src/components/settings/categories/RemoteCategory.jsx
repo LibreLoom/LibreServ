@@ -11,11 +11,11 @@ import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import { getJson } from "../../../lib/api";
 import { connectState, isConnectBound } from "../../../lib/connectState.js";
+import { DEVICE_TOKEN_HREF, DEVICE_TOKEN_STATE } from "../../../lib/deviceTokenLink.js";
 import { useOptionalAuth } from "../../../context/AuthContext";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
-const DEVICE_TOKEN_HREF = "/settings?focus=device-token#about";
 
 const STATUS = {
   loading: { label: "Loading", variant: "muted" },
@@ -121,7 +121,7 @@ export default function RemoteCategory() {
                     </p>
                     {isAdmin && tokenSet && connectError && !revoked ? (
                       <Button variant="outline" surface="secondary" asChild>
-                        <Link to={DEVICE_TOKEN_HREF}>
+                        <Link to={DEVICE_TOKEN_HREF} state={DEVICE_TOKEN_STATE}>
                           <span>Change device token</span>
                           <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
                         </Link>
@@ -208,7 +208,7 @@ export default function RemoteCategory() {
               ) : isAdmin && !tokenSet && !revoked ? (
                 <div>
                   <Button variant="primary" asChild>
-                    <Link to={DEVICE_TOKEN_HREF}>
+                    <Link to={DEVICE_TOKEN_HREF} state={DEVICE_TOKEN_STATE}>
                       <span>Open Device token</span>
                       <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
                     </Link>

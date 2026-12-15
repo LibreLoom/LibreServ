@@ -20,7 +20,7 @@ import { cn } from "@libreloom/ui/lib/utils.js";
  *   title: Array<string | { name: string }>,
  *   detail?: string | Array<string | { name: string }>,
  *   hint?: string,
- *   action?: { label: string, ariaLabel?: string, href?: string, intent?: "open-backup" | "check-phrase", payload?: any },
+ *   action?: { label: string, ariaLabel?: string, href?: string, state?: any, intent?: "open-backup" | "check-phrase", payload?: any },
  * }} NeedsYouItem
  */
 
@@ -86,7 +86,7 @@ function RowAction({ item, onAction }) {
   if (action.href) {
     return (
       <Button size="sm" variant="outline" surface="primary" asChild>
-        <Link to={action.href} aria-label={action.ariaLabel}>
+        <Link to={action.href} state={action.state} aria-label={action.ariaLabel}>
           {action.label}
           <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" />
         </Link>

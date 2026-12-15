@@ -64,7 +64,7 @@ describe("RemoteCategory", () => {
     expect(screen.getAllByText("Device token").length).toBeGreaterThan(0);
     expect(screen.getByRole("link", { name: /Open Device token/i })).toHaveAttribute(
       "href",
-      "/settings?focus=device-token#about",
+      "/settings#about",
     );
     expect(screen.queryByRole("link", { name: /Open Luna Connect/i })).not.toBeInTheDocument();
   });
@@ -174,7 +174,7 @@ describe("RemoteCategory", () => {
     expect(await screen.findByText("Luna Connect needs attention.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Change device token/i })).toHaveAttribute(
       "href",
-      "/settings?focus=device-token#about",
+      "/settings#about",
     );
     expect(screen.queryByRole("link", { name: /Open Device token/i })).not.toBeInTheDocument();
   });
