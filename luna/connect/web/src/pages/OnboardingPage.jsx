@@ -1702,7 +1702,7 @@ export default function OnboardingPage() {
         onDone={async (_kind, extra) => {
           if (extra?.entry_id) setEntryId(extra.entry_id);
           if (extra?.device_id) setDeviceId(extra.device_id);
-          await goToFinish();
+          await goToFinish(undefined);
         }}
         onError={(err) => setError(err.message)}
       >
@@ -1727,7 +1727,7 @@ export default function OnboardingPage() {
           } catch {
             /* still allow finishing */
           }
-          await goToFinish();
+          await goToFinish(undefined);
         }}
       >
         Skip for now

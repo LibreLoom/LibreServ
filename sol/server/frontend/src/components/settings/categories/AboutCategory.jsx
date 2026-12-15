@@ -150,11 +150,11 @@ function SystemChecksCard({ index = 2, isAdmin = false }) {
           let timer;
           const onAbort = () => {
             clearTimeout(timer);
-            resolve();
+            resolve(undefined);
           };
           timer = setTimeout(() => {
             controller.signal.removeEventListener("abort", onAbort);
-            resolve();
+            resolve(undefined);
           }, 1500);
           controller.signal.addEventListener("abort", onAbort, { once: true });
         });

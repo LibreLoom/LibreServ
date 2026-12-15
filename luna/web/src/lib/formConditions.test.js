@@ -4,7 +4,11 @@ import { OPERATORS, evaluateCondition, operatorsForType } from "./formConditions
 /** Local 29 Nov 2026, mid-afternoon, so day counts do not depend on the time zone. */
 const NOW = new Date(2026, 10, 29, 15, 30);
 
-/** @param {string} op @param {object} [extra] */
+/**
+ * @param {string} op
+ * @param {object} [extra]
+ * @returns {import("./formConditions.js").Condition}
+ */
 const cond = (op, extra = {}) => ({ type: "condition", questionId: "q1", op, ...extra });
 
 describe("OPERATORS", () => {

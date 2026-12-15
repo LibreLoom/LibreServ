@@ -121,7 +121,7 @@ export default function TestStep({ value, onChange, ctx }) {
   // The wizard tests as soon as the step opens; Settings asks first, unless
   // the Account card's Test connection opened this as a test-only view.
   useEffect(() => {
-    if (ctx.mode === "wizard" || ctx.autoTest === true) perform();
+    if (ctx.mode === "wizard" || ctx.autoTest === true) perform(undefined, undefined);
   }, [ctx.mode, ctx.autoTest, perform]);
 
   const fingerprint = failure?.fingerprint || null;

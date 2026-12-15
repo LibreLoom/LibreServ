@@ -1,4 +1,5 @@
 import "@testing-library/jest-dom";
+// @ts-expect-error -- this package has no @types/node; vitest runs setup files in Node, where this exists
 import { webcrypto } from "node:crypto";
 import { installAsyncDefaults } from "./waitFor.js";
 import { installContrastCheck } from "./contrast.js";
