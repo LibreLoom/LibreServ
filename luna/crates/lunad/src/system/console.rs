@@ -138,6 +138,8 @@ pub struct ConsoleSnapshot {
     /// Physical access to the console already proves ownership of the Luna.
     /// Shown only while not bound (see `connect_active`).
     pub connect_token: Option<String>,
+    /// Luna Connect website where the device token is entered to pair.
+    pub connect_url: Option<String>,
     /// User-facing problems, highest priority first. Empty means healthy.
     pub problems: Vec<String>,
 }
@@ -230,11 +232,16 @@ pub fn help_lines(snap: &ConsoleSnapshot) -> Vec<String> {
     if !snap.connect_active
         && let Some(token) = &snap.connect_token
     {
-        lines.push("  Device token for Luna Connect:".into());
+        lines.push("  Luna Connect device token:".into());
         lines.push(format!("    {}", console_safe(token)));
-        lines.push("  Use this token to pair this Luna with Luna Connect, or to finish".into());
-        lines.push("  setup from outside your home network. Keep it private: anyone who".into());
-        lines.push("  has it can do either.".into());
+        if let Some(url) = &snap.connect_url {
+            lines.push(format!(
+                "  Pair at {}. Keep this token private.",
+                console_safe(url)
+            ));
+        } else {
+            lines.push("  Keep this token private.".into());
+        }
     }
 
     lines.push(String::new());
@@ -519,6 +526,8 @@ pub fn snapshot(
         connect_active: st.connect_active,
         lan_blocked: st.connect_active && !st.lan_override,
         connect_token: connect.device_token_grouped().ok(),
+        connect_url: (!st.base_url.trim().is_empty())
+            .then(|| st.base_url.trim().trim_end_matches('/').to_string()),
         problems,
     }
 }
@@ -677,12 +686,13 @@ mod tests {
             has_default_route: true,
             connect_active: false,
             connect_token: Some("7K4M-2Q9X-R8N3-6T5W-1PZH".into()),
+            connect_url: Some("https://connect.luna.libreloom.org".into()),
             problems: vec![],
             ..Default::default()
         });
-        assert!(text.contains("Device token for Luna Connect:\n    7K4M-2Q9X-R8N3-6T5W-1PZH"));
-        assert!(text.contains("pair this Luna with Luna Connect"));
-        assert!(text.contains("Keep it private: anyone who"));
+        assert!(text.contains("Luna Connect device token:\n    7K4M-2Q9X-R8N3-6T5W-1PZH"));
+        assert!(text.contains("Pair at https://connect.luna.libreloom.org."));
+        assert!(text.contains("Keep this token private."));
         assert!(!text.contains("Verification code"));
     }
 
