@@ -32,7 +32,7 @@ const BAR_KEYFRAMES = [
 ];
 // Reduced motion keeps the fade, drops the travel.
 const BAR_KEYFRAMES_REDUCED = [{ opacity: 0 }, { opacity: 1 }];
-const BAR_EASING = M3_EASING.emphasizedDecelerate;
+const BAR_EASING = M3_EASING.spatialDefault;
 const BAR_DURATION_MS = M3_TIME.resize;
 const BAR_DURATION_REDUCED_MS = M3_TIME.feedback;
 

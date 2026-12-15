@@ -139,7 +139,7 @@ describe("useSmoothResize", () => {
       rerender(<TestButton label="User" />);
       // Mid-animation the inline width transition is legitimately applied…
       expect(btn.style.transition).toBe(
-        `width ${M3_TIME.resize}ms ${M3_EASING.emphasizedDecelerate}`,
+        `width ${M3_TIME.resize}ms ${M3_EASING.spatialDefault}`,
       );
       // …but once it settles it must return to the baseline (""), not stay stuck.
       vi.advanceTimersByTime(300);

@@ -6,11 +6,11 @@ import { M3_EASING, M3_TIME } from "../motion/index.js";
  * Resize timing. Duration grows with the distance travelled so a 30px nudge is
  * quick and a 400px reveal still reads as one even glide, never a snap.
  */
-export const HEIGHT_MIN_MS = M3_TIME.feedback;
-export const HEIGHT_MAX_MS = M3_TIME.page;
+export const HEIGHT_MIN_MS = M3_TIME.press;
+export const HEIGHT_MAX_MS = M3_TIME.resize;
 /** Standard emphasized curve: eases in over a few frames, then settles. A
  * decelerate-only curve moved most of the distance in the first frames. */
-export const HEIGHT_EASING = M3_EASING.emphasizedDecelerate;
+export const HEIGHT_EASING = M3_EASING.spatialDefault;
 /** Attribute set on the outer element while a resize is in flight. */
 export const HEIGHT_ANIMATING_ATTR = "data-height-animating";
 /**

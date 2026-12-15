@@ -39,11 +39,12 @@ const FULLSCREEN_EXIT_MS = 200;
 /** Breathing room between panes so neighbors peek in like a carousel. */
 const PANE_GAP_PX = 12;
 /**
- * Critically-damped spring for settles (px/s², px/s). Damping ratio = 1 ->
- * lands exactly on target with zero overshoot; release velocity carries in.
+ * M3 Expressive default spatial spring for settles (px/s², px/s): damping
+ * ratio 0.8, stiffness 380. It overshoots very slightly and settles; release
+ * velocity carries in.
  */
-const SPRING_STIFFNESS = 220;
-const SPRING_DAMPING = 2 * Math.sqrt(SPRING_STIFFNESS);
+const SPRING_STIFFNESS = 380;
+const SPRING_DAMPING = 2 * 0.8 * Math.sqrt(SPRING_STIFFNESS);
 const SETTLE_EPS_PX = 0.5;
 const SETTLE_EPS_VEL = 15; // px/s
 const SETTLE_TIMEOUT_MS = 1200;

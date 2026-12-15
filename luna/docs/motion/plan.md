@@ -7,45 +7,40 @@ Luna web UI comes from the shared vocabulary in
 `shared/ui/motion/motion.css`, never from a one-off keyframe or a raw duration
 in a component.
 
-The goal is **Material 3 Expressive**, not the base M3 motion specification.
-Expressive keeps the standard and emphasized curves and adds spring-derived
-spatial and effects curves plus the pressed and direct-manipulation behaviours
-that base M3 does not have. We take the Expressive scheme whole:
+The goal is **Material 3 Expressive**, and the recipes follow its two spring
+families instead of the legacy easing set:
 
-- surfaces, pages and controls use the standard and emphasized curves;
-- springs drive everything Expressive gives a spring: a switch, a segmented
-  indicator, a drag or a swipe, and the give of a control under a press;
+- spatial springs drive movement, size, scale, rotation, grid tracks and corner
+  changes; their converted curves overshoot slightly and settle;
+- effects springs drive colour and opacity; they never overshoot;
 - press uses Expressive's squish: shrink in place. We skip the separate
   pressed colour layer and keep hover colour instant (see below).
 
 M3 Expressive specifies motion as physics (damping ratio and stiffness). The
-values in `motion.css` are Material's published web conversions of those
-springs, so the movement follows the Expressive scheme without a JavaScript
-spring. Where Expressive leaves a ratio or a duration open, the house rule
-below fills it.
-
-House durations stay quick: 100-200ms for effects and surfaces, 250-300ms for
-resizes and page changes, 240ms when a page follows its selector on the switch
-spring, 400ms only for a large container transform. Nothing that does a job
-runs longer than 400ms.
+values in `motion.css` are Material's published web conversions of the six
+Expressive springs, each paired with the settle duration Material publishes
+for it: spatial fast 350ms, default 500ms, slow 650ms; effects fast 150ms,
+default 200ms, slow 300ms. The legacy standard and emphasized curves remain
+only where the motion is not a spring: determinate and indeterminate progress,
+the theme fade, and slow decorations.
 
 ### Where this system differs from Expressive
 
-These are deliberate, not oversights. Expressive provides spatial and effects
-springs, and its spatial springs overshoot; this system stays closed:
+These are deliberate, not oversights:
 
-- Spatial motion on surfaces, pages and expansions uses the standard and
-  emphasized curves instead of the spatial springs, so it does not overshoot,
-  and the 400ms cap rules out default spatial (500ms) and slow spatial (650ms).
-  `m-morph` is the one recipe on `--m3-easing-expressive-fast-spatial`.
-- Press is a pure scale on the effects spring: no overshoot and no shape morph.
-  Expressive pairs the press give with a corner-radius morph.
-- The switch, the segmented indicator and `SlidePages` use the house switch
-  spring (`0.34, 1.56, 0.64, 1`) at a fixed 240ms, not fast spatial at 350ms.
-- Hover and press carry no colour layer; hover answers instantly, by decision.
-- Every transition is a CSS curve, so an interrupted motion restarts from its
-  current value instead of carrying velocity. The lightbox drag is the one
-  real spring, with house constants.
+- Hover and press carry no colour layer; hover answers instantly, by the
+  design rule that hover never animates.
+- Corners do not morph on press; the squish is a pure scale.
+- A CSS transition cannot carry velocity through an interruption: a retargeted
+  transition restarts from its current value. The lightbox drag is the one
+  JavaScript spring, using Expressive default spatial (damping 0.8, stiffness
+  380).
+- Progress bars and the theme fade keep the legacy curves; they are data or
+  decoration, not springs.
+- `m-press-photo`'s hold-deepening is a house extension; Expressive has a fixed
+  press give.
+- Press ratios (5% button, 3% card, 1% row) are ours; Expressive leaves the
+  squish amount to each component.
 
 ## The two categories
 
@@ -75,37 +70,47 @@ springs, and its spatial springs overshoot; this system stays closed:
   changes colour on hover still answers the hover at once.
 - `transition-all`, permanent `will-change`, or a raw `ms` value outside the
   motion module.
-- More than 400ms except deliberate decoration (greetings, the setup loader),
-  the 1.5s theme fade, or a large container transform.
+- Anything longer than the spring's settle (650ms slow spatial, 300ms slow
+  effects), except deliberate decoration (greetings, the setup loader) and the
+  1.5s theme fade.
 - Entrances replayed on revalidation, or motion that delays input.
 
 ## Tokens
 
-`motion.css` defines the full M3 easing and duration scales plus semantic
-durations. Components use the semantic ones; the raw scale is for the rare
-case that a specific M3 token is needed.
+`motion.css` defines the six Expressive spring conversions, their paired settle
+durations, semantic aliases and the legacy curves kept for non-spring motion.
+Components use the semantic durations; the spring tokens name the family.
 
 | Token | Value | Use |
 | --- | --- | --- |
-| `--m3-easing-standard` | `cubic-bezier(0.2, 0, 0, 1)` | colour, small utility transitions |
-| `--m3-easing-standard-decelerate` | `cubic-bezier(0, 0, 0, 1)` | entering, fading in |
-| `--m3-easing-standard-accelerate` | `cubic-bezier(0.3, 0, 1, 1)` | leaving |
-| `--m3-easing-emphasized-decelerate` | `cubic-bezier(0.05, 0.7, 0.1, 1)` | a surface entering, a page arriving |
-| `--m3-easing-emphasized-accelerate` | `cubic-bezier(0.3, 0, 0.8, 0.15)` | a surface leaving for good |
-| `--m3-easing-expressive-fast-spatial` | `cubic-bezier(0.42, 1.67, 0.21, 0.9)` | direct manipulation only |
-| `--m3-easing-expressive-fast-effects` | `cubic-bezier(0.31, 0.94, 0.34, 1)` | press and check feedback |
-| `--m3-easing-spring` | `cubic-bezier(0.34, 1.56, 0.64, 1)` | the switch and the page it moves |
+| `--m3-spring-spatial-fast` | `cubic-bezier(0.42, 1.67, 0.21, 0.9)` | small movement: press, switch, indicator, menu, toast, morph |
+| `--m3-spring-spatial-default` | `cubic-bezier(0.38, 1.21, 0.22, 1)` | most movement: dialogs, sheets, resizes, panels, pages |
+| `--m3-spring-spatial-slow` | `cubic-bezier(0.39, 1.29, 0.35, 0.98)` | full-screen and large containers |
+| `--m3-spring-effects-fast` | `cubic-bezier(0.31, 0.94, 0.34, 1)` | small fades: tooltip, tick, check, menu fade |
+| `--m3-spring-effects-default` | `cubic-bezier(0.34, 0.8, 0.34, 1)` | most opacity: dialog, sheet, late content, image load |
+| `--m3-spring-effects-slow` | `cubic-bezier(0.34, 0.88, 0.34, 1)` | full-screen fades: pages, shared axis |
+| `--m3-duration-spatial-fast` | 350ms | paired with spatial fast |
+| `--m3-duration-spatial-default` | 500ms | paired with spatial default |
+| `--m3-duration-spatial-slow` | 650ms | paired with spatial slow |
+| `--m3-duration-effects-fast` | 150ms | paired with effects fast |
+| `--m3-duration-effects-default` | 200ms | paired with effects default |
+| `--m3-duration-effects-slow` | 300ms | paired with effects slow |
+| `--m3-duration-state` | effects fast | tooltip, non-spring state markers |
+| `--m3-duration-press` | spatial fast | press give and release |
+| `--m3-duration-feedback` | effects default | late content fades |
+| `--m3-duration-surface-enter` | spatial default | large surfaces entering |
+| `--m3-duration-surface-exit` | spatial default | the same surfaces leaving |
+| `--m3-duration-dialog` / `-sheet` | spatial default | dialog and sheet movement |
+| `--m3-duration-menu` / `-toast` | spatial fast | menu and toast movement |
+| `--m3-duration-tooltip` | effects fast | tooltip fade |
+| `--m3-duration-resize` | spatial default | expand, collapse, side panels, toast rows |
+| `--m3-duration-page` | spatial default | route, tab, wizard step |
+| `--m3-duration-large` | spatial slow | a full-screen or large container transform |
+| `--m3-duration-direct` | spatial fast | direct manipulation that is not a switch |
+| `--m3-duration-switch` | spatial fast | switch, segmented indicator, and the page they switch |
+| `--m3-easing-standard` / `-decelerate` / `-accelerate` | legacy M3 curves | progress, theme fade, decorations |
+| `--m3-easing-emphasized-decelerate` / `-accelerate` | legacy M3 curves | JS fallbacks only |
 | `--m3-easing-theme` | `cubic-bezier(0.215, 0.61, 0.355, 1)` | the global palette fade |
-| `--m3-duration-state` | 100ms | hover, focus, selection colour |
-| `--m3-duration-press` | 150ms | press-down and release |
-| `--m3-duration-feedback` | 150ms | late content, menus |
-| `--m3-duration-surface-enter` | 200ms | dialogs, toasts, scrims |
-| `--m3-duration-surface-exit` | 150ms | the same surfaces leaving |
-| `--m3-duration-resize` | 250ms | expand, collapse, toast rows |
-| `--m3-duration-page` | 300ms | route, tab, wizard step |
-| `--m3-duration-large` | 400ms | a large container transform |
-| `--m3-duration-direct` | 350ms | direct manipulation that is not a switch |
-| `--m3-duration-switch` | 240ms | switch, segmented indicator, and the page they switch |
 | `--m3-duration-theme` | 250ms shared; Luna overrides to 1500ms | the palette fade (Luna: the slow root-variable melt in its appearance switcher) |
 
 The JS constants in `shared/ui/motion/index.js` mirror these for the places
@@ -114,8 +119,9 @@ that time an unmount or a Web Animation. Keep them in step.
 ## Recipes
 
 - `m-state`, `m-state-slow`: colour only.
-- `m-press`, `m-press-row`, `m-press-card`: the Expressive pressed give,
-  shrink in place. A button gives 5%, a card 3%, a full-width row 1%.
+- `m-press`, `m-press-row`, `m-press-card`: the Expressive pressed give, a
+  spatial spring that shrinks in place and squishes. A button gives 5%, a card
+  3%, a full-width row 1%.
 - `m-press-photo`: a house extension of the Expressive press for a large tile.
   It keeps shrinking as it is held, so the depth is the length of the hold,
   capped at 90%; the release springs back.
@@ -146,12 +152,12 @@ that time an unmount or a Web Animation. Keep them in step.
   per frame by design (measured before in `luna/web/perf/motion/reports/32-theme.md`);
   it is kept in Luna because the slow change is the point there.
 - `SlidePages`: a multiselector's pages, and only those. It slides the old page
-  out and the new one in on the same `--m3-easing-spring` and
-  `--m3-duration-switch` the control uses, so the page and the pill move with
-  one physics; the pages stay fully opaque. A page opened from a sidebar or a
-  list uses a fade, not this slide.
+  out and the new one in on the same fast spatial spring and 350ms the control
+  uses, so the page and the pill move with one physics; the pages stay fully
+  opaque. A page opened from a sidebar or a list uses a fade, not this slide.
 - `m-progress-fill`, `m-progress-bar-1`, `m-progress-bar-2`: determinate and
-  indeterminate progress.
+  indeterminate progress, on the legacy curves because progress is data and
+  must not overshoot.
 - `m-comet`, `m-comet-dot`: the seven-dot Luna spinner. Pause it when idle.
 - `m-skeleton`: a loading placeholder, only while loading.
 - `m-check`: a tick arriving.

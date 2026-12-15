@@ -131,13 +131,13 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           opacity: 1,
           transform: `scale(${scaleFrom.current})`,
           transition:
-            "opacity var(--m3-duration-short4) var(--m3-easing-standard)",
+            "opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default)",
         }
       : {
           opacity: phase === "loading" ? 0 : 1,
           transition: reduced
             ? "none"
-            : "transform var(--m3-duration-long1) var(--m3-easing-emphasized-decelerate), opacity var(--m3-duration-short4) var(--m3-easing-standard)",
+            : "transform var(--m3-duration-spatial-default) var(--m3-spring-spatial-default), opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default)",
         };
 
   return (
@@ -157,7 +157,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
             opacity: !lite && (phase === "grown" || failed) ? 0 : 1,
             transition: reduced || lite
               ? "none"
-              : "opacity var(--m3-duration-medium1) var(--m3-easing-standard) var(--m3-duration-short3)",
+              : "opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default) var(--m3-duration-effects-fast)",
           }}
         />
       ) : null}

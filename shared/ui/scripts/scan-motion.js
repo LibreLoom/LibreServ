@@ -43,8 +43,13 @@ const TAILWIND_MARGIN = new Set(["m-auto", "m-px"]);
 // The contract itself, checked in the same pass so a future edit cannot make
 // hover animate again or let the page switch drift off the switch spring.
 const CONTRACT = [
-  ["--m3-easing-spring", /--m3-easing-spring:\s*cubic-bezier\(/, "the shared switch spring"],
-  ["--m3-duration-switch", /--m3-duration-switch:\s*240ms/, "the shared switch duration"],
+  ["--m3-spring-spatial-fast", /--m3-spring-spatial-fast:\s*cubic-bezier\(0\.42, 1\.67, 0\.21, 0\.9\);/, "the Expressive fast spatial spring"],
+  ["--m3-spring-effects-fast", /--m3-spring-effects-fast:\s*cubic-bezier\(0\.31, 0\.94, 0\.34, 1\);/, "the Expressive fast effects spring"],
+  ["--m3-duration-spatial-fast", /--m3-duration-spatial-fast:\s*350ms;/, "the fast spatial settle duration"],
+  ["--m3-duration-spatial-default", /--m3-duration-spatial-default:\s*500ms;/, "the default spatial settle duration"],
+  ["--m3-duration-effects-fast", /--m3-duration-effects-fast:\s*150ms;/, "the fast effects settle duration"],
+  ["--m3-duration-effects-default", /--m3-duration-effects-default:\s*200ms;/, "the default effects settle duration"],
+  ["--m3-duration-switch", /--m3-duration-switch:\s*var\(--m3-duration-spatial-fast\);/, "the switch and the page it moves share fast spatial"],
   [".m-state transition-none", /\.m-state,[\s\S]{0,120}?transition:\s*none;/, "hover and state colour changes must be instant"],
   [".m-press scale-only", /\.m-press\s*{\s*transition:\s*scale\s/, "press may only animate scale"],
 ];

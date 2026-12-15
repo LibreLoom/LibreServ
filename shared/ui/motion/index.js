@@ -32,47 +32,63 @@ export const M3_EASING = {
   standard: "cubic-bezier(0.2, 0, 0, 1)",
   standardDecelerate: "cubic-bezier(0, 0, 0, 1)",
   standardAccelerate: "cubic-bezier(0.3, 0, 1, 1)",
-  emphasized: "cubic-bezier(0.2, 0, 0, 1)",
   emphasizedDecelerate: "cubic-bezier(0.05, 0.7, 0.1, 1)",
   emphasizedAccelerate: "cubic-bezier(0.3, 0, 0.8, 0.15)",
-  expressiveFastSpatial: "cubic-bezier(0.42, 1.67, 0.21, 0.9)",
-  expressiveDefaultSpatial: "cubic-bezier(0.38, 1.21, 0.22, 1)",
-  expressiveSlowSpatial: "cubic-bezier(0.39, 1.29, 0.35, 0.98)",
-  expressiveFastEffects: "cubic-bezier(0.31, 0.94, 0.34, 1)",
-  expressiveDefaultEffects: "cubic-bezier(0.34, 0.8, 0.34, 1)",
-  expressiveSlowEffects: "cubic-bezier(0.34, 0.88, 0.34, 1)",
-  spring: "cubic-bezier(0.34, 1.56, 0.64, 1)",
+  /* M3 Expressive springs, Material's published web conversions. Spatial
+     curves overshoot; effects curves never do. */
+  spatialFast: "cubic-bezier(0.42, 1.67, 0.21, 0.9)",
+  spatialDefault: "cubic-bezier(0.38, 1.21, 0.22, 1)",
+  spatialSlow: "cubic-bezier(0.39, 1.29, 0.35, 0.98)",
+  effectsFast: "cubic-bezier(0.31, 0.94, 0.34, 1)",
+  effectsDefault: "cubic-bezier(0.34, 0.8, 0.34, 1)",
+  effectsSlow: "cubic-bezier(0.34, 0.88, 0.34, 1)",
 };
 
-/** The same switch spring as a tuple, for Motion and Web Animations. */
+/** Expressive fast spatial as a tuple, for Motion and Web Animations. */
 /** @type {[number, number, number, number]} */
-export const M3_SPRING_CURVE = [0.34, 1.56, 0.64, 1];
+export const M3_SPRING_CURVE = [0.42, 1.67, 0.21, 0.9];
+
+/** Spring settle durations Material pairs with the conversions above. */
+export const M3_SPRING_TIME = {
+  spatialFast: 350,
+  spatialDefault: 500,
+  spatialSlow: 650,
+  effectsFast: 150,
+  effectsDefault: 200,
+  effectsSlow: 300,
+};
 
 /** Semantic durations, matching the `--m3-duration-*` recipe tokens. */
 export const M3_TIME = {
-  state: M3_DURATION.short2,
-  press: M3_DURATION.short3,
-  feedback: M3_DURATION.short3,
-  surfaceEnter: M3_DURATION.short4,
-  surfaceExit: M3_DURATION.short3,
-  resize: M3_DURATION.medium1,
-  page: M3_DURATION.medium2,
-  large: M3_DURATION.medium4,
-  direct: M3_DURATION.medium3,
-  switch: 240,
+  state: M3_SPRING_TIME.effectsFast,
+  press: M3_SPRING_TIME.spatialFast,
+  feedback: M3_SPRING_TIME.effectsDefault,
+  surfaceEnter: M3_SPRING_TIME.spatialDefault,
+  surfaceExit: M3_SPRING_TIME.spatialDefault,
+  dialog: M3_SPRING_TIME.spatialDefault,
+  sheet: M3_SPRING_TIME.spatialDefault,
+  menu: M3_SPRING_TIME.spatialFast,
+  toast: M3_SPRING_TIME.spatialFast,
+  tooltip: M3_SPRING_TIME.effectsFast,
+  resize: M3_SPRING_TIME.spatialDefault,
+  page: M3_SPRING_TIME.spatialDefault,
+  large: M3_SPRING_TIME.spatialSlow,
+  direct: M3_SPRING_TIME.spatialFast,
+  switch: M3_SPRING_TIME.spatialFast,
 };
 
 /**
  * Exit times per surface, plus a frame of slack: a timer is a fallback for
  * `transitionend`, and unmounting exactly on the last frame can clip it.
- * `usePresence` adds PRESENCE_SLACK_MS to these.
+ * `usePresence` adds PRESENCE_SLACK_MS to these. A spring runs the same way
+ * out as in, so each exit is as long as its entrance.
  */
 export const M3_EXIT = {
-  dialog: M3_TIME.surfaceExit,
-  menu: M3_DURATION.short2,
-  tooltip: M3_TIME.state,
-  toast: M3_TIME.surfaceExit,
-  sheet: M3_TIME.resize,
+  dialog: M3_TIME.dialog,
+  menu: M3_TIME.menu,
+  tooltip: M3_TIME.tooltip,
+  toast: M3_TIME.toast,
+  sheet: M3_TIME.sheet,
 };
 
 export const PRESENCE_SLACK_MS = 40;

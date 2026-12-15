@@ -7,9 +7,10 @@ import { M3_SPRING_CURVE, M3_TIME } from "@libreloom/ui/motion/index.js";
 // further along pushes the old one out to the left and the new one follows in
 // from the right.
 //
-// The page uses the switch spring: the exact curve and 240ms the segmented
-// indicator and the switch thumb use, so the page and the control that moved
-// it travel and land with one physics. The pages stay opaque and simply push
+// The page uses the switch spring: the exact curve and 350ms the segmented
+// indicator and the switch thumb use (Expressive fast spatial), so the page
+// and the control that moved it travel and land with one physics. The pages
+// stay opaque and simply push
 // each other: a fade on top of a full-width move only muddies the edge.
 //
 // `transform` itself is animated, not Motion's `x` shorthand: Motion hands a

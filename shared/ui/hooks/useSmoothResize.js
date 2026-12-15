@@ -176,7 +176,7 @@ export function useSmoothResize(ref, options = {}) {
     const props = [];
     if (wChanged) props.push("width");
     if (hChanged) props.push("height");
-    el.style.transition = `${props.join(", ")} ${M3_TIME.resize}ms ${M3_EASING.emphasizedDecelerate}`;
+    el.style.transition = `${props.join(", ")} ${M3_TIME.resize}ms ${M3_EASING.spatialDefault}`;
     if (animateX && !layoutControlled.current) el.style.width = `${nextW}px`;
     if (animateY) el.style.height = `${nextH}px`;
     prevW.current = nextW;
