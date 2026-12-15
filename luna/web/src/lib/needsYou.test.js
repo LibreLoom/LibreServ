@@ -552,7 +552,7 @@ describe("Connect state, no route, new drive, and no drives (Admin)", () => {
         rank: 55,
         tone: "warning",
         title: ["Cloud backups are paused"],
-        detail: "This Luna is not connected to Luna Connect. Reconnect or remove this Luna on the Luna Connect website.",
+        detail: "Luna Connect isn't accepting this Luna's device token. Reconnect this Luna on the Luna Connect website.",
         action: { label: "Open Luna Connect", href: "https://connect.luna.libreloom.org" },
       },
     ]);
@@ -571,7 +571,7 @@ describe("Connect state, no route, new drive, and no drives (Admin)", () => {
         rank: 55,
         tone: "warning",
         title: ["Cloud backups are paused"],
-        detail: "This Luna is not connected to Luna Connect. An Admin can reconnect or remove this Luna on the Luna Connect website.",
+        detail: "Luna Connect isn't accepting this Luna's device token. Ask an Admin to reconnect this Luna on the Luna Connect website.",
       },
     ]);
     expect(items[0].action).toBeUndefined();

@@ -192,9 +192,9 @@ function stubWithConnectLink(link, opts = {}) {
 /** The Needs you row for a Luna that Connect managed but no longer links. */
 const CONNECT_PAUSED = "Cloud backups are paused";
 const CONNECT_PAUSED_ADMIN =
-  "This Luna is not connected to Luna Connect. Reconnect or remove this Luna on the Luna Connect website.";
+  "Luna Connect isn't accepting this Luna's device token. Reconnect this Luna on the Luna Connect website.";
 const CONNECT_PAUSED_MEMBER =
-  "This Luna is not connected to Luna Connect. An Admin can reconnect or remove this Luna on the Luna Connect website.";
+  "Luna Connect isn't accepting this Luna's device token. Ask an Admin to reconnect this Luna on the Luna Connect website.";
 
 /** The Recents card, found by its heading. */
 function recentsCard() {
@@ -457,7 +457,7 @@ describe("DashboardPage", () => {
       expect(within(row).getByText(CONNECT_PAUSED_ADMIN)).toBeInTheDocument();
     });
 
-    it("tells a Member that an Admin handles reconnecting or removing this Luna, with no action", async () => {
+    it("tells a Member to ask an Admin to reconnect this Luna, with no action", async () => {
       stubWithConnectLink(
         { active: false, managed: true, state: "unbound", token: true },
         { role: "user", username: "jamie", userId: "u2", drives: [PHOTOS_DRIVE], access: [ROOT_GRANT] },

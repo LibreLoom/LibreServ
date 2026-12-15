@@ -107,8 +107,8 @@ function connectPausedItem(input) {
     tone: "warning",
     title: ["Cloud backups are paused"],
     detail: isAdmin
-      ? "This Luna is not connected to Luna Connect. Reconnect or remove this Luna on the Luna Connect website."
-      : "This Luna is not connected to Luna Connect. An Admin can reconnect or remove this Luna on the Luna Connect website.",
+      ? "Luna Connect isn't accepting this Luna's device token. Reconnect this Luna on the Luna Connect website."
+      : "Luna Connect isn't accepting this Luna's device token. Ask an Admin to reconnect this Luna on the Luna Connect website.",
     ...(isAdmin ? { action: { label: "Open Luna Connect", href: LUNA_CONNECT_URL } } : {}),
   };
 }
