@@ -125,10 +125,13 @@ that time an unmount or a Web Animation. Keep them in step.
 - `m-press-photo`: a house extension of the Expressive press for a large tile.
   It keeps shrinking as it is held, so the depth is the length of the hold,
   capped at 90%; the release springs back.
-- `m-indicator`, `m-indicator-fit`, `m-switch-thumb`: direct manipulation.
-  `m-indicator` slides a fixed share of a segmented control's track;
-  `m-indicator-fit` moves and resizes the same pill when the segments are as
-  wide as their labels.
+- `m-indicator`, `m-indicator-fit`, `m-segment-item`, `m-switch-thumb`:
+  direct manipulation. `m-indicator` slides a fixed share of a segmented
+  control's track; `m-indicator-fit` moves and resizes the same pill when the
+  segments are as wide as their labels. While the hand is on a segmented
+  control, its pressed segment and the pill behind the selection swell 6%
+  (`m-segment` with `m-segment-item`); a switch handle grows 18% while held.
+  Fast spatial settles both back when it is let go.
 - `m-late`: content that arrives after the page is visible. Never first paint.
 - `m-late-down`: the same, for a bar that drops in from above.
 - `m-expand`, `m-chevron`: a grid row between 0fr and 1fr, plus a rotating
