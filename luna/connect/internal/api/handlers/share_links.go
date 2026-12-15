@@ -255,7 +255,7 @@ func (h ShareLinkHandler) Pack(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	n := writePack(h.Deps, w, scope, chi.URLParam(r, "id"), linkID, r.Header.Get(privateTokenHeader))
+	n := writePack(h.Deps, w, scope, chi.URLParam(r, "id"), linkID, r, false)
 	// Swap the reservation for what was actually sent.
 	if delta := n - reserved; delta != 0 {
 		_, _ = h.DB.Exec(`UPDATE share_links

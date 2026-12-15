@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
+import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import fixture from '../../../../luna/crates/lunad/src/backup/cloud/fixture.json';
 import {
@@ -20,12 +20,13 @@ import {
 	readTree,
 	verifySnapshot,
 } from './cloudFormat.js';
-import { decrypt } from './backupCrypto.js';
+import { aesOpen, aesSeal, decrypt, encrypt } from './backupCrypto.js';
 
-// Count decrypt calls so the ordering test can see which key is tried first. Otherwise passthrough.
+// Count decrypt calls so the ordering test can see which key is tried first, and keep the plaintext
+// the pack body and index decrypt to, so the zeroing tests can watch it. Otherwise passthrough.
 vi.mock('./backupCrypto.js', async (importOriginal) => {
 	const actual = /** @type {typeof import('./backupCrypto.js')} */ (await importOriginal());
-	return { ...actual, decrypt: vi.fn(actual.decrypt) };
+	return { ...actual, decrypt: vi.fn(actual.decrypt), aesOpen: vi.fn(actual.aesOpen) };
 });
 
 const lunaId = fixture.luna_id;
@@ -55,6 +56,15 @@ function editSnapshot(edit) {
 
 /** @param {string} idHex */
 const packsByHex = (idHex) => Promise.resolve(hexToBytes(fixture.packs[idHex]));
+
+/** The plaintext a pack's index or body decrypted to, from the mocked WebCrypto AES-GCM open. */
+async function aesPlaintext(aad) {
+	const calls = vi.mocked(aesOpen).mock.calls;
+	for (let i = calls.length - 1; i >= 0; i -= 1) {
+		if (calls[i][1] === aad) return await vi.mocked(aesOpen).mock.results[i].value;
+	}
+	return undefined;
+}
 
 describe('cloudFormat', () => {
 	it('verifySnapshot accepts the fixture snapshot and rejects a changed or foreign one', () => {
@@ -88,16 +98,49 @@ describe('cloudFormat', () => {
 		});
 	});
 
-	it('openPack opens the data pack, throws CHANGED for a flipped byte and DAMAGED for the wrong key', () => {
-		const pack = openPack(dataPack, dataPackHex, backupKey);
+	it('openPack opens the data pack, throws CHANGED for a flipped byte and DAMAGED for the wrong key', async () => {
+		const pack = await openPack(dataPack, dataPackHex, backupKey);
 		expect(bytesToHex(pack.scopeId).slice(0, 32)).toBe(fixture.scope_tag);
 		pack.dispose();
 
-		expect(() => openPack(flipByte(dataPack, 10), dataPackHex, backupKey)).toThrow(CHANGED);
-		expect(() => openPack(dataPack, dataPackHex, new Uint8Array(32).fill(0x33))).toThrow(DAMAGED);
+		await expect(openPack(flipByte(dataPack, 10), dataPackHex, backupKey)).rejects.toThrow(CHANGED);
+		await expect(openPack(dataPack, dataPackHex, new Uint8Array(32).fill(0x33))).rejects.toThrow(DAMAGED);
 	});
 
-	it('clears an unwrapped pack key after opening or rejecting a pack', () => {
+	it('opens a version 1 pack, which Luna wrote before the move to AES-GCM', async () => {
+		// The same layout, sealed the old way: XChaCha index and body under the pack key, version byte 1.
+		const chunk = utf8ToBytes('a small chunk from an old pack');
+		const chunkId = new Uint8Array(32).fill(9);
+		const packKey = new Uint8Array(32).fill(0x5a);
+		const index = new Uint8Array(36 + 44);
+		index.set(new Uint8Array(32).fill(7), 0);
+		new DataView(index.buffer).setUint32(32, 1, false);
+		index.set(chunkId, 36);
+		new DataView(index.buffer).setBigUint64(36 + 32, 0n, false);
+		new DataView(index.buffer).setUint32(36 + 40, chunk.length, false);
+		const wrapped = encrypt(backupKey, PACK_KEY_WRAP_AAD, packKey);
+		const sealedIndex = encrypt(packKey, PACK_INDEX_AAD, index);
+		const body = encrypt(packKey, PACK_BODY_AAD, chunk);
+		const pack = new Uint8Array(1 + 4 + wrapped.length + 4 + sealedIndex.length + body.length);
+		pack[0] = 1;
+		let at = 1;
+		const put = (bytes) => {
+			new DataView(pack.buffer).setUint32(at, bytes.length, false);
+			at += 4;
+			pack.set(bytes, at);
+			at += bytes.length;
+		};
+		put(wrapped);
+		put(sealedIndex);
+		pack.set(body, at);
+		const idHex = bytesToHex(sha256(pack));
+
+		const opened = await openPack(pack, idHex, backupKey);
+		expect(opened.chunk(chunkId)).toEqual(chunk);
+		opened.dispose();
+	});
+
+	it('clears an unwrapped pack key after opening or rejecting a pack', async () => {
 		const openedKeys = [];
 		const unwrap = (wrapped) => {
 			const key = decrypt(backupKey, PACK_KEY_WRAP_AAD, wrapped);
@@ -105,7 +148,7 @@ describe('cloudFormat', () => {
 			return key;
 		};
 
-		openPackWith(dataPack, dataPackHex, unwrap);
+		await openPackWith(dataPack, dataPackHex, unwrap);
 		expect(openedKeys).toHaveLength(1);
 		const openedKey = openedKeys[0];
 		expect(Array.from(openedKey)).toEqual(new Array(openedKey.length).fill(0));
@@ -113,24 +156,23 @@ describe('cloudFormat', () => {
 		const damagedPack = dataPack.slice();
 		damagedPack[damagedPack.length - 1] ^= 1;
 		const damagedKeys = [];
-		expect(() =>
+		await expect(
 			openPackWith(damagedPack, bytesToHex(sha256(damagedPack)), (wrapped) => {
 				const key = decrypt(backupKey, PACK_KEY_WRAP_AAD, wrapped);
 				damagedKeys.push(key);
 				return key;
 			}),
-		).toThrow(DAMAGED);
+		).rejects.toThrow(DAMAGED);
 		expect(damagedKeys).toHaveLength(1);
 		const damagedKey = damagedKeys[0];
 		expect(Array.from(damagedKey)).toEqual(new Array(damagedKey.length).fill(0));
 	});
 
-	it('clears decrypted pack index and body on disposal and on open failure', () => {
-		vi.mocked(decrypt).mockClear();
-		const pack = openPack(dataPack, dataPackHex, backupKey);
-		const outputs = vi.mocked(decrypt).mock.results.map((result) => result.value);
-		const index = outputs[vi.mocked(decrypt).mock.calls.findIndex(([, aad]) => aad === PACK_INDEX_AAD)];
-		const body = outputs[vi.mocked(decrypt).mock.calls.findIndex(([, aad]) => aad === PACK_BODY_AAD)];
+	it('clears decrypted pack index and body on disposal and on open failure', async () => {
+		vi.mocked(aesOpen).mockClear();
+		const pack = await openPack(dataPack, dataPackHex, backupKey);
+		const index = await aesPlaintext(PACK_INDEX_AAD);
+		const body = await aesPlaintext(PACK_BODY_AAD);
 		expect(Array.from(index)).toEqual(new Array(index.length).fill(0));
 		expect(body.some((byte) => byte !== 0)).toBe(true);
 		const scopeId = pack.scopeId;
@@ -140,29 +182,29 @@ describe('cloudFormat', () => {
 		expect(Array.from(scopeId)).toEqual(new Array(scopeId.length).fill(0));
 		expect(() => pack.chunk(new Uint8Array(32))).toThrow(DAMAGED);
 
-		vi.mocked(decrypt).mockClear();
+		vi.mocked(aesOpen).mockClear();
 		const damagedPack = dataPack.slice();
 		damagedPack[damagedPack.length - 1] ^= 1;
-		expect(() => openPackWith(damagedPack, bytesToHex(sha256(damagedPack)), (wrapped) =>
-			decrypt(backupKey, PACK_KEY_WRAP_AAD, wrapped),
-		)).toThrow(DAMAGED);
-		const failedIndex = vi.mocked(decrypt).mock.results[
-			vi.mocked(decrypt).mock.calls.findIndex(([, aad]) => aad === PACK_INDEX_AAD)
-		].value;
+		await expect(
+			openPackWith(damagedPack, bytesToHex(sha256(damagedPack)), (wrapped) =>
+				decrypt(backupKey, PACK_KEY_WRAP_AAD, wrapped),
+			),
+		).rejects.toThrow(DAMAGED);
+		const failedIndex = await aesPlaintext(PACK_INDEX_AAD);
 		expect(Array.from(failedIndex)).toEqual(new Array(failedIndex.length).fill(0));
 	});
 
-	it('readTree lists docs/a.txt and b.bin', () => {
+	it('readTree lists docs/a.txt and b.bin', async () => {
 		const snap = verifySnapshot(snapBytes, [signingPublic], lunaId);
-		const tree = readTree(treePack, snap, backupKey);
+		const tree = await readTree(treePack, snap, backupKey);
 		const paths = tree.map((e) => e.path).sort();
 		expect(paths).toEqual(['b.bin', 'docs/a.txt']);
 	});
 
-	it('clears opened tree bytes after parsing the tree', () => {
+	it('clears opened tree bytes after parsing the tree', async () => {
 		const snap = verifySnapshot(snapBytes, [signingPublic], lunaId);
 		const plaintext = new TextEncoder().encode('{"entries":[]}');
-		readRawTreeWith(
+		await readRawTreeWith(
 			treePack,
 			snap,
 			(wrapped) => decrypt(backupKey, PACK_KEY_WRAP_AAD, wrapped),
@@ -173,18 +215,17 @@ describe('cloudFormat', () => {
 
 	it('readFile returns the expected bytes, and CHANGED with the wrong dedup key', async () => {
 		const snap = verifySnapshot(snapBytes, [signingPublic], lunaId);
-		const tree = readTree(treePack, snap, backupKey);
+		const tree = await readTree(treePack, snap, backupKey);
 		const readPack = (idHex) => openPack(hexToBytes(fixture.packs[idHex]), idHex, backupKey);
-		const readPackAsync = async (idHex) => readPack(idHex);
 
 		for (const entry of tree) {
-			const blob = await readFile(entry, readPackAsync, dedupKey);
+			const blob = await readFile(entry, readPack, dedupKey);
 			const got = new Uint8Array(await blob.arrayBuffer());
 			expect(got).toEqual(hexToBytes(fixture.expected.files[entry.path]));
 		}
 
 		const [first] = tree;
-		await expect(readFile(first, readPackAsync, new Uint8Array(32).fill(0x44))).rejects.toThrow(CHANGED);
+		await expect(readFile(first, readPack, new Uint8Array(32).fill(0x44))).rejects.toThrow(CHANGED);
 	});
 
 	it('makePackReader fetches and opens a pack once for two reads', async () => {
@@ -203,12 +244,11 @@ describe('cloudFormat', () => {
 		await reader.dispose();
 	});
 
-	it('reader disposal clears cached plaintext and waits for outstanding leases', async () => {
-		vi.mocked(decrypt).mockClear();
+	it('cache disposal clears cached plaintext and waits for outstanding leases', async () => {
+		vi.mocked(aesOpen).mockClear();
 		const reader = makePackReader(async (idHex) => hexToBytes(fixture.packs[idHex]), backupKey);
 		const lease = await reader(dataPackHex);
-		const bodyIndex = vi.mocked(decrypt).mock.calls.findIndex(([, aad]) => aad === PACK_BODY_AAD);
-		const body = vi.mocked(decrypt).mock.results[bodyIndex].value;
+		const body = await aesPlaintext(PACK_BODY_AAD);
 		const cleanup = reader.dispose();
 		expect(body.some((byte) => byte !== 0)).toBe(true);
 		lease.release();
@@ -218,25 +258,23 @@ describe('cloudFormat', () => {
 	});
 
 	it('zeroes evicted packs after outstanding readers release them, including in-flight opens', async () => {
-		vi.mocked(decrypt).mockClear();
 		const snap = verifySnapshot(snapBytes, [signingPublic], lunaId);
 		if (!snap) throw new Error('the fixture snapshot did not verify');
-		const dataChunk = readTree(treePack, snap, backupKey)
+		const dataChunk = (await readTree(treePack, snap, backupKey))
 			.flatMap((entry) => entry.chunks)
 			.find((chunk) => chunk.pack === dataPackHex);
 		if (!dataChunk) throw new Error('the fixture tree has no chunk in the data pack');
 		const dataChunkId = hexToBytes(dataChunk.id);
 		// Tree discovery opens the tree pack; observe only plaintext opened by the reader below.
-		vi.mocked(decrypt).mockClear();
+		vi.mocked(aesOpen).mockClear();
 		const reader = makePackReader(
 			async (idHex) => hexToBytes(fixture.packs[idHex]),
 			backupKey,
 			1,
 		);
 		const first = await reader(dataPackHex);
+		const firstBody = await aesPlaintext(PACK_BODY_AAD);
 		const secondReader = await reader(dataPackHex);
-		let bodyIndex = vi.mocked(decrypt).mock.calls.findIndex(([, aad]) => aad === PACK_BODY_AAD);
-		let firstBody = vi.mocked(decrypt).mock.results[bodyIndex].value;
 		const second = await reader(treePackHex);
 		const firstChunk = first.chunk(dataChunkId);
 		expect(firstChunk).not.toBeNull();
@@ -252,7 +290,7 @@ describe('cloudFormat', () => {
 		await reader.dispose();
 		expect(Array.from(firstBody)).toEqual(new Array(firstBody.length).fill(0));
 
-		vi.mocked(decrypt).mockClear();
+		vi.mocked(aesOpen).mockClear();
 		/** @type {((bytes: Uint8Array) => void) | undefined} */
 		let resolveFirst;
 		const delayedReader = makePackReader(
@@ -270,13 +308,12 @@ describe('cloudFormat', () => {
 		if (!resolveFirst) throw new Error('the first pack did not start loading');
 		resolveFirst(hexToBytes(fixture.packs[dataPackHex]));
 		const firstReady = await pendingFirst;
-		bodyIndex = vi.mocked(decrypt).mock.calls.map(([, aad]) => aad).lastIndexOf(PACK_BODY_AAD);
-		firstBody = vi.mocked(decrypt).mock.results[bodyIndex].value;
-		expect(firstBody.some((byte) => byte !== 0)).toBe(true);
+		const inFlightBody = await aesPlaintext(PACK_BODY_AAD);
+		expect(inFlightBody.some((byte) => byte !== 0)).toBe(true);
 		firstReady.release();
 		secondReady.release();
 		await delayedReader.dispose();
-		expect(Array.from(firstBody)).toEqual(new Array(firstBody.length).fill(0));
+		expect(Array.from(inFlightBody)).toEqual(new Array(inFlightBody.length).fill(0));
 	});
 
 	describe('makePackReaderForVersions', () => {
@@ -291,7 +328,7 @@ describe('cloudFormat', () => {
 		/** Read every file of the fixture through a reader, and compare to the fixture's bytes. */
 		async function expectFixtureFiles(reader) {
 			const snap = verifySnapshot(snapBytes, [signingPublic], lunaId);
-			const tree = readTree(treePack, snap, backupKey);
+			const tree = await readTree(treePack, snap, backupKey);
 			for (const entry of tree) {
 				const blob = await readFile(entry, reader, dedupKey);
 				expect(new Uint8Array(await blob.arrayBuffer())).toEqual(hexToBytes(fixture.expected.files[entry.path]));
@@ -377,7 +414,7 @@ describe('cloudFormat', () => {
 			expect(calls).toBe(1);
 			const snap = verifySnapshot(snapBytes, [signingPublic], lunaId);
 			if (!snap) throw new Error('the fixture snapshot did not verify');
-			const dataChunk = readTree(treePack, snap, backupKey)
+			const dataChunk = (await readTree(treePack, snap, backupKey))
 				.flatMap((entry) => entry.chunks)
 				.find((chunk) => chunk.pack === dataPackHex);
 			if (!dataChunk) throw new Error('the fixture tree has no chunk in the data pack');

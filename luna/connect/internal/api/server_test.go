@@ -114,6 +114,9 @@ func TestSecurityHeaders(t *testing.T) {
 	if !strings.Contains(csp, "script-src 'self' https://js.stripe.com https://static.cloudflareinsights.com") {
 		t.Fatalf("csp script-src: %s", csp)
 	}
+	if !strings.Contains(csp, "worker-src 'self'") {
+		t.Fatalf("csp missing worker-src for the backup viewer: %s", csp)
+	}
 }
 
 func TestHealthzSoftDrain(t *testing.T) {

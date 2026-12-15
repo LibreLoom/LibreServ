@@ -19,9 +19,6 @@ import { InlineError } from "../ui/inline-error.jsx";
 function progressPercent(progress) {
   if (!progress) return null;
   if (progress.phase === "saving") return 100;
-  if (progress.phase === "packing") {
-    return progress.filesTotal > 0 ? (progress.filesDone / progress.filesTotal) * 100 : null;
-  }
   if (progress.totalBytes > 0) return (progress.loadedBytes / progress.totalBytes) * 100;
   if (progress.filesTotal > 0) return (progress.filesDone / progress.filesTotal) * 100;
   return null;
@@ -233,9 +230,7 @@ export function CloudBrowser({ source, backups, showPrivateArea = false, groupAc
             label={`Downloading ${downloadJob.label}`}
           />
           <p className="text-xs text-muted-foreground">
-            {downloadJob.progress?.phase === "packing"
-              ? "Packing files into a zip…"
-              : "Decrypting and downloading…"}
+            {downloadJob.progress?.phase === "saving" ? "Saving the file…" : "Decrypting and downloading…"}
           </p>
         </div>
       ) : null}

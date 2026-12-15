@@ -1,15 +1,24 @@
 //! Cloud backup crypto: recovery phrase to keys, sealing to public keys, authenticated
 //! encryption, signatures, and chunk/pack ids. Only well-known crates provide the primitives
-//! (RustCrypto for HKDF, HMAC, SHA-256, XChaCha20-Poly1305 and ML-KEM; dalek for X25519 and Ed25519).
+//! (RustCrypto for HKDF, HMAC, SHA-256, XChaCha20-Poly1305, AES-256-GCM and ML-KEM; dalek for
+//! X25519 and Ed25519).
+//!
+//! Two AEADs, chosen by what they protect. Everything small (a sealed copy, a wrapped pack key, a
+//! snapshot's metadata, a tree) uses XChaCha20-Poly1305, which needs no hardware support and is
+//! fine at those sizes. Pack bodies and indexes use AES-256-GCM: the browser has no native
+//! ChaCha20, so the JS side decrypts XChaCha at about 25 MiB/s, while WebCrypto's AES-GCM runs at
+//! hundreds of MiB/s. Both are 256-bit-key AEADs, so the post-quantum margin is the same (about
+//! 128 bits against Grover) and the hybrid seal below is unchanged.
 //!
 //! Sealing is hybrid: a copy opens only with both the X25519 secret and the ML-KEM-768 secret, so
 //! it stays safe if either one is broken later (for example by a quantum computer).
 //! The browser port reads `vectors.json` next to this file, so changing any output here is a
 //! format change.
 
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Result, bail};
 use bip39::{Language, Mnemonic};
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
@@ -49,6 +58,8 @@ pub type SigBytes = [u8; SIG_LEN];
 /// HKDF label for the key that seals a copy to a user's public key.
 const SEAL_INFO: &[u8] = b"luna-seal-v2";
 const NONCE_LEN: usize = 24;
+/// Nonce length for AES-256-GCM, the size WebCrypto takes everywhere.
+const GCM_NONCE_LEN: usize = 12;
 const TAG_LEN: usize = 16;
 /// X25519 public key length.
 const X25519_LEN: usize = 32;
@@ -378,6 +389,58 @@ fn aead_decrypt(
     cipher.decrypt(&XNonce::from(*nonce), Payload { msg: body, aad })
 }
 
+/// Encrypt with AES-256-GCM and a random nonce. Layout: nonce (12) ‖ ciphertext and tag.
+/// Used for the bulk data (pack bodies and indexes), where the browser's WebCrypto does the same
+/// work on hardware instead of in JavaScript. A pack's key is random and seals only its own index
+/// and body, so a random 96-bit nonce is far inside GCM's single-key message bound.
+pub fn aes_encrypt(key: &[u8; 32], aad: &[u8], msg: &[u8]) -> Vec<u8> {
+    let mut nonce = [0u8; GCM_NONCE_LEN];
+    OsRng.fill_bytes(&mut nonce);
+    aes_encrypt_inner(key, nonce, aad, msg)
+}
+
+/// `aes_encrypt` with the nonce supplied by the caller (used by the vectors).
+fn aes_encrypt_inner(
+    key: &[u8; 32],
+    nonce: [u8; GCM_NONCE_LEN],
+    aad: &[u8],
+    msg: &[u8],
+) -> Vec<u8> {
+    let cipher = Aes256Gcm::new_from_slice(key).expect("a 32-byte key is a valid AES-256 key");
+    let sealed = cipher
+        .encrypt(&Nonce::from(nonce), Payload { msg, aad })
+        // Encryption only fails if the message exceeds the cipher's length limit, far above any pack.
+        .expect("AES-256-GCM encryption fails only on oversized input");
+    let mut out = Vec::with_capacity(GCM_NONCE_LEN + sealed.len());
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&sealed);
+    out
+}
+
+/// Decrypt the output of `aes_encrypt`.
+pub fn aes_decrypt(key: &[u8; 32], aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>> {
+    if sealed.len() < GCM_NONCE_LEN + TAG_LEN {
+        bail!("This encrypted data is too short to be valid.");
+    }
+    let nonce: [u8; GCM_NONCE_LEN] = sealed[..GCM_NONCE_LEN]
+        .try_into()
+        .expect("slice has GCM_NONCE_LEN bytes");
+    let cipher = Aes256Gcm::new_from_slice(key).expect("a 32-byte key is a valid AES-256 key");
+    cipher
+        .decrypt(
+            &Nonce::from(nonce),
+            Payload {
+                msg: &sealed[GCM_NONCE_LEN..],
+                aad,
+            },
+        )
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "This encrypted data could not be opened. It was changed, or the key is wrong."
+            )
+        })
+}
+
 /// The ML-DSA seed that goes with a 32-byte Ed25519 signing seed.
 fn mldsa_seed(seed: &[u8; 32]) -> [u8; 32] {
     hkdf_32(seed, None, MLDSA_SEED_INFO)
@@ -626,6 +689,12 @@ mod tests {
             b"pack-aad",
             b"pack bytes",
         );
+        let gcm = aes_encrypt_inner(
+            &keys.self_key,
+            [0x44; GCM_NONCE_LEN],
+            b"pack-aad",
+            b"pack bytes",
+        );
         let long_entropy: [u8; 32] = std::array::from_fn(|i| i as u8);
         let long_keys = derive(&long_entropy, LUNA_ID);
         let scope_seed = [0x66u8; 32];
@@ -712,6 +781,13 @@ mod tests {
                 "aad": hex(b"pack-aad"),
                 "msg": hex(b"pack bytes"),
                 "sealed": hex(&pack),
+            },
+            "aes": {
+                "key": hex(&keys.self_key),
+                "nonce": hex(&[0x44; GCM_NONCE_LEN]),
+                "aad": hex(b"pack-aad"),
+                "msg": hex(b"pack bytes"),
+                "sealed": hex(&gcm),
             },
         })
     }
@@ -842,6 +918,20 @@ mod tests {
         assert_eq!(decrypt(&key, b"aad", &sealed).unwrap(), b"pack");
         assert!(decrypt(&[8u8; 32], b"aad", &sealed).is_err());
         assert!(decrypt(&key, b"other", &sealed).is_err());
+    }
+
+    #[test]
+    fn aes_round_trip_and_rejects_wrong_key_or_aad() {
+        let key = [9u8; 32];
+        let sealed = aes_encrypt(&key, b"aad", b"pack body");
+        assert_eq!(sealed.len(), GCM_NONCE_LEN + b"pack body".len() + TAG_LEN);
+        assert_eq!(aes_decrypt(&key, b"aad", &sealed).unwrap(), b"pack body");
+        assert!(aes_decrypt(&[8u8; 32], b"aad", &sealed).is_err());
+        assert!(aes_decrypt(&key, b"other", &sealed).is_err());
+        assert!(aes_decrypt(&key, b"aad", &sealed[..GCM_NONCE_LEN + TAG_LEN - 1]).is_err());
+
+        // Every nonce is fresh, so the same body never seals to the same bytes twice.
+        assert_ne!(aes_encrypt(&key, b"aad", b"pack body"), sealed);
     }
 
     #[test]

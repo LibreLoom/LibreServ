@@ -5,16 +5,12 @@ import { downloadFile, downloadFolder } from "./cloudDownload.js";
 import { loadTree, unlockBackups } from "./cloudUnlock.js";
 import { ZIP_TOO_BIG } from "./zip.js";
 import { saveBlob } from "./download.js";
-import { decrypt, derive, entropyToPhrase, verify } from "@libreloom/ui/lib/cloud/backupCrypto.js";
+import { derive, entropyToPhrase, verify } from "@libreloom/ui/lib/cloud/backupCrypto.js";
 import { findMyPrivateScopes, openPrivateTreeBytes, privateOpenMessage, privateUnwrap } from "@libreloom/ui/lib/cloud/cloudPrivate.js";
-import { NO_KEY, PACK_BODY_AAD, readTreeWith } from "@libreloom/ui/lib/cloud/cloudFormat.js";
+import { NO_KEY, readTreeWith } from "@libreloom/ui/lib/cloud/cloudFormat.js";
 import { openPrivateScope } from "./privateUnlock.js";
 
 vi.mock("./download.js", () => ({ saveBlob: vi.fn() }));
-vi.mock("@libreloom/ui/lib/cloud/backupCrypto.js", async (importOriginal) => {
-  const actual = /** @type {typeof import("@libreloom/ui/lib/cloud/backupCrypto.js")} */ (await importOriginal());
-  return { ...actual, decrypt: vi.fn(actual.decrypt) };
-});
 
 /** A CloudSource over the Rust fixture's records and packs. */
 function fixtureSource() {
@@ -106,23 +102,23 @@ describe("downloadFolder", () => {
     expect(text).not.toContain("etc/passwd");
   });
 
-  it("reads packs in sorted order and keeps the zip in tree order", async () => {
+  it("fetches each pack once and puts every file in the zip", async () => {
     const source = fixtureSource();
     const { backup, version, entries } = await openFixture(source);
     source.getPack.mockClear();
 
     await downloadFolder(source, backup, version, entries, "");
 
+    // A pack feeds every file that lives in it, but is read (and decrypted) only once. Files land in
+    // the archive in whatever order their packs finish, so file managers and unzip do the sorting.
     const packIds = source.getPack.mock.calls.map(([id]) => id);
-    expect(packIds).toEqual([...packIds].sort());
+    expect(new Set(packIds).size).toBe(packIds.length);
     const [blob] = saveBlob.mock.calls[0];
     const text = new TextDecoder("latin1").decode(await bytesOf(blob));
-    const positions = entries.map((e) => text.indexOf(e.path));
-    expect(positions.every((i) => i >= 0)).toBe(true);
-    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+    for (const entry of entries) expect(text).toContain(entry.path);
   });
 
-  it("finishes and clears the pack reader when a later pack download fails", async () => {
+  it("reports a pack that will not load and saves nothing", async () => {
     const source = fixtureSource();
     const { backup, version, entries } = await openFixture(source);
     const first = entries.find((entry) => entry.chunks.length > 0);
@@ -138,19 +134,10 @@ describe("downloadFolder", () => {
       mtime: 0,
       chunks: [{ id: "00".repeat(32), pack: "zzzz", offset: 0, len: 0 }],
     };
-    vi.mocked(decrypt).mockClear();
 
     await expect(downloadFolder(source, backup, version, [first, failed], "")).rejects.toThrow(
       "The backup pack could not be loaded.",
     );
-    const bodyCalls = vi.mocked(decrypt).mock.calls
-      .map(([, aad], index) => (aad === PACK_BODY_AAD ? vi.mocked(decrypt).mock.results[index].value : null))
-      .filter((body) => body instanceof Uint8Array);
-    expect(bodyCalls.length).toBeGreaterThan(0);
-    for (const body of bodyCalls) {
-      expect(Array.from(body)).toEqual(new Array(body.length).fill(0));
-    }
-    expect(source.getPack.mock.calls.map(([id]) => id)).toEqual([first.chunks[0].pack, "zzzz"]);
     expect(saveBlob).not.toHaveBeenCalled();
   });
 });
@@ -248,7 +235,7 @@ describe("private backups", () => {
     const version = backup.versions[0];
     const { sealSecret, scope } = backup.private;
     const treeBytes = await backup.private.source.getPack(version.treePackId);
-    const entries = readTreeWith(
+    const entries = await readTreeWith(
       treeBytes,
       { treePackId: version.treePackId, treeHash: version.treeHash },
       privateUnwrap(sealSecret, fixture.luna_id, scope),

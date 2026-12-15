@@ -1,8 +1,13 @@
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { describe, expect, it } from 'vitest';
 
 import vectors from '../../../../luna/crates/lunad/src/backup/cloud/vectors.json';
 import {
+	aesOpen,
+	aesSeal,
+	aesSealWith,
 	canonical,
 	chunkId,
 	decrypt,
@@ -10,6 +15,7 @@ import {
 	encrypt,
 	encryptWith,
 	entropyToPhrase,
+	hmacSha256Hex,
 	newEntropy,
 	open,
 	packId,
@@ -17,6 +23,7 @@ import {
 	scopeKeysFromSeed,
 	seal,
 	sealWith,
+	sha256Hex,
 	checkPublicKey,
 	SEAL_PUBLIC_LEN,
 	SEAL_SECRET_LEN,
@@ -103,6 +110,41 @@ describe('vectors.json (byte for byte)', () => {
 		const sealed = encryptWith(hex(e.key), hex(e.nonce), hex(e.aad), hex(e.msg));
 		expect(bytesToHex(sealed)).toBe(e.sealed);
 		expect(decrypt(hex(e.key), hex(e.aad), hex(e.sealed))).toEqual(hex(e.msg));
+	});
+
+	it('reproduces the AES-256-GCM vector the pack body and index use', async () => {
+		const a = vectors.aes;
+		const sealed = await aesSealWith(hex(a.key), hex(a.nonce), hex(a.aad), hex(a.msg));
+		expect(bytesToHex(sealed)).toBe(a.sealed);
+		expect(await aesOpen(hex(a.key), hex(a.aad), hex(a.sealed))).toEqual(hex(a.msg));
+		expect(await sha256Hex(hex(a.msg))).toBe(bytesToHex(sha256(hex(a.msg))));
+		expect(await hmacSha256Hex(hex(a.key), hex(a.msg))).toBe(bytesToHex(hmac(sha256, hex(a.key), hex(a.msg))));
+	});
+});
+
+describe('AES-256-GCM, the bulk cipher', () => {
+	it('round trips and rejects a wrong key, a wrong aad, tampering and a short blob', async () => {
+		const key = new Uint8Array(32).fill(7);
+		const aad = utf8ToBytes('pack-aad');
+		const msg = utf8ToBytes('a pack body, in full');
+		const sealed = await aesSeal(key, aad, msg);
+		expect(await aesOpen(key, aad, sealed)).toEqual(msg);
+
+		await expect(aesOpen(new Uint8Array(32).fill(8), aad, sealed)).rejects.toThrow(/could not be opened/);
+		await expect(aesOpen(key, utf8ToBytes('other'), sealed)).rejects.toThrow(/could not be opened/);
+		const tampered = sealed.slice();
+		tampered[tampered.length - 1] ^= 1;
+		await expect(aesOpen(key, aad, tampered)).rejects.toThrow(/could not be opened/);
+		await expect(aesOpen(key, aad, sealed.slice(0, 20))).rejects.toThrow('This encrypted data is too short to be valid.');
+	});
+
+	it('uses a fresh nonce every time, so the same body never seals alike', async () => {
+		const key = new Uint8Array(32).fill(7);
+		const msg = utf8ToBytes('the same bytes twice');
+		const a = await aesSeal(key, utf8ToBytes('aad'), msg);
+		const b = await aesSeal(key, utf8ToBytes('aad'), msg);
+		expect(bytesToHex(a)).not.toBe(bytesToHex(b));
+		expect(a.slice(0, 12)).not.toEqual(b.slice(0, 12));
 	});
 });
 
