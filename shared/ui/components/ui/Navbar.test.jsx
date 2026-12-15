@@ -162,4 +162,36 @@ describe("Navbar press", () => {
     expect(link.className).toMatch(/\bm-press\b/);
     expect(link.className).toMatch(/\bm-state\b/);
   });
+
+  it("gives user menu triggers and items a pointer cursor and hover feedback", async () => {
+    render(
+      <MemoryRouter>
+        <Navbar
+          brand="Test"
+          items={[{ to: "/", icon: Home, label: "Home", end: true }]}
+          menuItems={[{ to: "/settings#security", icon: Home, label: "You" }]}
+          user={{ username: "admin", role: "admin" }}
+          onLogout={() => {}}
+          storageKey="lunaHamburgerPosition"
+          editorKey="lunaEditor"
+        />
+      </MemoryRouter>
+    );
+
+    const triggers = screen.getAllByRole("button", { name: "User menu" });
+    for (const trigger of triggers) {
+      expect(trigger.className).toContain("cursor-pointer");
+    }
+
+    fireEvent.click(triggers.at(-1));
+    const items = await screen.findAllByRole("menuitem");
+    expect(items).toHaveLength(2);
+    for (const item of items) {
+      expect(item.className).toContain("cursor-pointer");
+      expect(item.className).toContain("hover:bg-primary");
+      expect(item.className).toContain("hover:text-secondary");
+      expect(item.className).toContain("focus-visible:bg-primary");
+      expect(item.className).toContain("focus-visible:text-secondary");
+    }
+  });
 });
