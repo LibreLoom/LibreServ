@@ -15,6 +15,8 @@ import {
  * height, so their overshoot curve never actually overshoots. This hook owns
  * an explicit pixel height on the clip, observes the inner content, and runs
  * the default spatial spring (about 1.5% overshoot) through Web Animations.
+ * A height hitting zero cannot go negative, so a collapsing panel reflects
+ * its arrival velocity into a small spring rebound before settling closed.
  * An interrupted toggle continues from the current height and velocity.
  *
  * First paint is still: mount pins the initial open/closed height without an
@@ -74,7 +76,7 @@ export function useSpringExpand(open, options = {}) {
         outer,
         { height: { from, to, velocity } },
         spring,
-        { minValue: 0 },
+        { minValue: 0, bounce: 1 },
       );
       if (!controller) return;
       controllerRef.current = controller;

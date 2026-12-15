@@ -141,6 +141,7 @@ function formatPx(value) {
  *   baseMs?: number,
  *   maxMs?: number,
  *   minValue?: number,
+ *   bounce?: number,
  *   format?: (value: number, property: string) => string,
  * }} [options]
  */
@@ -150,11 +151,25 @@ export function springKeyframes(spring, tracks, options = {}) {
     baseMs,
     maxMs,
     minValue,
+    bounce = 0,
     format = (value) => formatPx(value),
   } = options;
   const durationMs = springDurationMs(spring, tracks, { baseMs, maxMs });
   const steps = Math.max(1, Math.ceil((durationMs * fps) / 1000));
   const entries = Object.entries(tracks);
+  /** @type {Record<string, { startMs: number, track: SpringTrack }[]>} */
+  const bounced = {};
+  if (minValue != null && bounce > 0) {
+    for (const [property, track] of entries) {
+      bounced[property] = buildBounceSegments(
+        spring,
+        track,
+        minValue,
+        bounce,
+        Math.max(durationMs, maxMs ?? 0) / 1000,
+      );
+    }
+  }
   const frames = [];
 
   for (let i = 0; i <= steps; i += 1) {
@@ -163,12 +178,15 @@ export function springKeyframes(spring, tracks, options = {}) {
     /** @type {Record<string, any>} */
     const frame = { offset };
     for (const [property, track] of entries) {
+      const segments = bounced[property];
       const sampled =
         i === 0
           ? track.from
           : i === steps
             ? track.to
-            : springStateAt(spring, track, seconds).value;
+            : segments
+              ? sampleSegments(spring, segments, seconds)
+              : springStateAt(spring, track, seconds).value;
       const value =
         minValue != null ? Math.max(minValue, sampled) : sampled;
       frame[property] = format(value, property);
@@ -177,6 +195,100 @@ export function springKeyframes(spring, tracks, options = {}) {
   }
 
   return { frames, durationMs };
+}
+
+/** @typedef {{ startMs: number, track: SpringTrack }} SpringSegment */
+
+/**
+ * Find the next time a spring reaches `floor` while moving down, after being
+ * above it. Returns the collision time and downward velocity.
+ *
+ * @param {SpringSpec} spring
+ * @param {SpringTrack} track
+ * @param {number} floor
+ * @param {number} maxSeconds
+ */
+function findFloorHit(spring, track, floor, maxSeconds) {
+  const step = 1 / 480;
+  let previousTime = 0;
+  let above = springStateAt(spring, track, 0).value > floor + 1e-6;
+  for (let time = step; time <= maxSeconds; time += step) {
+    const value = springStateAt(spring, track, time).value;
+    if (value > floor + 1e-6) above = true;
+    if (above && value <= floor) {
+      let lo = previousTime;
+      let hi = time;
+      for (let iteration = 0; iteration < 20; iteration += 1) {
+        const mid = (lo + hi) / 2;
+        if (springStateAt(spring, track, mid).value > floor) lo = mid;
+        else hi = mid;
+      }
+      return { time: hi, velocity: springStateAt(spring, track, hi).velocity };
+    }
+    previousTime = time;
+  }
+  return null;
+}
+
+/**
+ * Split a spring track into segments when it hits a floor. A visible bounce
+ * reflects the collision velocity (scaled by restitution) and continues on
+ * the same spring toward the target; a bounce too small to see is absorbed
+ * and the spring settles from the floor.
+ *
+ * @param {SpringSpec} spring
+ * @param {SpringTrack} track
+ * @param {number} floor
+ * @param {number} restitution
+ * @param {number} maxSeconds
+ * @returns {SpringSegment[]}
+ */
+function buildBounceSegments(spring, track, floor, restitution, maxSeconds) {
+  /** @type {SpringSegment[]} */
+  const segments = [{ startMs: 0, track }];
+  const omega = Math.sqrt(Math.max(spring.stiffness, 1e-6));
+  let currentStart = 0;
+  let currentTrack = track;
+
+  for (let count = 0; count < 4; count += 1) {
+    const remaining = maxSeconds - currentStart;
+    if (remaining <= 0) break;
+    const hit = findFloorHit(spring, currentTrack, floor, remaining);
+    if (!hit) break;
+    const hitMs = (currentStart + hit.time) * 1000;
+    const reflected = -hit.velocity * restitution;
+    if (!(reflected > 0) || reflected / omega < 0.5) {
+      segments.push({
+        startMs: hitMs,
+        track: { from: floor, to: track.to, velocity: 0 },
+      });
+      break;
+    }
+    currentStart += hit.time;
+    currentTrack = { from: floor, to: track.to, velocity: reflected };
+    segments.push({ startMs: hitMs, track: currentTrack });
+  }
+  return segments;
+}
+
+/**
+ * @param {SpringSpec} spring
+ * @param {SpringSegment[]} segments
+ * @param {number} seconds
+ */
+function sampleSegments(spring, segments, seconds) {
+  let segment = segments[0];
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    if (seconds * 1000 >= segments[index].startMs - 1e-6) {
+      segment = segments[index];
+      break;
+    }
+  }
+  return springStateAt(
+    spring,
+    segment.track,
+    Math.max(0, seconds - segment.startMs / 1000),
+  ).value;
 }
 
 /**

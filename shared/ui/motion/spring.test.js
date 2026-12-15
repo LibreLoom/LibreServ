@@ -67,6 +67,22 @@ describe("M3 Expressive springs", () => {
     }
   });
 
+  it("reflects a collapse off zero into a small spring rebound", () => {
+    const { frames } = springKeyframes(
+      M3_SPRING.spatialDefault,
+      { height: { from: 100, to: 0, velocity: 0 } },
+      { minValue: 0, bounce: 1 },
+    );
+    const heights = frames.map((frame) => parseFloat(frame.height));
+    expect(Math.min(...heights)).toBeGreaterThanOrEqual(0);
+    expect(heights.at(-1)).toBe(0);
+    const dip = heights.findIndex((height, index) => index > 0 && height < 1);
+    expect(dip).toBeGreaterThan(0);
+    // The hidden negative lobe of the spring is reflected into a visible
+    // reopen of roughly the same magnitude as the expansion overshoot.
+    expect(Math.max(...heights.slice(dip + 1))).toBeGreaterThan(1);
+  });
+
   it("snapshots a controller mid-flight and clamps a finished one to the target", () => {
     const spring = M3_SPRING.resize;
     const controller = {

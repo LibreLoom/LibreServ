@@ -1684,18 +1684,17 @@ describe("FileBrowser folder chrome auto-split", () => {
 });
 
 describe("FileBrowser inline states", () => {
-  it("sizes the listing card with its content instead of a height glide", async () => {
+  it("rides the shared card height glide, so the listing resizes smoothly", async () => {
     stubListing({ "": [{ name: "alpha.txt", kind: "file" }] });
     const { container } = renderBrowser({ multiSelect: false });
     expect(await screen.findByText("alpha.txt")).toBeInTheDocument();
     const header = /** @type {HTMLElement} */ (container.querySelector('[data-slot="file-browser-column-header"]'));
-    // Cards are static by default: no card-clip wrapper, and the surface clips
-    // its rows at the rounded corners on its own.
-    const card = /** @type {HTMLElement | null} */ (header.closest('[data-slot="card"]'));
-    expect(card).toBeTruthy();
-    expect(card).toHaveClass("overflow-hidden");
-    expect(header.closest('[data-slot="card-clip"]')).toBeNull();
-    expect(card?.contains(header)).toBe(true);
+    // The animated Card path: a card-clip wraps the card surface so a folder
+    // change springs the listing height instead of snapping.
+    const clip = /** @type {HTMLElement | null} */ (header.closest('[data-slot="card-clip"]'));
+    expect(clip).toBeTruthy();
+    expect(clip).toHaveClass("overflow-hidden");
+    expect(clip?.querySelector('[data-slot="card"]')?.contains(header)).toBe(true);
   });
 
   it("renders the empty state inside the list card, not a card of its own", async () => {

@@ -79,7 +79,7 @@ describe("useSpringExpand", () => {
     expect(getByTestId("outer").style.height).toBe("100px");
   });
 
-  it("closes to zero without producing a negative height frame", () => {
+  it("closes to zero with a spring rebound and no negative height frames", () => {
     const played = stubAnimate();
     const { getByTestId, rerender } = render(<Probe open innerHeight={100} />);
     expect(getByTestId("outer").style.height).toBe("");
@@ -89,6 +89,8 @@ describe("useSpringExpand", () => {
     expect(played).toHaveLength(1);
     const heights = played[0].frames.map((frame) => parseFloat(frame.height));
     expect(Math.min(...heights)).toBeGreaterThanOrEqual(0);
+    const dip = heights.findIndex((height, index) => index > 0 && height < 1);
+    expect(Math.max(...heights.slice(dip + 1))).toBeGreaterThan(1);
     expect(played[0].frames[0]).toMatchObject({ offset: 0, height: "100px" });
     expect(played[0].frames.at(-1)).toMatchObject({ offset: 1, height: "0px" });
     expect(getByTestId("outer").style.height).toBe("0px");
