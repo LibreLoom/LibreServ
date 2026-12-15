@@ -154,12 +154,10 @@ Code and tests:
 - `cargo test -p lunad --lib system::system_health`: 33 passed.
 - `npx vitest run .../UpdateSourceCard.test.jsx .../SystemUpdatesCard.test.jsx`:
   15 passed.
+- `npx vitest run src/lib/healthChecks.test.js`: 4 passed.
 - `sh luna/os/rootfs_test.sh` and `sh luna/os/ab_update_rehearsal_test.sh`: ok.
-- `./ci check -r`: 12 passed, 1 failed. The failure is
-  `luna-connect-web-typecheck` in the existing uncommitted working-tree changes
-  (`luna/connect/web/src/lib/zip.js`, `backupWorker.js`, `test/setup.js`, and
-  `shared/ui/lib/cloud/*`), not in the files changed here. Luna web typecheck,
-  ESLint, colour scan and motion scan passed.
+- `./ci check -r`: 13 passed, 0 failed. Luna web typecheck, ESLint, colour
+  scan, motion scan and the Connect web typecheck passed.
 
 Not run: the full `./ci run -p luna` gate, the QEMU e2e update/rollback stages,
 and a physical update. Those are required before a release that contains these
