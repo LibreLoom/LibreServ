@@ -95,6 +95,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Detail chrome | Enter a date, place, album or filter | `m-late` |
 | Timeline day | Collapse / expand | `m-expand` |
 | Timeline results | First page arrives | `m-late` on the results wrapper |
+| Photo tile | Press and hold | `m-press-photo`, deeper with hold time, 90% cap |
 | Thumbnail image | Load | `m-fade` on the image |
 | Selection badge | Select / deselect | `m-check` with `data-checked` |
 | Toolbar | Search widens, Select appears | `m-flex-resize`, `m-slide` |

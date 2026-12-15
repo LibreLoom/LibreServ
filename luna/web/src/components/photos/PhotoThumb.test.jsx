@@ -39,10 +39,10 @@ describe("PhotoThumb focus", () => {
 });
 
 describe("PhotoThumb press", () => {
-  it("presses like every other button", () => {
+  it("sinks deeper the longer it is held, and fades the image in", () => {
     const { button } = renderThumb({ thumb: "blob:test" });
-    // The shared press recipe: 95% while held, and the image fades in.
-    expect(button.className).toMatch(/m-press/);
+    // Hold-responsive press recipe: keyframed to a 90% cap, then springs back.
+    expect(button.className).toMatch(/\bm-press-photo\b/);
     expect(button.querySelector("img")?.className).toMatch(/m-fade/);
   });
 });

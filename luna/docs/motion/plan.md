@@ -83,6 +83,8 @@ that time an unmount or a Web Animation. Keep them in step.
 
 - `m-state`, `m-state-slow`: colour only.
 - `m-press`, `m-press-row`, `m-press-card`: shrink in place.
+- `m-press-photo`: a photo tile that keeps shrinking as it is held. The depth
+  is the length of the hold, capped at 90%, and the release springs back.
 - `m-indicator`, `m-indicator-fit`, `m-switch-thumb`: direct manipulation.
   `m-indicator` slides a fixed share of a segmented control's track;
   `m-indicator-fit` moves and resizes the same pill when the segments are as

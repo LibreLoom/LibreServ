@@ -215,7 +215,7 @@ function PhotoThumb({
     onOpen?.(photo);
   }
 
-  // Same press as every control: m-press shrinks the cell where it sits.
+  // A photo sinks deeper the longer it is held, capped at 90% (m-press-photo).
   return (
     <button
       type="button"
@@ -246,7 +246,7 @@ function PhotoThumb({
       // The mode is not a prop, so a selected cell announces itself; an
       // unselected one is a plain button in both modes.
       aria-pressed={selected || undefined}
-      className={`group relative block w-full aspect-square overflow-hidden surface-secondary m-press hover:opacity-95 outline-none no-focus-outline focus-visible:ring-2 focus-visible:ring-accent ${
+      className={`group relative block w-full aspect-square overflow-hidden surface-secondary m-press-photo hover:opacity-95 outline-none no-focus-outline focus-visible:ring-2 focus-visible:ring-accent ${
  selected ? "ring-2 ring-accent" : ""
  }`}
       aria-label={[photo.name, photo.private && "private", photo.favorited && "favorite"].filter(Boolean).join(", ")}

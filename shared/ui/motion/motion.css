@@ -143,6 +143,19 @@
     scale: 0.97;
   }
 
+  /* A large photo tile sinks for as long as it is held. The press-in is one
+     long eased transition to the cap, so its depth is the length of the hold:
+     a tap barely gives, a long press reaches 90% and stays there.
+     The release is the ordinary short press transition, so letting go springs
+     the tile back from wherever the hold had reached. */
+  .m-press-photo {
+    transition: scale var(--m3-duration-press) var(--m3-easing-expressive-fast-effects);
+  }
+  .m-press-photo:active {
+    scale: 0.9;
+    transition: scale var(--m3-duration-direct) var(--m3-easing-standard-decelerate);
+  }
+
   /* ---------------------------------------------------------------------
      Direct manipulation
      The only place a spatial spring is allowed. The overshoot is M3's, not
@@ -847,6 +860,7 @@
   .m-press,
   .m-press-row,
   .m-press-card,
+  .m-press-photo,
   .m-indicator,
   .m-indicator-fit,
   .m-switch-thumb,
