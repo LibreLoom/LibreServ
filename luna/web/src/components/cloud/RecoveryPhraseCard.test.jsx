@@ -489,14 +489,14 @@ describe("RecoveryPhraseCard, resealing", () => {
   it("says backups are updating while status reports resealing", async () => {
     routePhraseApi({ status: { ...SET_STATUS, resealing: true } });
     renderCard();
-    expect(await screen.findByText("Updating your cloud backups to the new phrase…")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Updating cloud backups" })).toBeInTheDocument();
   });
 
   it("does not show the line when resealing is false", async () => {
     routePhraseApi({ status: { ...SET_STATUS, resealing: false } });
     renderCard();
     await screen.findByText("Ready");
-    expect(screen.queryByText("Updating your cloud backups to the new phrase…")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Updating cloud backups" })).toBeNull();
   });
 
   it("polls status while resealing and stops once it is false", async () => {
@@ -505,11 +505,11 @@ describe("RecoveryPhraseCard, resealing", () => {
       let resealing = true;
       const api = routePhraseApi({ status: () => [200, { ...SET_STATUS, resealing }] });
       renderCard();
-      expect(await screen.findByText("Updating your cloud backups to the new phrase…")).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "Updating cloud backups" })).toBeInTheDocument();
 
       resealing = false;
       await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-      await waitFor(() => expect(screen.queryByText("Updating your cloud backups to the new phrase…")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("heading", { name: "Updating cloud backups" })).toBeNull());
 
       const gets = () => api.calls.filter((c) => c.key === "GET /api/v1/cloud/phrase").length;
       const settled = gets();
