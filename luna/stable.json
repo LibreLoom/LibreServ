@@ -2,21 +2,21 @@
   "format": 1,
   "unit": "luna",
   "channel": "stable",
-  "version": "0.0.18",
-  "published": "2026-12-14T08:51:04Z",
-  "seq": 5,
-  "prev": "6dbad6015146c3841601f5a3ef17f05f3e7dd0bcf0956f6e45f088628b3abac6",
-  "notes": "- fix(luna): compare the Microsoft sign-in address case-insensitively\n- fix(luna): retry a mail sign-in the server refuses as temporary\n- feat(luna-web): list email results under their own heading, after files\n- fix(luna): slide a page on the multiselector's spring\n- fix(luna-web): keep mailbak views steady while their data loads\n- feat(luna): load a message's web images when the reader asks\n- fix(luna-web): keep the people list while a new sort loads\n- fix(luna-web): give a person one flat card, not stacked inverted panels\n- fix(luna): keep mail rankings on screen while a new order loads\n- feat(luna-web): search and room to breathe in the merge people dialog\n- fix(luna): drop the subscriptions header explainer\n- fix(luna): read the mail sender as a mono link, not a ghost button\n- feat(luna-web): order the New menu by weekly use, then name\n- feat(mailbak): slide between Conversations and the flat list\n- feat(mailbak): fold the schedule picker into one layered pill\n- feat(luna): make the email backup view tabs one multiselector\n- feat(mailbak): put the settings tables on their own inset cards\n- fix(luna-web): put the mail backup summary in a card\n- docs(audit): record the applied device-token fixes\n- fix(luna): clean up quick-start tokens and desktop access-token naming\n- fix(luna-web): make the device token control safe and reachable\n- fix(mailbak): say when the Microsoft account is not the backup's\n- fix(mailbak): test a Microsoft setup with the token its sign-in saved\n- feat(mailbak): show a loading card while the address check runs\n- fix(luna): give the Microsoft device-code step a real button for the sign-in page\n- …and 9 more changes\n",
+  "version": "0.0.19",
+  "published": "2026-12-15T06:56:20Z",
+  "seq": 6,
+  "prev": "1727d6d0d2e43341053e31af78bc6b2b2b1e4076481b35a4142f2654a9e40bce",
+  "notes": "- fix(luna): snap the Places draw pill to M3 keyframes\n- fix(luna): run the Places draw pill on M3 Expressive springs\n- fix(ui): melt palette changes on the root and keep the scheme veil\n- feat(luna): add an animations toggle in Appearance settings\n- fix(luna): use M3 Expressive springs on the photo selection bar\n- fix(ui): bounce card collapse and restore file listing glide\n- fix(ui): tighten Luna web motion vocabulary\n- fix(luna): enlarge drive status icons for legibility\n- fix(luna): spring the palette chips without per-frame restyles\n- feat(ui): let card expansion overshoot on the M3 Expressive spring\n- fix(luna): add state icons to drive status pills\n- fix(luna): match the Places map card in its placeholder and loading state\n- fix(luna): smooth out the appearance palette motion\n- fix(ui): run button and card resizes on M3 Expressive springs\n- fix(ui): draw server paths with PathTrail and use the pill disclosure\n- feat(luna): put appearance palette motion on M3 Expressive springs\n- fix(luna): make settings deep-link focus a transient intent\n- fix(luna): label saved-token error action Change device token\n- fix(luna): allow reading the running OS slot when preparing the boot menu\n- fix(luna): give the Luna Connect pairing card a clearer structure\n- fix(luna): use a blanket connection term in the paused backup row\n- fix(luna): keep color swatches visible on a matching panel\n- fix(luna): lead the paused backup row with the token failure\n- fix(luna): name the failing device token in the paused backup row\n- fix(luna): show paused cloud backups as a Needs you row\n- fix(luna): style the paused cloud backup notice as an alert\n- chore(web): upgrade TypeScript to 7.0.2\n- fix(ui): switch colours fade with the handle travel\n- feat(ui): segmented pills and switches swell while pressed\n- perf(luna): decrypt cloud backups on hardware, off the main thread\n- feat(ui): align motion with M3 Expressive springs\n- docs(luna): record the clean update-systems static check\n- fix(luna): drop the duplicate name value and dialog Cancel buttons\n- fix(luna-web): name the installed-system check in System check\n- fix(luna-web): compare the built-in update key without whitespace\n- fix(luna): make update installs observable and recoverable\n- feat(luna): show name and password as settings rows, change them in dialogs\n- feat(luna): give labeled buttons consistent icons\n- docs(ui): name the motion target as M3 Expressive\n- fix(luna): give the profile card's blocks a section structure\n- fix(luna): give the profile card's blocks a section structure\n- Revert \"fix(ui): press feedback eases from rest instead of jumping\"\n- fix(ui): press feedback eases from rest instead of jumping\n- fix(luna): the device token note reads on the dialog surface\n- feat(ui): photo tile press deepens with hold time\n- feat(luna): cut the phrase question down to icon-led facts\n- fix(luna): show truthful backing up state on backup cards\n- feat(ui): add copy-to-check icons and in-field copy button\n- fix(ui): resize cards in real time by default\n- feat(luna): structure recovery phrase update progress panel\n- fix(luna): address feedback emails\n- feat(luna-web): let What's new expand hidden release changes\n- fix(luna-web): use PathTrail for Settings -\u003e Security in Luna apps card\n- fix(luna,sol): drop the \"Signed in.\" toast after sign-in\n",
   "parts": [
     {
       "name": "os",
       "os": "linux",
       "arch": "amd64",
       "file": "luna-os-x86_64.img.zst",
-      "size": 625763836,
-      "sha256": "5c9ec2cc1891048d468014c59b97ef72ef030f0691a5ae2c3a6f2bf0c63cd5e0",
+      "size": 625627652,
+      "sha256": "c5c8e4789fe8f445d42c5df434af7afe62a4be8d4d0d5ecc7fce3e092fce83ff",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.18/luna-os-x86_64.img.zst"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.19/luna-os-x86_64.img.zst"
       ]
     },
     {
@@ -24,10 +24,10 @@
       "os": "linux",
       "arch": "amd64",
       "file": "luna-rapidinstall-x86_64.iso.xz",
-      "size": 876024708,
-      "sha256": "ea083f2db5ba472826be546162de5ff2f903c50993eea50a07c81287ebc6481e",
+      "size": 875879616,
+      "sha256": "6e00438c934c3f3b8160579689b2262ce66def6f87441a1fa2bc5a422479caa5",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.18/luna-rapidinstall-x86_64.iso.xz"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.19/luna-rapidinstall-x86_64.iso.xz"
       ]
     }
   ],
