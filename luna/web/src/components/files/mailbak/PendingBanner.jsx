@@ -1,6 +1,7 @@
-import { Trash2 } from "lucide-react";
+import { Trash2, Undo2 } from "lucide-react";
 import Callout from "@libreloom/ui/components/common/Callout.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
  * The staged-delete banner above a list. The frame's Save is the commit, so
@@ -27,6 +28,7 @@ export default function PendingBanner({ count = 0, onUndo, label }) {
       surface="primary"
       action={onUndo ? (
         <Button size="sm" variant="outline" surface="primary" onClick={onUndo}>
+          <Undo2 size={ICON_SIZE.sm} aria-hidden="true" />
           Undo
         </Button>
       ) : undefined}

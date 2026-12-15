@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import { ChevronRight, Clock, Cloud, History, KeyRound, Link2, RefreshCw, Shield, TriangleAlert } from "lucide-react";
+import { ArrowRight, ChevronRight, Clock, Cloud, History, KeyRound, Link2, RefreshCw, Shield, TriangleAlert } from "lucide-react";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
@@ -320,6 +320,7 @@ export default function PhraseReplaceFlow({
           <div className="flex justify-end">
             <Button type="submit" variant="primary" size="sm" loading={proving} disabled={proving || busy || !password}>
               Continue
+              <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" />
             </Button>
           </div>
         </form>

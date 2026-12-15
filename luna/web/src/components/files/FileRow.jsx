@@ -12,6 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import RowActionMenu from "@libreloom/ui/components/ui/RowActionMenu.jsx";
@@ -273,6 +274,7 @@ function FileRow({
             aria-label={share.aria}
             onClick={share.run}
           >
+            <Share size={ICON_SIZE.sm} aria-hidden="true" />
             {share.label}
           </Button>
         ) : null}

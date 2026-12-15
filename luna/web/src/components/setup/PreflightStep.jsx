@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import PropTypes from "prop-types";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, RefreshCw } from "lucide-react";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
@@ -16,6 +16,7 @@ import {
   displayLabel,
   statusRank,
 } from "../../lib/healthChecks.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const LOAD_ERRORS = {
   reach: "Make sure this device can still reach Luna, then select Re-run checks.",
@@ -359,6 +360,7 @@ export default function PreflightStep({ onPass, advancing = false }) {
             disabled={advancing}
             className="py-3.5 font-mono m-late"
           >
+            <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Re-run checks
           </Button>
         )}

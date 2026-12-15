@@ -1,5 +1,5 @@
 import { Fragment } from "react";
-import { Info, TriangleAlert } from "lucide-react";
+import { Info, TriangleAlert, X } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -73,6 +73,7 @@ export default function NoticesCard({ notices, onDismiss }) {
                         surface="primary"
                         onClick={() => onDismiss?.(notice)}
                       >
+                        <X size={ICON_SIZE.sm} aria-hidden="true" />
                         Dismiss
                       </Button>
                     </div>

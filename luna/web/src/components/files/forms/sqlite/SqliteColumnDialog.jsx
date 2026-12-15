@@ -16,6 +16,8 @@ import ModalCard, {
 } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import { COLUMN_TYPES, cleanColumnName } from "./sqliteSql.js";
+import { Pencil, Plus, X } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /** Plain-language names for the SQL types people actually pick. */
 const TYPE_LABELS = {
@@ -169,6 +171,9 @@ export default function SqliteColumnDialog({
 
         <div className="mt-4 flex flex-wrap gap-3">
           <Button variant="primary" type="submit" loading={busy}>
+            {mode === "rename"
+              ? <Pencil size={ICON_SIZE.sm} aria-hidden="true" />
+              : <Plus size={ICON_SIZE.sm} aria-hidden="true" />}
             {mode === "rename" ? "Rename column" : "Add column"}
           </Button>
           <Button
@@ -177,6 +182,7 @@ export default function SqliteColumnDialog({
             onClick={close}
             disabled={busy}
           >
+            <X size={ICON_SIZE.sm} aria-hidden="true" />
             Cancel
           </Button>
         </div>

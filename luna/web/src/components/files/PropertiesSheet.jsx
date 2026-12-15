@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Archive,
   BookOpen,
+  Box,
   CalendarPlus,
   Clock,
   Contact,
@@ -8,7 +10,6 @@ import {
   Eye,
   EyeOff,
   File as FileIcon,
-  Box,
   FileArchive,
   FileAudio,
   FileQuestion,
@@ -18,15 +19,15 @@ import {
   Folder,
   FolderTree,
   HardDrive,
-  Archive,
   Image,
+  Images,
   Info,
   Link2,
   Mail,
   Map,
   NotebookPen,
-  Images,
   Pencil,
+  RefreshCw,
   Search,
   SearchX,
   Shapes,
@@ -495,6 +496,7 @@ function FilePropertiesSheet({
             {apiErrorMessage(stat.error, "Couldn't load the details. Try again.")}
           </PageNotice>
           <Button variant="outline" surface="secondary" size="sm" onClick={() => stat.refetch()}>
+            <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Try again
           </Button>
         </>

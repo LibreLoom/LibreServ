@@ -2,7 +2,7 @@ import { memo, useCallback, useDeferredValue, useMemo, useRef, useState } from "
 import { MotionConfig } from "motion/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
-import { File as FileIcon, Folder, Image as ImageIcon, Search } from "lucide-react";
+import { ArrowRight, File as FileIcon, Folder, Image as ImageIcon, LogOut, Search, Settings2 } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
@@ -32,6 +32,7 @@ import {
 } from "../lib/access.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import usePageTitle from "../hooks/usePageTitle.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 
 function SubjectIcon({ kind, isFile }) {
@@ -84,11 +85,12 @@ const WithMeActions = memo(function WithMeActions({ row, onManage, onLeave }) {
     <span className="flex items-center justify-end gap-2">
       {row.exists !== false && opensAlbumSharing(row) ? (
         <Button size="sm" variant="primary" onClick={() => onManage(shareSubjectFromRow(row))}>
+          <Share size={ICON_SIZE.sm} aria-hidden="true" />
           Share
         </Button>
       ) : row.exists !== false ? (
         <Button size="sm" variant="primary" asChild>
-          <Link to={sharedItemHref(row)}>{sharedItemAction(row)}</Link>
+          <Link to={sharedItemHref(row)}>{sharedItemAction(row)} <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /></Link>
         </Button>
       ) : (
         <span className="text-primary text-xs">Unavailable</span>
@@ -99,6 +101,7 @@ const WithMeActions = memo(function WithMeActions({ row, onManage, onLeave }) {
         surface="secondary"
         onClick={() => onLeave(row)}
       >
+        <LogOut size={ICON_SIZE.sm} aria-hidden="true" />
         Leave
       </Button>
     </span>
@@ -149,6 +152,7 @@ const ManageShared = memo(function ManageShared({ item, onManage }) {
         surface="secondary"
         onClick={() => onManage(shareSubjectFromRow(item))}
       >
+        <Settings2 size={ICON_SIZE.sm} aria-hidden="true" />
         Manage
       </Button>
     </span>

@@ -6,6 +6,8 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import { getJson } from "../../lib/api.js";
 import { encodePairing } from "../../lib/pairing.js";
+import { Check } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
  * QR for the just-created access token. Black-on-white on purpose — scanners
@@ -84,7 +86,7 @@ export default function PairingQrModal({ open, token, onClose }) {
             scans it can reach your files on Luna.
           </p>
           <div className="flex justify-end">
-            <Button onClick={close}>Done</Button>
+            <Button onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Done</Button>
           </div>
         </div>
       )}

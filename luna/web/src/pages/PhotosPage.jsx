@@ -5,10 +5,17 @@ import { useReducedMotion } from "motion/react";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  ArrowRight,
+  Crop,
+  FolderPlus,
   Image as ImageIcon,
+  Images,
+  ListChecks,
   Pencil,
-  Plus,
   PlugZap,
+  Plus,
+  RefreshCw,
+  Save,
   Sparkles,
   Trash2,
   X,
@@ -79,6 +86,7 @@ import {
   postJson,
   putJson,
 } from "../lib/api";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /** @typedef {import("../components/photos/PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
@@ -1817,7 +1825,7 @@ export default function PhotosPage() {
           action={
             isAdmin ? (
               <Button variant="primary" asChild>
-                <Link to="/files">Go to Files</Link>
+                <Link to="/files">Go to Files <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /></Link>
               </Button>
             ) : undefined
           }
@@ -1910,6 +1918,7 @@ export default function PhotosPage() {
                 setFilters({ ...EMPTY_FILTERS });
               }}
             >
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Clear filters
             </Button>
           </div>
@@ -1994,6 +2003,7 @@ export default function PhotosPage() {
                   setNewAlbumOpen(true);
                 }}
               >
+                <FolderPlus size={ICON_SIZE.sm} aria-hidden="true" />
                 Save as album
               </Button>
             )}
@@ -2007,6 +2017,7 @@ export default function PhotosPage() {
                   setFiltersOpen(true);
                 }}
               >
+                <Crop size={ICON_SIZE.sm} aria-hidden="true" />
                 Draw a custom area…
               </Button>
             )}
@@ -2115,6 +2126,7 @@ export default function PhotosPage() {
               loading={rescan.isPending}
               onClick={() => rescan.mutate()}
             >
+              <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
               Rescan drives
             </Button>
           }
@@ -2128,6 +2140,7 @@ export default function PhotosPage() {
           description="Someone shared albums with you. Open Albums to see them."
           action={
             <Button variant="primary" onClick={() => handleSegmentChange("albums")}>
+              <Images size={ICON_SIZE.sm} aria-hidden="true" />
               Open albums
             </Button>
           }
@@ -2147,6 +2160,7 @@ export default function PhotosPage() {
                   setFilters({ ...EMPTY_FILTERS });
                 }}
               >
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
                 Clear filters
               </Button>
               <Button
@@ -2155,6 +2169,7 @@ export default function PhotosPage() {
                   replaceSearch("");
                 }}
               >
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
                 Clear search
               </Button>
             </div>
@@ -2316,6 +2331,7 @@ export default function PhotosPage() {
                 setFilters({ ...EMPTY_FILTERS });
               }}
             >
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Clear filters
             </Button>
           }
@@ -2370,6 +2386,7 @@ export default function PhotosPage() {
                   surface="primary"
                   onClick={() => selection.selectItems(group.items || [])}
                 >
+                  <ListChecks size={ICON_SIZE.sm} aria-hidden="true" />
                   Select group
                 </Button>
               </div>
@@ -2573,9 +2590,11 @@ export default function PhotosPage() {
               <ModalErrorNotice error={albumError} />
               <div className="flex gap-2">
                 <Button type="submit" loading={createAlbum.isPending}>
+                  <Plus size={ICON_SIZE.sm} aria-hidden="true" />
                   Create
                 </Button>
                 <Button type="button" variant="outline" onClick={close}>
+                  <X size={ICON_SIZE.sm} aria-hidden="true" />
                   Cancel
                 </Button>
               </div>
@@ -2609,9 +2628,11 @@ export default function PhotosPage() {
               <ModalErrorNotice error={error} />
               <div className="flex gap-2">
                 <Button type="submit" loading={renameAlbumMut.isPending}>
+                  <Save size={ICON_SIZE.sm} aria-hidden="true" />
                   Save
                 </Button>
                 <Button type="button" variant="outline" onClick={close}>
+                  <X size={ICON_SIZE.sm} aria-hidden="true" />
                   Cancel
                 </Button>
               </div>
@@ -2806,6 +2827,7 @@ function AlbumsPanel({
           description="Create an album to group photos, or share one so others can add pictures too."
           action={
             <Button variant="primary" onClick={onCreate}>
+              <Plus size={ICON_SIZE.sm} aria-hidden="true" />
               New album
             </Button>
           }
@@ -2856,7 +2878,7 @@ function AlbumsPanel({
                   aria-label={`Share album ${album.name}`}
                   onClick={() => onShare(album)}
                 >
-                  <Share size={14} /> Share
+                    <Share size={14} /> Share
                 </Button>
                 {manage && (
                   <>

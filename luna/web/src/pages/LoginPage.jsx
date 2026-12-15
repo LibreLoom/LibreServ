@@ -11,6 +11,8 @@ import StepTransition from "@libreloom/ui/components/common/StepTransition.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import FormInput from "../components/common/forms/FormInput";
 import usePageTitle from "../hooks/usePageTitle.js";
+import { LogIn } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const LOGIN_STEPS = ["form"];
 
@@ -197,6 +199,7 @@ export default function LoginPage() {
                   loading={loading}
                   className="mt-6"
                 >
+                  <LogIn size={ICON_SIZE.sm} aria-hidden="true" />
                   Sign in
                 </Button>
                 <div

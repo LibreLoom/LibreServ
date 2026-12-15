@@ -3,12 +3,13 @@ import ReactMarkdown from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Download,
-  CheckCircle,
   AlertCircle,
-  RefreshCw,
-  Info,
+  CheckCircle,
+  Download,
   ExternalLink,
+  Info,
+  RefreshCw,
+  X,
 } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
@@ -287,6 +288,7 @@ export default function SystemUpdatesCard({ index = 0 }) {
                   >
                     {/* Same dotted-underline affordance as a TermHint: the
                         explanation hangs off this label, not a separate ⓘ. */}
+                    <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                     <span className="underline decoration-dotted decoration-2 underline-offset-4">
                       Try again
                     </span>
@@ -298,6 +300,7 @@ export default function SystemUpdatesCard({ index = 0 }) {
                     loading={dismissFailed.isPending}
                     disabled={updating}
                   >
+                    <X size={ICON_SIZE.sm} aria-hidden="true" />
                     Dismiss
                   </Button>
                 </div>

@@ -2,7 +2,7 @@ import { cn } from "@libreloom/ui/lib/utils.js";
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useContext } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useReducedMotion } from "motion/react";
-import { AlertCircle, ArrowRight, Check, ChevronLeft, Eye, EyeOff, Lock, X } from "lucide-react";
+import { AlertCircle, ArrowRight, Check, ChevronLeft, Eye, EyeOff, Lock, RefreshCw, X } from "lucide-react";
 import PropTypes from "prop-types";
 import { LunaMark } from "@libreloom/ui/components/common/ProductMark.jsx";
 import { STARTUP_TIMEOUT_MS, getJson, postJson, ApiError } from "../lib/api";
@@ -44,6 +44,7 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import usePasswordBreachCheck, { BREACHED_PASSWORD_MESSAGE } from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
 import { checkPasswordBreach } from "../lib/passwordCheck.js";
 import usePageTitle from "../hooks/usePageTitle.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 // ─── Step constants ───────────────────────────────────────────────────────────
 const STEP = {
@@ -614,6 +615,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
           This Luna has no device token, so finish setup from the same network as Luna.
         </PageNotice>
         <Button variant="outline" surface="secondary" onClick={onRetryDeviceToken}>
+          <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
           Try again
         </Button>
       </>

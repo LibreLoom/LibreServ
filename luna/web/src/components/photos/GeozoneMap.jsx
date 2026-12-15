@@ -1,7 +1,7 @@
 /* eslint-disable react-refresh/only-export-components -- map exports bbox helpers used by PhotosFilterSheet and tests */
 import { useEffect, useMemo, useState } from "react";
 import PropTypes from "prop-types";
-import { Crop, Hand, RotateCcw } from "lucide-react";
+import { Crop, Hand, RotateCcw, X } from "lucide-react";
 import {
   MapContainer,
   TileLayer,
@@ -15,6 +15,7 @@ import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.j
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import MapAreaDraw, { bboxToBounds, boundsToBbox } from "./MapAreaDraw.jsx";
 import MapAreaFields from "./MapAreaFields.jsx";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 export { bboxToBounds, boundsToBbox };
 
@@ -185,6 +186,7 @@ export default function GeozoneMap({
               setMode("draw");
             }}
           >
+            <X size={ICON_SIZE.sm} aria-hidden="true" />
             Clear area
           </Button>
         </div>

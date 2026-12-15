@@ -1,7 +1,7 @@
 /* eslint-disable react-refresh/only-export-components -- filter sheet exports helpers used by PhotosPage */
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { Check } from "lucide-react";
+import { CalendarDays, CalendarOff, CalendarRange, Check, Save, Trash2, X } from "lucide-react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -11,6 +11,7 @@ import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { InfoHint, TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { getJson } from "../../lib/api";
 import { photosPlacesQuery } from "../../lib/photosPlaces.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const GeozoneMap = lazy(() => import("./GeozoneMap.jsx"));
 const EMPTY_LIST = [];
@@ -579,6 +580,7 @@ function PhotosFilterSheet({
               close();
             }}
           >
+            <Check size={ICON_SIZE.sm} aria-hidden="true" />
             Apply
           </Button>
         </div>
@@ -605,6 +607,7 @@ function PhotosFilterSheet({
                   patch({ dateFrom: range.from, dateTo: range.to, undated: false });
                 }}
               >
+                <CalendarDays size={ICON_SIZE.sm} aria-hidden="true" />
                 {preset.label}
               </Button>
             ))}
@@ -622,6 +625,7 @@ function PhotosFilterSheet({
                 })
               }
             >
+              <CalendarOff size={ICON_SIZE.sm} aria-hidden="true" />
               Undated
             </Button>
             <Button
@@ -632,6 +636,7 @@ function PhotosFilterSheet({
               surface="primary"
               onClick={() => patch({ monthDay: draft.monthDay ? "" : "today" })}
             >
+              <CalendarDays size={ICON_SIZE.sm} aria-hidden="true" />
               On this day
             </Button>
           </div>
@@ -673,6 +678,7 @@ function PhotosFilterSheet({
               surface="primary"
               onClick={() => patch({ dateFrom: "", dateTo: "", undated: false })}
             >
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Clear dates
             </Button>
             {onOpenDates && (
@@ -686,6 +692,7 @@ function PhotosFilterSheet({
                   onClose();
                 }}
               >
+                <CalendarRange size={ICON_SIZE.sm} aria-hidden="true" />
                 Jump to a day…
               </Button>
             )}
@@ -761,6 +768,7 @@ function PhotosFilterSheet({
             surface="primary"
             onClick={() => patch({ cameraMake: "", cameraModel: "" })}
           >
+            <X size={ICON_SIZE.sm} aria-hidden="true" />
             Clear
           </Button>
         </section>
@@ -1092,6 +1100,7 @@ function PhotosFilterSheet({
               className={`flex-1 min-w-[10rem] ${inputClass}`}
             />
             <Button type="button" size="sm" variant="secondary" surface="primary" onClick={saveCurrent}>
+              <Save size={ICON_SIZE.sm} aria-hidden="true" />
               Save
             </Button>
           </div>
@@ -1115,6 +1124,7 @@ function PhotosFilterSheet({
                         })
                       }
                     >
+                      <Check size={ICON_SIZE.sm} aria-hidden="true" />
                       Apply
                     </Button>
                     <Button
@@ -1127,6 +1137,7 @@ function PhotosFilterSheet({
                         setSaved(next);
                       }}
                     >
+                      <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                       Delete
                     </Button>
                   </span>

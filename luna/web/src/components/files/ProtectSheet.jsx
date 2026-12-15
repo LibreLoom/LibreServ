@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Cloud, HardDrive, Shield } from "lucide-react";
+import { Cloud, CloudUpload, HardDrive, Play, Shield, Trash2 } from "lucide-react";
 import PathTrail from "@libreloom/ui/components/common/PathTrail.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
@@ -538,6 +538,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                           loading={resumeBackup.isPending && resumeBackup.variables === b.id}
                           onClick={() => resumeBackup.mutate(b.id)}
                         >
+                          <Play size={ICON_SIZE.sm} aria-hidden="true" />
                           Resume
                         </Button>
                       )}
@@ -550,6 +551,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                           disabled={isRunning(b.id, false) || backupIsRunning(b)}
                           onClick={() => runBackup.mutate({ id: b.id, allowMassDelete: false })}
                         >
+                          <CloudUpload size={ICON_SIZE.sm} aria-hidden="true" />
                           {backupIsRunning(b) ? "Backing up" : "Back up now"}
                         </Button>
                       )}
@@ -563,6 +565,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                             disabled={isRunning(b.id, true) || backupIsRunning(b)}
                             onClick={() => runBackup.mutate({ id: b.id, allowMassDelete: true })}
                           >
+                            <CloudUpload size={ICON_SIZE.sm} aria-hidden="true" />
                             {backupIsRunning(b) ? "Backing up" : "Back up anyway"}
                           </Button>
                           <InfoHint
@@ -578,6 +581,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                           surface="secondary"
                           onClick={() => setDeleting(b)}
                         >
+                          <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                           Delete backup
                         </Button>
                       )}
@@ -611,6 +615,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                       disabled={!targetDrive}
                       onClick={() => createBackup.mutate()}
                     >
+                      <CloudUpload size={ICON_SIZE.sm} aria-hidden="true" />
                       {hasBackups ? "Add another drive" : "Back up"}
                     </Button>
                   </div>
@@ -712,6 +717,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                         disabled={runCloud.isPending || backupIsRunning(cloudBackup)}
                         onClick={() => runCloud.mutate({ id: cloudBackup.id })}
                       >
+                        <CloudUpload size={ICON_SIZE.sm} aria-hidden="true" />
                         {backupIsRunning(cloudBackup) ? "Backing up" : "Back up now"}
                       </Button>
                     )}
@@ -722,6 +728,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                         surface="secondary"
                         onClick={() => setConfirmingOldCopies(true)}
                       >
+                        <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                         Remove now
                       </Button>
                     )}
@@ -732,6 +739,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                         surface="secondary"
                         onClick={() => setDeletingCloud(cloudBackup)}
                       >
+                        <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                         Delete cloud backup
                       </Button>
                     )}
@@ -755,6 +763,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                   disabled={createCloud.isPending || !cloudReady}
                   onClick={() => (noPhrase ? setSettingUpPhrase(true) : createCloud.mutate())}
                 >
+                  <CloudUpload size={ICON_SIZE.sm} aria-hidden="true" />
                   Back up to the cloud
                 </Button>
               )}

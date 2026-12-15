@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { TriangleAlert } from "lucide-react";
+import { Eraser, TriangleAlert } from "lucide-react";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
@@ -128,6 +128,7 @@ export default function StorageBreakdown({ enabled = true }) {
               onClick={() => cleanup.mutate()}
               loading={cleanup.isPending}
             >
+              <Eraser size={ICON_SIZE.sm} aria-hidden="true" />
               Free up space
             </Button>
             <p className="min-w-0 flex-1 text-xs text-secondary">

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { AlertCircle } from "lucide-react";
+import { AlertCircle, RefreshCw } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { apiErrorMessage } from "../../lib/api";
@@ -75,6 +75,7 @@ export default function PhraseStep({
           <span>{error}</span>
         </p>
         <Button variant="primary" size="sm" onClick={retry}>
+          <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
           Try again
         </Button>
       </div>

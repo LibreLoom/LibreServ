@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import PropTypes from "prop-types";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Laptop, Smartphone } from "lucide-react";
+import { Download, KeyRound, Laptop, Smartphone, X } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -101,9 +101,10 @@ export default function DevicesCard() {
           </div>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="primary" asChild>
-              <Link to="/settings#security" state={{ openCreateToken: true }}>Create an access token</Link>
+              <Link to="/settings#security" state={{ openCreateToken: true }}><KeyRound size={ICON_SIZE.sm} aria-hidden="true" /> Create an access token</Link>
             </Button>
             <Button size="sm" variant="outline" onClick={dismiss}>
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Not now
             </Button>
           </div>
@@ -126,7 +127,7 @@ function AppRow({ icon: Icon, title, detail, label, href }) {
         </div>
       </div>
       <Button size="sm" variant="outline" surface="primary" className="self-start" asChild>
-        <a href={href} target="_blank" rel="noopener noreferrer">{label}</a>
+        <a href={href} target="_blank" rel="noopener noreferrer"><Download size={ICON_SIZE.sm} aria-hidden="true" />{label}</a>
       </Button>
     </div>
   );

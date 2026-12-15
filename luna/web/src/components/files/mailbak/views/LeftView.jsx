@@ -2,7 +2,7 @@
 // backed up. Nothing here is lost, and none of it is removed until Save. A row
 // opens the stored message in a dialog so the list keeps its full width.
 import { useMemo, useState } from "react";
-import { Download, FileText, Ghost, Trash2 } from "lucide-react";
+import { ChevronDown, Download, FileText, Ghost, RefreshCw, Trash2 } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
@@ -170,6 +170,7 @@ export default function LeftView({ file, canWrite = false }) {
               {apiErrorMessage(query.error, "Couldn't load messages that moved or were deleted.")}
             </p>
             <Button variant="outline" surface="primary" size="sm" onClick={() => query.refetch()}>
+              <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
               Retry
             </Button>
           </div>
@@ -217,6 +218,7 @@ export default function LeftView({ file, canWrite = false }) {
                 loading={query.isFetchingNextPage}
                 onClick={() => query.fetchNextPage()}
               >
+                <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
                 Load more
               </Button>
             </div>
@@ -341,6 +343,7 @@ function MessageDialog({ file, id, canWrite, onClose }) {
                 {apiErrorMessage(query.error, "Couldn't load this message.")}
               </p>
               <Button variant="outline" surface="primary" size="sm" onClick={() => query.refetch()}>
+                <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                 Retry
               </Button>
             </div>
@@ -390,7 +393,7 @@ function MessageDialog({ file, id, canWrite, onClose }) {
                 </Button>
               ) : null}
               <Button asChild variant="outline" size="sm">
-                <a href={rawUrl(file, message.id)}>Export .eml</a>
+                <a href={rawUrl(file, message.id)}><Download size={ICON_SIZE.sm} aria-hidden="true" /> Export .eml</a>
               </Button>
               {canWrite ? (
                 <Button

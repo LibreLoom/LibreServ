@@ -649,6 +649,7 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
                 </a>
               </Button>
               <Button variant="outline" surface="secondary" onClick={close}>
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
                 Close
               </Button>
             </div>

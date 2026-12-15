@@ -1,10 +1,11 @@
 import { Link } from "react-router-dom";
-import { HardDrive } from "lucide-react";
+import { HardDrive, Plus } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import { formatBytes } from "../../lib/formatBytes.js";
 import { isEncryptedDrive } from "../../lib/drives.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
  * What the dashboard says about drives Luna found but hasn't added yet. It sits below the
@@ -35,7 +36,7 @@ export default function NewDriveCard({ drives }) {
           )}
         </p>
         <Button size="sm" variant="primary" asChild>
-          <Link to={target} state={single ? { openAddDrive: true } : undefined}>{single ? "Add drive" : "Add drives"}</Link>
+          <Link to={target} state={single ? { openAddDrive: true } : undefined}><Plus size={ICON_SIZE.sm} aria-hidden="true" /> {single ? "Add drive" : "Add drives"}</Link>
         </Button>
       </div>
     </Card>

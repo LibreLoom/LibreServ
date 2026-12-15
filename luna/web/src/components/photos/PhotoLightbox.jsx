@@ -8,6 +8,7 @@ import {
   Download,
   FolderOpen,
   Heart,
+  Image,
   Images,
   Info,
   Play,
@@ -27,6 +28,7 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import useDialogFocus from "@libreloom/ui/hooks/useDialogFocus.js";
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const PhotoInfoPanel = lazy(() => import("./PhotoInfoPanel.jsx"));
 
@@ -1542,6 +1544,7 @@ export default function PhotoLightbox({
                   }}
                   aria-label="Set as album cover"
                 >
+                  <Image size={ICON_SIZE.sm} aria-hidden="true" />
                   Set as cover
                 </Button>
               )}

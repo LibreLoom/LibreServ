@@ -11,6 +11,8 @@ import { cn } from "@libreloom/ui/lib/utils.js";
 import { apiErrorMessage } from "../../../../lib/api.js";
 import { useSyncNow } from "../queries.js";
 import InsetRow from "../InsetRow.jsx";
+import { RefreshCw } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 // The pill's shell says "Every", so each label finishes that sentence.
 const SCHEDULE_OPTIONS = [
@@ -121,6 +123,7 @@ export default function ScheduleStep({ value, onChange, ctx }) {
                   tooltip={ctx.needsSignIn ? "Sign in again to sync" : undefined}
                   onClick={() => sync.mutate()}
                 >
+                  <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                   Sync
                 </Button>
               )}

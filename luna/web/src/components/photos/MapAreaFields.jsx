@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import PropTypes from "prop-types";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, TriangleAlert } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Crop, TriangleAlert } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { EDGES, nudgeBbox, parseAreaFields, toDraft } from "../../lib/mapAreaFields.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /** @typedef {import("../../lib/mapAreaFields.js").Bbox} Bbox */
 
@@ -94,6 +95,7 @@ export default function MapAreaFields({ value = null, onChange, idPrefix = "map-
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Button type="button" size="sm" variant="secondary" surface="primary" onClick={apply}>
+          <Crop size={ICON_SIZE.sm} aria-hidden="true" />
           Set area
         </Button>
         {value ? (

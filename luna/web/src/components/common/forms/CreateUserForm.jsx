@@ -1,6 +1,6 @@
 /* eslint-disable react-refresh/only-export-components -- mapCreateUserApiError shared with tests */
 import { useCallback, useEffect, useState } from "react";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, X } from "lucide-react";
 import PropTypes from "prop-types";
 import FormInput from "./FormInput";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
@@ -20,6 +20,7 @@ import {
   USERNAME_POLICY_HINT,
   isValidUsername,
 } from "../../../lib/usernamePolicy";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
  * Map Luna API error copy onto the field that needs fixing (Sol AddUserForm pattern).
@@ -242,6 +243,7 @@ export default function CreateUserForm({
         </Button>
         {onCancel && (
           <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>
+            <X size={ICON_SIZE.sm} aria-hidden="true" />
             Cancel
           </Button>
         )}

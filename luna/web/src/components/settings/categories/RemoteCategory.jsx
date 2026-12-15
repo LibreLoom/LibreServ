@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, Globe2 } from "lucide-react";
+import { ChevronRight, Globe2, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
@@ -78,6 +78,7 @@ export default function RemoteCategory() {
               size="sm"
               onClick={() => status.refetch()}
             >
+              <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
               Try again
             </Button>
           </PageNotice>

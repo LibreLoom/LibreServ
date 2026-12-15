@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CloudUpload, KeyRound } from "lucide-react";
+import { ArrowRight, Check, CloudUpload, KeyRound, Trash2 } from "lucide-react";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import Callout from "@libreloom/ui/components/common/Callout.jsx";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
@@ -372,6 +372,7 @@ export default function RecoveryPhraseCard() {
           <StatusPill tone="bg-warning/20 border-warning/30">Not set up</StatusPill>
           <Button variant="primary" size="sm" onClick={() => setDialog({ kind: "setup" })}>
             Set up
+            <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" />
           </Button>
         </div>
       </div>
@@ -395,6 +396,7 @@ export default function RecoveryPhraseCard() {
               <StatusPill tone="bg-success/20 border-success/30">Ready</StatusPill>
             )}
             <Button variant={checkDue ? "primary" : "outline"} size="sm" onClick={() => setDialog({ kind: "check" })}>
+              <Check size={ICON_SIZE.sm} aria-hidden="true" />
               Check my phrase
             </Button>
             <Button
@@ -403,6 +405,7 @@ export default function RecoveryPhraseCard() {
               disabled={!userId || !lunaId}
               onClick={() => setDialog({ kind: "change" })}
             >
+              <KeyRound size={ICON_SIZE.sm} aria-hidden="true" />
               Change phrase
             </Button>
           </div>
@@ -420,6 +423,7 @@ export default function RecoveryPhraseCard() {
             description={oldCopiesLine}
           >
             <Button variant="outline" size="sm" onClick={() => setConfirmingDelete(true)}>
+              <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
               Delete now
             </Button>
           </SettingsRow>
@@ -430,6 +434,7 @@ export default function RecoveryPhraseCard() {
               Get a new phrase without the old one. The new phrase opens your shared cloud backups, but not private items backed up with the old phrase.
             </p>
             <Button variant="accent" size="sm" disabled={!userId || !lunaId} onClick={() => setDialog({ kind: "lost" })}>
+              <KeyRound size={ICON_SIZE.sm} aria-hidden="true" />
               Get a new phrase
             </Button>
           </CollapsibleSection>

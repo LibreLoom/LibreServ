@@ -7,7 +7,7 @@
 
 import { useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, Table2, Trash2, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import AnimatedCheckbox from "@libreloom/ui/components/ui/AnimatedCheckbox.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
@@ -252,6 +252,7 @@ export default function SqliteTableDialog({ open, onSubmit, onClose }) {
 
         <div className="mt-4 flex flex-wrap gap-3">
           <Button variant="primary" type="submit" loading={busy}>
+            <Table2 size={ICON_SIZE.sm} aria-hidden="true" />
             Create table
           </Button>
           <Button
@@ -260,6 +261,7 @@ export default function SqliteTableDialog({ open, onSubmit, onClose }) {
             onClick={close}
             disabled={busy}
           >
+            <X size={ICON_SIZE.sm} aria-hidden="true" />
             Cancel
           </Button>
         </div>

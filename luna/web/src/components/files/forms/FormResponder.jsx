@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { useSearchParams } from "react-router-dom";
 import { AnimatePresence, MotionConfig, motion as Motion } from "motion/react";
-import { ArrowLeft, CheckCircle2, Send, Upload, X } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Pencil, RotateCcw, Send, Upload, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
@@ -1379,6 +1379,7 @@ function Responder({
                   </span>
                   {draftRestored && (
                     <Button type="button" variant="ghost" surface="primary" onClick={startOver}>
+                      <RotateCcw size={ICON_SIZE.sm} aria-hidden="true" />
                       Start over
                     </Button>
                   )}
@@ -1600,11 +1601,13 @@ function DoneScreen({
         <div className="flex flex-wrap items-center justify-center gap-2">
           {canEdit && (
             <Button variant="secondary" surface="primary" size="lg" onClick={onEdit}>
+              <Pencil size={ICON_SIZE.sm} aria-hidden="true" />
               {editCount === 1 ? "Change my answers" : "Change a response"}
             </Button>
           )}
           {canRespondAgain && (
             <Button variant="ghost" surface="primary" size="lg" onClick={onRespondAgain}>
+              <Send size={ICON_SIZE.sm} aria-hidden="true" />
               {refillText || "Send another response"}
             </Button>
           )}

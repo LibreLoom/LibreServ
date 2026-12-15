@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { FolderUp, UploadCloud } from "lucide-react";
+import { FolderUp, Upload, UploadCloud } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
@@ -9,6 +9,7 @@ import { cn } from "@libreloom/ui/lib/utils.js";
 import { filesFromFileList, takeDropped } from "../../lib/collectUploadFiles.js";
 import { hasLunaPaths, hasOsFiles, readLunaDrive, readLunaPaths } from "../../lib/dnd.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /** `webkitdirectory` picks a whole folder; React's input types don't list it. */
 const FOLDER_INPUT = { webkitdirectory: "" };
@@ -101,6 +102,7 @@ export default function UploadFilesPanel({
               fileInputRef.current?.click();
             }}
           >
+            <Upload size={ICON_SIZE.sm} aria-hidden="true" />
             Choose files
           </Button>
           {canPickFolder ? (

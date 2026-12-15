@@ -1,7 +1,7 @@
 import { memo, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { HardDrive } from "lucide-react";
+import { ArrowRight, HardDrive, RefreshCw } from "lucide-react";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import Page from "@libreloom/ui/components/ui/Page.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
@@ -37,6 +37,7 @@ import DevicesCard from "../components/dashboard/DevicesCard.jsx";
 import NewDriveCard from "../components/dashboard/NewDriveCard.jsx";
 import SharedAlbumsCard from "../components/dashboard/SharedAlbumsCard.jsx";
 import BackupsLine from "../components/dashboard/BackupsLine.jsx";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const ProtectSheet = lazyWithPreload(() => import("../components/files/ProtectSheet.jsx"));
 const RecoveryPhraseCheck = lazyWithPreload(() => import("../components/cloud/RecoveryPhraseCheck.jsx"));
@@ -311,6 +312,7 @@ export default function DashboardPage() {
                         loading={drives.isFetching}
                         onClick={() => drives.refetch()}
                       >
+                        <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                         Try again
                       </Button>
                     </div>
@@ -338,7 +340,7 @@ export default function DashboardPage() {
                 {memberHasGrants && firstReadyIndex === -1 && (
                   <Card className={lateClass}>
                     <Button size="sm" variant="outline" asChild>
-                      <Link to="/shared">See all shared items</Link>
+                      <Link to="/shared">See all shared items <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /></Link>
                     </Button>
                   </Card>
                 )}

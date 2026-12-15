@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { Circle, Mail, Paperclip, X } from "lucide-react";
+import { ChevronDown, Circle, Mail, Paperclip, RefreshCw, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
@@ -105,6 +105,7 @@ function ConversationRows({
           loading={fetchingNextPage}
           onClick={() => onLoadMore?.()}
         >
+          <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
           Load more
         </Button>
       ) : null}
@@ -223,6 +224,7 @@ export default function ConversationList({
             <div className="flex flex-wrap items-center gap-3">
               <span>{apiErrorMessage(q.error, "Couldn't load the mail list.")}</span>
               <Button size="sm" variant="outline" surface="primary" onClick={() => q.refetch()}>
+                <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                 Retry
               </Button>
             </div>

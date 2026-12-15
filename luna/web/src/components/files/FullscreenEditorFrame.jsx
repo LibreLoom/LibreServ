@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import PropTypes from "prop-types";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
-import { Check, CircleAlert, Download, Ellipsis, LoaderCircle, RotateCw, Save, X } from "lucide-react";
+import { Check, CircleAlert, Download, Ellipsis, LoaderCircle, Pencil, RefreshCw, Save, X } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
@@ -777,6 +777,7 @@ export default function FullscreenEditorFrame({
                 haptic={false}
                 onClick={close}
               >
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
                 Cancel
               </Button>
               <Button
@@ -799,6 +800,7 @@ export default function FullscreenEditorFrame({
                   onClose();
                 }}
               >
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
                 Close anyway
               </Button>
             </div>
@@ -831,7 +833,7 @@ export default function FullscreenEditorFrame({
                 disabled={!saveReady}
                 onClick={() => void retryFromFailure()}
               >
-                <RotateCw size={ICON_SIZE.sm} aria-hidden="true" />
+                <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                 Try again
               </Button>
               {recoveryRef.current?.download ? (
@@ -854,6 +856,7 @@ export default function FullscreenEditorFrame({
                 disabled={downloading}
                 onClick={close}
               >
+                <Pencil size={ICON_SIZE.sm} aria-hidden="true" />
                 Keep editing
               </Button>
               {failure?.closing ? (
@@ -868,6 +871,7 @@ export default function FullscreenEditorFrame({
                     onClose();
                   }}
                 >
+                  <X size={ICON_SIZE.sm} aria-hidden="true" />
                   Close without saving
                 </Button>
               ) : null}

@@ -16,6 +16,7 @@ import { commitDeletes } from "./api.js";
 import { invalidateAll, useDeletes, useStatus, useSyncNow } from "./queries.js";
 import MailbakShell from "./MailbakShell.jsx";
 import Wizard from "./Wizard.jsx";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
  * @param {{
@@ -161,6 +162,7 @@ export default function MailbakEditor({
               size="sm"
               onClick={() => statusQuery.refetch()}
             >
+              <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
               Retry
             </Button>
           </div>

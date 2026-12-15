@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { Check, Crop, ImageIcon, MapPin, Pencil, X } from "lucide-react";
+import { Check, Crop, ImageIcon, Images, MapPin, Pencil, X } from "lucide-react";
 import {
   MapContainer,
   TileLayer,
@@ -18,6 +18,7 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useSmoothResize } from "@libreloom/ui/hooks/useSmoothResize.js";
 import MapAreaDraw, { bboxToBounds } from "./MapAreaDraw.jsx";
 import { usePlacesIndex } from "./usePlacesIndex.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 function FitBounds({ points }) {
   const map = useMap();
@@ -140,6 +141,7 @@ export function PlacePopupContent({ place, onSelect }) {
             onSelect?.(place);
           }}
         >
+          <Images size={ICON_SIZE.sm} aria-hidden="true" />
           Open
         </Button>
       </div>

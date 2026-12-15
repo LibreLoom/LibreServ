@@ -5,6 +5,8 @@ import { BytesLoader } from "./bytesLoader.jsx";
 import { fileExtension } from "../../../lib/fileKinds.js";
 import { parseDelimited } from "../../../lib/delimited.js";
 import { parseIcsEvents, parseVcf } from "../../../lib/officeConvert.js";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const TEXT_DECODER = new TextDecoder("utf-8");
 const GEO_PREVIEW_LIMIT = 200_000;
@@ -18,10 +20,12 @@ function PreviewPager({ page, size, count, label, onChange }) {
     <nav aria-label={label} className="flex flex-wrap items-center justify-end gap-2">
       <span className="text-sm" role="status">{start + 1}–{end} of {count}</span>
       <Button variant="outline" size="sm" disabled={start === 0} onClick={() => onChange(page - 1)}>
+        <ChevronLeft size={ICON_SIZE.sm} aria-hidden="true" />
         Previous
       </Button>
       <Button variant="outline" size="sm" disabled={end === count} onClick={() => onChange(page + 1)}>
         Next
+        <ChevronRight size={ICON_SIZE.sm} aria-hidden="true" />
       </Button>
     </nav>
   );

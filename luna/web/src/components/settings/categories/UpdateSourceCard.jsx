@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Rss, SlidersHorizontal } from "lucide-react";
+import { AlertTriangle, RotateCcw, Rss, Save, SlidersHorizontal, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
@@ -317,7 +317,12 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
               disabled={!dirty}
               className="flex-1"
             >
-              {save.isPending ? null : "Save changes"}
+              {save.isPending ? null : (
+                <>
+                  <Save size={ICON_SIZE.sm} aria-hidden="true" />
+                  Save changes
+                </>
+              )}
             </Button>
             <Button
               type="button"
@@ -326,6 +331,7 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
               onClick={restoreDefaults}
               disabled={save.isPending}
             >
+              <RotateCcw size={ICON_SIZE.sm} aria-hidden="true" />
               Use defaults
             </Button>
             <Button
@@ -335,6 +341,7 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
               onClick={close}
               disabled={save.isPending}
             >
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Cancel
             </Button>
           </div>

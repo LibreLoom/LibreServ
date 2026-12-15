@@ -148,6 +148,7 @@ export default function ResponsesToolbar({
                   size="sm"
                   onClick={() => onDateRange({ from: "", to: "" })}
                 >
+                  <X size={ICON_SIZE.sm} aria-hidden="true" />
                   Clear dates
                 </Button>
               ) : null}
@@ -161,6 +162,7 @@ export default function ResponsesToolbar({
 
         {active ? (
           <Button variant="ghost" surface="primary" size="sm" onClick={onClearAll}>
+            <X size={ICON_SIZE.sm} aria-hidden="true" />
             Clear all
           </Button>
         ) : null}
@@ -231,6 +233,7 @@ export default function ResponsesToolbar({
               </Button>
             ) : null}
             <Button variant="ghost" surface="secondary" size="sm" onClick={onClearSelection}>
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Clear selection
             </Button>
           </div>

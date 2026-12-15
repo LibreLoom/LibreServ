@@ -5,7 +5,7 @@
 import { useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { useQuery } from "@tanstack/react-query";
-import { Download, Paperclip } from "lucide-react";
+import { ChevronDown, Download, Mail, Paperclip, RefreshCw } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
@@ -271,6 +271,7 @@ export default function AttachmentsView({ file, canWrite: _canWrite, initialFrom
               {apiErrorMessage(query.error, "Couldn't load the attachments.")}
             </p>
             <Button variant="outline" size="sm" surface="primary" onClick={() => query.refetch()}>
+              <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
               Retry
             </Button>
           </div>
@@ -333,6 +334,7 @@ export default function AttachmentsView({ file, canWrite: _canWrite, initialFrom
                 loading={query.isFetchingNextPage}
                 onClick={() => query.fetchNextPage()}
               >
+                <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
                 Load more
               </Button>
             </div>
@@ -363,6 +365,7 @@ export default function AttachmentsView({ file, canWrite: _canWrite, initialFrom
                 setPickerOpen(true);
               }}
             >
+              <Download size={ICON_SIZE.sm} aria-hidden="true" />
               Save to Files
             </Button>
             <Button
@@ -371,6 +374,7 @@ export default function AttachmentsView({ file, canWrite: _canWrite, initialFrom
               disabled={!goTo}
               onClick={() => goTo?.("mail", { messageId: chosen[0].message_id })}
             >
+              <Mail size={ICON_SIZE.sm} aria-hidden="true" />
               Show messages
             </Button>
           </Card>

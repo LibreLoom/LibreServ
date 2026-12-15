@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { motion as Motion } from "motion/react";
-import { ChevronLeft, ChevronRight, Database, Download, Eye, Inbox, RefreshCw, Search, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Database, Download, Eye, Inbox, RefreshCw, Search, Trash2, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
@@ -171,6 +171,7 @@ const ResponsesTable = memo(/**
             size="sm"
             onClick={() => setVisibleRows((count) => count + RESPONSES_ROWS_PER_PAGE)}
           >
+            <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
             {`Show ${Math.min(responses.length - visibleRows, RESPONSES_ROWS_PER_PAGE)} more`}
           </Button>
         </div>
@@ -756,6 +757,7 @@ export default function FormResponses({
               />
               <div className="flex justify-center">
                 <Button variant="outline" surface="primary" size="sm" onClick={resetSearch}>
+                  <X size={ICON_SIZE.sm} aria-hidden="true" />
                   Clear filters
                 </Button>
               </div>

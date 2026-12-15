@@ -4,7 +4,7 @@
 // until the frame's Save runs, so the banner is the place to undo.
 import { useState } from "react";
 import PropTypes from "prop-types";
-import { HardDrive } from "lucide-react";
+import { Eraser, HardDrive, RefreshCw, Trash2 } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
@@ -27,6 +27,7 @@ import {
   useUnstageDeletes,
   useStorage,
 } from "../queries.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const GROUPINGS = [
   { value: "sender", label: "By sender" },
@@ -86,6 +87,7 @@ export default function StorageView({ file, canWrite = false, goTo }) {
           surface="primary"
           onClick={() => storageQuery.refetch()}
         >
+          <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
           Retry
         </Button>
       </PageNotice>
@@ -212,6 +214,7 @@ export default function StorageView({ file, canWrite = false, goTo }) {
                     loading={compact.isPending}
                     onClick={freeUp}
                   >
+                    <Eraser size={ICON_SIZE.sm} aria-hidden="true" />
                     Free up space
                   </Button>
                 ) : null}
@@ -279,6 +282,7 @@ export default function StorageView({ file, canWrite = false, goTo }) {
                       surface="primary"
                       onClick={() => (by === "largest" ? deleteMessage(row) : setConfirmRow(row))}
                     >
+                      <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                       Delete
                     </Button>
                   ) : null}

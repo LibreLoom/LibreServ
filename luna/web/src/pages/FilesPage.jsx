@@ -2,7 +2,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FolderOpen, HardDrive, Lock, PlugZap, Shield, Trash2, Unplug } from "lucide-react";
+import { ArrowRight, Check, Eject, FolderOpen, HardDrive, Lock, PlugZap, RefreshCw, Shield, Trash2, Unplug, X } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Page from "@libreloom/ui/components/ui/Page.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
@@ -735,7 +735,7 @@ export default function FilesPage() {
                 <div className="flex items-center gap-2">
                   {!locked && (
                   <Button size="sm" variant="primary" asChild>
-                    <Link to={sharedItemHref(grant)}>{sharedItemAction(grant)}</Link>
+                    <Link to={sharedItemHref(grant)}>{sharedItemAction(grant)} <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /></Link>
                   </Button>
                   )}
                   {!locked && canSeeLinks(grant.caps) && (
@@ -757,6 +757,7 @@ export default function FilesPage() {
             description={apiErrorMessage(access.error, "Try again in a moment.")}
             action={
               <Button size="sm" variant="primary" loading={access.isFetching} onClick={() => access.refetch()}>
+                <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                 Try again
               </Button>
             }
@@ -813,6 +814,7 @@ export default function FilesPage() {
             {apiErrorMessage(drives.error, "Try again in a moment.")}
           </p>
           <Button size="sm" variant="primary" className="mt-3" loading={drives.isFetching} onClick={() => drives.refetch()}>
+            <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Try again
           </Button>
         </Card>
@@ -896,9 +898,10 @@ export default function FilesPage() {
                     .catch(() => {});
                 }}
               >
+                <Eject size={ICON_SIZE.sm} aria-hidden="true" />
                 Eject safely
               </Button>
-              <Button variant="outline" onClick={close}>Cancel</Button>
+              <Button variant="outline" onClick={close}><X size={ICON_SIZE.sm} aria-hidden="true" /> Cancel</Button>
             </div>
           </>
         )}
@@ -945,9 +948,10 @@ export default function FilesPage() {
                     .catch(() => {});
                 }}
               >
+                <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                 Remove
               </Button>
-              <Button variant="outline" onClick={close}>Keep it</Button>
+              <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Keep it</Button>
             </div>
           </>
         )}

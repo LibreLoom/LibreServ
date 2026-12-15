@@ -5,6 +5,8 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
+import { Check, X } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
  * Name prompt for creating or renaming a folder or file. Opens with the
@@ -86,9 +88,11 @@ export default function CreateNameModal({
           ) : null}
           <div className="mt-4 flex gap-3">
             <Button variant="primary" type="submit" loading={busy}>
+              <Check size={ICON_SIZE.sm} aria-hidden="true" />
               {confirmLabel}
             </Button>
             <Button variant="outline" type="button" onClick={close}>
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Cancel
             </Button>
           </div>

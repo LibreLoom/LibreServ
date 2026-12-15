@@ -8,6 +8,7 @@ import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
 import { postJson, apiErrorMessage } from "../../../lib/api";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
  * Admin-only: wipe accounts, shares and settings and start setup over.
@@ -48,6 +49,7 @@ export default function ResetLunaCard({ index = 0 }) {
         stack
       >
         <Button variant="accent" onClick={() => setOpen(true)}>
+          <RotateCcw size={ICON_SIZE.sm} aria-hidden="true" />
           Reset this Luna
         </Button>
       </SettingsRow>

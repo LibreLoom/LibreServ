@@ -10,6 +10,8 @@ import { entropyToPhrase, newEntropy } from "@libreloom/ui/lib/cloud/backupCrypt
 import { shakeElement } from "@libreloom/ui/utils/shake.js";
 import { apiErrorMessage } from "../../lib/api";
 import { WordBox } from "./PhraseWordsInput.jsx";
+import { ArrowLeft, Check, Download, Printer, Save } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const SAVE_FAILED = "Could not save your recovery phrase. Try again.";
 
@@ -190,13 +192,16 @@ export default function PhraseWriteDown({
         {error && <InlineError surface={surface}>{error}</InlineError>}
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="outline" surface={surface} size="sm" onClick={printWords}>
+            <Printer size={ICON_SIZE.sm} aria-hidden="true" />
             Print
           </Button>
           <Button variant="outline" surface={surface} size="sm" onClick={downloadWords}>
+            <Download size={ICON_SIZE.sm} aria-hidden="true" />
             Download
           </Button>
           <CopyButton variant="outline" surface={surface} size="sm" copied={copied} onClick={copyWords} />
           <Button variant="primary" surface={surface} size="sm" onClick={() => goTo("confirm")}>
+            <Check size={ICON_SIZE.sm} aria-hidden="true" />
             I wrote it down
           </Button>
         </div>
@@ -235,9 +240,11 @@ export default function PhraseWriteDown({
       {shownError && <InlineError surface={surface}>{shownError}</InlineError>}
       <div className="flex flex-wrap justify-end gap-2">
         <Button variant="outline" surface={surface} size="sm" disabled={working} onClick={() => goTo("show")}>
+          <ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" />
           Back to the phrase
         </Button>
         <Button type="submit" variant="primary" surface={surface} size="sm" loading={working} disabled={working}>
+          <Save size={ICON_SIZE.sm} aria-hidden="true" />
           {saveLabel}
         </Button>
       </div>

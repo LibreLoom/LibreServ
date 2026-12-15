@@ -1,8 +1,9 @@
 import { memo, useState } from "react";
 import PropTypes from "prop-types";
 import { AnimatePresence, motion as Motion } from "motion/react";
-import { AlertTriangle, CircleAlert, X } from "lucide-react";
+import { AlertTriangle, CircleAlert, Pencil, RefreshCw, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import ChoiceIcon from "./ChoiceIcon.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import { Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -51,6 +52,7 @@ function DecisionLine({ op, item }) {
                 surface="primary"
                 onClick={() => ops.decide(op.id, item.id, button.choice)}
               >
+                <ChoiceIcon choice={button.choice} />
                 <span className="underline decoration-dotted decoration-2 underline-offset-4">
                   {button.label}
                 </span>
@@ -64,6 +66,7 @@ function DecisionLine({ op, item }) {
               surface="primary"
               onClick={() => ops.decide(op.id, item.id, button.choice)}
             >
+              <ChoiceIcon choice={button.choice} />
               {button.label}
             </Button>
           ),
@@ -105,6 +108,7 @@ function FailedLine({ op, item }) {
               setRenaming(true);
             }}
           >
+            <Pencil size={ICON_SIZE.sm} aria-hidden="true" />
             Rename
           </Button>
         )}
@@ -118,12 +122,14 @@ function FailedLine({ op, item }) {
               transition={SPRING}
             >
               <Button variant="outline" size="sm" surface="primary" onClick={() => ops.retry(op.id, item.id)}>
+                <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                 {labels.tryAgain}
               </Button>
             </Motion.span>
           )}
         </AnimatePresence>
         <Button variant="outline" size="sm" surface="primary" onClick={() => ops.cancel(op.id, item.id)}>
+          <X size={ICON_SIZE.sm} aria-hidden="true" />
           {labels.remove}
         </Button>
       </div>

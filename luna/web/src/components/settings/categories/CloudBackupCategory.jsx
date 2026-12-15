@@ -1,6 +1,6 @@
 import { memo, useCallback, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Cloud } from "lucide-react";
+import { Check, ChevronRight, Cloud, CloudUpload, RefreshCw, Trash2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -92,6 +92,7 @@ function CloudBackupRowBase({ backup, needsPayment, onRun, onCheck, onDelete, pe
           disabled={busy || backingUp}
           onClick={() => onRun(backup)}
         >
+          <CloudUpload size={ICON_SIZE.sm} aria-hidden="true" />
           {backingUp ? "Backing up" : "Back up now"}
         </Button>
       )}
@@ -104,11 +105,13 @@ function CloudBackupRowBase({ backup, needsPayment, onRun, onCheck, onDelete, pe
           disabled={busy || backingUp}
           onClick={() => onCheck(backup)}
         >
+          <Check size={ICON_SIZE.sm} aria-hidden="true" />
           Check
         </Button>
       )}
       {backup.can_delete && (
         <Button size="sm" variant="danger" surface="primary" onClick={() => onDelete(backup)}>
+          <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
           Delete
         </Button>
       )}
@@ -313,7 +316,7 @@ export default function CloudBackupCategory() {
           ) : cloudQuery.isError ? (
             <PageNotice variant="error">
               <p>Luna couldn't load your cloud backups.</p>
-              <Button variant="outline" surface="primary" size="sm" onClick={() => cloudQuery.refetch()}>Try again</Button>
+              <Button variant="outline" surface="primary" size="sm" onClick={() => cloudQuery.refetch()}><RefreshCw size={ICON_SIZE.sm} aria-hidden="true" /> Try again</Button>
             </PageNotice>
           ) : backups.length === 0 ? (
             <div className="m-late space-y-3">

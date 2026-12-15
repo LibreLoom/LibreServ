@@ -3,7 +3,7 @@
 // Settings card) is the outer surface.
 import { useCallback, useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { Check, X } from "lucide-react";
+import { Check, Pencil, X } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
@@ -207,6 +207,7 @@ export default function AccountStep({ value, onChange, ctx }) {
               className="shrink-0"
               onClick={useGeneric}
             >
+              <Pencil size={ICON_SIZE.sm} aria-hidden="true" />
               Not right?
             </Button>
           </div>

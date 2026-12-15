@@ -14,6 +14,8 @@ import ModalCard, {
 } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import { cleanTableName } from "./sqliteSql.js";
+import { Pencil, X } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
  * @param {{
@@ -128,6 +130,7 @@ export default function SqliteRenameTableDialog({
 
         <div className="mt-4 flex flex-wrap gap-3">
           <Button variant="primary" type="submit" loading={busy}>
+            <Pencil size={ICON_SIZE.sm} aria-hidden="true" />
             Rename table
           </Button>
           <Button
@@ -136,6 +139,7 @@ export default function SqliteRenameTableDialog({
             onClick={close}
             disabled={busy}
           >
+            <X size={ICON_SIZE.sm} aria-hidden="true" />
             Cancel
           </Button>
         </div>

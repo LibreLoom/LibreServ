@@ -2,7 +2,7 @@
 // to the backed-up mail, as a month grid or an agenda list, with the picked
 // event beside them. It only reads: nothing is added to any calendar.
 import { useMemo, useState } from "react";
-import { CalendarDays, ChevronLeft, ChevronRight, Mail } from "lucide-react";
+import { CalendarDays, ChevronLeft, ChevronRight, Mail, RefreshCw } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
@@ -237,6 +237,7 @@ export default function CalendarView({ file, canWrite: _canWrite, goTo }) {
         onChange={setMode}
       />
       <Button variant="outline" surface="primary" size="sm" onClick={goToday}>
+        <CalendarDays size={ICON_SIZE.sm} aria-hidden="true" />
         Today
       </Button>
       <Button
@@ -275,6 +276,7 @@ export default function CalendarView({ file, canWrite: _canWrite, goTo }) {
             {apiErrorMessage(eventsQuery.error, "Couldn't load the calendar.")}
           </p>
           <Button variant="outline" surface="primary" size="sm" onClick={() => eventsQuery.refetch()}>
+            <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Retry
           </Button>
         </div>

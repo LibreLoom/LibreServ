@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
-import { TriangleAlert } from "lucide-react";
+import { Check, Eye, RefreshCw, Save, Trash2, TriangleAlert, X } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import PropTypes from "prop-types";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -19,6 +19,7 @@ import { apiErrorMessage, deleteJson, getJson, postJson, putJson } from "../../.
 import { connectState, isConnectBound } from "../../../lib/connectState.js";
 import { formatDeviceToken, isValidDeviceToken, normalizeDeviceToken } from "../../../lib/deviceIdentity.js";
 import { useOptionalAuth } from "../../../context/AuthContext";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
 
@@ -193,6 +194,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
                 size="sm"
                 onClick={() => status.refetch()}
               >
+                <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                 Try again
               </Button>
             </PageNotice>
@@ -219,6 +221,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
                     <InlinePill>{tokenSet ? "Set" : "Not set"}</InlinePill>
                     {isAdmin && tokenSet ? (
                       <Button variant="outline" surface="primary" size="sm" onClick={openReveal}>
+                        <Eye size={ICON_SIZE.sm} aria-hidden="true" />
                         Show token
                       </Button>
                     ) : null}
@@ -234,6 +237,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
                           setOpen(true);
                         }}
                       >
+                        <Save size={ICON_SIZE.sm} aria-hidden="true" />
                         {tokenSet ? "Replace token" : "Set token"}
                       </Button>
                     ) : null}
@@ -248,6 +252,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
                           setRemoveOpen(true);
                         }}
                       >
+                        <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                         Remove token
                       </Button>
                     ) : null}
@@ -331,9 +336,11 @@ export default function DeviceTokenAdvanced({ className = "" }) {
               disabled={!isValidDeviceToken(tokenInput)}
               onClick={() => saveToken.mutate()}
             >
+              <Save size={ICON_SIZE.sm} aria-hidden="true" />
               Save token
             </Button>
             <Button variant="outline" onClick={() => setOpen(false)} disabled={saveToken.isPending}>
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Cancel
             </Button>
           </div>
@@ -359,6 +366,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
                 onClick={copyRevealedToken}
               />
               <Button variant="primary" className="flex-1" onClick={closeReveal}>
+                <Check size={ICON_SIZE.sm} aria-hidden="true" />
                 Done
               </Button>
             </div>
@@ -400,9 +408,11 @@ export default function DeviceTokenAdvanced({ className = "" }) {
                 loading={revealToken.isPending}
                 disabled={!revealPassword}
               >
+                <Eye size={ICON_SIZE.sm} aria-hidden="true" />
                 Show token
               </Button>
               <Button type="button" variant="outline" onClick={closeReveal} disabled={revealToken.isPending}>
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
                 Cancel
               </Button>
             </div>

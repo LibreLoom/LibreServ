@@ -1,7 +1,7 @@
 /* eslint-disable react-refresh/only-export-components -- albumKey shared with PhotosPage tests */
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { Check, Minus, Search } from "lucide-react";
+import { Check, Minus, Search, X } from "lucide-react";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ModalErrorNotice from "@libreloom/ui/components/common/ModalErrorNotice.jsx";
@@ -11,6 +11,7 @@ import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { getJson } from "../../lib/api";
 import { photoSelectionKey } from "../../hooks/useMultiSelect.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const EMPTY_LIST = [];
 const EMPTY_SET = new Set();
@@ -305,6 +306,7 @@ export default function AddToAlbumModal({
                 onApply(changes, close);
               }}
             >
+              <Check size={ICON_SIZE.sm} aria-hidden="true" />
               Apply
             </Button>
             <Button
@@ -313,6 +315,7 @@ export default function AddToAlbumModal({
               onClick={close}
               disabled={applying}
             >
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Cancel
             </Button>
           </div>

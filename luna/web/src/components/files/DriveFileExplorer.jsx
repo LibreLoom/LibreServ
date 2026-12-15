@@ -1,7 +1,7 @@
 import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Download, FolderInput, HardDrive, Lock, Pencil, RotateCcw, Shield, Trash2 } from "lucide-react";
+import { ArrowRight, Check, Copy, Download, FolderInput, HardDrive, Lock, Pencil, RotateCcw, Shield, Trash2, X } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import PropTypes from "prop-types";
 import FileBrowser from "./FileBrowser.jsx";
@@ -892,7 +892,7 @@ export default function DriveFileExplorer({
         description="Open items shared with you from Shared instead."
         action={(
           <Button size="sm" variant="primary" asChild>
-            <Link to="/shared">Open Shared</Link>
+            <Link to="/shared">Open Shared <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /></Link>
           </Button>
         )}
       />
@@ -1222,9 +1222,10 @@ export default function DriveFileExplorer({
                     .catch(() => {});
                 }}
               >
+                <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                 Move to trash
               </Button>
-              <Button variant="outline" onClick={close}>Keep it</Button>
+              <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Keep it</Button>
             </div>
           </>
         )}
@@ -1280,9 +1281,10 @@ export default function DriveFileExplorer({
                   startRestore(close);
                 }}
               >
+                <RotateCcw size={ICON_SIZE.sm} aria-hidden="true" />
                 Restore
               </Button>
-              <Button variant="outline" onClick={close}>Not now</Button>
+              <Button variant="outline" onClick={close}><X size={ICON_SIZE.sm} aria-hidden="true" /> Not now</Button>
             </div>
           </>
         )}
@@ -1326,9 +1328,10 @@ export default function DriveFileExplorer({
                   close();
                 }}
               >
+                <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                 Delete permanently
               </Button>
-              <Button variant="outline" onClick={close}>Keep in trash</Button>
+              <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Keep in trash</Button>
             </div>
           </>
         )}
@@ -1356,9 +1359,10 @@ export default function DriveFileExplorer({
                   close();
                 }}
               >
+                <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                 Empty trash
               </Button>
-              <Button variant="outline" onClick={close}>Keep it all</Button>
+              <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Keep it all</Button>
             </div>
           </>
         )}

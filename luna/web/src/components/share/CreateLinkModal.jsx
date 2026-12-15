@@ -11,6 +11,8 @@ import { capsHint, capsLabel, capsOptions, rememberLinkUrl } from "../../lib/acc
 import { isFormFile } from "../../lib/fileKinds.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
+import { Check, Save, X } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const LINK_ERROR = "Couldn't create that link. Try again.";
 const LINK_SAVE_ERROR = "Couldn't save those link settings. Try again.";
@@ -120,7 +122,7 @@ export default function CreateLinkModal({
               ariaLabel="Share link"
             />
             <div className="mt-4 flex gap-3">
-              <Button variant="outline" onClick={close}>Done</Button>
+              <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Done</Button>
             </div>
           </>
         )}
@@ -206,9 +208,11 @@ export default function CreateLinkModal({
               disabled={!subject?.drive_id || !picked}
               onClick={submit}
             >
+              <Save size={ICON_SIZE.sm} aria-hidden="true" />
               {editing ? "Save changes" : "Create link"}
             </Button>
             <Button variant="outline" onClick={close} disabled={mutation.isPending}>
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Cancel
             </Button>
           </div>

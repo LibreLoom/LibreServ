@@ -1,6 +1,6 @@
 import { Fragment, memo, useId, useState } from "react";
 import { Link } from "react-router-dom";
-import { Info, TriangleAlert } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronUp, Info, TriangleAlert } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -88,6 +88,7 @@ function RowAction({ item, onAction }) {
       <Button size="sm" variant="outline" surface="primary" asChild>
         <Link to={action.href} aria-label={action.ariaLabel}>
           {action.label}
+          <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" />
         </Link>
       </Button>
     );
@@ -102,6 +103,7 @@ function RowAction({ item, onAction }) {
         aria-label={action.ariaLabel}
       >
         {action.label}
+        <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" />
       </Button>
     );
   }
@@ -205,6 +207,9 @@ export default function NeedsYou({ items, onAction }) {
               aria-expanded={expanded}
               aria-controls={listId}
             >
+              {expanded
+                ? <ChevronUp size={ICON_SIZE.sm} aria-hidden="true" />
+                : <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />}
               {expanded ? "Show fewer" : `Show ${hiddenCount} more`}
             </Button>
           </div>

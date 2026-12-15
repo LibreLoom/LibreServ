@@ -17,6 +17,7 @@ import {
   FolderUp,
   Info,
   Pencil,
+  RefreshCw,
   Search,
   SearchX,
   Trash2,
@@ -30,6 +31,7 @@ import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import IconActions from "@libreloom/ui/components/ui/IconActions.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import RowActionMenu from "@libreloom/ui/components/ui/RowActionMenu.jsx";
@@ -2297,6 +2299,7 @@ export default function FileBrowser({
                   <RollingNumber value={selectedCount} /> selected
                 </span>
                 <Button variant="outline" surface={surface} size="sm" className="shrink-0" onClick={clearSelection}>
+                  <X size={ICON_SIZE.sm} aria-hidden="true" />
                   Clear
                 </Button>
                 {collapseSelection ? (
@@ -2345,12 +2348,13 @@ export default function FileBrowser({
                       });
                     }}
                   >
+                    <Share size={ICON_SIZE.sm} aria-hidden="true" />
                     Sharing
                   </Button>
                 </SlideCollapse>
                 <SlideCollapse show={selectedCount === 1 && !!enableDownload}>
                   <Button variant="outline" surface={surface} size="sm" className="shrink-0" asChild>
-                    <a href={source.downloadHref(driveId, selectedPaths[0] ?? "")}>Download</a>
+                    <a href={source.downloadHref(driveId, selectedPaths[0] ?? "")}><Download size={ICON_SIZE.sm} aria-hidden="true" /> Download</a>
                   </Button>
                 </SlideCollapse>
                 {onCopy ? (
@@ -2727,6 +2731,7 @@ export default function FileBrowser({
                   disabled={listing.isFetching}
                   onClick={() => listing.refetch()}
                 >
+                  <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                   Try again
                 </Button>
               </li>
@@ -2754,6 +2759,7 @@ export default function FileBrowser({
                   setKindFilter("all");
                 }}
               >
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
                 Show everything
               </Button>
             </li>
@@ -2785,6 +2791,7 @@ export default function FileBrowser({
                 displayName: pathBasenameSafe(path) || driveLabel,
               })}
             >
+              <Check size={ICON_SIZE.sm} aria-hidden="true" />
               {selectedPath === path ? "Using this folder" : "Use this folder"}
             </Button>
           </div>

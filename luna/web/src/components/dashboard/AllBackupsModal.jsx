@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Lock, Shield } from "lucide-react";
+import { ChevronRight, CloudUpload, Lock, Play, Shield, Trash2 } from "lucide-react";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -139,6 +139,7 @@ function BackupRow({ backup, onOpen, onRun, running, onResume, resuming, member 
             aria-label={`Resume ${backup.source_name}`}
             onClick={() => onResume(backup)}
           >
+            <Play size={ICON_SIZE.sm} aria-hidden="true" />
             Resume
           </Button>
         )}
@@ -151,6 +152,7 @@ function BackupRow({ backup, onOpen, onRun, running, onResume, resuming, member 
             disabled={busy}
             onClick={() => onRun(backup)}
           >
+            <CloudUpload size={ICON_SIZE.sm} aria-hidden="true" />
             {backingUp ? "Backing up" : "Back up now"}
           </Button>
         )}
@@ -163,6 +165,7 @@ function BackupRow({ backup, onOpen, onRun, running, onResume, resuming, member 
             onClick={() => onOpen(backup)}
           >
             Details
+            <ChevronRight size={ICON_SIZE.sm} aria-hidden="true" />
           </Button>
         )}
       </BackupItem>
@@ -199,6 +202,7 @@ function PrivateItemsRow({ owner, isYours, isAdmin, onRemove }) {
         {owner.deleted && isAdmin && (
           <div>
             <Button variant="accent" surface="primary" size="sm" onClick={() => onRemove(owner)}>
+              <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
               Remove
             </Button>
           </div>

@@ -3,7 +3,7 @@
 // so changing a folder or a switch is one small write, not a second wizard.
 import { useCallback, useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { ChevronLeft } from "lucide-react";
+import { ChevronLeft, Eraser, LogIn, Pause, RefreshCw, Save, ShieldOff, Wifi, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
@@ -150,6 +150,7 @@ export default function SettingsView({ file, canWrite, onBack, goTo, status }) {
               storageQuery.refetch();
             }}
           >
+            <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Retry
           </Button>
         </PageNotice>
@@ -478,6 +479,7 @@ function SettingsBody({
                       surface="primary"
                       onClick={() => openConnection(true)}
                     >
+                      <Wifi size={ICON_SIZE.sm} aria-hidden="true" />
                       Test connection
                     </Button>
                     <Button
@@ -486,6 +488,7 @@ function SettingsBody({
                       surface="primary"
                       onClick={() => openConnection(false)}
                     >
+                      <LogIn size={ICON_SIZE.sm} aria-hidden="true" />
                       {signInAction}
                     </Button>
                   </div>
@@ -559,6 +562,7 @@ function SettingsBody({
                       loading={compact.isPending}
                       onClick={freeUp}
                     >
+                      <Eraser size={ICON_SIZE.sm} aria-hidden="true" />
                       Free up space
                     </Button>
                   )}
@@ -575,6 +579,7 @@ function SettingsBody({
               </p>
               {canWrite && (
                 <Button variant="accent" size="sm" onClick={() => setStopOpen(true)}>
+                  <Pause size={ICON_SIZE.sm} aria-hidden="true" />
                   Stop syncing
                 </Button>
               )}
@@ -592,12 +597,14 @@ function SettingsBody({
           connectionTestOnly ? (
             <div className="flex justify-end">
               <Button variant="outline" onClick={closeConnection}>
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
                 Close
               </Button>
             </div>
           ) : (
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={closeConnection} disabled={savingConnection}>
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
                 Cancel
               </Button>
               <Button
@@ -605,6 +612,7 @@ function SettingsBody({
                 loading={savingConnection}
                 disabled={!connectionReady && !forgetCertificate}
               >
+                <Save size={ICON_SIZE.sm} aria-hidden="true" />
                 Save
               </Button>
             </div>
@@ -640,6 +648,7 @@ function SettingsBody({
                     setConnectionDraft((current) => ({ ...current, trust_fingerprint: "" }))
                   }
                 >
+                  <ShieldOff size={ICON_SIZE.sm} aria-hidden="true" />
                   Forget certificate
                 </Button>
               </div>

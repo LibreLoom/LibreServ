@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, MotionConfig, motion as Motion } from "motion/react";
 import {
   Camera,
+  Check,
   ChevronDown,
   ChevronUp,
   GripVertical,
@@ -14,6 +15,7 @@ import {
   Star,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
@@ -2049,6 +2051,7 @@ const QuestionCard = memo(function QuestionCard({
                 size="sm"
                 onClick={() => onPatch({ image: "", imageAlt: "" })}
               >
+                <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                 Remove picture
               </Button>
             ) : null}
@@ -2793,9 +2796,11 @@ function PicturePicker({ driveId, formPath, startFolder, onPicked, onClose }) {
             disabled={!picked || saving}
             onClick={usePicked}
           >
+            <Check size={ICON_SIZE.sm} aria-hidden="true" />
             Use this picture
           </Button>
           <Button variant="outline" surface="secondary" disabled={saving} onClick={onClose}>
+            <X size={ICON_SIZE.sm} aria-hidden="true" />
             Cancel
           </Button>
         </div>
