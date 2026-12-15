@@ -117,6 +117,10 @@ pub enum UpdateError {
     FutureDated,
     #[error("That update has no software for this Luna. Nothing was installed.")]
     MissingPart,
+    /// The download needs more free space than the data disk has. The message
+    /// names the two numbers so the Admin knows how much to free.
+    #[error("{0}")]
+    NoSpace(String),
     #[error("{0}")]
     Other(String),
 }
@@ -144,6 +148,20 @@ pub struct UpdateInfo {
 
 fn true_value() -> bool {
     true
+}
+
+/// The compiled-in release key as it is stored and compared: `include_str!`
+/// keeps the file's trailing newline, and a newline must never make the built-in
+/// key look like a custom one.
+fn pinned_key() -> String {
+    PINNED_PUB.trim().to_string()
+}
+
+/// True when these trusted keys are exactly the compiled-in release key.
+/// Whitespace is ignored, so a source saved before keys were normalized still
+/// counts as the default.
+fn is_default_keys(keys: &[String]) -> bool {
+    keys.len() == 1 && keys[0].trim() == PINNED_PUB.trim()
 }
 
 pub trait HttpGet: Send + Sync {
@@ -312,10 +330,17 @@ impl DataDirInstaller {
 impl Installer for DataDirInstaller {
     fn install_os_image_file(&self, src: &Path) -> Result<(), UpdateError> {
         let (part, inactive) = inactive_slot_device()?;
+        // The image is written straight onto the partition, so its cap is the
+        // space that partition really has, not a guess: an image built larger
+        // than the slot must fail before it overwrites the spare system.
+        let slot_bytes = device_size_bytes(&part)
+            .filter(|bytes| *bytes > 0)
+            .unwrap_or(OS_IMAGE_MAX_BYTES)
+            .min(OS_IMAGE_MAX_BYTES);
         // Preparation never changes the boot selection. Even a cut-short write
         // leaves the running system selected for the next boot.
         prepare_os_slot(&RealSlotOps, &part, inactive, || {
-            decompress_image_streaming(src, &part, OS_IMAGE_MAX_BYTES)
+            decompress_image_streaming(src, &part, slot_bytes)
         })
     }
 
@@ -548,6 +573,44 @@ fn current_boot_id() -> String {
         .unwrap_or_default()
 }
 
+/// Free bytes on the filesystem holding `path`, or `None` when the platform or
+/// the path cannot report it. Used to refuse a download that cannot fit and
+/// would otherwise fill the data disk while it fails.
+#[cfg(unix)]
+fn free_space_bytes(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `st` is zeroed storage for statvfs to fill, and `c` is a live
+    // NUL-terminated path for the duration of the call.
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    let fragment = if st.f_frsize > 0 {
+        st.f_frsize as u64
+    } else {
+        st.f_bsize as u64
+    };
+    Some((st.f_bavail as u64).saturating_mul(fragment))
+}
+
+#[cfg(not(unix))]
+fn free_space_bytes(_path: &Path) -> Option<u64> {
+    None
+}
+
+/// The size of a block device in bytes, or `None` when it cannot be read.
+/// The appliance ships `blockdev`; a dev copy without it keeps the fixed cap.
+fn device_size_bytes(dev: &Path) -> Option<u64> {
+    let mut cmd = crate::sandbox::hardened_tool("blockdev");
+    cmd.arg("--getsize64").arg(dev);
+    let out = run_bounded(&mut cmd, Duration::from_secs(10)).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    std::str::from_utf8(&out.stdout).ok()?.trim().parse().ok()
+}
+
 impl DataDirInstaller {
     fn clear_os_pending(&self) -> Result<(), UpdateError> {
         let path = self.data_dir.join(OS_PENDING_FILE);
@@ -584,6 +647,9 @@ impl DataDirInstaller {
                 return Settle::Unconfirmed;
             }
             if self.write_os_hash(&p.hash).is_err() {
+                tracing::warn!(
+                    "the new operating system booted but Luna could not record its image"
+                );
                 return Settle::Nothing;
             }
             let _ = std::fs::remove_file(self.data_dir.join(OS_FAILED_FILE));
@@ -1323,7 +1389,7 @@ pub fn default_settings() -> UpdateSettings {
     UpdateSettings {
         feed_url: std::env::var("LUNA_UPDATES_FEED").unwrap_or_else(|_| DEFAULT_FEED_URL.into()),
         channel: std::env::var("LUNA_UPDATES_CHANNEL").unwrap_or_else(|_| DEFAULT_CHANNEL.into()),
-        keys: vec![PINNED_PUB.to_string()],
+        keys: vec![pinned_key()],
     }
 }
 
@@ -1586,13 +1652,7 @@ impl UpdateService {
         feed_url: String,
         channel: String,
     ) -> Self {
-        Self::with_keys(
-            http,
-            installer,
-            feed_url,
-            channel,
-            vec![PINNED_PUB.to_string()],
-        )
+        Self::with_keys(http, installer, feed_url, channel, vec![pinned_key()])
     }
 
     pub(crate) fn with_keys(
@@ -1667,14 +1727,14 @@ impl UpdateService {
 
     /// True when the trusted keys are still the compiled-in release key.
     pub fn using_default_keys(&self) -> bool {
-        self.source().keys == [PINNED_PUB.to_string()]
+        is_default_keys(&self.source().keys)
     }
 
     /// Hot-swap the update source (admin saved new settings). Clears the
     /// cache so the next check goes to the new source.
     pub fn reconfigure(&self, feed_url: String, channel: String, keys: Vec<String>) {
         let keys = if keys.is_empty() {
-            vec![PINNED_PUB.to_string()]
+            vec![pinned_key()]
         } else {
             keys
         };
@@ -1943,6 +2003,28 @@ impl UpdateService {
             perms.set_mode(0o700);
             let _ = std::fs::set_permissions(&dir, perms);
         }
+        // A cut-power install can leave an old staging file behind. It is not
+        // the image being installed, so reclaim it before measuring free space.
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if name.to_string_lossy().starts_with("luna-update-") {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+        if let Some(free) = free_space_bytes(&dir) {
+            // Room for the download plus the state Luna writes while it works;
+            // a failed full disk can also strand the database and logs.
+            let need = part.size.saturating_add(64 * 1024 * 1024);
+            if free < need {
+                return Err(UpdateError::NoSpace(format!(
+                    "Luna needs about {} MB free on its data disk for this update, but only {} MB is free. Remove files or add a drive, then try again.",
+                    need / 1_000_000,
+                    free / 1_000_000
+                )));
+            }
+        }
         // `part.name` is what we asked the feed for ("lunad" or "os"), never
         // text the feed chose, so it is safe in a file name.
         let tmp = dir.join(format!(
@@ -1996,7 +2078,7 @@ fn map_feed_error(e: FeedError) -> UpdateError {
 /// a source Luna does not control — loud in the log, flagged in System
 /// check via `using_default_keys`.
 fn warn_on_custom_keys(keys: &[String]) {
-    if keys != [PINNED_PUB.to_string()] {
+    if !is_default_keys(keys) {
         tracing::warn!(
             "update source is signed with custom keys, not the built-in Luna release key"
         );
