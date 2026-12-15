@@ -40,8 +40,8 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Dropdowns and popovers | Open/close | `m-menu` + `usePresence` |
 | Fullscreen viewer, lightbox, cinema | Open/close | `m-layer` |
 | Loading progress | Indeterminate and determinate | `m-progress-bar-*`, `m-progress-fill` |
-| Theme change | Preset or custom palette | one composited veil and palette dots on the effects-slow spring, slow 1.5s timing |
-| Theme change | Light, dark or system switch | one composited veil on the effects-slow spring, slow 1.5s timing |
+| Theme change | Preset or custom palette | root palette variables and palette dots, slow 1.5s melt on the effects-slow spring |
+| Theme change | Light, dark or system switch | veil fade, slow 1.5s melt on the effects-slow spring |
 | Elevation | Any surface that used a shadow | a border or a ring; box shadows are banned |
 
 ## Dashboard
@@ -49,7 +49,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Surface | Change | Recipe |
 | --- | --- | --- |
 | Settled dashboard content | Arrives after the first reveal | `m-late` gated on `waited` |
-| Needs-you card | Expanded list | `m-expand`; inserted rows `m-late` |
+| Needs-you card | Expanded list | `useSpringExpand` rows; inserted rows `m-late` |
 | Notices card | Row arrives | `PageNotice` (`Card late`) |
 | Devices card | Dismiss / fold | `m-expand-margin` |
 | Drive home card | Locked, unplugged, summary or ready body | `m-late` per branch |
@@ -120,8 +120,8 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Settings search results | Query resolves / reorders | `m-late`, `useFlipList` |
 | Settings search clear button | Query appears | `SlideCollapse` |
 | Settings sidebar | Category inserted / removed | `useFlipList` |
-| Settings cards | Row appears, collapsible | `Card late`, `m-expand` |
-| Appearance palette chips (`AppearanceCategory.jsx`) | Pick a preset | `m-slide` chip check room + `m-check-in` tick |
+| Settings cards | Row appears, collapsible | `Card late`, `useSpringExpand` |
+| Appearance palette chips (`AppearanceCategory.jsx`) | Pick a preset | `useSmoothResize` fast spatial chip width spring + `m-check` tick |
 | Cloud backup states | Connected / loading / empty / list | `m-late` per branch, `useFlipList` rows |
 | Access token ready panel | Created / dismissed | `m-late` |
 | Users private-folder cards | Query resolves | `Card late` |
@@ -142,7 +142,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | `PageNotice`, `EmptyState`, `Callout`, `InlineError` | `m-late` |
 | `Table` | Row press, `useFlipList` reorder |
 | `Toggle`, `SegmentedControl`, `AnimatedCheckbox` | Switch spring, `m-indicator`, `m-check` |
-| `CollapsibleSection`, `SlideCollapse` | `m-expand`, `m-slide` |
+| `CollapsibleSection`, `SlideCollapse` | `useSpringExpand` measured height, `m-slide` |
 | `Spinner`, `LinearProgress`, `LoadingBar` | `m-comet`, `m-progress-*`, `m-loading-bar` |
 | `RollingNumber` | `m-indicator` odometer |
 | `SettingsSidebar`, `SettingsSearch`, `SettingsCard` | `useFlipList`, `m-late`, height glide |

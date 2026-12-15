@@ -10,11 +10,12 @@
   --page-bottom-clearance: var(--photo-selection-clearance, var(--file-ops-clearance, 0px));
   scroll-padding-bottom: var(--page-bottom-clearance);
 
-  /* Luna keeps the slow 1.5s palette change the appearance switcher had,
-     now on the M3 Expressive effects-slow spring. ThemeContext fades one
-     composited veil of the old page colour over the new palette on this
-     timing (so nothing restyles per frame), and the palette dots morph their
-     literal hex on the same spring. */
+  /* Luna keeps the slow 1.5s palette melt the appearance switcher had, now
+     on the M3 Expressive effects-slow spring so colour changes follow the
+     motion system instead of the legacy curve. The registered
+     --primary/--secondary/--accent variables on `html` below and the palette
+     dots interpolate on it, and the light/dark scheme veil reads the same
+     timing. */
   --m3-duration-theme: 1500ms;
   --m3-easing-theme: var(--m3-spring-effects-slow);
 }
@@ -181,18 +182,30 @@ html {
   background-color: var(--color-primary);
   color: var(--color-secondary);
   color-scheme: light;
+  /* The slow palette change: one inherited transition on the registered
+     variables over the M3 Expressive effects-slow spring, so every surface
+     follows without a per-element fade. */
+  transition: --primary var(--m3-duration-theme) var(--m3-easing-theme),
+    --secondary var(--m3-duration-theme) var(--m3-easing-theme),
+    --accent var(--m3-duration-theme) var(--m3-easing-theme);
 }
 html.dark {
   color-scheme: dark;
 }
-/* Palette dots carry literal hex, not the palette variables, so they morph
-   on the same slow effects spring rather than snapping while the page fades
-   behind ThemeContext's veil. */
+/* First paint is already the target palette (ThemeContext flags that one
+   frame); every later change fades. */
+html[data-no-theme-transition] {
+  transition: none !important;
+}
+/* Palette dots carry literal hex, not the variables above, so they morph
+   on the same slow effects spring rather than snapping while the page
+   changes. */
 [data-palette-dot] {
   transition: background-color var(--m3-duration-theme) var(--m3-easing-theme);
 }
-/* motion-scan: ignore-next-line -- Luna owns this dot morph in its own CSS; the shared reduced-motion block cannot reach it */
+/* motion-scan: ignore-next-line -- Luna owns this root fade in its own CSS (Sol keeps its copy the same way); a shared rule here could not outrank it for reduced motion */
 @media (prefers-reduced-motion: reduce) {
+  html { transition: none; }
   [data-palette-dot] { transition: none; }
 }
 html[data-motion="off"] {

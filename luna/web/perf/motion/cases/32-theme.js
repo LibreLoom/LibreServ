@@ -10,7 +10,7 @@
 //   - the Color scheme control (`setTheme`), light to dark and back: the fade;
 //   - a palette chip (`setColors`), which is the click group 08 measured as
 //     failing in 08/slide-theme-colors-open and 08/slide-custom-theme-close:
-//     the palette fades behind one composited veil on the slow effects-slow
+//     the palette melts through the root variables on the slow effects-slow
 //     spring, while the chip's width spring and tick run on fast spatial.
 //
 // The window is 600ms: the 250ms fade, the swap frame before it, and the tail.

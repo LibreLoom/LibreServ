@@ -71,8 +71,8 @@ export function resolveColors(isDark, customColors, darkColors, useSeparateDarkC
 /**
  * The theme fade's timing, read once so neither the fade nor a theme change
  * has to ask the browser for a computed style. An app whose root also
- * transitions the palette variables keeps that longer timing for the veil;
- * the shared token is the floor.
+ * transitions the palette variables keeps that longer timing for the scheme
+ * veil; the shared token is the floor.
  * @param {HTMLElement} root
  * @returns {{ duration: number, easing: string }}
  */
@@ -239,6 +239,12 @@ export function ThemeProvider({ children }) {
     };
     const first = !initializedRef.current;
     initializedRef.current = true;
+    // A scheme change swaps the two palette roles, so fading the variables
+    // themselves would drag every foreground through its own background. Fade
+    // the old page colour over the final palette instead; preset and custom
+    // colour picks keep the root's slow variable melt.
+    const schemeChanged = !!applied && applied.isDark !== isDark;
+
     // The palette, written in one frame behind the veil.
     const applyPalette = () => {
       // Toggle .dark class for shadcn semantic tokens (instant, non-animated)
@@ -269,15 +275,13 @@ export function ThemeProvider({ children }) {
         noTransitionRaf = 0;
         delete root.dataset.noThemeTransition;
       });
-    } else if (canFadeTheme(root)) {
-      // One coordinated change for any palette pick or scheme switch: a single
-      // full-viewport layer in the old page colour fades out over the new
-      // palette. Nothing restyles per frame, so even a slow fade stays smooth
-      // while the page's own controls animate.
+    } else if (schemeChanged && canFadeTheme(root)) {
+      // One coordinated change: a single full-viewport layer in the old page
+      // colour fades out over the new palette. Nothing restyles per frame.
       veilRef.current?.remove();
       veil = fadeThemeChange(
         () => applyPaletteInstant(root, applyPalette),
-        applied?.primary ?? target.primary,
+        applied.primary,
         fadeTokens,
       );
       veilRef.current = veil;

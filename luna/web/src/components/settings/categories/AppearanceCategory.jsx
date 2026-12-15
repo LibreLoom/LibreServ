@@ -139,7 +139,7 @@ const PaletteChip = memo(function PaletteChip({
       aria-label={ariaLabel}
       aria-pressed={selected}
       className={cn(
-        "inline-flex items-center overflow-hidden rounded-pill border-2 py-1.5 pl-2 pr-3 text-sm",
+        "inline-flex items-center overflow-hidden rounded-pill border-2 py-1 pl-2 pr-3 text-sm",
         "gap-2 m-state m-press",
         "no-focus-outline focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2",
         selected
@@ -147,7 +147,7 @@ const PaletteChip = memo(function PaletteChip({
           : "border-primary/10 hover:border-primary/30",
       )}
     >
-      <span className="flex -space-x-2" aria-hidden="true">
+      <span className="flex shrink-0 -space-x-2" aria-hidden="true">
         {dots.map((color, i) => (
           <span
             key={i}
@@ -161,7 +161,7 @@ const PaletteChip = memo(function PaletteChip({
           />
         ))}
       </span>
-      <span>{label}</span>
+      <span className="whitespace-nowrap">{label}</span>
       {/* The check's room is collapsed with the grid's gap cancelled by the
           negative margin, so a selected chip grows by exactly the check and
           its gap. The tick scales and fades on the shared check recipe. */}
