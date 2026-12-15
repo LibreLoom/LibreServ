@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { M3_SPRING } from "@libreloom/ui/motion/index.js";
 import PlacesMap, { PlacePopupContent } from "./PlacesMap.jsx";
 
 const mocks = vi.hoisted(() => ({ closePopup: vi.fn(), fitBounds: vi.fn() }));
@@ -171,6 +172,77 @@ describe("PlacesMap", () => {
     const tileLayer = screen.getByTestId("tile-layer");
     expect(tileLayer).toBeInTheDocument();
     expect(tileLayer).toHaveAttribute("data-referrer-policy", "strict-origin-when-cross-origin");
+  });
+
+  it("animates the draw control content on the M3 Expressive springs after first paint", async () => {
+    const user = userEvent.setup();
+    const played = [];
+    const animate = vi.fn((frames, options) => {
+      const animation = {
+        frames,
+        options,
+        currentTime: 0,
+        onfinish: null,
+        oncancel: null,
+        cancel: vi.fn(),
+        pause: vi.fn(),
+        play: vi.fn(),
+        effect: { updateTiming: vi.fn() },
+      };
+      played.push(animation);
+      return /** @type {any} */ (animation);
+    });
+    const hadAnimate = Object.prototype.hasOwnProperty.call(HTMLElement.prototype, "animate");
+    const original = HTMLElement.prototype.animate;
+    Object.defineProperty(HTMLElement.prototype, "animate", {
+      configurable: true,
+      writable: true,
+      value: animate,
+    });
+    try {
+      render(
+        <PlacesMap
+          places={[{ key: "home", label: "Home", count: 2, lat: 37.7, lon: -122.4 }]}
+          onSelect={vi.fn()}
+        />,
+      );
+      // First paint is still: the pencil button stays put until a change.
+      expect(animate).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole("button", { name: "Draw a custom area" }));
+      expect(played).toHaveLength(2);
+      const spatial = played.find((anim) => anim.frames[0].translate !== undefined);
+      const fade = played.find((anim) => anim.frames[0].opacity !== undefined);
+      expect(spatial?.options).toMatchObject({
+        duration: M3_SPRING.spatialFast.settleMs,
+        easing: "linear",
+      });
+      expect(fade?.options).toMatchObject({
+        duration: M3_SPRING.effectsDefault.settleMs,
+        easing: "linear",
+      });
+      expect(spatial?.frames[0]).toMatchObject({ translate: "12px 0", scale: "0.96" });
+      expect(spatial?.frames.at(-1)).toMatchObject({ translate: "none", scale: "none" });
+      const translateX = spatial.frames.map((frame) =>
+        frame.translate === "none" ? 0 : parseFloat(frame.translate),
+      );
+      const scales = spatial.frames
+        .map((frame) => (frame.scale === "none" ? 1 : parseFloat(frame.scale)));
+      expect(Math.min(...translateX)).toBeLessThan(0);
+      expect(Math.max(...scales)).toBeGreaterThan(1);
+      expect(fade?.frames[0]).toMatchObject({ opacity: "0" });
+      expect(fade?.frames.at(-1)).toMatchObject({ opacity: "1" });
+
+      // Returning to idle travels the shared axis the other way.
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      const backSpatial = played
+        .slice(2)
+        .find((anim) => anim.frames[0].translate !== undefined);
+      expect(backSpatial?.frames[0]).toMatchObject({ translate: "-12px 0", scale: "0.96" });
+    } finally {
+      if (hadAnimate) HTMLElement.prototype.animate = original;
+      else delete HTMLElement.prototype.animate;
+    }
   });
 
   it("displays floating draw custom area toolbar when drawMode is active", async () => {

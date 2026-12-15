@@ -108,6 +108,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Lightbox | Open / close, page | `m-layer`, direct-manipulation swipe |
 | Selection action bar | Select mode | WAAPI M3 Expressive spatial + effects springs |
 | Places map | Pinned still on first paint | No entrance by design |
+| Places map draw control | Enter draw, area drawn | WAAPI M3 Expressive spatial + effects springs on the content; pill width on `useSmoothResize` default spatial |
 
 ## Shared, settings and setup
 

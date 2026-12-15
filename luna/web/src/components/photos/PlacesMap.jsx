@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { Check, Crop, ImageIcon, Images, MapPin, Pencil, X } from "lucide-react";
 import {
@@ -16,9 +16,35 @@ import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useSmoothResize } from "@libreloom/ui/hooks/useSmoothResize.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import {
+  M3_SPRING,
+  startSpringAnimation,
+} from "@libreloom/ui/motion/index.js";
 import MapAreaDraw, { bboxToBounds } from "./MapAreaDraw.jsx";
 import { usePlacesIndex } from "./usePlacesIndex.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+
+const DRAW_PILL_ORDER = { idle: 0, draw: 1, drawn: 2 };
+const DRAW_PILL_SHIFT_PX = 12;
+const DRAW_PILL_SPRING = M3_SPRING.spatialFast;
+const DRAW_PILL_FADE_SPRING = M3_SPRING.effectsDefault;
+
+/**
+ * Format sampled spring values for WAAPI keyframes. Rest values become `none`
+ * so no transform or opacity override survives the settled pill content.
+ *
+ * @param {number} value
+ * @param {string} property
+ */
+function formatDrawPillSpring(value, property) {
+  const rounded = Math.round(value * 10000) / 10000;
+  if (property === "translate") {
+    return rounded === 0 ? "none" : `${rounded}px 0`;
+  }
+  if (property === "scale") return rounded === 1 ? "none" : String(rounded);
+  return String(Math.round(value * 1000) / 1000);
+}
 
 function FitBounds({ points }) {
   const map = useMap();
@@ -339,9 +365,47 @@ export default function PlacesMap({
   // rest, resizing in place to fit the draw instructions/actions when active.
   // X only — the pill's height is fixed, content scrolls instead of wrapping.
   const drawCtlRef = useRef(/** @type {HTMLDivElement|null} */ (null));
-  useSmoothResize(drawCtlRef);
+  // The pill is absolutely positioned, so its width can overshoot slightly on
+  // the Expressive default spatial spring without shoving any neighbour.
+  useSmoothResize(drawCtlRef, { spring: M3_SPRING.spatialDefault });
 
   const [drawnBbox, setDrawnBbox] = useState(/** @type {[number, number, number, number]|null} */ (null));
+  const pillState = !isDrawMode ? "idle" : !drawnBbox ? "draw" : "drawn";
+  const pillPrevState = useRef(/** @type {string|null} */ (null));
+
+  // The pill content swaps on the M3 Expressive spatial and effects springs
+  // instead of a CSS fade: the new content slides along the shared axis toward
+  // its place (direction follows the state order) and fades in beside it.
+  // First paint stays still; only a state change after that animates.
+  useLayoutEffect(() => {
+    const previous = pillPrevState.current;
+    pillPrevState.current = pillState;
+    if (!previous) return;
+    const el = drawCtlRef.current?.firstElementChild;
+    if (!(el instanceof HTMLElement) || motionIsInstant()) return;
+    if (typeof el.animate !== "function") return;
+
+    const forward = DRAW_PILL_ORDER[pillState] >= DRAW_PILL_ORDER[previous];
+    const fromX = forward ? DRAW_PILL_SHIFT_PX : -DRAW_PILL_SHIFT_PX;
+    const spatial = startSpringAnimation(
+      el,
+      {
+        translate: { from: fromX, to: 0 },
+        scale: { from: 0.96, to: 1 },
+      },
+      DRAW_PILL_SPRING,
+      { format: formatDrawPillSpring },
+    );
+    const opacity = startSpringAnimation(
+      el,
+      { opacity: { from: 0, to: 1 } },
+      DRAW_PILL_FADE_SPRING,
+      { format: formatDrawPillSpring },
+    );
+    for (const controller of [spatial, opacity]) {
+      controller?.animation.effect?.updateTiming?.({ fill: "both" });
+    }
+  }, [pillState]);
 
   const markers = useMemo(
     () => (places || []).filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon)),
@@ -426,14 +490,14 @@ export default function PlacesMap({
             aria-label="Draw a custom area"
             title="Draw a custom area"
             onClick={handleStartDraw}
-            className="m-late flex h-10 w-10 shrink-0 items-center justify-center rounded-pill m-state hover:bg-primary hover:text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-pill m-state hover:bg-primary hover:text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
           >
             <Pencil size={16} aria-hidden="true" />
           </button>
         ) : !drawnBbox ? (
           <div
             key="draw"
-            className="m-late flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap px-3.5 py-2 text-xs font-mono no-scrollbar"
+            className="flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap px-3.5 py-2 text-xs font-mono no-scrollbar"
           >
             <Crop size={15} className="shrink-0" aria-hidden="true" />
             <span>Draw custom area</span>
@@ -458,7 +522,7 @@ export default function PlacesMap({
         ) : (
           <div
             key="drawn"
-            className="m-late flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap px-3.5 py-2 text-xs font-mono no-scrollbar"
+            className="flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap px-3.5 py-2 text-xs font-mono no-scrollbar"
           >
             <span
               className="flex h-5 w-5 shrink-0 items-center justify-center rounded-pill surface-primary"
