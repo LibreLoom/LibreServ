@@ -40,8 +40,8 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Dropdowns and popovers | Open/close | `m-menu` + `usePresence` |
 | Fullscreen viewer, lightbox, cinema | Open/close | `m-layer` |
 | Loading progress | Indeterminate and determinate | `m-progress-bar-*`, `m-progress-fill` |
-| Theme change | Preset or custom palette | root palette variables and palette dots, 300ms effects-slow spring |
-| Theme change | Light, dark or system switch | veil fade, 300ms effects-slow spring |
+| Theme change | Preset or custom palette | root palette variables and palette dots, slow 1.5s melt on the effects-slow spring |
+| Theme change | Light, dark or system switch | veil fade, slow 1.5s melt on the effects-slow spring |
 | Elevation | Any surface that used a shadow | a border or a ring; box shadows are banned |
 
 ## Dashboard
@@ -121,7 +121,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Settings search clear button | Query appears | `SlideCollapse` |
 | Settings sidebar | Category inserted / removed | `useFlipList` |
 | Settings cards | Row appears, collapsible | `Card late`, `m-expand` |
-| Appearance palette chips (`AppearanceCategory.jsx`) | Pick a preset | `m-slide-fast` chip check room + `m-check-in` tick |
+| Appearance palette chips (`AppearanceCategory.jsx`) | Pick a preset | `m-slide` chip check room + `m-check-in` tick |
 | Cloud backup states | Connected / loading / empty / list | `m-late` per branch, `useFlipList` rows |
 | Access token ready panel | Created / dismissed | `m-late` |
 | Users private-folder cards | Query resolves | `Card late` |
@@ -137,12 +137,12 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 
 | Primitive | Motion |
 | --- | --- |
-| `Button` | Press scale, spinner/label crossfade |
-| `Card` | Measured height, optional `m-late` |
+| `Button` | Press scale, spring width resize, spinner/label crossfade |
+| `Card` | Measured spring height, optional `m-late` |
 | `PageNotice`, `EmptyState`, `Callout`, `InlineError` | `m-late` |
 | `Table` | Row press, `useFlipList` reorder |
 | `Toggle`, `SegmentedControl`, `AnimatedCheckbox` | Switch spring, `m-indicator`, `m-check` |
-| `CollapsibleSection`, `SlideCollapse` | `m-expand`, `m-slide`, `m-slide-fast` |
+| `CollapsibleSection`, `SlideCollapse` | `m-expand`, `m-slide` |
 | `Spinner`, `LinearProgress`, `LoadingBar` | `m-comet`, `m-progress-*`, `m-loading-bar` |
 | `RollingNumber` | `m-indicator` odometer |
 | `SettingsSidebar`, `SettingsSearch`, `SettingsCard` | `useFlipList`, `m-late`, height glide |

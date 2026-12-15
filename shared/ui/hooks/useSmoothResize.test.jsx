@@ -1,8 +1,30 @@
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { act, render } from "@testing-library/react";
 import { useRef } from "react";
 import { useSmoothResize } from "./useSmoothResize.js";
-import { M3_EASING, M3_TIME } from "../motion/index.js";
+import { M3_SPRING, springStateAt } from "../motion/index.js";
+
+afterEach(() => {
+  delete (/** @type {any} */ (HTMLElement.prototype)).animate;
+  delete document.documentElement.dataset.motion;
+  vi.restoreAllMocks();
+});
+
+/** @param {(frames: any[], options: any) => any} implementation */
+function stubAnimate(implementation) {
+  const animate = vi.fn(implementation);
+  Object.defineProperty(HTMLElement.prototype, "animate", {
+    configurable: true,
+    writable: true,
+    value: animate,
+  });
+  return animate;
+}
+
+/** Match the hook's px formatting for a spring frame. */
+function px(value) {
+  return `${Math.round(value * 1000) / 1000}px`;
+}
 
 function TestButton({ label }) {
   const ref = useRef(null);
@@ -111,13 +133,7 @@ describe("useSmoothResize", () => {
     }
   });
 
-  it("restores the class transition after rapid successive content changes", async () => {
-    // Regression: two content changes within the 260ms restore window used to
-    // leave the element permanently stuck on the inline `transition: width …`
-    // (the second probe captured the FIRST probe's inline transition as the
-    // value to "restore"), overriding class transitions like transition-all
-    // and killing every hover/active animation on the element forever.
-    vi.useFakeTimers();
+  it("plays the resize spring without touching inline transitions or class state", async () => {
     const desc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
     Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
       configurable: true,
@@ -127,26 +143,99 @@ describe("useSmoothResize", () => {
         return this.textContent.length * 7;
       },
     });
+    const played = [];
+    const animate = stubAnimate((frames, options) => {
+      const anim = {
+        frames,
+        options,
+        currentTime: 0,
+        onfinish: null,
+        oncancel: null,
+        cancel: vi.fn(),
+        pause: vi.fn(),
+        play: vi.fn(),
+      };
+      played.push(anim);
+      return anim;
+    });
     try {
       const { container, rerender } = render(<TestButton label="User" />);
       await flushProbes();
       const btn = container.querySelector("button");
-      expect(btn.style.transition).toBe("");
+      expect(btn.style.width).toBe("28px");
+      expect(animate).not.toHaveBeenCalled();
 
-      // First content change starts the width animation and arms the restore.
-      rerender(<TestButton label="A much longer label here" />);
-      // Second content change lands before the 260ms restore fired.
-      rerender(<TestButton label="User" />);
-      // Mid-animation the inline width transition is legitimately applied…
-      expect(btn.style.transition).toBe(
-        `width ${M3_TIME.resize}ms ${M3_EASING.spatialDefault}`,
-      );
-      // …but once it settles it must return to the baseline (""), not stay stuck.
-      vi.advanceTimersByTime(300);
+      rerender(<TestButton label="User name" />);
+      expect(animate).toHaveBeenCalledTimes(1);
+      expect(played[0].frames[0]).toMatchObject({ offset: 0, width: "28px" });
+      expect(played[0].frames.at(-1)).toMatchObject({ offset: 1, width: "63px" });
+      expect(played[0].options).toMatchObject({
+        duration: M3_SPRING.resize.settleMs,
+        easing: "linear",
+      });
+      expect(played[0].pause).toHaveBeenCalledTimes(1);
+      // Inline styles carry the target size, never a one-off transition that
+      // would override the class-driven press animation forever.
+      expect(btn.style.width).toBe("63px");
       expect(btn.style.transition).toBe("");
     } finally {
       if (desc) Object.defineProperty(HTMLElement.prototype, "offsetWidth", desc);
-      vi.useRealTimers();
+    }
+  });
+
+  it("retargets a mid-flight resize from the current spring position and velocity", async () => {
+    const desc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+      configurable: true,
+      get() {
+        return this.textContent.length * 7;
+      },
+    });
+    const played = [];
+    const animate = stubAnimate((frames, options) => {
+      const anim = {
+        frames,
+        options,
+        currentTime: 0,
+        onfinish: null,
+        oncancel: null,
+        cancel: vi.fn(),
+        pause: vi.fn(),
+        play: vi.fn(),
+      };
+      played.push(anim);
+      return anim;
+    });
+    try {
+      const { container, rerender } = render(<TestButton label="User" />);
+      await flushProbes();
+      const btn = container.querySelector("button");
+
+      rerender(<TestButton label="A much longer label here" />);
+      const firstTarget = "A much longer label here".length * 7;
+      expect(animate).toHaveBeenCalledTimes(1);
+
+      // Interrupt 100ms in, while the width spring is still travelling.
+      played[0].currentTime = 100;
+      const expected = springStateAt(
+        M3_SPRING.resize,
+        { from: 28, to: firstTarget, velocity: 0 },
+        0.1,
+      );
+      rerender(<TestButton label="Go" />);
+
+      expect(animate).toHaveBeenCalledTimes(2);
+      expect(played[0].cancel).toHaveBeenCalledTimes(1);
+      expect(played[1].frames[0]).toMatchObject({ offset: 0, width: px(expected.value) });
+      expect(played[1].frames.at(-1)).toMatchObject({ offset: 1, width: "14px" });
+      // The second spring starts where the first was on screen, not from the
+      // old endpoint or a snapped intermediate width.
+      expect(px(expected.value)).not.toBe("28px");
+      expect(px(expected.value)).not.toBe(`${firstTarget}px`);
+      expect(btn.style.transition).toBe("");
+      expect(btn.style.width).toBe("14px");
+    } finally {
+      if (desc) Object.defineProperty(HTMLElement.prototype, "offsetWidth", desc);
     }
   });
 

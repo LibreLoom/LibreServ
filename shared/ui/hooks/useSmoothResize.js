@@ -1,6 +1,11 @@
 import { useRef, useLayoutEffect, useEffect } from "react";
 import { motionIsInstant } from "../lib/motionPreference.js";
-import { M3_EASING, M3_TIME } from "../motion/index.js";
+import {
+  M3_SPRING,
+  cancelSpringAnimation,
+  currentSpringSnapshot,
+  startSpringAnimation,
+} from "../motion/index.js";
 
 // A page that mounts hundreds of buttons at once (a long form, a big table of
 // actions) used to measure each one on its own: write, read, write — and every
@@ -28,19 +33,20 @@ function deferFirstProbe(probe) {
 }
 
 /**
- * useSmoothResize — smoothly transitions an element's dimensions when its
- * content changes (e.g. "Copy" -> "Copied", or a dropdown label swap).
- * Measures the natural size via `max-content` / `auto`, then transitions
- * from the previous dimensions to the new ones over the M3 resize duration.
+ * useSmoothResize — springs an element's dimensions when its content changes
+ * (e.g. "Copy" -> "Copied", or a dropdown label swap). It measures the natural
+ * size via `max-content` / `auto`, then plays the M3 Expressive resize spring
+ * with the Web Animations API from the size currently on screen to the new
+ * one. An interrupted resize continues from its current size and velocity on
+ * the same spring instead of restarting.
  *
  * Fixed dimensions are handled at the call site: pass `{ x: false }` when
  * the element has a fixed width (e.g. `w-full`).
  *
  * The effect only re-measures when the element's own content actually
  * changed. Re-renders for other reasons (parent state churn, unrelated prop
- * updates) are skipped: re-probing would swap the width to `max-content`
- * and back mid-transition, which cancels any in-flight transition and snaps
- * the element to its target size instead of animating it.
+ * updates) are skipped: re-probing would swap the width to `max-content` and
+ * back mid-animation, which would restart the motion from the old endpoint.
  *
  * Usage:
  *   const ref = useRef(null);
@@ -59,28 +65,63 @@ export function useSmoothResize(ref, options = {}) {
   const prevW = useRef(null);
   const prevH = useRef(null);
   const init = useRef(false);
-  const transitionTimer = useRef(null);
-  // The element's inline transition as it was before this hook ever touched
-  // it (captured on first probe, usually ""). The restore timer always
-  // rewinds to THIS baseline — never to a value we set ourselves — so rapid
-  // successive content changes can't leave the element permanently stuck on
-  // the inline width-transition (which overrides class transitions like
-  // `transition-all`, killing hover/active animations).
-  const baselineTransition = useRef(null);
   // Signature of the element's last-measured content (class + text). When a
   // re-render leaves it untouched, the element cannot have changed size, so
-  // we skip the probe entirely instead of clobbering an in-flight transition.
+  // we skip the probe entirely instead of interrupting an in-flight spring.
   const lastContentSig = useRef(null);
   // True when the element's width is controlled by its layout context
   // (grid/flex stretch, e.g. a Button inside a grid-cols-2 cell) rather than
   // its content. Pinning a px width would collapse it, so x is skipped.
   const layoutControlled = useRef(false);
+  const active = useRef(/** @type {any} */ (null));
+  const playRaf = useRef(/** @type {number | null} */ (null));
 
   useLayoutEffect(() => {
-    if (motionIsInstant()) return;
+    if (motionIsInstant()) {
+      if (playRaf.current != null) {
+        cancelAnimationFrame(playRaf.current);
+        playRaf.current = null;
+      }
+      cancelSpringAnimation(active.current);
+      active.current = null;
+      return;
+    }
     if ((!animateX && !animateY) || !ref.current) return;
 
     const el = ref.current;
+
+    const stopActive = () => {
+      if (playRaf.current != null) {
+        cancelAnimationFrame(playRaf.current);
+        playRaf.current = null;
+      }
+      cancelSpringAnimation(active.current);
+      active.current = null;
+    };
+
+    const startResize = (
+      /** @type {Record<string, { from: number, to: number, velocity: number }>} */ tracks,
+    ) => {
+      if (Object.keys(tracks).length === 0) return;
+      if (typeof el.animate !== "function") return;
+      const controller = startSpringAnimation(el, tracks, M3_SPRING.resize);
+      if (!controller) return;
+      active.current = controller;
+      const { animation } = controller;
+      const done = () => {
+        if (active.current !== controller) return;
+        active.current = null;
+      };
+      animation.onfinish = done;
+      animation.oncancel = done;
+      // Hold the start size until the next frame so a delayed first paint
+      // does not show the spring already partway to the target.
+      animation.pause();
+      playRaf.current = requestAnimationFrame(() => {
+        playRaf.current = null;
+        if (active.current === controller) animation.play();
+      });
+    };
 
     const contentSig = `${el.className}\u0000${el.textContent}`;
     if (init.current && contentSig === lastContentSig.current) return;
@@ -115,7 +156,6 @@ export function useSmoothResize(ref, options = {}) {
             lastContentSig.current = null;
             return;
           }
-          baselineTransition.current = el.style.transition;
           // A fresh element has no inline width yet, so a rendered width wider
           // than its natural max-content width means the layout stretches it
           // (grid cells, flex-grow): leave width to the layout, don't animate x.
@@ -133,6 +173,14 @@ export function useSmoothResize(ref, options = {}) {
     // measurement reads the element as it is then, so there is nothing to add.
     if (prevW.current == null) return;
 
+    // Capture the current spring state before cancelling it for the probe, so
+    // a size that changes mid-flight continues from where it is at the speed
+    // it is moving.
+    const snapshot = currentSpringSnapshot(active.current);
+    stopActive();
+
+    const lastW = prevW.current;
+    const lastH = prevH.current;
     const savedW = el.style.width;
     const savedH = el.style.height;
 
@@ -149,45 +197,52 @@ export function useSmoothResize(ref, options = {}) {
     // would collapse it permanently when it later becomes visible.
     if (nextW === 0 && nextH === 0) return;
 
-    const wChanged = animateX && !layoutControlled.current && prevW.current !== nextW;
-    const hChanged = animateY && prevH.current !== nextH;
+    const wChanged = animateX && !layoutControlled.current && lastW !== nextW;
+    const hChanged = animateY && lastH !== nextH;
 
-    if (!wChanged && !hChanged) return;
+    /** @type {Record<string, { from: number, to: number, velocity: number }>} */
+    const tracks = {};
+    if (animateX && !layoutControlled.current) {
+      const state = snapshot?.width;
+      const from = state ? state.value : lastW;
+      const velocity = state ? state.velocity : 0;
+      if (wChanged || state) {
+        if (Math.abs(from - nextW) > 0.001 || Math.abs(velocity) > 0.001) {
+          tracks.width = { from, to: nextW, velocity };
+        }
+      }
+    }
+    if (animateY) {
+      const state = snapshot?.height;
+      const from = state ? state.value : lastH;
+      const velocity = state ? state.velocity : 0;
+      if (hChanged || state) {
+        if (Math.abs(from - nextH) > 0.001 || Math.abs(velocity) > 0.001) {
+          tracks.height = { from, to: nextH, velocity };
+        }
+      }
+    }
 
-    // Hand transition control back to the CSS classes once the size animation
-    // finishes by restoring the element's ORIGINAL inline transition (captured
-    // on first probe, before we touched it). Without this, the inline
-    // `transition: width …` permanently overrides a class like
-    // `transition-all`, so hover colors/backgrounds stop animating.
-    // Restoring the baseline (not the transition captured on this probe)
-    // matters: when two content changes happen within the resize window,
-    // the second probe would otherwise capture the FIRST probe's inline
-    // transition as the value to "restore", sticking the width-only
-    // transition on the element forever.
-
-    // Set to previous values without transition
-    el.style.transition = "none";
-    if (animateX && !layoutControlled.current) el.style.width = `${prevW.current}px`;
-    if (animateY) el.style.height = `${prevH.current}px`;
-    // Force reflow so the browser registers the starting value
-    void el.offsetWidth;
-
-    // Transition to new values
-    const props = [];
-    if (wChanged) props.push("width");
-    if (hChanged) props.push("height");
-    el.style.transition = `${props.join(", ")} ${M3_TIME.resize}ms ${M3_EASING.spatialDefault}`;
+    // Pin the final size on the element immediately. The spring animation is
+    // purely visual while it runs, so a cancelled or unsupported one still
+    // leaves the element at its target size.
     if (animateX && !layoutControlled.current) el.style.width = `${nextW}px`;
     if (animateY) el.style.height = `${nextH}px`;
     prevW.current = nextW;
     prevH.current = nextH;
 
-    // Restore the class-driven transition once the size animation has settled.
-    window.clearTimeout(transitionTimer.current);
-    transitionTimer.current = window.setTimeout(() => {
-      el.style.transition = baselineTransition.current;
-    }, M3_TIME.resize + 10);
+    if (Object.keys(tracks).length > 0) startResize(tracks);
   });
 
-  useEffect(() => () => window.clearTimeout(transitionTimer.current), []);
+  useEffect(
+    () => () => {
+      if (playRaf.current != null) {
+        cancelAnimationFrame(playRaf.current);
+        playRaf.current = null;
+      }
+      cancelSpringAnimation(active.current);
+      active.current = null;
+    },
+    [],
+  );
 }

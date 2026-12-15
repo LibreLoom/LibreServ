@@ -147,10 +147,11 @@ function hintColors(variant, surface) {
  *   active?: boolean, asChild?: boolean, [key: string]: any
  * }}
  *
- * smoothResize defaults to true — every button animates width changes with M3
- * easing. Pass smoothResize={false} to opt out. It auto-disables when the
- * button's width is layout-determined (fullWidth prop, or a w-full/flex-1/
- * arbitrary-width className) since a pinned px width would fight the layout.
+ * smoothResize defaults to true — every button springs width changes on the
+ * M3 Expressive resize spring. Pass smoothResize={false} to opt out. It
+ * auto-disables when the button's width is layout-determined (fullWidth prop,
+ * or a w-full/flex-1/arbitrary-width className) since a pinned px width would
+ * fight the layout.
  */
 export default function Button({
   children,
