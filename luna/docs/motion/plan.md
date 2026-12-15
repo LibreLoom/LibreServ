@@ -22,7 +22,8 @@ Expressive springs, each paired with the settle duration Material publishes
 for it: spatial fast 350ms, default 500ms, slow 650ms; effects fast 150ms,
 default 200ms, slow 300ms. The legacy standard and emphasized curves remain
 only where the motion is not a spring: determinate and indeterminate progress,
-the theme fade, and slow decorations.
+the shared theme-fade fallback for apps without a palette spring, and slow
+decorations.
 
 ### Where this system differs from Expressive
 
@@ -35,8 +36,9 @@ These are deliberate, not oversights:
   transition restarts from its current value. The lightbox drag is the one
   JavaScript spring, using Expressive default spatial (damping 0.8, stiffness
   380).
-- Progress bars and the theme fade keep the legacy curves; they are data or
-  decoration, not springs.
+- Progress bars keep the legacy curves; they are data, not springs. The
+  shared theme-fade default keeps 250ms legacy easing; Luna overrides it to
+  the effects-slow spring (300ms) so palette changes match the motion system.
 - `m-press-photo`'s hold-deepening is a house extension; Expressive has a fixed
   press give.
 - Press ratios (5% button, 3% card, 1% row) are ours; Expressive leaves the
@@ -108,10 +110,10 @@ Components use the semantic durations; the spring tokens name the family.
 | `--m3-duration-large` | spatial slow | a full-screen or large container transform |
 | `--m3-duration-direct` | spatial fast | direct manipulation that is not a switch |
 | `--m3-duration-switch` | spatial fast | switch, segmented indicator, and the page they switch |
-| `--m3-easing-standard` / `-decelerate` / `-accelerate` | legacy M3 curves | progress, theme fade, decorations |
+| `--m3-easing-standard` / `-decelerate` / `-accelerate` | legacy M3 curves | progress, decorations |
 | `--m3-easing-emphasized-decelerate` / `-accelerate` | legacy M3 curves | JS fallbacks only |
-| `--m3-easing-theme` | `cubic-bezier(0.215, 0.61, 0.355, 1)` | the global palette fade |
-| `--m3-duration-theme` | 250ms shared; Luna overrides to 1500ms | the palette fade (Luna: the slow root-variable melt in its appearance switcher) |
+| `--m3-easing-theme` | `cubic-bezier(0.215, 0.61, 0.355, 1)` shared; Luna resolves to `--m3-spring-effects-slow` | the theme veil's easing |
+| `--m3-duration-theme` | 250ms shared; Luna resolves to 300ms (`--m3-duration-effects-slow`) | the theme veil and Luna's root palette change |
 
 The JS constants in `shared/ui/motion/index.js` mirror these for the places
 that time an unmount or a Web Animation. Keep them in step.
@@ -138,24 +140,26 @@ that time an unmount or a Web Animation. Keep them in step.
 - `m-late-down`: the same, for a bar that drops in from above.
 - `m-expand`, `m-chevron`: a grid row between 0fr and 1fr, plus a rotating
   chevron. The child needs `overflow: clip`.
+- `m-slide`, `m-slide-fast`: `SlideCollapse`'s one-axis grid collapse. Default
+  uses the default spatial spring for panels and rows; `fast` uses the fast
+  spatial spring and fast effects fade for a chip's check room.
 - `m-dialog`, `m-scrim`, `m-sheet`, `m-menu`, `m-tooltip`, `m-toast`,
   `m-toast-row`: surfaces. They read `data-state="open|closed"` and are kept
   mounted through the exit by `usePresence`.
 - `m-page-enter`, `m-axis-x`: route and segment changes. Gate them on a
   change, never the initial mount.
-- The root `html` transition: in Luna (`luna/web/src/index.css`, as in Sol's
-  own copy) picking a preset or custom colours interpolates the registered
-  `--primary`, `--secondary` and `--accent` variables over the 1.5s
-  `--m3-duration-theme` override, so the whole page melts to the new palette.
+- The root `html` transition: in Luna (`luna/web/src/index.css`) picking a
+  preset or custom colours interpolates the registered `--primary`,
+  `--secondary` and `--accent` variables on the effects-slow spring
+  (`--m3-duration-theme` / `--m3-easing-theme` resolve to the 300ms
+  effects-slow spring), so the whole page melts to the new palette.
   `data-no-theme-transition` holds the first paint still, and reduced motion
   makes it instant. A light/dark switch swaps the two palette roles, so it
   does not interpolate the variables (which would drag every icon through its
   own background); ThemeContext holds the root transition off for that write
   and fades one veil of the old page colour over the final palette, on the
-  same timing. The palette dots carry literal hex, so they morph on the same
-  timing via `[data-palette-dot]` in Luna's CSS. This fade restyles the page
-  per frame by design (measured before in `luna/web/perf/motion/reports/32-theme.md`);
-  it is kept in Luna because the slow change is the point there.
+  same spring. The palette dots carry literal hex, so they morph on the same
+  spring via `[data-palette-dot]` in Luna's CSS.
 - `SlidePages`: a multiselector's pages, and only those. It slides the old page
   out and the new one in on the same fast spatial spring and 350ms the control
   uses, so the page and the pill move with one physics; the pages stay fully
@@ -165,7 +169,8 @@ that time an unmount or a Web Animation. Keep them in step.
   must not overshoot.
 - `m-comet`, `m-comet-dot`: the seven-dot Luna spinner. Pause it when idle.
 - `m-skeleton`: a loading placeholder, only while loading.
-- `m-check`: a tick arriving.
+- `m-check`: a tick arriving; `m-check-in` plays the same spring once on
+  mount for a tick rendered inside a selection cell (a palette chip's check).
 
 ## Presence and list motion
 

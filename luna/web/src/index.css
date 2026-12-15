@@ -10,13 +10,13 @@
   --page-bottom-clearance: var(--photo-selection-clearance, var(--file-ops-clearance, 0px));
   scroll-padding-bottom: var(--page-bottom-clearance);
 
-  /* Luna restores the slow palette fade the appearance switcher had: the
-     registered --primary/--secondary/--accent variables on `html` below
-     interpolate over 1.5s, so a preset or custom colour melts every surface
-     at once. A light/dark switch swaps the two roles, so it uses ThemeContext's
-     veil fade instead, on this same 1.5s timing. The shared default (250ms)
-     covers ordinary fades in apps without Luna's long colour change. */
-  --m3-duration-theme: 1500ms;
+  /* The palette change uses the M3 Expressive effects-slow spring (300ms):
+     the registered --primary/--secondary/--accent variables on `html` below
+     and the palette dots interpolate on that colour spring, so a preset or
+     custom colour melts every surface at once. A light/dark switch swaps the
+     two roles, so it uses ThemeContext's veil fade on the same spring. */
+  --m3-duration-theme: var(--m3-duration-effects-slow);
+  --m3-easing-theme: var(--m3-spring-effects-slow);
 }
 
 @utility settings-scroll-clearance {
@@ -181,8 +181,9 @@ html {
   background-color: var(--color-primary);
   color: var(--color-secondary);
   color-scheme: light;
-  /* The slow palette change: one inherited transition on the registered
-     variables, so every surface follows without a per-element fade. */
+  /* The palette change: one inherited transition on the registered variables
+     over the effects-slow spring, so every surface follows without a
+     per-element fade. */
   transition: --primary var(--m3-duration-theme) var(--m3-easing-theme),
     --secondary var(--m3-duration-theme) var(--m3-easing-theme),
     --accent var(--m3-duration-theme) var(--m3-easing-theme);
@@ -196,7 +197,7 @@ html[data-no-theme-transition] {
   transition: none !important;
 }
 /* Palette dots carry literal hex, not the variables above, so they morph
-   on the same timing rather than snapping while the page fades. */
+   on the same effects spring rather than snapping while the page changes. */
 [data-palette-dot] {
   transition: background-color var(--m3-duration-theme) var(--m3-easing-theme);
 }

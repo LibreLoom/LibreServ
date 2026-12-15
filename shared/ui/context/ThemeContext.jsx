@@ -70,8 +70,8 @@ export function resolveColors(isDark, customColors, darkColors, useSeparateDarkC
 /**
  * The theme fade's timing, read once so neither the fade nor a theme change
  * has to ask the browser for a computed style. An app whose root also
- * transitions the palette variables (Luna and Sol both declare 1.5s) keeps
- * that longer timing for the scheme veil; the shared token is the floor.
+ * transitions the palette variables keeps that longer timing for the scheme
+ * veil; the shared token is the floor.
  * @param {HTMLElement} root
  * @returns {{ duration: number, easing: string }}
  */
