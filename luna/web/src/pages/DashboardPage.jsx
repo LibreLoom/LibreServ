@@ -9,6 +9,7 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
+import Callout from "@libreloom/ui/components/common/Callout.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { dashboard as greetingMessages } from "../lib/greetings.jsx";
@@ -254,11 +255,11 @@ export default function DashboardPage() {
       <div className={cn("flex flex-col gap-8", lateClass)}>
         {showConnectPaused && (
           <div className={cn("px-8", lateClass)}>
-            <PageNotice>
+            <Callout tone="warning" surface="primary">
               {isAdmin
                 ? "Cloud backups are paused because this Luna is not connected to Luna Connect. Reconnect or remove this Luna on the Luna Connect website."
                 : "Cloud backups are paused because this Luna is not connected to Luna Connect. An Admin can reconnect or remove this Luna on the Luna Connect website."}
-            </PageNotice>
+            </Callout>
           </div>
         )}
 
