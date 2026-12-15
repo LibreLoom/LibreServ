@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import CopyButton from "@libreloom/ui/components/ui/CopyButton.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
+import { copyWithFeedback } from "@libreloom/ui/utils/clipboard.js";
 import { entropyToPhrase, newEntropy } from "@libreloom/ui/lib/cloud/backupCrypto.js";
 import { shakeElement } from "@libreloom/ui/utils/shake.js";
 import { apiErrorMessage } from "../../lib/api";
@@ -91,12 +93,10 @@ export default function PhraseWriteDown({
   }
 
   async function copyWords() {
-    try {
-      await navigator.clipboard.writeText(words.join(" "));
-      setCopied(true);
-    } catch {
-      setError("Could not copy. Select the phrase and copy it by hand.");
-    }
+    const ok = await copyWithFeedback(words.join(" "), setCopied, {
+      onError: () => setError("Could not copy. Select the phrase and copy it by hand."),
+    });
+    if (ok) setError("");
   }
 
   function printWords() {
@@ -195,9 +195,7 @@ export default function PhraseWriteDown({
           <Button variant="outline" surface={surface} size="sm" onClick={downloadWords}>
             Download
           </Button>
-          <Button variant="outline" surface={surface} size="sm" onClick={copyWords}>
-            {copied ? "Copied" : "Copy"}
-          </Button>
+          <CopyButton variant="outline" surface={surface} size="sm" copied={copied} onClick={copyWords} />
           <Button variant="primary" surface={surface} size="sm" onClick={() => goTo("confirm")}>
             I wrote it down
           </Button>

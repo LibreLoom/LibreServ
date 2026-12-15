@@ -4,6 +4,7 @@ import { TriangleAlert } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import PropTypes from "prop-types";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import CopyButton from "@libreloom/ui/components/ui/CopyButton.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
@@ -13,6 +14,7 @@ import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import { copyWithFeedback } from "@libreloom/ui/utils/clipboard.js";
 import { apiErrorMessage, deleteJson, getJson, postJson, putJson } from "../../../lib/api";
 import { connectState, isConnectBound } from "../../../lib/connectState.js";
 import { formatDeviceToken, isValidDeviceToken, normalizeDeviceToken } from "../../../lib/deviceIdentity.js";
@@ -154,13 +156,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
   }
 
   async function copyRevealedToken() {
-    try {
-      await navigator.clipboard.writeText(revealedToken);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      /* clipboard may be blocked; the token is still on screen */
-    }
+    await copyWithFeedback(revealedToken, setCopied);
   }
 
   const tokenSet = Boolean(status.data?.device_token_set);
@@ -355,9 +351,13 @@ export default function DeviceTokenAdvanced({ className = "" }) {
               Keep it private. It is proof of ownership when pairing this Luna or setting up its first Admin from another network.
             </p>
             <div className="flex gap-2">
-              <Button variant="outline" className="flex-1" onClick={copyRevealedToken}>
-                {copied ? "Copied" : "Copy token"}
-              </Button>
+              <CopyButton
+                variant="outline"
+                className="flex-1"
+                copied={copied}
+                label="Copy token"
+                onClick={copyRevealedToken}
+              />
               <Button variant="primary" className="flex-1" onClick={closeReveal}>
                 Done
               </Button>

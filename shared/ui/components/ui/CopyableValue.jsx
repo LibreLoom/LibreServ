@@ -1,13 +1,17 @@
 import { useState } from "react";
 import Button from "./Button";
+import { CopyGlyph } from "./CopyButton";
+import { Tooltip } from "./Tooltip";
 import { canUseClipboard, copyWithFeedback } from "../../utils/clipboard";
 import { cn } from "../../lib/utils";
 
 /**
  * Link / token / URL display with one-click copy on secure pages.
  *
- * On plain HTTP (LAN IP), shows selectable text and clear guidance instead of
- * a Copy button that cannot work.
+ * The copy action sits inside the field end as an icon button: the copy glyph
+ * swaps to a check while the label is available on hover, focus, and to
+ * screen readers. On plain HTTP (LAN IP), shows selectable text and clear
+ * guidance instead of a Copy button that cannot work.
  *
  * @param {object} props
  * @param {string} props.value
@@ -37,6 +41,9 @@ export default function CopyableValue({
       ? "surface-secondary border-2 border-primary/20"
       : "surface-primary border-2 border-secondary/30";
   const hintClass = surface === "primary" ? "text-secondary" : "text-primary";
+  // The button sits inside the field, so its ghost chrome contrasts with the
+  // field's surface, which is the opposite of the backdrop the field sits on.
+  const fieldSurface = surface === "primary" ? "secondary" : "primary";
 
   function selectAll(e) {
     e.target.select();
@@ -74,49 +81,55 @@ export default function CopyableValue({
   }
 
   return (
-    <div
-      className={cn(
-        multiline ? "flex flex-col gap-2" : "flex flex-col sm:flex-row gap-2",
-        className,
-      )}
-      data-slot="copyable-value"
-    >
-      {multiline ? (
-        <textarea
-          readOnly
-          rows={3}
+    <div className={cn("space-y-2", className)} data-slot="copyable-value">
+      <div className="relative">
+        {multiline ? (
+          <textarea
+            readOnly
+            rows={3}
+            className={cn(
+              "w-full rounded-large-element py-2 pl-4 pr-12 text-sm font-mono break-all resize-y",
+              fieldClass,
+            )}
+            value={text}
+            onFocus={selectAll}
+            aria-label={ariaLabel}
+          />
+        ) : (
+          <input
+            readOnly
+            className={cn("w-full min-w-0 rounded-pill py-2 pl-4 pr-12 text-sm font-mono", fieldClass)}
+            value={text}
+            onFocus={selectAll}
+            aria-label={ariaLabel}
+          />
+        )}
+        <Tooltip
+          content={copied ? copiedLabel : copyLabel}
+          surface={fieldSurface}
           className={cn(
-            "w-full rounded-large-element px-4 py-2 text-sm font-mono break-all resize-y",
-            fieldClass,
+            "absolute right-1.5",
+            multiline ? "top-1.5" : "top-1/2 -translate-y-1/2",
           )}
-          value={text}
-          onFocus={selectAll}
-          aria-label={ariaLabel}
-        />
-      ) : (
-        <input
-          readOnly
-          className={cn("w-full min-w-0 rounded-pill px-4 py-2 text-sm font-mono", fieldClass)}
-          value={text}
-          onFocus={selectAll}
-          aria-label={ariaLabel}
-        />
-      )}
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        surface={surface}
-        className="shrink-0"
-        onClick={() =>
-          copyWithFeedback(text, setCopied, {
-            onSuccess: () => setFailed(false),
-            onError: () => setFailed(true),
-          })
-        }
-      >
-        {copied ? copiedLabel : copyLabel}
-      </Button>
+        >
+          <Button
+            type="button"
+            size="iconSm"
+            variant="ghost"
+            surface={fieldSurface}
+            aria-label={copied ? copiedLabel : copyLabel}
+            haptic={null}
+            onClick={() =>
+              copyWithFeedback(text, setCopied, {
+                onSuccess: () => setFailed(false),
+                onError: () => setFailed(true),
+              })
+            }
+          >
+            <CopyGlyph copied={copied} />
+          </Button>
+        </Tooltip>
+      </div>
       {failed && (
         <p className={cn("m-late text-sm", hintClass)}>
           Copy didn't work in this browser. Select the text and copy it.
