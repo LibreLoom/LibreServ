@@ -8,6 +8,7 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import { entropyToPhrase } from "@libreloom/ui/lib/cloud/backupCrypto.js";
 import { shakeElement } from "@libreloom/ui/utils/shake.js";
 import RecoveryPhraseCheck from "./RecoveryPhraseCheck.jsx";
@@ -273,16 +274,17 @@ export default function PhraseReplaceFlow({
     return (
       <ModalCard open={open} title="Confirm it's you" onClose={onClose} size="md">
         <form ref={formRef} onSubmit={submitPassword} className="space-y-4">
-          <label className="block space-y-1">
-            <span className="text-primary text-sm">Your Luna password</span>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="off"
-              className="w-full rounded-pill surface-primary border border-transparent px-4 py-2 text-sm outline-none focus:border-accent m-state"
-            />
-          </label>
+          <FieldLabel htmlFor="phrase-current-password" surface="secondary">
+            Your Luna password
+          </FieldLabel>
+          <input
+            id="phrase-current-password"
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="off"
+            className="w-full rounded-pill surface-primary border border-transparent px-5 py-2 text-sm outline-none focus:border-accent m-state"
+          />
           {shownError && <InlineError>{shownError}</InlineError>}
           <div className="flex justify-end">
             <Button type="submit" variant="primary" size="sm" loading={proving} disabled={proving || busy || !password}>

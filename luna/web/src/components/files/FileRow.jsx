@@ -17,6 +17,7 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import RowActionMenu from "@libreloom/ui/components/ui/RowActionMenu.jsx";
 import AnimatedCheckbox from "@libreloom/ui/components/ui/AnimatedCheckbox.jsx";
 import IconActions from "@libreloom/ui/components/ui/IconActions.jsx";
+import { pressSurfaceProps } from "@libreloom/ui/motion/rowPress.js";
 import { iconImageElement } from "@libreloom/ui/components/ui/IconImage.jsx";
 import { useToneColor } from "@libreloom/ui/lib/iconImage.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
@@ -422,10 +423,11 @@ function FileRow({
         // Press shrinks the row in place, the same 0.99 a table row uses; a
         // row that opens nothing (a plain label) does not answer a press.
         // A press that lands on one of the row's own controls answers on
-        // that control instead: `.m-press-row:has(...)` in motion.css.
+        // that control instead: `data-press-surface` in rowPress.js.
         rowOpens ? "m-press-row" : "",
         canDragRow ? "cursor-grab active:cursor-grabbing select-none" : rowOpens ? "cursor-pointer" : "",
       ].filter(Boolean).join(" ")}
+      {...(rowOpens ? pressSurfaceProps : {})}
       draggable={canDragRow}
       onClick={rowOpens ? handleRowClick : undefined}
       onDragStart={(e) => api.dragStart(ctx, e)}

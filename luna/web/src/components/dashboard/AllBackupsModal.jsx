@@ -41,6 +41,37 @@ function filterBackups(list, filter) {
   return list;
 }
 
+function emptyStateCopy(filter, hasAnyBackups) {
+  if (!hasAnyBackups) {
+    return {
+      title: "No backups yet",
+      description: "To back up a drive or folder, open its menu and select Back up.",
+    };
+  }
+  if (filter === "needs") {
+    return {
+      title: "No issues found",
+      description: "No backup needs your attention right now.",
+    };
+  }
+  if (filter === "cloud") {
+    return {
+      title: "No cloud backups",
+      description: "Open a drive or folder, select Back up, then choose Back up to the cloud.",
+    };
+  }
+  if (filter === "drives") {
+    return {
+      title: "No drive backups",
+      description: "To back up a drive or folder to another drive, open its menu and select Back up.",
+    };
+  }
+  return {
+    title: "No backups yet",
+    description: "To back up a drive or folder, open its menu and select Back up.",
+  };
+}
+
 const linkClass =
   "text-secondary underline decoration-accent underline-offset-4 rounded-pill focus-visible:ring-2 focus-visible:ring-accent outline-none";
 
@@ -294,6 +325,7 @@ export default function AllBackupsModal({ open, onClose, backups = [] }) {
       });
   }
   const isYours = (ownerId) => !!user && ownerId === user.id;
+  const emptyCopy = emptyStateCopy(filter, backups.length > 0 || owners.length > 0);
 
   return (
     <>
@@ -305,22 +337,14 @@ export default function AllBackupsModal({ open, onClose, backups = [] }) {
             value={filter}
             onChange={setFilter}
           />
-          {sections.length === 0 &&
-            (backups.length === 0 && owners.length === 0 ? (
-              <EmptyState
-                surface="primary"
-                icon={Shield}
-                title="No backups yet"
-                description="To back up a drive or folder, open its menu and select Back up."
-              />
-            ) : (
-              <EmptyState
-                surface="primary"
-                icon={Shield}
-                title="Nothing matched"
-                description="No backups fit this filter. Try another one."
-              />
-            ))}
+          {sections.length === 0 && (
+            <EmptyState
+              surface="primary"
+              icon={Shield}
+              title={emptyCopy.title}
+              description={emptyCopy.description}
+            />
+          )}
           {sections.map((group) => (
             <section key={group.ownerId ?? group.name} className="flex flex-col gap-3">
               <h3 className="text-sm font-mono">{isYours(group.ownerId) ? "You" : group.name}</h3>

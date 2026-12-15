@@ -21,7 +21,10 @@ describe("SelectionActionBar", () => {
     expect(
       screen.getByRole("toolbar", { name: "Actions for selected photos" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("0 selected")).toBeInTheDocument();
+    expect(
+      screen.getByText("0", { selector: ".sr-only" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/selected$/)).toBeInTheDocument();
   });
 
   it("renders nothing when not visible", () => {
@@ -40,9 +43,25 @@ describe("SelectionActionBar", () => {
 
   it("enables selection actions once photos are selected", () => {
     renderBar({ count: 3 });
-    expect(screen.getByText("3 selected")).toBeInTheDocument();
+    expect(
+      screen.getByText("3", { selector: ".sr-only" }),
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Trash" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Clear selection" })).toBeEnabled();
+  });
+
+  it("updates the count when the selection changes", () => {
+    const { rerender } = renderBar({ count: 2 });
+    expect(
+      screen.getByText("2", { selector: ".sr-only" }),
+    ).toBeInTheDocument();
+    rerender(<SelectionActionBar visible count={12} />);
+    expect(
+      screen.getByText("12", { selector: ".sr-only" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("2", { selector: ".sr-only" }),
+    ).not.toBeInTheDocument();
   });
 
   it("unmounts once visibility is removed (no WAAPI in jsdom)", () => {
@@ -102,5 +121,26 @@ describe("SelectionActionBar", () => {
     renderBar({ onSelectAll });
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
     expect(onSelectAll).toHaveBeenCalled();
+  });
+
+  it("offers Favorite with an outline heart when not all selected photos are favorited", () => {
+    const onFavorite = vi.fn();
+    renderBar({ count: 2, onFavorite });
+    const button = screen.getByRole("button", { name: "Favorite" });
+    expect(button).toBeEnabled();
+    expect(button.querySelector("svg")).toHaveAttribute("fill", "none");
+    fireEvent.click(button);
+    expect(onFavorite).toHaveBeenCalledOnce();
+  });
+
+  it("switches to Unfavorite with a filled heart when all selected photos are favorited", () => {
+    const onFavorite = vi.fn();
+    renderBar({ count: 2, onFavorite, allFavorited: true });
+    const button = screen.getByRole("button", { name: "Unfavorite" });
+    expect(button).toBeEnabled();
+    expect(button.querySelector("svg")).toHaveAttribute("fill", "currentColor");
+    expect(screen.queryByRole("button", { name: "Favorite" })).not.toBeInTheDocument();
+    fireEvent.click(button);
+    expect(onFavorite).toHaveBeenCalledOnce();
   });
 });

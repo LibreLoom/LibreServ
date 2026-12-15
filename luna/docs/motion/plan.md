@@ -97,16 +97,17 @@ that time an unmount or a Web Animation. Keep them in step.
 - `m-page-enter`, `m-axis-x`: route and segment changes. Gate them on a
   change, never the initial mount.
 - The root `html` transition: in Luna (`luna/web/src/index.css`, as in Sol's
-  own copy) a theme change interpolates the registered `--primary`,
-  `--secondary` and `--accent` variables over the 1.5s `--m3-duration-theme`
-  override, so picking a preset or custom colours in Settings -> Appearance
-  melts the whole page to the new palette. `data-no-theme-transition` holds
-  the first paint still, and reduced motion makes it instant. Apps without
-  the root transition get ThemeContext's 250ms veil instead; the provider
-  detects the root fade and skips the veil so the two never stack. The
-  palette dots carry literal hex, so they morph on the same timing via
-  `[data-palette-dot]` in Luna's CSS. This fade restyles the page per frame
-  by design (measured before in `luna/web/perf/motion/reports/32-theme.md`);
+  own copy) picking a preset or custom colours interpolates the registered
+  `--primary`, `--secondary` and `--accent` variables over the 1.5s
+  `--m3-duration-theme` override, so the whole page melts to the new palette.
+  `data-no-theme-transition` holds the first paint still, and reduced motion
+  makes it instant. A light/dark switch swaps the two palette roles, so it
+  does not interpolate the variables (which would drag every icon through its
+  own background); ThemeContext holds the root transition off for that write
+  and fades one veil of the old page colour over the final palette, on the
+  same timing. The palette dots carry literal hex, so they morph on the same
+  timing via `[data-palette-dot]` in Luna's CSS. This fade restyles the page
+  per frame by design (measured before in `luna/web/perf/motion/reports/32-theme.md`);
   it is kept in Luna because the slow change is the point there.
 - `SlidePages`: a multiselector's pages, and only those. It slides the old page
   out and the new one in on the same `--m3-easing-spring` and

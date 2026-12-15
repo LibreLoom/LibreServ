@@ -1,9 +1,10 @@
 import { useId } from "react";
 import PropTypes from "prop-types";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import { todayLocal } from "./whenDate.js";
 
 const inputClass =
-  "w-full rounded-pill border-2 border-secondary/30 surface-primary px-4 py-2 text-base outline-none no-focus-outline focus:border-accent focus-visible:border-accent";
+  "w-full rounded-pill border-2 border-secondary/30 surface-primary px-5 py-2 text-base outline-none no-focus-outline focus:border-accent focus-visible:border-accent";
 
 /** The min and max attributes a question's noPast / noFuture settings ask for. */
 function windowFor(config, withTime) {
@@ -62,15 +63,14 @@ export function DateRangeAnswer({ question, value, onChange, disabled, id }) {
   const start = typeof value?.start === "string" ? value.start : "";
   const end = typeof value?.end === "string" ? value.end : "";
   const { min, max } = windowFor(question?.config, false);
-  const labelClass = "mb-1 block text-sm";
   const autoId = useId();
   const base = id || autoId;
   return (
     <div className="grid gap-3 sm:grid-cols-2">
       <div>
-        <label htmlFor={`${base}-start`} className={labelClass}>
+        <FieldLabel htmlFor={`${base}-start`} surface="secondary">
           From
-        </label>
+        </FieldLabel>
         <input
           id={`${base}-start`}
           type="date"
@@ -83,9 +83,9 @@ export function DateRangeAnswer({ question, value, onChange, disabled, id }) {
         />
       </div>
       <div>
-        <label htmlFor={`${base}-end`} className={labelClass}>
+        <FieldLabel htmlFor={`${base}-end`} surface="secondary">
           To
-        </label>
+        </FieldLabel>
         <input
           id={`${base}-end`}
           type="date"

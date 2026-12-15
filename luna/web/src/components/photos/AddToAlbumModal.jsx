@@ -5,6 +5,7 @@ import { Check, Minus, Search } from "lucide-react";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ModalErrorNotice from "@libreloom/ui/components/common/ModalErrorNotice.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
@@ -200,15 +201,18 @@ export default function AddToAlbumModal({
             </p>
           ) : (
             <>
-              <label className="block text-sm text-primary">
-                <span className="block translate-x-5">Find an album</span>
-                <div className="relative mt-1">
+              <div>
+                <FieldLabel htmlFor="add-to-album-search" surface="secondary">
+                  Find an album
+                </FieldLabel>
+                <div className="relative">
                   <Search
                     size={16}
                     className="absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none"
                     aria-hidden="true"
                   />
                   <input
+                    id="add-to-album-search"
                     ref={searchRef}
                     type="search"
                     value={query}
@@ -219,7 +223,7 @@ export default function AddToAlbumModal({
                     className="w-full rounded-pill surface-primary border-2 border-secondary/30 pl-11 pr-4 py-2 text-sm outline-none focus:border-accent disabled:opacity-50"
                   />
                 </div>
-              </label>
+              </div>
 
               <div
                 role="group"

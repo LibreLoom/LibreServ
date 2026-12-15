@@ -12,6 +12,7 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import AnimatedCheckbox from "@libreloom/ui/components/ui/AnimatedCheckbox.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import ModalCard, {
   NESTED_OVERLAY_CLASS,
 } from "@libreloom/ui/components/cards/ModalCard.jsx";
@@ -144,22 +145,22 @@ export default function SqliteTableDialog({ open, onSubmit, onClose }) {
           void submit();
         }}
       >
-        <label className="block text-sm text-primary" htmlFor="sqlite-new-table-name">
-          <span className="block px-4">Table name</span>
-          <input
-            id="sqlite-new-table-name"
-            ref={nameRef}
-            value={name}
-            onChange={(event) => {
-              setName(event.target.value);
-              if (error) setError("");
-            }}
-            className="mt-1 w-full rounded-pill border-2 border-secondary/30 surface-primary px-4 py-2 text-sm text-secondary outline-none no-focus-outline focus:border-accent"
-            placeholder="For example, members"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
+        <FieldLabel htmlFor="sqlite-new-table-name" surface="secondary">
+          Table name
+        </FieldLabel>
+        <input
+          id="sqlite-new-table-name"
+          ref={nameRef}
+          value={name}
+          onChange={(event) => {
+            setName(event.target.value);
+            if (error) setError("");
+          }}
+          className="w-full rounded-pill border-2 border-secondary/30 surface-primary px-5 py-2 text-sm text-secondary outline-none no-focus-outline focus:border-accent"
+          placeholder="For example, members"
+          autoComplete="off"
+          spellCheck={false}
+        />
 
         <div className="mt-5 flex items-center justify-between gap-2">
           <h3 className="text-sm text-primary">Columns</h3>

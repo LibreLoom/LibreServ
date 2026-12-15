@@ -82,9 +82,10 @@ the drive's permissions and whatever encryption the drive provides.
 secret by the drive, path and file id, and the drive registry keys a row by
 path. It is created on the first write that needs one, which is Microsoft's
 code start or `/setup/finish`. A file copied to another Luna keeps the id but
-arrives without the secret, so it opens to Reconnect. A copy on the same Luna
-also opens to Reconnect, because its path is different; it never inherits the
-original's sign-in. Renaming or moving a backup carries its credential to the
+arrives without the secret, so it opens signed out with a sign-in alert while
+its saved mail stays readable. A copy on the same Luna also opens signed out,
+because its path is different; it never inherits the original's sign-in.
+Renaming or moving a backup carries its credential to the
 new key. A different file placed at the old path starts without the old secret.
 
 Credentials live in `{data_dir}/mail-credentials/`, named by a hash of the
@@ -106,7 +107,7 @@ pauses, keeping every message already in the file.
 
 A credential-class sync failure is stored under the `needs_reconnect` code,
 whatever its specific cause, so the scheduler stops trying and the editor shows
-the sign-in card. The specific sentence (a refused password, a revoked
+a `Needs sign-in` alert while keeping the saved mail readable. The specific sentence (a refused password, a revoked
 Microsoft token, or a missing saved sign-in) stays in `last_error_text`, and
 `/status` exposes both as `problem: { code, message }`.
 
@@ -129,7 +130,7 @@ authoritative after a copy or a restart.
 
 - `register` on finish, and on a manual sync whose row was lost (a fresh
   drive). The path is the key: a copy at another path gets its own row and no
-  credential, so it opens to Reconnect instead of taking over. The scheduler's
+  credential, so it opens signed out instead of taking over. The scheduler's
   rebuild is the other way a row appears.
 - `on_moved` follows a file or a folder it sits in, on the same drive or onto
   another connected drive, and moves the saved credential with it. It is best
@@ -419,13 +420,15 @@ bytes. `FileViewer.jsx` lazy-loads `MailbakEditor` and passes
 message selected.
 
 `MailbakEditor` picks the screen from `/status`: the six-step wizard in
-`setup`, `ReconnectView` in `reconnect`, and `MailbakShell` in `ready` or
-`paused`. It owns the frame contract: Save is registered only when the person
-can edit and the backup is ready, and the staged-delete count is the dirty
+`setup`, and `MailbakShell` in `ready`, `paused`, or `reconnect`. A backup that
+lost its credential stays readable in the shell with a `Needs sign-in` pill;
+Settings offers "Sign in again" and reuses the sign-in components to send the
+credential form. It owns the frame contract: Save is registered only when the
+person can edit and setup is finished, and the staged-delete count is the dirty
 state, so the frame's Save turns solid while something waits. It also gives the
 phone menu its "Settings" and "Sync now" items through the frame's optional
 `menuItems` prop; the desktop rail ignores those, as the frame documents.
-"Sync now" is disabled while a sync runs.
+"Sync now" is disabled while a sync runs or the backup needs sign-in.
 
 The wizard keeps one flat draft, so every step's patch lands at the top level,
 and its step components are the same ones Settings shows as cards: account,

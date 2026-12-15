@@ -12,9 +12,11 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import RollingNumber from "@libreloom/ui/components/common/RollingNumber.jsx";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
+import { Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { M3_EASING, M3_TIME } from "@libreloom/ui/motion/index.js";
@@ -52,6 +54,7 @@ const BAR_DURATION_REDUCED_MS = M3_TIME.feedback;
  *   onRemoveFromAlbum?: () => void,
  *   onClear?: () => void,
  *   favoriting?: boolean,
+ *   allFavorited?: boolean,
  *   busy?: boolean,
  * }} props
  */
@@ -68,6 +71,7 @@ export default function SelectionActionBar({
   onRemoveFromAlbum,
   onClear,
   favoriting = false,
+  allFavorited = false,
   busy = false,
 }) {
   // Stay mounted through the exit: the entrance animation object is kept and
@@ -169,9 +173,19 @@ export default function SelectionActionBar({
   // Everything except "Select all" acts on the current selection, so it
   // stays disabled until at least one photo is picked.
   const noneSelected = count <= 0;
+  const favoriteLabel = allFavorited ? "Unfavorite" : "Favorite";
   const actions = [
     onSelectAll && { key: "all", icon: ListChecks, label: "Select all", onClick: onSelectAll, needsSelection: false },
-    onFavorite && { key: "fav", icon: Heart, label: "Favorite", onClick: onFavorite, loading: favoriting, needsSelection: true },
+    onFavorite && {
+      key: "fav",
+      icon: Heart,
+      iconProps: allFavorited ? { fill: "currentColor" } : undefined,
+      label: favoriteLabel,
+      tooltip: allFavorited ? "Remove from favorites" : favoriteLabel,
+      onClick: onFavorite,
+      loading: favoriting,
+      needsSelection: true,
+    },
     onAddToAlbum && { key: "album", icon: Images, label: "Add to album", onClick: onAddToAlbum, needsSelection: true },
     onNewAlbum && { key: "new", icon: Plus, label: "New album", onClick: onNewAlbum, needsSelection: true },
     onRemoveFromAlbum && { key: "remove", icon: Minus, label: "Remove from album", onClick: onRemoveFromAlbum, needsSelection: true },
@@ -200,7 +214,7 @@ export default function SelectionActionBar({
         {/* Header row (mobile) / leading items (desktop pill via sm:contents) */}
         <div className="flex items-center justify-between gap-2 sm:contents">
           <span className="font-mono text-xs shrink-0 rounded-pill surface-primary px-2.5 py-1">
-            {count} selected
+            <RollingNumber value={count} /> selected
           </span>
           <div className="flex items-center gap-1 sm:contents">
             {onSelectAll && (
@@ -281,7 +295,7 @@ export default function SelectionActionBar({
                   {a.loading ? (
                     <Spinner decorative size="sm" className="shrink-0" />
                   ) : (
-                    <a.icon size={17} className="shrink-0" aria-hidden="true" />
+                    <a.icon size={17} className="shrink-0" aria-hidden="true" {...a.iconProps} />
                   )}
                   {a.label}
                 </button>
@@ -314,19 +328,20 @@ export default function SelectionActionBar({
           {actions
             .filter((a) => a.key !== "all")
             .map((a) => (
-              <Button
-                key={a.key}
-                variant="ghost"
-                size="sm"
-                loading={a.loading}
-                disabled={busy || (a.needsSelection && noneSelected)}
-                onClick={a.onClick}
-                aria-label={a.label}
-                smoothResize={false}
-              >
-                <a.icon size={16} />
-                <span className="hidden sm:inline">{a.label}</span>
-              </Button>
+              <Tooltip key={a.key} content={a.tooltip || a.label}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  loading={a.loading}
+                  disabled={busy || (a.needsSelection && noneSelected)}
+                  onClick={a.onClick}
+                  aria-label={a.label}
+                  smoothResize={false}
+                >
+                  <a.icon size={16} {...a.iconProps} />
+                  <span className="hidden sm:inline">{a.label}</span>
+                </Button>
+              </Tooltip>
             ))}
         </div>
       </div>
@@ -348,5 +363,6 @@ SelectionActionBar.propTypes = {
   onRemoveFromAlbum: PropTypes.func,
   onClear: PropTypes.func,
   favoriting: PropTypes.bool,
+  allFavorited: PropTypes.bool,
   busy: PropTypes.bool,
 };

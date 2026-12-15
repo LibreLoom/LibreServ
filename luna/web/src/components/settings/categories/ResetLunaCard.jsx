@@ -4,6 +4,7 @@ import { useMutation } from "@tanstack/react-query";
 import { RotateCcw } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
 import { postJson, apiErrorMessage } from "../../../lib/api";
@@ -64,14 +65,14 @@ export default function ResetLunaCard({ index = 0 }) {
         error={error}
         initialFocusRef={passwordRef}
       >
-        <label className="block text-sm" htmlFor="reset-luna-password">
-          <span className="block pl-5">Type your password to confirm</span>
-        </label>
+        <FieldLabel htmlFor="reset-luna-password" surface="secondary">
+          Type your password to confirm
+        </FieldLabel>
         <input
           id="reset-luna-password"
           type="password"
           autoComplete="current-password"
-          className="mt-2 w-full rounded-pill surface-primary border-2 border-secondary/30 px-4 py-2 text-sm outline-none focus:border-accent"
+          className="w-full rounded-pill surface-primary border-2 border-secondary/30 px-5 py-2 text-sm outline-none focus:border-accent"
           value={password}
           ref={passwordRef}
           onChange={(e) => setPassword(e.target.value)}

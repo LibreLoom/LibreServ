@@ -8,6 +8,7 @@ import PropTypes from "prop-types";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import ModalCard, {
   NESTED_OVERLAY_CLASS,
 } from "@libreloom/ui/components/cards/ModalCard.jsx";
@@ -98,22 +99,23 @@ export default function SqliteRenameTableDialog({
           void submit();
         }}
       >
-        <label className="block text-sm text-primary">
-          <span className="block px-4">Table name</span>
-          <input
-            ref={nameRef}
-            value={name}
-            onChange={(event) => {
-              setName(event.target.value);
-              if (error) setError("");
-            }}
-            onFocus={(event) => event.currentTarget.select()}
-            className="mt-1 w-full rounded-pill border-2 border-secondary/30 surface-primary px-4 py-2 text-sm text-secondary outline-none no-focus-outline focus:border-accent"
-            placeholder="New name"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
+        <FieldLabel htmlFor="sqlite-rename-table-name" surface="secondary">
+          Table name
+        </FieldLabel>
+        <input
+          id="sqlite-rename-table-name"
+          ref={nameRef}
+          value={name}
+          onChange={(event) => {
+            setName(event.target.value);
+            if (error) setError("");
+          }}
+          onFocus={(event) => event.currentTarget.select()}
+          className="w-full rounded-pill border-2 border-secondary/30 surface-primary px-5 py-2 text-sm text-secondary outline-none no-focus-outline focus:border-accent"
+          placeholder="New name"
+          autoComplete="off"
+          spellCheck={false}
+        />
 
         {formMode ? (
           <PageNotice variant="warning" surface="secondary" className="mt-4">

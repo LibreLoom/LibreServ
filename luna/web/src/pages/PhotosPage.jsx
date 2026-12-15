@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components -- page exports helpers used by tests */
-import { startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { startTransition, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { useReducedMotion } from "motion/react";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -28,6 +28,7 @@ import usePageTitle from "../hooks/usePageTitle.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { showPageLevelError } from "../lib/modalScopedError";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import PhotosToolbar from "../components/photos/PhotosToolbar.jsx";
 import PhotosFilterSheet, {
   EMPTY_FILTERS,
@@ -454,6 +455,8 @@ export default function PhotosPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
   const queryClient = useQueryClient();
+  const newAlbumNameId = useId();
+  const renameAlbumNameId = useId();
   const initialHash =
     typeof window !== "undefined" ? parsePhotosHash(window.location.hash) : { segment: DEFAULT_SEGMENT };
 
@@ -927,6 +930,12 @@ export default function PhotosPage() {
 
   // Keep multi-select items in sync with visible photos.
   const selection = useMultiSelect({ items: photos });
+  const selectedPhotos = useMemo(
+    () => selection.getSelectedItems(),
+    [selection.getSelectedItems],
+  );
+  const allSelectedFavorited =
+    selectedPhotos.length > 0 && selectedPhotos.every((photo) => photo.favorited);
 
   useEffect(() => {
     selection.exit();
@@ -1377,6 +1386,34 @@ export default function PhotosPage() {
       addToast({
         type: "success",
         message: items.length === 1 ? "Added to Favorites." : `Added ${items.length} photos to Favorites.`,
+      });
+      queryClient.invalidateQueries({ queryKey: ["photos"] });
+    },
+    onError: (err) => setError(apiErrorMessage(err)),
+  });
+
+  const bulkUnfavorite = useMutation({
+    /** @param {PhotosPhoto[]} items */
+    mutationFn: async (items) => {
+      for (const photo of items) {
+        if (!photo.favorited) continue;
+        await deleteJson("/api/v1/photos/favorites", {
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            drive_id: photo.drive_id,
+            path: photo.path,
+          }),
+        });
+      }
+    },
+    onSuccess: (_d, items) => {
+      selection.exit();
+      addToast({
+        type: "success",
+        message:
+          items.length === 1
+            ? "Removed from Favorites."
+            : `Removed ${items.length} photos from Favorites.`,
       });
       queryClient.invalidateQueries({ queryKey: ["photos"] });
     },
@@ -2359,7 +2396,8 @@ export default function PhotosPage() {
         count={selection.selectedCount}
         visible={selection.selectMode}
         onSelectAll={selection.selectAllInView}
-        favoriting={bulkFavorite.isPending}
+        favoriting={bulkFavorite.isPending || bulkUnfavorite.isPending}
+        allFavorited={allSelectedFavorited}
         busy={
           downloadingSelected ||
           trashMany.isPending ||
@@ -2367,7 +2405,12 @@ export default function PhotosPage() {
           applyAlbumPick.isPending
         }
         onClear={selection.clear}
-        onFavorite={() => bulkFavorite.mutate(selection.getSelectedItems())}
+        onFavorite={() => {
+          const items = selection.getSelectedItems();
+          if (!items.length) return;
+          if (items.every((photo) => photo.favorited)) bulkUnfavorite.mutate(items);
+          else bulkFavorite.mutate(items);
+        }}
         onAddToAlbum={() => setAlbumPick(selection.getSelectedItems())}
         onNewAlbum={() => {
           setShareAfterCreate(false);
@@ -2506,20 +2549,21 @@ export default function PhotosPage() {
               }}
             >
               <ShakeTarget shake={albumError}>
-                <label className="block text-sm">
-                  <span className="block translate-x-5">Album name</span>
-                  <input
-                    value={newAlbumName}
-                    onChange={(e) => {
-                      setNewAlbumName(e.target.value);
-                      setAlbumError(null);
-                    }}
-                    placeholder="e.g. Family Trip to Beijing"
-                    className="mt-1 w-full rounded-large-element surface-primary border-2 border-secondary/30 px-3 py-2 focus:border-accent focus:outline-none"
-                    autoFocus
-                    required
-                  />
-                </label>
+                <FieldLabel htmlFor={newAlbumNameId} surface="secondary">
+                  Album name
+                </FieldLabel>
+                <input
+                  id={newAlbumNameId}
+                  value={newAlbumName}
+                  onChange={(e) => {
+                    setNewAlbumName(e.target.value);
+                    setAlbumError(null);
+                  }}
+                  placeholder="e.g. Family Trip to Beijing"
+                  className="w-full rounded-large-element surface-primary border-2 border-secondary/30 px-5 py-2 focus:border-accent focus:outline-none"
+                  autoFocus
+                  required
+                />
               </ShakeTarget>
               {newAlbumSeed?.length ? (
                 <p className="text-sm">
@@ -2550,17 +2594,18 @@ export default function PhotosPage() {
                 renameAlbumMut.mutate({ album: renameAlbum, name: renameValue.trim() });
               }}
             >
-              <label className="block text-sm">
-                <span className="block translate-x-5">Album name</span>
-                <input
-                  value={renameValue}
-                  onChange={(e) => setRenameValue(e.target.value)}
-                  placeholder="e.g. Summer 2026"
-                  className="mt-1 w-full rounded-large-element surface-primary border-2 border-secondary/30 px-3 py-2 focus:border-accent focus:outline-none"
-                  required
-                  autoFocus
-                />
-              </label>
+              <FieldLabel htmlFor={renameAlbumNameId} surface="secondary">
+                Album name
+              </FieldLabel>
+              <input
+                id={renameAlbumNameId}
+                value={renameValue}
+                onChange={(e) => setRenameValue(e.target.value)}
+                placeholder="e.g. Summer 2026"
+                className="w-full rounded-large-element surface-primary border-2 border-secondary/30 px-5 py-2 focus:border-accent focus:outline-none"
+                required
+                autoFocus
+              />
               <ModalErrorNotice error={error} />
               <div className="flex gap-2">
                 <Button type="submit" loading={renameAlbumMut.isPending}>

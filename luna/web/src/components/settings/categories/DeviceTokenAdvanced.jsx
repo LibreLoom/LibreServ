@@ -8,6 +8,7 @@ import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
@@ -302,17 +303,17 @@ export default function DeviceTokenAdvanced({ className = "" }) {
               Changing the device token disconnects this Luna from Luna Connect. Your backups stay there; disconnect this Luna on the website before pairing the new token.
             </PageNotice>
           ) : null}
-          <div className="space-y-1">
-            <label className="block text-sm text-primary pl-5" htmlFor="device-token-input">
+          <div>
+            <FieldLabel htmlFor="device-token-input" surface="secondary">
               Device token
-            </label>
+            </FieldLabel>
             <input
               id="device-token-input"
               type="text"
               autoComplete="off"
               autoCapitalize="characters"
               spellCheck={false}
-              className="w-full rounded-pill surface-primary px-4 py-2 font-mono"
+              className="w-full rounded-pill surface-primary px-5 py-2 font-mono"
               value={tokenInput}
               onChange={(e) => {
                 setTokenInput(e.target.value.toUpperCase());
@@ -322,7 +323,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
               aria-invalid={tokenInvalid}
             />
             {tokenInvalid ? (
-              <InlineError>A device token has 20 letters and numbers.</InlineError>
+              <InlineError className="mt-2">A device token has 20 letters and numbers.</InlineError>
             ) : null}
           </div>
           {error ? <PageNotice variant="error">{error}</PageNotice> : null}
@@ -373,16 +374,16 @@ export default function DeviceTokenAdvanced({ className = "" }) {
             <p className="text-sm text-primary">
               Enter your Luna password to see the device token.
             </p>
-            <div className="space-y-1">
-              <label className="block text-sm text-primary pl-5" htmlFor="device-token-password">
+            <div>
+              <FieldLabel htmlFor="device-token-password" surface="secondary">
                 Your Luna password
-              </label>
+              </FieldLabel>
               <input
                 id="device-token-password"
                 type="password"
                 autoComplete="current-password"
                 autoFocus
-                className="w-full rounded-pill surface-primary px-4 py-2"
+                className="w-full rounded-pill surface-primary px-5 py-2"
                 value={revealPassword}
                 onChange={(event) => {
                   setRevealPassword(event.target.value);

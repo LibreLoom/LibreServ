@@ -1,7 +1,7 @@
 // The email backup editor FileViewer mounts. It picks the screen from the
-// backup's state (the setup wizard, the sign-in-again card, or the shell), owns
-// the frame's save contract (Save commits the staged deletes) and gives the
-// phone's three-dot menu its Settings and Sync now items.
+// backup's state (the setup wizard or the shell), owns the frame's save
+// contract (Save commits the staged deletes) and gives the phone's three-dot
+// menu its Settings and Sync now items.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { useQueryClient } from "@tanstack/react-query";
@@ -15,7 +15,6 @@ import EditorLoadingScreen from "../EditorLoadingScreen.jsx";
 import { commitDeletes } from "./api.js";
 import { invalidateAll, useDeletes, useStatus, useSyncNow } from "./queries.js";
 import MailbakShell from "./MailbakShell.jsx";
-import ReconnectView from "./ReconnectView.jsx";
 import Wizard from "./Wizard.jsx";
 
 /**
@@ -61,13 +60,15 @@ export default function MailbakEditor({
 
   const status = statusQuery.data;
   const state = status?.state;
-  // The shell is the screen for a finished setup, paused or not.
-  const ready = state === "ready" || state === "paused";
+  // The shell is the screen once setup is finished, even when the saved
+  // sign-in is gone: the mail already in the file is still readable, and
+  // Settings offers the way to sign in again.
+  const ready = state === "ready" || state === "paused" || state === "reconnect";
   const pendingDeletes = Number(deletesQuery.data?.count) || 0;
   const running = Boolean(status?.running);
 
-  // A backup that loses its sign-in (or goes back to setup) leaves Settings;
-  // when it returns, the shell opens on the last view instead of Settings.
+  // A backup that goes back to setup leaves Settings; when setup finishes,
+  // the shell opens on the last view instead of Settings.
   if (!ready && settingsOpen) setSettingsOpen(false);
 
   // Save commits what is staged: the frame's Save button is the only one.
@@ -79,17 +80,16 @@ export default function MailbakEditor({
     return true;
   }, [file, queryClient, onSaveStateChange, onSaved]);
 
-  // A save is offered once setup is finished; before that the wizard owns the
-  // file, and after a lost sign-in there is nothing new to commit. A paused
-  // backup still stages and commits deletes, so it keeps Save.
+  // A save is offered once setup is finished, including while paused or
+  // signed out: those backups still stage and commit deletes locally.
   useEffect(() => {
-    if (!canWrite || (state !== "ready" && state !== "paused")) {
+    if (!canWrite || !ready) {
       onRegisterSave(null);
       return undefined;
     }
     onRegisterSave(save);
     return () => onRegisterSave(null);
-  }, [canWrite, state, save, onRegisterSave]);
+  }, [canWrite, ready, save, onRegisterSave]);
 
   // The staged-delete count is the dirty state: the frame's Save turns solid
   // while something waits to be removed.
@@ -118,7 +118,8 @@ export default function MailbakEditor({
         value: "sync",
         label: "Sync now",
         icon: RefreshCw,
-        disabled: running,
+        disabled: running || state === "reconnect",
+        note: state === "reconnect" ? "Sign in first" : undefined,
         onSelect: () => startSync(undefined, {
           onError: (error) => addToast({
             type: "error",
@@ -128,7 +129,7 @@ export default function MailbakEditor({
         }),
       }] : []),
     ];
-  }, [ready, canWrite, running, startSync, addToast]);
+  }, [ready, canWrite, running, state, startSync, addToast]);
 
   useEffect(() => {
     onMenuItems?.(menuItems);
@@ -170,10 +171,6 @@ export default function MailbakEditor({
 
   if (state === "setup") {
     return <Wizard file={file} canWrite={canWrite} />;
-  }
-
-  if (state === "reconnect") {
-    return <ReconnectView file={file} canWrite={canWrite} status={status} />;
   }
 
   return (

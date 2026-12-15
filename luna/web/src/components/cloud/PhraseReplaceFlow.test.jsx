@@ -135,7 +135,7 @@ describe("PhraseReplaceFlow, change", () => {
     await user.click(await screen.findByRole("button", { name: /No, it's only mine/ }));
     await user.click(screen.getByRole("button", { name: "I wrote it down" }));
     await user.click(screen.getByRole("button", { name: "Save recovery phrase" }));
-    expect(await screen.findByText(/doesn't match. Check what you wrote down./)).toBeInTheDocument();
+    expect(await screen.findByText(/don't match. Check what you wrote down./)).toBeInTheDocument();
     expect(onSave).not.toHaveBeenCalled();
   });
 

@@ -19,6 +19,7 @@ import FormInput from "../../common/forms/FormInput";
 import { getJson, postJson, deleteJson, patchJson, apiErrorMessage } from "../../../lib/api";
 import { meetsPasswordPolicy, passwordPolicyError } from "@libreloom/ui/lib/passwordPolicy.js";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import { useAnimatedHeight } from "@libreloom/ui/hooks/useAnimatedHeight.jsx";
 import useStrandedErrorToast from "../../../hooks/useStrandedErrorToast";
@@ -175,12 +176,12 @@ function CreateTokenModal({ open, busy, error, onClose, onSubmit, onClearError }
         }}
       >
         <ShakeTarget shake={error} loading={busy}>
-          <label className="block text-primary text-sm" htmlFor="token-name">
-            <span className="block translate-x-5">Name this app so you can recognize it later</span>
-          </label>
+          <FieldLabel htmlFor="token-name" surface="secondary">
+            Name this app so you can recognize it later
+          </FieldLabel>
           <input
             id="token-name"
-            className="mt-2 w-full rounded-pill surface-primary border-2 border-secondary/30 px-4 py-2 text-sm outline-none focus:border-accent"
+            className="w-full rounded-pill surface-primary border-2 border-secondary/30 px-5 py-2 text-sm outline-none focus:border-accent"
             placeholder="Kitchen Mac, photo backup, script"
             value={name}
             maxLength={100}

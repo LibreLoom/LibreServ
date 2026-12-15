@@ -1,9 +1,10 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import PropTypes from "prop-types";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 
 /**
  * Name prompt for creating or renaming a folder or file. Opens with the
@@ -42,6 +43,7 @@ export default function CreateNameModal({
 }) {
   const inputRef = useRef(/** @type {HTMLInputElement|null} */ (null));
   const selectedRef = useRef(false);
+  const inputId = useId();
   useEffect(() => {
     if (open) selectedRef.current = false;
   }, [open]);
@@ -58,22 +60,23 @@ export default function CreateNameModal({
           }}
         >
           <ShakeTarget shake={error}>
-            <label className="block text-primary text-sm">
-              <span className="block translate-x-5">{label}</span>
-              <input
-                className="mt-2 w-full rounded-pill surface-primary border-2 border-secondary/30 px-4 py-2 text-sm outline-none focus:border-accent"
-                value={value}
-                maxLength={255}
-                placeholder={placeholder}
-                ref={inputRef}
-                onFocus={(event) => {
-                  if (selectedRef.current) return;
-                  selectedRef.current = true;
-                  selectName(event.currentTarget, keepExtension);
-                }}
-                onChange={(event) => onChange(event.target.value)}
-              />
-            </label>
+            <FieldLabel htmlFor={inputId} surface="secondary">
+              {label}
+            </FieldLabel>
+            <input
+              id={inputId}
+              className="w-full rounded-pill surface-primary border-2 border-secondary/30 px-5 py-2 text-sm outline-none focus:border-accent"
+              value={value}
+              maxLength={255}
+              placeholder={placeholder}
+              ref={inputRef}
+              onFocus={(event) => {
+                if (selectedRef.current) return;
+                selectedRef.current = true;
+                selectName(event.currentTarget, keepExtension);
+              }}
+              onChange={(event) => onChange(event.target.value)}
+            />
           </ShakeTarget>
           {hint ? (
             <p className="mt-2 text-sm text-primary">{hint}</p>

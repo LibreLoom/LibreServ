@@ -18,7 +18,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 /** Wait this long after the last keystroke before asking about the domain. */
 const CHECK_DELAY_MS = 600;
 const INPUT_CLASS =
-  "w-full rounded-pill border border-transparent surface-primary px-4 py-2 pr-10 outline-none focus:border-accent";
+  "w-full rounded-pill border border-transparent surface-primary py-2 pl-5 pr-10 outline-none focus:border-accent";
 
 /**
  * @typedef {object} StepContext

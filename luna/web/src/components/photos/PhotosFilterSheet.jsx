@@ -1,10 +1,11 @@
 /* eslint-disable react-refresh/only-export-components -- filter sheet exports helpers used by PhotosPage */
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { Check } from "lucide-react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { InfoHint, TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
@@ -369,7 +370,7 @@ export function datePresetRange(preset) {
 }
 
 const inputClass =
-  "w-full rounded-large-element surface-primary border-2 border-secondary/30 px-3 py-2 text-sm font-mono focus:border-accent focus:outline-none no-focus-outline";
+  "w-full rounded-large-element surface-primary border-2 border-secondary/30 px-5 py-2 text-sm font-mono focus:border-accent focus:outline-none no-focus-outline";
 
 const sectionClass = "space-y-3 rounded-large-element surface-primary p-4";
 
@@ -396,6 +397,7 @@ function PhotosFilterSheet({
   focusSection = "",
 }) {
   const [draft, setDraft] = useState(() => ({ ...EMPTY_FILTERS, ...value }));
+  const filterId = useId();
   const camerasQuery = useQuery({
     queryKey: ["photos-cameras"],
     queryFn: ({ signal }) => getJson("/api/v1/photos/cameras", { signal }),
@@ -634,28 +636,34 @@ function PhotosFilterSheet({
             </Button>
           </div>
           <div className="flex flex-wrap items-end gap-2">
-            <label className="block text-sm flex-1 min-w-[8rem]">
-              <span className="block translate-x-5">From</span>
+            <div className="flex-1 min-w-[8rem]">
+              <FieldLabel htmlFor={`${filterId}-date-from`} surface="primary">
+                From
+              </FieldLabel>
               <input
+                id={`${filterId}-date-from`}
                 type="date"
                 value={draft.dateFrom || ""}
                 disabled={!!draft.undated}
                 onChange={(e) => patch({ dateFrom: e.target.value, undated: false })}
-                className={`mt-1 ${inputClass}`}
+                className={inputClass}
                 aria-label="From date"
               />
-            </label>
-            <label className="block text-sm flex-1 min-w-[8rem]">
-              <span className="block translate-x-5">To</span>
+            </div>
+            <div className="flex-1 min-w-[8rem]">
+              <FieldLabel htmlFor={`${filterId}-date-to`} surface="primary">
+                To
+              </FieldLabel>
               <input
+                id={`${filterId}-date-to`}
                 type="date"
                 value={draft.dateTo || ""}
                 disabled={!!draft.undated}
                 onChange={(e) => patch({ dateTo: e.target.value, undated: false })}
-                className={`mt-1 ${inputClass}`}
+                className={inputClass}
                 aria-label="To date"
               />
-            </label>
+            </div>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button
@@ -773,50 +781,62 @@ function PhotosFilterSheet({
               />
             )}
             <div className="grid grid-cols-2 gap-2">
-              <label className="block text-sm">
-                <span className="block translate-x-5">ISO min</span>
+              <div>
+                <FieldLabel htmlFor={`${filterId}-iso-min`} surface="primary">
+                  ISO min
+                </FieldLabel>
                 <input
+                  id={`${filterId}-iso-min`}
                   type="number"
                   min="0"
                   value={draft.isoMin || ""}
                   onChange={(e) => patch({ isoMin: e.target.value })}
                   placeholder="No minimum"
-                  className={`mt-1 ${inputClass}`}
+                  className={inputClass}
                 />
-              </label>
-              <label className="block text-sm">
-                <span className="block translate-x-5">ISO max</span>
+              </div>
+              <div>
+                <FieldLabel htmlFor={`${filterId}-iso-max`} surface="primary">
+                  ISO max
+                </FieldLabel>
                 <input
+                  id={`${filterId}-iso-max`}
                   type="number"
                   min="0"
                   value={draft.isoMax || ""}
                   onChange={(e) => patch({ isoMax: e.target.value })}
                   placeholder="No maximum"
-                  className={`mt-1 ${inputClass}`}
+                  className={inputClass}
                 />
-              </label>
-              <label className="block text-sm">
-                <span className="block translate-x-5">Focal min (mm)</span>
+              </div>
+              <div>
+                <FieldLabel htmlFor={`${filterId}-focal-min`} surface="primary">
+                  Focal min (mm)
+                </FieldLabel>
                 <input
+                  id={`${filterId}-focal-min`}
                   type="number"
                   min="0"
                   value={draft.focalMin || ""}
                   onChange={(e) => patch({ focalMin: e.target.value })}
                   placeholder="No minimum"
-                  className={`mt-1 ${inputClass}`}
+                  className={inputClass}
                 />
-              </label>
-              <label className="block text-sm">
-                <span className="block translate-x-5">Focal max (mm)</span>
+              </div>
+              <div>
+                <FieldLabel htmlFor={`${filterId}-focal-max`} surface="primary">
+                  Focal max (mm)
+                </FieldLabel>
                 <input
+                  id={`${filterId}-focal-max`}
                   type="number"
                   min="0"
                   value={draft.focalMax || ""}
                   onChange={(e) => patch({ focalMax: e.target.value })}
                   placeholder="No maximum"
-                  className={`mt-1 ${inputClass}`}
+                  className={inputClass}
                 />
-              </label>
+              </div>
             </div>
             <Dropdown
               options={[
@@ -961,41 +981,50 @@ function PhotosFilterSheet({
               ))}
             </div>
           </div>
-          <label className="block text-sm">
-            <span className="block translate-x-5">Min megapixels</span>
+          <div>
+            <FieldLabel htmlFor={`${filterId}-min-megapixels`} surface="primary">
+              Min megapixels
+            </FieldLabel>
             <input
+              id={`${filterId}-min-megapixels`}
               type="number"
               min="0"
               step="0.1"
               value={draft.minMegapixels || ""}
               onChange={(e) => patch({ minMegapixels: e.target.value })}
               placeholder="No minimum"
-              className={`mt-1 ${inputClass}`}
+              className={inputClass}
             />
-          </label>
+          </div>
           <div className="grid grid-cols-2 gap-2">
-            <label className="block text-sm">
-              <span className="block translate-x-5">Video length min (s)</span>
+            <div>
+              <FieldLabel htmlFor={`${filterId}-video-min`} surface="primary">
+                Video length min (s)
+              </FieldLabel>
               <input
+                id={`${filterId}-video-min`}
                 type="number"
                 min="0"
                 value={draft.minDuration || ""}
                 onChange={(e) => patch({ minDuration: e.target.value })}
                 placeholder="No minimum"
-                className={`mt-1 ${inputClass}`}
+                className={inputClass}
               />
-            </label>
-            <label className="block text-sm">
-              <span className="block translate-x-5">Video length max (s)</span>
+            </div>
+            <div>
+              <FieldLabel htmlFor={`${filterId}-video-max`} surface="primary">
+                Video length max (s)
+              </FieldLabel>
               <input
+                id={`${filterId}-video-max`}
                 type="number"
                 min="0"
                 value={draft.maxDuration || ""}
                 onChange={(e) => patch({ maxDuration: e.target.value })}
                 placeholder="No maximum"
-                className={`mt-1 ${inputClass}`}
+                className={inputClass}
               />
-            </label>
+            </div>
           </div>
         </section>
 
@@ -1017,30 +1046,36 @@ function PhotosFilterSheet({
             ))}
           </div>
           <div className="grid grid-cols-2 gap-2">
-            <label className="block text-sm">
-              <span className="block translate-x-5">Hour from</span>
+            <div>
+              <FieldLabel htmlFor={`${filterId}-hour-from`} surface="primary">
+                Hour from
+              </FieldLabel>
               <input
+                id={`${filterId}-hour-from`}
                 type="number"
                 min="0"
                 max="23"
                 value={draft.hourFrom || ""}
                 onChange={(e) => patch({ timePreset: "", hourFrom: e.target.value })}
                 placeholder="0–23"
-                className={`mt-1 ${inputClass}`}
+                className={inputClass}
               />
-            </label>
-            <label className="block text-sm">
-              <span className="block translate-x-5">Hour to</span>
+            </div>
+            <div>
+              <FieldLabel htmlFor={`${filterId}-hour-to`} surface="primary">
+                Hour to
+              </FieldLabel>
               <input
+                id={`${filterId}-hour-to`}
                 type="number"
                 min="0"
                 max="24"
                 value={draft.hourTo || ""}
                 onChange={(e) => patch({ timePreset: "", hourTo: e.target.value })}
                 placeholder="0–24"
-                className={`mt-1 ${inputClass}`}
+                className={inputClass}
               />
-            </label>
+            </div>
           </div>
         </section>
 

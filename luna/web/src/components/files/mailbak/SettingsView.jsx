@@ -293,9 +293,11 @@ function SettingsBody({
   const needsSignIn = status?.state === "reconnect";
   const needsAttention =
     !needsSignIn && status?.state !== "paused" && Boolean(status?.problem?.code);
-  const signInAction = SIGNIN_ACTIONS[status?.signin] || SIGNIN_ACTIONS.app_password;
+  const signInAction = needsSignIn
+    ? "Sign in again"
+    : SIGNIN_ACTIONS[status?.signin] || SIGNIN_ACTIONS.app_password;
 
-  const stepCtx = { file, canWrite, mode: SETTINGS_MODE };
+  const stepCtx = { file, canWrite, mode: SETTINGS_MODE, needsSignIn };
   const forgetCertificate = Boolean(
     status?.cert_fingerprint && connectionDraft?.trust_fingerprint === "",
   );
@@ -432,7 +434,7 @@ function SettingsBody({
                   <Pill
                     variant={
                       needsSignIn
-                        ? "error"
+                        ? "warning"
                         : status?.state === "paused"
                           ? "muted"
                           : needsAttention

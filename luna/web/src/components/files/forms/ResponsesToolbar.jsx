@@ -3,12 +3,13 @@ import PropTypes from "prop-types";
 import { CalendarRange, Filter, Search, Trash2, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { usePresence } from "@libreloom/ui/motion/usePresence.js";
 import { M3_EXIT } from "@libreloom/ui/motion/index.js";
 
 const FIELD =
-  "rounded-pill border border-accent bg-transparent px-3 py-1.5 text-sm outline-none focus:border-accent";
+  "rounded-pill border border-accent bg-transparent px-5 py-1.5 text-sm outline-none focus:border-accent";
 
 /**
  * Search, filters, date range and selection bar above the responses table.
@@ -114,26 +115,32 @@ export default function ResponsesToolbar({
               style={/** @type {any} */ ({ "--m-origin": "top left" })}
               className="m-menu surface-secondary absolute left-0 top-full z-20 mt-2 flex flex-col gap-3 rounded-large-element border border-accent p-4"
             >
-              <label className="flex flex-col gap-1 text-sm">
-                From
+              <div>
+                <FieldLabel htmlFor="responses-date-from" surface="secondary">
+                  From
+                </FieldLabel>
                 <input
+                  id="responses-date-from"
                   type="date"
                   value={from}
                   max={to || undefined}
                   onChange={(e) => onDateRange({ from: e.target.value, to })}
                   className={FIELD}
                 />
-              </label>
-              <label className="flex flex-col gap-1 text-sm">
-                To
+              </div>
+              <div>
+                <FieldLabel htmlFor="responses-date-to" surface="secondary">
+                  To
+                </FieldLabel>
                 <input
+                  id="responses-date-to"
                   type="date"
                   value={to}
                   min={from || undefined}
                   onChange={(e) => onDateRange({ from, to: e.target.value })}
                   className={FIELD}
                 />
-              </label>
+              </div>
               {hasDates ? (
                 <Button
                   variant="ghost"

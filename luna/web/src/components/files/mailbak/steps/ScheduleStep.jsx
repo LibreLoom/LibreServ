@@ -28,6 +28,7 @@ const SCHEDULE_OPTIONS = [
  *     file: { driveId: string, path: string },
  *     canWrite: boolean,
  *     mode: "wizard" | "settings",
+ *     needsSignIn?: boolean,
  *     onValid?: (ok: boolean) => void,
  *   },
  * }} props
@@ -116,6 +117,8 @@ export default function ScheduleStep({ value, onChange, ctx }) {
                   size="sm"
                   surface="primary"
                   loading={sync.isPending}
+                  disabled={Boolean(ctx.needsSignIn)}
+                  tooltip={ctx.needsSignIn ? "Sign in again to sync" : undefined}
                   onClick={() => sync.mutate()}
                 >
                   Sync
@@ -144,6 +147,7 @@ ScheduleStep.propTypes = {
     file: PropTypes.shape({ driveId: PropTypes.string, path: PropTypes.string }).isRequired,
     canWrite: PropTypes.bool,
     mode: PropTypes.oneOf(["wizard", "settings"]),
+    needsSignIn: PropTypes.bool,
     onValid: PropTypes.func,
   }).isRequired,
 };

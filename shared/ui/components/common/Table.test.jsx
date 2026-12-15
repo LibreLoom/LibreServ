@@ -59,6 +59,27 @@ describe("Table", () => {
     expect(headers[2]).toHaveClass("pl-3", "pr-3", "md:pl-0");
   });
 
+  it("marks a clickable row as a press surface and leaves a plain row unmarked", () => {
+    const { container, rerender } = render(
+      <Table
+        columns={[{ key: "name", label: "Name" }]}
+        data={[{ name: "Ada" }]}
+        rowKey="name"
+        onRowClick={() => {}}
+      />,
+    );
+    expect(container.querySelector("tbody tr")).toHaveAttribute("data-press-surface");
+
+    rerender(
+      <Table
+        columns={[{ key: "name", label: "Name" }]}
+        data={[{ name: "Ada" }]}
+        rowKey="name"
+      />,
+    );
+    expect(container.querySelector("tbody tr")).not.toHaveAttribute("data-press-surface");
+  });
+
   it("aligns a cell's values the same way as its header label", () => {
     render(
       <Table

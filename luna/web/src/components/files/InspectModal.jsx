@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Info } from "lucide-react";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import { InfoHint, TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import Callout from "@libreloom/ui/components/common/Callout.jsx";
@@ -30,6 +31,7 @@ export default function InspectModal({
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
   const [problem, setProblem] = useState("");
+  const driveNameId = useId();
   useEffect(() => {
     if (open && drive) {
       /* eslint-disable react-hooks/set-state-in-effect -- seed the draft for each inspected drive */
@@ -84,7 +86,10 @@ export default function InspectModal({
             <Info size={18} className="shrink-0" aria-hidden="true" />
             <p className="text-sm">Adding it writes one hidden Luna file at the <TermHint content={ROOT_TERM_HINT}>root</TermHint> of the drive. Your files stay as they are.</p>
           </div>
-          <label className="block text-sm">Drive name<input className="mt-2 w-full rounded-pill surface-primary border-2 border-secondary/30 px-4 py-2 text-sm no-focus-outline focus:border-accent" value={label} maxLength={80} placeholder="e.g. Photos drive" onChange={e => setLabel(e.target.value)} /></label>
+          <div>
+            <FieldLabel htmlFor={driveNameId} surface="secondary">Drive name</FieldLabel>
+            <input id={driveNameId} className="w-full rounded-pill surface-primary border-2 border-secondary/30 px-5 py-2 text-sm no-focus-outline focus:border-accent" value={label} maxLength={80} placeholder="e.g. Photos drive" onChange={e => setLabel(e.target.value)} />
+          </div>
           {adoptError && <InlineError>{adoptError}</InlineError>}
           <Button loading={adopting} onClick={() => Promise.resolve(onAdopt(label)).then(close).catch(() => {})}>Add this drive</Button>
         </> : <p className="text-sm">Luna can't save files to this drive right now. If it has a lock switch, slide it to unlock, then try again.</p>}

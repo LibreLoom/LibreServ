@@ -74,6 +74,22 @@ describe("PhraseWriteDown", () => {
     expect(onSave).not.toHaveBeenCalled();
   });
 
+  it("reports every wrong word and focuses the first wrong box", async () => {
+    const user = userEvent.setup();
+    const { onSave } = renderWriteDown();
+    const words = shownWords();
+    await user.click(screen.getByRole("button", { name: "I wrote it down" }));
+    const [first, , third] = askedPositions();
+    const wrongWord = (w) => (w === "abandon" ? "about" : "abandon");
+    await answer(user, words, { [first]: wrongWord(words[first - 1]), [third]: wrongWord(words[third - 1]) });
+    await user.click(screen.getByRole("button", { name: "Save and continue" }));
+    expect(
+      await screen.findByText(`Words ${first} and ${third} don't match. Check what you wrote down.`),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText(`Word ${first}`)).toHaveFocus();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
   it("the right words call onSave with the phrase's entropy", async () => {
     const user = userEvent.setup();
     const { onSave } = renderWriteDown({ saveLabel: "Save recovery phrase" });

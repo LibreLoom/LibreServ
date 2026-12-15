@@ -119,6 +119,58 @@ describe("AllBackupsModal", () => {
     expect(screen.queryByText("Old docs")).not.toBeInTheDocument();
   });
 
+  it("says no issues were found when no backup needs a look", async () => {
+    renderModal([backup({ id: "b", source_name: "Music", source_path: "Music", created_by: "u2" })]);
+    await userEvent.click(await screen.findByRole("radio", { name: "Needs a look" }));
+    expect(screen.getByText("No issues found")).toBeInTheDocument();
+    expect(screen.getByText("No backup needs your attention right now.")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing matched")).not.toBeInTheDocument();
+  });
+
+  it("says there are no cloud backups when only drive backups exist", async () => {
+    renderModal([backup({ id: "d", source_name: "Photos", created_by: "u1" })]);
+    await userEvent.click(await screen.findByRole("radio", { name: "Cloud" }));
+    expect(screen.getByText("No cloud backups")).toBeInTheDocument();
+    expect(
+      screen.getByText("Open a drive or folder, select Back up, then choose Back up to the cloud."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No backups yet")).not.toBeInTheDocument();
+    expect(screen.queryByText("Nothing matched")).not.toBeInTheDocument();
+  });
+
+  it("says there are no drive backups when only cloud backups exist", async () => {
+    renderModal([
+      backup({ id: "k", kind: "cloud", source_name: "Cloud photos", destination: "Cloud", created_by: "u1" }),
+    ]);
+    await userEvent.click(await screen.findByRole("radio", { name: "Drives" }));
+    expect(screen.getByText("No drive backups")).toBeInTheDocument();
+    expect(
+      screen.getByText("To back up a drive or folder to another drive, open its menu and select Back up."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No backups yet")).not.toBeInTheDocument();
+    expect(screen.queryByText("Nothing matched")).not.toBeInTheDocument();
+  });
+
+  it("says no backups yet only when there are no backups at all", async () => {
+    renderModal([]);
+    expect(screen.getByText("No backups yet")).toBeInTheDocument();
+    expect(screen.getByText("To back up a drive or folder, open its menu and select Back up.")).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("radio", { name: "Needs a look" }));
+    expect(screen.getByText("No backups yet")).toBeInTheDocument();
+  });
+
+  it("says no issues were found when only healthy private items exist", async () => {
+    renderModal([], {
+      summary: {
+        owners: [{ owner_id: "u1", name: "Max", deleted: false, backups: 2, needs_look: false }],
+      },
+    });
+    await screen.findByText("Private items");
+    await userEvent.click(await screen.findByRole("radio", { name: "Needs a look" }));
+    expect(screen.getByText("No issues found")).toBeInTheDocument();
+    expect(screen.queryByText("No backups yet")).not.toBeInTheDocument();
+  });
+
   it("Cloud chip shows only cloud rows", async () => {
     renderModal([
       ...BACKUPS,

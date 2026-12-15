@@ -12,11 +12,10 @@
 
   /* Luna restores the slow palette fade the appearance switcher had: the
      registered --primary/--secondary/--accent variables on `html` below
-     interpolate over 1.5s, so a preset, a custom colour or a light/dark
-     switch morphs every surface at once. The shared default (250ms) is the
-     veil ThemeContext fades in apps without a root transition; with Luna's
-     root transition in place the provider detects it (`rootFades`) and
-     skips the veil, exactly as it does for Sol's own copy of this fade. */
+     interpolate over 1.5s, so a preset or custom colour melts every surface
+     at once. A light/dark switch swaps the two roles, so it uses ThemeContext's
+     veil fade instead, on this same 1.5s timing. The shared default (250ms)
+     covers ordinary fades in apps without Luna's long colour change. */
   --m3-duration-theme: 1500ms;
 }
 

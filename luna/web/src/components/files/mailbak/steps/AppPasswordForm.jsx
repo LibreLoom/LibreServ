@@ -11,7 +11,7 @@ import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const INPUT_CLASS =
-  "w-full rounded-pill border border-transparent surface-primary px-4 py-2 outline-none focus:border-accent";
+  "w-full rounded-pill border border-transparent surface-primary px-5 py-2 outline-none focus:border-accent";
 
 /**
  * The provider's help page, or the ChatGPT fallback for a provider Luna does

@@ -33,7 +33,7 @@ import { StepTransitionProvider } from "@libreloom/ui/components/setup/StepTrans
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import DotMatrixLoader from "@libreloom/ui/components/ui/DotMatrixLoader.jsx";
 import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
-import useLabelErrorState from "@libreloom/ui/hooks/useLabelErrorState.js";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import PreflightStep from "../components/setup/PreflightStep.jsx";
 import DiscoveryPaths from "../components/setup/DiscoveryPaths.jsx";
 import TextLink from "../components/ui/TextLink";
@@ -275,18 +275,17 @@ function strengthInfo(pw) {
 
 /** @param {{ id: any, label: any, hint?: any, children: any, error?: any, shake?: any, loading?: boolean }} _ */
 function FormField({ id, label, hint, children, error, shake, loading = false }) {
-  const { labelError, containerRef } = useLabelErrorState(error, shake, { loading });
   return (
-    <div ref={containerRef}>
-      <label
+    <div>
+      <FieldLabel
         htmlFor={id}
-        className={cn(
-          "block text-primary font-sans text-sm text-left pl-5 mb-1 m-state",
-          labelError && "text-error",
-        )}
+        surface="secondary"
+        error={error}
+        shake={shake}
+        loading={loading}
       >
         {label}
-      </label>
+      </FieldLabel>
       {children}
       {hint && <p className="text-xs text-primary mt-1.5 pl-5">{hint}</p>}
     </div>
@@ -664,12 +663,13 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
             animate={animateAuthSub}
             direction={authSubDir}
           >
-            <label
+            <FieldLabel
               htmlFor={currentAuthField.id}
-              className="block font-mono text-xl text-primary mb-5 leading-snug pl-5"
+              surface="secondary"
+              className="text-xl mb-5 leading-snug"
             >
               {currentAuthField.question}
-            </label>
+            </FieldLabel>
 
             {(currentAuthField.type === "password") ? (
               <div className="relative">

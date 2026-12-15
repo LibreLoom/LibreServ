@@ -5,10 +5,10 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { formatAgo } from "./format.js";
 
 /**
- * The backup's state as one pill: trouble first, then the sign-in, a running
- * sync, a pause, and finally the last good sync. A problem carries its plain
- * explanation in a hint instead of a sentence beside the pill. Not a button:
- * syncing has its own control in Settings and the frame menu.
+ * The backup's state as one pill: a missing sign-in, then other trouble, a
+ * running sync, a pause, and finally the last good sync. A problem carries its
+ * plain explanation in a hint instead of a sentence beside the pill. Not a
+ * button: syncing has its own control in Settings and the frame menu.
  *
  * @param {{
  *   status?: {
@@ -24,6 +24,15 @@ import { formatAgo } from "./format.js";
 export default function SyncPill({ status }) {
   if (!status) return null;
 
+  if (status.state === "reconnect") {
+    return (
+      <Pill variant="warning">
+        <LogIn size={ICON_SIZE.xs} aria-hidden="true" />
+        Needs sign-in
+      </Pill>
+    );
+  }
+
   if (status.problem) {
     return (
       <Pill variant="error">
@@ -34,15 +43,6 @@ export default function SyncPill({ status }) {
           surface="primary"
           label="What needs attention"
         />
-      </Pill>
-    );
-  }
-
-  if (status.state === "reconnect") {
-    return (
-      <Pill variant="warning">
-        <LogIn size={ICON_SIZE.xs} aria-hidden="true" />
-        Needs sign-in
       </Pill>
     );
   }

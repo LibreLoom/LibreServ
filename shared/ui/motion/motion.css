@@ -124,11 +124,16 @@
     scale: 0.99;
   }
   /* A row that carries controls of its own (a file row's checkbox, name and
-     action buttons). The :active chain reaches the row, so pressing any of
-     them shrank the whole bar. A press that lands on one of those controls
-     belongs to it; only the bar's own surface shrinks. */
-  .m-press-row:has(a:active, button:active, input:active, label:active, select:active, textarea:active, [role="button"]:active) {
+     action buttons; a table row's cells). The :active chain reaches the row
+     from every descendant, and descendant :active inside :has() does not
+     match the same way for mouse and touch. These rows ignore :active and let
+     the shared pointer handler mark [data-pressed] only when the press lands
+     on the row's own surface, so a control's press belongs to the control. */
+  .m-press-row[data-press-surface]:active {
     scale: none;
+  }
+  .m-press-row[data-press-surface][data-pressed="true"] {
+    scale: 0.99;
   }
 
   .m-press-card {

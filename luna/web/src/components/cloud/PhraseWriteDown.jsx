@@ -11,9 +11,10 @@ import { WordBox } from "./PhraseWordsInput.jsx";
 
 const SAVE_FAILED = "Could not save your recovery phrase. Try again.";
 
-/** "words 3, 7 and 11" from 0-based positions. */
+/** "words 3, 7 and 11" (or "word 7") from 0-based positions. */
 function positionsSentence(positions) {
   const nums = positions.map((p) => p + 1);
+  if (nums.length === 1) return `word ${nums[0]}`;
   return `words ${nums.slice(0, -1).join(", ")} and ${nums[nums.length - 1]}`;
 }
 
@@ -134,11 +135,15 @@ export default function PhraseWriteDown({
     event.preventDefault();
     if (working) return;
     setError("");
-    const wrong = positions.findIndex((pos, i) => answers[i] !== words[pos]);
-    if (wrong !== -1) {
-      setError(`Word ${positions[wrong] + 1} doesn't match. Check what you wrote down.`);
+    const wrong = positions
+      .map((pos, i) => (answers[i] !== words[pos] ? i : -1))
+      .filter((i) => i !== -1);
+    if (wrong.length > 0) {
+      const sentence = positionsSentence(wrong.map((i) => positions[i]));
+      const capitalized = sentence.charAt(0).toUpperCase() + sentence.slice(1);
+      setError(`${capitalized} ${wrong.length === 1 ? "doesn't" : "don't"} match. Check what you wrote down.`);
       shakeElement(formRef.current);
-      boxes.current[wrong]?.focus();
+      boxes.current[wrong[0]]?.focus();
       return;
     }
     setSaving(true);

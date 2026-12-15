@@ -149,11 +149,13 @@ function PhotoThumb({
   const longTimer = useRef(/** @type {ReturnType<typeof setTimeout>|null} */ (null));
   const longFired = useRef(false);
   const toggledOnPointerDown = useRef(false);
+  const pressWasTouch = useRef(false);
   useLayoutEffect(() => () => {
     if (longTimer.current !== null) clearTimeout(longTimer.current);
     longTimer.current = null;
     longFired.current = false;
     toggledOnPointerDown.current = false;
+    pressWasTouch.current = false;
   }, [photo]);
 
   function clearLong() {
@@ -163,10 +165,19 @@ function PhotoThumb({
     }
   }
 
+  function fireLongPress() {
+    clearLong();
+    if (longFired.current) return;
+    longFired.current = true;
+    haptic("rigid");
+    onLongPress?.(photo);
+  }
+
   function startLong(e) {
     clearLong();
     longFired.current = false;
     toggledOnPointerDown.current = false;
+    pressWasTouch.current = e.pointerType === "touch" || e.pointerType === "pen";
     // Desktop drag-to-select: primary button down starts a range drag.
     if (getSelectMode() && e.button === 0 && onDragSelectStart) {
       haptic("selection");
@@ -175,12 +186,10 @@ function PhotoThumb({
       toggledOnPointerDown.current = true;
       return;
     }
-    if (!onLongPress) return;
+    if (!onLongPress || e.button > 0) return;
     longTimer.current = setTimeout(() => {
       longTimer.current = null;
-      longFired.current = true;
-      haptic("rigid");
-      onLongPress(photo);
+      fireLongPress();
     }, LONG_PRESS_MS);
   }
 
@@ -220,6 +229,16 @@ function PhotoThumb({
       }}
       onContextMenu={(e) => {
         e.preventDefault();
+        // A touch long-press emits the browser context menu after the timer
+        // (or before it on some platforms); count the press once, and only
+        // when a drag-select toggle did not already handle it.
+        if (toggledOnPointerDown.current || longFired.current) return;
+        if (pressWasTouch.current || longTimer.current !== null) {
+          fireLongPress();
+          return;
+        }
+        // Mouse right-click or the keyboard menu key: toggle once and let the
+        // next ordinary click through.
         haptic("rigid");
         onLongPress?.(photo);
       }}
