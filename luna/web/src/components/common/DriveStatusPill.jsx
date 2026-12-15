@@ -2,7 +2,7 @@ import PropTypes from "prop-types";
 import LayeredPill from "@libreloom/ui/components/ui/LayeredPill.jsx";
 import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { describeDriveHealth } from "../../lib/driveHealth.js";
-import { CheckCircle2, CircleAlert, Eject, Ellipsis, Eye, Lock, TriangleAlert, Unplug } from "lucide-react";
+import { Check, CircleAlert, Eject, Ellipsis, Eye, Lock, TriangleAlert, Unplug } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { isLocked, isUnopenable } from "../../lib/drives.js";
 
@@ -76,26 +76,26 @@ function describeStatus(drive, health) {
   if (drive.state === "missing") {
     return {
       label: "Unplugged",
-      icon: <Unplug size={ICON_SIZE.xs} aria-hidden="true" />,
+      icon: <Unplug size={ICON_SIZE.sm} strokeWidth={2.5} aria-hidden="true" />,
     };
   }
   if (drive.state === "ejected") {
     return {
       label: "Ejected",
-      icon: <Eject size={ICON_SIZE.xs} aria-hidden="true" />,
+      icon: <Eject size={ICON_SIZE.sm} strokeWidth={2.5} aria-hidden="true" />,
     };
   }
   if (isLocked(drive)) {
     return {
       label: "Locked",
-      icon: <Lock size={ICON_SIZE.xs} aria-hidden="true" />,
+      icon: <Lock size={ICON_SIZE.sm} strokeWidth={2.5} aria-hidden="true" />,
       hint: "This drive is protected with a password. Enter the password to open its files.",
     };
   }
   if (isUnopenable(drive)) {
     return {
       label: "Can't open",
-      icon: <CircleAlert size={ICON_SIZE.xs} aria-hidden="true" />,
+      icon: <CircleAlert size={ICON_SIZE.sm} strokeWidth={2.5} aria-hidden="true" />,
     };
   }
 
@@ -103,27 +103,27 @@ function describeStatus(drive, health) {
   if (copy && copy.verdict === "failing") {
     return {
       label: copy.pill.label,
-      icon: <TriangleAlert size={ICON_SIZE.xs} aria-hidden="true" />,
+      icon: <TriangleAlert size={ICON_SIZE.sm} strokeWidth={2.5} aria-hidden="true" />,
     };
   }
   if (copy && copy.verdict === "watch") {
     return {
       label: copy.pill.label,
-      icon: <CircleAlert size={ICON_SIZE.xs} aria-hidden="true" />,
+      icon: <CircleAlert size={ICON_SIZE.sm} strokeWidth={2.5} aria-hidden="true" />,
     };
   }
 
   if (drive.state === "readonly") {
     return {
       label: "Read only",
-      icon: <Eye size={ICON_SIZE.xs} aria-hidden="true" />,
+      icon: <Eye size={ICON_SIZE.sm} strokeWidth={2.5} aria-hidden="true" />,
       hint: READ_ONLY_HINT,
     };
   }
   if (drive.state === "as_is") {
     return {
       label: "Ready",
-      icon: <CheckCircle2 size={ICON_SIZE.xs} aria-hidden="true" />,
+      icon: <Check size={ICON_SIZE.sm} strokeWidth={2.5} aria-hidden="true" />,
     };
   }
   return { label: drive.state };
