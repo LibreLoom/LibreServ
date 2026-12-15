@@ -347,7 +347,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
             <p className="text-center">
               <InlinePill>{revealedToken}</InlinePill>
             </p>
-            <p className="text-sm text-secondary">
+            <p className="text-sm text-primary">
               Keep it private. It is proof of ownership when pairing this Luna or setting up its first Admin from another network.
             </p>
             <div className="flex gap-2">
