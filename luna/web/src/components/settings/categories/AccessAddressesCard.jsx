@@ -1,44 +1,15 @@
-import { useQuery } from "@tanstack/react-query";
 import { MapPin } from "lucide-react";
 import CopyableValue from "@libreloom/ui/components/ui/CopyableValue.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
-import { getJson } from "../../../lib/api";
-import { isConnectBound } from "../../../lib/connectState.js";
-
-function asHttpsUrl(host) {
-  const h = String(host || "").trim();
-  if (!h) return "";
-  if (h.includes("://")) return h;
-  return `https://${h}`;
-}
-
-function asHttpUrl(hostOrIp) {
-  const h = String(hostOrIp || "").trim();
-  if (!h) return "";
-  if (h.includes("://")) return h;
-  return `http://${h}`;
-}
+import useAccessAddresses from "../../../hooks/useAccessAddresses.js";
 
 /** Addresses that actually open this Luna right now. */
 export default function AccessAddressesCard({ index = 2 }) {
-  const netStatus = useQuery({
-    queryKey: ["network-status"],
-    queryFn: () => getJson("/api/v1/network/status"),
-    refetchInterval: 5000,
-    retry: false,
-  });
-  const connect = useQuery({
-    queryKey: ["connect-status"],
-    queryFn: () => getJson("/api/v1/connect/status", { cache: "no-store" }),
-    retry: false,
-  });
-
-  const bound = isConnectBound(connect.data);
-  const publicUrl = bound ? asHttpsUrl(connect.data?.hostname || connect.data?.domain || "") : "";
-  const ipv4 = (netStatus.data?.ipv4 || []).filter(Boolean);
-  // Local addresses depend on the reported Connect binding, not on a saved
-  // device token. Hide them when Luna reports that LAN access is blocked.
-  const lanBlocked = Boolean(bound && !connect.data?.lan_override);
+  const { data: addresses } = useAccessAddresses();
+  const publicUrl = addresses?.remote?.url || "";
+  const local = addresses?.local || [];
+  const lanBlocked = Boolean(addresses?.lan_blocked);
+  const noneReady = Boolean(addresses) && !publicUrl && local.length === 0;
 
   return (
     <SettingsCard icon={MapPin} title="Where to open Luna" padding={false} index={index}>
@@ -54,20 +25,15 @@ export default function AccessAddressesCard({ index = 2 }) {
           </section>
         ) : null}
 
-        {!lanBlocked ? (
+        {local.length > 0 ? (
           <section className="space-y-2" aria-labelledby="access-local-heading">
             <h3 id="access-local-heading" className="font-mono text-sm text-primary">On your local network</h3>
-            <CopyableValue
-              value={asHttpUrl("luna.local")}
-              copyLabel="Copy"
-              ariaLabel="luna.local address"
-            />
-            {ipv4.map((ip) => (
+            {local.map((address) => (
               <CopyableValue
-                key={ip}
-                value={asHttpUrl(ip)}
+                key={address.url}
+                value={address.url}
                 copyLabel="Copy"
-                ariaLabel={`Network address ${ip}`}
+                ariaLabel={address.host === "luna.local" ? "luna.local address" : `Network address ${address.host}`}
               />
             ))}
           </section>
@@ -77,7 +43,7 @@ export default function AccessAddressesCard({ index = 2 }) {
             Local access is turned off while Luna Connect is connected.
           </p>
         ) : null}
-        {lanBlocked && !publicUrl ? (
+        {noneReady ? (
           <p className="m-late text-sm text-primary">
             No way to open Luna is ready right now. Wait a moment and try again.
           </p>

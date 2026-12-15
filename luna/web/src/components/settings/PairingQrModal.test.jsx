@@ -9,6 +9,14 @@ vi.mock("qrcode", () => ({ toCanvas: (...args) => toCanvas(...args) }));
 import PairingQrModal from "./PairingQrModal.jsx";
 import { encodePairing } from "../../lib/pairing.js";
 
+function stubAddresses(addresses) {
+  vi.stubGlobal("fetch", vi.fn(async () =>
+    new Response(JSON.stringify(addresses), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })));
+}
+
 function renderModal(props) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -20,11 +28,11 @@ function renderModal(props) {
 
 describe("PairingQrModal", () => {
   beforeEach(() => {
-    vi.stubGlobal("fetch", vi.fn(async () =>
-      new Response(JSON.stringify({ connect_active: false }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      })));
+    stubAddresses({
+      remote: null,
+      local: [{ host: "luna.local", url: "http://luna.local" }],
+      lan_blocked: false,
+    });
   });
 
   afterEach(() => {
@@ -41,6 +49,19 @@ describe("PairingQrModal", () => {
     expect(payload).toBe(encodePairing(window.location.origin, "tok-123"));
     expect(screen.getByText(/Anyone who scans it can reach your files/)).toBeInTheDocument();
     expect(screen.getByLabelText("QR code for Luna address and access token")).toBeInTheDocument();
+  });
+
+  it("uses the Connect URL when LAN access is blocked", async () => {
+    stubAddresses({
+      remote: { host: "photos.luna.servers.libreloom.org", url: "https://photos.luna.servers.libreloom.org" },
+      local: [],
+      lan_blocked: true,
+    });
+    toCanvas.mockResolvedValue(undefined);
+    renderModal({ open: true, token: "tok-123", onClose: () => {} });
+    await waitFor(() => expect(toCanvas).toHaveBeenCalled());
+    const [, payload] = toCanvas.mock.calls[0];
+    expect(payload).toBe(encodePairing("https://photos.luna.servers.libreloom.org", "tok-123"));
   });
 
   it("falls back to telling the person to copy the token when drawing fails", async () => {

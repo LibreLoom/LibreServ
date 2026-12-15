@@ -671,9 +671,11 @@ fn add_network_checks(checks: &mut Checks, probes: &Probes) {
         );
     }
 
-    let Some(hostname) = connect.hostname.as_deref().filter(|h| !h.is_empty()) else {
+    let addresses = crate::net::addresses::access_addresses(connect, &[], false);
+    let Some(remote) = addresses.remote else {
         return;
     };
+    let hostname = remote.host.as_str();
     if let Some(err) = &connect.tunnel_error {
         checks
             .add(

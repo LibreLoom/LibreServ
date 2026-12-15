@@ -36,16 +36,22 @@ pub fn router() -> Router<AppState> {
         )
 }
 
+/// Refresh Connect state first when the poll loop would do it anyway, so the
+/// status and address routes answer from the same up-to-date picture.
+pub(crate) async fn sync_if_needed(state: &AppState) {
+    if state.connect.poll_needed() {
+        let connect = state.connect.clone();
+        let _ = tokio::task::spawn_blocking(move || connect.sync_status_from_cloud()).await;
+    }
+}
+
 async fn status(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
     current: Option<Extension<crate::auth::CurrentUser>>,
 ) -> Json<Value> {
-    if state.connect.poll_needed() {
-        let connect = state.connect.clone();
-        let _ = tokio::task::spawn_blocking(move || connect.sync_status_from_cloud()).await;
-    }
+    sync_if_needed(&state).await;
     let setup = state.auth.count_users().unwrap_or(1) == 0;
     let admin = current.as_ref().is_some_and(|u| u.role == "admin");
     let status = state

@@ -3,22 +3,10 @@ import { render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import AccessAddressesCard from "./AccessAddressesCard";
 
-function stubFetch({ network, connect } = /** @type {{ network?: object, connect?: object }} */ ({})) {
+function stubFetch(addresses) {
   return vi.fn(async (path) => {
-    if (String(path).includes("/network/status")) {
-      return new Response(
-        JSON.stringify(
-          network ?? {
-            ethernet_connected: true,
-            has_default_route: true,
-            ipv4: ["192.168.1.20"],
-          },
-        ),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
-    }
-    if (String(path).includes("/connect/status")) {
-      return new Response(JSON.stringify(connect ?? { enabled: false }), {
+    if (String(path).includes("/network/addresses")) {
+      return new Response(JSON.stringify(addresses), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
@@ -38,16 +26,15 @@ function renderCard(fetchImpl) {
 }
 
 describe("AccessAddressesCard", () => {
-  it("shows public and local network addresses when Connect is configured", async () => {
+  it("shows public and local network addresses when both are open", async () => {
     renderCard(
       stubFetch({
-        connect: {
-          enabled: true,
-          paired: true,
-          connect_active: true,
-          lan_override: true,
-          hostname: "kitchen.luna.servers.libreloom.org",
-        },
+        remote: { host: "kitchen.luna.servers.libreloom.org", url: "https://kitchen.luna.servers.libreloom.org" },
+        local: [
+          { host: "luna.local", url: "http://luna.local" },
+          { host: "192.168.1.20", url: "http://192.168.1.20" },
+        ],
+        lan_blocked: false,
       }),
     );
 
@@ -61,7 +48,14 @@ describe("AccessAddressesCard", () => {
   });
 
   it("omits Everywhere when there is no public address", async () => {
-    renderCard(stubFetch({ connect: { enabled: false } }));
+    renderCard(stubFetch({
+      remote: null,
+      local: [
+        { host: "luna.local", url: "http://luna.local" },
+        { host: "192.168.1.20", url: "http://192.168.1.20" },
+      ],
+      lan_blocked: false,
+    }));
 
     expect(await screen.findByDisplayValue("http://luna.local")).toBeTruthy();
     expect(await screen.findByDisplayValue("http://192.168.1.20")).toBeTruthy();
@@ -70,29 +64,41 @@ describe("AccessAddressesCard", () => {
     expect(screen.getByRole("heading", { name: "On your local network" })).toBeTruthy();
   });
 
-  it("keeps local addresses when only pairing material is saved", async () => {
+  it("hides local addresses while Connect is connected without the LAN override", async () => {
     renderCard(stubFetch({
-      connect: { paired: false, connect_active: true, device_token_set: true },
+      remote: { host: "kitchen.luna.servers.libreloom.org", url: "https://kitchen.luna.servers.libreloom.org" },
+      local: [],
+      lan_blocked: true,
     }));
-    expect(await screen.findByDisplayValue("http://luna.local")).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: "Everywhere" })).toBeNull();
-    expect(screen.queryByText(/Local access is turned off/)).toBeNull();
+
+    expect(
+      await screen.findByDisplayValue("https://kitchen.luna.servers.libreloom.org"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "On your local network" })).toBeNull();
+    expect(screen.queryByDisplayValue("http://luna.local")).toBeNull();
+    expect(screen.getByText("Local access is turned off while Luna Connect is connected.")).toBeTruthy();
   });
 
-  it("omits the LAN IP when none is available", async () => {
+  it("omits the LAN section when no local address is available", async () => {
     renderCard(
       stubFetch({
-        network: {
-          ethernet_connected: false,
-          has_default_route: false,
-          ipv4: [],
-        },
+        remote: null,
+        local: [],
+        lan_blocked: false,
       }),
     );
 
-    expect(await screen.findByDisplayValue("http://luna.local")).toBeTruthy();
+    expect(await screen.findByText(/No way to open Luna is ready right now/i)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "On your local network" })).toBeNull();
     expect(screen.queryByText(/Waiting for an address/i)).toBeNull();
     expect(screen.queryByText(/Not plugged in/i)).toBeNull();
     expect(screen.queryByDisplayValue(/^http:\/\/\d/)).toBeNull();
+  });
+
+  it("never renders local addresses before the answer arrives", async () => {
+    renderCard(vi.fn(() => new Promise(() => {})));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByDisplayValue("http://luna.local")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "On your local network" })).toBeNull();
   });
 });

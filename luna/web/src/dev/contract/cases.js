@@ -72,6 +72,7 @@ export const CASES = {
   "GET /api/v1/system/updates": plain("/api/v1/system/updates"),
   "GET /api/v1/system/updates/source": plain("/api/v1/system/updates/source"),
   "GET /api/v1/network/status": plain("/api/v1/network/status"),
+  "GET /api/v1/network/addresses": plain("/api/v1/network/addresses"),
   "GET /api/v1/connect/status": plain("/api/v1/connect/status"),
   "GET /api/v1/me/recents": plain("/api/v1/me/recents"),
   "GET /api/v1/me/notices": plain("/api/v1/me/notices"),

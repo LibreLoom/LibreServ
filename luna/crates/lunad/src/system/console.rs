@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::net::addresses::AccessAddresses;
+
 pub const BANNER_OK: &str = "Luna is running. Open it from a browser.";
 
 pub const BANNER_PROBLEMS: &str = "Luna needs attention. Check the notes below.";
@@ -125,15 +127,13 @@ pub struct ConsoleSnapshot {
     pub ipv4: Vec<String>,
     pub cable_in: bool,
     pub has_default_route: bool,
-    pub connect_hostname: Option<String>,
+    /// The addresses that currently work, from the shared source used by the
+    /// web UI and API. The screen never filters them on its own.
+    pub addresses: AccessAddresses,
     /// True only while bound to Luna Connect with a usable credential. The
     /// screen hides the device token then: Connect ignores it while bound,
     /// and Luna authenticates with the rolling credential instead.
     pub connect_active: bool,
-    /// True while Luna Connect is connected and root has not opened the LAN
-    /// override. The HTTP listener is loopback-only then, so local links do
-    /// not work and must not be shown.
-    pub lan_blocked: bool,
     /// The saved Luna Connect device token, grouped for reading off the screen.
     /// Physical access to the console already proves ownership of the Luna.
     /// Shown only while not bound (see `connect_active`).
@@ -190,37 +190,26 @@ pub fn help_lines(snap: &ConsoleSnapshot) -> Vec<String> {
         lines.push("  Plug the included RJ45 (ethernet) cable from Luna".into());
         lines.push("  into your router or modem.".into());
     }
-    let token_problem = snap.problems.iter().any(|p| {
-        let lower = p.to_ascii_lowercase();
-        lower.contains("device token")
-            || lower.contains("settings -> about")
-            || lower.contains("no longer accepts")
-            || lower.contains("reconnect")
-    });
-
     if !snap.ipv4.is_empty() && snap.cable_in && !snap.has_default_route {
         lines.push("  Luna has an address but can't reach the internet.".into());
         lines.push("  Make sure your router or modem is online, then wait a moment.".into());
     }
 
     // How to open Luna: Everywhere (when remote is configured), then local network.
-    let show_remote = !token_problem && snap.connect_hostname.is_some();
-    // Local links work only while LAN access is open and Luna has a local
-    // address. The web UI hides the same section under the same condition.
-    let show_home = !snap.lan_blocked && !snap.ipv4.is_empty();
-    if show_remote && let Some(host) = &snap.connect_hostname {
+    let show_remote = snap.addresses.remote.is_some();
+    let show_home = !snap.addresses.local.is_empty();
+    if let Some(remote) = &snap.addresses.remote {
         lines.push("  Links that work from anywhere:".into());
-        lines.push(format!("    {}", console_safe(host)));
+        lines.push(format!("    {}", console_safe(&remote.host)));
         lines.push(String::new());
     }
     if show_home {
         lines.push("  Links on your local network:".into());
-        lines.push("    http://luna.local".into());
-        for ip in &snap.ipv4 {
-            lines.push(format!("    {ip}"));
+        for address in &snap.addresses.local {
+            lines.push(format!("    {}", console_safe(&address.url)));
         }
     }
-    if snap.lan_blocked {
+    if snap.addresses.lan_blocked {
         lines.push("  Local access is off while Luna Connect is connected.".into());
         if !show_remote {
             lines.push(
@@ -518,13 +507,13 @@ pub fn snapshot(
     // Keep problem list short enough for a small HDMI screen.
     problems.truncate(6);
 
+    let addresses = crate::net::addresses::access_addresses(&st, &net.ipv4, true);
     ConsoleSnapshot {
         ipv4: net.ipv4,
         cable_in: net.ethernet_connected,
         has_default_route: net.has_default_route,
-        connect_hostname: st.hostname,
+        addresses,
         connect_active: st.connect_active,
-        lan_blocked: st.connect_active && !st.lan_override,
         connect_token: connect.device_token_grouped().ok(),
         connect_url: (!st.base_url.trim().is_empty())
             .then(|| st.base_url.trim().trim_end_matches('/').to_string()),
@@ -535,6 +524,34 @@ pub fn snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::addresses::AccessAddress;
+
+    fn remote(host: &str) -> Option<AccessAddress> {
+        Some(AccessAddress {
+            host: host.into(),
+            url: format!("https://{host}"),
+        })
+    }
+
+    fn local(hosts: &[&str]) -> Vec<AccessAddress> {
+        hosts
+            .iter()
+            .map(|host| AccessAddress {
+                host: (*host).into(),
+                url: format!("http://{host}"),
+            })
+            .collect()
+    }
+
+    fn lan(ipv4: &[&str]) -> AccessAddresses {
+        let mut hosts = vec!["luna.local"];
+        hosts.extend_from_slice(ipv4);
+        AccessAddresses {
+            remote: None,
+            local: local(&hosts),
+            lan_blocked: false,
+        }
+    }
 
     #[test]
     fn help_never_mentions_deleted_paths() {
@@ -542,7 +559,7 @@ mod tests {
             ipv4: vec!["192.168.1.20".into()],
             cable_in: true,
             has_default_route: true,
-            connect_hostname: None,
+            addresses: lan(&["192.168.1.20"]),
             ..Default::default()
         });
         assert!(text.contains("192.168.1.20"));
@@ -573,6 +590,7 @@ mod tests {
             ipv4: vec!["10.0.0.5".into()],
             cable_in: true,
             has_default_route: true,
+            addresses: lan(&["10.0.0.5"]),
             problems: vec![
                 "System disk is almost full. Free some space, then wait.".into(),
                 "Drive Photos cannot be written. Check the filesystem or the write-lock switch."
@@ -595,7 +613,11 @@ mod tests {
             ipv4: vec!["192.168.1.20".into()],
             cable_in: true,
             has_default_route: true,
-            connect_hostname: Some("photos.luna.servers.libreloom.org".into()),
+            addresses: AccessAddresses {
+                remote: remote("photos.luna.servers.libreloom.org"),
+                local: local(&["luna.local", "192.168.1.20"]),
+                lan_blocked: false,
+            },
             ..Default::default()
         });
         let everywhere_at = text.find("Links that work from anywhere:").unwrap();
@@ -616,9 +638,12 @@ mod tests {
             ipv4: vec!["192.168.1.20".into()],
             cable_in: true,
             has_default_route: true,
-            connect_hostname: Some("photos.luna.servers.libreloom.org".into()),
+            addresses: AccessAddresses {
+                remote: remote("photos.luna.servers.libreloom.org"),
+                local: vec![],
+                lan_blocked: true,
+            },
             connect_active: true,
-            lan_blocked: true,
             ..Default::default()
         });
         assert!(text.contains("photos.luna.servers.libreloom.org"));
@@ -634,9 +659,12 @@ mod tests {
             ipv4: vec!["192.168.1.20".into()],
             cable_in: true,
             has_default_route: true,
-            connect_hostname: Some("photos.luna.servers.libreloom.org".into()),
+            addresses: AccessAddresses {
+                remote: remote("photos.luna.servers.libreloom.org"),
+                local: local(&["luna.local", "192.168.1.20"]),
+                lan_blocked: false,
+            },
             connect_active: true,
-            lan_blocked: false,
             ..Default::default()
         });
         assert!(text.contains("Links on your local network:"));
@@ -650,8 +678,12 @@ mod tests {
             ipv4: vec!["192.168.1.20".into()],
             cable_in: true,
             has_default_route: true,
+            addresses: AccessAddresses {
+                remote: None,
+                local: vec![],
+                lan_blocked: true,
+            },
             connect_active: true,
-            lan_blocked: true,
             ..Default::default()
         });
         assert!(!text.contains("http://luna.local"));
@@ -665,7 +697,7 @@ mod tests {
             ipv4: vec!["192.168.1.20".into()],
             cable_in: true,
             has_default_route: true,
-            connect_hostname: Some("photos.luna.servers.libreloom.org".into()),
+            addresses: lan(&["192.168.1.20"]),
             problems: vec![crate::net::connect::CREDENTIAL_REJECTED_MSG.into()],
             ..Default::default()
         });
@@ -702,7 +734,11 @@ mod tests {
             ipv4: vec!["192.168.1.20".into()],
             cable_in: true,
             has_default_route: true,
-            connect_hostname: Some("photos.luna.servers.libreloom.org".into()),
+            addresses: AccessAddresses {
+                remote: remote("photos.luna.servers.libreloom.org"),
+                local: vec![],
+                lan_blocked: true,
+            },
             connect_active: true,
             connect_token: Some("7K4M-2Q9X-R8N3-6T5W-1PZH".into()),
             problems: vec![],
@@ -772,6 +808,7 @@ mod tests {
             ipv4: vec!["10.0.0.5".into()],
             cable_in: true,
             has_default_route: true,
+            addresses: lan(&["10.0.0.5"]),
             ..Default::default()
         };
         write_issue(dir.path(), &snap).unwrap();
@@ -802,6 +839,7 @@ mod tests {
             ipv4: vec!["10.0.0.5".into()],
             cable_in: true,
             has_default_route: true,
+            addresses: lan(&["10.0.0.5"]),
             ..Default::default()
         };
         write_issue(dir.path(), &snap).unwrap();
@@ -822,6 +860,7 @@ mod tests {
             ipv4: vec!["10.0.0.5".into()],
             cable_in: true,
             has_default_route: true,
+            addresses: lan(&["10.0.0.5"]),
             ..Default::default()
         };
         assert!(write_issue(dir.path(), &snap).unwrap());
@@ -845,6 +884,7 @@ mod tests {
         // Changed text is written.
         let moved = ConsoleSnapshot {
             ipv4: vec!["10.0.0.6".into()],
+            addresses: lan(&["10.0.0.6"]),
             ..snap
         };
         assert!(write_issue(dir.path(), &moved).unwrap());

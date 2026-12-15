@@ -939,9 +939,10 @@ pub fn luna_unprovisioned(state: &AppState) -> bool {
 ///   `POST /api/v1/auth/logout`, `POST /api/v1/auth/password-check`,
 ///   `GET /api/v1/auth/status`,
 ///   `GET /api/v1/auth/me`;
-/// - `GET /api/v1/network/status`, `GET /api/v1/connect/status` and
-///   `PUT /api/v1/connect/device-token` (which itself also needs Luna's own
-///   address and a client on Luna's network).
+/// - `GET /api/v1/network/status`, `GET /api/v1/network/addresses`,
+///   `GET /api/v1/connect/status` and `PUT /api/v1/connect/device-token`
+///   (which itself also needs Luna's own address and a client on Luna's
+///   network).
 ///
 /// Everything else that would answer without a session (share links and
 /// forms under `/s/`, WebDAV, the office and diagram editors and their
@@ -962,7 +963,7 @@ pub fn pre_setup_route_allowed(method: &axum::http::Method, path: &str) -> bool 
         | "/api/v1/auth/logout"
         | "/api/v1/auth/password-check" => post,
         "/api/v1/auth/status" | "/api/v1/auth/me" => get,
-        "/api/v1/network/status" | "/api/v1/connect/status" => get,
+        "/api/v1/network/status" | "/api/v1/network/addresses" | "/api/v1/connect/status" => get,
         "/api/v1/connect/device-token" => put,
         _ => ![
             "/api/",

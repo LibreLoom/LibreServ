@@ -49,6 +49,16 @@ function stubFetch(role = "admin", connectActive = false, deviceTokenSet = true)
       });
     }
     if (u.endsWith("/api/v1/drives")) return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    if (u.includes("/network/addresses")) {
+      return new Response(JSON.stringify({
+        remote: null,
+        local: [
+          { host: "luna.local", url: "http://luna.local" },
+          { host: "192.168.1.20", url: "http://192.168.1.20" },
+        ],
+        lan_blocked: false,
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
     if (u.includes("/network/status")) {
       return new Response(JSON.stringify({
         ethernet_connected: true,

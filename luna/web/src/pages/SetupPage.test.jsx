@@ -58,6 +58,21 @@ function stubFetch({
         ...connect,
       });
     }
+    if (u.includes("/api/v1/network/addresses")) {
+      const net = /** @type {Record<string, any>} */ (network);
+      const conn = /** @type {Record<string, any>} */ (connect);
+      const ipv4 = (net.ipv4 || []).filter(Boolean);
+      const active = Boolean(conn.connect_active ?? connectActive);
+      const remote = active && !conn.connect_error ? (conn.hostname || conn.domain || "") : "";
+      const lanBlocked = Boolean(active && !conn.lan_override);
+      return jsonResponse({
+        remote: remote ? { host: remote, url: `https://${remote}` } : null,
+        local: !lanBlocked && ipv4.length > 0
+          ? [{ host: "luna.local", url: "http://luna.local" }, ...ipv4.map((ip) => ({ host: ip, url: `http://${ip}` }))]
+          : [],
+        lan_blocked: lanBlocked,
+      });
+    }
     if (u.includes("/api/v1/setup/preflight")) return jsonResponse(healthyPreflight());
     if (u.includes("/api/v1/setup/fetch-mag") && method === "POST") {
       return jsonResponse({ ok: false, source: "none", attempts: 0 });

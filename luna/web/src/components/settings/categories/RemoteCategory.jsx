@@ -13,6 +13,7 @@ import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import { getJson } from "../../../lib/api";
 import { connectState, isConnectBound } from "../../../lib/connectState.js";
 import { DEVICE_TOKEN_HREF, DEVICE_TOKEN_STATE } from "../../../lib/deviceTokenLink.js";
+import useAccessAddresses from "../../../hooks/useAccessAddresses.js";
 import { useOptionalAuth } from "../../../context/AuthContext";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
@@ -36,13 +37,15 @@ export default function RemoteCategory() {
     queryFn: () => getJson("/api/v1/connect/status", { cache: "no-store" }),
     retry: false,
   });
+  const addressesQuery = useAccessAddresses();
 
   const s = status.data || {};
   const state = connectState(status.data);
   const connected = isConnectBound(s);
-  const host = connected ? (s.hostname || s.domain || "") : "";
   // The bare hostname is the address everywhere, same as on the Luna Connect website.
-  const address = host.includes("://") ? host.split("://")[1] : host;
+  const address = addressesQuery.data?.remote?.host || "";
+  const pending = status.isPending || addressesQuery.isPending;
+  const failed = status.isError || addressesQuery.isError;
   const connectError = s.connect_error || "";
   const unreachable = s.connect_unreachable || "";
   // A revoked Luna always carries the credential-rejected error, but only the website can fix it.
@@ -53,7 +56,7 @@ export default function RemoteCategory() {
   const tunnelWarn = connected && !hardError ? (s.tunnel_error || "") : "";
   // A saved "bound" state with no working credential is not a connection: never a green pill.
   const shownState = state === "bound" && !connected ? "unbound" : state;
-  const pill = status.isError
+  const pill = failed
     ? { label: "Couldn't check", variant: "muted" }
     : STATUS[shownState];
   const isAdmin = useOptionalAuth()?.user?.role === "admin";
@@ -67,11 +70,11 @@ export default function RemoteCategory() {
       headerActions={<Pill variant={pill.variant}>{pill.label}</Pill>}
     >
       <div className="px-5 py-4">
-        {status.isPending ? (
+        {pending ? (
           <p className="text-primary text-sm leading-relaxed" role="status">
             Checking this Luna&apos;s pairing with Luna Connect.
           </p>
-        ) : status.isError ? (
+        ) : failed ? (
           <Callout tone="error">
             <div className="space-y-3">
               <p>Luna couldn&apos;t load the pairing state.</p>
@@ -79,7 +82,10 @@ export default function RemoteCategory() {
                 variant="outline"
                 surface="secondary"
                 size="sm"
-                onClick={() => status.refetch()}
+                onClick={() => {
+                  status.refetch();
+                  addressesQuery.refetch();
+                }}
               >
                 <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                 Try again

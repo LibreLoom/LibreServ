@@ -20,11 +20,22 @@ function renderPage() {
   );
 }
 
-function answer(status) {
-  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(status), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  })));
+function answer(status, addresses = null) {
+  const remoteHost = status.connect_active && !status.connect_error
+    ? (status.hostname || status.domain || "")
+    : "";
+  const computed = addresses ?? {
+    remote: remoteHost ? { host: remoteHost, url: `https://${remoteHost}` } : null,
+    local: [],
+    lan_blocked: Boolean(status.connect_active && !status.lan_override),
+  };
+  vi.stubGlobal("fetch", vi.fn(async (path) => {
+    const body = String(path).includes("/network/addresses") ? computed : status;
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }));
 }
 
 function fail() {

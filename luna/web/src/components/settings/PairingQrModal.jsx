@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { useQuery } from "@tanstack/react-query";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
-import { getJson } from "../../lib/api.js";
+import useAccessAddresses from "../../hooks/useAccessAddresses.js";
 import { encodePairing } from "../../lib/pairing.js";
 import { Check } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -15,21 +14,19 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
  */
 export default function PairingQrModal({ open, token, onClose }) {
   const canvasRef = useRef(null);
-  const connectStatus = useQuery({
-    queryKey: ["connect-status"],
-    queryFn: () => getJson("/api/v1/connect/status", { cache: "no-store" }),
-    retry: false,
-  });
+  const addressesQuery = useAccessAddresses();
   // A phone cannot use the browser's LAN origin when LAN access is blocked.
-  // Encode the tunnel address instead so the scan works from anywhere.
-  const lanBlocked = Boolean(
-    connectStatus.data?.connect_active && !connectStatus.data?.lan_override,
-  );
-  const remoteHost = String(
-    connectStatus.data?.hostname || connectStatus.data?.domain || "",
-  ).trim();
+  // Encode the tunnel address instead so the scan works from anywhere. Wait
+  // for the one authoritative answer before drawing so the QR never encodes
+  // a local address that is about to be replaced.
+  const lanBlocked = Boolean(addressesQuery.data?.lan_blocked);
+  const remoteUrl = addressesQuery.data?.remote?.url || "";
   const browserOrigin = typeof window !== "undefined" ? window.location.origin : "";
-  const url = lanBlocked && remoteHost ? `https://${remoteHost}` : browserOrigin;
+  const url = addressesQuery.isPending
+    ? ""
+    : lanBlocked && remoteUrl
+      ? remoteUrl
+      : browserOrigin;
   const stamp = `${open}:${token}:${url}`;
   const [failedFor, setFailedFor] = useState("");
   const failed = failedFor === stamp;
