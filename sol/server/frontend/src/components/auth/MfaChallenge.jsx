@@ -94,7 +94,6 @@ export default function MfaChallenge({ mfaToken, methods, email, onSuccess, onBa
     setEntryShake(null);
     try {
       await mfaVerify(mfaToken, type, { code });
-      addToast({ type: "success", message: "Signed in." });
       onSuccess();
     } catch (err) {
       if (err?.cause?.status === 401) {
@@ -135,7 +134,6 @@ export default function MfaChallenge({ mfaToken, methods, email, onSuccess, onBa
         type: assertion?.type,
       };
       await mfaVerify(mfaToken, type, { assertion: payload });
-      addToast({ type: "success", message: "Signed in." });
       onSuccess();
     } catch (err) {
       if (err?.name === "NotAllowedError" || err?.name === "AbortError") {
@@ -156,7 +154,6 @@ export default function MfaChallenge({ mfaToken, methods, email, onSuccess, onBa
     setEntryShake(null);
     try {
       await mfaRecover(mfaToken, code.trim());
-      addToast({ type: "success", message: "Signed in." });
       onSuccess();
     } catch (err) {
       if (err?.cause?.status === 401) {

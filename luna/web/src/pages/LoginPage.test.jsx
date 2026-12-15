@@ -4,8 +4,19 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AuthProvider, useAuth } from "../context/AuthContext";
 import LoginPage from "./LoginPage";
-import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
+import { ToastProvider, useToastList } from "@libreloom/ui/context/ToastContext.jsx";
 import { findContrastProblems } from "@libreloom/ui/test/contrast.js";
+
+function ToastList() {
+  const toasts = useToastList();
+  return (
+    <div data-testid="toast-list">
+      {toasts.map((t) => (
+        <p key={t.id}>{t.message}</p>
+      ))}
+    </div>
+  );
+}
 
 function stubFetch({ setupCompleted = true, loginOk = true } = {}) {
   vi.stubGlobal("fetch", vi.fn(async (url, options = {}) => {
@@ -49,6 +60,7 @@ function renderLogin(queryClient = newQueryClient()) {
   return render(
     <QueryClientProvider client={queryClient}>
     <ToastProvider>
+    <ToastList />
     <MemoryRouter initialEntries={["/login"]}>
       <AuthProvider>
         <Routes>
@@ -87,6 +99,7 @@ describe("LoginPage", () => {
     fireEvent.change(screen.getByLabelText("Password", { selector: "input" }), { target: { value: "hunter22hunter" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect(await screen.findByText(/LUNA HOME/i)).toBeInTheDocument();
+    expect(screen.getByTestId("toast-list")).toBeEmptyDOMElement();
   });
 
   it("asks for the Dashboard's drives and recents as soon as sign-in succeeds", async () => {

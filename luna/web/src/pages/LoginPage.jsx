@@ -125,7 +125,6 @@ export default function LoginPage() {
       const me = await login(username.trim(), password);
       // Headed for the Dashboard: ask for its data now, while its page renders.
       if ((inPlace ? location.pathname : returnTo) === "/") prefetchDashboard(queryClient, me);
-      addToast({ type: "success", message: "Signed in." });
       if (!inPlace) navigate(returnTo, { replace: true });
     } catch (err) {
       perfCancel("W3");
