@@ -248,7 +248,7 @@ stays still. Insertions and removals still need `m-late` and `usePresence`.
 CSS and Web Animations carry the system. Three surfaces need real layout and
 gesture choreography, and Motion is the browser-side tool for them:
 
-- `SlidePages` (the Photos, Settings and Shared page shared-axis slide);
+- `SlidePages` (the Photos and Shared page shared-axis slide);
 - the file-operations dock and its rows (height, reorder, status swaps);
 - the form builder and responder (drag reorder, question layout, stage swaps).
 

@@ -1,8 +1,8 @@
 # Luna contacts backup
 
-This is the implementation contract for contacts backup in Luna Mobile: a contacts snapshot written to a private folder on a Luna drive, and a restore flow that merges that snapshot back into the phone.
+This is the implementation contract for contacts backup in Luna Mobile: a contacts snapshot written to a folder the person chooses on a Luna drive, and a restore flow that merges that snapshot back into the phone.
 
-It is a second, independent pipeline beside media backup. Media keeps its current shape and stays one-way: the app never restores photos or videos. Text messages are out of scope (see [Non-goals](#non-goals)).
+It is a second, independent pipeline beside media backup. Media stays one-way: the app never restores photos or videos. Text messages are out of scope (see [Non-goals](#non-goals)).
 
 No daemon work is required. The feature uses existing endpoints only: private folder creation, chunked uploads with overwrite, file content download, and cross-drive search.
 
@@ -14,7 +14,7 @@ The visual structure and interaction details are in [UI.md](UI.md). This doc cov
 - **Snapshot, not sync.** One `contacts.vcf` in the chosen folder, replaced when the phone changes. There is no CardDAV server, no two-way merge with the phone, and no conflict handling.
 - **Contact photos are included** in the snapshot and restored. The vCard uses the provider's own export, so photos ride along without a separate format.
 - **Restore merges duplicates.** People already on the phone are matched by phone number or email and receive only the values they are missing. Nothing is overwritten or deleted.
-- **The folder is private by default.** Contacts contain other people's names, numbers, addresses and birthdays. The default folder is created private; choosing a shared folder warns once and is allowed (a household address book is a legitimate choice).
+- **The folder stays private unless the person chooses otherwise.** Contacts contain other people's names, numbers, addresses and birthdays. Setup asks the person to pick or make the folder rather than inventing one; the picker offers `New private folder` and a shared `New folder`, and picking a folder that is not private warns once and is allowed (a household address book is a legitimate choice).
 - **One snapshot per folder.** A second phone using the same folder replaces the first phone's copy. The sidecar records the device so the restore screen can say whose copy it is. Per-device subfolders are future work.
 - **No history in v1.** The snapshot reflects the phone now. A contact deleted on the phone disappears from the next snapshot. History is future work, and would exclude photos to stay small.
 - **Media has no restore.** The app restores contacts only.
@@ -45,7 +45,7 @@ The rename is a copy sweep, not just a tab label: `Upload automatically` becomes
 
 ### Media backup page
 
-Unchanged in shape: status, `Back up automatically`, `Back up now`, last backup, photo-access card. No Restore card. Background use moves to Settings -> This phone; the page shows a notice when it is off (see [UI.md](UI.md)).
+The page mirrors Contacts: a photo and video count in the hero, the live state and its detail line, progress while it runs, a missing-permission card, the photo-access card when only some photos and videos are allowed, `Back up now`, the background-use notice, and a controls card with the auto switch and a saved-destination line. No Restore card. Background use moves to Settings -> This phone; the page shows a notice when it is off (see [UI.md](UI.md)).
 
 ### Contacts backup page
 
@@ -61,7 +61,7 @@ Unchanged in shape: status, `Back up automatically`, `Back up now`, last backup,
 
 The status card shows the phone's contact count as a display number when access is granted and the count is above zero. Zero is a text state, not a large 0; no count is shown without `READ_CONTACTS`.
 
-Below the status: `Back up automatically`, `Back up now`, the permission card when needed, and a read-only destination line: "Saved to Phone/Contacts - Private". The line is information; changing the folder happens in Settings.
+Below the status: the permission card when needed, `Back up now`, the background-use notice, and a controls card holding `Back up automatically` and a read-only destination line: "Saved to <chosen folder> - Private". The line is information; changing the folder happens in Settings.
 
 Then the Restore card:
 
@@ -89,7 +89,7 @@ Contacts backup                   [Off]
   Wi-Fi only                  [switch]
   Only while charging         [switch]
   Drive                       Kitchen
-  Folder                      Phone/Contacts   [Private]
+  Folder                      Contacts         [Private]
   [ Choose drive and folder ]
 
 This phone
@@ -138,18 +138,9 @@ Keep a copy of your address book on Luna, or put back a copy you already have.
 Not now
 ```
 
-**Back up contacts** shows a folder screen with the default already filled in:
+**Back up contacts** opens the folder picker directly. There is no "Where to save" confirmation screen and no invented default folder: the person picks a drive and folder, or makes a new one in the picker. `New private folder` makes a private folder; a shared `New folder`, or any existing folder that is not private, warns once. If the person backs out of the picker, the wizard returns to the Contacts choice (first run) or the page it came from. Once a folder is picked, one `READ_CONTACTS` prompt, then the step is done.
 
-```text
-Where to save
-Phone/Contacts on Kitchen    Private
-[Change]
-
-Luna creates this folder for you. Only you can see it.
-[Continue]
-```
-
-The default drive is the one chosen for media; if media was skipped, the first usable drive. The folder is created with `mkdir` and `private: true`. Then one `READ_CONTACTS` prompt, then the step is done.
+The picker starts at the folder already saved for contacts, when there is one; otherwise it starts at the drive root. Nothing is created during validation, and no folder exists after setup unless the person picked or made it.
 
 **Restore contacts** runs the flow in [Restore flow](#restore-flow).
 
@@ -249,7 +240,7 @@ If the copy came from a folder Luna can write to, the result screen carries a sw
 
 ```text
 Keep backing up contacts    [switch]
-Luna will copy this phone's contacts to Phone/Contacts.
+Luna will copy this phone's contacts to <chosen folder>.
 ```
 
 `Done` applies it. If the folder is read-only, the card is absent.
@@ -387,7 +378,7 @@ The snapshot lives in a private folder:
 | Folder deleted or moved | "Luna can't find the contacts folder. Check Settings." |
 | Several copies | Finder lists them with device, date, count and size |
 | Two phones, same folder | Last writer wins; the sidecar names the device |
-| Shared folder chosen | Warn once; default is private |
+| Shared folder chosen | Warn once; `New private folder` keeps it private |
 | Work-profile contacts | Not visible; documented in the page's help |
 | Read-only account | Merge writes to that contact are skipped and reported |
 | Large address book | Streamed export and parse, batched writes, progress |
