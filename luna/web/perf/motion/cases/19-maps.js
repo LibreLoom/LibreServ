@@ -175,9 +175,8 @@ export default [
   {
     id: "maps/draw-area",
     group: "maps",
-    // Enter draw mode (the pill content swaps in on the M3 Expressive
-    // spatial and effects springs) and drag a box: every pointer frame
-    // rewrites the Rectangle's SVG path.
+    // Enter draw mode (the pill content swaps in on snappy M3 keyframes)
+    // and drag a box: every pointer frame rewrites the Rectangle's SVG path.
     covers: ["js:map-area-draw"],
     scenario: { id: "gallery/places-many", url: "/photos#places" },
     ready: MAP,

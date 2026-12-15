@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { M3_SPRING } from "@libreloom/ui/motion/index.js";
+import { M3_EASING, M3_TIME } from "@libreloom/ui/motion/index.js";
 import PlacesMap, { PlacePopupContent } from "./PlacesMap.jsx";
 
 const mocks = vi.hoisted(() => ({ closePopup: vi.fn(), fitBounds: vi.fn() }));
@@ -174,7 +174,7 @@ describe("PlacesMap", () => {
     expect(tileLayer).toHaveAttribute("data-referrer-policy", "strict-origin-when-cross-origin");
   });
 
-  it("animates the draw control content on the M3 Expressive springs after first paint", async () => {
+  it("animates the draw control content on snappy M3 keyframes after first paint", async () => {
     const user = userEvent.setup();
     const played = [];
     const animate = vi.fn((frames, options) => {
@@ -214,24 +214,20 @@ describe("PlacesMap", () => {
       const spatial = played.find((anim) => anim.frames[0].translate !== undefined);
       const fade = played.find((anim) => anim.frames[0].opacity !== undefined);
       expect(spatial?.options).toMatchObject({
-        duration: M3_SPRING.spatialFast.settleMs,
-        easing: "linear",
+        duration: M3_TIME.direct,
+        easing: M3_EASING.spatialFast,
+        fill: "both",
       });
       expect(fade?.options).toMatchObject({
-        duration: M3_SPRING.effectsDefault.settleMs,
-        easing: "linear",
+        duration: M3_TIME.state,
+        easing: M3_EASING.effectsFast,
+        fill: "both",
       });
-      expect(spatial?.frames[0]).toMatchObject({ translate: "12px 0", scale: "0.96" });
-      expect(spatial?.frames.at(-1)).toMatchObject({ translate: "none", scale: "none" });
-      const translateX = spatial.frames.map((frame) =>
-        frame.translate === "none" ? 0 : parseFloat(frame.translate),
-      );
-      const scales = spatial.frames
-        .map((frame) => (frame.scale === "none" ? 1 : parseFloat(frame.scale)));
-      expect(Math.min(...translateX)).toBeLessThan(0);
-      expect(Math.max(...scales)).toBeGreaterThan(1);
-      expect(fade?.frames[0]).toMatchObject({ opacity: "0" });
-      expect(fade?.frames.at(-1)).toMatchObject({ opacity: "1" });
+      expect(spatial?.frames).toEqual([
+        { translate: "12px 0", scale: "0.96" },
+        { translate: "none", scale: "none" },
+      ]);
+      expect(fade?.frames).toEqual([{ opacity: 0 }, { opacity: 1 }]);
 
       // Returning to idle travels the shared axis the other way.
       await user.click(screen.getByRole("button", { name: "Cancel" }));
