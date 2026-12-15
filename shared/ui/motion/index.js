@@ -1,5 +1,5 @@
 /**
- * The JavaScript half of the M3 motion system. The CSS recipes in
+ * The JavaScript half of the M3 Expressive motion system. The CSS recipes in
  * `motion.css` own everything the browser can animate; these values are for
  * the places that must time an unmount, a Web Animation or a drag release.
  *

@@ -3,17 +3,49 @@
 Status: motion is live. The still pass, the shared system, the primitives, the shells, the surface sweep, the motion scan and the runtime audit are in. The remaining work is the reduced-motion pass and the idle-animation check on a real build.
 
 Motion explains a change. It never decorates an arrival. Every animation in the
-Luna web UI comes from the shared M3 vocabulary in
+Luna web UI comes from the shared vocabulary in
 `shared/ui/motion/motion.css`, never from a one-off keyframe or a raw duration
 in a component.
 
-The scheme is hybrid M3: standard and emphasized curves for surfaces, pages
-and controls; M3's web conversions of the expressive springs only for direct
-manipulation such as a switch, a segmented indicator, a drag or a swipe. House
-durations stay quick: 100-200ms for effects and surfaces, 250-300ms for resizes
-and page changes, 240ms when a page follows its selector on the switch spring,
-400ms only for a large container transform. Nothing that does a job runs longer
-than 400ms.
+The goal is **Material 3 Expressive**, not the base M3 motion specification.
+Expressive keeps the standard and emphasized curves and adds spring-derived
+spatial and effects curves plus the pressed and direct-manipulation behaviours
+that base M3 does not have. We take the Expressive scheme whole:
+
+- surfaces, pages and controls use the standard and emphasized curves;
+- springs drive everything Expressive gives a spring: a switch, a segmented
+  indicator, a drag or a swipe, and the give of a control under a press;
+- press uses Expressive's squish: shrink in place. We skip the separate
+  pressed colour layer and keep hover colour instant (see below).
+
+M3 Expressive specifies motion as physics (damping ratio and stiffness). The
+values in `motion.css` are Material's published web conversions of those
+springs, so the movement follows the Expressive scheme without a JavaScript
+spring. Where Expressive leaves a ratio or a duration open, the house rule
+below fills it.
+
+House durations stay quick: 100-200ms for effects and surfaces, 250-300ms for
+resizes and page changes, 240ms when a page follows its selector on the switch
+spring, 400ms only for a large container transform. Nothing that does a job
+runs longer than 400ms.
+
+### Where this system differs from Expressive
+
+These are deliberate, not oversights. Expressive provides spatial and effects
+springs, and its spatial springs overshoot; this system stays closed:
+
+- Spatial motion on surfaces, pages and expansions uses the standard and
+  emphasized curves instead of the spatial springs, so it does not overshoot,
+  and the 400ms cap rules out default spatial (500ms) and slow spatial (650ms).
+  `m-morph` is the one recipe on `--m3-easing-expressive-fast-spatial`.
+- Press is a pure scale on the effects spring: no overshoot and no shape morph.
+  Expressive pairs the press give with a corner-radius morph.
+- The switch, the segmented indicator and `SlidePages` use the house switch
+  spring (`0.34, 1.56, 0.64, 1`) at a fixed 240ms, not fast spatial at 350ms.
+- Hover and press carry no colour layer; hover answers instantly, by decision.
+- Every transition is a CSS curve, so an interrupted motion restarts from its
+  current value instead of carrying velocity. The lightbox drag is the one
+  real spring, with house constants.
 
 ## The two categories
 
@@ -27,7 +59,7 @@ than 400ms.
 | Late content: async cards, results, notices, errors, save status | `m-late` |
 | Toggle, segmented control, checkbox, progress, spinner | `m-indicator`, `m-switch-thumb`, `m-check`, `m-progress-fill` |
 | Drag, swipe, reorder, lightbox paging | direct manipulation spring in CSS, or a Web Animation |
-| Press | `m-press`, `m-press-row`, `m-press-card` |
+| Press | `m-press`, `m-press-row`, `m-press-card`, `m-press-photo` (Expressive pressed give) |
 | Hover, focus, selection colour | `m-state` |
 
 **Never**
@@ -82,9 +114,11 @@ that time an unmount or a Web Animation. Keep them in step.
 ## Recipes
 
 - `m-state`, `m-state-slow`: colour only.
-- `m-press`, `m-press-row`, `m-press-card`: shrink in place.
-- `m-press-photo`: a photo tile that keeps shrinking as it is held. The depth
-  is the length of the hold, capped at 90%, and the release springs back.
+- `m-press`, `m-press-row`, `m-press-card`: the Expressive pressed give,
+  shrink in place. A button gives 5%, a card 3%, a full-width row 1%.
+- `m-press-photo`: a house extension of the Expressive press for a large tile.
+  It keeps shrinking as it is held, so the depth is the length of the hold,
+  capped at 90%; the release springs back.
 - `m-indicator`, `m-indicator-fit`, `m-switch-thumb`: direct manipulation.
   `m-indicator` slides a fixed share of a segmented control's track;
   `m-indicator-fit` moves and resizes the same pill when the segments are as

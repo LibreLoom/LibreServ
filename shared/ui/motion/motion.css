@@ -1,16 +1,19 @@
 /*
- * M3 motion system.
+ * M3 Expressive motion system.
  *
  * One vocabulary for every surface in the web UIs. The recipes below own the
  * duration, easing and reduced-motion behaviour, so a component writes
  * `m-dialog` and `data-state`, never a raw millisecond value or cubic-bezier.
  *
- * The hybrid scheme:
+ * The target is Material 3 Expressive, not base M3:
  *   - standard and emphasized curves for surfaces, pages and controls;
- *   - M3's web conversions of the expressive springs for direct manipulation
- *     only (toggles, segmented indicators, drag and swipe);
+ *   - spring-derived spatial and effects curves wherever Expressive uses a
+ *     spring (toggles, segmented indicators, drag and swipe, press give);
+ *   - press uses Expressive's squish: shrink in place, with no pressed colour
+ *     layer of its own;
  *   - house durations: 100-200ms for effects and surfaces, 250-300ms for
  *     resizes and page changes, 400ms only for a large container transform.
+ * Where Expressive leaves a ratio or duration open, the recipe states ours.
  *
  * This file has no colours and no surface tokens, so every web UI can import
  * it: Sol, Luna, and the Connect apps with their own shadcn palettes.

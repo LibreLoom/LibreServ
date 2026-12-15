@@ -3,7 +3,7 @@
  *
  * `prefersReducedMotion` is the person's system setting. `motionDisabled` is
  * the app's own switch: Luna sets `data-motion="off"` on <html> during the
- * still pass, while the M3 motion system is rebuilt. Keeping both checks here
+ * still pass, while the M3 Expressive motion system is rebuilt. Keeping both checks here
  * means the hooks and Web Animations agree with the CSS, and neither has to
  * read a media query of its own.
  */

@@ -2,7 +2,7 @@
 /**
  * Motion scan.
  *
- * The M3 motion system lives in `shared/ui/motion/motion.css`. A surface asks
+ * The M3 Expressive motion system lives in `shared/ui/motion/motion.css`. A surface asks
  * for a recipe there (`m-dialog`, `m-press`, `m-expand`, ...); it never writes
  * a keyframe, a raw duration or a Tailwind transition utility of its own.
  *

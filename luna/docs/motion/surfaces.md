@@ -1,9 +1,9 @@
 # Motion surface ledger
 
-This is the map behind the contract in `plan.md`. Every surface that can
-appear, disappear, grow, shrink or move is listed with the recipe it uses. A
-text or icon swap inside a box that keeps its size and place is not movement,
-and stays instant.
+This is the map behind the contract in `plan.md` for the M3 Expressive scheme.
+Every surface that can appear, disappear, grow, shrink or move is listed with
+the recipe it uses. A text or icon swap inside a box that keeps its size and
+place is not movement, and stays instant.
 
 The one exclusion by decision: hover. Hover colour, ring and border changes
 answer at once; `m-state` carries no transition and `m-press` animates only
