@@ -12,8 +12,7 @@ export const SLIDE_COLLAPSE_MS = M3_TIME.resize + 40;
  *
  * While `show` flips to false the last children stay mounted until the exit
  * finishes. `gap` must match the parent's flex gap; the negative margin hides
- * the gap that the collapsed item would otherwise still claim. The root
- * carries `data-slide-open` so a child tick can spring with the cell.
+ * the gap that the collapsed item would otherwise still claim.
  *
  * @param {{ show: boolean, gap?: string, axis?: "x" | "y", children?: import("react").ReactNode }} props
  */
@@ -50,7 +49,6 @@ export default function SlideCollapse({ show, gap = "0.5rem", axis = "x", childr
 
   return (
     <div
-      data-slide-open={open ? "true" : "false"}
       className={vertical ? "m-slide grid" : "m-slide grid shrink-0"}
       style={
         vertical

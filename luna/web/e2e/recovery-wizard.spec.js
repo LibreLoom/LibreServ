@@ -27,10 +27,10 @@ async function expectReadableText(locator) {
         backdrop: hasOpaqueBackground ? null : getComputedStyle(surface).backgroundColor,
       };
     });
-  // `html` crossfades its theme variables on the palette spring (index.css),
-  // so a color read while that runs is an interpolated grey and the ratio
-  // against it is meaningless. Poll until the pair settles on its final values
-  // instead of measuring one arbitrary frame of the crossfade.
+  // A theme change fades the page-color veil on the palette spring, so a
+  // color read during the transition can catch an intermediate frame and the
+  // ratio against it is meaningless. Poll until the pair settles on its final
+  // values instead of measuring one arbitrary frame.
   await expect
     .poll(async () => {
       const colors = await read();

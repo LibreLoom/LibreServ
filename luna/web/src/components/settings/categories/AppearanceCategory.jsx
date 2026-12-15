@@ -17,7 +17,9 @@ import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.j
 import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import { useSmoothResize } from "@libreloom/ui/hooks/useSmoothResize.js";
 import { useTheme } from "@libreloom/ui/hooks/useTheme.jsx";
+import { M3_SPRING } from "@libreloom/ui/motion/index.js";
 import {
   useHapticsEnabled,
   setHapticsEnabled,
@@ -116,8 +118,16 @@ const PaletteChip = memo(function PaletteChip({
   onSelect,
   ariaLabel,
 }) {
+  const chipRef = useRef(/** @type {HTMLButtonElement | null} */ (null));
+  // The check's room grows and shrinks on the Expressive fast spatial spring,
+  // so the pill and every chip beside it glide with a live overshoot instead
+  // of a tweened layout template. Width is measured content; the spring is
+  // visual only and leaves the element at its target size.
+  useSmoothResize(chipRef, { x: true, spring: M3_SPRING.spatialFast });
+
   return (
     <button
+      ref={chipRef}
       type="button"
       onClick={() => {
         haptic("selection");
@@ -126,7 +136,7 @@ const PaletteChip = memo(function PaletteChip({
       aria-label={ariaLabel}
       aria-pressed={selected}
       className={cn(
-        "inline-flex items-center rounded-pill border-2 py-1.5 pl-2 pr-3 text-sm",
+        "inline-flex items-center overflow-hidden rounded-pill border-2 py-1.5 pl-2 pr-3 text-sm",
         "gap-2 m-state m-press",
         "no-focus-outline focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2",
         selected
@@ -149,14 +159,23 @@ const PaletteChip = memo(function PaletteChip({
         ))}
       </span>
       <span>{label}</span>
-      {/* The check grows the pill's width on the default spatial spring, so
-          it fits snugly and the pills beside it glide aside; the tick springs
-          in as the cell opens. */}
-      <SlideCollapse show={selected} gap="0.5rem">
-        <span className="m-check-in block" aria-hidden="true">
-          <Check size={ICON_SIZE.xs} aria-hidden="true" className="block" />
-        </span>
-      </SlideCollapse>
+      {/* The check's room is collapsed with the grid's gap cancelled by the
+          negative margin, so a selected chip grows by exactly the check and
+          its gap. The tick scales and fades on the shared check recipe. */}
+      <span
+        className={cn(
+          "m-check flex h-3 shrink-0 items-center justify-center",
+          selected ? "w-3" : "-ml-2 w-0 overflow-hidden",
+        )}
+        data-checked={selected ? "true" : "false"}
+        aria-hidden="true"
+      >
+        <Check
+          size={ICON_SIZE.xs}
+          aria-hidden="true"
+          className="block shrink-0"
+        />
+      </span>
     </button>
   );
 });

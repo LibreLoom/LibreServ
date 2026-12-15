@@ -662,15 +662,6 @@
       visibility 0s linear var(--m3-duration-spatial-fast);
   }
 
-  /* A tick that springs in as its collapsing cell opens (a chip's check).
-     SlideCollapse marks the cell data-slide-open, so a chip that is already
-     selected on first paint starts at rest and later picks play the spring. */
-  .m-check-in {
-    transition: scale var(--m3-duration-spatial-default) var(--m3-spring-spatial-default);
-  }
-  [data-slide-open="false"] .m-check-in {
-    scale: 0.6;
-  }
 }
 
 @keyframes m3-page-enter {
@@ -941,8 +932,7 @@
   .m-loading-bar,
   .m-progress-fill,
   .m-tick,
-  .m-check,
-  .m-check-in {
+  .m-check {
     transition-duration: 1ms !important;
     transition-delay: 0ms !important;
   }

@@ -55,12 +55,13 @@ function deferFirstProbe(probe) {
  *   useSmoothResize(ref, false);                 // disabled (backward compat)
  *
  * @param {React.RefObject<HTMLElement>} ref - the element to resize
- * @param {{ x?: boolean, y?: boolean } | boolean} [options] - x defaults true, y defaults false.
+ * @param {{ x?: boolean, y?: boolean, spring?: { dampingRatio: number, stiffness: number, settleMs?: number } } | boolean} [options] - x defaults true, y defaults false.
  *   Pass a boolean for backward compat (true = x only, false = disabled).
  */
 export function useSmoothResize(ref, options = {}) {
-  const { x: animateX = true, y: animateY = false } =
+  const { x: animateX = true, y: animateY = false, spring: springOption } =
     typeof options === "boolean" ? { x: options, y: false } : options;
+  const spring = springOption ?? M3_SPRING.resize;
 
   const prevW = useRef(null);
   const prevH = useRef(null);
@@ -104,7 +105,7 @@ export function useSmoothResize(ref, options = {}) {
     ) => {
       if (Object.keys(tracks).length === 0) return;
       if (typeof el.animate !== "function") return;
-      const controller = startSpringAnimation(el, tracks, M3_SPRING.resize);
+      const controller = startSpringAnimation(el, tracks, spring);
       if (!controller) return;
       active.current = controller;
       const { animation } = controller;

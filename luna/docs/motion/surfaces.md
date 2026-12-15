@@ -40,8 +40,8 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Dropdowns and popovers | Open/close | `m-menu` + `usePresence` |
 | Fullscreen viewer, lightbox, cinema | Open/close | `m-layer` |
 | Loading progress | Indeterminate and determinate | `m-progress-bar-*`, `m-progress-fill` |
-| Theme change | Preset or custom palette | root palette variables and palette dots, slow 1.5s melt on the effects-slow spring |
-| Theme change | Light, dark or system switch | veil fade, slow 1.5s melt on the effects-slow spring |
+| Theme change | Preset or custom palette | one composited veil and palette dots on the effects-slow spring, slow 1.5s timing |
+| Theme change | Light, dark or system switch | one composited veil on the effects-slow spring, slow 1.5s timing |
 | Elevation | Any surface that used a shadow | a border or a ring; box shadows are banned |
 
 ## Dashboard
