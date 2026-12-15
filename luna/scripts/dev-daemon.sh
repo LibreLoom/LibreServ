@@ -28,6 +28,8 @@ echo "    Save under crates/ to rebuild and restart."
 echo "    Ctrl-C stops the watcher."
 
 export LUNA_DATA_DIR="$DATA_DIR"
+# Default to the local Connect mock so a mock device token never polls production.
+export LUNA_CONNECT_URL="${LUNA_CONNECT_URL:-http://127.0.0.1:18765}"
 # Dev tools from `make dev-tools` (drive health, iPhone photos, smart search).
 export PATH="$DATA_DIR/tools/bin:$PATH"
 [ -x "$DATA_DIR/tools/bin/luna-clip" ] && export LUNA_CLIP_BIN="$DATA_DIR/tools/bin/luna-clip"
