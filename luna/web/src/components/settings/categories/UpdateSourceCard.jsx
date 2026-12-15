@@ -25,15 +25,15 @@ const INPUT_CLASS =
 function signingKeysForDisplay(source) {
   const s = source || {};
   const stored = s.keys || [];
-  if (stored.length > 0) return stored;
+  if (stored.length > 0) return stored.map((file) => String(file).trim());
   const effective = s.effective_keys || [];
-  if (effective.length > 0) return effective;
-  return s.defaults?.keys || [];
+  if (effective.length > 0) return effective.map((file) => String(file).trim());
+  return (s.defaults?.keys || []).map((file) => String(file).trim());
 }
 
 /** Keys sent on save — empty means “keep Luna’s built-in release key”. */
 function signingKeysForSave(keyFiles, source) {
-  const defaults = source?.defaults?.keys || [];
+  const defaults = (source?.defaults?.keys || []).map((file) => String(file).trim());
   const trimmed = keyFiles.map((file) => file.trim()).filter((file) => file.length > 0);
   if (trimmed.length === 0) return [];
   if (trimmed.join("\n\n") === defaults.join("\n\n")) return [];
@@ -216,7 +216,9 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
 
   const restoreDefaults = () => {
     setFeedUrl(defaults.feed_url || "");
-    setKeysText((defaults.keys || []).join("\n"));
+    // Two key files are separated by a blank line, the same way the textarea
+    // splits them on save; a single newline would merge them into one key.
+    setKeysText((defaults.keys || []).map((file) => String(file).trim()).join("\n\n"));
     setSaveError(null);
   };
 
