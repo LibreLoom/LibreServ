@@ -6,7 +6,6 @@ import { Check, Globe2, History, KeyRound, LogOut, Pencil, Plus, QrCode, Save, S
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
-import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
@@ -366,8 +365,7 @@ function ProfileCard() {
             className="px-0"
             stack
           >
-            <div className="flex items-center justify-between gap-3">
-              <InlinePill>{user.display_name || user.username}</InlinePill>
+            <div className="flex justify-end">
               <Button variant="outline" size="sm" onClick={openName}>
                 <Pencil size={ICON_SIZE.sm} aria-hidden="true" />
                 Change name
@@ -416,11 +414,7 @@ function ProfileCard() {
             shakeEnabled={false}
             required
           />
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" type="button" onClick={closeName} disabled={saveName.isPending}>
-              <X size={ICON_SIZE.sm} aria-hidden="true" />
-              Cancel
-            </Button>
+          <div className="flex justify-end">
             <Button type="submit" loading={saveName.isPending} disabled={!nameClean || !nameDirty}>
               <Save size={ICON_SIZE.sm} aria-hidden="true" />
               Save name
@@ -471,11 +465,7 @@ function ProfileCard() {
             error={breach.breachMessageFor(newPassword) || null}
           />
           {newPassword ? <PasswordStrengthChecklist password={newPassword} /> : null}
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" type="button" onClick={closePassword} disabled={changePassword.isPending}>
-              <X size={ICON_SIZE.sm} aria-hidden="true" />
-              Cancel
-            </Button>
+          <div className="flex justify-end">
             <Button
               type="submit"
               loading={changePassword.isPending || breach.checkingFor(newPassword)}
