@@ -1798,9 +1798,11 @@ export default function PhotosPage() {
   // if the map code is still loading when the slide lands. Same box as the
   // real map card, without importing it.
   const placesMapShell = (
-    <div
+    <Card
+      noHeightAnim
+      padding={false}
       aria-hidden="true"
-      className="surface-secondary @container relative isolate flex min-h-0 flex-1 flex-col overflow-hidden border-2 border-secondary/30"
+      className="@container relative isolate flex min-h-0 flex-1 flex-col overflow-hidden border-2 border-secondary/30"
     />
   );
 

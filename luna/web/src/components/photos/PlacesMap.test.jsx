@@ -96,10 +96,14 @@ describe("PlacePopupContent", () => {
 });
 
 describe("PlacesMap", () => {
-  it("shows a loading status while places are fetching", () => {
+  it("shows a loading status inside the map card while places are fetching", () => {
     render(<PlacesMap places={[]} loading onSelect={vi.fn()} />);
     expect(screen.getByText(/Loading places/i)).toBeInTheDocument();
     expect(document.querySelector("[data-slot=spinner]")).toBeTruthy();
+    const card = document.querySelector("[data-slot=card]");
+    expect(card?.className).toMatch(/\brounded-large-element\b/);
+    expect(card?.className).toMatch(/\bflex-1\b/);
+    expect(card?.className).toMatch(/\bmin-h-0\b/);
   });
 
   it("shows a bare map, not an empty state, when filters match nothing", () => {

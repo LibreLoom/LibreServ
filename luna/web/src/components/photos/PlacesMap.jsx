@@ -376,14 +376,20 @@ export default function PlacesMap({
 
   if (loading) {
     return (
-      <div
-        className="flex items-center justify-center gap-3 py-20 text-secondary"
-        role="status"
-        aria-live="polite"
+      <Card
+        noHeightAnim
+        padding={false}
+        className="@container relative isolate flex min-h-0 flex-1 flex-col overflow-hidden border-2 border-secondary/30"
       >
-        <p className="text-sm font-mono">Loading places…</p>
-        <Spinner size="lg" decorative className="text-secondary" />
-      </div>
+        <div
+          className="flex flex-1 items-center justify-center gap-3 py-20 text-secondary"
+          role="status"
+          aria-live="polite"
+        >
+          <p className="text-sm font-mono">Loading places…</p>
+          <Spinner size="lg" decorative className="text-secondary" />
+        </div>
+      </Card>
     );
   }
 
