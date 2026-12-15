@@ -150,7 +150,7 @@ describe("RemoteCategory", () => {
     renderPage();
 
     expect(await screen.findByText("Luna Connect needs attention.")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /Change the device token/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Change device token/i })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Open Luna Connect/i })).toBeInTheDocument();
   });
 
@@ -160,6 +160,23 @@ describe("RemoteCategory", () => {
 
     expect(await screen.findByText("Luna Connect needs attention.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Open Device token/i })).toHaveAttribute("href", "/settings?focus=device-token#about");
+  });
+
+  it("offers to change the device token when a saved token hits a Connect error", async () => {
+    answer({
+      paired: false,
+      connect_active: false,
+      device_token_set: true,
+      connect_error: "Luna Connect needs attention.",
+    });
+    renderPage();
+
+    expect(await screen.findByText("Luna Connect needs attention.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Change device token/i })).toHaveAttribute(
+      "href",
+      "/settings?focus=device-token#about",
+    );
+    expect(screen.queryByRole("link", { name: /Open Device token/i })).not.toBeInTheDocument();
   });
 
   it("sends a revoked Luna to the Luna Connect website even when Connect also sends an error", async () => {

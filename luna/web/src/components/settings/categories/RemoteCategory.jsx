@@ -122,7 +122,7 @@ export default function RemoteCategory() {
                     {isAdmin && tokenSet && connectError && !revoked ? (
                       <Button variant="outline" surface="secondary" asChild>
                         <Link to={DEVICE_TOKEN_HREF}>
-                          <span>Open Device token</span>
+                          <span>Change device token</span>
                           <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
                         </Link>
                       </Button>
