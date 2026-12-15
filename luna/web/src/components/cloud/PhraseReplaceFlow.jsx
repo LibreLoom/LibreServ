@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Clock, Cloud, History, KeyRound, Link2, RefreshCw, Shield, TriangleAlert } from "lucide-react";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
@@ -16,23 +16,30 @@ import PhraseWriteDown from "./PhraseWriteDown.jsx";
 
 const NO_HEADINGS = { show: "", confirm: "" };
 
-const MAY_HAVE_IT =
-  "Your old phrase stops working right away. Luna then moves your cloud backups to the new phrase in the background, which can take days. Until it finishes, someone who already used your old phrase could still open files that haven't changed.";
-const CONNECT_NOTE =
-  "Your old phrase alone does not open backups on Connect. That also takes your Connect sign-in or a share link.";
-
-/** Private-history lines for the lost flow (plan 4.3): without the old phrase, Luna can't keep them. */
-const LOST_PRIVATE_LINES = {
-  safe: "Luna keeps your older private items for 30 days in case you find your phrase, then removes them.",
-  exposed: "Luna removes your older private items at its next cloud backup, usually within 6 hours.",
+/** Private-history facts for the lost flow (plan 4.3): without the old phrase, Luna can't keep them. */
+const LOST_PRIVATE_FACTS = {
+  safe: { icon: Clock, text: "Older private items kept 30 days, then removed." },
+  exposed: { icon: Clock, text: "Older private items removed at the next cloud backup." },
 };
+
+const MAY_HAVE_IT_FACTS = [
+  { icon: KeyRound, text: "New files stop opening with the old phrase." },
+  { icon: RefreshCw, text: "Backups move to the new phrase over the next few days." },
+  { icon: History, text: "Unchanged files still open with the old phrase." },
+  { icon: Link2, text: "Connect also needs your sign-in or a share link." },
+];
+
+const ONLY_MINE_FACTS = [
+  { icon: KeyRound, text: "Your new phrase takes over." },
+  { icon: Cloud, text: "Nothing uploads again." },
+];
 
 /**
  * One answer to "Could someone else have your phrase?": a card you pick, with
- * what happens written inside it. The consequences belong to the choice, so
- * they cannot be read apart from it.
+ * its consequences as short icon-led facts. The consequences belong to the
+ * choice, so they cannot be read apart from it.
  */
-function Answer({ label, lines, onPick, caution = false }) {
+function Answer({ icon: Icon, label, facts, onPick, caution = false }) {
   return (
     <button
       type="button"
@@ -46,13 +53,24 @@ function Answer({ label, lines, onPick, caution = false }) {
         "surface-primary hover:ring-2 hover:ring-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
       )}
     >
-      <span className="flex items-start justify-between gap-2">
-        <span className="font-mono text-sm">{label}</span>
-        <ChevronRight size={ICON_SIZE.md} aria-hidden="true" className="mt-0.5 shrink-0" />
+      <span className="flex items-center gap-3">
+        <span
+          className={cn(
+            "grid size-9 shrink-0 place-items-center rounded-pill",
+            caution ? "bg-warning/20" : "surface-secondary",
+          )}
+        >
+          <Icon size={ICON_SIZE.md} aria-hidden="true" />
+        </span>
+        <span className="flex-1 font-mono text-sm">{label}</span>
+        <ChevronRight size={ICON_SIZE.md} aria-hidden="true" className="shrink-0" />
       </span>
-      <span className="mt-2 space-y-1.5 text-sm">
-        {lines.map((line) => (
-          <span key={line} className="block">{line}</span>
+      <span className="mt-3 flex flex-col gap-2 border-t border-accent/20 pt-3 text-sm">
+        {facts.map(({ icon: FactIcon, text }) => (
+          <span key={text} className="flex items-start gap-2">
+            <FactIcon size={ICON_SIZE.sm} aria-hidden="true" className="mt-0.5 shrink-0" />
+            <span>{text}</span>
+          </span>
         ))}
       </span>
     </button>
@@ -60,8 +78,14 @@ function Answer({ label, lines, onPick, caution = false }) {
 }
 
 Answer.propTypes = {
+  icon: PropTypes.elementType.isRequired,
   label: PropTypes.string.isRequired,
-  lines: PropTypes.arrayOf(PropTypes.string).isRequired,
+  facts: PropTypes.arrayOf(
+    PropTypes.shape({
+      icon: PropTypes.elementType.isRequired,
+      text: PropTypes.string.isRequired,
+    }),
+  ).isRequired,
   onPick: PropTypes.func.isRequired,
   caution: PropTypes.bool,
 };
@@ -135,7 +159,7 @@ export default function PhraseReplaceFlow({
     if (!busy) savingRef.current = false;
   }, [busy, error, passwordRetry]);
 
-  const privateLine = lost ? LOST_PRIVATE_LINES : null;
+  const privateFact = lost ? LOST_PRIVATE_FACTS : null;
   const shownError = localError || error;
 
   function fail(message) {
@@ -251,17 +275,24 @@ export default function PhraseReplaceFlow({
   }
 
   if (step === "question") {
+    const exposedFacts = lost
+      ? [...MAY_HAVE_IT_FACTS.slice(0, 3), privateFact.exposed, ...MAY_HAVE_IT_FACTS.slice(3)]
+      : MAY_HAVE_IT_FACTS;
     return (
       <ModalCard open={open} title="Could someone else have your phrase?" onClose={onClose} size="lg">
         <div className="grid gap-3 sm:grid-cols-2">
           <Answer
+            icon={Shield}
             label={lost ? "No, it's just lost" : "No, it's only mine"}
-            lines={["Nothing uploads again.", ...(privateLine ? [privateLine.safe] : [])]}
+            facts={lost
+              ? [{ icon: Cloud, text: "Shared backups stay open." }, privateFact.safe]
+              : ONLY_MINE_FACTS}
             onPick={() => answer(false)}
           />
           <Answer
+            icon={TriangleAlert}
             label="Someone may have it"
-            lines={[MAY_HAVE_IT, CONNECT_NOTE, ...(privateLine ? [privateLine.exposed] : [])]}
+            facts={exposedFacts}
             onPick={() => answer(true)}
             caution
           />

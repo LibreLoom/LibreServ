@@ -89,9 +89,10 @@ And for private items, which depend on both answers:
 
 ### 4.1 The question, worded once
 
-Both flows ask it the same way, as two `CardButton`s: **"Could someone else have your phrase?"**
-- `No, it's only mine` (or, in the lost flow, `No, it's just lost`): "Nothing uploads again."
-- `Someone may have it`: "Your old phrase stops working right away. Luna then moves your cloud backups to the new phrase in the background, which can take days. Until it finishes, someone who already used your old phrase could still open files that haven't changed."
+Both flows ask it the same way, as two card answers: **"Could someone else have your phrase?"**
+Each answer carries its consequences as short icon-led facts, never as a paragraph.
+- `No, it's only mine` (or, in the lost flow, `No, it's just lost`): "Your new phrase takes over." and "Nothing uploads again." The lost flow replaces those with "Shared backups stay open." and "Older private items kept 30 days, then removed."
+- `Someone may have it`: "New files stop opening with the old phrase.", "Backups move to the new phrase over the next few days.", "Unchanged files still open with the old phrase.", and "Connect also needs your sign-in or a share link." The lost flow adds "Older private items removed at the next cloud backup."
 
 ### 4.2 Change phrase (you have it)
 

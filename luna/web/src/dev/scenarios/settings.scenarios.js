@@ -9,7 +9,14 @@ const SIGNING_PUBLIC = btoa(String.fromCharCode(...new Uint8Array(SIG_PUBLIC_LEN
 
 /** A phrase that is set and checked, with Luna's signing key present so a replacement can be built. */
 const setPhrase = (w, extra = {}) => {
-  w.connect = { state: "bound", paired: true, enabled: true, connect_active: true, backup_unlocked: true };
+  w.connect = {
+    state: "bound",
+    paired: true,
+    enabled: true,
+    connect_active: true,
+    backup_unlocked: true,
+    device_token: "7K4M2Q9XR8N36T5W1PZH",
+  };
   w.connectActive = true;
   w.cloudBackups = [cloudBackup()];
   w.phrase = { set: true, set_at: at(90 * DAY), luna_id: "luna-1", signing_public: SIGNING_PUBLIC, check_due: false, last_checked_at: at(DAY), ...extra };
@@ -362,8 +369,8 @@ export default [
     seed: (w) => setPhrase(w),
     check: [
       "Current phrase is accepted, then 'Could someone else have your phrase?' appears",
-      "'Someone may have it' says the old phrase stops working right away, that Luna moves cloud backups to the new phrase over days, and what stays open until then",
-      "The Connect note appears under it, with no older-private-items line under either answer",
+      "'Someone may have it' lists that new files stop opening with the old phrase, that backups move over the next few days, that unchanged files still open with the old phrase, and that Connect also needs a sign-in or share link",
+      "No older-private-items fact appears under either answer in this flow",
       "After confirming the new phrase, the toast says 'Recovery phrase changed.' and the card shows the 'Updating cloud backups' panel",
       "A last step 'Delete older private versions?' names earlier versions and files deleted from the drive that exist only in the cloud, and says Cancel keeps them and the old phrase may still open them",
       "'Delete older versions' shows the toast 'Older private versions will be deleted.'; Cancel closes with nothing deleted",
@@ -377,7 +384,7 @@ export default [
     seed: (w) => setPhrase(w),
     check: [
       "'Get a new phrase' confirm names the private items that can't be opened",
-      "After 'Someone may have it', the private line says Luna removes your older private items at its next cloud backup",
+      "After 'Someone may have it', the private fact says older private items are removed at the next cloud backup",
       "Asks for the Luna password, then the new phrase, then the toast 'New recovery phrase saved.'",
     ],
   },
@@ -392,7 +399,7 @@ export default [
     },
     check: [
       "Under 'Lost your recovery phrase?', 'Get a new phrase' confirm says private items backed up with the old phrase can't be opened, and shared backups stay open",
-      "'No, it's just lost' says the private line: Luna keeps them for 30 days",
+      "'No, it's just lost' lists that shared backups stay open and older private items are kept 30 days, then removed",
       "Asks for the Luna password; the first save is refused inline (That is not your Luna password), not with a toast, and the dialog returns to the password step with a new phrase to write down",
       "After saving, the 'Old phrase backups' row shows with its removal date and Delete now",
     ],
