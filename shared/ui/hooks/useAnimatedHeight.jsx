@@ -11,7 +11,7 @@ import {
  * Rest-to-rest settle duration of the height spring. A retarget that carries
  * velocity from an interrupted glide can run a little longer until it settles.
  */
-export const HEIGHT_MAX_MS = M3_SPRING.resize.settleMs;
+export const HEIGHT_MAX_MS = M3_SPRING.spatialDefault.settleMs;
 /** Attribute set on the outer element while a resize is in flight. */
 export const HEIGHT_ANIMATING_ATTR = "data-height-animating";
 /**
@@ -153,7 +153,8 @@ export function useAnimatedHeight(enabled = true) {
       const controller = startSpringAnimation(
         outer,
         { height: { from, to, velocity } },
-        M3_SPRING.resize,
+        M3_SPRING.spatialDefault,
+        { minValue: 0 },
       );
       if (!controller) return;
       animationRef.current = controller;

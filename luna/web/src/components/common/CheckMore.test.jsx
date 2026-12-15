@@ -15,7 +15,7 @@ describe("CheckMore", () => {
     const wrapper = button.closest("[data-slot=collapsible]");
     expect(wrapper).toHaveClass("rounded-large-element");
     expect(button.querySelector(".m-chevron")).toBeInTheDocument();
-    const panel = container.querySelector(".m-expand");
+    const panel = container.querySelector('[data-slot="collapsible-panel"]');
     expect(panel).toHaveAttribute("data-open", "false");
 
     fireEvent.click(button);
@@ -32,7 +32,7 @@ describe("CheckMore", () => {
       </div>,
     );
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
-    const panel = container.querySelector(".m-expand");
+    const panel = container.querySelector('[data-slot="collapsible-panel"]');
     expect(panel.querySelector('[data-slot="path-trail"]')).toBeInTheDocument();
     expect(screen.getByText("Device token")).toBeInTheDocument();
     expect(panel.textContent).not.toContain("->");

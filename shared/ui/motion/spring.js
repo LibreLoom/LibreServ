@@ -140,6 +140,7 @@ function formatPx(value) {
  *   fps?: number,
  *   baseMs?: number,
  *   maxMs?: number,
+ *   minValue?: number,
  *   format?: (value: number, property: string) => string,
  * }} [options]
  */
@@ -148,6 +149,7 @@ export function springKeyframes(spring, tracks, options = {}) {
     fps = SPRING_SAMPLE_FPS,
     baseMs,
     maxMs,
+    minValue,
     format = (value) => formatPx(value),
   } = options;
   const durationMs = springDurationMs(spring, tracks, { baseMs, maxMs });
@@ -161,12 +163,14 @@ export function springKeyframes(spring, tracks, options = {}) {
     /** @type {Record<string, any>} */
     const frame = { offset };
     for (const [property, track] of entries) {
-      const value =
+      const sampled =
         i === 0
           ? track.from
           : i === steps
             ? track.to
             : springStateAt(spring, track, seconds).value;
+      const value =
+        minValue != null ? Math.max(minValue, sampled) : sampled;
       frame[property] = format(value, property);
     }
     frames.push(frame);

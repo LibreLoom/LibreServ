@@ -355,7 +355,7 @@ describe("useAnimatedHeight", () => {
       // Interrupt 100ms into the first glide (64 -> 240).
       played[0].currentTime = 100;
       const expected = springStateAt(
-        M3_SPRING.resize,
+        M3_SPRING.spatialDefault,
         { from: 64, to: 240, velocity: 0 },
         0.1,
       );
@@ -375,12 +375,18 @@ describe("useAnimatedHeight", () => {
     }
   });
 
-  it("uses one spring settle time regardless of the distance travelled", () => {
-    const short = springStateAt(M3_SPRING.resize, { from: 64, to: 80, velocity: 0 }, 0.2);
-    const long = springStateAt(M3_SPRING.resize, { from: 64, to: 3000, velocity: 0 }, 0.2);
+  it("uses one overshooting M3 Expressive spring settle time regardless of distance", () => {
+    const short = springStateAt(M3_SPRING.spatialDefault, { from: 64, to: 80, velocity: 0 }, 0.2);
+    const long = springStateAt(M3_SPRING.spatialDefault, { from: 64, to: 3000, velocity: 0 }, 0.2);
     // A linear spring's normalized progress is distance-independent.
     expect((short.value - 64) / 16).toBeCloseTo((long.value - 64) / 2936, 6);
-    expect(HEIGHT_MAX_MS).toBe(M3_SPRING.resize.settleMs);
+    expect(HEIGHT_MAX_MS).toBe(M3_SPRING.spatialDefault.settleMs);
+    const peak = Math.max(
+      ...Array.from({ length: 120 }, (_, index) =>
+        springStateAt(M3_SPRING.spatialDefault, { from: 64, to: 240, velocity: 0 }, index * 0.005).value,
+      ),
+    );
+    expect(peak).toBeGreaterThan(240);
   });
 
   it("rebinds observation when enabled flips back to true", async () => {

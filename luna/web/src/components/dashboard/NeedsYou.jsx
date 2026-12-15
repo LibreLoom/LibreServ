@@ -8,6 +8,7 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
+import { useSpringExpand } from "@libreloom/ui/hooks/useSpringExpand.js";
 
 /**
  * One thing that needs the person's attention. `title` is a list of segments: a string is plain
@@ -124,15 +125,17 @@ const NeedsYouRow = memo(function NeedsYouRow({ item, index, folded, onAction })
   const Icon = item.tone === "info" ? Info : TriangleAlert;
   const iconTone =
     item.tone === "problem" ? "text-error" : item.tone === "warning" ? "text-warning" : "text-info";
+  const { outerRef, innerRef } = useSpringExpand(!folded);
   return (
     <li
+      ref={outerRef}
       data-tone={item.tone}
       aria-hidden={folded || undefined}
       inert={folded || undefined}
-      className="m-expand"
+      className={cn("m-fade overflow-clip", folded && "opacity-0")}
       data-open={folded ? "false" : "true"}
     >
-      <div className="min-h-0 overflow-hidden">
+      <div ref={innerRef} className="min-h-0 overflow-clip">
         <div className={index > 0 ? "pt-3" : undefined}>
           <div className="surface-primary rounded-large-element p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 items-start gap-3">
