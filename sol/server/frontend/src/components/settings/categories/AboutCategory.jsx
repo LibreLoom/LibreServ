@@ -6,6 +6,7 @@ import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import FactoryResetCard from "./FactoryResetCard";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
+import PathTrail from "@libreloom/ui/components/common/PathTrail.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import { useSystemHealthCheck } from "../../../hooks/useSystemHealthCheck";
 import api from "../../../lib/api";
@@ -399,24 +400,15 @@ export default function AboutCategory({ settings, onUpdateSourceSave, isAdmin = 
               size="sm"
               pill
             >
-              <div className="p-4 mb-3 rounded-large-element bg-warning/20 border-2 border-warning/30">
-                <div className="flex items-start gap-3">
-                  <AlertTriangle size={ICON_SIZE.lg} className="text-warning flex-shrink-0 mt-0.5" aria-hidden="true" />
-                  <div className="text-sm text-primary space-y-1.5">
-                    <p className="font-semibold">
-                      Don't touch these during normal use.
-                    </p>
-                    <p>
-                      These are <strong>system</strong> update settings — they control
-                      where Sol itself gets its updates from. They have
-                      nothing to do with the apps you install (those come from
-                      App Sources in Settings, not here). Changing them without
-                      knowing what you're doing can break or block Sol's
-                      own updates. Leave them alone unless you're sure you need
-                      to point Sol at a different update source.
-                    </p>
-                  </div>
+              <div className="surface-primary border-2 border-warning/20 rounded-large-element p-4 space-y-2 mb-3">
+                <div className="flex items-center gap-2 text-sm text-secondary">
+                  <AlertTriangle size={ICON_SIZE.md} className="text-warning shrink-0" aria-hidden="true" />
+                  <span>Only for Sol&apos;s own updates</span>
                 </div>
+                <p className="text-xs">
+                  Changing these can block Sol&apos;s updates. Apps you install come from{" "}
+                  <PathTrail steps={["Settings", "General", "App sources"]} />.
+                </p>
               </div>
               <Button
                 type="button"
@@ -438,8 +430,8 @@ export default function AboutCategory({ settings, onUpdateSourceSave, isAdmin = 
         <ModalCard title="Update source" onClose={() => setModalOpen(false)}>
           <div className="space-y-4">
             <p className="text-sm">
-              Where Sol gets its own updates from. This is not for app
-              updates — those come from App Sources in Settings.
+              Where Sol gets its own updates from. Apps you install come from{" "}
+              <PathTrail steps={["Settings", "General", "App sources"]} />.
             </p>
             <div className="space-y-1">
               <label className="block text-sm text-primary" htmlFor="us-base-url">
