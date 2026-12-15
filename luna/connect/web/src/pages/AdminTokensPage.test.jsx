@@ -111,26 +111,31 @@ describe("AdminTokensPage", () => {
     expect(adminApiMock.mock.calls.some(([path]) => String(path).includes("reveal"))).toBe(false);
   });
 
-  it("reveals a saved token only after the staff password, in a row below", async () => {
+  it("reveals a saved token only after the staff password, in a dialog", async () => {
     render(<MemoryRouter><AdminTokensPage /></MemoryRouter>);
     await screen.findByText("7K4M-…");
-    expect(screen.queryByTestId("device-token-reveal")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
 
     fireEvent.click(screen.getAllByRole("button", { name: /^Show token$/i })[0]);
-    const row = await screen.findByTestId("device-token-reveal");
-    expect(row.closest("td")?.getAttribute("colspan")).toBe("8");
+    const dialog = await screen.findByRole("dialog", { name: /Show device token/i });
+    expect(within(dialog).getByText("ORDER-1001")).toBeTruthy();
+    expect(within(dialog).getByText("7K4M-…")).toBeTruthy();
+    expect(screen.getByTestId("device-tokens-table").querySelector("[role='dialog']")).toBeNull();
 
-    fireEvent.click(within(row).getByRole("button", { name: /Show token/i }));
-    fireEvent.change(within(row).getByLabelText(/Staff password/i), { target: { value: "password1234" } });
+    fireEvent.change(within(dialog).getByLabelText(/Staff password/i), { target: { value: "password1234" } });
     adminApiMock.mockResolvedValueOnce({ device_token: "7K4M2Q9XR8N36T5W1PZH" });
-    fireEvent.click(within(row).getByRole("button", { name: /Show token/i }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Show token$/i }));
 
     expect(await screen.findByText("7K4M-2Q9X-R8N3-6T5W-1PZH")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: /Copy token/i })).toBeTruthy();
     expect(adminApiMock).toHaveBeenCalledWith("/admin/device-tokens/dev_1/reveal", {
       method: "POST",
       body: JSON.stringify({ password: "password1234" }),
       cache: "no-store",
     });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Done$/i }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("confirms a row action in the shared dialog and shows its error in the table card", async () => {
@@ -171,7 +176,7 @@ describe("AdminTokensPage", () => {
     expect(await screen.findByText("Device token hint")).toBeTruthy();
     expect(screen.getByText("…1PZH")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Show token/i })).toBeNull();
-    expect(screen.queryByTestId("device-token-reveal")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("sends the order reference when minting and shows a bulk list once", async () => {

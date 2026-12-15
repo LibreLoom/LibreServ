@@ -430,9 +430,11 @@ function LinkedLunaRow({ device, onRefresh }) {
               <section className="space-y-1" aria-label="Device token">
                 <h4 className="text-xs text-muted-foreground">Device token</h4>
                 <DeviceTokenReveal
+                  dialog
                   deviceId={device.id}
                   hint={detail.device_token_hint || device.device_token_hint}
                   canReveal={(detail.can_reveal ?? device.can_reveal) !== false}
+                  context={detail.order_ref || device.order_ref || ""}
                 />
               </section>
             </>
