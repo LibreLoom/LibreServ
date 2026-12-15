@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Globe2, History, Plus, Shield, Smartphone, Trash2, User, UserRound } from "lucide-react";
+import { Check, Globe2, History, KeyRound, LogOut, Plus, QrCode, Save, Shield, Smartphone, Trash2, User, UserRound, X } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
@@ -203,9 +203,11 @@ function CreateTokenModal({ open, busy, error, onClose, onSubmit, onClearError }
         {error && <PageNotice variant="error">{error}</PageNotice>}
         <div className="flex gap-3">
           <Button variant="primary" type="submit" fullWidth loading={busy} disabled={!name.trim()}>
+            <KeyRound size={ICON_SIZE.sm} aria-hidden="true" />
             Create access token
           </Button>
           <Button variant="outline" type="button" onClick={onClose} disabled={busy}>
+            <X size={ICON_SIZE.sm} aria-hidden="true" />
             Cancel
           </Button>
         </div>
@@ -347,6 +349,7 @@ function ProfileCard() {
             disabled={!nameClean || !nameDirty}
             onClick={() => saveName.mutate()}
           >
+            <Save size={ICON_SIZE.sm} aria-hidden="true" />
             Save name
           </Button>
         </div>
@@ -405,6 +408,7 @@ function ProfileCard() {
             changePassword.mutate();
           }}
         >
+          <KeyRound size={ICON_SIZE.sm} aria-hidden="true" />
           Change password
         </Button>
       </div>
@@ -517,6 +521,7 @@ export default function AccessCategory() {
             loading={signOutBrowsers.isPending}
             onClick={() => signOutBrowsers.mutate()}
           >
+            <LogOut size={ICON_SIZE.sm} aria-hidden="true" />
             Sign out of Luna in every browser
           </Button>
         </SettingsRow>
@@ -531,6 +536,7 @@ export default function AccessCategory() {
             loading={signOutApps.isPending}
             onClick={() => signOutApps.mutate()}
           >
+            <LogOut size={ICON_SIZE.sm} aria-hidden="true" />
             Sign out all apps
           </Button>
         </SettingsRow>
@@ -562,6 +568,7 @@ export default function AccessCategory() {
                 surface="primary"
                 onClick={() => setShowQr(true)}
               >
+                <QrCode size={ICON_SIZE.sm} aria-hidden="true" />
                 Show as QR code
               </Button>
               <Button
@@ -572,6 +579,7 @@ export default function AccessCategory() {
                   setNewToken(null);
                 }}
               >
+                <Check size={ICON_SIZE.sm} aria-hidden="true" />
                 Done
               </Button>
             </div>
