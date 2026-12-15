@@ -195,8 +195,10 @@ function ColorSwatch({ label, value, onChange, onTextChange = onChange, onSettle
         onBlur={onSettled}
         aria-label={`Choose ${label} color`}
         // The browser paints a square swatch inside the input; round the swatch itself.
+        // The ring stays visible when the chosen color matches the panel behind it
+        // (for example the Text color on a page-colored panel).
         className={cn(
-          "h-14 w-14 shrink-0 cursor-pointer appearance-none overflow-hidden rounded-full border-2 border-secondary/20 bg-transparent p-0",
+          "h-14 w-14 shrink-0 cursor-pointer appearance-none overflow-hidden rounded-full border-2 border-secondary/50 bg-transparent p-0",
           "[&::-webkit-color-swatch-wrapper]:p-0",
           "[&::-webkit-color-swatch]:rounded-full [&::-webkit-color-swatch]:border-0",
           "[&::-moz-color-swatch]:rounded-full [&::-moz-color-swatch]:border-0",
