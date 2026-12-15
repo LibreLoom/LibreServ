@@ -32,9 +32,9 @@ const navButtonBaseClasses = cn(
   "focus-visible:ring-accent",
 );
 
-const navButtonClasses = cn(navButtonBaseClasses, TRANSITION.base);
+const navButtonClasses = cn(navButtonBaseClasses, TRANSITION.base, "m-press");
 
-const menuItemClasses = cn("flex", "items-center", "gap-2", "px-3", "py-2", "rounded-pill", TRANSITION.base);
+const menuItemClasses = cn("m-press-row", "flex", "items-center", "gap-2", "px-3", "py-2", "rounded-pill", TRANSITION.base);
 
 // Mobile menu items: hover states must flip instantly — no TRANSITION classes.
 // (Menu open/close animation lives on the dialog itself, not these items.)
@@ -44,6 +44,7 @@ const mobileMenuItemClasses = cn(
   "px-5",
   "py-3.5",
   "text-base",
+  "m-press-row",
   navButtonBaseClasses,
 );
 

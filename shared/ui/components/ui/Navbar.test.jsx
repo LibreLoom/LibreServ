@@ -153,3 +153,13 @@ describe("Navbar user menu keyboard", () => {
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toHaveAttribute("inert"));
   });
 });
+
+describe("Navbar press", () => {
+  it("presses a nav pill and a menu row in place", () => {
+    renderNavbar();
+    const link = screen.getByRole("link", { name: "Home" });
+    // The shared press recipes: a pill shrinks, a full-width row barely moves.
+    expect(link.className).toMatch(/\bm-press\b/);
+    expect(link.className).toMatch(/\bm-state\b/);
+  });
+});
