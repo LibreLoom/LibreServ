@@ -93,25 +93,13 @@
   --m3-duration-switch: var(--m3-duration-spatial-fast);
   --m3-duration-swap: var(--m3-duration-spatial-fast);
 
-  /* The theme fade: one full-screen layer of the old page colour, faded out
-     over the new palette by ThemeContext. 250ms is a surface effect, not a job
-     animation. */
+  /* The theme fade: root palette variables interpolate on this timing. 250ms
+     is a surface effect, not a job animation; Luna overrides it to its slow
+     1.5s palette melt. */
   --m3-duration-theme: 250ms;
   --m3-easing-theme: cubic-bezier(0.215, 0.61, 0.355, 1);
 }
 
-/* A theme change is one coordinated fade, never a per-element cascade: the
-   palette values swap in a single frame behind this layer, and only its
-   opacity animates. The component (ThemeContext) creates it, sets the old page
-   colour, swaps the palette and runs the fade; reduced motion and a live
-   colour edit (`data-no-theme-transition`) swap without it. */
-[data-theme-veil] {
-  position: fixed;
-  inset: 0;
-  z-index: 2147483647;
-  pointer-events: none;
-  will-change: opacity;
-}
 
 @layer components {
   /* ---------------------------------------------------------------------
@@ -990,10 +978,6 @@
     opacity: 0.9;
   }
 
-  /* A theme change is colour only, and reduced motion makes it instant. */
-  [data-theme-veil] {
-    display: none;
-  }
 }
 
 /* The in-app animations toggle is the same opt-out, without needing a system
@@ -1081,6 +1065,3 @@ html[data-motion="off"] .m-comet-dot:nth-child(3) {
   opacity: 0.9;
 }
 
-html[data-motion="off"] [data-theme-veil] {
-  display: none;
-}

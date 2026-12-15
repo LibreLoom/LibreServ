@@ -80,16 +80,14 @@ describe("ThemeProvider", () => {
     expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#000000");
   });
 
-  it("fades a scheme change behind a veil with the final palette applied at once", () => {
-    const animate = vi.fn(() => ({
-      finished: { catch: () => ({ finally: () => {} }) },
-    }));
+  it("applies a scheme change directly so the root palette transition fades it", () => {
+    const animate = vi.fn();
     const originalAnimate = HTMLElement.prototype.animate;
     HTMLElement.prototype.animate = /** @type {any} */ (animate);
     try {
       /** @type {ReturnType<typeof useTheme>} */
       let api;
-      const { unmount } = render(
+      render(
         <ThemeProvider>
           <Probe onReady={(t) => { api = t; }} />
         </ThemeProvider>,
@@ -99,25 +97,23 @@ describe("ThemeProvider", () => {
         api.setTheme("light");
       });
 
-      // A scheme swap uses one veil, never the root's variable melt: fading
-      // --primary and --secondary through each other crosses every icon with
-      // its own background on an inversion.
-      const veil = document.querySelector("[data-theme-veil]");
-      expect(veil).not.toBeNull();
-      expect(veil?.getAttribute("aria-hidden")).toBe("true");
-      expect(animate).toHaveBeenCalledTimes(1);
+      // Light/dark takes the same direct fade as a palette change: the new
+      // variables are written to the root and the app's CSS transition
+      // interpolates them. No veil flashes the old page color over the content.
+      expect(document.querySelector("[data-theme-veil]")).toBeNull();
+      expect(animate).not.toHaveBeenCalled();
       // color-scan: ignore-next-line -- asserting theme CSS variable value
       expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#ffffff");
+      // color-scan: ignore-next-line -- asserting theme CSS variable value
+      expect(document.documentElement.style.getPropertyValue("--secondary")).toBe("#000000");
       expect(document.documentElement.style.getPropertyValue("transition")).toBe("");
-      unmount();
-      expect(document.querySelector("[data-theme-veil]")).toBeNull();
     } finally {
       if (originalAnimate) HTMLElement.prototype.animate = originalAnimate;
       else delete HTMLElement.prototype.animate;
     }
   });
 
-  it("keeps the color fade for later changes but not the first paint", () => {
+  it("keeps the first paint instant and lets later changes use the root transition", () => {
     /** @type {ReturnType<typeof useTheme>} */
     let api;
     render(
@@ -132,12 +128,12 @@ describe("ThemeProvider", () => {
       api.setTheme("light");
     });
 
-    // A later change takes no per-element transition: the palette swaps in one
-    // frame and, where Web Animations exists, fades behind one veil layer.
-    // jsdom has no Element.animate, so the palette is simply applied here.
+    // A later change is written to the root, where the CSS transition fades
+    // the palette variables directly with no veil or per-element suppressor.
     expect(document.documentElement.dataset.noThemeTransition).toBeUndefined();
     expect(document.documentElement.dataset.themeTransitioning).toBeUndefined();
     expect(document.querySelector("[data-theme-veil]")).toBeNull();
+    expect(document.documentElement.style.getPropertyValue("transition")).toBe("");
     // color-scan: ignore-next-line -- asserting theme CSS variable value
     expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#ffffff");
   });

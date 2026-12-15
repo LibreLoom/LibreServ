@@ -137,8 +137,8 @@ Components use the semantic durations; the spring tokens name the family.
 | `--m3-duration-switch` | spatial fast | switch, segmented indicator, and the page they switch |
 | `--m3-easing-standard` / `-decelerate` / `-accelerate` | legacy M3 curves | progress, decorations |
 | `--m3-easing-emphasized-decelerate` / `-accelerate` | legacy M3 curves | JS fallbacks only |
-| `--m3-easing-theme` | `cubic-bezier(0.215, 0.61, 0.355, 1)` shared; Luna resolves to `--m3-spring-effects-slow` | the theme veil's easing |
-| `--m3-duration-theme` | 250ms shared; Luna keeps its 1.5s slow palette melt | the theme veil and Luna's root palette change |
+| `--m3-easing-theme` | `cubic-bezier(0.215, 0.61, 0.355, 1)` shared; Luna resolves to `--m3-spring-effects-slow` | the root palette fade's easing |
+| `--m3-duration-theme` | 250ms shared; Luna keeps its 1.5s slow palette melt | Luna's root palette fade |
 
 The JS constants in `shared/ui/motion/index.js` mirror these for the places
 that time an unmount or a Web Animation. `M3_SPRING` stores the matching
@@ -186,17 +186,14 @@ interruption snapshots. Keep them in step.
 - `m-page-enter`, `m-axis-x`: route and segment changes. Gate them on a
   change, never the initial mount.
 - The root `html` transition: in Luna (`luna/web/src/index.css`) picking a
-  preset or custom colours interpolates the registered `--primary`,
-  `--secondary` and `--accent` variables over the slow 1.5s palette melt with
-  the effects-slow spring as its easing (`--m3-easing-theme` resolves to
-  `--m3-spring-effects-slow`), so the whole page melts smoothly to the new
-  palette. `data-no-theme-transition` holds the first paint still, and reduced
-  motion makes it instant. A light/dark switch swaps the two palette roles, so
-  it does not interpolate the variables (which would drag every icon through
-  its own background); ThemeContext holds the root transition off for that
-  write and fades one veil of the old page colour over the final palette, on
-  the same timing and spring. The palette dots carry literal hex, so they
-  morph on the same timing and spring via `[data-palette-dot]` in Luna's CSS.
+  preset or custom colours, or switching light/dark, interpolates the
+  registered `--primary`, `--secondary` and `--accent` variables over the slow
+  1.5s palette melt with the effects-slow spring as its easing
+  (`--m3-easing-theme` resolves to `--m3-spring-effects-slow`), so the whole
+  page fades directly to the new palette without a solid-color flash.
+  `data-no-theme-transition` holds the first paint still, and reduced motion
+  makes it instant. The palette dots carry literal hex, so they morph on the
+  same timing and spring via `[data-palette-dot]` in Luna's CSS.
 - `SlidePages`: a multiselector's pages, and only those. It slides the old page
   out and the new one in on the same fast spatial spring and 350ms the control
   uses, so the page and the pill move with one physics; the pages stay fully

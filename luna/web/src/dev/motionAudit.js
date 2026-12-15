@@ -24,8 +24,6 @@ const IGNORE = [
   "script", "style", "link", "meta", "template", "noscript",
   ".sr-only", "[aria-hidden='true']", "[data-motion-audit-ignore]",
   "[hidden]", "[inert]",
-  // The theme fade's full-viewport veil (ThemeContext): it is the animation.
-  "[data-theme-veil]",
 ].join(",");
 
 const START_DELAY_MS = 900;

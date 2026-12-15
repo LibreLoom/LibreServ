@@ -1,6 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
 import { createContext, useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
-import { motionIsInstant } from "../lib/motionPreference.js";
 
 export const ThemeContext = createContext(undefined);
 
@@ -68,106 +67,6 @@ export function resolveColors(isDark, customColors, darkColors, useSeparateDarkC
   return isDark ? DEFAULT_DARK_COLORS : DEFAULT_LIGHT_COLORS;
 }
 
-/**
- * The theme fade's timing, read once so neither the fade nor a theme change
- * has to ask the browser for a computed style. An app whose root also
- * transitions the palette variables keeps that longer timing for the scheme
- * veil; the shared token is the floor.
- * @param {HTMLElement} root
- * @returns {{ duration: number, easing: string }}
- */
-function readFadeTokens(root) {
-  const style = getComputedStyle(root);
-  // Computed transitionDuration lists one value per transitioned property.
-  const transitionDurations = style.transitionDuration || "";
-  const rootDuration = Math.max(
-    0,
-    ...transitionDurations.split(",").map((value) => cssTime(value, 0)),
-  );
-  return {
-    duration: Math.max(cssTime(style.getPropertyValue("--m3-duration-theme"), 250), rootDuration),
-    easing: style.getPropertyValue("--m3-easing-theme").trim() || "ease",
-  };
-}
-
-/**
- * Write a scheme change with the root's slow variable transition held off, so
- * the palette is already final when the transition comes back. Otherwise the
- * root would keep interpolating `--primary` and `--secondary` underneath the
- * veil, and on an inversion those two swap through each other.
- * @param {HTMLElement} root
- * @param {() => void} apply
- */
-function applyPaletteInstant(root, apply) {
-  const previous = root.style.getPropertyValue("transition");
-  const priority = root.style.getPropertyPriority("transition");
-  root.style.setProperty("transition", "none");
-  apply();
-  // Force a style flush while the transition is off, so restoring it has no
-  // old palette values to animate from.
-  getComputedStyle(root).getPropertyValue("--primary");
-  if (previous) root.style.setProperty("transition", previous, priority);
-  else root.style.removeProperty("transition");
-}
-
-/**
- * The theme fade: paint the old page background over the new palette for one
- * composited fade. Interpolating the inherited palette variables on `html`
- * instead restyles every element on the page on every frame of the fade, which
- * is what stalled it.
- * @param {() => void} apply
- * @param {string} oldBackground
- * @param {{ duration: number, easing: string }} tokens
- */
-function fadeThemeChange(apply, oldBackground, tokens) {
-  const veil = document.createElement("div");
-  veil.dataset.themeVeil = "";
-  veil.setAttribute("aria-hidden", "true");
-  veil.style.backgroundColor = oldBackground;
-  document.body.appendChild(veil);
-  // Environments without Web Animations (jsdom, very old browsers) swap at once.
-  if (typeof veil.animate !== "function") {
-    veil.remove();
-    apply();
-    return null;
-  }
-  // The palette swaps behind a full-viewport layer in the old page colour, so
-  // the restyle happens under it and nothing animates per property.
-  apply();
-  try {
-    const animation = veil.animate(
-      [{ opacity: 1 }, { opacity: 0 }],
-      { duration: tokens.duration, easing: tokens.easing, fill: "forwards" },
-    );
-    // A stubbed or partial Animation (jsdom tests) has no finished promise.
-    if (typeof animation?.finished?.catch === "function") {
-      animation.finished.catch(() => {}).finally(() => veil.remove());
-    } else {
-      veil.remove();
-    }
-  } catch {
-    veil.remove();
-  }
-  return veil;
-}
-
-/** A token value like "250ms" or "0.25s" in milliseconds. */
-function cssTime(value, fallback) {
-  const number = parseFloat(value);
-  if (!Number.isFinite(number)) return fallback;
-  return value.trim().endsWith("ms") ? number : number * 1000;
-}
-
-/**
- * A theme fade is colour only; reduced motion or a live colour edit makes the
- * swap instant.
- * @param {HTMLElement} root
- */
-function canFadeTheme(root) {
-  if (root.hasAttribute("data-no-theme-transition")) return false;
-  return !motionIsInstant();
-}
-
 export function ThemeProvider({ children }) {
   const [theme, setTheme] = useState(() => {
     if (typeof window !== "undefined") {
@@ -196,10 +95,6 @@ export function ThemeProvider({ children }) {
   );
 
   const initializedRef = useRef(false);
-  const veilRef = useRef(/** @type {HTMLElement | null} */ (null));
-  const fadeTokensRef = useRef(
-    /** @type {{ duration: number, easing: string } | null} */ (null),
-  );
   const appliedRef = useRef(
     /** @type {null | { isDark: boolean, primary: string, secondary: string, accent: string }} */ (null),
   );
@@ -217,8 +112,8 @@ export function ThemeProvider({ children }) {
     const isDark = resolvedTheme === "dark";
     const target = resolveColors(isDark, customColors, darkColors, useSeparateDarkColors);
 
-    // First paint is already the target palette, so it must not fade into it.
-    // Every later change is one coordinated fade (see canFadeTheme).
+    // First paint is already the target palette, so it must not fade into it;
+    // every later change fades through the app's root palette transition.
     const applied = appliedRef.current;
     if (
       applied &&
@@ -239,13 +134,10 @@ export function ThemeProvider({ children }) {
     };
     const first = !initializedRef.current;
     initializedRef.current = true;
-    // A scheme change swaps the two palette roles, so fading the variables
-    // themselves would drag every foreground through its own background. Fade
-    // the old page colour over the final palette instead; preset and custom
-    // colour picks keep the root's slow variable melt.
-    const schemeChanged = !!applied && applied.isDark !== isDark;
 
-    // The palette, written in one frame behind the veil.
+    // The palette is written to the root; the app's CSS transitions its
+    // registered palette variables, so light/dark swaps and palette picks all
+    // fade directly instead of flashing an overlay over the page.
     const applyPalette = () => {
       // Toggle .dark class for shadcn semantic tokens (instant, non-animated)
       root.classList.toggle("dark", isDark);
@@ -264,39 +156,22 @@ export function ThemeProvider({ children }) {
     };
 
     let noTransitionRaf = 0;
-    let veil = null;
-    const fadeTokens = fadeTokensRef.current || readFadeTokens(root);
     if (first) {
       // First paint is already the target palette, so it must not fade into it.
-      applyPalette();
-      fadeTokensRef.current = fadeTokens;
       root.dataset.noThemeTransition = "";
+    }
+    applyPalette();
+    if (first) {
       noTransitionRaf = requestAnimationFrame(() => {
         noTransitionRaf = 0;
         delete root.dataset.noThemeTransition;
       });
-    } else if (schemeChanged && canFadeTheme(root)) {
-      // One coordinated change: a single full-viewport layer in the old page
-      // colour fades out over the new palette. Nothing restyles per frame.
-      veilRef.current?.remove();
-      veil = fadeThemeChange(
-        () => applyPaletteInstant(root, applyPalette),
-        applied.primary,
-        fadeTokens,
-      );
-      veilRef.current = veil;
-    } else {
-      applyPalette();
     }
 
     return () => {
       if (noTransitionRaf) {
         cancelAnimationFrame(noTransitionRaf);
         delete root.dataset.noThemeTransition;
-      }
-      if (veil) {
-        veil.remove();
-        if (veilRef.current === veil) veilRef.current = null;
       }
     };
   }, [resolvedTheme, customColors, darkColors, useSeparateDarkColors]);
