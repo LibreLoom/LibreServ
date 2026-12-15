@@ -116,13 +116,6 @@ const PaletteChip = memo(function PaletteChip({
   onSelect,
   ariaLabel,
 }) {
-  // First paint is still: a chip that is already selected when the page opens
-  // shows its check at rest. Selections after that play the tick's spring.
-  const firstPaint = useRef(true);
-  useEffect(() => {
-    firstPaint.current = false;
-  }, []);
-
   return (
     <button
       type="button"
@@ -156,14 +149,11 @@ const PaletteChip = memo(function PaletteChip({
         ))}
       </span>
       <span>{label}</span>
-      {/* The check grows the pill's width on fast spatial instead of popping
-          in, so it fits snugly and the pills beside it glide aside; the tick
-          springs in with it. */}
-      <SlideCollapse show={selected} gap="0.5rem" fast>
-        <span
-          className={cn("block", !firstPaint.current && "m-check-in")}
-          aria-hidden="true"
-        >
+      {/* The check grows the pill's width on the default spatial spring, so
+          it fits snugly and the pills beside it glide aside; the tick springs
+          in as the cell opens. */}
+      <SlideCollapse show={selected} gap="0.5rem">
+        <span className="m-check-in block" aria-hidden="true">
           <Check size={ICON_SIZE.xs} aria-hidden="true" className="block" />
         </span>
       </SlideCollapse>

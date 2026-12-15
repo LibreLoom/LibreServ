@@ -521,15 +521,6 @@
       opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default);
   }
 
-  /* The same collapse for a small control (a chip's check room), where
-     Expressive fast spatial is the right size and speed. */
-  .m-slide-fast {
-    transition: grid-template-rows var(--m3-duration-direct) var(--m3-spring-spatial-fast),
-      grid-template-columns var(--m3-duration-direct) var(--m3-spring-spatial-fast),
-      margin var(--m3-duration-direct) var(--m3-spring-spatial-fast),
-      opacity var(--m3-duration-effects-fast) var(--m3-spring-effects-fast);
-  }
-
   /* A rotating busy glyph, for a refresh or sync icon that is working. */
   .m-spin {
     animation: m3-spin 1s linear infinite;
@@ -671,16 +662,14 @@
       visibility 0s linear var(--m3-duration-spatial-fast);
   }
 
-  /* A tick that arrives with a cell mounted for the selection (a chip's
-     check). Callers add it only after the first paint so an already-selected
-     chip opens at rest. */
+  /* A tick that springs in as its collapsing cell opens (a chip's check).
+     SlideCollapse marks the cell data-slide-open, so a chip that is already
+     selected on first paint starts at rest and later picks play the spring. */
   .m-check-in {
-    transition: scale var(--m3-duration-spatial-fast) var(--m3-spring-spatial-fast);
+    transition: scale var(--m3-duration-spatial-default) var(--m3-spring-spatial-default);
   }
-  @starting-style {
-    .m-check-in {
-      scale: 0.6;
-    }
+  [data-slide-open="false"] .m-check-in {
+    scale: 0.6;
   }
 }
 
@@ -937,7 +926,6 @@
   .m-clamp,
   .m-clamp-fade,
   .m-slide,
-  .m-slide-fast,
   .m-resize-y,
   .m-resize-x,
   .m-layer,
