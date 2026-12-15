@@ -70,6 +70,15 @@ assert_tree_has 'os-image.sha256' "updater must compare installed OS hash"
 assert_tree_has 'DataDirInstaller' "daemon OTA must target LUNA_DATA"
 assert_tree_has 'install_os_image' "updater must apply OS slot images"
 assert_tree_has 'reboot_required' "apply must signal reboot when OS changes"
+# Rendering the boot menu reads both slots, including the running root slot;
+# it must use the read-only slot guard, not the write-target guard.
+_MENU_BODY="$(mktemp)"
+sed -n '/^fn prepare_boot_menu/,/^}/p' "$LUNAD_SRC/system/updates.rs" >"$_MENU_BODY"
+assert_file_has "$_MENU_BODY" 'ensure_slot_on_boot_disk(&dev)' \
+	"prepare_boot_menu must accept the running slot when reading it"
+assert_file_lacks "$_MENU_BODY" 'ensure_on_boot_disk(&dev)' \
+	"prepare_boot_menu must not apply the write-target guard to the running slot"
+rm -f "$_MENU_BODY"
 
 assert_file_has "$ROOT/../infra/ci-source/internal/release/parts/os.go" 'luna-os-x86_64.img' "./release must publish the slot image on OS cuts"
 

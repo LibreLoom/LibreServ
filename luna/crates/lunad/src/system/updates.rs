@@ -990,6 +990,24 @@ pub(crate) fn parent_disk_of(dev: &Path) -> Option<String> {
     part.parent()?.file_name()?.to_str().map(str::to_string)
 }
 
+/// The active slot is the partition backing `/`, so the write-target guard
+/// would always reject it. Reading both slots to render the menu is safe; the
+/// only rule there is that both live on the disk Luna booted from.
+fn ensure_slot_on_boot_disk(dev: &Path) -> Result<(), UpdateError> {
+    let Some(root) = root_mount_device() else {
+        return Err(UpdateError::Other(
+            "Luna can't tell which disk it runs from, so it won't read an operating-system slot."
+                .into(),
+        ));
+    };
+    match (parent_disk_of(dev), parent_disk_of(&root)) {
+        (Some(target), Some(boot)) if target == boot => Ok(()),
+        _ => Err(UpdateError::Other(
+            "An operating-system slot is on a different disk than the one Luna runs from, so the update was not activated.".into(),
+        )),
+    }
+}
+
 /// Refuse to write a partition that is not on the disk backing `/` — and
 /// never the very partition that backs `/` — so the update can only land
 /// on the inactive slot of Luna's own boot disk.
@@ -1114,7 +1132,7 @@ fn prepare_boot_menu() -> Result<EspGuard, UpdateError> {
                     .into(),
             )
         })?;
-        ensure_on_boot_disk(&dev)?;
+        ensure_slot_on_boot_disk(&dev)?;
         let mount = mount_slot_read_only(&dev)?;
         let boot = mount.dir.path().join("boot");
         let kernel = boot_menu::kernel_name(&boot).ok_or_else(|| {

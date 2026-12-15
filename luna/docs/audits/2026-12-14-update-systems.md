@@ -13,56 +13,72 @@ the release path that feeds them.
   `infra/ci-source/internal/release/publish`
 
 No physical Luna was booted and no full `./ci run -p luna` was started for this
-review. The statements below are source review plus the live released artifacts
-and targeted tests listed at the end.
+review. The statements below are source review, live released artifacts,
+targeted tests, and a QEMU end-to-end reproduction on provisioned Luna disks.
 
-## Blocker: a pre-PQ Luna box cannot verify today's feed
+## Root cause: OS updates always aborted activation (0.0.12 through 0.0.18)
 
-Luna 0.0.12 and older embedded `keys/luna.minisign.pub` (key id
-`7AA9417DBF891F5E`) and fetched `<feed>.minisig`. The PQ cutover removed that
-verifier from lunad and deleted the public key, but the `feeds` branch still
-carries the old sidecar files. They are **stale**:
+`prepare_boot_menu` in `crates/lunad/src/system/updates.rs` reads both OS slots
+to render the GRUB menu before arming an update. Commit `742ddada7` (2026-11-25)
+added `ensure_on_boot_disk(&dev)?` inside that per-slot closure. That helper is
+a **write-target** guard: it refuses the partition backing `/`. The active slot
+is always the partition backing `/`, so the second slot check always failed and
+`prepare_boot_menu` returned:
 
 ```
-$ minisign -Vm luna/stable.json -x luna/stable.json.minisig \
-    -p keys/luna.minisign.pub   # from luna/v0.0.12
-Signature verification failed
+The update would overwrite the partition Luna is running from, so Luna stopped. Nothing was installed.
 ```
 
-The current `luna/stable.json.minisig` trusted comment names
-`luna stable 0.0.12`, so it signs the 0.0.12 bytes, not the 0.0.18 feed. The
-same is true for `luna-desktop/stable.json.minisig` (last legacy signature over
-a pre-0.0.3 feed). A 0.0.12 box therefore reports "That update could not be
-verified. Nothing was installed." for every check. Newer 0.0.13+ boxes fetch
-`.json.pq` and are fine; the current feed verifies against
-`keys/luna-feed.pub`, its `seq`/`prev` match the 0.0.17 feed, and the 0.0.18
-image on the registry matches the feed's size and sha256.
+The image had already been decompressed and written to the inactive slot at
+that point, which is why `apply` returned 500 and the box stayed on the old
+version. The same code is present in 0.0.17 and 0.0.18 (no diff in
+`updates.rs`, `api/updates.rs`, or `luna-feed` between the tags), so a 0.0.17 box
+could never install 0.0.18 over the air.
 
-This is a release-graph migration blocker, not a fault in the current release:
+Reproduced on a real 0.0.17 disk (provisioned from the released image, booted in
+QEMU, local signed 0.0.18 feed): `apply` returned HTTP 500 `Luna couldn't
+install the update. Try again.`; the log showed the spare-slot filesystem write
+followed by the guard warning above.
 
-1. **If the retired minisign secret still exists** (`~/.minisign/luna.key`,
-   key id `7AA9417DBF891F5E`), cut one bridge release signed with both the PQ key
-   and that key. Old boxes verify `.minisig`, install the image, and are then
-   PQ-capable. This needs the old public key restored for verification and a
-   dual-signing path in `./release`; `infra/ci-source/scripts/pq-guardrails.sh`
-   currently rejects both on purpose.
-2. **Without the old secret**, point each old box at a custom update source
-   signed with a minisign key we control, listing the current OS image. A 0.0.12
-   updater can verify that feed and install the 0.0.18 image; files stay in
-   place. Do this from Settings -> About -> Advanced -> Update source. The
-   newest image must be the `os` part of that temporary feed.
-3. Reflash the box with the current ISO. This erases the disk and is not the
-   default recommendation.
+### Fix
 
-Also delete the stale `.minisig` files from the `feeds` branch. A feed that is
-not signed with that key must not carry a signature that fails: a future old
-receiver should see a clear missing signature, not a false tampered-feed error.
-The release tool never removes sidecars it stops writing.
+Added `ensure_slot_on_boot_disk`, which only checks that both slots are on the
+disk Luna booted from and allows the running root slot. `prepare_boot_menu` now
+uses it; `ensure_on_boot_disk` still guards every write target
+(`inactive_slot_device`, `find_esp_mount_or_temp`).
 
-The same migration applies to `luna-desktop` <= 0.0.2 on Windows. Android has no
-in-app updater, so it is unaffected.
+Verified in QEMU with a fixed static `lunad` swapped into the 0.0.17 disk:
 
-## Fixed in this commit
+- Official 0.0.18 image via the local signed feed: `apply` returned 200, the box
+  rebooted into 0.0.18, `current_version: 0.0.18`, `update_available: false`,
+  `reboot_required: false`, no `os_update_failed`.
+- Patched 0.0.19 image applied from the fixed base: 200, rebooted into slot B,
+  health reports `0.0.19`; offline slot inspection showed slot A `0.0.18` and
+  slot B `0.0.19`.
+
+### Existing 0.0.17 boxes
+
+The daemon that performs activation is the one already running, so publishing a
+new image does not rescue an old box over the air: its own buggy `lunad` still
+rejects the active slot. With no users to preserve, reflashing is acceptable.
+Otherwise replace `lunad` in both slots with a fixed static build (for example
+`os/iso/swap-lunad.sh DISK FIXED_LUNAD` offline, or a support shell on the box)
+and then update normally. The next release after the fix updates over the air
+normally.
+
+## Retired pre-PQ feeds (tidy-up only)
+
+Luna 0.0.12 and older embedded `keys/luna.minisign.pub` and fetched
+`<feed>.minisig`. The PQ cutover removed that verifier and deleted the public
+key, while the `feeds` branch still carries the old sidecars; their trusted
+comments sign older feed bytes (for example `luna stable 0.0.12`). There are no
+deployed pre-PQ users, so this is not a blocker and no bridge release or
+migration path is needed. Deleting the stale `.minisig` files from `feeds`
+would be optional tidying (the release tool never removes sidecars it stops
+writing); leaving them does no harm to current PQ receivers. Android has no
+in-app updater; Windows `luna-desktop` 0.0.3+ is on the PQ feed.
+
+## Fixed in the update hardening commits
 
 1. **Built-in key was stored as a custom key.** `include_str!` keeps the
    trailing newline of `keys/luna-feed.pub`; `normalize_pub_keys` trims it. A
@@ -155,10 +171,17 @@ Code and tests:
 - `npx vitest run .../UpdateSourceCard.test.jsx .../SystemUpdatesCard.test.jsx`:
   15 passed.
 - `npx vitest run src/lib/healthChecks.test.js`: 4 passed.
-- `sh luna/os/rootfs_test.sh` and `sh luna/os/ab_update_rehearsal_test.sh`: ok.
+- `sh luna/os/rootfs_test.sh` and `sh luna/os/ab_update_rehearsal_test.sh`: ok;
+  the rehearsal gate now also asserts `prepare_boot_menu` uses
+  `ensure_slot_on_boot_disk`, not the write-target guard.
 - `./ci check -r`: 13 passed, 0 failed. Luna web typecheck, ESLint, colour
   scan, motion scan and the Connect web typecheck passed.
+- Manual QEMU end-to-end checks: reproduced the 0.0.17 -> 0.0.18 HTTP 500 with
+  the released 0.0.17 disk before the fix; after swapping in the fixed static
+  `lunad`, applied the official 0.0.18 image (200, rebooted, `current_version`
+  0.0.18) and a patched 0.0.19 image (200, rebooted into slot B, health reports
+  0.0.19, slots offline show A 0.0.18 / B 0.0.19).
 
-Not run: the full `./ci run -p luna` gate, the QEMU e2e update/rollback stages,
-and a physical update. Those are required before a release that contains these
-changes.
+Not run: the full `./ci run -p luna` gate, the containerized QEMU e2e
+update/rollback stage suite, and a physical update. Those are required before a
+release that contains these changes.
