@@ -1,6 +1,7 @@
 /* color-scan: ignore-file -- this file defines the theme tokens; raw values are the point */
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "../../../../shared/ui/motion/motion.css";
 
 @custom-variant dark (&:is(.dark *));
 

@@ -4,7 +4,7 @@ import { Loader2 } from "lucide-react";
 import { cn } from "../../lib/utils.js";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap font-mono transition-colors active:scale-95 disabled:opacity-50 disabled:pointer-events-none",
+  "m-state m-press inline-flex items-center justify-center gap-2 whitespace-nowrap font-mono active:scale-95 disabled:opacity-50 disabled:pointer-events-none",
   {
     variants: {
       variant: {

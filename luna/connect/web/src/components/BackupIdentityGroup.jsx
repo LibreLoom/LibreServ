@@ -117,7 +117,7 @@ export function BackupIdentityGroup({ luna, forceOpen = false, onDelete, childre
         aria-expanded={open}
         aria-controls={bodyId}
         onClick={toggle}
-        className="flex w-full flex-wrap items-center justify-between gap-3 px-6 py-4 text-left motion-safe:transition-colors hover:bg-border active:scale-[0.99]"
+        className="m-state m-press-row flex w-full flex-wrap items-center justify-between gap-3 px-6 py-4 text-left hover:bg-border active:scale-[0.99]"
       >
         <span className="min-w-0 space-y-1">
           <span className="flex flex-wrap items-center gap-2">
