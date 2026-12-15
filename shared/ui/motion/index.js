@@ -51,7 +51,7 @@ export const M3_SPRING_CURVE = [0.34, 1.56, 0.64, 1];
 /** Semantic durations, matching the `--m3-duration-*` recipe tokens. */
 export const M3_TIME = {
   state: M3_DURATION.short2,
-  press: M3_DURATION.short3,
+  press: M3_DURATION.short4,
   feedback: M3_DURATION.short3,
   surfaceEnter: M3_DURATION.short4,
   surfaceExit: M3_DURATION.short3,

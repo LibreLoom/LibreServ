@@ -61,11 +61,11 @@ case that a specific M3 token is needed.
 | `--m3-easing-emphasized-decelerate` | `cubic-bezier(0.05, 0.7, 0.1, 1)` | a surface entering, a page arriving |
 | `--m3-easing-emphasized-accelerate` | `cubic-bezier(0.3, 0, 0.8, 0.15)` | a surface leaving for good |
 | `--m3-easing-expressive-fast-spatial` | `cubic-bezier(0.42, 1.67, 0.21, 0.9)` | direct manipulation only |
-| `--m3-easing-expressive-fast-effects` | `cubic-bezier(0.31, 0.94, 0.34, 1)` | press and check feedback |
+| `--m3-easing-expressive-fast-effects` | `cubic-bezier(0.31, 0.94, 0.34, 1)` | check and tick feedback |
 | `--m3-easing-spring` | `cubic-bezier(0.34, 1.56, 0.64, 1)` | the switch and the page it moves |
 | `--m3-easing-theme` | `cubic-bezier(0.215, 0.61, 0.355, 1)` | the global palette fade |
 | `--m3-duration-state` | 100ms | hover, focus, selection colour |
-| `--m3-duration-press` | 150ms | press-down and release |
+| `--m3-duration-press` | 200ms | press-down and release (emphasized curve, so the give starts from rest) |
 | `--m3-duration-feedback` | 150ms | late content, menus |
 | `--m3-duration-surface-enter` | 200ms | dialogs, toasts, scrims |
 | `--m3-duration-surface-exit` | 150ms | the same surfaces leaving |

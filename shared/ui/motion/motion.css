@@ -65,7 +65,7 @@
   /* Semantic durations. These are what recipes use; the scale above is for
      the rare case that needs a specific M3 token. */
   --m3-duration-state: var(--m3-duration-short2);
-  --m3-duration-press: var(--m3-duration-short3);
+  --m3-duration-press: var(--m3-duration-short4);
   --m3-duration-feedback: var(--m3-duration-short3);
   --m3-duration-surface-enter: var(--m3-duration-short4);
   --m3-duration-surface-exit: var(--m3-duration-short3);
@@ -111,14 +111,14 @@
      only transitioned property, so a control that also changes colour on
      hover still answers a hover instantly. */
   .m-press {
-    transition: scale var(--m3-duration-press) var(--m3-easing-expressive-fast-effects);
+    transition: scale var(--m3-duration-press) var(--m3-easing-emphasized);
   }
   .m-press:active {
     scale: 0.95;
   }
 
   .m-press-row {
-    transition: scale var(--m3-duration-press) var(--m3-easing-expressive-fast-effects);
+    transition: scale var(--m3-duration-press) var(--m3-easing-emphasized);
   }
   .m-press-row:active {
     scale: 0.99;
@@ -137,7 +137,7 @@
   }
 
   .m-press-card {
-    transition: scale var(--m3-duration-press) var(--m3-easing-expressive-fast-effects);
+    transition: scale var(--m3-duration-press) var(--m3-easing-emphasized);
   }
   .m-press-card:active {
     scale: 0.97;
@@ -149,11 +149,11 @@
      The release is the ordinary short press transition, so letting go springs
      the tile back from wherever the hold had reached. */
   .m-press-photo {
-    transition: scale var(--m3-duration-press) var(--m3-easing-expressive-fast-effects);
+    transition: scale var(--m3-duration-press) var(--m3-easing-emphasized);
   }
   .m-press-photo:active {
     scale: 0.9;
-    transition: scale var(--m3-duration-direct) var(--m3-easing-standard-decelerate);
+    transition: scale var(--m3-duration-direct) var(--m3-easing-emphasized);
   }
 
   /* ---------------------------------------------------------------------
@@ -178,7 +178,7 @@
   /* A switch handle stretches while it is held, the way M3's handle does. */
   .m-switch-thumb {
     transition: translate var(--m3-duration-switch) var(--m3-easing-spring),
-      scale var(--m3-duration-press) var(--m3-easing-expressive-fast-effects);
+      scale var(--m3-duration-press) var(--m3-easing-emphasized);
   }
   .m-switch:active .m-switch-thumb {
     scale: 1.08 0.94;
