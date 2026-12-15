@@ -28,6 +28,7 @@ import {
 import PropTypes from "prop-types";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import { M3_TIME, PRESENCE_SLACK_MS } from "@libreloom/ui/motion/index.js";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -129,10 +130,6 @@ const FOLDER_CARD_PAD_X = 40;
 const FOLDER_ROW_GAP = 12;
 /** Extra room required before collapsing a split back to one card (anti-flicker). */
 const FOLDER_UNSPLIT_SLACK = 24;
-
-function prefersReducedMotion() {
-  return motionIsInstant();
-}
 
 /** CSS.escape polyfill for attribute selectors. */
 function cssEscape(value) {
@@ -1095,7 +1092,7 @@ export default function FileBrowser({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- deep-link select= seed
     setSelectedPaths([selectPath]);
     setLastClicked(selectPath);
-    revealRow(selectPath, prefersReducedMotion() ? "auto" : "smooth");
+    revealRow(selectPath, motionIsInstant() ? "auto" : "smooth");
     onSelectPathApplied?.();
     // setSelectedPaths is stable enough for this deep-link seed; listing/selectPath drive re-runs.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional seed-once-per-selectPath
@@ -1733,13 +1730,10 @@ export default function FileBrowser({
       return;
     }
     if (!hereDropMounted || hereDropExitRef.current != null) return;
-    const reduceMotion = typeof window !== "undefined"
-      && typeof window.matchMedia === "function"
-      && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     hereDropExitRef.current = setTimeout(() => {
       hereDropExitRef.current = null;
       setHereDropMounted(false);
-    }, reduceMotion ? 0 : 220);
+    }, motionIsInstant() ? 0 : M3_TIME.feedback + PRESENCE_SLACK_MS);
   }, [showHereDrop, hereDropMounted]);
   useEffect(() => () => {
     if (hereDropExitRef.current != null) clearTimeout(hereDropExitRef.current);

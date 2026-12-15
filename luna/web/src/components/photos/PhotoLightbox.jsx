@@ -28,14 +28,15 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import useDialogFocus from "@libreloom/ui/hooks/useDialogFocus.js";
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import { M3_SPRING, M3_TIME } from "@libreloom/ui/motion/index.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const PhotoInfoPanel = lazy(() => import("./PhotoInfoPanel.jsx"));
 
 /** @typedef {import("./PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
-/** Matches the m-layer exit, with a frame to spare. */
-const FULLSCREEN_EXIT_MS = 200;
+/** Matches the m-layer exit (effects-default fade), with a frame to spare. */
+const FULLSCREEN_EXIT_MS = M3_TIME.feedback;
 /** Breathing room between panes so neighbors peek in like a carousel. */
 const PANE_GAP_PX = 12;
 /**
@@ -43,8 +44,8 @@ const PANE_GAP_PX = 12;
  * ratio 0.8, stiffness 380. It overshoots very slightly and settles; release
  * velocity carries in.
  */
-const SPRING_STIFFNESS = 380;
-const SPRING_DAMPING = 2 * 0.8 * Math.sqrt(SPRING_STIFFNESS);
+const SPRING_STIFFNESS = M3_SPRING.spatialDefault.stiffness;
+const SPRING_DAMPING = 2 * M3_SPRING.spatialDefault.dampingRatio * Math.sqrt(SPRING_STIFFNESS);
 const SETTLE_EPS_PX = 0.5;
 const SETTLE_EPS_VEL = 15; // px/s
 const SETTLE_TIMEOUT_MS = 1200;
@@ -133,10 +134,6 @@ function resolveZoom(z, base, pane, soft) {
     y += rubberBand(z.y - y, ZOOM_OVERSCROLL_DIM_PX);
   }
   return { scale, x, y };
-}
-
-function prefersReducedMotion() {
-  return motionIsInstant();
 }
 
 /** Full-screen photos lightbox layer. Modals opened from it must stack higher. */
@@ -365,7 +362,7 @@ export default function PhotoLightbox({
         Math.abs(from.scale - target.scale) < 0.001 &&
         Math.abs(from.x - target.x) < SETTLE_EPS_PX &&
         Math.abs(from.y - target.y) < SETTLE_EPS_PX;
-      if (prefersReducedMotion() || atRest) {
+      if (motionIsInstant() || atRest) {
         zoomSettleRef.current = { raf: null, timer: null };
         done();
         return;
@@ -506,7 +503,7 @@ export default function PhotoLightbox({
     stopZoomSettling();
     gestureRef.current = null;
     setIsClosing(true);
-    const delay = prefersReducedMotion() ? 0 : FULLSCREEN_EXIT_MS;
+    const delay = motionIsInstant() ? 0 : FULLSCREEN_EXIT_MS;
     if (delay === 0) {
       onCloseRef.current?.();
       return;
@@ -650,7 +647,7 @@ export default function PhotoLightbox({
       };
       if (
         !el ||
-        prefersReducedMotion() ||
+        motionIsInstant() ||
         (Math.abs(s.x - paneX(dest)) < SETTLE_EPS_PX && Math.abs(s.v) < SETTLE_EPS_VEL)
       ) {
         writeTrack(paneX(dest));

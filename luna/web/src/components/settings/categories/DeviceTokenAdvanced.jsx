@@ -210,7 +210,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
               </Button>
             </PageNotice>
           ) : (
-            <>
+            <div className="m-late">
               {state === "revoked" ? (
                 <PageNotice variant="error" className="mb-3">
                   Reconnect this Luna on the{" "}
@@ -270,7 +270,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
                   </div>
                 </PillRow>
               </div>
-            </>
+            </div>
           )}
         </CollapsibleSection>
       </div>

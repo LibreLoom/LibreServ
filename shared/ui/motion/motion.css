@@ -91,6 +91,7 @@
   --m3-duration-large: var(--m3-duration-spatial-slow);
   --m3-duration-direct: var(--m3-duration-spatial-fast);
   --m3-duration-switch: var(--m3-duration-spatial-fast);
+  --m3-duration-swap: var(--m3-duration-spatial-fast);
 
   /* The theme fade: one full-screen layer of the old page colour, faded out
      over the new palette by ThemeContext. 250ms is a surface effect, not a job
@@ -414,6 +415,14 @@
     transition-timing-function: var(--m3-spring-effects-default);
   }
 
+  /* A photo growing from its thumbnail's footprint to the full-size view:
+     the scale takes the default spatial spring, the fade the default effects
+     spring so neither overshoots the other. */
+  .m-media-grow {
+    transition: transform var(--m3-duration-spatial-default) var(--m3-spring-spatial-default),
+      opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default);
+  }
+
   /* A transform-driven progress fill (scaleX), for a bar redrawn per tick. */
   .m-progress-scale {
     transition: transform var(--m3-duration-state) var(--m3-easing-standard);
@@ -474,16 +483,16 @@
 
   /* A status word conveyor: the old words leave and the new ones arrive. */
   .m-swap-in {
-    animation: m3-swap-in var(--m3-duration-spatial-fast) var(--m3-spring-spatial-fast) backwards;
+    animation: m3-swap-in var(--m3-duration-swap) var(--m3-spring-spatial-fast) backwards;
   }
   .m-swap-out {
-    animation: m3-swap-out var(--m3-duration-spatial-fast) var(--m3-spring-spatial-fast) both;
+    animation: m3-swap-out var(--m3-duration-swap) var(--m3-spring-spatial-fast) both;
   }
   .m-swap-in-back {
-    animation: m3-swap-in-back var(--m3-duration-spatial-fast) var(--m3-spring-spatial-fast) backwards;
+    animation: m3-swap-in-back var(--m3-duration-swap) var(--m3-spring-spatial-fast) backwards;
   }
   .m-swap-out-back {
-    animation: m3-swap-out-back var(--m3-duration-spatial-fast) var(--m3-spring-spatial-fast) both;
+    animation: m3-swap-out-back var(--m3-duration-swap) var(--m3-spring-spatial-fast) both;
   }
 
   /* A measured height change, for a results list that grows and shrinks. */
@@ -920,6 +929,7 @@
   .m-resize-y,
   .m-resize-x,
   .m-layer,
+  .m-media-grow,
   .m-progress-scale,
   .m-collapse-x,
   .m-handoff,

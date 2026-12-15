@@ -8,9 +8,11 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { getJson } from "../../lib/api.js";
 import { DESKTOP_APP_DOWNLOAD_URL, MOBILE_APP_DOWNLOAD_URL } from "../../lib/appDownloads.js";
+import { M3_TIME, PRESENCE_SLACK_MS } from "@libreloom/ui/motion/index.js";
 
-/** How long the card takes to fold away, in ms. Matches m-expand-margin. */
-const FOLD_MS = 300;
+/** How long the card takes to fold away, in ms. Matches m-expand-margin's
+ * default spatial spring, plus a frame of slack before unmounting. */
+const FOLD_MS = M3_TIME.resize + PRESENCE_SLACK_MS;
 
 export const DEVICES_CARD_DISMISS_KEY = "luna-devices-card-dismissed";
 

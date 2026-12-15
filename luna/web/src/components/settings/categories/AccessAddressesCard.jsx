@@ -44,7 +44,7 @@ export default function AccessAddressesCard({ index = 2 }) {
     <SettingsCard icon={MapPin} title="Where to open Luna" padding={false} index={index}>
       <div className="px-5 py-4 space-y-5">
         {publicUrl ? (
-          <section className="space-y-2" aria-labelledby="access-everywhere-heading">
+          <section className="m-late space-y-2" aria-labelledby="access-everywhere-heading">
             <h3 id="access-everywhere-heading" className="font-mono text-sm text-primary">Everywhere</h3>
             <CopyableValue
               value={publicUrl}
@@ -73,12 +73,12 @@ export default function AccessAddressesCard({ index = 2 }) {
           </section>
         ) : null}
         {lanBlocked ? (
-          <p className="text-sm text-primary">
+          <p className="m-late text-sm text-primary">
             Local access is turned off while Luna Connect is connected.
           </p>
         ) : null}
         {lanBlocked && !publicUrl ? (
-          <p className="text-sm text-primary">
+          <p className="m-late text-sm text-primary">
             No way to open Luna is ready right now. Wait a moment and try again.
           </p>
         ) : null}

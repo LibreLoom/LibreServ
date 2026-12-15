@@ -98,9 +98,7 @@ export default function SelectionActionBar({
     const el = barRef.current;
     if (!el) return;
     if (!animRef.current) {
-      const reduced =
-        typeof window.matchMedia === "function" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const reduced = motionIsInstant();
       const anim = el.animate(reduced ? BAR_KEYFRAMES_REDUCED : BAR_KEYFRAMES, {
         duration: reduced ? BAR_DURATION_REDUCED_MS : BAR_DURATION_MS,
         easing: BAR_EASING,

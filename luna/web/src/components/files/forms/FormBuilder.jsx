@@ -104,6 +104,16 @@ import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import {
+  CARD_ENTER,
+  CARD_EXIT,
+  CARD_SHOWN,
+  FORM_RESIZE,
+  FORM_SPRING,
+  ROW_ENTER,
+  ROW_EXIT,
+  ROW_SHOWN,
+} from "./formMotion.js";
 
 // Autosave mirrors TextFileEditor: fire once typing pauses for
 // AUTOSAVE_IDLE_MS, never let unsaved work age past AUTOSAVE_MAX_MS during
@@ -188,19 +198,6 @@ const TEXT_OPTION_TYPES = new Set(["short_text", "long_text", "phone", "url", "e
 /** Settings that carry over when a question moves between text types. */
 const TEXT_CARRY_KEYS = ["placeholder", "maxLength"];
 
-/** Cards and options spring into place; shared so everything moves alike. */
-/** @type {import("motion/react").Transition} */
-/** @type {[number, number, number, number]} */
-const ENTER_EASE = [0.05, 0.7, 0.1, 1];
-/** @type {[number, number, number, number]} */
-const EXIT_EASE = [0.3, 0, 0.8, 0.15];
-const SPRING = { duration: 0.25, ease: ENTER_EASE };
-const CARD_ENTER = { opacity: 0, scale: 0.97 };
-const CARD_SHOWN = { opacity: 1, scale: 1 };
-const CARD_EXIT = { opacity: 0, scale: 0.94, transition: { duration: 0.15, ease: EXIT_EASE } };
-const ROW_ENTER = { opacity: 0, height: 0, y: -6 };
-const ROW_SHOWN = { opacity: 1, height: "auto", y: 0 };
-const ROW_EXIT = { opacity: 0, height: 0, transition: { duration: 0.15, ease: EXIT_EASE } };
 
 /**
  * How many answerable questions the form has. It changes whenever a question
@@ -231,7 +228,7 @@ const QuestionTotalContext = createContext(0);
  */
 export default function FormBuilder(props) {
   return (
-    <MotionConfig reducedMotion="user" transition={SPRING}>
+    <MotionConfig reducedMotion="user" transition={FORM_SPRING}>
       <BuilderSession key={`${props.driveId}:${props.path}`} {...props} />
     </MotionConfig>
   );
@@ -1585,7 +1582,7 @@ function QuestionItem(props) {
       initial={props.silent ? false : CARD_ENTER}
       animate={CARD_SHOWN}
       exit={CARD_EXIT}
-      transition={SPRING}
+      transition={FORM_SPRING}
       className={props.dragging ? "relative z-20 shadow-lg" : "relative"}
     >
       <QuestionCard {...props} />
@@ -2421,7 +2418,7 @@ function QuestionFace({
               initial={ROW_ENTER}
               animate={ROW_SHOWN}
               exit={ROW_EXIT}
-              transition={SPRING}
+              transition={FORM_RESIZE}
               className="overflow-hidden"
             >
               <div className={answerPillClass} aria-hidden="true">
@@ -2576,7 +2573,7 @@ function OptionList({ options, canWrite, pickedCounts, mark, numbered = false, c
             initial={ROW_ENTER}
             animate={ROW_SHOWN}
             exit={ROW_EXIT}
-            transition={SPRING}
+            transition={FORM_RESIZE}
             className="overflow-hidden"
           >
             <OptionRow

@@ -185,25 +185,27 @@ function FormatDriveSession({ device, password, open = true, onDone, onCancel })
           ) : preview.isPending ? (
             <p role="status">Looking at the drive…</p>
           ) : preview.isError ? (
-            <>
+            <div className="m-late space-y-4">
               <InlineError>{startErrorMessage(preview.error, "Luna couldn't look at this drive. Make sure it's plugged in and try again.")}</InlineError>
               <div className="flex gap-3">
                 <Button onClick={lookAgain}><RefreshCw size={ICON_SIZE.sm} aria-hidden="true" /> Try again</Button>
                 <Button variant="outline" onClick={close}><X size={ICON_SIZE.sm} aria-hidden="true" /> Close</Button>
               </div>
-            </>
+            </div>
           ) : (
-            <LookStep
-              preview={preview.data}
-              password={password}
-              starting={starting}
-              error={startError}
-              ready={ready}
-              active={open}
-              onErase={start}
-              onLookAgain={lookAgain}
-              onCancel={close}
-            />
+            <div className="m-late space-y-4">
+              <LookStep
+                preview={preview.data}
+                password={password}
+                starting={starting}
+                error={startError}
+                ready={ready}
+                active={open}
+                onErase={start}
+                onLookAgain={lookAgain}
+                onCancel={close}
+              />
+            </div>
           )}
         </div>
       )}

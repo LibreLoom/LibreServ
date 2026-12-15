@@ -1,5 +1,4 @@
 import { memo, useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
-import { MotionConfig } from "motion/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { ArrowRight, File as FileIcon, Folder, Image as ImageIcon, LogOut, Search, Settings2 } from "lucide-react";
@@ -369,7 +368,6 @@ export default function SharedPage() {
   }, []);
 
   return (
-    <MotionConfig reducedMotion="user" transition={{ duration: 0.3, ease: [0.2, 0, 0, 1] }}>
     <Page title="Shared" titleId="shared-title">
       {mine.isLoading && (
         <div className="flex items-center justify-center gap-3 py-20 text-secondary" role="status">
@@ -449,6 +447,5 @@ export default function SharedPage() {
         </p>
       </ConfirmModal>
     </Page>
-    </MotionConfig>
   );
 }

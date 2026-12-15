@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from "react-dom";
 import PropTypes from "prop-types";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import { M3_TIME } from "@libreloom/ui/motion/index.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { Check, CircleAlert, Download, Ellipsis, LoaderCircle, Pencil, RefreshCw, Save, X } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
@@ -26,10 +27,6 @@ const editorLayers = [];
 // these values: the menu already has them, and a second Save is never wanted.
 const FRAME_MENU_VALUES = new Set(["save", "share", "close"]);
 
-/** The entrance wait below skips the animation under reduced motion. */
-function prefersReducedMotion() {
-  return motionIsInstant();
-}
 
 /**
  * True once the overlay's entrance animation is over. The editor mounts then,
@@ -40,13 +37,13 @@ function prefersReducedMotion() {
  * most SETTLE_MAX_MS.
  */
 const SETTLE_MAX_MS = 600;
-/** The loading screen's m-fade exit (150ms) plus a frame of slack. */
-const LOADER_EXIT_MS = 200;
+/** The loading screen's m-fade exit (effects-default 200ms) plus a frame of slack. */
+const LOADER_EXIT_MS = M3_TIME.feedback;
 function useEntranceSettled(overlayRef, sessionKey, isClosing) {
   const canWait = () =>
     typeof document !== "undefined" &&
     typeof document.getAnimations === "function" &&
-    !prefersReducedMotion();
+    !motionIsInstant();
   const [settled, setSettled] = useState(() => !canWait());
   const [scope, setScope] = useState(sessionKey);
   // While the frame is fading out, `sessionKey` changes because the parent
@@ -270,7 +267,7 @@ export default function FullscreenEditorFrame({
     if (showLoader || !loaderMounted) return undefined;
     const timer = setTimeout(
       () => setLoaderMounted(false),
-      prefersReducedMotion() ? 0 : LOADER_EXIT_MS,
+      motionIsInstant() ? 0 : LOADER_EXIT_MS,
     );
     return () => clearTimeout(timer);
   }, [showLoader, loaderMounted]);

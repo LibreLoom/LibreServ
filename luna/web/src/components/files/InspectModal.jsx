@@ -65,7 +65,7 @@ export default function InspectModal({
     </form> : <div className="space-y-4">
       {!result && !error && <p role="status">Checking the drive…</p>}
       {error && <InlineError>{error}</InlineError>}
-      {result && <>
+      {result && <div className="m-late space-y-4">
         {!result.encrypted && !result.needs_setup && result.readable && <p className="text-sm">{describeInspectSummary(result)}</p>}
         {result.entries?.length > 0 && <div className="surface-primary rounded-large-element p-4"><p className="font-mono text-sm">On this drive</p><ul className="mt-2 space-y-1">{result.entries.map(entry => <li key={`${entry.kind}:${entry.name}`}><InlinePill>{entry.name}</InlinePill></li>)}</ul>{Number(result.files) + Number(result.folders) > result.entries.length && <p className="text-secondary text-xs mt-2">Showing items at the <TermHint content={ROOT_TERM_HINT} surface="primary">root</TermHint> of the drive.</p>}</div>}
         {result.encrypted ? <>
@@ -94,7 +94,7 @@ export default function InspectModal({
           {adoptError && <InlineError>{adoptError}</InlineError>}
           <Button loading={adopting} onClick={() => Promise.resolve(onAdopt(label)).then(close).catch(() => {})}><Plus size={ICON_SIZE.sm} aria-hidden="true" /> Add this drive</Button>
         </> : <p className="text-sm">Luna can't save files to this drive right now. If it has a lock switch, slide it to unlock, then try again.</p>}
-      </>}
+      </div>}
     </div>}
   </ModalCard>;
 }

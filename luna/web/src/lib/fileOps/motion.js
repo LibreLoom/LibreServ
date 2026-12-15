@@ -3,11 +3,13 @@
 // it draws from this file, so the whole surface moves like one thing: the same
 // spring, the same travel, the same exit. Motion that isn't here is a bug.
 //
-// Three rules the numbers encode:
+// The numbers are the shared M3 Expressive tokens, not local copies:
 //
-// 1. **Entering is slower than leaving.** Something arriving is worth
-//    watching; something going away should be out of the way. Entrances ride
-//    the spring; exits are ~180ms and never bounce.
+// 1. **The same spring runs both ways.** A row or line entering and leaving
+//    uses the fast spatial spring and its 350ms settle; the card itself is
+//    larger, so it uses the default spatial spring's 500ms settle. This is the
+//    same rule the CSS surfaces follow (`usePresence` keeps them mounted for
+//    the full exit), so nothing snaps or disappears mid-move.
 // 2. **Travel is small.** Lines move 8px, not 40. The card sits over a page
 //    someone is using; a big slide would read as a page change, not a task.
 // 3. **Only discrete changes animate.** A percentage counting up must never
@@ -19,25 +21,29 @@
 // anyone who asked for less motion — the layout still lands correctly, it just
 // does so instantly.
 
-/** @type {import("motion/react").Transition} */
-export const SPRING = { duration: 0.25, ease: [0.05, 0.7, 0.1, 1] };
+import { M3_CURVE, M3_TIME } from "@libreloom/ui/motion/index.js";
 
-/** The card itself: a little softer than a line, because it is bigger. */
+/** Rows, lines, labels and controls: fast spatial (350ms). */
 /** @type {import("motion/react").Transition} */
-export const DOCK_SPRING = { duration: 0.35, ease: [0.05, 0.7, 0.1, 1] };
+export const SPRING = { duration: M3_TIME.menu / 1000, ease: M3_CURVE.spatialFast };
 
+/** The card itself: default spatial (500ms), because it is bigger. */
 /** @type {import("motion/react").Transition} */
-export const EXIT = { duration: 0.15, ease: [0.3, 0, 0.8, 0.15] };
+export const DOCK_SPRING = { duration: M3_TIME.page / 1000, ease: M3_CURVE.spatialDefault };
 
-/** A row leaving gets a touch longer, so the eye can follow it out. */
+/** Exits run the same spring as entrances, so an interrupted move reverses. */
 /** @type {import("motion/react").Transition} */
-export const EXIT_SLOW = { duration: 0.18, ease: [0.3, 0, 0.8, 0.15] };
+export const EXIT = SPRING;
+
+/** A row leaving uses the same fast spatial spring as a line. */
+/** @type {import("motion/react").Transition} */
+export const EXIT_SLOW = SPRING;
 
 // -- the card ----------------------------------------------------------------
 
 export const DOCK_HIDDEN = { opacity: 0, y: 28, scale: 0.94 };
 export const DOCK_SHOWN = { opacity: 1, y: 0, scale: 1 };
-export const DOCK_EXIT = { opacity: 0, y: 20, scale: 0.96, transition: EXIT };
+export const DOCK_EXIT = { opacity: 0, y: 20, scale: 0.96, transition: DOCK_SPRING };
 
 // -- rows --------------------------------------------------------------------
 
@@ -74,13 +80,10 @@ export const ITEM_EXIT = { opacity: 0, height: 0, marginTop: 0, y: -10, transiti
 
 // -- text that swaps ---------------------------------------------------------
 
-/** A status line changing its words: the old rise out, the new rise in. */
+/** A status line changing its words: the old rises out, the new rises in. */
 /** @type {import("motion/react").Transition} */
-export const TEXT_EXIT = { duration: 0.15, ease: [0.3, 0, 0.8, 0.15] };
+export const TEXT_EXIT = SPRING;
 
-/**
- * The incoming words. A spring, so a swap has the same small overshoot as
- * everything else in the card rather than a linear slide.
- */
+/** The incoming words share the fast spatial spring with the CSS swap recipes. */
 /** @type {import("motion/react").Transition} */
-export const TEXT_SWAP = { duration: 0.3, ease: [0.2, 0, 0, 1] };
+export const TEXT_SWAP = SPRING;

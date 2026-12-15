@@ -22,6 +22,7 @@ import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { fmtSize, folderHref } from "../../lib/paths.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import { M3_TIME } from "@libreloom/ui/motion/index.js";
 
 /** Same layer as other dialogs stacked over PhotoLightbox (its z-[80]). */
 const PANEL_Z_CLASS = "z-[90]";
@@ -29,7 +30,7 @@ const PANEL_Z_CLASS = "z-[90]";
  *  lays out its container and starts tile requests synchronously in a mount
  *  effect, so the map waits for the glide to finish instead of starting on its
  *  first frame. The placeholder holds the same box, so nothing jumps. */
-const MAP_MOUNT_DELAY_MS = 320;
+const MAP_MOUNT_DELAY_MS = M3_TIME.resize;
 
 function useIsDesktop() {
   const read = () =>

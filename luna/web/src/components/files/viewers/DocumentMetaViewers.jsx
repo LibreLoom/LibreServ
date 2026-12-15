@@ -67,7 +67,7 @@ function NotebookBody({ bytes }) {
   return (
     <div className="space-y-2">
       <PreviewPager page={page} size={size} count={cells.length} label="Notebook pages" onChange={setPage} />
-      <div key={page} className="space-y-3 max-h-[65vh] overflow-auto">
+      <div key={page} className="m-late space-y-3 max-h-[65vh] overflow-auto">
         {cells.slice(page * size, (page + 1) * size).map((cell, i) => {
           const source = Array.isArray(cell.source) ? cell.source.join("") : String(cell.source || "");
           const kind = cell.cell_type || "code";
@@ -149,7 +149,7 @@ function CalendarList({ bytes }) {
   return (
     <div className="space-y-2">
       <PreviewPager page={page} size={size} count={events.length} label="Calendar pages" onChange={setPage} />
-      <ul key={page} className="space-y-3 max-h-[65vh] overflow-auto">
+      <ul key={page} className="m-late space-y-3 max-h-[65vh] overflow-auto">
         {events.slice(page * size, (page + 1) * size).map((ev, i) => (
           <li
             key={i}
@@ -246,7 +246,7 @@ function CsvTable({ bytes, path }) {
     <div className="space-y-2">
       <PreviewPager page={page} size={CSV_PAGE_ROWS} count={rowCount} label="Table row pages" onChange={setPage} />
       <PreviewPager page={columnPage} size={CSV_PAGE_COLUMNS} count={colCount} label="Table column pages" onChange={setColumnPage} />
-      <div key={`${page}:${columnPage}`} className="rounded-large-element surface-primary border-2 border-secondary/20 max-h-[65vh] overflow-auto">
+      <div key={`${page}:${columnPage}`} className="m-late rounded-large-element surface-primary border-2 border-secondary/20 max-h-[65vh] overflow-auto">
         <table className="w-full border-collapse text-sm">
           <thead>
             <tr>

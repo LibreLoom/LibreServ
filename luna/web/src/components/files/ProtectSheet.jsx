@@ -491,7 +491,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                 {matchingBackups.map((b) => (
                   <div
                     key={b.id}
-                    className="rounded-large-element surface-secondary p-4 space-y-3"
+                    className="m-late rounded-large-element surface-secondary p-4 space-y-3"
                   >
                     {b.status === "active" && b.covered_by ? (
                       <>
@@ -589,7 +589,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                   </div>
                 ))}
                 {strayDriveCovers.map((c) => (
-                  <div key={c.target_drive} className="rounded-large-element surface-secondary p-4 space-y-3">
+                  <div key={c.target_drive} className="m-late rounded-large-element surface-secondary p-4 space-y-3">
                     <LayeredPill actionLabel={driveList.find((d) => d.id === c.target_drive)?.label || "Another drive"}>
                       Included in a bigger backup
                     </LayeredPill>
@@ -665,7 +665,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
               </DestinationHeader>
 
               {cloudBackup && (
-                <div className="rounded-large-element surface-secondary p-4 space-y-3">
+                <div className="m-late rounded-large-element surface-secondary p-4 space-y-3">
                   {cloudBackup.status === "active" && cloudBackup.covered_by ? (
                     <>
                       <LayeredPill actionLabel="Luna Connect">Included in a bigger backup</LayeredPill>

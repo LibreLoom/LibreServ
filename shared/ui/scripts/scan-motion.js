@@ -50,6 +50,7 @@ const CONTRACT = [
   ["--m3-duration-effects-fast", /--m3-duration-effects-fast:\s*150ms;/, "the fast effects settle duration"],
   ["--m3-duration-effects-default", /--m3-duration-effects-default:\s*200ms;/, "the default effects settle duration"],
   ["--m3-duration-switch", /--m3-duration-switch:\s*var\(--m3-duration-spatial-fast\);/, "the switch and the page it moves share fast spatial"],
+  ["--m3-duration-swap", /--m3-duration-swap:\s*var\(--m3-duration-spatial-fast\);/, "status word swaps share fast spatial"],
   [".m-state transition-none", /\.m-state,[\s\S]{0,120}?transition:\s*none;/, "hover and state colour changes must be instant"],
   [".m-press scale-only", /\.m-press\s*{\s*transition:\s*scale\s/, "press may only animate scale"],
 ];

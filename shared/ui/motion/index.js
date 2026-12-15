@@ -27,33 +27,59 @@ export const M3_DURATION = {
   extraLong4: 1000,
 };
 
-export const M3_EASING = {
-  linear: "cubic-bezier(0, 0, 1, 1)",
-  standard: "cubic-bezier(0.2, 0, 0, 1)",
-  standardDecelerate: "cubic-bezier(0, 0, 0, 1)",
-  standardAccelerate: "cubic-bezier(0.3, 0, 1, 1)",
-  emphasizedDecelerate: "cubic-bezier(0.05, 0.7, 0.1, 1)",
-  emphasizedAccelerate: "cubic-bezier(0.3, 0, 0.8, 0.15)",
+/**
+ * The same easing curves as cubic-bezier tuples, for Motion and Web
+ * Animations. `M3_EASING` holds the CSS `cubic-bezier()` strings built from
+ * these so the two cannot drift apart.
+ * @type {Record<string, [number, number, number, number]>}
+ */
+export const M3_CURVE = {
+  linear: [0, 0, 1, 1],
+  standard: [0.2, 0, 0, 1],
+  standardDecelerate: [0, 0, 0, 1],
+  standardAccelerate: [0.3, 0, 1, 1],
+  emphasizedDecelerate: [0.05, 0.7, 0.1, 1],
+  emphasizedAccelerate: [0.3, 0, 0.8, 0.15],
   /* M3 Expressive springs, Material's published web conversions. Spatial
      curves overshoot; effects curves never do. */
-  spatialFast: "cubic-bezier(0.42, 1.67, 0.21, 0.9)",
-  spatialDefault: "cubic-bezier(0.38, 1.21, 0.22, 1)",
-  spatialSlow: "cubic-bezier(0.39, 1.29, 0.35, 0.98)",
-  effectsFast: "cubic-bezier(0.31, 0.94, 0.34, 1)",
-  effectsDefault: "cubic-bezier(0.34, 0.8, 0.34, 1)",
-  effectsSlow: "cubic-bezier(0.34, 0.88, 0.34, 1)",
+  spatialFast: [0.42, 1.67, 0.21, 0.9],
+  spatialDefault: [0.38, 1.21, 0.22, 1],
+  spatialSlow: [0.39, 1.29, 0.35, 0.98],
+  effectsFast: [0.31, 0.94, 0.34, 1],
+  effectsDefault: [0.34, 0.8, 0.34, 1],
+  effectsSlow: [0.34, 0.88, 0.34, 1],
+};
+
+/** @param {[number, number, number, number]} points */
+const cssCurve = (points) => `cubic-bezier(${points.join(", ")})`;
+
+export const M3_EASING = {
+  linear: cssCurve(M3_CURVE.linear),
+  standard: cssCurve(M3_CURVE.standard),
+  standardDecelerate: cssCurve(M3_CURVE.standardDecelerate),
+  standardAccelerate: cssCurve(M3_CURVE.standardAccelerate),
+  emphasizedDecelerate: cssCurve(M3_CURVE.emphasizedDecelerate),
+  emphasizedAccelerate: cssCurve(M3_CURVE.emphasizedAccelerate),
+  spatialFast: cssCurve(M3_CURVE.spatialFast),
+  spatialDefault: cssCurve(M3_CURVE.spatialDefault),
+  spatialSlow: cssCurve(M3_CURVE.spatialSlow),
+  effectsFast: cssCurve(M3_CURVE.effectsFast),
+  effectsDefault: cssCurve(M3_CURVE.effectsDefault),
+  effectsSlow: cssCurve(M3_CURVE.effectsSlow),
 };
 
 /** Expressive fast spatial as a tuple, for Motion and Web Animations. */
 /** @type {[number, number, number, number]} */
-export const M3_SPRING_CURVE = [0.42, 1.67, 0.21, 0.9];
+export const M3_SPRING_CURVE = M3_CURVE.spatialFast;
 
 /**
  * Material's Expressive spring physics: damping ratio and stiffness, plus the
  * published rest-to-rest settle duration for the CSS conversion. The six
  * named springs match the cubic-bezier tokens in `motion.css`; `resize` is
- * the same default spatial stiffness critically damped so a layout size
- * (button width, card height) never overshoots the content around it.
+ * the same default spatial stiffness critically damped for button width
+ * changes, where an overshoot would shove the surrounding row. Card heights
+ * and collapsible panels use `spatialDefault`, whose slight overshoot is the
+ * Expressive spring feel.
  */
 export const M3_SPRING = {
   spatialFast: { dampingRatio: 0.6, stiffness: 800, settleMs: 350 },
@@ -103,6 +129,7 @@ export const M3_TIME = {
   large: M3_SPRING_TIME.spatialSlow,
   direct: M3_SPRING_TIME.spatialFast,
   switch: M3_SPRING_TIME.spatialFast,
+  swap: M3_SPRING_TIME.spatialFast,
 };
 
 /**

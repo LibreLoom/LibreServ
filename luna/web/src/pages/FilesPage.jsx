@@ -48,6 +48,7 @@ import { ROOT_TERM_HINT } from "../lib/rootTerm.js";
 import { KIND_ALBUM, canSeeLinks, capsHint, capsLabel, sharedItemAction, sharedItemHref } from "../lib/access.js";
 import { memberAccessRoots } from "../lib/shareTree.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 
 /** @param {number} n @param {string} one @param {string} many */
 function pluralCount(n, one, many) {
@@ -430,9 +431,8 @@ function AdoptedCard({ drive, showHealth, onEject, onRemove, onShare, onProtect,
   useEffect(() => {
     if (!targeted || scrolledFor.current === location.key || !cardRef.current) return;
     scrolledFor.current = location.key;
-    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     cardRef.current.scrollIntoView?.({
-      behavior: reduceMotion ? "auto" : "smooth",
+      behavior: motionIsInstant() ? "auto" : "smooth",
       block: "start",
     });
   }, [targeted, location.key]);
@@ -592,9 +592,8 @@ export default function FilesPage() {
     if (location.hash !== "#unrecognized-drives" || waitingCount === 0) return;
     if (scrolledFor.current === location.key || !unrecognizedRef.current) return;
     scrolledFor.current = location.key;
-    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     unrecognizedRef.current.scrollIntoView({
-      behavior: reduceMotion ? "auto" : "smooth",
+      behavior: motionIsInstant() ? "auto" : "smooth",
       block: "start",
     });
   }, [location.hash, location.key, waitingCount]);

@@ -21,6 +21,8 @@ import { FormBuilder } from "./editorWarm.js";
 import { TextFileEditor } from "./editorWarm.js";
 import { warmMermaid } from "./mermaidSvg.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import { M3_TIME } from "@libreloom/ui/motion/index.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 
@@ -54,14 +56,8 @@ function ViewerFallback() {
   );
 }
 
-/** Matches the m-layer exit (the fade the editor shell uses). */
-const FULLSCREEN_EXIT_MS = 200;
-
-function prefersReducedMotion() {
-  return typeof window !== "undefined"
-    && typeof window.matchMedia === "function"
-    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
+/** Matches the m-layer exit (the effects-default fade the editor shell uses). */
+const FULLSCREEN_EXIT_MS = M3_TIME.feedback;
 
 /**
  * Hold a portaled fullscreen overlay mounted while its exit animation plays —
@@ -94,7 +90,7 @@ function useOverlayPresence(active) {
     exitTimerRef.current = setTimeout(() => {
       exitTimerRef.current = null;
       setPresent(false);
-    }, prefersReducedMotion() ? 0 : FULLSCREEN_EXIT_MS);
+    }, motionIsInstant() ? 0 : FULLSCREEN_EXIT_MS);
   }, [active, present]);
 
   useEffect(() => () => {
@@ -323,7 +319,7 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
   // when it calls this, so it closes right away.
   useEffect(() => {
     if (!dismissed) return undefined;
-    const delay = fullscreenEditor && !prefersReducedMotion() ? FULLSCREEN_EXIT_MS : 0;
+    const delay = fullscreenEditor && !motionIsInstant() ? FULLSCREEN_EXIT_MS : 0;
     const timer = setTimeout(() => onCloseRef.current(), delay);
     return () => clearTimeout(timer);
   }, [dismissed, fullscreenEditor]);

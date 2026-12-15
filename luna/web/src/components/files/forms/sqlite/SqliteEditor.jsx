@@ -1703,7 +1703,7 @@ export function SqliteEditorSession({
                 {panel === "query" && query ? (
                   <h2
                     key="query-title"
-                    className="m-fade min-w-0 truncate font-mono text-sm text-secondary"
+                    className="m-late min-w-0 truncate font-mono text-sm text-secondary"
                   >
                     Query result
                   </h2>
@@ -1711,7 +1711,7 @@ export function SqliteEditorSession({
                   <h2
                     key="table-title"
                     data-tooltip={selected.name}
-                    className="m-fade min-w-0 truncate font-mono text-sm text-secondary"
+                    className="m-late min-w-0 truncate font-mono text-sm text-secondary"
                   >
                     {selected.name}
                   </h2>

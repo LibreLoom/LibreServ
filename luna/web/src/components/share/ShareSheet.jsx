@@ -564,7 +564,7 @@ function ShareSheetSession({ subject, open = true, startWithNewLink = false, onC
           )}
 
           {subj && (
-            <>
+            <div className="m-late space-y-5">
               <section className="space-y-2">
                 <h3 className="font-mono text-primary text-sm">People</h3>
                 {members.slice(0, shownMembers).map((m) => (
@@ -666,7 +666,7 @@ function ShareSheetSession({ subject, open = true, startWithNewLink = false, onC
                   </Button>
                 )}
               </section>
-            </>
+            </div>
           )}
         </div>
       </ModalCard>

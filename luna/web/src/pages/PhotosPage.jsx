@@ -69,6 +69,7 @@ import { resetSelectMode, setSelectMode } from "../components/photos/selectModeS
 import useSnapshotList from "../hooks/useSnapshotList.js";
 import { useAuth } from "../context/AuthContext";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { perfCancel, perfDetailed, perfStart, perfWhenImagesShown } from "../lib/perf.js";
 import { INDEXING_REFRESH_MS, indexingRefreshDelay } from "../lib/photosIndexing.js";
 import lazyWithPreload from "../lib/lazyWithPreload.js";
@@ -1537,9 +1538,7 @@ export default function PhotosPage() {
     setJumpTarget(null);
     jumpPagesRef.current = 0;
     if (!nearest) return;
-    const reduced =
-      typeof window.matchMedia === "function"
-      && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduced = motionIsInstant();
     // The timeline can draw the end of a page a little later (its first
     // days come first), so wait up to 2 s for the day to appear.
     const giveUp = performance.now() + 2000;

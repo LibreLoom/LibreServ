@@ -13,6 +13,7 @@ import { visibleCategories } from "../components/settings/settingsCategories";
 import { useAuth } from "../context/AuthContext";
 import { useDeviceTokenSet } from "../hooks/useConnectActive";
 import usePageTitle from "../hooks/usePageTitle.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const SearchResults = memo(SettingsSearchResults);
@@ -191,9 +192,7 @@ export default function SettingsPage() {
       if (target) {
         observer?.disconnect();
         clearHighlight.current();
-        const reduce = typeof window.matchMedia === "function"
-          && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        target.scrollIntoView?.({ block: "center", behavior: reduce ? "auto" : "smooth" });
+        target.scrollIntoView?.({ block: "center", behavior: motionIsInstant() ? "auto" : "smooth" });
         target.classList.add("ring-2", "ring-accent");
         const removeRing = () => target.classList.remove("ring-2", "ring-accent");
         const highlightTimer = window.setTimeout(removeRing, 1800);

@@ -17,7 +17,7 @@ import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.j
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { usePresence } from "@libreloom/ui/motion/usePresence.js";
-import { M3_TIME } from "@libreloom/ui/motion/index.js";
+import { M3_TIME, PRESENCE_SLACK_MS } from "@libreloom/ui/motion/index.js";
 import PhotoIndexStatus from "./PhotoIndexStatus.jsx";
 
 function useIsDesktop() {
@@ -240,7 +240,8 @@ function PhotosToolbar({
 
   useEffect(() => {
     if (!rescanLeaving) return undefined;
-    const t = setTimeout(() => setRescanLeaving(null), 240);
+    // One full m-swap-out (fast spatial) plus a frame of slack.
+    const t = setTimeout(() => setRescanLeaving(null), M3_TIME.swap + PRESENCE_SLACK_MS);
     return () => clearTimeout(t);
   }, [rescanLeaving]);
 

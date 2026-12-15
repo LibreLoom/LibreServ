@@ -9,10 +9,6 @@ import { isLunadThumb, stageThumbSrcSet } from "./thumbSrc.js";
 
 /** @typedef {import("./PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
-function prefersReducedMotion() {
-  return motionIsInstant();
-}
-
 /** Fallback grow origin when there is no thumbnail to measure against. */
 const EMPTY_STAGE_SCALE = 0.9;
 /** Thumbnail layer cap so the grow always has room to read. */
@@ -43,7 +39,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
   const [phase, setPhase] = useState("loading");
   const [failed, setFailed] = useState(false);
   const [thumbFallback, setThumbFallback] = useState(false);
-  const [reduced] = useState(() => prefersReducedMotion());
+  const [reduced] = useState(() => motionIsInstant());
   const scaleFrom = useRef(1);
   const thumbRef = useRef(/** @type {HTMLImageElement|null} */ (null));
   const mediaRef = useRef(/** @type {HTMLElement|null} */ (null));
@@ -130,15 +126,13 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
       ? {
           opacity: 1,
           transform: `scale(${scaleFrom.current})`,
-          transition:
-            "opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default)",
         }
-      : {
-          opacity: phase === "loading" ? 0 : 1,
-          transition: reduced
-            ? "none"
-            : "transform var(--m3-duration-spatial-default) var(--m3-spring-spatial-default), opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default)",
-        };
+      : { opacity: phase === "loading" ? 0 : 1 };
+  const mediaMotionClass = reduced
+    ? ""
+    : phase === "primed"
+      ? "m-fade"
+      : "m-media-grow";
 
   return (
     <div className="relative flex h-full w-full items-center justify-center">
@@ -151,13 +145,10 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           alt=""
           aria-hidden="true"
           draggable={false}
-          className={`${THUMB_STAGE_CAP} rounded-large-element object-contain`}
           onLoad={(e) => endOnDecode(["W9"], e.currentTarget)}
+          className={`${THUMB_STAGE_CAP} rounded-large-element object-contain${lite ? "" : " m-fade"}`}
           style={{
             opacity: !lite && (phase === "grown" || failed) ? 0 : 1,
-            transition: reduced || lite
-              ? "none"
-              : "opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default) var(--m3-duration-effects-fast)",
           }}
         />
       ) : null}
@@ -196,7 +187,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           controls
           autoPlay={autoPlay}
           preload={autoPlay || timed ? "auto" : "metadata"}
-          className="absolute inset-0 m-auto max-h-full max-w-full rounded-large-element"
+          className={`absolute inset-0 m-auto max-h-full max-w-full rounded-large-element ${mediaMotionClass}`}
           style={mediaStyle}
           src={src}
           data-slot="lightbox-media"
@@ -214,7 +205,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           alt={photo.name}
           data-slot="lightbox-media"
           draggable={false}
-          className="absolute inset-0 m-auto max-h-full max-w-full object-contain"
+          className={`absolute inset-0 m-auto max-h-full max-w-full object-contain ${mediaMotionClass}`}
           style={mediaStyle}
           onLoad={handleReady}
           onError={() => {

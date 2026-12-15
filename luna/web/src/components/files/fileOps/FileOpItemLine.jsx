@@ -9,7 +9,7 @@ import { Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { useFileOps } from "../../../context/FileOpsContext.jsx";
 import { cancelUploadAria, decisionButtons, decisionText, failedText, itemPercent, labels, text } from "../../../lib/fileOps/copy.js";
-import { EXIT, ITEM_EXIT, ITEM_HIDDEN, ITEM_SHOWN, SPRING } from "../../../lib/fileOps/motion.js";
+import { EXIT, ITEM_EXIT, ITEM_HIDDEN, ITEM_SHOWN, SPRING, TEXT_SWAP } from "../../../lib/fileOps/motion.js";
 import CreateNameModal from "../CreateNameModal.jsx";
 import FileOpParts from "./FileOpParts.jsx";
 import FileOpProgress from "./FileOpProgress.jsx";
@@ -193,7 +193,7 @@ function ActiveLine({ op, item }) {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0, transition: EXIT }}
-              transition={{ duration: 0.15, ease: [0.3, 0, 0.8, 0.15] }}
+              transition={TEXT_SWAP}
               className="shrink-0"
             >
               <PercentPill value={pct} />
