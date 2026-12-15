@@ -190,11 +190,11 @@ function stubWithConnectLink(link, opts = {}) {
 }
 
 /** The Needs you row for a Luna that Connect managed but no longer links. */
-const CONNECT_PAUSED = "Cloud backups are paused";
+const CONNECT_PAUSED = "Luna Connect isn't accepting this Luna's device token";
 const CONNECT_PAUSED_ADMIN =
-  "Luna Connect isn't accepting this Luna's device token. Reconnect this Luna on the Luna Connect website.";
+  "Cloud backups are paused. Reconnect this Luna on the Luna Connect website.";
 const CONNECT_PAUSED_MEMBER =
-  "Luna Connect isn't accepting this Luna's device token. Ask an Admin to reconnect this Luna on the Luna Connect website.";
+  "Cloud backups are paused. Ask an Admin to reconnect this Luna on the Luna Connect website.";
 
 /** The Recents card, found by its heading. */
 function recentsCard() {
