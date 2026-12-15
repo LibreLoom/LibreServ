@@ -190,7 +190,7 @@ function stubWithConnectLink(link, opts = {}) {
 }
 
 /** The Needs you row for a Luna that Connect managed but no longer links. */
-const CONNECT_PAUSED = "Luna Connect isn't accepting this Luna's device token";
+const CONNECT_PAUSED = "Luna Connect isn't accepting this Luna's connection";
 const CONNECT_PAUSED_ADMIN =
   "Cloud backups are paused. Reconnect this Luna on the Luna Connect website.";
 const CONNECT_PAUSED_MEMBER =

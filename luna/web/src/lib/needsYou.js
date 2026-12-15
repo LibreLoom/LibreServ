@@ -105,7 +105,7 @@ function connectPausedItem(input) {
     id: "connect-paused",
     rank: 55,
     tone: "warning",
-    title: ["Luna Connect isn't accepting this Luna's device token"],
+    title: ["Luna Connect isn't accepting this Luna's connection"],
     detail: isAdmin
       ? "Cloud backups are paused. Reconnect this Luna on the Luna Connect website."
       : "Cloud backups are paused. Ask an Admin to reconnect this Luna on the Luna Connect website.",
