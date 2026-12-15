@@ -1,7 +1,7 @@
 import { useState } from "react";
 import Button from "./Button";
-import { CopyGlyph } from "./CopyButton";
-import { Tooltip } from "./Tooltip";
+import { CopyGlyph } from "./CopyButton.jsx";
+import { Tooltip } from "./Tooltip.jsx";
 import { canUseClipboard, copyWithFeedback } from "../../utils/clipboard";
 import { cn } from "../../lib/utils";
 
