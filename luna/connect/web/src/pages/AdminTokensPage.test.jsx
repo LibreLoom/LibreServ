@@ -77,10 +77,16 @@ describe("AdminTokensPage", () => {
     expect(screen.getByTestId("pagination-controls")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Previous page/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Next page/i })).toBeTruthy();
-    expect(await screen.findByText("7K4M-…")).toBeTruthy();
+    const detailsButton = await screen.findByRole("button", { name: /Details for ORDER-1001/i });
     expect(screen.getByText("ORDER-1001")).toBeTruthy();
-    // Missing order reference, account, and address all read as "Not set".
-    expect(screen.getAllByText("Not set").length).toBeGreaterThan(0);
+    expect(screen.getByText("ABCD-…")).toBeTruthy();
+    expect(screen.queryByText("7K4M-…")).toBeNull();
+    fireEvent.click(detailsButton);
+    const details = await screen.findByTestId("device-token-details-dev_1");
+    expect(within(details).getByText("7K4M-…")).toBeTruthy();
+    expect(within(details).getByText("Official")).toBeTruthy();
+    // Missing account and address both read as "Not set".
+    expect(within(details).getAllByText("Not set").length).toBe(2);
     expect(screen.queryByText("None")).toBeNull();
     expect(screen.queryByText(/Show pairing details|Verification code|Device ID/i)).toBeNull();
     expect(screen.getByText(/Showing 1–2 of 2 Lunas/i)).toBeTruthy();
@@ -88,7 +94,7 @@ describe("AdminTokensPage", () => {
 
   it("keeps the filters in one segmented control with Refresh outside it", async () => {
     render(<MemoryRouter><AdminTokensPage /></MemoryRouter>);
-    await screen.findByText("7K4M-…");
+    await screen.findByText("ORDER-1001");
     const group = screen.getByRole("group", { name: /Filter device tokens/i });
     expect(within(group).getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true");
     expect(within(group).queryByRole("button", { name: /Refresh/i })).toBeNull();
@@ -102,7 +108,7 @@ describe("AdminTokensPage", () => {
 
   it("shows a newly minted token and keeps a copy staff can reveal later", async () => {
     render(<MemoryRouter><AdminTokensPage /></MemoryRouter>);
-    await screen.findByText("7K4M-…");
+    await screen.findByText("ORDER-1001");
     adminApiMock.mockResolvedValueOnce({ device_token: "12345678-9ABC-DEFG-HJKM".replace(/-/g, "").slice(0, 20) });
     fireEvent.click(screen.getByRole("button", { name: /Create device token$/i }));
     expect(await screen.findByText("1234-5678-9ABC-DEFG-HJKM")).toBeTruthy();
@@ -113,10 +119,13 @@ describe("AdminTokensPage", () => {
 
   it("reveals a saved token only after the staff password, in a dialog", async () => {
     render(<MemoryRouter><AdminTokensPage /></MemoryRouter>);
-    await screen.findByText("7K4M-…");
+    await screen.findByText("ORDER-1001");
+    fireEvent.click(screen.getByRole("button", { name: /Details for ORDER-1001/i }));
+    const details = await screen.findByTestId("device-token-details-dev_1");
+    expect(within(details).getByText("7K4M-…")).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    fireEvent.click(screen.getAllByRole("button", { name: /^Show token$/i })[0]);
+    fireEvent.click(within(details).getByRole("button", { name: /^Show token$/i }));
     const dialog = await screen.findByRole("dialog", { name: /Show device token/i });
     expect(within(dialog).getByText("ORDER-1001")).toBeTruthy();
     expect(within(dialog).getByText("7K4M-…")).toBeTruthy();
@@ -140,7 +149,7 @@ describe("AdminTokensPage", () => {
 
   it("confirms a row action in the shared dialog and shows its error in the table card", async () => {
     render(<MemoryRouter><AdminTokensPage /></MemoryRouter>);
-    await screen.findByText("7K4M-…");
+    await screen.findByText("ORDER-1001");
     fireEvent.click(screen.getByRole("button", { name: /Revoke ORDER-1001/i }));
 
     const dialog = await screen.findByRole("dialog", { name: /Revoke ORDER-1001/i });
@@ -173,15 +182,20 @@ describe("AdminTokensPage", () => {
     });
     render(<MemoryRouter><AdminTokensPage /></MemoryRouter>);
 
-    expect(await screen.findByText("Device token hint")).toBeTruthy();
-    expect(screen.getByText("…1PZH")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Show token/i })).toBeNull();
+    const detailsButton = await screen.findByRole("button", { name: /Details for ORDER-OLD/i });
+    expect(screen.queryByText("…1PZH")).toBeNull();
+    fireEvent.click(detailsButton);
+    const details = await screen.findByTestId("device-token-details-dev_old");
+    expect(within(details).getByText("Device token")).toBeTruthy();
+    expect(within(details).getByText("…1PZH")).toBeTruthy();
+    expect(within(details).getByText(/Only a hint was saved/i)).toBeTruthy();
+    expect(within(details).queryByRole("button", { name: /Show token/i })).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("sends the order reference when minting and shows a bulk list once", async () => {
     render(<MemoryRouter><AdminTokensPage /></MemoryRouter>);
-    await screen.findByText("7K4M-…");
+    await screen.findByText("ORDER-1001");
     fireEvent.change(screen.getByLabelText(/Order reference/i, { selector: "#order-ref" }), { target: { value: "ORDER-7" } });
     adminApiMock.mockResolvedValueOnce({ device_token: "7K4M2Q9XR8N36T5W1PZH" });
     fireEvent.click(screen.getByRole("button", { name: /Create device token$/i }));
@@ -204,7 +218,7 @@ describe("AdminTokensPage", () => {
         <AdminTokensPage />
       </MemoryRouter>,
     );
-    await screen.findByText("7K4M-…");
+    await screen.findByText("ORDER-1001");
     const searchInput = screen.getByLabelText(/Search Lunas/i);
     fireEvent.change(searchInput, { target: { value: "mydevice" } });
     fireEvent.click(screen.getByRole("button", { name: /^Search$/i }));

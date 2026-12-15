@@ -164,7 +164,7 @@ export default function DeviceTokenReveal({
             </Button>
           ) : null}
         </div>
-        {!canReveal && showLabel ? (
+        {!canReveal ? (
           <p className="text-sm text-muted-foreground">
             {hint
               ? "Only a hint was saved. Mint a new token to show the full one."
