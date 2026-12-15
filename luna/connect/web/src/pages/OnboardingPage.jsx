@@ -316,6 +316,23 @@ function ErrorBanner({ error }) {
   );
 }
 
+/**
+ * Fades content in once after first paint, then drops the animation class.
+ * Leaving the class on the element lets any later animation shutdown (such as
+ * a password manager toggling animations on a focused field) replay the fade.
+ * @param {{ animate?: boolean, children?: import("react").ReactNode }} props
+ */
+function FadeIn({ animate = true, children }) {
+  const [entering, setEntering] = useState(animate);
+  useEffect(() => {
+    if (!animate) return undefined;
+    setEntering(true);
+    const timer = setTimeout(() => setEntering(false), 250);
+    return () => clearTimeout(timer);
+  }, [animate]);
+  return <div className={cn(entering && "animate-fade-in")}>{children}</div>;
+}
+
 /** @param {{ icon: import("react").ElementType, title: string, className?: string, children?: import("react").ReactNode }} props */
 function StepShell({ icon: Icon, title, className, children }) {
   return (
@@ -1240,10 +1257,7 @@ export default function OnboardingPage() {
       </div>
       <form onSubmit={handleAuth} className="w-full text-left">
         <ShakeTarget shake={error} loading={loading}>
-          <div
-            key={`${isLoginMode ? "login" : "register"}-${authSubStep}`}
-            className={cn(fadeContent && "animate-fade-in")}
-          >
+          <FadeIn key={`${isLoginMode ? "login" : "register"}-${authSubStep}`} animate={fadeContent}>
             <label htmlFor={currentAuthField.id} className="block font-mono text-xl text-card-foreground mb-5 leading-snug">
               {currentAuthField.question}
             </label>
@@ -1264,7 +1278,7 @@ export default function OnboardingPage() {
             {currentAuthField.showPasswordRequirements && (
               <PasswordRequirements password={currentAuthField.value} />
             )}
-          </div>
+          </FadeIn>
         </ShakeTarget>
         <Button
           type="submit"
@@ -1946,10 +1960,7 @@ export default function OnboardingPage() {
         >
           <div ref={innerRef} className="px-6 sm:px-12 py-12">
             <ErrorBanner error={error} />
-            <div
-              key={step}
-              className={cn(fadeContent && "animate-fade-in")}
-            >
+            <FadeIn key={step} animate={fadeContent}>
               {authReady ? (
                 body
               ) : (
@@ -1960,7 +1971,7 @@ export default function OnboardingPage() {
                   </div>
                 </StepShell>
               )}
-            </div>
+            </FadeIn>
           </div>
         </div>
       </div>
