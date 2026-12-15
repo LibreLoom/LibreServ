@@ -154,7 +154,7 @@ export function useAnimatedHeight(enabled = true) {
         outer,
         { height: { from, to, velocity } },
         M3_SPRING.spatialDefault,
-        { minValue: 0, bounce: 1 },
+        { minValue: 0, bounce: 2 },
       );
       if (!controller) return;
       animationRef.current = controller;
