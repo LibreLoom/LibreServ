@@ -189,12 +189,12 @@ function stubWithConnectLink(link, opts = {}) {
   return fetchMock;
 }
 
-/** The dashboard notice for a Luna that Connect managed but no longer links. */
+/** The Needs you row for a Luna that Connect managed but no longer links. */
+const CONNECT_PAUSED = "Cloud backups are paused";
 const CONNECT_PAUSED_ADMIN =
-  /Cloud backups are paused because this Luna is not connected to Luna Connect\. Reconnect or remove this Luna on the Luna Connect website\./;
+  "This Luna is not connected to Luna Connect. Reconnect or remove this Luna on the Luna Connect website.";
 const CONNECT_PAUSED_MEMBER =
-  /Cloud backups are paused because this Luna is not connected to Luna Connect\. An Admin can reconnect or remove this Luna on the Luna Connect website\./;
-const CONNECT_PAUSED = /Cloud backups are paused because this Luna is not connected to Luna Connect\./;
+  "This Luna is not connected to Luna Connect. An Admin can reconnect or remove this Luna on the Luna Connect website.";
 
 /** The Recents card, found by its heading. */
 function recentsCard() {
@@ -433,37 +433,57 @@ describe("DashboardPage", () => {
       expect(screen.queryByText(CONNECT_PAUSED)).not.toBeInTheDocument();
     }
 
-    it("says cloud backups are paused when Connect unbound this Luna", async () => {
+    it("shows cloud backups paused as a Needs you row when Connect unbound this Luna", async () => {
       stubWithConnectLink({ active: false, managed: true, state: "unbound", token: true });
       renderDashboard();
-      expect(await screen.findByText(CONNECT_PAUSED_ADMIN)).toBeInTheDocument();
+      const zone = await screen.findByRole("region", { name: "Needs you" });
+      const row = within(zone).getByRole("listitem");
+      expect(row).toHaveAttribute("data-tone", "warning");
+      expect(row.querySelector("svg")).toHaveClass("text-warning");
+      expect(within(row).getByText(CONNECT_PAUSED)).toBeInTheDocument();
+      expect(within(row).getByText(CONNECT_PAUSED_ADMIN)).toBeInTheDocument();
+      expect(within(row).getByRole("link", { name: "Open Luna Connect" })).toHaveAttribute(
+        "href",
+        "https://connect.luna.libreloom.org",
+      );
     });
 
-    it("says cloud backups are paused when Connect revoked this Luna", async () => {
+    it("shows cloud backups paused as a Needs you row when Connect revoked this Luna", async () => {
       stubWithConnectLink({ active: false, managed: true, state: "revoked", token: true });
       renderDashboard();
-      expect(await screen.findByText(CONNECT_PAUSED_ADMIN)).toBeInTheDocument();
+      const zone = await screen.findByRole("region", { name: "Needs you" });
+      const row = within(zone).getByRole("listitem");
+      expect(within(row).getByText(CONNECT_PAUSED)).toBeInTheDocument();
+      expect(within(row).getByText(CONNECT_PAUSED_ADMIN)).toBeInTheDocument();
     });
 
-    it("tells a Member that an Admin handles reconnecting or removing this Luna", async () => {
+    it("tells a Member that an Admin handles reconnecting or removing this Luna, with no action", async () => {
       stubWithConnectLink(
         { active: false, managed: true, state: "unbound", token: true },
         { role: "user", username: "jamie", userId: "u2", drives: [PHOTOS_DRIVE], access: [ROOT_GRANT] },
       );
       renderDashboard();
-      expect(await screen.findByText(CONNECT_PAUSED_MEMBER)).toBeInTheDocument();
-      expect(screen.queryByText(CONNECT_PAUSED_ADMIN)).not.toBeInTheDocument();
+      const zone = await screen.findByRole("region", { name: "Needs you" });
+      const row = within(zone).getByRole("listitem");
+      expect(row).toHaveAttribute("data-tone", "warning");
+      expect(within(row).getByText(CONNECT_PAUSED)).toBeInTheDocument();
+      expect(within(row).getByText(CONNECT_PAUSED_MEMBER)).toBeInTheDocument();
+      expect(within(row).queryByText(CONNECT_PAUSED_ADMIN)).not.toBeInTheDocument();
+      expect(within(row).queryByRole("link", { name: "Open Luna Connect" })).not.toBeInTheDocument();
     });
 
-    it("puts that notice above the Needs you block", async () => {
+    it("keeps the paused alert inside the Needs you card, ordered ahead of No drives yet", async () => {
       stubWithConnectLink(
         { active: false, managed: true, state: "unbound", token: true },
         { drives: [] },
       );
       renderDashboard();
-      const notice = await screen.findByText(CONNECT_PAUSED);
-      const needsYou = await screen.findByRole("region", { name: "Needs you" });
-      expect(notice.compareDocumentPosition(needsYou) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const zone = await screen.findByRole("region", { name: "Needs you" });
+      await waitFor(() => expect(within(zone).getAllByRole("listitem")).toHaveLength(2));
+      const rows = within(zone).getAllByRole("listitem");
+      expect(rows[0]).toHaveTextContent(CONNECT_PAUSED);
+      expect(rows[1]).toHaveTextContent("No drives yet");
+      expect(document.querySelector('[data-slot="alert"]')).toBeNull();
     });
 
     it("shows nothing for a Luna Connect never linked", async () => {

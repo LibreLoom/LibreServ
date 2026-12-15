@@ -9,7 +9,6 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
-import Callout from "@libreloom/ui/components/common/Callout.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { dashboard as greetingMessages } from "../lib/greetings.jsx";
@@ -80,13 +79,35 @@ export default function DashboardPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
 
-  const { items, drives, initialLoading, driveList: adopted, pluggedIn, systemChecks: systemHealth, rows, phrase } = useNeedsYou();
+  const connect = useConnectStatus();
+  // A Luna that Connect managed, that still holds its device token, and that Connect no longer
+  // links: cloud backups are paused. Wait for the answer, so a slow or failed read never claims
+  // it. A pairing window and a healthy link have their own state.
+  const connectLink = useMemo(
+    () =>
+      connect.isLoading || connect.isError
+        ? null
+        : {
+            managed: connect.connectManaged,
+            device_token_set: connect.deviceTokenSet,
+            connect_active: connect.connectActive,
+            state: connect.connectState,
+          },
+    [
+      connect.isLoading,
+      connect.isError,
+      connect.connectManaged,
+      connect.deviceTokenSet,
+      connect.connectActive,
+      connect.connectState,
+    ],
+  );
+  const { items, drives, initialLoading, driveList: adopted, pluggedIn, systemChecks: systemHealth, rows, phrase } = useNeedsYou(connectLink);
   // The same queries the two header pills read, so nothing is fetched twice. Both stay off for
   // Members. The page reads them to know whether any pill will draw: the header turns an empty
   // right-hand slot into a blank card when it splits on a phone.
   const updates = useSoftwareUpdates();
   const access = useQuery(myAccessQuery(!isAdmin));
-  const connect = useConnectStatus();
   const notices = useQuery(noticesQuery);
 
   // Backup row that opened its protect sheet, and whether the recovery phrase check is open.
@@ -185,18 +206,6 @@ export default function DashboardPage() {
     grants.length === 0 &&
     albumsShared.length === 0;
 
-  // A Luna that Connect managed, that still holds its device token, and that Connect no longer
-  // links: cloud backups are paused. Wait for the answer, so a slow or failed read never flashes
-  // the notice at someone who never linked. A pairing window and a healthy link have their own
-  // state, and saying "Link it again" there would be wrong.
-  const showConnectPaused =
-    !connect.isLoading &&
-    !connect.isError &&
-    connect.connectManaged === true &&
-    connect.deviceTokenSet === true &&
-    connect.connectActive === false &&
-    (connect.connectState === "unbound" || connect.connectState === "revoked");
-
   // What the right-hand column holds. Its heading is always there when the column is: an Admin
   // with no drives and nothing new plugged in gets no column at all (the Needs you "No drives yet" row covers it).
   const hasRecents = recentItems.length > 0;
@@ -253,16 +262,6 @@ export default function DashboardPage() {
     >
       {ready && (
       <div className={cn("flex flex-col gap-8", lateClass)}>
-        {showConnectPaused && (
-          <div className={cn("px-8", lateClass)}>
-            <Callout tone="warning" surface="primary">
-              {isAdmin
-                ? "Cloud backups are paused because this Luna is not connected to Luna Connect. Reconnect or remove this Luna on the Luna Connect website."
-                : "Cloud backups are paused because this Luna is not connected to Luna Connect. An Admin can reconnect or remove this Luna on the Luna Connect website."}
-            </Callout>
-          </div>
-        )}
-
         {items.length > 0 && (
           <div className={cn("px-8", lateClass)}>
             <NeedsYouCard items={items} onAction={handleAction} />

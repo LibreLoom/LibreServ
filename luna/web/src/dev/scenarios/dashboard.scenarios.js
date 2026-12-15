@@ -175,7 +175,7 @@ export default [
       "The row says to reconnect this Luna on the Luna Connect website",
       "Its button opens the Luna Connect website, where this Luna is relinked",
       "The revoked state is explained without asking for a replacement token",
-      "A notice says cloud backups are paused because this Luna is not connected to Luna Connect",
+      "The row also says cloud backups are paused",
     ],
   },
   {
