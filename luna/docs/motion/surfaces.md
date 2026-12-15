@@ -106,7 +106,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Album grid | Sort | `useFlipList`; first load `m-late` |
 | Info panel | Open / close | `m-resize-x`, `m-panel-in` |
 | Lightbox | Open / close, page | `m-layer`, direct-manipulation swipe |
-| Selection action bar | Select mode | WAAPI with the M3 tokens |
+| Selection action bar | Select mode | WAAPI M3 Expressive spatial + effects springs |
 | Places map | Pinned still on first paint | No entrance by design |
 
 ## Shared, settings and setup

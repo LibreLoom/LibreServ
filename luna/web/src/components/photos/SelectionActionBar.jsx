@@ -19,22 +19,37 @@ import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
-import { M3_EASING, M3_TIME } from "@libreloom/ui/motion/index.js";
+import {
+  M3_SPRING,
+  cancelSpringAnimation,
+  currentSpringSnapshot,
+  startSpringAnimation,
+} from "@libreloom/ui/motion/index.js";
 
-// One sequence for both directions — the exit is this same animation played
-// in reverse via Animation.reverse(), so interrupting select mode turns the
-// bar around from wherever it is instead of restarting a separate exit tween.
-// The fade resolves early (offset 0.55) so the last stretch is a soft landing.
-const BAR_KEYFRAMES = [
-  { opacity: 0, transform: "translateY(20px) scale(0.96)" },
-  { opacity: 1, transform: "translateY(4px) scale(0.99)", offset: 0.55 },
-  { opacity: 1, transform: "none" },
-];
-// Reduced motion keeps the fade, drops the travel.
-const BAR_KEYFRAMES_REDUCED = [{ opacity: 0 }, { opacity: 1 }];
-const BAR_EASING = M3_EASING.spatialDefault;
-const BAR_DURATION_MS = M3_TIME.resize;
-const BAR_DURATION_REDUCED_MS = M3_TIME.feedback;
+// The bar rises and settles on the M3 Expressive default spatial spring; its
+// fade runs beside it on the default effects spring, which never overshoots.
+// Both directions use the same springs, so toggling select mode mid-flight
+// continues from the bar's live position and velocity instead of restarting.
+const BAR_SHOWN = { translate: 0, scale: 1, opacity: 1 };
+const BAR_HIDDEN = { translate: 20, scale: 0.96, opacity: 0 };
+const BAR_SPRING = M3_SPRING.spatialDefault;
+const BAR_FADE_SPRING = M3_SPRING.effectsDefault;
+
+/**
+ * Format sampled spring values for WAAPI keyframes. Rest values become `none`
+ * so no transform survives the settled bar.
+ *
+ * @param {number} value
+ * @param {string} property
+ */
+function formatBarSpring(value, property) {
+  const rounded = Math.round(value * 10000) / 10000;
+  if (property === "translate") {
+    return rounded === 0 ? "none" : `0 ${rounded}px`;
+  }
+  if (property === "scale") return rounded === 1 ? "none" : String(rounded);
+  return String(Math.round(value * 1000) / 1000);
+}
 
 /**
  * Floating pill of bulk actions for selected photos (Files-style chrome).
@@ -74,8 +89,8 @@ export default function SelectionActionBar({
   allFavorited = false,
   busy = false,
 }) {
-  // Stay mounted through the exit: the entrance animation object is kept and
-  // reverse()d when select mode ends; it unmounts on its reversed finish.
+  // Stay mounted through the exit: the exit runs on the same M3 Expressive
+  // springs from the bar's live state, and the bar unmounts once both settle.
   // Without WAAPI (old browsers, jsdom) there's no motion — mounted just
   // tracks `visible`.
   const canAnimate =
@@ -85,41 +100,102 @@ export default function SelectionActionBar({
   const [rendered, setRendered] = useState(visible);
   const [actionsOpen, setActionsOpen] = useState(false);
   const barRef = useRef(null);
-  const animRef = useRef(null);
+  const animRef = useRef(/** @type {{ spatial: any, opacity: any } | null} */ (null));
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   if (visible && !rendered) setRendered(true);
   const mounted = canAnimate ? rendered : visible;
 
-  // Layout effect so the 0% keyframe is applied before first paint — an
+  // Layout effect so the first spring frame is applied before first paint — an
   // ordinary effect could let the settled bar flash for a frame.
   useLayoutEffect(() => {
     if (!rendered || !canAnimate) return;
     const el = barRef.current;
     if (!el) return;
-    if (!animRef.current) {
-      const reduced = motionIsInstant();
-      const anim = el.animate(reduced ? BAR_KEYFRAMES_REDUCED : BAR_KEYFRAMES, {
-        duration: reduced ? BAR_DURATION_REDUCED_MS : BAR_DURATION_MS,
-        easing: BAR_EASING,
-        fill: "both",
-      });
-      anim.onfinish = () => {
-        if (anim.playbackRate < 0 && !visibleRef.current) {
-          animRef.current = null;
-          setRendered(false);
-        }
-      };
-      animRef.current = anim;
+
+    const active = animRef.current;
+    const spatialSnapshot = currentSpringSnapshot(active?.spatial ?? null);
+    const opacitySnapshot = currentSpringSnapshot(active?.opacity ?? null);
+    if (active) {
+      cancelSpringAnimation(active.spatial);
+      cancelSpringAnimation(active.opacity);
+      animRef.current = null;
     }
-    const anim = animRef.current;
-    if (visible !== (anim.playbackRate > 0)) anim.reverse();
+
+    const target = visible ? BAR_SHOWN : BAR_HIDDEN;
+    const fromTranslate = spatialSnapshot?.translate ?? {
+      value: BAR_HIDDEN.translate,
+      velocity: 0,
+    };
+    const fromScale = spatialSnapshot?.scale ?? {
+      value: BAR_HIDDEN.scale,
+      velocity: 0,
+    };
+    const fromOpacity = opacitySnapshot?.opacity ?? {
+      value: BAR_HIDDEN.opacity,
+      velocity: 0,
+    };
+
+    const spatial = startSpringAnimation(
+      el,
+      {
+        translate: {
+          from: fromTranslate.value,
+          to: target.translate,
+          velocity: fromTranslate.velocity,
+        },
+        scale: {
+          from: fromScale.value,
+          to: target.scale,
+          velocity: fromScale.velocity,
+        },
+      },
+      BAR_SPRING,
+      { format: formatBarSpring },
+    );
+    const opacity = startSpringAnimation(
+      el,
+      {
+        opacity: {
+          from: fromOpacity.value,
+          to: target.opacity,
+          velocity: fromOpacity.velocity,
+        },
+      },
+      BAR_FADE_SPRING,
+      { format: formatBarSpring },
+    );
+    const group = { spatial, opacity };
+    animRef.current = group;
+
+    let remaining = 0;
+    const settleOne = () => {
+      if (animRef.current !== group) return;
+      remaining -= 1;
+      if (remaining > 0) return;
+      if (!visibleRef.current) {
+        animRef.current = null;
+        setRendered(false);
+      }
+    };
+    for (const controller of [spatial, opacity]) {
+      if (!controller) continue;
+      remaining += 1;
+      const { animation } = controller;
+      animation.onfinish = settleOne;
+      animation.oncancel = settleOne;
+      animation.effect?.updateTiming?.({ fill: "both" });
+    }
   }, [rendered, visible, canAnimate]);
 
   useEffect(
     () => () => {
-      animRef.current?.cancel();
+      const active = animRef.current;
       animRef.current = null;
+      if (active) {
+        cancelSpringAnimation(active.spatial);
+        cancelSpringAnimation(active.opacity);
+      }
     },
     []
   );
