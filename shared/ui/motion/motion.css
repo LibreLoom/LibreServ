@@ -197,7 +197,8 @@
      and the pill behind the selection swells with it; the fast spatial
      spring settles both back when the tap lands. */
   .m-segment-item {
-    transition: scale var(--m3-duration-press) var(--m3-spring-spatial-fast);
+    transition: scale var(--m3-duration-press) var(--m3-spring-spatial-fast),
+      color var(--m3-duration-switch) var(--m3-spring-effects-fast);
   }
   .m-segment-item:active,
   .m-segment:has(.m-segment-item:active) .m-segment-item[aria-checked="true"] {
@@ -208,10 +209,18 @@
     scale: 1.06;
   }
 
-  /* A switch handle grows while it is held, then the spring settles it. */
+  /* A switch handle grows while it is held, then the spring settles it. The
+     track and handle colours fade over the travel's own 350ms on the non-
+     overshooting effects curve, so the colour arrives with the handle. */
+  .m-switch {
+    transition: background-color var(--m3-duration-switch) var(--m3-spring-effects-fast),
+      color var(--m3-duration-switch) var(--m3-spring-effects-fast);
+  }
   .m-switch-thumb {
     transition: translate var(--m3-duration-switch) var(--m3-spring-spatial-fast),
-      scale var(--m3-duration-press) var(--m3-spring-spatial-fast);
+      scale var(--m3-duration-press) var(--m3-spring-spatial-fast),
+      background-color var(--m3-duration-switch) var(--m3-spring-effects-fast),
+      color var(--m3-duration-switch) var(--m3-spring-effects-fast);
   }
   .m-switch:active .m-switch-thumb {
     scale: 1.18;
@@ -894,6 +903,7 @@
   .m-indicator,
   .m-indicator-fit,
   .m-segment-item,
+  .m-switch,
   .m-switch-thumb,
   .m-morph,
   .m-late,

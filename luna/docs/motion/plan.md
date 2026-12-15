@@ -131,7 +131,9 @@ that time an unmount or a Web Animation. Keep them in step.
   segments are as wide as their labels. While the hand is on a segmented
   control, its pressed segment and the pill behind the selection swell 6%
   (`m-segment` with `m-segment-item`); a switch handle grows 18% while held.
-  Fast spatial settles both back when it is let go.
+  Fast spatial settles both back when it is let go. The switch track and
+  handle colours and the segment label colours fade over the same 350ms the
+  movement takes, on fast effects so nothing overshoots.
 - `m-late`: content that arrives after the page is visible. Never first paint.
 - `m-late-down`: the same, for a bar that drops in from above.
 - `m-expand`, `m-chevron`: a grid row between 0fr and 1fr, plus a rotating
