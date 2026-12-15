@@ -1,5 +1,5 @@
 import { useRef, useLayoutEffect, useEffect } from "react";
-import { motionIsInstant } from "../lib/motionPreference.js";
+import { useMotionInstant } from "./useMotionPreference.js";
 import {
   M3_SPRING,
   cancelSpringAnimation,
@@ -62,6 +62,7 @@ export function useSmoothResize(ref, options = {}) {
   const { x: animateX = true, y: animateY = false, spring: springOption } =
     typeof options === "boolean" ? { x: options, y: false } : options;
   const spring = springOption ?? M3_SPRING.resize;
+  const instant = useMotionInstant();
 
   const prevW = useRef(null);
   const prevH = useRef(null);
@@ -78,15 +79,6 @@ export function useSmoothResize(ref, options = {}) {
   const playRaf = useRef(/** @type {number | null} */ (null));
 
   useLayoutEffect(() => {
-    if (motionIsInstant()) {
-      if (playRaf.current != null) {
-        cancelAnimationFrame(playRaf.current);
-        playRaf.current = null;
-      }
-      cancelSpringAnimation(active.current);
-      active.current = null;
-      return;
-    }
     if ((!animateX && !animateY) || !ref.current) return;
 
     const el = ref.current;
@@ -100,10 +92,15 @@ export function useSmoothResize(ref, options = {}) {
       active.current = null;
     };
 
+    // Turning animations off mid-flight stops the spring, and later size
+    // changes still pin their final dimensions — just without a glide. The
+    // pinned width cannot be left stale or a chip's check room and label clip.
+    if (instant) stopActive();
+
     const startResize = (
       /** @type {Record<string, { from: number, to: number, velocity: number }>} */ tracks,
     ) => {
-      if (Object.keys(tracks).length === 0) return;
+      if (instant || Object.keys(tracks).length === 0) return;
       if (typeof el.animate !== "function") return;
       const controller = startSpringAnimation(el, tracks, spring);
       if (!controller) return;

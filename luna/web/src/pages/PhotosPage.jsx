@@ -1,7 +1,6 @@
 /* eslint-disable react-refresh/only-export-components -- page exports helpers used by tests */
 import { startTransition, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { useReducedMotion } from "motion/react";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -70,6 +69,7 @@ import useSnapshotList from "../hooks/useSnapshotList.js";
 import { useAuth } from "../context/AuthContext";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import { useMotionInstant } from "@libreloom/ui/hooks/useMotionPreference.js";
 import { perfCancel, perfDetailed, perfStart, perfWhenImagesShown } from "../lib/perf.js";
 import { INDEXING_REFRESH_MS, indexingRefreshDelay } from "../lib/photosIndexing.js";
 import lazyWithPreload from "../lib/lazyWithPreload.js";
@@ -1704,7 +1704,7 @@ export default function PhotosPage() {
             // On Places, a drawn area swaps the map for its photos: a new page.
             || (activeSegment === "places" && placeBboxParam ? "area" : "")
           }`;
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useMotionInstant();
 
   // Where this page sits for the slide (SlidePages): detail views sit past
   // the segments, so opening one comes in from the right and Back returns

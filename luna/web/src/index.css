@@ -195,6 +195,12 @@ html.dark {
 @media (prefers-reduced-motion: reduce) {
   [data-palette-dot] { transition: none; }
 }
+html[data-motion="off"] {
+  transition: none;
+}
+html[data-motion="off"] [data-palette-dot] {
+  transition: none;
+}
 :root {
   --primary: #ffffff;
   --secondary: #000000;

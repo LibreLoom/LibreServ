@@ -995,3 +995,92 @@
     display: none;
   }
 }
+
+/* The in-app animations toggle is the same opt-out, without needing a system
+   setting. Luna writes data-motion="off" on <html> from the stored choice. */
+html[data-motion="off"] .m-state,
+html[data-motion="off"] .m-state-slow,
+html[data-motion="off"] .m-press,
+html[data-motion="off"] .m-press-row,
+html[data-motion="off"] .m-press-card,
+html[data-motion="off"] .m-press-photo,
+html[data-motion="off"] .m-indicator,
+html[data-motion="off"] .m-indicator-fit,
+html[data-motion="off"] .m-segment-item,
+html[data-motion="off"] .m-switch,
+html[data-motion="off"] .m-switch-thumb,
+html[data-motion="off"] .m-morph,
+html[data-motion="off"] .m-late,
+html[data-motion="off"] .m-late-down,
+html[data-motion="off"] .m-expand,
+html[data-motion="off"] .m-expand-margin,
+html[data-motion="off"] .m-chevron,
+html[data-motion="off"] .m-dot,
+html[data-motion="off"] .m-toast-row,
+html[data-motion="off"] .m-clamp,
+html[data-motion="off"] .m-clamp-fade,
+html[data-motion="off"] .m-slide,
+html[data-motion="off"] .m-resize-y,
+html[data-motion="off"] .m-resize-x,
+html[data-motion="off"] .m-layer,
+html[data-motion="off"] .m-media-grow,
+html[data-motion="off"] .m-progress-scale,
+html[data-motion="off"] .m-collapse-x,
+html[data-motion="off"] .m-handoff,
+html[data-motion="off"] .m-rise,
+html[data-motion="off"] .m-slow-fade,
+html[data-motion="off"] .m-position-y,
+html[data-motion="off"] .m-panel-in,
+html[data-motion="off"] .m-flex-resize,
+html[data-motion="off"] .m-fade,
+html[data-motion="off"] .m-loading-bar,
+html[data-motion="off"] .m-progress-fill,
+html[data-motion="off"] .m-tick,
+html[data-motion="off"] .m-check {
+  transition-duration: 1ms !important;
+  transition-delay: 0ms !important;
+}
+
+html[data-motion="off"] .m-dialog,
+html[data-motion="off"] .m-scrim,
+html[data-motion="off"] .m-sheet,
+html[data-motion="off"] .m-menu,
+html[data-motion="off"] .m-tooltip,
+html[data-motion="off"] .m-toast,
+html[data-motion="off"] .m-page-enter,
+html[data-motion="off"] .m-axis-x,
+html[data-motion="off"] .m-progress-bar-1,
+html[data-motion="off"] .m-progress-bar-2,
+html[data-motion="off"] .m-comet-dot,
+html[data-motion="off"] .m-swap-in,
+html[data-motion="off"] .m-swap-out,
+html[data-motion="off"] .m-swap-in-back,
+html[data-motion="off"] .m-swap-out-back,
+html[data-motion="off"] .m-spin,
+html[data-motion="off"] .m-toast-ring,
+html[data-motion="off"] .m-caret,
+html[data-motion="off"] .m-skeleton {
+  animation: none !important;
+}
+
+html[data-motion="off"] .m-dialog[data-state="closed"],
+html[data-motion="off"] .m-scrim[data-state="closed"],
+html[data-motion="off"] .m-sheet[data-state="closed"],
+html[data-motion="off"] .m-menu[data-state="closed"],
+html[data-motion="off"] .m-tooltip[data-state="closed"],
+html[data-motion="off"] .m-toast[data-state="closed"] {
+  opacity: 0 !important;
+}
+
+html[data-motion="off"] .m-comet-dot {
+  opacity: 0.35;
+}
+html[data-motion="off"] .m-comet-dot:nth-child(1),
+html[data-motion="off"] .m-comet-dot:nth-child(2),
+html[data-motion="off"] .m-comet-dot:nth-child(3) {
+  opacity: 0.9;
+}
+
+html[data-motion="off"] [data-theme-veil] {
+  display: none;
+}

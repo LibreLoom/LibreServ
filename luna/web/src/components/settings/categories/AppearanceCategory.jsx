@@ -8,6 +8,7 @@ import {
   RotateCcw,
   Check,
   Lightbulb,
+  Sparkles,
   Vibrate,
 } from "lucide-react";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
@@ -26,6 +27,8 @@ import {
   haptic,
 } from "@libreloom/ui/utils/haptics.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+import { setMotionEnabled } from "@libreloom/ui/lib/motionPreference.js";
+import { useMotionEnabled } from "@libreloom/ui/hooks/useMotionPreference.js";
 import {
   restoreDismissedTips,
   setTipsEnabled,
@@ -483,6 +486,25 @@ const ColorsCard = memo(function ColorsCard() {
   );
 });
 
+/** Animations. Live and persistent; its own subscriber for the same reason. */
+const AnimationsCard = memo(function AnimationsCard() {
+  const motionEnabled = useMotionEnabled();
+  return (
+    <SettingsCard icon={Sparkles} title="Animations" padding={false} index={2}>
+      <div className="px-4 py-4">
+        <Toggle
+          checked={motionEnabled}
+          onChange={setMotionEnabled}
+          label="Animations"
+          description="Move and fade when menus, pages, and panels change. Turn this off to keep Luna still."
+          iconOn={Check}
+          iconOff={Sparkles}
+        />
+      </div>
+    </SettingsCard>
+  );
+});
+
 /**
  * Vibration. Its own store subscription: flipping it must not rebuild the
  * palette and the theme controls (it used to re-render this whole category).
@@ -490,7 +512,7 @@ const ColorsCard = memo(function ColorsCard() {
 const HapticsCard = memo(function HapticsCard() {
   const hapticsEnabled = useHapticsEnabled();
   return (
-    <SettingsCard icon={Vibrate} title="Haptics" padding={false} index={2}>
+    <SettingsCard icon={Vibrate} title="Haptics" padding={false} index={3}>
       <div className="px-4 py-4">
         <Toggle
           checked={hapticsEnabled}
@@ -509,7 +531,7 @@ const HapticsCard = memo(function HapticsCard() {
 const TipsCard = memo(function TipsCard() {
   const tips = useTipState();
   return (
-    <SettingsCard icon={Lightbulb} title="Tips" padding={false} index={3}>
+    <SettingsCard icon={Lightbulb} title="Tips" padding={false} index={4}>
       <div className="px-4 py-4 space-y-4">
         <Toggle
           checked={tips.enabled}
@@ -540,6 +562,7 @@ export default function AppearanceCategory() {
     <div className="space-y-4" data-slot="appearance-category">
       <ThemeCard />
       <ColorsCard />
+      <AnimationsCard />
       <HapticsCard />
       <TipsCard />
     </div>

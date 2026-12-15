@@ -5,6 +5,7 @@
  * CSS recipes.
  */
 import { M3_CURVE, M3_DURATION, M3_TIME } from "@libreloom/ui/motion/index.js";
+import "../../../lib/motionRuntime.js";
 
 /** Small movement: cards, options and inline controls (fast spatial, 350ms). */
 /** @type {import("motion/react").Transition} */

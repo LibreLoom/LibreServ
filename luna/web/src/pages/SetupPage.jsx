@@ -1,7 +1,6 @@
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { useReducedMotion } from "motion/react";
 import { AlertCircle, ArrowRight, Check, ChevronLeft, Eye, EyeOff, Lock, RefreshCw, X } from "lucide-react";
 import PropTypes from "prop-types";
 import { LunaMark } from "@libreloom/ui/components/common/ProductMark.jsx";
@@ -30,6 +29,7 @@ import { useAnimatedHeight } from "@libreloom/ui/hooks/useAnimatedHeight.jsx";
 import useSetupProgress from "../hooks/useSetupProgress";
 import StepTransition from "@libreloom/ui/components/common/StepTransition.jsx";
 import { M3_TIME } from "@libreloom/ui/motion/index.js";
+import { useMotionInstant } from "@libreloom/ui/hooks/useMotionPreference.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import DotMatrixLoader from "@libreloom/ui/components/ui/DotMatrixLoader.jsx";
 import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
@@ -108,7 +108,7 @@ function SetupCard({ children, className = "", header = null, loading = false, s
   const firstKey = useRef(stepKey);
   const animateStep = stepKey !== firstKey.current;
   const [loaderGone, setLoaderGone] = useState(false);
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = useMotionInstant();
 
   // Keep the loader mounted until its fade-out has finished.
   useEffect(() => {

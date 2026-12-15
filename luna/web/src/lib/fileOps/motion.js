@@ -22,6 +22,7 @@
 // does so instantly.
 
 import { M3_CURVE, M3_TIME } from "@libreloom/ui/motion/index.js";
+import "../motionRuntime.js";
 
 /** Rows, lines, labels and controls: fast spatial (350ms). */
 /** @type {import("motion/react").Transition} */

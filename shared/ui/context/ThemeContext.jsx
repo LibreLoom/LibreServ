@@ -1,5 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
 import { createContext, useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
+import { motionIsInstant } from "../lib/motionPreference.js";
 
 export const ThemeContext = createContext(undefined);
 
@@ -164,7 +165,7 @@ function cssTime(value, fallback) {
  */
 function canFadeTheme(root) {
   if (root.hasAttribute("data-no-theme-transition")) return false;
-  return !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return !motionIsInstant();
 }
 
 export function ThemeProvider({ children }) {

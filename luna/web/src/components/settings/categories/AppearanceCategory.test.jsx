@@ -31,6 +31,7 @@ describe("AppearanceCategory", () => {
   afterEach(() => {
     localStorage.clear();
     document.documentElement.classList.remove("dark");
+    delete document.documentElement.dataset.motion;
   });
 
   it("shows System / Light / Dark segmented control", () => {
@@ -105,5 +106,32 @@ describe("AppearanceCategory", () => {
     await user.click(screen.getByRole("button", { name: /Apply Forest preset/i }));
     await user.click(screen.getByRole("radio", { name: /Separate/i }));
     expect(localStorage.getItem("theme-separate-dark")).toBe("true");
+  });
+
+  it("turns all animations off and back on", async () => {
+    const user = userEvent.setup();
+    renderAppearance();
+
+    const toggle = screen.getByRole("switch", { name: "Animations" });
+    expect(toggle).toBeChecked();
+    expect(document.documentElement.dataset.motion).toBeUndefined();
+
+    await user.click(toggle);
+
+    expect(toggle).not.toBeChecked();
+    expect(localStorage.getItem("motion-enabled")).toBe("false");
+    expect(document.documentElement.dataset.motion).toBe("off");
+
+    await user.click(toggle);
+
+    expect(toggle).toBeChecked();
+    expect(localStorage.getItem("motion-enabled")).toBe("true");
+    expect(document.documentElement.dataset.motion).toBeUndefined();
+  });
+
+  it("shows animations off when the saved setting is off", () => {
+    localStorage.setItem("motion-enabled", "false");
+    renderAppearance();
+    expect(screen.getByRole("switch", { name: "Animations" })).not.toBeChecked();
   });
 });
