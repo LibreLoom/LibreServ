@@ -149,7 +149,7 @@ export default function DeviceTokenReveal({
             {hint ? "Device token hint" : "Device token"}
           </span>
         ) : null}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-nowrap items-center gap-2">
           {hint ? (
             <span className="inline-flex max-w-full items-center break-all rounded-pill border border-border bg-muted px-2.5 py-0.5 font-mono text-sm">
               {hint}
