@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Globe2, History, KeyRound, LogOut, Plus, QrCode, Save, Shield, Smartphone, Trash2, User, UserRound, X } from "lucide-react";
+import { Check, Globe2, History, KeyRound, LogOut, Pencil, Plus, QrCode, Save, Shield, Smartphone, Trash2, User, UserRound, X } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
+import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
@@ -236,9 +237,11 @@ function ProfileCard() {
   const { addToast } = useToast();
   const [name, setName] = useState(user?.display_name || "");
   const [nameError, setNameError] = useState(null);
+  const [nameOpen, setNameOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [passwordError, setPasswordError] = useState(null);
+  const [passwordOpen, setPasswordOpen] = useState(false);
   // Asked when the new password is first entered, not when Change password is pressed.
   const breach = usePasswordBreachCheck(checkPasswordBreach);
 
@@ -253,6 +256,8 @@ function ProfileCard() {
     onSuccess: async () => {
       addToast({ type: "success", message: "Name saved." });
       setNameError(null);
+      setName(nameClean);
+      setNameOpen(false);
       await refresh?.();
     },
     onError: (err) => setNameError(apiErrorMessage(err, "Couldn't save your name. Try again.")),
@@ -279,6 +284,44 @@ function ProfileCard() {
   });
 
   const isAdmin = user?.role === "admin";
+
+  function openName() {
+    setName(user?.display_name || "");
+    setNameError(null);
+    saveName.reset();
+    setNameOpen(true);
+  }
+
+  function closeName() {
+    if (saveName.isPending) return;
+    setNameOpen(false);
+    setName(user?.display_name || "");
+    setNameError(null);
+  }
+
+  function openPassword() {
+    setCurrentPassword("");
+    setNewPassword("");
+    setPasswordError(null);
+    changePassword.reset();
+    setPasswordOpen(true);
+  }
+
+  function closePassword() {
+    if (changePassword.isPending) return;
+    setPasswordOpen(false);
+    setCurrentPassword("");
+    setNewPassword("");
+    setPasswordError(null);
+  }
+
+  /** Runs the breach check the person's machine can do, then saves. */
+  async function submitPassword() {
+    if (changePassword.isPending || breach.checkingFor(newPassword)) return;
+    if (!currentPassword || !newPassword || passwordProblem) return;
+    if ((await breach.run(newPassword)) === "breached") return;
+    changePassword.mutate();
+  }
 
   return (
     <SettingsCard icon={UserRound} title="You" index={-1}>
@@ -312,33 +355,56 @@ function ProfileCard() {
         </div>
       )}
 
-      {/* Each block is a section: title and the action that saves it sit on one
-          header row, the copy below is a short measure, and the fields read as
-          the section's body rather than a second paragraph. */}
-      <div className="mt-4 rounded-large-element surface-primary p-4">
-        <div className="flex items-center justify-between gap-3">
-          <h3 className="font-mono text-sm">Your name</h3>
-          <Button
-            variant="secondary"
-            surface="primary"
-            size="sm"
-            loading={saveName.isPending}
-            disabled={!nameClean || !nameDirty}
-            onClick={() => saveName.mutate()}
+      {/* The card only reports who you are signed in as. Changing either value
+          happens in its own dialog, so the card stays a display and a stray
+          keystroke cannot alter the account. */}
+      {user && (
+        <div className="mt-4 border-t border-primary/10">
+          <SettingsRow
+            label="Your name"
+            description="The name other people see when you share or get shared with."
+            className="px-0"
+            stack
           >
-            <Save size={ICON_SIZE.sm} aria-hidden="true" />
-            Save name
-          </Button>
+            <div className="flex items-center justify-between gap-3">
+              <InlinePill>{user.display_name || user.username}</InlinePill>
+              <Button variant="outline" size="sm" onClick={openName}>
+                <Pencil size={ICON_SIZE.sm} aria-hidden="true" />
+                Change name
+              </Button>
+            </div>
+          </SettingsRow>
+          <SettingsRow
+            label="Password"
+            description="Changing your password signs you out in every browser and app, including this one. Each app then needs a new access token."
+            className="px-0"
+            stack
+            hideDivider
+          >
+            <div className="flex justify-end">
+              <Button variant="outline" size="sm" onClick={openPassword}>
+                <KeyRound size={ICON_SIZE.sm} aria-hidden="true" />
+                Change password
+              </Button>
+            </div>
+          </SettingsRow>
         </div>
-        <p className="text-sm mt-1 max-w-prose">
-          The name other people see when you share or get shared with.
-        </p>
-        <div className="mt-3">
+      )}
+
+      <ModalCard open={nameOpen} title="Change your name" onClose={closeName}>
+        <form
+          className="space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (nameClean && nameDirty && !saveName.isPending) saveName.mutate();
+          }}
+        >
+          <p className="text-sm text-primary">
+            Other people see this name when you share or get shared with.
+          </p>
           <FormInput
             label="Name"
             name="profile-name"
-            surface="primary"
-            className="mb-0"
             value={name}
             onChange={(e) => {
               setName(e.target.value);
@@ -350,38 +416,35 @@ function ProfileCard() {
             shakeEnabled={false}
             required
           />
-        </div>
-      </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" type="button" onClick={closeName} disabled={saveName.isPending}>
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
+              Cancel
+            </Button>
+            <Button type="submit" loading={saveName.isPending} disabled={!nameClean || !nameDirty}>
+              <Save size={ICON_SIZE.sm} aria-hidden="true" />
+              Save name
+            </Button>
+          </div>
+        </form>
+      </ModalCard>
 
-      <div className="mt-3 rounded-large-element surface-primary p-4">
-        <div className="flex items-center justify-between gap-3">
-          <h3 className="font-mono text-sm">Password</h3>
-          <Button
-            variant="secondary"
-            surface="primary"
-            size="sm"
-            loading={changePassword.isPending || breach.checkingFor(newPassword)}
-            disabled={!currentPassword || !newPassword || Boolean(passwordProblem)}
-            onClick={async () => {
-              if ((await breach.run(newPassword)) === "breached") return;
-              changePassword.mutate();
-            }}
-          >
-            <KeyRound size={ICON_SIZE.sm} aria-hidden="true" />
-            Change password
-          </Button>
-        </div>
-        <p className="text-sm mt-1 max-w-prose">
-          Changing your password signs you out in every browser and app,
-          including this one. Each app then needs a new access token.
-        </p>
-        <div className="mt-3 sm:grid sm:grid-cols-2 sm:items-start sm:gap-x-3">
+      <ModalCard open={passwordOpen} title="Change your password" onClose={closePassword}>
+        <form
+          className="space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            submitPassword();
+          }}
+        >
+          <p className="text-sm text-primary">
+            You sign out everywhere, including here, then sign back in with the new password.
+          </p>
           <FormInput
             label="Current password"
             name="profile-current-password"
             type="password"
             icon="password"
-            surface="primary"
             value={currentPassword}
             onChange={(e) => {
               setCurrentPassword(e.target.value);
@@ -392,32 +455,38 @@ function ProfileCard() {
             error={passwordError}
             shakeEnabled={false}
           />
-          <div className="min-w-0">
-            <FormInput
-              label="New password"
-              name="profile-new-password"
-              type="password"
-              icon="password"
-              surface="primary"
-              value={newPassword}
-              onChange={(e) => {
-                setNewPassword(e.target.value);
-                setPasswordError(null);
-              }}
-              onBlur={() => breach.run(newPassword)}
-              autoComplete="new-password"
-              placeholder="Pick a new password"
-              error={breach.breachMessageFor(newPassword) || null}
-            />
-            {/* The meter belongs to the new password, so it reads under its own
-                field instead of across the whole card. Nothing follows it here,
-                so its own trailing gap is dropped to keep the panel's padding. */}
-            {newPassword ? (
-              <PasswordStrengthChecklist password={newPassword} surface="primary" className="mb-0" />
-            ) : null}
+          <FormInput
+            label="New password"
+            name="profile-new-password"
+            type="password"
+            icon="password"
+            value={newPassword}
+            onChange={(e) => {
+              setNewPassword(e.target.value);
+              setPasswordError(null);
+            }}
+            onBlur={() => breach.run(newPassword)}
+            autoComplete="new-password"
+            placeholder="Pick a new password"
+            error={breach.breachMessageFor(newPassword) || null}
+          />
+          {newPassword ? <PasswordStrengthChecklist password={newPassword} /> : null}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" type="button" onClick={closePassword} disabled={changePassword.isPending}>
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              loading={changePassword.isPending || breach.checkingFor(newPassword)}
+              disabled={!currentPassword || !newPassword || Boolean(passwordProblem)}
+            >
+              <KeyRound size={ICON_SIZE.sm} aria-hidden="true" />
+              Change password
+            </Button>
           </div>
-        </div>
-      </div>
+        </form>
+      </ModalCard>
     </SettingsCard>
   );
 }
