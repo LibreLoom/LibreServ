@@ -7,6 +7,7 @@ import useShakeOnError from "../../hooks/useShakeOnError";
 import { calloutShakeTrigger } from "../../utils/shake";
 import { haptic } from "../../utils/haptics";
 import { ICON_SIZE } from "../../lib/ui-tokens";
+import PathText from "./PathText.jsx";
 
 const calloutTones = cva(
   "m-state m-late border p-3",
@@ -95,7 +96,11 @@ export default function Callout({
         {Icon && <Icon size={ICON_SIZE.xl} className={cn(textClass, "shrink-0 mt-0.5")} aria-hidden="true" />}
         <div className="flex-1 min-w-0">
           {title && <p className={cn("font-mono text-sm mb-1", bodyText)}>{title}</p>}
-          {children && <div className={cn("text-sm", bodyText)}>{children}</div>}
+          {children && (
+            <div className={cn("text-sm", bodyText)}>
+              {typeof children === "string" ? <PathText text={children} /> : children}
+            </div>
+          )}
         </div>
         {action && <div className="shrink-0">{action}</div>}
         {onDismiss && (

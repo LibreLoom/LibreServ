@@ -144,6 +144,21 @@ describe("RemoteCategory", () => {
     expect(screen.getByText("Luna Connect no longer accepts this Luna's connection.")).toBeInTheDocument();
   });
 
+  it("draws a settings path in a Connect error with PathTrail", async () => {
+    answer({
+      paired: false,
+      connect_active: false,
+      device_token_set: false,
+      connect_error:
+        "This Luna's device token is not valid. Enter the device token from the quick-start guide in Settings -> About -> Advanced -> Device token.",
+    });
+    const { container } = renderPage();
+
+    expect(await screen.findByText(/This Luna's device token is not valid/)).toBeInTheDocument();
+    expect(container.querySelector('[data-slot="path-trail"]')).toBeInTheDocument();
+    expect(container.textContent).not.toContain("->");
+  });
+
   it("shows Connect errors without sending Members to an Admin-only settings page", async () => {
     mockRole = "member";
     answer({ paired: false, connect_active: false, connect_error: "Luna Connect needs attention." });

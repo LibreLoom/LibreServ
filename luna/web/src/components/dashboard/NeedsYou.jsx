@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { ArrowRight, ChevronDown, ChevronUp, Info, TriangleAlert } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
+import PathText from "@libreloom/ui/components/common/PathText.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -61,7 +62,7 @@ function Detail({ detail }) {
   return (
     <p className="text-xs">
       {typeof detail === "string"
-        ? detail
+        ? <PathText text={detail} />
         : detail.map((segment, i) =>
             typeof segment === "string" ? (
               <Fragment key={i}>{segment}</Fragment>

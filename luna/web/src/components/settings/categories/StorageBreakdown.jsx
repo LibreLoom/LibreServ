@@ -89,7 +89,7 @@ export default function StorageBreakdown({ enabled = true }) {
   const canClear = removable.length > 0;
 
   return (
-    <CollapsibleSection title="Storage details" size="xs" className="mt-1">
+    <CollapsibleSection title="Storage details" size="xs" pill className="mt-1">
       <div
         className="m-late surface-primary rounded-large-element p-4 space-y-3"
         data-slot="storage-breakdown"

@@ -8,6 +8,14 @@ describe("PageNotice", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Something went right");
   });
 
+  it("draws a server path string with PathTrail", () => {
+    const { container } = render(
+      <PageNotice variant="error">{"Open Settings -> About -> Advanced."}</PageNotice>,
+    );
+    expect(container.querySelector('[data-slot="path-trail"]')).toBeInTheDocument();
+    expect(container.textContent).not.toContain("->");
+  });
+
   it("spaces direct content blocks consistently", () => {
     render(
       <PageNotice variant="error">

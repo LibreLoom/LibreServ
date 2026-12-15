@@ -1,6 +1,7 @@
 import { cn } from "../../lib/utils";
 import PropTypes from "prop-types";
 import Card from "../cards/Card";
+import PathText from "./PathText.jsx";
 
 /**
  * @typedef {object} PageNoticeProps
@@ -40,7 +41,13 @@ export default function PageNotice({
       data-slot="page-notice"
     >
       <div className="space-y-3 text-sm" role="status">
-        {typeof children === "string" ? <p>{children}</p> : children}
+        {typeof children === "string" ? (
+          <p>
+            <PathText text={children} />
+          </p>
+        ) : (
+          children
+        )}
       </div>
     </Card>
   );

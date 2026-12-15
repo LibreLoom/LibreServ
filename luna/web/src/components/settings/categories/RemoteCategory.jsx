@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Callout from "@libreloom/ui/components/common/Callout.jsx";
 import PathTrail from "@libreloom/ui/components/common/PathTrail.jsx";
+import PathText from "@libreloom/ui/components/common/PathText.jsx";
 import CopyableValue from "@libreloom/ui/components/ui/CopyableValue.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
@@ -116,7 +117,7 @@ export default function RemoteCategory() {
                           .
                         </>
                       ) : (
-                        hardError
+                        <PathText text={hardError} />
                       )}
                     </p>
                     {isAdmin && tokenSet && connectError && !revoked ? (
