@@ -84,9 +84,10 @@ function dosTimeDate(mtime) {
  * Build the zip.
  *
  * @param {Array<{ path: string, data: Uint8Array | Blob, mtime: number }>} files
+ * @param {(doneFiles: number, totalFiles: number) => void} [onProgress]
  * @returns {Promise<Blob>} a Blob of type application/zip
  */
-export async function buildZip(files) {
+export async function buildZip(files, onProgress) {
   checkZipFits(
     files.map((file) => {
       const data = /** @type {{ size?: number, byteLength: number }} */ (/** @type {unknown} */ (file.data));
@@ -102,6 +103,8 @@ export async function buildZip(files) {
   /** @type {Uint8Array<ArrayBuffer>[]} */
   const central = [];
   let offset = 0;
+  let doneFiles = 0;
+  onProgress?.(doneFiles, files.length);
 
   for (const file of files) {
     const name = encoder.encode(file.path);
@@ -147,6 +150,8 @@ export async function buildZip(files) {
     central.push(new Uint8Array(/** @type {ArrayBuffer} */ (entry.buffer)), name);
 
     offset += header.byteLength + name.byteLength + size;
+    doneFiles += 1;
+    onProgress?.(doneFiles, files.length);
   }
 
   const centralSize = central.reduce((sum, part) => sum + part.byteLength, 0);

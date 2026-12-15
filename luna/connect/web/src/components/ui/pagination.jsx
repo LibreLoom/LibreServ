@@ -65,7 +65,7 @@ export function PaginationControls({
               onChange={(e) => onPageSizeChange(Number(e.target.value))}
               disabled={loading}
               aria-label="Items per page"
-              className="h-7 rounded-pill border border-border bg-background px-2.5 text-xs font-mono text-foreground outline-none transition-colors hover:bg-accent/30 focus-visible:border-ring"
+              className="h-7 rounded-pill border border-input bg-background px-2.5 font-mono text-xs text-foreground outline-none no-focus-outline transition-colors hover:bg-muted focus:border-ring"
             >
               {pageSizeOptions.map((opt) => (
                 <option key={opt} value={opt}>

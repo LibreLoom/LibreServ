@@ -8,6 +8,8 @@ import { Input } from "../components/ui/input.jsx";
 import { Label } from "../components/ui/label.jsx";
 import ConfirmDialog from "../components/ui/confirm-dialog.jsx";
 import { InlineError } from "../components/ui/inline-error.jsx";
+import { PageHeader } from "../components/ui/page-header.jsx";
+import { ProgressBar } from "../components/ui/progress.jsx";
 import { adminApi } from "../context/AdminAuthContext.jsx";
 
 /**
@@ -264,18 +266,20 @@ export default function AdminProvidersPage() {
 
   return (
     <AdminLayout>
-      <h2 className="font-mono text-2xl mb-2">Connections</h2>
-      <p className="text-muted-foreground mb-6 max-w-3xl">
-        Saved changes apply right away. Secrets are never shown in full again, so leave a
-        secret blank when you edit to keep the current value.
-      </p>
+      <PageHeader
+        title="Connections"
+        description="Saved changes apply right away. Secrets are never shown in full again, so leave a secret blank when you edit to keep the current value."
+      />
 
       {loading ? (
-        <p className="font-mono text-sm text-muted-foreground animate-pulse">Loading connections…</p>
+        <div className="mb-6 space-y-3 rounded-large-element border border-border bg-card p-6" role="status">
+          <p className="font-mono text-sm text-muted-foreground">Loading connections…</p>
+          <ProgressBar label="Loading connections" />
+        </div>
       ) : null}
       {error ? <InlineError className="mb-4">{error}</InlineError> : null}
 
-      <div className="space-y-8">
+      <div className="space-y-6">
         {SERVICE_ORDER.map((service) => {
           const spec = SERVICE_FIELDS[service];
           const form = forms[service];
@@ -283,70 +287,71 @@ export default function AdminProvidersPage() {
           const isEditing = editingId !== null && items.some((p) => p.id === editingId);
 
           return (
-            <section key={service}>
-              <CardHeader className="px-0">
+            <Card key={service} className="space-y-5">
+              <CardHeader className="pb-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <CardTitle>{spec.label}</CardTitle>
                   {statusBadge(service)}
                 </div>
-                <CardDescription>{spec.description}</CardDescription>
+                <CardDescription className="max-w-3xl leading-relaxed">{spec.description}</CardDescription>
               </CardHeader>
-
-              <div className="space-y-2 mb-4">
-                {items.map((p) => (
-                  <Card key={p.id} className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between animate-fade-in">
-                    <div>
-                      <p className="font-mono">{p.name}</p>
-                      <div className="flex flex-wrap gap-2 mt-1">
-                        {p.enabled ? (
-                          <Badge variant="success">enabled</Badge>
-                        ) : (
-                          <Badge variant="outline">disabled</Badge>
-                        )}
-                        {Object.entries(p.has_credentials || {}).map(([k, ok]) =>
-                          ok ? (
-                            <Badge key={k} variant="outline">
-                              {k.replaceAll("_", " ")} set
-                            </Badge>
-                          ) : null
-                        )}
-                      </div>
-                    </div>
-                    <div className="flex gap-2">
-                      <Button variant="outline" size="sm" onClick={() => startEdit(p)}>
-                        {isEditing && editingId === p.id ? "Cancel" : "Edit"}
-                      </Button>
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        loading={busy === `del-${p.id}`}
-                        onClick={() => removeProvider(p)}
+              <CardContent className="space-y-4">
+                {items.length > 0 ? (
+                  <div className="space-y-2">
+                    {items.map((p) => (
+                      <div
+                        key={p.id}
+                        className="flex animate-fade-in flex-col gap-3 rounded-large-element border border-border bg-muted px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
                       >
-                        Delete
-                      </Button>
-                    </div>
-                  </Card>
-                ))}
-                {items.length === 0 && (
-                  <Card>
-                    <p className="text-muted-foreground text-center">
-                      No saved connection. Add one below
-                      {service === "stripe" && configStatus.stripe?.configured
-                        ? " (the config file is in use until you add one here)"
-                        : ""}
-                      {service === "cloudflare" && configStatus.cloudflare?.configured
-                        ? " (the config file is in use until you add one here)"
-                        : ""}
-                      .
-                    </p>
-                  </Card>
+                        <div className="min-w-0">
+                          <p className="break-all font-mono">{p.name}</p>
+                          <div className="mt-1.5 flex flex-wrap gap-2">
+                            {p.enabled ? (
+                              <Badge variant="success">enabled</Badge>
+                            ) : (
+                              <Badge variant="outline">disabled</Badge>
+                            )}
+                            {Object.entries(p.has_credentials || {}).map(([k, ok]) =>
+                              ok ? (
+                                <Badge key={k} variant="outline">
+                                  {k.replaceAll("_", " ")} set
+                                </Badge>
+                              ) : null
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 gap-2">
+                          <Button variant="outline" size="sm" onClick={() => startEdit(p)}>
+                            {isEditing && editingId === p.id ? "Cancel" : "Edit"}
+                          </Button>
+                          <Button
+                            variant="destructive"
+                            size="sm"
+                            loading={busy === `del-${p.id}`}
+                            onClick={() => removeProvider(p)}
+                          >
+                            Delete
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    No saved connection. Add one below
+                    {service === "stripe" && configStatus.stripe?.configured
+                      ? " (the config file is in use until you add one here)"
+                      : ""}
+                    {service === "cloudflare" && configStatus.cloudflare?.configured
+                      ? " (the config file is in use until you add one here)"
+                      : ""}
+                    .
+                  </p>
                 )}
-              </div>
 
-              {(items.length === 0 || isEditing) && (
-                <Card className="animate-fade-in">
-                  <CardContent className="pt-2">
-                    <div className="grid gap-3 md:grid-cols-2">
+                {(items.length === 0 || isEditing) ? (
+                  <div className="animate-fade-in space-y-4 rounded-large-element border border-border bg-muted p-4">
+                    <div className="grid gap-4 md:grid-cols-2">
                       {spec.credentials.map((f) => (
                         <div key={f.key}>
                           <Label htmlFor={`${service}-${f.key}`}>{f.label}</Label>
@@ -377,10 +382,11 @@ export default function AdminProvidersPage() {
                         </div>
                       ))}
                     </div>
-                    {formError && <InlineError>{formError}</InlineError>}
-                    <label className="mt-4 flex items-center gap-2 font-mono text-sm">
+                    {formError ? <InlineError>{formError}</InlineError> : null}
+                    <label className="flex items-center gap-2 font-mono text-sm">
                       <input
                         type="checkbox"
+                        className="h-4 w-4 accent-primary"
                         checked={!!form.enabled}
                         onChange={(e) =>
                           setForms((prev) => ({
@@ -391,7 +397,7 @@ export default function AdminProvidersPage() {
                       />
                       Enabled
                     </label>
-                    <div className="flex gap-2 mt-4">
+                    <div className="flex flex-wrap gap-2">
                       {isEditing ? (
                         <>
                           <Button
@@ -415,10 +421,10 @@ export default function AdminProvidersPage() {
                         </Button>
                       )}
                     </div>
-                  </CardContent>
-                </Card>
-              )}
-            </section>
+                  </div>
+                ) : null}
+              </CardContent>
+            </Card>
           );
         })}
       </div>

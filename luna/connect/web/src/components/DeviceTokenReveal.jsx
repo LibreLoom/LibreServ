@@ -82,18 +82,18 @@ export default function DeviceTokenReveal({
   const label = !token && hint ? "Device token hint" : "Device token";
   const value = token || hint || "";
   return (
-    <div className={compact ? "space-y-2" : "space-y-1"} data-testid="device-token-reveal" data-audience={audience}>
-      <div className={compact ? "flex flex-wrap items-center gap-2" : "space-y-1"}>
+    <div className={compact ? "space-y-2" : "space-y-1.5"} data-testid="device-token-reveal" data-audience={audience}>
+      <div className={compact ? "flex flex-wrap items-center gap-2" : "space-y-1.5"}>
         <span className="block text-xs text-muted-foreground">{label}</span>
         {value ? (
-          <span className="inline-flex max-w-full items-center rounded-pill border border-border bg-muted px-2 py-0.5 font-mono text-sm break-all">
+          <span className="inline-flex max-w-full items-center break-all rounded-pill border border-border bg-muted px-2.5 py-0.5 font-mono text-sm">
             {value}
           </span>
         ) : null}
         {token ? (
           <>
             <Button type="button" size="sm" variant="outline" onClick={copy}>
-              {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              {copied ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
               {copied ? "Copied" : "Copy token"}
             </Button>
             <Button type="button" size="sm" variant="outline" onClick={hide}>
@@ -123,8 +123,10 @@ export default function DeviceTokenReveal({
       ) : null}
       {prompting ? (
         <form className="space-y-2" onSubmit={reveal} aria-busy={busy}>
-          <label className="block text-sm" htmlFor={passwordId}>
-            {isAccount ? "Luna Connect password" : "Staff password"}
+          <div className="space-y-1.5">
+            <label className="block text-sm" htmlFor={passwordId}>
+              {isAccount ? "Luna Connect password" : "Staff password"}
+            </label>
             <Input
               id={passwordId}
               type="password"
@@ -138,7 +140,7 @@ export default function DeviceTokenReveal({
               disabled={busy}
               autoFocus
             />
-          </label>
+          </div>
           <div className="flex flex-wrap gap-2">
             <Button type="submit" size="sm" loading={busy} disabled={!password}>
               Show token

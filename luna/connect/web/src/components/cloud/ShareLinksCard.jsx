@@ -6,6 +6,7 @@ import { Label } from "../ui/label.jsx";
 import { Chip, ROW_CLASS, RowIcon } from "./Chip.jsx";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card.jsx";
 import { InlineError } from "../ui/inline-error.jsx";
+import { ProgressBar } from "../ui/progress.jsx";
 import { createShareLink, listShareLinks, revokeShareLink, shareUrl } from "../../lib/shareLinks.js";
 import { formatWhen } from "../../lib/cloudTree.js";
 
@@ -181,7 +182,13 @@ export function ShareLinksCard({ lunaId, purgeAfter = 0 }) {
               </li>
             </ul>
             {confirmAction ? (
-              <div className="rounded-large-element border border-error/30 bg-error/10 px-4 py-4 space-y-3">
+              <div
+                className={`space-y-3 rounded-large-element border px-4 py-4 ${
+                  confirmAction === "off"
+                    ? "border-error/30 bg-error/10"
+                    : "border-warning/30 bg-warning/20"
+                }`}
+              >
                 <p className="text-sm leading-relaxed">
                   {confirmAction === "off"
                     ? "Turn off this link? Anyone using it loses access now."
@@ -221,6 +228,11 @@ export function ShareLinksCard({ lunaId, purgeAfter = 0 }) {
           <Button type="button" variant="outline" size="sm" loading={busy} onClick={makeLink}>
             Make a link
           </Button>
+        ) : !error ? (
+          <div className="space-y-2" role="status">
+            <p className="text-sm text-muted-foreground">Loading share links…</p>
+            <ProgressBar label="Loading share links" />
+          </div>
         ) : null}
 
         {error ? (

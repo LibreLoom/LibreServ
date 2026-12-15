@@ -8,6 +8,9 @@ import { Badge } from "../components/ui/badge.jsx";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card.jsx";
 import { Separator } from "../components/ui/separator.jsx";
 import { InlineError } from "../components/ui/inline-error.jsx";
+import { InlineNotice } from "../components/ui/inline-notice.jsx";
+import { PageHeader } from "../components/ui/page-header.jsx";
+import { ProgressBar } from "../components/ui/progress.jsx";
 import { BackupPricingTable } from "../components/BackupPricingTable.jsx";
 import { CheckoutButton } from "../components/CheckoutButton.jsx";
 import { UnlockCard } from "../components/cloud/UnlockCard.jsx";
@@ -208,7 +211,7 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, lunaLabel = "
 
   if (source?.billing_status === "canceling") {
     return (
-      <Card className="animate-fade-in-up" data-testid={`backups-canceling${suffix}`}>
+      <Card data-testid={`backups-canceling${suffix}`}>
         <CardHeader>
           <div className="flex flex-wrap items-center gap-2">
             <CardTitle>Payment is being turned off</CardTitle>
@@ -227,7 +230,7 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, lunaLabel = "
 
   if (purging) {
     return (
-      <Card className="animate-fade-in-up" data-testid={`backups-purging${suffix}`}>
+      <Card data-testid={`backups-purging${suffix}`}>
         <CardHeader>
           <div className="flex flex-wrap items-center gap-2">
             <CardTitle>{paymentFailed ? "Payment didn't go through" : "Payment is off"}</CardTitle>
@@ -257,7 +260,7 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, lunaLabel = "
 
   if (paymentFailed && !purging) {
     return (
-      <Card className="animate-fade-in-up" data-testid={`backups-pastdue${suffix}`}>
+      <Card data-testid={`backups-pastdue${suffix}`}>
         <CardHeader>
           <CardTitle>Payment didn&apos;t go through</CardTitle>
         </CardHeader>
@@ -274,7 +277,7 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, lunaLabel = "
 
   if (!source?.has_card) {
     return (
-      <Card className="animate-fade-in-up" data-testid={`backups-gated${suffix}`}>
+      <Card data-testid={`backups-gated${suffix}`}>
         <CardHeader>
           <CardTitle>Add a payment card</CardTitle>
         </CardHeader>
@@ -290,7 +293,7 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, lunaLabel = "
   }
 
   return (
-    <Card className="animate-fade-in-up" data-testid={`backups-open${suffix}`}>
+    <Card data-testid={`backups-open${suffix}`}>
       <CardHeader>
         <div className="flex flex-wrap items-center gap-2">
           <CardTitle>Cloud backups</CardTitle>
@@ -418,7 +421,7 @@ function GroupedBackups({ groups, focusLunaId, reloadLunas, onNotice, paired, on
   const shownFiles = backups ? (
     <div className="space-y-4">
       {shareCard}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-large-element bg-secondary px-4 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-large-element bg-secondary px-4 py-2 text-secondary-foreground">
         <span className="inline-flex items-center gap-2 text-sm">
           <LockOpen className="size-4" aria-hidden="true" />
           Unlocked in this browser
@@ -451,10 +454,10 @@ function GroupedBackups({ groups, focusLunaId, reloadLunas, onNotice, paired, on
         );
         return (
           <section key={group.key} data-testid={`backup-entry-group-${group.key}`} className="space-y-4">
-            <div>
+            <div className="space-y-1 border-b border-border pb-3">
               <h2 className="font-mono text-xl">{entryGroupTitle(group, groupIndex)}</h2>
               {entry?.hostname ? (
-                <p className="font-mono text-sm text-muted-foreground break-all">{entry.hostname}</p>
+                <p className="break-all font-mono text-sm text-muted-foreground">{entry.hostname}</p>
               ) : null}
             </div>
             {entry ? (
@@ -471,8 +474,8 @@ function GroupedBackups({ groups, focusLunaId, reloadLunas, onNotice, paired, on
               />
             ) : null}
             {groupHasBackups && showFiles ? (
-              <Card className="animate-fade-in-up" data-testid={`backups-files-${group.key}`}>
-                <CardContent className="space-y-4 pt-6">
+              <Card data-testid={`backups-files-${group.key}`}>
+                <CardContent className="space-y-4">
                   {paying ? (
                     <MonthlyCostHighlight amount={sourceForEntry.estimated_month} creditCents={sourceForEntry.credit_balance_cents} lunaLabel={entryLabel(entry)} />
                   ) : null}
@@ -526,14 +529,19 @@ export function BackupsTab({ me, lunas, paired, onRefresh, reloadLunas, error, f
         <InlineError>{error}</InlineError>
       ) : null}
       {lunas === null ? (
-        <p className="text-sm text-muted-foreground" role="status">
-          Loading your backups…
-        </p>
+        <Card data-testid="backups-loading">
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground" role="status">
+              Loading your backups…
+            </p>
+            <ProgressBar label="Loading your backups" />
+          </div>
+        </Card>
       ) : null}
       {notice ? (
-        <p className="text-sm" role="status" data-testid="backup-delete-notice">
+        <InlineNotice tone="success" data-testid="backup-delete-notice">
           {notice}
-        </p>
+        </InlineNotice>
       ) : null}
       <Card data-testid="backups-pricing">
         <CardHeader>
@@ -588,12 +596,15 @@ export default function BackupsPage() {
 
   return (
     <Layout>
-      <h1 className="font-mono text-3xl mb-2">Cloud backups</h1>
-      <p className="text-muted-foreground mb-8">A second place for your files if a drive fails or the house is gone.</p>
+      <PageHeader
+        title="Cloud backups"
+        description="A second place for your files if a drive fails or the house is gone."
+      />
       {checkout.status === "checking" && (
-        <p className="text-sm mb-6" role="status" data-testid="checkout-checking">
-          Checking your payment with Stripe…
-        </p>
+        <div className="mb-6 space-y-2 rounded-large-element border border-border bg-muted px-4 py-3" role="status" data-testid="checkout-checking">
+          <p className="text-sm">Checking your payment with Stripe…</p>
+          <ProgressBar label="Checking your payment with Stripe" />
+        </div>
       )}
       {checkout.status === "error" && (
         <InlineError className="mb-6">

@@ -3,6 +3,21 @@ import { privateUnwrap } from "@libreloom/ui/lib/cloud/cloudPrivate.js";
 import { checkZipFits, buildZip } from "./zip.js";
 import { baseName, filesUnder } from "./cloudTree.js";
 import { saveBlob } from "./download.js";
+import { emitDownloadProgress } from "./downloadProgress.js";
+
+export { subscribeDownloadProgress } from "./downloadProgress.js";
+
+/** @typedef {"reading" | "packing" | "saving"} DownloadPhase */
+/**
+ * @typedef {object} DownloadProgress
+ * @property {"file" | "folder"} kind
+ * @property {string} name
+ * @property {DownloadPhase} phase
+ * @property {number} loadedBytes
+ * @property {number} totalBytes
+ * @property {number} filesDone
+ * @property {number} filesTotal
+ */
 
 /**
  * The pack reader and dedup key for one version. A private backup reads its packs through its own
@@ -30,12 +45,32 @@ function readerFor(source, backup, version) {
  * @param {import("./cloudUnlock.js").CloudBackup} backup
  * @param {import("./cloudUnlock.js").CloudVersion} version
  * @param {{ path: string, size: number, mtime: number, chunks: Array<{ id: string, pack: string, offset: number, len: number }> }} entry
+ * @param {(progress: DownloadProgress) => void} [onProgress]
  */
-export async function downloadFile(source, backup, version, entry) {
+export async function downloadFile(source, backup, version, entry, onProgress) {
   const { reader, dedupKey } = readerFor(source, backup, version);
+  const name = baseName(entry.path);
+  const totalBytes = Math.max(0, Number(entry.size) || 0);
+  const report = (phase, loadedBytes, filesDone) => {
+    const progress = {
+      kind: /** @type {"file"} */ ("file"),
+      name,
+      phase,
+      loadedBytes,
+      totalBytes,
+      filesDone,
+      filesTotal: 1,
+    };
+    onProgress?.(progress);
+    emitDownloadProgress(progress);
+  };
+  report("reading", 0, 0);
   try {
-    const blob = await readFile(entry, reader, dedupKey);
-    saveBlob(blob, baseName(entry.path));
+    const blob = await readFile(entry, reader, dedupKey, (loaded) => {
+      report("reading", Math.min(totalBytes, Math.max(0, loaded)), 0);
+    });
+    report("saving", totalBytes, 1);
+    saveBlob(blob, name);
   } finally {
     await reader.dispose();
   }
@@ -54,13 +89,36 @@ function isSafeZipPath(path) {
  * @param {import("./cloudUnlock.js").CloudVersion} version
  * @param {Array<{ path: string, size: number, mtime: number, chunks: Array<{ id: string, pack: string, offset: number, len: number }> }>} entries
  * @param {string} folder
+ * @param {(progress: DownloadProgress) => void} [onProgress]
  */
-export async function downloadFolder(source, backup, version, entries, folder) {
+export async function downloadFolder(source, backup, version, entries, folder, onProgress) {
   const relative = (/** @type {string} */ path) => (folder ? path.slice(folder.length + 1) : path);
   const under = /** @type {typeof entries} */ (filesUnder(entries, folder)).filter((entry) =>
     isSafeZipPath(relative(entry.path)),
   );
   checkZipFits(under.map((entry) => ({ path: relative(entry.path), size: entry.size })));
+
+  const name = folder ? baseName(folder) : backup.name;
+  const totalBytes = under.reduce((sum, entry) => sum + Math.max(0, Number(entry.size) || 0), 0);
+  const filesTotal = under.length;
+  let loadedBytes = 0;
+  let filesDone = 0;
+
+  /** @param {DownloadPhase} phase @param {number} loaded @param {number} done @param {number} [totalFiles] */
+  const report = (phase, loaded, done, totalFiles = filesTotal) => {
+    const progress = {
+      kind: /** @type {"folder"} */ ("folder"),
+      name,
+      phase,
+      loadedBytes: loaded,
+      totalBytes,
+      filesDone: done,
+      filesTotal: totalFiles,
+    };
+    onProgress?.(progress);
+    emitDownloadProgress(progress);
+  };
+  report("reading", 0, 0);
 
   const { reader, dedupKey } = readerFor(source, backup, version);
   try {
@@ -69,15 +127,24 @@ export async function downloadFolder(source, backup, version, entries, folder) {
     const byPack = [...under].sort((a, b) => packOf(a).localeCompare(packOf(b)) || a.path.localeCompare(b.path));
     const dataByPath = new Map();
     for (const entry of byPack) {
-      dataByPath.set(entry.path, await readFile(entry, reader, dedupKey));
+      const entrySize = Math.max(0, Number(entry.size) || 0);
+      const data = await readFile(entry, reader, dedupKey, (fileLoaded) => {
+        const portion = Math.min(entrySize, Math.max(0, fileLoaded));
+        report("reading", loadedBytes + portion, filesDone);
+      });
+      dataByPath.set(entry.path, data);
+      loadedBytes += entrySize;
+      filesDone += 1;
+      report("reading", loadedBytes, filesDone);
     }
     const files = under.map((entry) => ({
       path: relative(entry.path),
       data: dataByPath.get(entry.path),
       mtime: entry.mtime,
     }));
-    const zip = await buildZip(files);
-    const name = folder ? baseName(folder) : backup.name;
+    report("packing", totalBytes, 0);
+    const zip = await buildZip(files, (done, total) => report("packing", totalBytes, done, total));
+    report("saving", totalBytes, filesTotal);
     saveBlob(zip, `${name}.zip`);
   } finally {
     await reader.dispose();

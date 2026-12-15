@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../co
 import { PaginationControls } from "../components/ui/pagination.jsx";
 import ConfirmDialog from "../components/ui/confirm-dialog.jsx";
 import { InlineError } from "../components/ui/inline-error.jsx";
+import { PageHeader } from "../components/ui/page-header.jsx";
 import DeviceTokenReveal from "../components/DeviceTokenReveal.jsx";
 import TokenReveal from "../components/TokenReveal.jsx";
 import { ActionTooltipGroup, Tooltip } from "../components/ui/Tooltip.jsx";
@@ -182,10 +183,10 @@ export default function AdminTokensPage() {
 
   return (
     <AdminLayout>
-      <h2 className="font-mono text-2xl mb-2">Device tokens</h2>
-      <p className="text-muted-foreground mb-8">
-        Each Luna has one device token. Create them here for factory USB sticks, retail boxes, or support.
-      </p>
+      <PageHeader
+        title="Device tokens"
+        description="Each Luna has one device token. Create them here for factory USB sticks, retail boxes, or support."
+      />
 
       <Card className="mb-6">
         <CardHeader>
@@ -345,7 +346,7 @@ export default function AdminTokensPage() {
               </Button>
             </div>
 
-            <form onSubmit={handleSearchSubmit} className="flex items-center gap-2 max-w-sm w-full sm:w-auto" role="search">
+            <form onSubmit={handleSearchSubmit} className="flex w-full max-w-sm items-center gap-2 sm:w-auto" role="search">
               <div className="relative flex-1 sm:w-72">
                 <Input
                   type="text"
@@ -386,16 +387,16 @@ export default function AdminTokensPage() {
               {rowError ? <InlineError>{rowError}</InlineError> : null}
               <div className="overflow-x-auto rounded-large-element border border-border">
                 <table className="w-full min-w-[60rem] text-sm">
-                  <thead className="bg-card border-b border-border">
+                  <thead className="border-b border-border bg-muted">
                     <tr className="text-left font-mono text-xs text-muted-foreground">
-                      <th className="px-3 py-2">Order reference</th>
-                      <th className="px-3 py-2">Device token</th>
-                      <th className="px-3 py-2 whitespace-nowrap">Kind</th>
-                      <th className="px-3 py-2 whitespace-nowrap">Status</th>
-                      <th className="px-3 py-2">Account</th>
-                      <th className="px-3 py-2">Address</th>
-                      <th className="px-3 py-2 whitespace-nowrap">Created</th>
-                      <th className="px-3 py-2">
+                      <th className="px-4 py-3">Order reference</th>
+                      <th className="px-4 py-3">Device token</th>
+                      <th className="px-4 py-3 whitespace-nowrap">Kind</th>
+                      <th className="px-4 py-3 whitespace-nowrap">Status</th>
+                      <th className="px-4 py-3">Account</th>
+                      <th className="px-4 py-3">Address</th>
+                      <th className="px-4 py-3 whitespace-nowrap">Created</th>
+                      <th className="px-4 py-3">
                         <span className="sr-only">Actions</span>
                       </th>
                     </tr>
@@ -403,15 +404,15 @@ export default function AdminTokensPage() {
                   <tbody>
                     {rows.map((r) => (
                       <Fragment key={r.id}>
-                        <tr className="border-b border-border align-middle">
-                          <td className="px-3 py-2">
+                        <tr className="border-b border-border align-middle last:border-b-0">
+                          <td className="px-4 py-3">
                             {r.order_ref ? (
                               <span className="font-mono break-all">{r.order_ref}</span>
                             ) : (
                               <span className="text-muted-foreground">Not set</span>
                             )}
                           </td>
-                          <td className="px-3 py-2 whitespace-nowrap">
+                          <td className="px-4 py-3 whitespace-nowrap">
                             <div className="flex flex-wrap items-center gap-2">
                               {r.device_token_hint ? (
                                 <span className="text-xs text-muted-foreground">Device token hint</span>
@@ -432,28 +433,28 @@ export default function AdminTokensPage() {
                               ) : null}
                             </div>
                           </td>
-                          <td className="px-3 py-2 whitespace-nowrap">
+                          <td className="px-4 py-3 whitespace-nowrap">
                             <Badge variant="outline">{kindLabel(r.kind)}</Badge>
                           </td>
-                          <td className="px-3 py-2 whitespace-nowrap">
+                          <td className="px-4 py-3 whitespace-nowrap">
                             <DeviceTokenStatusBadge status={r.status} />
                           </td>
-                          <td className="px-3 py-2 max-w-[14rem]">
+                          <td className="max-w-[14rem] px-4 py-3">
                             {r.account_email ? (
                               <span className="font-mono break-all">{r.account_email}</span>
                             ) : (
                               <span className="text-muted-foreground">Not set</span>
                             )}
                           </td>
-                          <td className="px-3 py-2 max-w-[14rem]">
+                          <td className="max-w-[14rem] px-4 py-3">
                             {r.device_hostname ? (
                               <span className="font-mono break-all">{r.device_hostname}</span>
                             ) : (
                               <span className="text-muted-foreground">Not set</span>
                             )}
                           </td>
-                          <td className="px-3 py-2 whitespace-nowrap">{formatWhen(r.created_at)}</td>
-                          <td className="px-3 py-2 whitespace-nowrap">
+                          <td className="whitespace-nowrap px-4 py-3">{formatWhen(r.created_at)}</td>
+                          <td className="whitespace-nowrap px-4 py-3">
                             <div className="flex items-center justify-end gap-1">
                               <ActionTooltipGroup>
                                 {r.can_revoke && (
@@ -498,8 +499,8 @@ export default function AdminTokensPage() {
                           </td>
                         </tr>
                         {expandedRow === r.id ? (
-                          <tr className="border-b border-border bg-muted/30">
-                            <td colSpan={8} className="px-3 py-3">
+                          <tr className="border-b border-border bg-muted last:border-b-0">
+                            <td colSpan={8} className="px-4 py-4">
                               <DeviceTokenReveal
                                 deviceId={r.id}
                                 hint={r.device_token_hint}

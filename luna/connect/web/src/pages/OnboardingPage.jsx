@@ -169,7 +169,6 @@ function emailOk(email) {
 
 const STRENGTH_LABEL = ["", "Weak", "Fair", "Good", "Strong"];
 const STRENGTH_COLOR = ["", "bg-error", "bg-warning", "bg-warning", "bg-success"];
-const STRENGTH_TEXT = ["", "text-error", "text-warning", "text-warning", "text-success"];
 
 /** @param {{ score: number }} props */
 function PasswordStrengthBar({ score }) {
@@ -195,10 +194,14 @@ function ReqChip({ ok, label }) {
     <span
       className={cn(
         "inline-flex items-center gap-1 font-mono text-xs motion-safe:transition-colors motion-safe:duration-200",
-        ok ? "text-success" : "text-muted-foreground",
+        ok ? "text-foreground" : "text-muted-foreground",
       )}
     >
-      {ok ? <Check className="w-3 h-3" aria-hidden="true" /> : <X className="w-3 h-3" aria-hidden="true" />}
+      {ok ? (
+        <Check className="h-3 w-3 text-success" aria-hidden="true" />
+      ) : (
+        <X className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+      )}
       {label}
     </span>
   );
@@ -212,11 +215,9 @@ function PasswordRequirements({ password }) {
   return (
     <div className="mt-1" aria-live="polite">
       <PasswordStrengthBar score={strength.score} />
-      <div className="flex items-center justify-between mt-1.5">
-        <p className={cn("text-xs font-mono", STRENGTH_TEXT[strength.score])}>
-          {STRENGTH_LABEL[strength.score]}
-        </p>
-        <p className={cn("text-xs font-mono", strength.ok ? "text-success" : "text-muted-foreground")}>
+      <div className="mt-1.5 flex items-center justify-between">
+        <p className="font-mono text-xs text-foreground">{STRENGTH_LABEL[strength.score]}</p>
+        <p className={cn("font-mono text-xs", strength.ok ? "text-foreground" : "text-muted-foreground")}>
           {strength.ok ? "✓ Acceptable" : "Not strong enough yet"}
         </p>
       </div>
@@ -1556,7 +1557,7 @@ export default function OnboardingPage() {
                 aria-invalid={Boolean(tokenShake && !isValidDeviceToken(deviceToken))}
               />
               {!diyGenerated ? (
-                <p className="mt-2 text-xs text-muted-foreground leading-relaxed">
+                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
                   Use the 20 characters from the card.
                   <InfoHint
                     className="ml-1"
@@ -1665,7 +1666,7 @@ export default function OnboardingPage() {
               maxLength={32}
               autoFocus
             />
-            <p className="text-sm font-mono text-foreground">
+            <p className="mt-2 break-all rounded-large-element border border-border bg-muted px-3 py-2 font-mono text-sm text-foreground">
               {name.trim() ? `${name.trim().toLowerCase()}.${PUBLIC_ZONE}` : `kitchen.${PUBLIC_ZONE}`}
             </p>
           </div>
@@ -1682,7 +1683,7 @@ export default function OnboardingPage() {
   };
 
   const renderBackup = () => (
-    <StepShell icon={HardDrive} title="Optional cloud backup">
+    <StepShell icon={HardDrive} title="Optional cloud backup" className="max-w-md">
       {cancelledPayment ? (
         <InlineError className="mb-6">
           That payment was not finished. Try again, or use a different card on Stripe&apos;s payment page.

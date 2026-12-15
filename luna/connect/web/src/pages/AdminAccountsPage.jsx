@@ -7,6 +7,8 @@ import { Input } from "../components/ui/input.jsx";
 import { PaginationControls } from "../components/ui/pagination.jsx";
 import ConfirmDialog from "../components/ui/confirm-dialog.jsx";
 import { InlineError } from "../components/ui/inline-error.jsx";
+import { PageHeader } from "../components/ui/page-header.jsx";
+import { Select } from "../components/ui/select.jsx";
 import DeviceTokenReveal from "../components/DeviceTokenReveal.jsx";
 import { adminApi } from "../context/AdminAuthContext.jsx";
 import { ChevronDown, ChevronUp, ExternalLink, RefreshCw, Search, Shield, Trash2, Users, Wallet, X } from "lucide-react";
@@ -135,22 +137,22 @@ function CreditSection({ accountId, accountEmail = "", credits, loadError = "", 
       <form onSubmit={submit} className="mt-4 space-y-2">
         {lunaOptions.length > 0 ? (
           <div className="max-w-xs">
-            <label htmlFor="credit-luna" className="block text-xs text-muted-foreground mb-1">Luna</label>
-            <select
+            <label htmlFor="credit-luna" className="mb-1 block text-xs text-muted-foreground">Luna</label>
+            <Select
               id="credit-luna"
               value={effectiveEntryId}
               onChange={(e) => {
                 setSelectedEntryId(e.target.value);
                 setConfirmCredit(false);
               }}
-              className="h-9 w-full rounded-pill border border-border bg-background px-3 text-sm font-mono text-foreground outline-none transition-colors hover:bg-muted focus-visible:border-ring"
+              className="h-9 text-sm"
             >
               {lunaOptions.map((option) => (
                 <option key={option.entry_id} value={option.entry_id}>
                   {option.label}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
         ) : null}
         <div className="flex flex-wrap items-end gap-2">
@@ -569,12 +571,12 @@ export default function AdminAccountsPage() {
 
   return (
     <AdminLayout>
-      <h2 className="font-mono text-2xl mb-2">Accounts</h2>
-      <p className="text-muted-foreground mb-6">
-        Customer Luna Connect accounts. Open an account to see its linked Lunas, their addresses, and their secure connections.
-      </p>
+      <PageHeader
+        title="Accounts"
+        description="Customer Luna Connect accounts. Open an account to see its linked Lunas, their addresses, and their secure connections."
+      />
 
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid items-start gap-4 md:grid-cols-2">
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -629,7 +631,7 @@ export default function AdminAccountsPage() {
                     <button
                       type="button"
                       onClick={() => setSelectedId(a.id)}
-                      className={`w-full text-left rounded-large-element border px-4 py-3 transition-colors hover:bg-accent/30 ${
+                      className={`w-full rounded-large-element border px-4 py-3 text-left transition-colors hover:bg-muted ${
                         selectedId === a.id ? "border-transparent ring-2 ring-ring" : "border-border"
                       }`}
                     >
@@ -725,10 +727,10 @@ export default function AdminAccountsPage() {
                   />
 
                   <section className="rounded-large-element border border-error/30 bg-error/10 p-4">
-                    <h3 className="font-mono text-sm mb-2 flex items-center gap-2 text-error">
-                      <Trash2 className="h-4 w-4" /> Delete account
+                    <h3 className="mb-2 flex items-center gap-2 font-mono text-sm text-foreground">
+                      <Trash2 className="h-4 w-4 text-error" aria-hidden="true" /> Delete account
                     </h3>
-                    <p className="text-sm text-muted-foreground mb-3">
+                    <p className="mb-3 text-sm text-muted-foreground">
                       This removes the account and its cloud backups.
                     </p>
                     <Button variant="destructive" loading={deleteBusy} onClick={deleteAccount}>

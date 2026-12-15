@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { KeyRound, MailCheck } from "lucide-react";
 import { api } from "../api.js";
+import { ThemeToggle } from "../components/ThemeToggle.jsx";
 import { Button } from "../components/ui/button.jsx";
 import { Input } from "../components/ui/input.jsx";
 import { Label } from "../components/ui/label.jsx";
@@ -82,7 +83,8 @@ export default function ResetPasswordPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background px-4">
+    <div className="relative flex min-h-screen items-center justify-center bg-background px-4 py-10">
+      <ThemeToggle className="absolute right-4 top-4" />
       <Card className="w-full max-w-md animate-pop-in">
         <CardHeader className="text-center">
           <CardTitle className="text-3xl">Reset your password</CardTitle>
@@ -96,7 +98,7 @@ export default function ResetPasswordPage() {
           {done ? (
             <div className="space-y-4 text-center">
               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-success/20">
-                <MailCheck className="h-7 w-7 text-success" />
+                <MailCheck className="h-7 w-7 text-success" aria-hidden="true" />
               </div>
               <p className="text-sm leading-relaxed">
                 Your password is changed, and you are signed out everywhere. Sign in with your new password.
@@ -138,12 +140,12 @@ export default function ResetPasswordPage() {
                   />
                 </div>
               </ShakeTarget>
-              {error && <InlineError>{error}</InlineError>}
+              {error ? <InlineError>{error}</InlineError> : null}
               <p className="text-xs leading-relaxed text-muted-foreground">
                 This signs this account out everywhere.
               </p>
               <Button type="submit" className="w-full" loading={loading}>
-                <KeyRound className="h-4 w-4" />
+                <KeyRound className="h-4 w-4" aria-hidden="true" />
                 Set new password
               </Button>
               <p className="text-center text-sm text-muted-foreground">
@@ -153,7 +155,7 @@ export default function ResetPasswordPage() {
           ) : sent ? (
             <div className="space-y-4 text-center">
               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-success/20">
-                <MailCheck className="h-7 w-7 text-success" />
+                <MailCheck className="h-7 w-7 text-success" aria-hidden="true" />
               </div>
               <p className="text-sm leading-relaxed">
                 If an account exists for that email, a reset link is on its way.
@@ -176,7 +178,7 @@ export default function ResetPasswordPage() {
                   autoFocus
                 />
               </div>
-              {error && <InlineError>{error}</InlineError>}
+              {error ? <InlineError>{error}</InlineError> : null}
               <Button type="submit" className="w-full" loading={loading} disabled={!emailOk(email)}>
                 Send reset link
               </Button>

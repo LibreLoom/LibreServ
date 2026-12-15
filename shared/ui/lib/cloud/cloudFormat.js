@@ -497,9 +497,10 @@ function unwrapWithAnyKey(keys) {
  * @param {{ size: number, chunks: Array<{ id: string, pack: string, len: number }> }} entry
  * @param {(idHex: string) => Promise<{ chunk: (idBytes: Uint8Array) => Uint8Array | null, release?: () => void, dispose?: () => void }>} readPack
  * @param {Uint8Array} dedupKey
+ * @param {(loadedBytes: number, totalBytes: number) => void} [onProgress]
  * @returns {Promise<Blob>}
  */
-export async function readFile(entry, readPack, dedupKey) {
+export async function readFile(entry, readPack, dedupKey, onProgress) {
 	/** @type {BlobPart[]} */
 	const parts = [];
 	let total = 0;
@@ -513,6 +514,7 @@ export async function readFile(entry, readPack, dedupKey) {
 				if (bytesToHex(chunkId(dedupKey, bytes)) !== chunk.id) throw new Error(CHANGED);
 				parts.push(new Uint8Array(bytes));
 				total += bytes.length;
+				onProgress?.(total, entry.size);
 			} finally {
 				bytes?.fill(0);
 				if (pack.release) pack.release();

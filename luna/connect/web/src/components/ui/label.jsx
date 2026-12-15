@@ -21,7 +21,7 @@ export function Label({
     <label
       ref={containerRef}
       className={cn(
-        "block text-sm leading-none mb-1.5 motion-safe:transition-colors duration-300",
+        "mb-1.5 block text-sm leading-none motion-safe:transition-colors",
         labelError ? "text-error" : "text-foreground",
         className,
       )}
