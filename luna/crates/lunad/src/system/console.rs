@@ -230,11 +230,11 @@ pub fn help_lines(snap: &ConsoleSnapshot) -> Vec<String> {
     if !snap.connect_active
         && let Some(token) = &snap.connect_token
     {
-        lines.push(format!(
-            "  Device token for Luna Connect: {}",
-            console_safe(token)
-        ));
-        lines.push("  Keep this token private.".into());
+        lines.push("  Device token for Luna Connect:".into());
+        lines.push(format!("    {}", console_safe(token)));
+        lines.push("  Use this token to pair this Luna with Luna Connect, or to finish".into());
+        lines.push("  setup from outside your home network. Keep it private: anyone who".into());
+        lines.push("  has it can do either.".into());
     }
 
     lines.push(String::new());
@@ -680,8 +680,9 @@ mod tests {
             problems: vec![],
             ..Default::default()
         });
-        assert!(text.contains("Device token for Luna Connect: 7K4M-2Q9X-R8N3-6T5W-1PZH"));
-        assert!(text.contains("Keep this token private."));
+        assert!(text.contains("Device token for Luna Connect:\n    7K4M-2Q9X-R8N3-6T5W-1PZH"));
+        assert!(text.contains("pair this Luna with Luna Connect"));
+        assert!(text.contains("Keep it private: anyone who"));
         assert!(!text.contains("Verification code"));
     }
 
