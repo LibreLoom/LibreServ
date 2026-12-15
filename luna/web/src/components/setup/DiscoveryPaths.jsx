@@ -2,6 +2,7 @@ import PropTypes from "prop-types";
 import { useQuery } from "@tanstack/react-query";
 import { getJson } from "../../lib/api";
 import { isConnectBound } from "../../lib/connectState.js";
+import Card from "@libreloom/ui/components/cards/Card.jsx";
 
 function asHttpsUrl(host) {
   const h = String(host || "").trim();
@@ -57,7 +58,7 @@ export default function DiscoveryPaths({ name = "" }) {
   })();
 
   return (
-    <div className="mt-8 w-full surface-primary rounded-large-element p-5 text-left space-y-4">
+    <Card surface="primary" className="mt-8 w-full text-left space-y-4">
       <h3 className="font-mono text-sm text-secondary tracking-tight">
         Access {label} here:
       </h3>
@@ -107,7 +108,7 @@ export default function DiscoveryPaths({ name = "" }) {
           No way to open Luna is ready right now. Wait a moment and try again.
         </p>
       ) : null}
-    </div>
+    </Card>
   );
 }
 

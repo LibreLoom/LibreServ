@@ -173,6 +173,17 @@ describe("SetupPage", () => {
     expect(screen.getByRole("button", { name: /Begin setup/i })).toBeTruthy();
   });
 
+  it("renders the wizard on the shared secondary Card without a height glide", async () => {
+    vi.stubGlobal("fetch", stubFetch());
+    renderSetup();
+    await screen.findByRole("heading", { name: "Welcome." });
+    const card = document.querySelector('[data-slot="setup-page"] [data-slot="card"][data-surface="secondary"]');
+    expect(card).toBeTruthy();
+    expect(card.className).toContain("max-w-md");
+    // Static Card: no animated-height clip wrapper that lags behind content.
+    expect(document.querySelector('[data-slot="setup-page"] [data-slot="card-clip"]')).toBeNull();
+  });
+
   it("lands on Welcome when the saved setup read never answers, instead of holding the loading card", async () => {
     const base = stubFetch();
     vi.stubGlobal("fetch", vi.fn(async (url, init) => {

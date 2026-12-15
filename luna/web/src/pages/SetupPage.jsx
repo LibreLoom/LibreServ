@@ -1,7 +1,7 @@
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { AlertCircle, ArrowRight, Check, ChevronLeft, Eye, EyeOff, Lock, RefreshCw, X } from "lucide-react";
+import { ArrowRight, Check, ChevronLeft, Eye, EyeOff, Lock, RefreshCw, X } from "lucide-react";
 import PropTypes from "prop-types";
 import { LunaMark } from "@libreloom/ui/components/common/ProductMark.jsx";
 import { STARTUP_TIMEOUT_MS, getJson, postJson, ApiError } from "../lib/api";
@@ -25,12 +25,12 @@ import {
 } from "../lib/setupTokenParam.js";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
-import { useAnimatedHeight } from "@libreloom/ui/hooks/useAnimatedHeight.jsx";
 import useSetupProgress from "../hooks/useSetupProgress";
 import StepTransition from "@libreloom/ui/components/common/StepTransition.jsx";
 import { M3_TIME } from "@libreloom/ui/motion/index.js";
 import { useMotionInstant } from "@libreloom/ui/hooks/useMotionPreference.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import Card from "@libreloom/ui/components/cards/Card.jsx";
 import DotMatrixLoader from "@libreloom/ui/components/ui/DotMatrixLoader.jsx";
 import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
@@ -38,6 +38,7 @@ import PreflightStep from "../components/setup/PreflightStep.jsx";
 import DiscoveryPaths from "../components/setup/DiscoveryPaths.jsx";
 import TextLink from "../components/ui/TextLink";
 import PasswordStrengthChecklist from "@libreloom/ui/components/common/PasswordStrengthChecklist.jsx";
+import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
@@ -76,17 +77,16 @@ SetupShell.propTypes = { children: PropTypes.node.isRequired };
 // changes, and the shared StepTransition drops the class once it ends.
 const SLIDE_MS = M3_TIME.page;
 
-// ─── Card surface (bg-secondary = inverted, high contrast) ───────────────────
-// All step content lives on this card. Text inside uses text-primary (inverted).
-// Wraps content in an animated-height container so the card resizes smoothly
-// when a step's content height changes (appearing forms, errors, the address
-// list, etc.) instead of snapping.
+// ─── Card surface (standard secondary card) ─────────────────────────────────
+// All step content lives on the shared Card (surface secondary: inverted, high
+// contrast, text-primary). It resizes with its content in real time like every
+// other card — no height glide lagging behind the content.
 //
-// The card itself does NOT fly in on mount — it stays in place and smoothly
-// resizes (useAnimatedHeight). Step-to-step transitions slide the INNER content
-// in from the right (advancing) or left (going back), keyed so it remounts and
-// the slide replays within the card bounds (overflow-hidden clips the offset).
-// Direction and key arrive as props from SetupPage.
+// The card itself does NOT fly in on mount — it stays in place. Step-to-step
+// transitions slide the INNER content in from the right (advancing) or left
+// (going back), keyed so it remounts and the slide replays within the card
+// bounds (overflow-hidden clips the offset). Direction and key arrive as props
+// from SetupPage.
 //
 // While `loading`, the card holds its (invisible) content so it is already the
 // size of the first step, and a dot-matrix wave fills it. When loading ends the
@@ -104,7 +104,6 @@ const LOADER_FADE_MS = M3_TIME.feedback;
  * }} props
  */
 function SetupCard({ children, className = "", header = null, loading = false, stepKey, direction = "right" }) {
-  const { outerRef, innerRef } = useAnimatedHeight();
   const firstKey = useRef(stepKey);
   const animateStep = stepKey !== firstKey.current;
   const [loaderGone, setLoaderGone] = useState(false);
@@ -118,12 +117,12 @@ function SetupCard({ children, className = "", header = null, loading = false, s
   }, [loading, reducedMotion]);
 
   return (
-    <div
-      ref={outerRef}
-      className="relative w-full max-w-md surface-secondary rounded-large-element overflow-hidden"
+    <Card
+      surface="secondary"
+      padding={false}
+      className="relative w-full max-w-md overflow-hidden"
     >
       <div
-        ref={innerRef}
         className={cn("px-10 py-10", loading && "invisible")}
         aria-hidden={loading || undefined}
         inert={loading || undefined}
@@ -153,7 +152,7 @@ function SetupCard({ children, className = "", header = null, loading = false, s
           </div>
         </div>
       )}
-    </div>
+    </Card>
   );
 }
 SetupCard.propTypes = {
@@ -745,18 +744,10 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
         </ShakeTarget>
 
         {fieldError && fieldError !== currentAuthField.inlineError && (
-          <div className="flex items-start gap-2.5 p-4 rounded-card border border-error/25 bg-error/10 mt-6 m-late">
-            <AlertCircle className="w-4 h-4 text-error flex-shrink-0 mt-0.5" />
-            <p className="text-sm text-primary">{fieldError}</p>
-          </div>
+          <InlineError className="mt-6">{fieldError}</InlineError>
         )}
 
-        {formError && (
-          <div className="flex items-start gap-2.5 p-4 rounded-card border border-error/25 bg-error/10 mt-6 m-late">
-            <AlertCircle className="w-4 h-4 text-error flex-shrink-0 mt-0.5" />
-            <p className="text-sm text-primary">{formError}</p>
-          </div>
-        )}
+        {formError && <InlineError className="mt-6">{formError}</InlineError>}
 
         <div className="flex items-center gap-3 mt-8">
           {authSubStep > 0 && (
@@ -858,12 +849,7 @@ function NameStep({ initialName, onFinish }) {
           </div>
 
           {/* Inline error */}
-          {error && (
-            <div className="flex items-start gap-2.5 p-4 rounded-card border border-error/25 bg-error/10 m-late">
-              <AlertCircle className="w-4 h-4 text-error flex-shrink-0 mt-0.5" />
-              <p className="text-sm text-primary">{error}</p>
-            </div>
-          )}
+          {error && <InlineError>{error}</InlineError>}
 
           {/* Submit */}
           <div className="pt-2">
@@ -1209,9 +1195,9 @@ export default function SetupPage() {
 
   // One persistent shell for the whole wizard. Because the SetupShell +
   // SetupCard (and thus the dot row in the header) survive step changes, the
-  // active dot's width smoothly transitions (m-dot) and the card
-  // resizes smoothly (useAnimatedHeight) as you move between steps — only the
-  // inner content remounts and slides. Each step is content-only for this.
+  // active dot's width smoothly transitions (m-dot) and the card resizes with
+  // its content as you move between steps — only the inner content remounts
+  // and slides. Each step is content-only for this.
   return (
     <SetupShell>
       <SetupCard
@@ -1220,12 +1206,7 @@ export default function SetupPage() {
         stepKey={shownStep}
         direction={transition.direction}
       >
-        {saveError && (
-          <div className="mb-6 flex items-start gap-2.5 p-4 rounded-card border border-error/25 bg-error/10">
-            <AlertCircle className="w-4 h-4 text-error flex-shrink-0 mt-0.5" />
-            <p className="text-sm text-primary">{saveError}</p>
-          </div>
-        )}
+        {saveError && <InlineError className="mb-6">{saveError}</InlineError>}
         {renderedStep}
       </SetupCard>
     </SetupShell>
