@@ -535,7 +535,7 @@ describe("OnboardingPage DIY verify", () => {
   it("labels the official progress steps", () => {
     mount("/onboarding?step=domain");
     const progress = screen.getByRole("list", { name: /Setup progress/i });
-    for (const label of ["Welcome", "Account", "Token", "Name", "Backup", "Done"]) {
+    for (const label of ["Welcome", "Account", "Token", "Name", "Backup", "Link", "Done"]) {
       expect(within(progress).getByText(label)).toBeTruthy();
     }
   });
@@ -543,7 +543,7 @@ describe("OnboardingPage DIY verify", () => {
   it("labels the DIY progress steps", () => {
     mount("/diyonboarding?step=domain");
     const progress = screen.getByRole("list", { name: /Setup progress/i });
-    for (const label of ["Account", "Card", "Token", "Name", "Backup", "Done"]) {
+    for (const label of ["Account", "Card", "Token", "Name", "Backup", "Link", "Done"]) {
       expect(within(progress).getByText(label)).toBeTruthy();
     }
   });
@@ -1042,11 +1042,13 @@ describe("OnboardingPage finish flow", () => {
     ).toBeNull();
     expect(screen.queryByText(/after 10 minutes, something is wrong/i)).toBeNull();
 
-    // Still finishing Backup, so Done must not be the current dot yet.
+    // The three loading states live on the Link step, not Backup or Done.
     const progress = screen.getByRole("list", { name: /Setup progress/i });
     const backupItem = within(progress).getByText("Backup").closest("[role='listitem']");
+    const linkItem = within(progress).getByText("Link").closest("[role='listitem']");
     const doneItem = within(progress).getByText("Done").closest("[role='listitem']");
-    expect(backupItem.querySelector('[aria-current="step"]')).toBeTruthy();
+    expect(backupItem.querySelector('[aria-current="step"]')).toBeNull();
+    expect(linkItem.querySelector('[aria-current="step"]')).toBeTruthy();
     expect(doneItem.querySelector('[aria-current="step"]')).toBeNull();
   });
 

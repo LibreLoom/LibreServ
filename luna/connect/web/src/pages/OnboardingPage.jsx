@@ -64,6 +64,7 @@ const OFFICIAL_STEPS = [
   { id: "code", label: "Token" },
   { id: "domain", label: "Name" },
   { id: "backup", label: "Backup" },
+  { id: "link", label: "Link" },
   { id: "done", label: "Done" },
 ];
 
@@ -73,6 +74,7 @@ const DIY_STEPS = [
   { id: "diy-code", label: "Token" },
   { id: "domain", label: "Name" },
   { id: "backup", label: "Backup" },
+  { id: "link", label: "Link" },
   { id: "done", label: "Done" },
 ];
 
@@ -240,7 +242,8 @@ function progressIndex(stepId, path) {
   const steps = path === "diy" ? DIY_STEPS : OFFICIAL_STEPS;
   const firstStep = path === "diy" ? "account" : "welcome";
   // Each rendered step maps to exactly one bar step. Verify sits inside
-  // Account, and plug-in is still finishing Backup, so Done never lights early.
+  // Account, and all three plug-in states share the Link step, so Done never
+  // lights early.
   const mapped = {
     welcome: "welcome",
     account: "account",
@@ -251,7 +254,7 @@ function progressIndex(stepId, path) {
     bind: path === "diy" ? "diy-code" : "code",
     domain: "domain",
     backup: "backup",
-    "plug-in": "backup",
+    "plug-in": "link",
     done: "done",
   }[stepId] || firstStep;
   const idx = steps.findIndex((s) => s.id === mapped);
