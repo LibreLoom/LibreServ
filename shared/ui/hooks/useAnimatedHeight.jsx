@@ -29,6 +29,30 @@ export function heightDurationMs(distance) {
   return Math.round(Math.min(HEIGHT_MAX_MS, Math.max(HEIGHT_MIN_MS, 120 + Math.abs(distance) * 0.5)));
 }
 
+/** One window resize listener shared by all active height-animated hooks. */
+const resizeSubscribers = new Set();
+let resizeListenerBound = false;
+
+function onSharedWindowResize() {
+  for (const subscriber of resizeSubscribers) subscriber();
+}
+
+/** @param {() => void} subscriber */
+function subscribeWindowResize(subscriber) {
+  resizeSubscribers.add(subscriber);
+  if (!resizeListenerBound) {
+    window.addEventListener("resize", onSharedWindowResize);
+    resizeListenerBound = true;
+  }
+  return () => {
+    resizeSubscribers.delete(subscriber);
+    if (resizeSubscribers.size === 0 && resizeListenerBound) {
+      window.removeEventListener("resize", onSharedWindowResize);
+      resizeListenerBound = false;
+    }
+  };
+}
+
 /**
  * Used CSS max-height in px, or null when missing / unusable.
  * `parseFloat("100%")` is 100 — that falsely capped modals at 100px when
@@ -101,6 +125,8 @@ export function useAnimatedHeight(enabled = true) {
 
     /** @type {HTMLElement | null} */
     let outerAtBind = null;
+    /** @type {(() => void) | null} */
+    let unsubscribeResize = null;
 
     const stopAnimation = () => {
       if (playRaf != null) {
@@ -238,7 +264,7 @@ export function useAnimatedHeight(enabled = true) {
           applyHeight();
         });
       }
-      window.addEventListener("resize", onWindowResize);
+      unsubscribeResize = subscribeWindowResize(onWindowResize);
     };
 
     bind();
@@ -247,7 +273,7 @@ export function useAnimatedHeight(enabled = true) {
       cancelled = true;
       stopAnimation();
       ro?.disconnect();
-      window.removeEventListener("resize", onWindowResize);
+      unsubscribeResize?.();
       if (resizeRaf != null) cancelAnimationFrame(resizeRaf);
       if (bindRaf) cancelAnimationFrame(bindRaf);
       if (outerAtBind) outerAtBind.style.height = "";

@@ -624,7 +624,7 @@ describe("PhotosPage", () => {
     // already appears from photoQuery.isLoading — wait for progress text.
     expect(await screen.findByText(/Found 4 photos on Family/i)).toBeInTheDocument();
     expect(screen.queryByText(/Previews stay on your drive/i)).not.toBeInTheDocument();
-    const card = screen.getByText(/Looking through your drives/i).closest("[data-slot=card-clip]");
+    const card = screen.getByText(/Looking through your drives/i).closest("[data-slot=card]");
     expect(card?.className).not.toMatch(/m-late/);
   });
 

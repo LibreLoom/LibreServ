@@ -2232,16 +2232,12 @@ export default function FileBrowser({
 
       <Card
         padding={false}
-        // The listing Card glides its height like every other card, so a
-        // folder change, a delete, an upload, or a filter does not snap the
-        // page below it. The glide must never travel the virtual spacer
-        // (235,658px for a 5,000-file folder): useAnimatedHeight refuses to
-        // glide a box over HEIGHT_GLIDE_MAX_PX at either end and pins it
-        // instead, so a virtual folder snaps and a short one glides from
-        // the same Card. Keeping `noHeightAnim` off unconditionally also
-        // keeps the Card's DOM shape fixed, so crossing VIRTUALIZE_AFTER
-        // does not remount the list through a wrapper swap.
-        className={listClassName}
+        // Cards resize with their content by default, so the listing follows
+        // folder changes, deletes, uploads, and filters immediately. A height
+        // glide would also try to travel the virtual spacer (235,658px for a
+        // 5,000-file folder). overflow-hidden keeps the first and last rows
+        // inside the rounded card corners now that the old clip wrapper is gone.
+        className={cn("overflow-hidden", listClassName)}
         aria-busy={listBusy || undefined}
         surface={surface}
       >
