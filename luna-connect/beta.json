@@ -2,11 +2,11 @@
   "format": 1,
   "unit": "luna-connect",
   "channel": "beta",
-  "version": "0.0.11",
-  "published": "2026-12-14T09:00:57Z",
-  "seq": 3,
-  "prev": "9b3b3cf87c24f960b49b59c8e29e81848f19eb902b531f072a39da6f0085b5f3",
-  "notes": "- fix(luna-connect): apply device-token UX audit and finish API rename\n- fix(luna-connect-web): keep the setup token for the tab so the link keeps it\n- fix(luna-connect-web): let the setup link carry the token on the done step\n- feat(luna-connect-web): show device token row actions as compact icons\n",
+  "version": "0.0.12",
+  "published": "2026-12-15T06:31:13Z",
+  "seq": 4,
+  "prev": "ce88789f4cb3bb1c058e396a7bee1d46c37b5ea73aeec39fd480f58a13dc0353",
+  "notes": "- chore(web): upgrade TypeScript to 7.0.2\n- perf(luna): decrypt cloud backups on hardware, off the main thread\n- fix(luna-connect-web): unify layout and add backup progress\n",
   "parts": [
     {
       "name": "server",
@@ -14,9 +14,9 @@
       "arch": "amd64",
       "file": "luna-connect-server-linux-amd64",
       "size": 19021984,
-      "sha256": "2ae9b2b18d394fd1d92e1827bf47928c6775b3a71f97fd23482f3cb4cff27424",
+      "sha256": "0a309d8a62dcb9217bf0e28f37612c1be856adec5b4d37ee7874061ee0812e25",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.11/luna-connect-server-linux-amd64"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.12/luna-connect-server-linux-amd64"
       ]
     },
     {
@@ -24,10 +24,10 @@
       "os": "any",
       "arch": "any",
       "file": "luna-connect-web.tar.gz",
-      "size": 1591741,
-      "sha256": "7f08ebbe008e1d57c06080140b634a54999bbe4e152f22d4ecde33075400ea55",
+      "size": 1620385,
+      "sha256": "81f7f7991dc84d732df9158758f44b9d0f50e3e18619471623e1bc87e9476afb",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.11/luna-connect-web.tar.gz"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.12/luna-connect-web.tar.gz"
       ]
     }
   ]
