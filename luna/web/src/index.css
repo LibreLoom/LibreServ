@@ -386,6 +386,31 @@ textarea::placeholder {
 }
 
 
+/* Luna Leaflet maps — matched monochrome tiles and Simplex Mono chrome */
+.luna-map.leaflet-container {
+  background: var(--color-primary);
+  font-family: var(--font-sans);
+}
+
+.luna-map .leaflet-tile-pane {
+  filter: grayscale(1) contrast(1.08) brightness(1.04);
+}
+
+html.dark .luna-map .leaflet-tile-pane {
+  filter: grayscale(1) invert(1) contrast(0.95) brightness(0.90);
+}
+
+.luna-map.leaflet-container .leaflet-control-attribution {
+  background: color-mix(in srgb, var(--color-primary) 82%, transparent);
+  color: var(--color-secondary);
+  font-family: var(--font-mono);
+  border-top-left-radius: 10px;
+}
+
+.luna-map.leaflet-container .leaflet-control-attribution a {
+  color: var(--color-secondary);
+}
+
 /* Luna Photos Places map — strip Leaflet popup chrome; card lives in React */
 .places-map .leaflet-popup-content-wrapper,
 .places-map .leaflet-popup-content {
