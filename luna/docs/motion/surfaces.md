@@ -128,8 +128,8 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | System checks / storage / licenses | Loading to result | `m-skeleton`, `m-late` |
 | System updates | Status, action block, error | `m-late` |
 | Preflight steps | Results, issues, actions | `m-late` |
-| Setup card | Step change, height, loader | `m-axis-x`, measured height, `m-fade` |
-| Recovery wizard | Selector changes | `Callout` and `InlineError` late; outer card height |
+| Setup card | Step change, loader | `m-axis-x`, `m-fade`; the shared static `Card` sizes with its content in real time |
+| Recovery wizard | Selector changes | `Callout` and `InlineError` late; outer `Card` sizes in real time |
 | Public share | Loading to album / files, locked card | `m-late`, `Card late` |
 | NotFound results | Search resolves | `m-late` on the list/result blocks |
 
@@ -138,14 +138,14 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Primitive | Motion |
 | --- | --- |
 | `Button` | Press scale, spring width resize, spinner/label crossfade |
-| `Card` | Measured spring height, optional `m-late` |
+| `Card` | Static, content-sized by default; opt-in measured spring height with `noHeightAnim={false}`; optional `m-late` |
 | `PageNotice`, `EmptyState`, `Callout`, `InlineError` | `m-late` |
 | `Table` | Row press, `useFlipList` reorder |
 | `Toggle`, `SegmentedControl`, `AnimatedCheckbox` | Switch spring, `m-indicator`, `m-check` |
 | `CollapsibleSection`, `SlideCollapse` | `useSpringExpand` measured height, `m-slide` |
 | `Spinner`, `LinearProgress`, `LoadingBar` | `m-comet`, `m-progress-*`, `m-loading-bar` |
 | `RollingNumber` | `m-indicator` odometer |
-| `SettingsSidebar`, `SettingsSearch`, `SettingsCard` | `useFlipList`, `m-late`, height glide |
+| `SettingsSidebar`, `SettingsSearch`, `SettingsCard` | `useFlipList`, `m-late` |
 
 ## What is intentionally instant
 
