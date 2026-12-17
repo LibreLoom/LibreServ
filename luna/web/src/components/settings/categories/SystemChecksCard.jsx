@@ -90,12 +90,12 @@ export default function SystemChecksCard({ index = 1 }) {
             return (
               <li
                 key={name}
-                className="flex items-start justify-between gap-3 py-2 border-b border-primary/10 last:border-0"
+                className="flex items-start gap-2.5 py-2 border-b border-primary/10 last:border-0"
               >
-                <div className="flex items-start gap-2.5 min-w-0">
-                  <CheckStatusIcon status={check.status} size="sm" className="mt-0.5" />
-                  <div className="min-w-0">
-                    <div className="text-sm text-primary">
+                <CheckStatusIcon status={check.status} size="sm" className="mt-0.5" />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="text-sm text-primary min-w-0">
                       {displayLabel(name, check)}
                       {SYSTEM_DISK_CHECKS.has(name) && (
                         <>
@@ -104,14 +104,14 @@ export default function SystemChecksCard({ index = 1 }) {
                         </>
                       )}
                     </div>
-                    {check.message && (
-                      <div className="text-xs text-primary break-words">{check.message}</div>
-                    )}
-                    {name === "disk_space" && <StorageBreakdown />}
-                    {check.more && <CheckMore text={check.more} />}
+                    <CheckStatusTag status={check.status} />
                   </div>
+                  {check.message && (
+                    <div className="text-xs text-primary break-words">{check.message}</div>
+                  )}
+                  {name === "disk_space" && <StorageBreakdown />}
+                  {check.more && <CheckMore text={check.more} />}
                 </div>
-                <CheckStatusTag status={check.status} />
               </li>
             );
           })}
