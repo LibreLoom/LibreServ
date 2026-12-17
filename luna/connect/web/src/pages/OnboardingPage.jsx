@@ -1043,9 +1043,13 @@ export default function OnboardingPage() {
           }
           setDeviceId(status.device_id);
           if (status.entry_id) setEntryId(status.entry_id);
-          setPairingPhase("bound");
+          // Keep the phase at waiting until the account refresh settles: moving
+          // the phase first tears down this effect and would skip the step change.
           await refresh().catch(() => {});
-          if (!cancelled) goTo("domain");
+          if (!cancelled) {
+            setPairingPhase("bound");
+            goTo("domain");
+          }
           return;
         }
         if (status.status === "expired") {
