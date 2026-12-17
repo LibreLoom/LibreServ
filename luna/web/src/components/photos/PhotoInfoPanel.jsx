@@ -155,7 +155,7 @@ PhotoLocationMap.propTypes = {
   onSelectPhoto: PropTypes.func,
 };
 
-function PhotoInfoBodyView({ photo, photos, onSelectPhoto, showMap = true }) {
+function PhotoInfoBodyView({ photo, photos, onSelectPhoto, showMap = true, showOpenFolder = true }) {
   const hasCoords = Number.isFinite(photo.lat) && Number.isFinite(photo.lon);
   const folder = (photo.path || "").split("/").slice(0, -1).join("/");
   const camera = [photo.camera_make, photo.camera_model].filter(Boolean).join(" ");
@@ -278,13 +278,17 @@ function PhotoInfoBodyView({ photo, photos, onSelectPhoto, showMap = true }) {
                 Folder
               </dt>
               <dd className="min-w-0">
-                <Link
-                  to={folderHref(photo.drive_id, folder)}
-                  className="block truncate"
-                  onClick={() => haptic("selection")}
-                >
+                {showOpenFolder ? (
+                  <Link
+                    to={folderHref(photo.drive_id, folder)}
+                    className="block truncate"
+                    onClick={() => haptic("selection")}
+                  >
+                    <InlinePill className="truncate">{folder || "/"}</InlinePill>
+                  </Link>
+                ) : (
                   <InlinePill className="truncate">{folder || "/"}</InlinePill>
-                </Link>
+                )}
               </dd>
             </>
           )}
@@ -299,6 +303,7 @@ PhotoInfoBodyView.propTypes = {
   photos: PropTypes.arrayOf(PropTypes.object),
   onSelectPhoto: PropTypes.func,
   showMap: PropTypes.bool,
+  showOpenFolder: PropTypes.bool,
 };
 
 /** Memoized body: with the panel closed, PhotoInfoPanel hands it the last photo
@@ -316,9 +321,10 @@ const PhotoInfoBody = memo(PhotoInfoBodyView);
  *   onClose: () => void,
  *   photos?: object[],
  *   onSelectPhoto?: (photo: object) => void,
+ *   showOpenFolder?: boolean,
  * }} props
  */
-export default function PhotoInfoPanel({ photo, open, onClose, photos, onSelectPhoto }) {
+export default function PhotoInfoPanel({ photo, open, onClose, photos, onSelectPhoto, showOpenFolder = true }) {
   const isDesktop = useIsDesktop();
   // The map is the expensive part of this panel. Mount it after the width
   // glide (never on the glide's first frame) and keep it mounted afterwards:
@@ -344,7 +350,12 @@ export default function PhotoInfoPanel({ photo, open, onClose, photos, onSelectP
         size="md"
         overlayClassName={PANEL_Z_CLASS}
       >
-        <PhotoInfoBody photo={photo} photos={photos} onSelectPhoto={onSelectPhoto} />
+        <PhotoInfoBody
+          photo={photo}
+          photos={photos}
+          onSelectPhoto={onSelectPhoto}
+          showOpenFolder={showOpenFolder}
+        />
       </ModalCard>
     );
   }
@@ -403,6 +414,7 @@ export default function PhotoInfoPanel({ photo, open, onClose, photos, onSelectP
           photos={shownPhotos}
           onSelectPhoto={onSelectPhoto}
           showMap={mapReady}
+          showOpenFolder={showOpenFolder}
         />
         </div>
       </div>
@@ -416,4 +428,5 @@ PhotoInfoPanel.propTypes = {
   onClose: PropTypes.func.isRequired,
   photos: PropTypes.arrayOf(PropTypes.object),
   onSelectPhoto: PropTypes.func,
+  showOpenFolder: PropTypes.bool,
 };

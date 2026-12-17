@@ -191,6 +191,7 @@ export function resolveDownloadSrc(photo, opts = {}) {
  *   slideshow?: boolean,
  *   onSlideshowChange?: (on: boolean) => void,
  *   favoriting?: boolean,
+ *   showOpenFolder?: boolean,
  * }} props
  */
 export default function PhotoLightbox({
@@ -212,6 +213,7 @@ export default function PhotoLightbox({
   slideshow = false,
   onSlideshowChange,
   favoriting,
+  showOpenFolder = true,
 }) {
   const resolvedIndex = useMemo(() => {
     if (photoKey) {
@@ -1498,7 +1500,7 @@ export default function PhotoLightbox({
             className="flex flex-wrap items-center justify-center gap-2 px-4 py-4"
           >
             <ActionTooltipGroup className="flex flex-wrap items-center gap-2 rounded-pill surface-secondary px-2 py-2">
-              {!guest && (
+              {!guest && onFavorite && (
                 <Tooltip
                   content={photo.favorited ? "Remove from favorites" : "Favorite"}
                   popupClassName="z-[100]"
@@ -1509,7 +1511,7 @@ export default function PhotoLightbox({
                     loading={favoriting}
                     onClick={() => {
                       haptic("selection");
-                      onFavorite?.(photo);
+                      onFavorite(photo);
                     }}
                     aria-label={photo.favorited ? "Remove from favorites" : "Favorite"}
                   >
@@ -1517,14 +1519,14 @@ export default function PhotoLightbox({
                   </Button>
                 </Tooltip>
               )}
-              {!guest && (
+              {!guest && onAlbum && (
                 <Tooltip content="Add to album" popupClassName="z-[100]">
                   <Button
                     variant="ghost"
                     size="sm"
                     onClick={() => {
                       haptic("light");
-                      onAlbum?.(photo);
+                      onAlbum(photo);
                     }}
                     aria-label="Add to album"
                   >
@@ -1546,14 +1548,14 @@ export default function PhotoLightbox({
                   Set as cover
                 </Button>
               )}
-              {!guest && (
+              {!guest && onShare && (
                 <Tooltip content="Share" popupClassName="z-[100]">
                   <Button
                     variant="ghost"
                     size="sm"
                     onClick={() => {
                       haptic("light");
-                      onShare?.(photo);
+                      onShare(photo);
                     }}
                     aria-label="Share"
                   >
@@ -1569,7 +1571,7 @@ export default function PhotoLightbox({
                   </a>
                 </Button>
               </Tooltip>
-              {!guest && photo.drive_id && (
+              {!guest && showOpenFolder && photo.drive_id && (
                 <Tooltip content="Open folder" popupClassName="z-[100]">
                   <Button variant="ghost" size="sm" asChild>
                     <Link to={folderHref(photo.drive_id, folder)} onClick={() => haptic("selection")}>
@@ -1579,14 +1581,14 @@ export default function PhotoLightbox({
                   </Button>
                 </Tooltip>
               )}
-              {!guest && (
+              {!guest && onTrash && (
                 <Tooltip content="Move to trash" popupClassName="z-[100]">
                   <Button
                     variant="ghost"
                     size="sm"
                     onClick={() => {
                       haptic("warning");
-                      onTrash?.(photo);
+                      onTrash(photo);
                     }}
                     aria-label="Move to trash"
                   >
@@ -1604,6 +1606,7 @@ export default function PhotoLightbox({
             onClose={closeInfo}
             photos={photos}
             onSelectPhoto={selectFromPanel}
+            showOpenFolder={showOpenFolder}
           />
         </Suspense>
       </div>
@@ -1631,12 +1634,14 @@ PhotoLightbox.propTypes = {
   slideshow: PropTypes.bool,
   onSlideshowChange: PropTypes.func,
   favoriting: PropTypes.bool,
+  showOpenFolder: PropTypes.bool,
 };
 
 PhotoLightbox.defaultProps = {
   favoriting: false,
   mode: "owner",
   open: true,
+  showOpenFolder: true,
   slideshow: false,
   srcFor: resolveDisplaySrc,
 };

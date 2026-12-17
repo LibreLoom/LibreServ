@@ -24,7 +24,7 @@ import { useToneColor } from "@libreloom/ui/lib/iconImage.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useFileSource } from "../../lib/fileSource.jsx";
 import { CAP, canSeeLinks } from "../../lib/access.js";
-import { openableKind, isFormFile } from "../../lib/fileKinds.js";
+import { openableKind, isFormFile, isLightboxMedia } from "../../lib/fileKinds.js";
 import FormResponseBadge from "./forms/FormResponseBadge.jsx";
 import PrivateBadge from "../private/PrivateBadge.jsx";
 import BackupNotes from "../protect/BackupNotes.jsx";
@@ -345,14 +345,15 @@ function FileRow({
   let name;
   if (rowOpens) {
     if (linkNavigation && (isDir || fileOpensViewer)) {
+      const opensLightbox = !isDir && isLightboxMedia(displayName);
       name = (
         <Link
           to={isDir ? folderHref(driveId, fullPath) : fileHref(driveId, fullPath)}
-          // The link is the only navigation for a file. Calling the open
-          // callback as well replaced the URL before the link navigated,
-          // leaving two entries and opening the viewer on modified clicks.
-          // Folder links keep their push.
-          replace={!isDir}
+          // Non-media file links replace like the hook so one Back leaves the
+          // folder. Image and video links push a lightbox entry so Back closes
+          // the photo viewer and lands back in this same folder.
+          replace={!isDir && !opensLightbox}
+          state={opensLightbox ? { lunaFileLightbox: true } : undefined}
           draggable={false}
           ref={nameRef}
           className={linkClass}

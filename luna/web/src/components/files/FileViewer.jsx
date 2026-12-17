@@ -1,15 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { Download, FileOutput, ImageOff, Maximize2, VideoOff, X } from "lucide-react";
+import { Download, FileOutput, X } from "lucide-react";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import { EditorMountedSignal } from "./EditorLoadingScreen.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
-import ImagePreviewPanel from "./ImagePreviewPanel.jsx";
 import FullscreenEditorFrame from "./FullscreenEditorFrame.jsx";
+import PhotoLightbox from "../photos/PhotoLightbox.jsx";
 import { ApiError, apiErrorMessage, postForm } from "../../lib/api.js";
 import { fileExtension, openableKind } from "../../lib/fileKinds.js";
 import { officeConversionFor } from "../../lib/officeConvert.js";
@@ -106,8 +105,10 @@ function useOverlayPresence(active) {
  * - Writable kinds (office formats, text/markdown with write permission)
  *   mount FullscreenEditorFrame immediately — the frame owns the rail,
  *   save chrome, and the unsaved-changes guard.
- * - Preview-only kinds open in the small modal; images and videos add a
- *   manual "Full view" cinema overlay.
+ * - Images and videos open directly in PhotoLightbox (the same viewer Photos
+ *   uses), keeping the user in the Files section and returning to the same
+ *   folder when closed or navigated back.
+ * - Other preview-only kinds open in the small modal.
  * - A missing EuroOffice pack is discovered inside the editor mount when
  *   the DocsAPI script fails to load — OfficeEditor then shows its
  *   missing-editor card in the same frame.
@@ -118,14 +119,31 @@ function useOverlayPresence(active) {
  *   onClose: () => void,
  *   onSaved?: () => void,
  *   onOpenPath?: (path: string) => void,
- *   onShare?: () => void,
+ *   onNavigateMedia?: (path: string) => void,
+ *   onShare?: (path?: string) => void,
+ *   onTrash?: (path: string) => void,
+ *   mediaItems?: Array<{ path: string, name: string, kind: "image"|"video", size?: number, modified?: number }>,
  *   open?: boolean,
  *   canWrite?: boolean,
  *   name?: string,
  *   initialMessageId?: number | null,
  * }} props
  */
-export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath, onShare, open = true, canWrite = true, name: nameProp = "", initialMessageId = null }) {
+export default function FileViewer({
+  driveId,
+  path,
+  onClose,
+  onSaved,
+  onOpenPath,
+  onNavigateMedia,
+  onShare,
+  onTrash,
+  mediaItems,
+  open = true,
+  canWrite = true,
+  name: nameProp = "",
+  initialMessageId = null,
+}) {
   const { addToast } = useToast();
   const source = useFileSource();
   const guest = source.guest === true;
@@ -143,6 +161,7 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
   const isMailbak = kind === "mailbak";
   const isMarkdown = kind === "markdown";
   const isTextLike = kind === "text" || isMarkdown;
+  const isMedia = kind === "image" || kind === "video";
   // Text/markdown always get the fullscreen editor; without write permission
   // it opens read-only (no save, no typing, Markdown on its Read view).
   // Office, forms, and diagrams always take the fullscreen frame — they keep
@@ -159,8 +178,7 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
   const [, setEditorPresence] = useState("");
   const [error, setError] = useState(/** @type {string|null} */ (null));
   const [converting, setConverting] = useState(false);
-  const [expanded, setExpanded] = useState(false);
-  const [mediaFailed, setMediaFailed] = useState(false);
+  const [slideshow, setSlideshow] = useState(false);
   // The email backup's own phone-menu actions (Settings, Sync now). The editor
   // registers them; the frame draws them beside Save, Share and Close.
   const [editorMenuItems, setEditorMenuItems] = useState(
@@ -175,12 +193,7 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
      * }>} */ ([]),
   );
   const previewKey = `${driveId}:${path}:${open}`;
-  const [expandedScope, setExpandedScope] = useState(previewKey);
-  const exitButtonRef = useRef(/** @type {HTMLButtonElement|null} */ (null));
-  const cinemaRef = useRef(/** @type {HTMLDivElement|null} */ (null));
-  const fullViewButtonRef = useRef(/** @type {HTMLButtonElement|null} */ (null));
-  const previewVideoRef = useRef(/** @type {HTMLVideoElement|null} */ (null));
-  const expandedFromRef = useRef(/** @type {string|null} */ (null));
+  const [resetScope, setResetScope] = useState(previewKey);
   const conversionRequest = useRef(/** @type {AbortController|null} */ (null));
   useLayoutEffect(() => () => {
     conversionRequest.current?.abort();
@@ -212,10 +225,9 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
     isMarkdown,
   });
 
-  if (expandedScope !== previewKey) {
-    setExpandedScope(previewKey);
-    setExpanded(false);
-    setMediaFailed(false);
+  if (resetScope !== previewKey) {
+    setResetScope(previewKey);
+    if (!open || !isMedia) setSlideshow(false);
     setError(null);
     setConverting(false);
     setOfficeMissing(false);
@@ -298,8 +310,6 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
     }
   }
 
-  const canFullView = kind === "image" || kind === "video";
-
   // The parent's `open` follows the URL, which lands a router transition
   // later. Dismissing here as well starts the exit fade in the click's own
   // commit instead of after that round trip. The flag is scoped to the open
@@ -329,7 +339,7 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
   // rewriting the URL, which lands a render (or more) later; without the flag
   // ModalCard's `open` stays true through the exit, its own close state resets,
   // and the dialog re-enters for one fade before the route catches up.
-  const previewOpen = open && !dismissed;
+  const previewOpen = open && !isMedia && !dismissed;
   // Start the editor's download as soon as the file opens.
   const editorKindKey = isOffice
     ? "office"
@@ -347,60 +357,47 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
   useEffect(() => {
     if (editorActive) void EDITOR_BY_KIND[editorKindKey].preload().catch(() => {});
   }, [editorActive, editorKindKey]);
-  // Fullscreen shells animate out after `open`/`expanded` drop — keep them
-  // mounted until the exit keyframes finish.
+  // Fullscreen shells animate out after `open` drops — keep them mounted
+  // until the exit keyframes finish.
   const editorOverlay = useOverlayPresence(editorActive);
-  const fullViewActive = open && expanded && canFullView;
-  const fullViewOverlay = useOverlayPresence(fullViewActive);
-  const cinemaViewRef = useRef({ driveId, path, kind, name, mediaFailed });
-  if (fullViewActive) cinemaViewRef.current = { driveId, path, kind, name, mediaFailed };
-  const cinema = cinemaViewRef.current;
-  const cinemaPresent = fullViewActive || fullViewOverlay.present;
-  useLayoutEffect(() => {
-    if (fullViewActive) {
-      expandedFromRef.current = previewKey;
-    } else if (!cinemaPresent) {
-      if (expandedFromRef.current === previewKey && open) {
-        fullViewButtonRef.current?.focus({ preventScroll: true });
-      }
-      expandedFromRef.current = null;
+
+  const lightboxPhotos = useMemo(() => {
+    if (!isMedia || !path) return [];
+    if (mediaItems && mediaItems.length > 0) {
+      const mapped = mediaItems.map((item) => ({
+        drive_id: driveId,
+        path: item.path,
+        name: item.name,
+        kind: item.kind,
+        size: item.size,
+        taken_at: item.modified || undefined,
+        date_estimated: Boolean(item.modified),
+        content: source.contentHref(driveId, item.path),
+        download: source.downloadHref(driveId, item.path),
+      }));
+      if (mapped.some((p) => p.path === path)) return mapped;
     }
-  }, [cinemaPresent, fullViewActive, open, previewKey]);
+    return [
+      {
+        drive_id: driveId,
+        path,
+        name,
+        kind,
+        content: source.contentHref(driveId, path),
+        download: source.downloadHref(driveId, path),
+      },
+    ];
+  }, [isMedia, path, mediaItems, driveId, name, kind, source]);
 
-  useEffect(() => {
-    if (!cinemaPresent) return undefined;
+  const lightboxIndex = useMemo(() => {
+    const idx = lightboxPhotos.findIndex((p) => p.path === path);
+    return idx >= 0 ? idx : 0;
+  }, [lightboxPhotos, path]);
 
-    if (fullViewActive) exitButtonRef.current?.focus({ preventScroll: true });
-
-    const handleKeyDown = (event) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-        setExpanded(false);
-      } else if (event.key === "Tab") {
-        if (!fullViewActive) {
-          event.preventDefault();
-          return;
-        }
-        const controls = cinemaRef.current?.querySelectorAll("button, a[href], video[controls]");
-        if (!controls?.length) return;
-        const first = controls[0];
-        const last = controls[controls.length - 1];
-        if (!cinemaRef.current?.contains(document.activeElement) ||
-          (event.shiftKey && document.activeElement === first) ||
-          (!event.shiftKey && document.activeElement === last && last.tagName !== "VIDEO")) {
-          event.preventDefault();
-          /** @type {HTMLElement} */ (event.shiftKey ? last : first).focus();
-        }
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown, true);
-    };
-  }, [cinemaPresent, fullViewActive]);
+  const lightboxSrcFor = useCallback(
+    (p) => p.content || source.contentHref(driveId, p.path),
+    [driveId, source],
+  );
 
   // Freeze the missing-pack swap and the editor identity while exiting —
   // the open->false reset clears officeMissing and `path` mid-animation,
@@ -541,188 +538,98 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
     );
   }
 
+  if (isMedia) {
+    if (!open || dismissed || lightboxPhotos.length === 0) return null;
+    return (
+      <PhotoLightbox
+        photos={lightboxPhotos}
+        index={lightboxIndex}
+        mode={guest ? "guest" : "owner"}
+        srcFor={lightboxSrcFor}
+        showOpenFolder={false}
+        slideshow={slideshow}
+        onSlideshowChange={lightboxPhotos.length > 1 ? setSlideshow : undefined}
+        onClose={() => {
+          setSlideshow(false);
+          handleClose();
+        }}
+        onIndexChange={(nextIndex) => {
+          const next = lightboxPhotos[nextIndex];
+          if (next && next.path !== path) {
+            (onNavigateMedia || onOpenPath)?.(next.path);
+          }
+        }}
+        onShare={onShare ? (p) => onShare(p.path) : undefined}
+        onTrash={onTrash ? (p) => onTrash(p.path) : undefined}
+      />
+    );
+  }
+
   return (
-    <>
-      <ModalCard
-        open={previewOpen}
-        title={name}
-        size="lg"
-        onClose={handleClose}
-      >
-        {({ close }) => (
-          <>
-            {error && <PageNotice variant="error" className="mb-3">{error}</PageNotice>}
+    <ModalCard
+      open={previewOpen}
+      title={name}
+      size="lg"
+      onClose={handleClose}
+    >
+      {({ close }) => (
+        <>
+          {error && <PageNotice variant="error" className="mb-3">{error}</PageNotice>}
 
-            {kind === "image" && (
-              <ImagePreviewPanel
-                key={source.contentHref(driveId, path)}
-                src={source.contentHref(driveId, path)}
-                alt={name}
+          {open && kind && !isMedia && !isTextLike && kind !== "office" && kind !== "form" && kind !== "diagram" && kind !== "whiteboard" && (
+            <Suspense fallback={<ViewerFallback />}>
+              <KindViewer
+                kind={kind}
+                driveId={driveId}
+                path={path}
+                canWrite={canWrite}
+                onSaved={onSaved}
+                onClose={onClose}
               />
-            )}
+            </Suspense>
+          )}
 
-            {kind === "video" && (
-              mediaFailed ? (
-                <PageNotice variant="error">
-                  This video can't play here. Download it to watch it on your device.
-                </PageNotice>
-              ) : (
-                <div className="rounded-large-element surface-primary p-2">
-                  <video
-                    ref={previewVideoRef}
-                    controls
-                    preload="metadata"
-                    className="w-full max-h-[65vh] rounded-large-element"
-                    src={source.contentHref(driveId, path)}
-                    onError={() => setMediaFailed(true)}
-                  />
-                </div>
-              )
-            )}
+          {!kind && (
+            <p className="text-primary text-sm">
+              Luna cannot open this kind of file yet. You can download it instead.
+            </p>
+          )}
 
-            {open && kind && kind !== "image" && kind !== "video" && !isTextLike && kind !== "office" && kind !== "form" && kind !== "diagram" && kind !== "whiteboard" && (
-              <Suspense fallback={<ViewerFallback />}>
-                <KindViewer
-                  kind={kind}
-                  driveId={driveId}
-                  path={path}
-                  canWrite={canWrite}
-                  onSaved={onSaved}
-                  onClose={onClose}
-                />
-              </Suspense>
-            )}
+          {conversion && !guest && canWrite && (
+            <p className="mt-3 text-sm text-primary">
+              To edit this file, convert it to a{" "}
+              <InlinePill>.{conversion.targetExt}</InlinePill> file.
+              {conversion.convert
+                ? ""
+                : " Convert it on another device, then upload the copy here."}
+            </p>
+          )}
 
-            {!kind && (
-              <p className="text-primary text-sm">
-                Luna cannot open this kind of file yet. You can download it instead.
-              </p>
-            )}
-
-            {conversion && !guest && canWrite && (
-              <p className="mt-3 text-sm text-primary">
-                To edit this file, convert it to a{" "}
-                <InlinePill>.{conversion.targetExt}</InlinePill> file.
-                {conversion.convert
-                  ? ""
-                  : " Convert it on another device, then upload the copy here."}
-              </p>
-            )}
-
-            <div className="mt-4 flex flex-wrap gap-3">
-              {canFullView && (
-                <Button
-                  variant="outline"
-                  surface="secondary"
-                  aria-label="Full view"
-                  ref={fullViewButtonRef}
-                  onClick={() => {
-                    haptic("light");
-                    if (previewVideoRef.current && !previewVideoRef.current.paused) {
-                      previewVideoRef.current.pause();
-                    }
-                    setExpanded(true);
-                  }}
-                >
-                  <Maximize2 size={ICON_SIZE.sm} aria-hidden="true" />
-                  Full view
-                </Button>
-              )}
-              {conversion?.convert && canWrite && !guest && (
-                <Button
-                  surface="secondary"
-                  loading={converting}
-                  onClick={() => void convertAndOpen()}
-                >
-                  <FileOutput size={ICON_SIZE.sm} aria-hidden="true" />
-                  Convert & open
-                </Button>
-              )}
-              <Button variant="outline" surface="secondary" asChild>
-                <a href={source.downloadHref(driveId, path)}>
-                  <Download size={ICON_SIZE.sm} aria-hidden="true" />
-                  Download
-                </a>
-              </Button>
-              <Button variant="outline" surface="secondary" onClick={close}>
-                <X size={ICON_SIZE.sm} aria-hidden="true" />
-                Close
-              </Button>
-            </div>
-          </>
-        )}
-      </ModalCard>
-
-      {cinemaPresent && createPortal(
-        <div
-          ref={cinemaRef}
-          role="dialog"
-          aria-modal="true"
-          aria-label={cinema.name}
-          inert={fullViewOverlay.isClosing || undefined}
-          data-slot="file-viewer-fullview"
-          /* color-scan: ignore-next-line cinema full-screen backdrop */
-          className="m-layer fixed inset-0 z-[80] flex items-center justify-center bg-black"
-          data-state={fullViewOverlay.isClosing ? "closed" : "open"}
-        >
-          <button
-            ref={exitButtonRef}
-            type="button"
-            /* color-scan: ignore-next-line cinema ghost exit button */
-            className="m-state m-press absolute top-4 right-4 md:top-6 md:right-6 z-10 flex h-10 w-10 items-center justify-center rounded-pill bg-white/10 text-white hover:bg-white/20 active:bg-white/30 focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black no-focus-outline"
-            onClick={() => {
-              haptic("light");
-              setExpanded(false);
-            }}
-            aria-label="Exit full view"
-          >
-            <X size={ICON_SIZE.xxl} aria-hidden="true" />
-          </button>
-
-          <div className="relative flex h-full w-full items-center justify-center p-2 sm:p-4 md:p-6">
-            {cinema.mediaFailed ? (
-              <div
-                role="alert"
-                className="m-late flex max-w-sm flex-col items-center gap-3 rounded-large-element surface-secondary px-8 py-6 text-center"
+          <div className="mt-4 flex flex-wrap gap-3">
+            {conversion?.convert && canWrite && !guest && (
+              <Button
+                surface="secondary"
+                loading={converting}
+                onClick={() => void convertAndOpen()}
               >
-                {cinema.kind === "video" ? (
-                  <VideoOff size={28} aria-hidden="true" />
-                ) : (
-                  <ImageOff size={28} aria-hidden="true" />
-                )}
-                <p className="text-sm">
-                  {cinema.kind === "video"
-                    ? "This video can't play here. Download it to watch it on your device."
-                    : "This photo could not open here. Download it to open it on your device."}
-                </p>
-                <Button variant="primary" size="sm" asChild>
-                  <a href={source.downloadHref(cinema.driveId, cinema.path)} download>
-                    <Download size={ICON_SIZE.sm} aria-hidden="true" />
-                    Download
-                  </a>
-                </Button>
-              </div>
-            ) : cinema.kind === "video" ? (
-              <video
-                controls
-                autoPlay
-                className="h-full w-full rounded-large-element object-contain"
-                src={source.contentHref(cinema.driveId, cinema.path)}
-                onError={fullViewActive ? () => setMediaFailed(true) : undefined}
-              />
-            ) : (
-              <img
-                src={source.contentHref(cinema.driveId, cinema.path)}
-                alt={cinema.name}
-                className="h-full w-full object-contain select-none m-late"
-                onError={fullViewActive ? () => setMediaFailed(true) : undefined}
-              />
+                <FileOutput size={ICON_SIZE.sm} aria-hidden="true" />
+                Convert & open
+              </Button>
             )}
+            <Button variant="outline" surface="secondary" asChild>
+              <a href={source.downloadHref(driveId, path)}>
+                <Download size={ICON_SIZE.sm} aria-hidden="true" />
+                Download
+              </a>
+            </Button>
+            <Button variant="outline" surface="secondary" onClick={close}>
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
+              Close
+            </Button>
           </div>
-        </div>,
-        document.body,
+        </>
       )}
-    </>
+    </ModalCard>
   );
 }
 
@@ -732,7 +639,10 @@ FileViewer.propTypes = {
   onClose: PropTypes.func.isRequired,
   onSaved: PropTypes.func,
   onOpenPath: PropTypes.func,
+  onNavigateMedia: PropTypes.func,
   onShare: PropTypes.func,
+  onTrash: PropTypes.func,
+  mediaItems: PropTypes.arrayOf(PropTypes.object),
   open: PropTypes.bool,
   canWrite: PropTypes.bool,
   name: PropTypes.string,
