@@ -350,6 +350,31 @@ function StepShell({ icon: Icon, title, className, children }) {
   );
 }
 
+/** The two physical connections Luna needs before it can come online. */
+function PlugInCards() {
+  return (
+    <div className="grid grid-cols-2 gap-3 mb-6">
+      <div className="rounded-large-element bg-muted border border-border p-4 text-center text-primary">
+        <Plug className="mx-auto h-10 w-10 text-foreground" aria-hidden="true" strokeWidth={1.5} />
+        <p className="mt-3 text-xs font-mono text-foreground">Power</p>
+      </div>
+      <div className="rounded-large-element bg-muted border border-border p-4 text-center text-primary">
+        <EthernetPort className="mx-auto h-10 w-10 text-foreground" aria-hidden="true" strokeWidth={1.5} />
+        <p className="mt-3 text-xs font-mono text-foreground">Ethernet port</p>
+      </div>
+    </div>
+  );
+}
+
+function WaitingForLuna() {
+  return (
+    <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground" role="status">
+      <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+      <span>Waiting…</span>
+    </div>
+  );
+}
+
 function resumeStepFromServer(path, serverStep, saved) {
   if (saved?.path === path && saved?.step) return saved.step;
   const step = (serverStep || "").trim();
@@ -1511,6 +1536,41 @@ export default function OnboardingPage() {
     const waiting = pairingPhase === "waiting" || pairingPhase === "bound";
     const diyGenerated = path === "diy" && Boolean(deviceToken);
     const detailsValid = isValidDeviceToken(deviceToken);
+    if (waiting) {
+      return (
+        <StepShell icon={Plug} title="Plug in Luna">
+          <p className="text-sm text-foreground leading-relaxed mb-6 text-pretty text-left">
+            Plug Luna into power and your router or modem with {path === "diy" ? "an" : "the included"}{" "}
+            <TermHint content="Ethernet is wired internet. Luna needs this cable to reach Luna Connect and your public address.">
+              Ethernet
+            </TermHint>{" "}
+            cable. We will continue once Luna is online.
+          </p>
+          <PlugInCards />
+          <WaitingForLuna />
+          {diyGenerated ? (
+            <div className="mt-6 space-y-2 text-left">
+              <p className="text-xs text-muted-foreground">Device token</p>
+              <div className="rounded-large-element border border-border bg-muted p-4 flex items-center gap-3">
+                <p className="font-mono text-sm break-all flex-1 text-foreground">{formatDeviceToken(deviceToken)}</p>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => handleCopy("device-token", formatDeviceToken(deviceToken))}
+                  aria-label="Copy device token"
+                >
+                  {copied === "device-token" ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+          <Button type="button" variant="outline" className="w-full mt-6" loading={loading} onClick={cancelPairing}>
+            Cancel pairing
+          </Button>
+        </StepShell>
+      );
+    }
     return (
       <StepShell icon={Key} title="Pair this Luna">
         <p className="text-muted-foreground text-sm leading-relaxed mb-5 text-pretty">
@@ -1597,17 +1657,6 @@ export default function OnboardingPage() {
               ) : null}
             </div>
           </ShakeTarget>
-          {waiting ? (
-            <div className="space-y-3">
-              <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground" role="status">
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                Waiting for Luna to finish pairing. Keep it plugged in and online.
-              </div>
-              <Button type="button" variant="outline" className="w-full" loading={loading} onClick={cancelPairing}>
-                Cancel pairing
-              </Button>
-            </div>
-          ) : null}
           <Button
             type="submit"
             size="lg"
@@ -1753,31 +1802,16 @@ export default function OnboardingPage() {
   );
 
   const renderPlugIn = () => {
-    // State 1: Luna is offline
+    // Luna dropped offline after pairing; wait for it to come back before linking.
     if (!activeReadiness.online) {
       return (
-        <StepShell icon={Plug} title="Plug in Luna">
+        <StepShell icon={Plug} title="Luna is offline">
           <p className="text-sm text-foreground leading-relaxed mb-6 text-pretty text-left">
-            Plug Luna into power and your router or modem with {path === "diy" ? "an" : "the included"}{" "}
-            <TermHint content="Ethernet is wired internet. Luna needs this cable to reach Luna Connect and your public address.">
-              Ethernet
-            </TermHint>{" "}
-            cable. We will continue once Luna is online.
+            Luna went offline. Check that it is plugged into power and connected to your router or modem with the
+            Ethernet cable. We will continue once it is back online.
           </p>
-          <div className="grid grid-cols-2 gap-3 mb-6">
-            <div className="rounded-large-element bg-muted border border-border p-4 text-center text-primary">
-              <Plug className="mx-auto h-10 w-10 text-foreground" aria-hidden="true" strokeWidth={1.5} />
-              <p className="mt-3 text-xs font-mono text-foreground">Power</p>
-            </div>
-            <div className="rounded-large-element bg-muted border border-border p-4 text-center text-primary">
-              <EthernetPort className="mx-auto h-10 w-10 text-foreground" aria-hidden="true" strokeWidth={1.5} />
-              <p className="mt-3 text-xs font-mono text-foreground">Ethernet port</p>
-            </div>
-          </div>
-          <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
-            <span>Waiting…</span>
-          </div>
+          <PlugInCards />
+          <WaitingForLuna />
           <Button variant="outline" className="w-full mt-6" asChild>
             <Link to="/">Finish later</Link>
           </Button>

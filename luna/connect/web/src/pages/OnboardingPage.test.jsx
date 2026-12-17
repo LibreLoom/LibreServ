@@ -721,6 +721,29 @@ describe("OnboardingPage DIY verify", () => {
     expect(screen.queryByRole("heading", { name: /Link this Luna/i })).toBeNull();
   });
 
+  it("keeps the DIY token visible while waiting for Luna to pair", async () => {
+    setStripe(false);
+    api.mockImplementation(async (path) => {
+      if (path === "/api/v1/account/verification-status") return { email_verified: false };
+      if (path === CHECKOUT) return { ok: true, done: true, dev: true };
+      if (path === "/api/v1/account/diy-token") {
+        return { device_token: DEVICE_TOKEN, device_id: "dev_diy" };
+      }
+      if (path === "/api/v1/devices/pair") return { pairing_id: "pair_diy_wait" };
+      if (path === "/api/v1/devices/pair/pair_diy_wait") return { status: "waiting" };
+      if (path === "/api/v1/onboarding/progress") return { ok: true };
+      return {};
+    });
+    await createDiyAccount();
+    expect(await screen.findByLabelText(/^Device token$/i)).toHaveValue(DEVICE_TOKEN);
+
+    fireEvent.click(screen.getByRole("button", { name: /Pair Luna/i }));
+
+    expect(await screen.findByRole("heading", { name: /Plug in Luna/i })).toBeTruthy();
+    expect(screen.getByText(DEVICE_TOKEN)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Copy device token/i })).toBeTruthy();
+  });
+
   it("keeps the official path free of a card step and pairs after account", async () => {
     setStripe(true);
     api.mockImplementation(async (path) => {
@@ -788,7 +811,10 @@ describe("OnboardingPage DIY verify", () => {
       await fillPairingDetails();
       fireEvent.click(screen.getByRole("button", { name: /Pair Luna/i }));
 
-      expect(await screen.findByText(/Waiting for Luna to finish pairing/)).toBeTruthy();
+      expect(await screen.findByRole("heading", { name: /Plug in Luna/i })).toBeTruthy();
+      expect(screen.getByText(/^Waiting…$/)).toBeTruthy();
+      expect(screen.getByText("Power")).toBeTruthy();
+      expect(screen.getByText("Ethernet port")).toBeTruthy();
       expect(screen.queryByLabelText(/^Name$/i)).toBeNull();
       await vi.advanceTimersByTimeAsync(2000);
       expect(await screen.findByLabelText(/^Name$/i)).toBeTruthy();
@@ -854,7 +880,8 @@ describe("OnboardingPage DIY verify", () => {
     mount("/onboarding?step=code");
     await fillPairingDetails();
     fireEvent.click(screen.getByRole("button", { name: /Pair Luna/i }));
-    expect(await screen.findByText(/Waiting for Luna to finish pairing/)).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /Plug in Luna/i })).toBeTruthy();
+    expect(screen.getByText(/^Waiting…$/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Cancel pairing/i }));
     await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/devices/pair/pair_cancel", { method: "DELETE" }));
@@ -987,6 +1014,7 @@ describe("OnboardingPage finish flow", () => {
     expect(lunaLink.className).toMatch(/hover:no-underline/);
     expect(screen.getByRole("button", { name: /Copy setup link/i })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: /Plug in Luna/i })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /Luna is offline/i })).toBeNull();
     expect(screen.queryByText(/one-time code/i)).toBeNull();
     expect(document.body.textContent).not.toMatch(/\?token=/);
     expect(document.body.textContent).not.toMatch(/\?setup=/);
@@ -1002,7 +1030,7 @@ describe("OnboardingPage finish flow", () => {
     });
   });
 
-  it("shows the plug-in step when Luna is offline after backup", async () => {
+  it("shows an offline wait when Luna drops after backup", async () => {
     api.mockImplementation(async (path) => {
       if (path === "/api/v1/devices/pair") return { pairing_id: "pair_1" };
       if (path === "/api/v1/devices/pair/pair_1") return { status: "bound", device_id: "dev_1" };
@@ -1033,8 +1061,10 @@ describe("OnboardingPage finish flow", () => {
     await advanceToBackupStep();
     fireEvent.click(screen.getByRole("button", { name: /^Skip for now$/i }));
 
-    expect(await screen.findByRole("heading", { name: /Plug in Luna/i })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /Luna is offline/i })).toBeTruthy();
     expect(screen.getByText(/^Waiting…$/)).toBeTruthy();
+    expect(screen.getByText("Power")).toBeTruthy();
+    expect(screen.getByText("Ethernet port")).toBeTruthy();
     expect(screen.queryByText(/Luna is still offline/i)).toBeNull();
     expect(screen.queryByRole("heading", { name: /You're connected/i })).toBeNull();
     expect(
@@ -1162,7 +1192,7 @@ describe("OnboardingPage finish flow", () => {
 
     await advanceToBackupStep();
     fireEvent.click(screen.getByRole("button", { name: /^Skip for now$/i }));
-    expect(await screen.findByRole("heading", { name: /Plug in Luna/i })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /Luna is offline/i })).toBeTruthy();
 
     ready = true;
     await vi.advanceTimersByTimeAsync(5000);
