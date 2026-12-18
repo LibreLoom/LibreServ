@@ -156,10 +156,11 @@ Connect stores `hash(token)` as the lookup and comparison value, a short non-sec
 
 ## Pairing rate limits
 
-All verification paths, including unauthenticated Luna polling, share persisted counters. An invalid token cannot be attributed to a device, so limits are per account and per client IP.
+All verification paths, including unauthenticated Luna polling, share persisted counters. Each submitted token hash gets its own bucket first, so one stale or unknown token polling repeatedly cannot exhaust the shared client-IP budget for a whole household. Limits also apply per account (when known) and per trusted client IP.
 
 Default limits:
 
+- Five failed attempts per submitted token hash per ten minutes; twenty when the client IP matches the device's last public IP from the last ten minutes.
 - Twenty failed attempts per account per hour.
 - Fifty failed attempts per trusted client IP per ten minutes.
 
