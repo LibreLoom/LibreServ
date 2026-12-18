@@ -40,7 +40,6 @@ export default function MapZoomControl({ className = "" }) {
         >
           <Plus size={13} aria-hidden="true" />
         </Button>
-        <div className="h-px w-4 bg-secondary/20" aria-hidden="true" />
         <Button
           type="button"
           variant="ghost"
