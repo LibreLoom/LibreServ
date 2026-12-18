@@ -472,7 +472,8 @@ export default function PlacesMap({
             <Button
               type="button"
               size="sm"
-              variant="ghost"
+              variant="outline"
+              surface="secondary"
               aria-label="Cancel"
               title="Cancel"
               className="ml-1 h-6 px-2 text-xs rounded-pill"
@@ -530,7 +531,8 @@ export default function PlacesMap({
             <Button
               type="button"
               size="sm"
-              variant="ghost"
+              variant="outline"
+              surface="secondary"
               aria-label="Cancel"
               title="Cancel"
               className="h-6 shrink-0 px-2 text-xs rounded-pill"
