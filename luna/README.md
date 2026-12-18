@@ -31,6 +31,11 @@ and draw.io. Luna keeps the installed toolchains and editor assets in
 `luna/dev/` by default. Pass the same `DATA_DIR` to both commands to use a
 different directory. For example, if port 8090 is busy, use `make dev PORT=8091`.
 
+T3 Code runs `make install` when it creates a worktree and `make clean` when
+the worktree settles. You can also run `make clean` yourself to remove local
+build outputs, dependency caches, and the toolchains and packs installed under
+`luna/dev/`. It keeps Luna's databases, settings, and mock data.
+
 For testing drives and cloud flows, use the mock drive and mock Connect helpers
 below. The local server starts with its own data directory and uses the local
 Connect mock address by default.

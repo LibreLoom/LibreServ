@@ -18,8 +18,8 @@ export PATH := $(DATA_DIR)/toolchain/node/bin:$(DATA_DIR)/toolchain/rust/bin:$(P
 ifeq ($(shell test -x "$(DATA_DIR)/toolchain/node/bin/npm" && echo yes),yes)
 PM ?= npm
 endif
-# A fresh machine can bootstrap npm itself with make install.
-ifneq ($(MAKECMDGOALS),install)
+# Install and clean also work before npm is available.
+ifneq ($(filter-out install clean,$(or $(MAKECMDGOALS),web)),)
 include $(ROOT)/../shared/js-pm.mk
 endif
 MAKEFLAGS += --no-print-directory
@@ -175,8 +175,7 @@ iso:
 	./os/build-iso.sh
 
 clean:
-	cargo clean
-	rm -rf web/node_modules web/dist crates/lunad/web/dist
+	bash "$(ROOT)/scripts/clean-dev.sh"
 
 
 # Watch lunad: cargo-watch rebuild+restart on Rust save. Needs a one-time web dist.
