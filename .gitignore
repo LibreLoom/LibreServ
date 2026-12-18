@@ -188,6 +188,29 @@ keys/*.key
 # ./release dev builds
 /dist/
 
+# Release/package and compiled outputs — built locally or by ./release; never commit
+target/
+*.apk
+*.aab
+*.AppImage
+*.dmg
+*.iso
+*.img
+*.deb
+*.rpm
+*.msi
+*.zip
+*.7z
+*.xz
+*.tar
+*.pdb
+*.a
+*.o
+*.lib
+*.dll
+# Containerfiles are source despite the .iso suffix
+!luna/os/build/Containerfile.iso
+
 # Feed test fixtures are tiny fakes that must be committed (*.exe, *.tar.gz above)
 !/infra/feed-testdata/files/**
 
