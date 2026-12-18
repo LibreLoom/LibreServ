@@ -2,6 +2,8 @@ SHELL := /bin/bash
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 PORT ?= 8090
 DATA_DIR ?= $(ROOT)/dev
+# Keep in sync with the workspace rust-version in Cargo.toml.
+LUNA_RUST_TOOLCHAIN ?= 1.99
 # Pinned by digest — `latest` floats (currently :latest as of 2026-10-04).
 # To bump: skopeo inspect docker://ghcr.io/euro-office/documentserver:<tag>
 # and copy .Digest.
@@ -12,7 +14,7 @@ DRAWIO_SHA256 ?= abd58ad15baef57f43acb79a56350ba8900a8b6fabe94391d8906148fe64e26
 include $(ROOT)/../shared/js-pm.mk
 MAKEFLAGS += --no-print-directory
 
-.PHONY: web build test run dev dev-daemon daemon-dev dev-web lint clean os-image iso desktop desktop-bundle desktop-dev desktop-dev-login desktop-appimage desktop-flatpak ensure-web-dist mock-drive mock-connect mobile-dev mobile-dev-repair companion-dev eurooffice eurooffice-assets eurooffice-pack drawio drawio-pack models models-pack dev-tools
+.PHONY: web build build-daemon compile-daemon test run dev dev-daemon daemon-dev dev-web lint clean os-image iso desktop desktop-bundle desktop-dev desktop-dev-login desktop-appimage desktop-flatpak ensure-web-dist mock-drive mock-connect mobile-dev mobile-dev-repair companion-dev eurooffice eurooffice-assets eurooffice-pack drawio drawio-pack models models-pack dev-tools
 
 web:
 	cd ../shared/ui && $(PM_INSTALL)
@@ -20,7 +22,7 @@ web:
 	cd web && $(PM) run build
 
 build: web
-	cargo build -p lunad
+	$(MAKE) compile-daemon
 
 test:
 	cargo test --workspace
@@ -70,7 +72,16 @@ ensure-web-dist:
 	fi
 
 build-daemon: ensure-web-dist
-	cargo build -p lunad
+	$(MAKE) compile-daemon
+
+compile-daemon:
+	@if command -v rustup >/dev/null && [ -z "$${RUSTUP_TOOLCHAIN:-}" ]; then \
+	  rustup run "$(LUNA_RUST_TOOLCHAIN)" cargo --version >/dev/null 2>&1 || \
+	    rustup toolchain install "$(LUNA_RUST_TOOLCHAIN)" --profile minimal || exit $$?; \
+	  rustup run "$(LUNA_RUST_TOOLCHAIN)" cargo build -p lunad; \
+	else \
+	  cargo build -p lunad; \
+	fi
 
 mock-drive:
 	bash scripts/mocks/mock-drive.sh $(ARGS)
