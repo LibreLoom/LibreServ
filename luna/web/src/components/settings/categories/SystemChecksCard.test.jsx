@@ -101,4 +101,28 @@ describe("SystemChecksCard", () => {
     expect(screen.getByText("No checks recorded yet.")).toBeInTheDocument();
     expect(screen.queryByText("Healthy")).toBeNull();
   });
+
+  it("stretches each row body so Details collapsibles share a uniform width", () => {
+    health.mockReturnValue({
+      data: {
+        checks: {
+          short: { status: "warning", message: "Short", more: "Brief." },
+          long: {
+            status: "warning",
+            message: "Long",
+            more: "A much longer explanation that previously stretched only this row's Details button.",
+          },
+        },
+      },
+      isLoading: false,
+      error: null,
+    });
+    render(<SystemChecksCard />);
+    const details = screen.getAllByRole("button", { name: "Details" });
+    expect(details).toHaveLength(2);
+    for (const button of details) {
+      const collapsible = button.closest('[data-slot="collapsible"]');
+      expect(collapsible?.parentElement).toHaveClass("flex-1", "min-w-0");
+    }
+  });
 });
