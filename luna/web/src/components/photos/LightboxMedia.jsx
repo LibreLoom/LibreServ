@@ -1,31 +1,20 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { Download, ImageOff, VideoOff } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
-import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { needsPhotoPreview } from "../../lib/fileKinds.js";
 import { perfCancel, perfEnd, perfPending } from "../../lib/perf.js";
 import { isLunadThumb, stageThumbSrcSet } from "./thumbSrc.js";
 
 /** @typedef {import("./PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
-/** Fallback grow origin when there is no thumbnail to measure against. */
-const EMPTY_STAGE_SCALE = 0.9;
-/** Thumbnail layer cap so the grow always has room to read (stage-relative). */
-const THUMB_STAGE_CAP = "max-h-[45cqh] max-w-[45cqw]";
-/** Centerline offset so the 4.5px stroke sits flush against the thumbnail edge. */
-const RING_GAP_PX = 2;
-/** Inner SVG padding so the 4.5px stroke never touches the viewport edge. */
-const RING_PAD_PX = 3;
-/** Matches --radius-large-element (24px) + RING_GAP_PX for flush concentric corners. */
-const RING_RADIUS_PX = 24 + RING_GAP_PX;
+/** Thumbnail layer cap while the full media loads. */
+const THUMB_STAGE_CAP = "max-h-[45%] max-w-[45%]";
 
 /**
  * Photo/video stage for PhotoLightbox. While the full media downloads, the
- * grid thumbnail shows at a small size; once the media is decoded it grows
- * from the thumbnail's footprint to the fitted full-size view, so the wait
- * reads as one continuous motion instead of a jump.
+ * grid thumbnail shows at a small size; once the media is decoded it swaps
+ * straight to the fitted full-size view with no reveal animation.
  *
  * `lite` panes (carousel panes being swept past) render the thumbnail only,
  * so rapid navigation never downloads full media for every photo passed.
@@ -42,14 +31,10 @@ const RING_RADIUS_PX = 24 + RING_GAP_PX;
  * @param {{ photo: PhotosPhoto, src: string, downloadSrc?: string, autoPlay?: boolean, lite?: boolean, timed?: boolean }} props
  */
 function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = false, timed = false }) {
-  // "loading" (thumbnail only) -> "primed" (media at thumbnail scale) -> "grown".
+  // "loading" (thumbnail only) -> "grown".
   const [phase, setPhase] = useState("loading");
   const [failed, setFailed] = useState(false);
   const [thumbFallback, setThumbFallback] = useState(false);
-  const [reduced] = useState(() => motionIsInstant());
-  const [thumbSize, setThumbSize] = useState({ w: 0, h: 0 });
-  const scaleFrom = useRef(1);
-  const thumbRef = useRef(/** @type {HTMLImageElement|null} */ (null));
   const mediaRef = useRef(/** @type {HTMLElement|null} */ (null));
 
   // A new src means new media to decode — replay the reveal and clear any
@@ -73,37 +58,6 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
     }
   }, [autoPlay]);
 
-  useEffect(() => {
-    if (phase !== "primed") return undefined;
-    // Let the primed frame paint before releasing the grow transition.
-    let inner = 0;
-    const outer = requestAnimationFrame(() => {
-      inner = requestAnimationFrame(() => setPhase("grown"));
-    });
-    return () => {
-      cancelAnimationFrame(outer);
-      if (inner) cancelAnimationFrame(inner);
-    };
-  }, [phase]);
-
-  // Measure the thumbnail's rendered box so the SVG ring draws in an explicit
-  // pixel viewBox with inner padding — strokes at 0..100% get clipped along
-  // the straight edges by GPU compositor layers even with overflow: visible.
-  useLayoutEffect(() => {
-    const el = thumbRef.current;
-    if (!el) return undefined;
-    const measure = () => {
-      const w = Math.round(el.offsetWidth);
-      const h = Math.round(el.offsetHeight);
-      setThumbSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return undefined;
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [photo.thumb]);
-
   /**
    * End a W9 timing once `el` has decoded (luna/perf).
    * @param {string[]} ids
@@ -125,22 +79,10 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
       endOnDecode(["W9", "W9:full"], mediaRef.current);
     }
     if (phase !== "loading") return;
-    if (reduced) {
-      setPhase("grown");
-      return;
-    }
-    const t = thumbRef.current?.getBoundingClientRect();
-    const m = mediaRef.current?.getBoundingClientRect();
-    scaleFrom.current =
-      t?.width && t?.height && m?.width && m?.height
-        ? Math.min(1, Math.max(t.width / m.width, t.height / m.height))
-        : EMPTY_STAGE_SCALE;
-    setPhase("primed");
+    setPhase("grown");
   }
 
   const isVideo = photo.kind === "video";
-  const isLoading = !failed && (lite || phase === "loading");
-
   // The thumb swap exists for transcoded previews (HEIC, TIFF, RAW) that 404 until the backend
   // preview lands. For anything else a failed load is a real failure — a
   // stretched thumbnail standing in for the photo reads as a broken render
@@ -149,127 +91,30 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
   const canThumbFallback =
     !isVideo && !thumbFallback && needsPhotoPreview(photo.name)
     && photo.thumb && photo.thumb !== src;
-  const mediaStyle =
-    phase === "primed"
-      ? {
-          opacity: 1,
-          transform: `scale(${scaleFrom.current})`,
-        }
-      : { opacity: phase === "loading" ? 0 : 1 };
-  const mediaMotionClass = reduced
-    ? ""
-    : phase === "primed"
-      ? "m-fade"
-      : "m-media-grow";
-
-  const thumbHidden = !lite && (phase === "grown" || failed);
-  const loadingLabel = isVideo ? "Loading video" : "Loading photo";
-  const ringInset = RING_GAP_PX + RING_PAD_PX;
-  const hasMeasuredThumb = thumbSize.w > 0 && thumbSize.h > 0;
-  const ringRectW = thumbSize.w + RING_GAP_PX * 2;
-  const ringRectH = thumbSize.h + RING_GAP_PX * 2;
-  const ringSvgW = thumbSize.w + ringInset * 2;
-  const ringSvgH = thumbSize.h + ringInset * 2;
+  const mediaStyle = { opacity: phase === "loading" ? 0 : 1 };
 
   return (
-    <div
-      className="relative flex h-full w-full items-center justify-center"
-      style={{ containerType: "size" }}
-    >
+    <div className="relative flex h-full w-full items-center justify-center">
       {photo.thumb ? (
-        <div
-          className={`relative inline-flex items-center justify-center${lite ? "" : " m-fade"}`}
-          style={{ opacity: thumbHidden ? 0 : 1 }}
-        >
-          <img
-            ref={thumbRef}
-            src={photo.thumb}
-            // The grid's size of it, already in the browser cache.
-            srcSet={isLunadThumb(photo.thumb) ? stageThumbSrcSet(photo.thumb) : undefined}
-            alt=""
-            aria-hidden="true"
-            draggable={false}
-            onLoad={(e) => {
-              const el = e.currentTarget;
-              const w = Math.round(el.offsetWidth);
-              const h = Math.round(el.offsetHeight);
-              setThumbSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
-              endOnDecode(["W9"], el);
-            }}
-            className={`${THUMB_STAGE_CAP} block rounded-large-element object-contain${lite ? "" : " m-fade"}`}
-            style={{
-              opacity: thumbHidden ? 0 : 1,
-            }}
-          />
-          {!failed && (
-            <svg
-              aria-hidden="true"
-              data-slot="lightbox-thumb-ring"
-              viewBox={hasMeasuredThumb ? `0 0 ${ringSvgW} ${ringSvgH}` : undefined}
-              className={`pointer-events-none absolute -inset-[5px] h-[calc(100%+10px)] w-[calc(100%+10px)]${lite ? "" : " m-fade"}`}
-              style={{ opacity: isLoading ? 1 : 0 }}
-            >
-              {hasMeasuredThumb ? (
-                <>
-                  <rect
-                    x={RING_PAD_PX}
-                    y={RING_PAD_PX}
-                    width={ringRectW}
-                    height={ringRectH}
-                    rx={RING_RADIUS_PX}
-                    ry={RING_RADIUS_PX}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="3.5"
-                    strokeOpacity="0.18"
-                  />
-                  <rect
-                    x={RING_PAD_PX}
-                    y={RING_PAD_PX}
-                    width={ringRectW}
-                    height={ringRectH}
-                    rx={RING_RADIUS_PX}
-                    ry={RING_RADIUS_PX}
-                    pathLength="100"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="4.5"
-                    strokeLinecap="round"
-                    className={isLoading ? "m-thumb-ring" : undefined}
-                  />
-                </>
-              ) : (
-                <rect
-                  x={RING_PAD_PX}
-                  y={RING_PAD_PX}
-                  width="100%"
-                  height="100%"
-                  rx={RING_RADIUS_PX}
-                  ry={RING_RADIUS_PX}
-                  pathLength="100"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="4.5"
-                  strokeLinecap="round"
-                  className={isLoading ? "m-thumb-ring" : undefined}
-                />
-              )}
-            </svg>
-          )}
-          {isLoading ? (
-            <span className="sr-only" role="status">
-              {loadingLabel}
-            </span>
-          ) : null}
-        </div>
-      ) : isLoading ? (
-        <Spinner size="lg" label={loadingLabel} />
+        <img
+          src={photo.thumb}
+          // The grid's size of it, already in the browser cache.
+          srcSet={isLunadThumb(photo.thumb) ? stageThumbSrcSet(photo.thumb) : undefined}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          onLoad={(e) => endOnDecode(["W9"], e.currentTarget)}
+          className={`${THUMB_STAGE_CAP} rounded-large-element object-contain`}
+          style={{
+            opacity: !lite && (phase === "grown" || failed) ? 0 : 1,
+          }}
+        />
       ) : null}
       {lite ? null : failed ? (
         <div
           role="alert"
           data-slot="lightbox-media-error"
-          className="absolute inset-0 m-auto flex h-fit w-fit max-w-[min(22rem,85%)] flex-col items-center gap-3 rounded-large-element surface-secondary px-8 py-6 text-center m-late"
+          className="absolute inset-0 m-auto flex h-fit w-fit max-w-[min(22rem,85%)] flex-col items-center gap-3 rounded-large-element surface-secondary px-8 py-6 text-center"
         >
           {isVideo ? (
             <VideoOff size={28} aria-hidden="true" />
@@ -300,7 +145,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           controls
           autoPlay={autoPlay}
           preload={autoPlay || timed ? "auto" : "metadata"}
-          className={`absolute inset-0 m-auto max-h-full max-w-full rounded-large-element ${mediaMotionClass}`}
+          className="absolute inset-0 m-auto max-h-full max-w-full rounded-large-element"
           style={mediaStyle}
           src={src}
           data-slot="lightbox-media"
@@ -318,7 +163,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           alt={photo.name}
           data-slot="lightbox-media"
           draggable={false}
-          className={`absolute inset-0 m-auto max-h-full max-w-full object-contain ${mediaMotionClass}`}
+          className="absolute inset-0 m-auto max-h-full max-w-full object-contain"
           style={mediaStyle}
           onLoad={handleReady}
           onError={() => {
@@ -332,7 +177,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
         />
       )}
       {!lite && thumbFallback && !failed ? (
-        <p className="absolute inset-x-0 bottom-4 mx-auto w-fit max-w-[85%] rounded-pill surface-secondary px-4 py-2 text-center text-xs m-late">
+        <p className="absolute inset-x-0 bottom-4 mx-auto w-fit max-w-[85%] rounded-pill surface-secondary px-4 py-2 text-center text-xs">
           The full-size photo could not load. This is a small preview.
         </p>
       ) : null}

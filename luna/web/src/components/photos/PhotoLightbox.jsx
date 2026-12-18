@@ -16,7 +16,6 @@ import {
   X,
 } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
-import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { ActionTooltipGroup, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import LightboxMedia from "./LightboxMedia.jsx";
@@ -28,40 +27,18 @@ import { photoSelectionKey } from "../../hooks/useMultiSelect.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import useDialogFocus from "@libreloom/ui/hooks/useDialogFocus.js";
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
-import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
-import { M3_SPRING, M3_TIME, springStateAt } from "@libreloom/ui/motion/index.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const PhotoInfoPanel = lazy(() => import("./PhotoInfoPanel.jsx"));
 
 /** @typedef {import("./PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
-/** Matches the m-layer exit (effects-default fade), with a frame to spare. */
-const FULLSCREEN_EXIT_MS = M3_TIME.feedback;
 /** Breathing room between panes so neighbors peek in like a carousel. */
 const PANE_GAP_PX = 12;
-/**
- * M3 Expressive fast spatial spring for direct manipulation (damping ratio
- * 0.6, stiffness 800). It visibly overshoots and settles; release velocity
- * carries straight into the oscillator.
- */
-const SWIPE_SPRING = M3_SPRING.spatialFast;
-const ZOOM_SPRING = M3_SPRING.spatialDefault;
-const SETTLE_EPS_PX = 0.5;
-const SETTLE_EPS_VEL = 15; // px/s
-const SETTLE_TIMEOUT_MS = 1200;
-/** Exponential drag time constant (ms): a released fling with velocity v
- *  travels v * tau under linear friction before stopping. */
-const FLING_DRAG_MS = 160;
+/** Momentum projection (ms) — a swipe commits where the fling would land. */
+const FLING_PROJECT_MS = 160;
 /** Release velocity (px/ms) that commits a flick even from a short drag. */
 const FLICK_VEL_PX_MS = 0.35;
-/** Time constant (ms) for smoothing touch samples, independent of event rate. */
-const VELOCITY_SMOOTHING_MS = 45;
-/** A held finger loses its velocity under this e-fold time (ms) before lift. */
-const VELOCITY_HOLD_MS = 80;
-/** Velocity push (pane-widths/s) each button/keyboard commit adds — rapid
- *  clicks accumulate momentum, so "click fast" really does go faster. */
-const NAV_IMPULSE_STEPS_S = 1.6;
 /** How long the committed destination must sit still before its pane (and its
  *  neighbors) mounts full-res media — chained navigation keeps this moving so
  *  skipped photos only ever fetch their thumbnails. */
@@ -80,19 +57,6 @@ const DOUBLE_TAP_MS = 350;
 const DOUBLE_TAP_DIST_PX = 64;
 /** Diminishing-returns pull (px) when panning or pinching past an edge. */
 const ZOOM_OVERSCROLL_DIM_PX = 80;
-/** Slideshow interval options (ms per photo) offered by the start menu. */
-const SLIDESHOW_DURATIONS = [
-  { value: "2000", label: "2 seconds", group: "Time per photo" },
-  { value: "4000", label: "4 seconds", group: "Time per photo" },
-  { value: "6000", label: "6 seconds", group: "Time per photo" },
-  { value: "10000", label: "10 seconds", group: "Time per photo" },
-  { value: "15000", label: "15 seconds", group: "Time per photo" },
-];
-const DEFAULT_SLIDESHOW_MS = 4000;
-/** How long the mouse stays still before slideshow chrome fades out. */
-const SLIDESHOW_IDLE_MS = 2500;
-/** Pointer movement (px) required to wake hidden slideshow chrome. */
-const SLIDESHOW_WAKE_PX = 4;
 
 /** Diminishing-returns drag past a bound — soft, not stiff. */
 function rubberBand(dx, dim) {
@@ -118,7 +82,7 @@ function clampZoomAxis(t, scale, pos, size, stage) {
 }
 
 /**
- * Soften a pinch scale past the limits — the photo resists, then springs
+ * Soften a pinch scale past the limits — the photo resists, then snaps
  * back to the clamped range on release.
  * @param {number} raw requested zoom multiple
  */
@@ -244,34 +208,18 @@ export default function PhotoLightbox({
 
   const index = Math.max(0, Math.min(resolvedIndex, Math.max(photos.length - 1, 0)));
   const photo = photos[index];
-  const [isClosing, setIsClosing] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
-  const detailsShowing = useRef(infoOpen);
-  detailsShowing.current = infoOpen;
-  const [slideshowMenuOpen, setSlideshowMenuOpen] = useState(false);
-  const [slideshowDurationMs, setSlideshowDurationMs] = useState(DEFAULT_SLIDESHOW_MS);
-  const [chromeVisible, setChromeVisible] = useState(true);
-  // Carousel layout anchor: the index the panes render around. It lags the
-  // `index` prop while a spring settle plays so the outgoing photo keeps its
-  // pane. During drags/settles the track transform is written straight to the
-  // DOM — React only owns the resting position.
+  // Carousel layout anchor: the index the panes render around. During drags
+  // the track transform is written straight to the DOM — React only owns the
+  // resting position.
   const [layoutIndex, setLayoutIndex] = useState(index);
   // Extra panes a live drag has pulled into view — the window grows under the
   // finger so a long pull travels across many photos without hitting a wall.
   const [reach, setReach] = useState(/** @type {{first:number,last:number}|null} */ (null));
   const guest = mode === "guest";
   const isClosingRef = useRef(false);
-  const exitTimerRef = useRef(/** @type {ReturnType<typeof setTimeout> | null} */ (null));
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-  const onSlideshowChangeRef = useRef(onSlideshowChange);
-  onSlideshowChangeRef.current = onSlideshowChange;
-  const slideshowRef = useRef(slideshow);
-  slideshowRef.current = slideshow;
-  const enteredFullscreenRef = useRef(false);
-  const idleTimerRef = useRef(/** @type {ReturnType<typeof setTimeout> | null} */ (null));
-  const pointerInChromeRef = useRef(false);
-  const lastPointerRef = useRef(/** @type {{ x: number, y: number } | null} */ (null));
   const stageRef = useRef(/** @type {HTMLDivElement|null} */ (null));
   const dialogRef = useRef(/** @type {HTMLDivElement|null} */ (null));
   const closeButtonRef = useRef(/** @type {HTMLButtonElement|null} */ (null));
@@ -283,14 +231,6 @@ export default function PhotoLightbox({
   // (React attaches touch listeners passively — preventDefault won't reach it)
   // is swallowed instead of firing a second navigation under the fingertip.
   const suppressClickUntil = useRef(0);
-  const settleRef = useRef(/** @type {{dest:number,fromOffset:number,velocity:number,startT:number,raf:(number|null),timer:(ReturnType<typeof setTimeout>|null)}|null} */ (null));
-  const stopSettling = useCallback(() => {
-    const settle = settleRef.current;
-    if (!settle) return;
-    settleRef.current = null;
-    if (settle.raf != null) cancelAnimationFrame(settle.raf);
-    if (settle.timer != null) clearTimeout(settle.timer);
-  }, []);
 
   // --- Pinch zoom -----------------------------------------------------------
   // Zoom state lives in a ref and is written straight to the current pane's
@@ -298,16 +238,7 @@ export default function PhotoLightbox({
   // The pane transform is `translate(x, y) scale(scale)` with the origin at
   // its top-left; (x, y) is in unzoomed pane px. Navigation resets it.
   const zoomRef = useRef(/** @type {ZoomState} */ ({ scale: 1, x: 0, y: 0 }));
-  const zoomSettleRef = useRef(/** @type {any} */ (null));
   const lastTapRef = useRef(/** @type {{ t: number, x: number, y: number, handledByTouch?: boolean } | null} */ (null));
-
-  const stopZoomSettling = useCallback(() => {
-    const s = zoomSettleRef.current;
-    if (!s) return;
-    zoomSettleRef.current = null;
-    if (s.raf != null) cancelAnimationFrame(s.raf);
-    if (s.timer != null) clearTimeout(s.timer);
-  }, []);
 
   const currentPaneEl = useCallback(
     () => /** @type {HTMLElement|null} */ (trackElRef.current?.querySelector("[data-current-photo]")) || null,
@@ -365,97 +296,33 @@ export default function PhotoLightbox({
 
   /** Back to the fitted photo, clearing any pane a stale zoom clings to. */
   const resetZoom = useCallback(() => {
-    stopZoomSettling();
     zoomRef.current = { scale: 1, x: 0, y: 0 };
     trackElRef.current
       ?.querySelectorAll("[data-zoom-pane]")
       .forEach((el) => {
         if (el instanceof HTMLElement) el.style.transform = "";
       });
-  }, [stopZoomSettling]);
+  }, []);
 
-  /**
-   * Spring the zoom to a resting target (snap-back after a pinch/pan past
-   * the bounds, double-tap toggle) without overshoot; reduced motion jumps
-   * straight there.
-   * @param {ZoomState} target
-   */
-  const settleZoomTo = useCallback(
+  /** Snap the zoom to a resting target (bounds or double-tap toggle). */
+  const snapZoomTo = useCallback(
     (target) => {
-      stopZoomSettling();
-      const from = { ...zoomRef.current };
-      const done = () => {
-        const s = zoomSettleRef.current;
-        if (!s) return;
-        zoomSettleRef.current = null;
-        if (s.raf != null) cancelAnimationFrame(s.raf);
-        if (s.timer != null) clearTimeout(s.timer);
-        writeZoom({ ...target });
-      };
-      const atRest =
-        Math.abs(from.scale - target.scale) < 0.001 &&
-        Math.abs(from.x - target.x) < SETTLE_EPS_PX &&
-        Math.abs(from.y - target.y) < SETTLE_EPS_PX;
-      if (motionIsInstant() || atRest) {
-        zoomSettleRef.current = { raf: null, timer: null };
-        done();
-        return;
-      }
-      const s = {
-        target,
-        startT: performance.now(),
-        scaleOffset: from.scale - target.scale,
-        xOffset: from.x - target.x,
-        yOffset: from.y - target.y,
-        raf: /** @type {number|null} */ (0),
-        timer: /** @type {ReturnType<typeof setTimeout>|null} */ (null),
-      };
-      s.timer = setTimeout(done, SETTLE_TIMEOUT_MS);
-      const step = (/** @type {number} */ now) => {
-        if (zoomSettleRef.current !== s) return;
-        const elapsed = Math.max(0, (now - s.startT) / 1000);
-        /** @param {number} offset */
-        const axis = (offset) => springStateAt(
-          ZOOM_SPRING,
-          { from: offset, to: 0, velocity: 0 },
-          elapsed,
-        );
-        const scale = axis(s.scaleOffset);
-        const x = axis(s.xOffset);
-        const y = axis(s.yOffset);
-        writeZoom({
-          scale: target.scale + scale.value,
-          x: target.x + x.value,
-          y: target.y + y.value,
-        });
-        if (
-          Math.abs(scale.value) < 0.001 && Math.abs(x.value) < SETTLE_EPS_PX &&
-          Math.abs(y.value) < SETTLE_EPS_PX && Math.abs(scale.velocity) < 0.01 &&
-          Math.abs(x.velocity) < SETTLE_EPS_VEL && Math.abs(y.velocity) < SETTLE_EPS_VEL
-        ) {
-          done();
-          return;
-        }
-        s.raf = requestAnimationFrame(step);
-      };
-      zoomSettleRef.current = s;
-      s.raf = requestAnimationFrame(step);
+      writeZoom({ ...target });
     },
-    [stopZoomSettling, writeZoom],
+    [writeZoom],
   );
 
   /**
    * Zoom to `rawScale` keeping the content point under (`clientX`, `clientY`)
-   * pinned there — the pinch/double-tap/cursor anchor. Animated (spring to
-   * the clamped target) on request; otherwise written live with soft bounds.
+   * pinned there — the pinch/double-tap/cursor anchor.
    * @param {number} rawScale
    * @param {number} clientX
    * @param {number} clientY
-   * @param {boolean} animate
+   * @param {boolean} soft mid-gesture resistance past the bounds
    * @returns {ZoomState}
    */
   const applyZoomAtPoint = useCallback(
-    (rawScale, clientX, clientY, animate) => {
+    (rawScale, clientX, clientY, soft = true) => {
       const base = measureMediaBase();
       const pane = paneSize();
       const z = zoomRef.current;
@@ -464,32 +331,28 @@ export default function PhotoLightbox({
       const originY = (rect?.top || 0) - z.y;
       const mx = clientX - originX;
       const my = clientY - originY;
-      const scale = animate
-        ? Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, rawScale))
-        : softScale(rawScale);
+      const scale = soft
+        ? softScale(rawScale)
+        : Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, rawScale));
       const anchorX = (mx - z.x) / z.scale;
       const anchorY = (my - z.y) / z.scale;
       const resolved = resolveZoom(
         { scale, x: mx - scale * anchorX, y: my - scale * anchorY },
         base,
         pane,
-        !animate,
+        soft,
       );
-      if (animate) settleZoomTo(resolved);
-      else {
-        stopZoomSettling();
-        writeZoom(resolved);
-      }
+      writeZoom(resolved);
       return resolved;
     },
-    [currentPaneEl, measureMediaBase, paneSize, settleZoomTo, stopZoomSettling, writeZoom],
+    [currentPaneEl, measureMediaBase, paneSize, writeZoom],
   );
 
   /** Double-tap/double-click: zoom in at the tap, or back out to fit. */
   const toggleZoomAt = useCallback(
     (/** @type {number} */ clientX, /** @type {number} */ clientY) => {
-      if (zoomRef.current.scale > MIN_ZOOM + 0.01) applyZoomAtPoint(MIN_ZOOM, clientX, clientY, true);
-      else applyZoomAtPoint(DOUBLE_TAP_ZOOM, clientX, clientY, true);
+      if (zoomRef.current.scale > MIN_ZOOM + 0.01) applyZoomAtPoint(MIN_ZOOM, clientX, clientY, false);
+      else applyZoomAtPoint(DOUBLE_TAP_ZOOM, clientX, clientY, false);
     },
     [applyZoomAtPoint],
   );
@@ -501,9 +364,9 @@ export default function PhotoLightbox({
   // (a stable panel callback keeps the details body memoized).
   const photosRef = useRef(photos);
   photosRef.current = photos;
-  // The destination the user has committed to — leads `layoutIndex` (which only
-  // re-anchors when a settle lands) and may lead the `index` prop by a frame.
-  // Chained swipes/clicks stack onto this, so rapid repeats keep advancing.
+  // The destination the user has committed to — may lead the `index` prop by a
+  // frame. Chained swipes/clicks stack onto this, so rapid repeats keep
+  // advancing.
   // State (not just a ref) so the pane window re-renders to cover it even when
   // the commit came from our own emit rather than a prop change.
   const [pendingIdx, setPendingIdx] = useState(index);
@@ -528,116 +391,18 @@ export default function PhotoLightbox({
   const firstPane = Math.max(0, Math.min(covFirst, reach?.first ?? covFirst));
   const lastPane = Math.min(photos.length - 1, Math.max(covLast, reach?.last ?? covLast));
 
-  const clearIdleTimer = useCallback(() => {
-    if (idleTimerRef.current != null) {
-      clearTimeout(idleTimerRef.current);
-      idleTimerRef.current = null;
-    }
-  }, []);
-
-  const exitSlideshowFullscreen = useCallback(() => {
-    if (!enteredFullscreenRef.current) return;
-    enteredFullscreenRef.current = false;
-    if (document.fullscreenElement && typeof document.exitFullscreen === "function") {
-      Promise.resolve(document.exitFullscreen()).catch(() => {});
-    }
-  }, []);
-
-  const stopSlideshow = useCallback(() => {
-    clearIdleTimer();
-    pointerInChromeRef.current = false;
-    setSlideshowMenuOpen(false);
-    setChromeVisible(true);
-    exitSlideshowFullscreen();
-    if (slideshowRef.current) {
-      onSlideshowChangeRef.current?.(false);
-    }
-  }, [clearIdleTimer, exitSlideshowFullscreen]);
-
-  const stopSlideshowRef = useRef(stopSlideshow);
-  stopSlideshowRef.current = stopSlideshow;
-
-  const startSlideshow = useCallback((durationValue) => {
-    const ms = Number(durationValue);
-    setSlideshowDurationMs(Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_SLIDESHOW_MS);
-    setSlideshowMenuOpen(false);
-    setInfoOpen(false);
-    pointerInChromeRef.current = false;
-    clearIdleTimer();
-    setChromeVisible(false);
-    onSlideshowChangeRef.current?.(true);
-    const fsRoot = document.documentElement;
-    if (fsRoot && typeof fsRoot.requestFullscreen === "function" && !document.fullscreenElement) {
-      enteredFullscreenRef.current = true;
-      Promise.resolve(fsRoot.requestFullscreen()).catch(() => {
-        enteredFullscreenRef.current = false;
-      });
-    }
-  }, [clearIdleTimer]);
-
-  const scheduleIdleHide = useCallback(() => {
-    clearIdleTimer();
-    if (!slideshowRef.current || pointerInChromeRef.current || detailsShowing.current) return;
-    idleTimerRef.current = setTimeout(() => {
-      idleTimerRef.current = null;
-      if (!slideshowRef.current || pointerInChromeRef.current || detailsShowing.current) return;
-      setChromeVisible(false);
-    }, SLIDESHOW_IDLE_MS);
-  }, [clearIdleTimer]);
-
-  const handleMouseMove = useCallback((e) => {
-    const x = e.clientX;
-    const y = e.clientY;
-    const last = lastPointerRef.current;
-    if (!slideshowRef.current || isClosingRef.current) {
-      lastPointerRef.current = { x, y };
-      return;
-    }
-    if (last && Math.hypot(x - last.x, y - last.y) < SLIDESHOW_WAKE_PX) return;
-    lastPointerRef.current = { x, y };
-    setChromeVisible(true);
-    scheduleIdleHide();
-  }, [scheduleIdleHide]);
-
-  const handleChromeMouseEnter = useCallback(() => {
-    pointerInChromeRef.current = true;
-    clearIdleTimer();
-  }, [clearIdleTimer]);
-
-  const handleChromeMouseLeave = useCallback(() => {
-    pointerInChromeRef.current = false;
-    if (slideshowRef.current) scheduleIdleHide();
-  }, [scheduleIdleHide]);
-
   const requestClose = useCallback((feedback = true) => {
     if (isClosingRef.current) return;
     if (feedback) haptic("light");
     isClosingRef.current = true;
-    clearIdleTimer();
-    exitSlideshowFullscreen();
-    stopSettling();
-    stopZoomSettling();
     gestureRef.current = null;
-    setIsClosing(true);
-    const delay = motionIsInstant() ? 0 : FULLSCREEN_EXIT_MS;
-    if (delay === 0) {
-      onCloseRef.current?.();
-      return;
-    }
-    exitTimerRef.current = setTimeout(() => {
-      exitTimerRef.current = null;
-      onCloseRef.current?.();
-    }, delay);
-  }, [clearIdleTimer, exitSlideshowFullscreen, stopSettling, stopZoomSettling]);
+    onCloseRef.current?.();
+  }, []);
 
   const previousOpen = useRef(open);
   useLayoutEffect(() => {
     if (open && !previousOpen.current) {
-      if (exitTimerRef.current != null) clearTimeout(exitTimerRef.current);
-      exitTimerRef.current = null;
       isClosingRef.current = false;
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- Cancel an interrupted exit before it paints.
-      setIsClosing(false);
       setLayoutIndex(live.current.index);
       setPending(live.current.index);
       setReach(null);
@@ -649,44 +414,6 @@ export default function PhotoLightbox({
     }
   }, [open, requestClose, setPending]);
 
-  useEffect(() => () => {
-    if (exitTimerRef.current != null) {
-      clearTimeout(exitTimerRef.current);
-      exitTimerRef.current = null;
-    }
-    clearIdleTimer();
-    exitSlideshowFullscreen();
-    stopSettling();
-    stopZoomSettling();
-  }, [clearIdleTimer, exitSlideshowFullscreen, stopSettling, stopZoomSettling]);
-
-  // Exiting browser fullscreen (for example with Escape) ends the slideshow
-  // and brings back the normal viewer controls.
-  useEffect(() => {
-    function onFullscreenChange() {
-      if (!document.fullscreenElement && enteredFullscreenRef.current) {
-        enteredFullscreenRef.current = false;
-        if (slideshowRef.current) {
-          clearIdleTimer();
-          pointerInChromeRef.current = false;
-          setChromeVisible(true);
-          onSlideshowChangeRef.current?.(false);
-        }
-      }
-    }
-    document.addEventListener("fullscreenchange", onFullscreenChange);
-    return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
-  }, [clearIdleTimer]);
-
-  // Leaving slideshow mode (from the button, Escape, or parent prop) clears
-  // any idle timer and exits fullscreen if we entered it.
-  useEffect(() => {
-    if (slideshow) return;
-    clearIdleTimer();
-    pointerInChromeRef.current = false;
-    exitSlideshowFullscreen();
-  }, [slideshow, clearIdleTimer, exitSlideshowFullscreen]);
-
   // Before the first paint: the page must never scroll under a lightbox
   // already on screen.
   useLayoutEffect(() => lockBodyScroll(), []);
@@ -694,18 +421,18 @@ export default function PhotoLightbox({
 
 
   useEffect(() => {
-    if (!slideshow || isClosing || photos.length < 2) return undefined;
+    if (!slideshow || photos.length < 2) return undefined;
     let tick;
     function schedule() {
       clearTimeout(tick);
       if (document.visibilityState === "hidden") return;
       tick = setTimeout(() => {
-        if (gestureRef.current || settleRef.current) {
+        if (gestureRef.current) {
           schedule();
           return;
         }
         onIndexChangeRef.current?.(index >= photos.length - 1 ? 0 : index + 1);
-      }, slideshowDurationMs);
+      }, 4000);
     }
     schedule();
     document.addEventListener("visibilitychange", schedule);
@@ -713,7 +440,7 @@ export default function PhotoLightbox({
       clearTimeout(tick);
       document.removeEventListener("visibilitychange", schedule);
     };
-  }, [slideshow, slideshowDurationMs, isClosing, index, photos.length]);
+  }, [slideshow, index, photos.length]);
 
   /** Width of one pane + gap — the distance of a full slide step. */
   const slideStep = useCallback(() => {
@@ -738,10 +465,10 @@ export default function PhotoLightbox({
     el.style.transform = `translateX(${txPx}px)`;
   }, []);
 
-  // Every track write comes through writeTrack, including spring frames.
+  // Every track write comes through writeTrack.
   const readTrack = useCallback(() => trackXRef.current, []);
 
-  // Defined via refs so the spring loop and touch handlers always see fresh state.
+  // Defined via a ref so touch handlers always see fresh state.
   const syncTrackRef = useRef(/** @type {((fromLayout?: number) => void)|null} */ (null));
 
   /** Pick a photo from the details panel's mini map. Stable identity so the
@@ -757,112 +484,29 @@ export default function PhotoLightbox({
   /** Close the details panel. Stable for the same reason. */
   const closeInfo = useCallback(() => setInfoOpen(false), []);
 
-  const finishSettle = useCallback(() => {
-    const s = settleRef.current;
-    if (!s) return;
-    settleRef.current = null;
-    if (s.raf != null) cancelAnimationFrame(s.raf);
-    if (s.timer != null) clearTimeout(s.timer);
-    // Pin the exact landing spot in the CURRENT window, then re-anchor. React
-    // commits the shifted pane window and the layout effect re-pins under the
-    // new anchor in the same frame — the photo under your finger never moves.
-    const dest = Math.max(0, Math.min(s.dest, live.current.photosLength - 1));
-    writeTrack(paneX(dest));
-    setLayoutIndex(dest);
-    syncTrackRef.current?.(dest);
-  }, [paneX, writeTrack]);
-
-  /**
-   * Spring the track from its live position to `dest`'s pane using the exact
-   * damped-harmonic-oscillator solution (physics, not per-frame Euler). The
-   * fling's velocity (px/ms) carries in, overshoot is preserved, and the
-   * target is re-evaluated per frame so a shifting pane window never teleports
-   * the photo.
-   */
-  const settleTo = useCallback(
-    (dest, velocity = 0) => {
-      stopSettling();
-      const el = trackElRef.current;
-      const offset = readTrack() - paneX(dest);
-      const s = {
-        dest,
-        /** Displacement from the destination pane at release (px). */
-        fromOffset: offset,
-        /** Initial spring velocity (px/s). */
-        velocity: velocity * 1000,
-        startT: performance.now(),
-        raf: /** @type {number|null} */ (0),
-        timer: /** @type {ReturnType<typeof setTimeout>|null} */ (null),
-      };
-      if (
-        !el ||
-        motionIsInstant() ||
-        (Math.abs(s.fromOffset) < SETTLE_EPS_PX && Math.abs(s.velocity) < SETTLE_EPS_VEL)
-      ) {
-        writeTrack(paneX(dest));
-        settleRef.current = { dest, fromOffset: 0, velocity: 0, startT: 0, raf: null, timer: null };
-        finishSettle();
+  /** Snap the track to a destination pane. */
+  const jumpTo = useCallback(
+    (dest) => {
+      const last = Math.max(0, live.current.photosLength - 1);
+      const target = Math.max(0, Math.min(dest, last));
+      const layout = live.current.layoutIndex;
+      if (target === layout) {
+        writeTrack(paneX(target));
         return;
       }
-      s.timer = setTimeout(finishSettle, SETTLE_TIMEOUT_MS);
-      const tick = (now) => {
-        if (settleRef.current !== s) return;
-        const elapsed = Math.max(0, (now - s.startT) / 1000);
-        const state = springStateAt(
-          SWIPE_SPRING,
-          { from: s.fromOffset, to: 0, velocity: s.velocity },
-          elapsed,
-        );
-        writeTrack(paneX(s.dest) + state.value);
-        if (Math.abs(state.value) < SETTLE_EPS_PX && Math.abs(state.velocity) < SETTLE_EPS_VEL) {
-          finishSettle();
-          return;
-        }
-        s.raf = requestAnimationFrame(tick);
-      };
-      settleRef.current = s;
-      s.raf = requestAnimationFrame(tick);
+      writeTrack(paneX(target));
+      setLayoutIndex(target);
     },
-    [finishSettle, readTrack, paneX, stopSettling, writeTrack],
-  );
-
-  /**
-   * Re-aim an in-flight track spring without losing its current position or
-   * velocity. The oscillator is restarted from the live state relative to the
-   * new destination.
-   */
-  const retargetSettle = useCallback(
-    (s, dest, velocity = 0, boost = false) => {
-      const now = performance.now();
-      const elapsed = Math.max(0, (now - s.startT) / 1000);
-      const state = springStateAt(
-        SWIPE_SPRING,
-        { from: s.fromOffset, to: 0, velocity: s.velocity },
-        elapsed,
-      );
-      const x = paneX(s.dest) + state.value;
-      let v = velocity ? velocity * 1000 : state.velocity;
-      if (boost) v += Math.sign(paneX(dest) - x) * slideStep() * NAV_IMPULSE_STEPS_S;
-      s.dest = dest;
-      s.fromOffset = x - paneX(dest);
-      s.velocity = v;
-      s.startT = now;
-      if (s.timer != null) clearTimeout(s.timer);
-      s.timer = setTimeout(finishSettle, SETTLE_TIMEOUT_MS);
-    },
-    [finishSettle, paneX, slideStep],
+    [paneX, writeTrack],
   );
 
   /**
    * Commit to a destination photo: pending advances now (so the pane window
    * grows to cover it on the next render and a follow-up commit can chain onto
-   * it), the parent hears about it immediately, and the spring glides there.
-   * If a spring is already in flight the commit just re-aims it — momentum is
-   * preserved, and `boost` (button/keyboard nav) adds an impulse per click so
-   * rapid clicking whips the strip faster instead of queueing hops.
+   * it), the parent hears about it immediately, and the track snaps there.
    */
   const commitTo = useCallback(
-    (dest, vel = 0, boost = false) => {
+    (dest) => {
       if (isClosingRef.current) return;
       // The incoming photo opens at fit, never carrying this one's zoom.
       resetZoom();
@@ -871,20 +515,14 @@ export default function PhotoLightbox({
         lastEmittedRef.current = dest;
         onIndexChangeRef.current?.(dest);
       }
-      const s = settleRef.current;
-      if (s) {
-        retargetSettle(s, dest, vel, boost);
-        return;
-      }
-      const impulse = boost
-        ? Math.sign(paneX(dest) - readTrack()) * slideStep() * NAV_IMPULSE_STEPS_S
-        : 0;
-      settleTo(dest, (impulse / 1000) + vel);
+      jumpTo(dest);
     },
-    [settleTo, retargetSettle, setPending, paneX, slideStep, readTrack, resetZoom],
+    [setPending, jumpTo, resetZoom],
   );
 
   const viewing = Boolean(photo);
+  const detailsShowing = useRef(infoOpen);
+  detailsShowing.current = infoOpen;
   useEffect(() => {
     if (!viewing) return undefined;
     function onKey(e) {
@@ -892,9 +530,6 @@ export default function PhotoLightbox({
       if (detailsShowing.current) {
         haptic("light");
         setInfoOpen(false);
-      } else if (slideshowRef.current) {
-        haptic("light");
-        stopSlideshowRef.current();
       } else {
         requestClose();
       }
@@ -911,7 +546,7 @@ export default function PhotoLightbox({
     // held/rapid keys keep accumulating instead of waiting on animations.
     if (pendingRef.current > 0) {
       haptic("selection");
-      commitTo(pendingRef.current - 1, 0, true);
+      commitTo(pendingRef.current - 1);
     } else {
       haptic("rigid");
     }
@@ -920,7 +555,7 @@ export default function PhotoLightbox({
     if (isClosingRef.current) return;
     if (pendingRef.current < photos.length - 1) {
       haptic("selection");
-      commitTo(pendingRef.current + 1, 0, true);
+      commitTo(pendingRef.current + 1);
     } else {
       haptic("rigid");
     }
@@ -941,7 +576,7 @@ export default function PhotoLightbox({
   }, { label: "Move to trash", group: "Photos", enabled: viewing && !guest, allowInModal: true });
   const viewingVideo = viewing && photo?.kind === "video";
   useShortcut("Space", () => {
-    if (isClosingRef.current || gestureRef.current || settleRef.current) return false;
+    if (isClosingRef.current || gestureRef.current) return false;
     const current = trackElRef.current?.querySelector("[data-current-photo] video");
     if (!(current instanceof HTMLVideoElement)) return false;
     if (current.paused) current.play()?.catch(() => {});
@@ -965,7 +600,6 @@ export default function PhotoLightbox({
         setPending(target);
         if (Math.abs(target - (fromLayout ?? live.current.layoutIndex)) > 8) {
           // A distant jump should never mount the intervening album.
-          stopSettling();
           setReach(null);
           setLayoutIndex(target);
           lastEmittedRef.current = null;
@@ -977,33 +611,24 @@ export default function PhotoLightbox({
         lastEmittedRef.current = null;
       }
       const dest = pendingRef.current;
-      const s = settleRef.current;
-      if (s) {
-        // In flight — re-aim the running spring instead of queueing or
-        // dropping the navigation. Momentum carries through the retarget, and
-        // the watchdog resets so a long chain can't snap mid-glide.
-        retargetSettle(s, dest);
-        return;
-      }
       const layout = fromLayout ?? live.current.layoutIndex;
       if (dest === layout) return;
-      if (Math.abs(dest - layout) === 1) settleTo(dest, 0);
-      else setLayoutIndex(dest);
+      jumpTo(dest);
     },
-    [settleTo, retargetSettle, setPending, stopSettling],
+    [jumpTo, setPending],
   );
   syncTrackRef.current = syncTrack;
 
   // After the pane window commits, keep the DOM translate honest — post-commit
   // but pre-paint, so a window shift never paints a displaced track. Leading
   // panes being added/removed shifts every pane's DOM-x by `df` steps, so the
-  // translate (and any live spring/drag baseline) shifts with it — the pane
-  // under the view never moves. When the window is stable and nothing is in
-  // flight, pin to the anchor's resting spot.
+  // translate (and any live drag baseline) shifts with it — the pane under
+  // the view never moves. When the window is stable, pin to the anchor's
+  // resting spot.
   useLayoutEffect(() => {
     const prev = windowRef.current;
     windowRef.current = { first: firstPane, last: lastPane };
-    if (!prev || (!gestureRef.current && !settleRef.current)) {
+    if (!prev || !gestureRef.current) {
       writeTrack(paneX(layout));
       return;
     }
@@ -1053,8 +678,8 @@ export default function PhotoLightbox({
   }, [pending, primePane]);
 
   // Stage resizes (info panel, orientation, window) change the pane step — the
-  // px translate would go stale, so rescale it and any live spring/drag
-  // baseline to keep the same fractional pane position under the view.
+  // px translate would go stale, so rescale it and any live drag baseline to
+  // keep the same fractional pane position under the view.
   useLayoutEffect(() => {
     const track = trackElRef.current;
     if (!track) return undefined;
@@ -1067,16 +692,11 @@ export default function PhotoLightbox({
       const scale = nextStep / lastStep;
       const oldTx = readTrack();
       const tx = oldTx * scale;
-      if (settleRef.current) {
-        settleRef.current.fromOffset *= scale;
-        settleRef.current.velocity *= scale;
-      }
       if (gestureRef.current) gestureRef.current.grab += tx - oldTx;
       writeTrack(tx);
       // A live zoom's bounds moved with the stage — re-clamp it in place.
       const z = zoomRef.current;
       if (z.scale !== 1 || z.x !== 0 || z.y !== 0) {
-        stopZoomSettling();
         writeZoom(resolveZoom(z, measureMediaBase(), paneSize(), false));
       }
     };
@@ -1092,7 +712,7 @@ export default function PhotoLightbox({
     const ro = new ResizeObserver(resize);
     ro.observe(track);
     return () => ro.disconnect();
-  }, [readTrack, slideStep, viewing, writeTrack, stopZoomSettling, writeZoom, measureMediaBase, paneSize]);
+  }, [readTrack, slideStep, viewing, writeTrack, writeZoom, measureMediaBase, paneSize]);
 
   // Trackpad pinch zoom. Browsers report it as a ctrl+wheel (Chrome,
   // Firefox) and as Safari gesture events — both must be handled natively
@@ -1125,7 +745,6 @@ export default function PhotoLightbox({
       }
       safariActive = true;
       safariStartScale = zoomRef.current.scale;
-      stopZoomSettling();
       lastTapRef.current = null;
     };
     const onGestureChange = (/** @type {any} */ e) => {
@@ -1142,7 +761,7 @@ export default function PhotoLightbox({
     const onGestureEnd = (/** @type {Event} */ e) => {
       e.preventDefault();
       safariActive = false;
-      settleZoomTo(resolveZoom(zoomRef.current, measureMediaBase(), paneSize(), false));
+      snapZoomTo(resolveZoom(zoomRef.current, measureMediaBase(), paneSize(), false));
     };
     stage.addEventListener("wheel", onWheel, { passive: false });
     stage.addEventListener("gesturestart", onGestureStart);
@@ -1154,7 +773,7 @@ export default function PhotoLightbox({
       stage.removeEventListener("gesturechange", onGestureChange);
       stage.removeEventListener("gestureend", onGestureEnd);
     };
-  }, [viewing, applyZoomAtPoint, settleZoomTo, measureMediaBase, paneSize, stopZoomSettling]);
+  }, [viewing, applyZoomAtPoint, snapZoomTo, measureMediaBase, paneSize]);
 
   /**
    * A clean tap (no drag, no pinch) that pairs with the previous tap zooms:
@@ -1194,7 +813,6 @@ export default function PhotoLightbox({
    * @param {any} g live gesture
    */
   function enterPinch(g) {
-    stopSettling();
     const pts = Array.from(g.pointers.values()).slice(0, 2);
     if (pts.length < 2) return;
     g.base = measureMediaBase();
@@ -1217,7 +835,7 @@ export default function PhotoLightbox({
 
   /** Spring a finished pinch/pan back inside its bounds (or to rest). */
   function finishZoomGesture() {
-    settleZoomTo(resolveZoom(zoomRef.current, measureMediaBase(), paneSize(), false));
+    snapZoomTo(resolveZoom(zoomRef.current, measureMediaBase(), paneSize(), false));
   }
 
   function onTouchStart(e) {
@@ -1235,11 +853,6 @@ export default function PhotoLightbox({
       return;
     }
     const t = changed[0];
-    // A touch mid-spring grabs the track where it is — the DOM already holds
-    // the live position and the committed destination stays pending, we just
-    // stop the loop and continue from the measured offset.
-    stopSettling();
-    stopZoomSettling();
     setReach(null);
     const grab = readTrack();
     const zoomed = zoomRef.current.scale > MIN_ZOOM + 0.001;
@@ -1327,9 +940,7 @@ export default function PhotoLightbox({
     const now = performance.now();
     const dt = now - g.lastT;
     if (dt > 0) {
-      const sample = (t.clientX - g.lastX) / dt;
-      const alpha = 1 - Math.exp(-dt / VELOCITY_SMOOTHING_MS);
-      g.vel += alpha * (sample - g.vel);
+      g.vel = 0.7 * g.vel + 0.3 * ((t.clientX - g.lastX) / dt);
       g.lastX = t.clientX;
       g.lastT = now;
     }
@@ -1412,7 +1023,7 @@ export default function PhotoLightbox({
       return;
     }
     if (!touch && !cancelled) {
-      settleTo(pendingRef.current);
+      jumpTo(pendingRef.current);
       return;
     }
     const step = slideStep();
@@ -1426,7 +1037,7 @@ export default function PhotoLightbox({
     let dest;
     let flicking = false;
     if (cancelled) {
-      settleTo(pendingRef.current);
+      jumpTo(pendingRef.current);
       return;
     }
     // A clean tap (or the second of a double-tap) never navigates: the first
@@ -1437,20 +1048,17 @@ export default function PhotoLightbox({
       tapMoved <= AXIS_LOCK_PX &&
       performance.now() - g.t0 <= DOUBLE_TAP_MS;
     if (isTap && handleTap(touch?.clientX ?? g.x0, touch?.clientY ?? g.y0, e.target)) return;
-    // A finger held still before lifting has no throw left; velocity decays
-    // with time under friction instead of keeping the last move sample.
-    const releaseVel = g.vel * Math.exp(-Math.max(0, performance.now() - g.lastT) / VELOCITY_HOLD_MS);
     if (g.axis !== "h") {
       // Vertical grabs just release at the nearest pane.
       dest = Math.round(curFloat);
     } else {
-      // Under linear drag, a fling with velocity v coasts v * tau px before
-      // stopping. Snap to the nearest pane to that endpoint; a deliberate
-      // flick always advances even from a short drag.
-      dest = Math.round(first - (tx + releaseVel * FLING_DRAG_MS) / step);
+      // Land on the nearest pane to where the momentum carries — a hard fling
+      // can skip a pane — and a deliberate flick always advances even from a
+      // short drag.
+      dest = Math.round(first - (tx + g.vel * FLING_PROJECT_MS) / step);
       const nearest = Math.round(curFloat);
-      flicking = Math.abs(releaseVel) > FLICK_VEL_PX_MS;
-      if (flicking && dest === nearest) dest = nearest + (releaseVel < 0 ? 1 : -1);
+      flicking = Math.abs(g.vel) > FLICK_VEL_PX_MS;
+      if (flicking && dest === nearest) dest = nearest + (g.vel < 0 ? 1 : -1);
       // A real swipe suppresses the synthetic click that follows touchend —
       // otherwise lifting over a chevron fires a second navigation.
       if (Math.abs(dx) > AXIS_LOCK_PX) suppressClickUntil.current = performance.now() + 350;
@@ -1459,7 +1067,7 @@ export default function PhotoLightbox({
     dest = Math.max(0, Math.min(len - 1, dest));
     if (dest !== live.current.layoutIndex) haptic("selection");
     else if (wanted < 0 || wanted > len - 1) haptic("rigid");
-    commitTo(dest, g.axis === "h" ? releaseVel : 0);
+    commitTo(dest);
   }
 
   // Focus lands on Close, Tab stays in the lightbox, the Photos page behind it is
@@ -1470,14 +1078,12 @@ export default function PhotoLightbox({
 
   const dl = resolveDownloadSrc(photo, { downloadSrc });
   const folder = (photo.path || "").split("/").slice(0, -1).join("/");
-  const hideChrome = slideshow && !chromeVisible && !infoOpen;
 
   return createPortal(
     <div
       ref={dialogRef}
       role="dialog"
       aria-modal="true"
-      onMouseMove={handleMouseMove}
       onClickCapture={(e) => {
         if (!isClosingRef.current) return;
         e.preventDefault();
@@ -1486,80 +1092,33 @@ export default function PhotoLightbox({
       aria-label={photo.name}
       data-slot="photo-lightbox"
       data-mode={mode}
-      data-slideshow={slideshow ? "true" : undefined}
-      data-chrome-hidden={hideChrome ? "true" : undefined}
-      className={`m-layer fixed inset-0 ${LIGHTBOX_Z_CLASS} flex flex-col overscroll-none surface-primary${hideChrome ? " cursor-none" : ""}`}
-      data-state={isClosing ? "closed" : "open"}
+      className={`fixed inset-0 ${LIGHTBOX_Z_CLASS} flex flex-col overscroll-none surface-primary`}
     >
-      <div
-        data-slot="photo-lightbox-header"
-        onMouseEnter={handleChromeMouseEnter}
-        onMouseLeave={handleChromeMouseLeave}
-        aria-hidden={hideChrome || undefined}
-        inert={hideChrome || undefined}
-        className={
-          slideshow
-            ? `absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-3 px-4 py-3 surface-primary m-fade ${hideChrome ? "opacity-0 pointer-events-none" : "opacity-100"}`
-            : "flex items-center justify-between gap-3 px-4 py-3"
-        }
-      >
+      <div className="flex items-center justify-between gap-3 px-4 py-3">
         <div className="min-w-0">
           <p className="font-mono text-sm truncate">{photo.name}</p>
         </div>
         <ActionTooltipGroup className="flex items-center gap-1 shrink-0">
           {!guest && onSlideshowChange && (
-            slideshow ? (
-              <Tooltip
-                content="Stop slideshow"
-                popupClassName="z-[100]"
+            <Tooltip
+              content={slideshow ? "Stop slideshow" : "Start slideshow"}
+              popupClassName="z-[100]"
+            >
+              <Button
+                variant="ghost"
+                surface="primary"
+                size="icon"
+                className="rounded-full"
+                aria-label={slideshow ? "Stop slideshow" : "Start slideshow"}
+                aria-pressed={slideshow}
+                onClick={() => {
+                  haptic("light");
+                  onSlideshowChange(!slideshow);
+                }}
               >
-                <Button
-                  variant="ghost"
-                  surface="primary"
-                  size="icon"
-                  className="rounded-full"
-                  aria-label="Stop slideshow"
-                  aria-pressed={true}
-                  onClick={() => {
-                    haptic("light");
-                    stopSlideshow();
-                  }}
-                >
-                  <Play size={18} fill="currentColor" />
-                </Button>
-              </Tooltip>
-            ) : (
-              <Dropdown
-                menu
-                align="end"
-                menuLabel="Time per photo"
-                options={SLIDESHOW_DURATIONS}
-                value={String(slideshowDurationMs)}
-                onChange={startSlideshow}
-                open={slideshowMenuOpen}
-                onOpenChange={setSlideshowMenuOpen}
-                renderTrigger={({ open: menuOpen, toggle, onKeyDown }) => (
-                  <Tooltip
-                    content={menuOpen ? "" : "Start slideshow"}
-                    popupClassName="z-[100]"
-                  >
-                    <Button
-                      variant="ghost"
-                      surface="primary"
-                      size="icon"
-                      className="rounded-full"
-                      aria-label="Start slideshow"
-                      aria-haspopup="menu"
-                      aria-expanded={menuOpen}
-                      onClick={toggle}
-                      onKeyDown={onKeyDown}
-                    >
-                      <Play size={18} fill="none" />
-                    </Button>
-                  </Tooltip>
-                )}
-              />
-            )
+                <Play size={18} fill={slideshow ? "currentColor" : "none"} />
+              </Button>
+            </Tooltip>
           )}
           <Tooltip content="Photo details" popupClassName="z-[100]">
             <Button
@@ -1594,11 +1153,11 @@ export default function PhotoLightbox({
       </div>
 
       <div className="flex min-h-0 flex-1">
-        <div className="relative flex min-h-0 flex-1 flex-col">
+        <div className="flex min-h-0 flex-1 flex-col">
           <div
             ref={stageRef}
             data-slot="photo-lightbox-stage"
-            className={`relative flex min-h-0 flex-1 items-center justify-center overflow-hidden touch-none${slideshow ? "" : " px-2"}`}
+            className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-2 touch-none"
             onTouchStart={onTouchStart}
             onTouchMove={onTouchMove}
             onTouchEnd={(e) => endGesture(e, false)}
@@ -1621,21 +1180,13 @@ export default function PhotoLightbox({
             }}
           >
             {index > 0 && (
-              <Tooltip
-                content="Previous photo"
-                popupClassName="z-[100]"
-                className={`absolute left-2 z-10 m-fade${hideChrome ? " opacity-0 pointer-events-none" : " opacity-100"}`}
-              >
+              <Tooltip content="Previous photo" popupClassName="z-[100]" className="absolute left-2 z-10">
                 <Button
                   variant="ghost"
                   surface="primary"
                   size="icon"
                   className="rounded-full shrink-0"
                   aria-label="Previous"
-                  aria-hidden={hideChrome || undefined}
-                  tabIndex={hideChrome ? -1 : undefined}
-                  onMouseEnter={handleChromeMouseEnter}
-                  onMouseLeave={handleChromeMouseLeave}
                   onClick={() => {
                     const next = pendingRef.current - 1;
                     if (next < 0) {
@@ -1643,7 +1194,7 @@ export default function PhotoLightbox({
                       return;
                     }
                     haptic("selection");
-                    commitTo(next, 0, true);
+                    commitTo(next);
                   }}
                 >
                   <ChevronLeft size={28} />
@@ -1654,9 +1205,9 @@ export default function PhotoLightbox({
               ref={trackElRef}
               data-slot="photo-lightbox-track"
               className="flex h-full w-full"
-              // transform is owned entirely by the imperative path (drag writes,
-              // spring ticks, and the window-shift compensation effect) — React
-              // must never write it, or a mid-flight prop write teleports the track.
+              // transform is owned entirely by the imperative path (drag writes
+              // and the window-shift compensation effect) — React must never
+              // write it, or a mid-flight prop write teleports the track.
               style={{ columnGap: PANE_GAP_PX }}
             >
               {photos.slice(firstPane, lastPane + 1).map((p, paneI) => {
@@ -1692,21 +1243,13 @@ export default function PhotoLightbox({
               })}
             </div>
             {index < photos.length - 1 && (
-              <Tooltip
-                content="Next photo"
-                popupClassName="z-[100]"
-                className={`absolute right-2 z-10 m-fade${hideChrome ? " opacity-0 pointer-events-none" : " opacity-100"}`}
-              >
+              <Tooltip content="Next photo" popupClassName="z-[100]" className="absolute right-2 z-10">
                 <Button
                   variant="ghost"
                   surface="primary"
                   size="icon"
                   className="rounded-full shrink-0"
                   aria-label="Next"
-                  aria-hidden={hideChrome || undefined}
-                  tabIndex={hideChrome ? -1 : undefined}
-                  onMouseEnter={handleChromeMouseEnter}
-                  onMouseLeave={handleChromeMouseLeave}
                   onClick={() => {
                     const next = pendingRef.current + 1;
                     if (next > photos.length - 1) {
@@ -1714,7 +1257,7 @@ export default function PhotoLightbox({
                       return;
                     }
                     haptic("selection");
-                    commitTo(next, 0, true);
+                    commitTo(next);
                   }}
                 >
                   <ChevronRight size={28} />
@@ -1725,20 +1268,9 @@ export default function PhotoLightbox({
 
           <div
             data-slot="photo-lightbox-actions"
-            aria-hidden={hideChrome || undefined}
-            inert={hideChrome || undefined}
-            className={
-              slideshow
-                ? `absolute inset-x-0 bottom-0 z-20 flex flex-wrap items-center justify-center gap-2 px-4 py-4 m-fade pointer-events-none ${hideChrome ? "opacity-0" : "opacity-100"}`
-                : "flex flex-wrap items-center justify-center gap-2 px-4 py-4"
-            }
+            className="flex flex-wrap items-center justify-center gap-2 px-4 py-4"
           >
-            <div
-              onMouseEnter={handleChromeMouseEnter}
-              onMouseLeave={handleChromeMouseLeave}
-              className={slideshow && !hideChrome ? "pointer-events-auto" : undefined}
-            >
-              <ActionTooltipGroup className="flex flex-wrap items-center gap-2 rounded-pill surface-secondary px-2 py-2">
+            <ActionTooltipGroup className="flex flex-wrap items-center gap-2 rounded-pill surface-secondary px-2 py-2">
               {!guest && onFavorite && (
                 <Tooltip
                   content={photo.favorited ? "Remove from favorites" : "Favorite"}
@@ -1836,7 +1368,6 @@ export default function PhotoLightbox({
                 </Tooltip>
               )}
             </ActionTooltipGroup>
-            </div>
           </div>
         </div>
         <Suspense fallback={null}>
@@ -1881,7 +1412,6 @@ PhotoLightbox.defaultProps = {
   favoriting: false,
   mode: "owner",
   open: true,
-  showOpenFolder: true,
   slideshow: false,
   srcFor: resolveDisplaySrc,
 };

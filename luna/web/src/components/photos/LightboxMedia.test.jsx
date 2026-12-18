@@ -21,9 +21,6 @@ function renderMedia({ photo: photoOverrides, ...props } = {}) {
     thumb: /** @type {HTMLImageElement|null} */ (
       utils.container.querySelector('img[aria-hidden="true"]')
     ),
-    ring: /** @type {SVGSVGElement|null} */ (
-      utils.container.querySelector('[data-slot="lightbox-thumb-ring"]')
-    ),
     full: /** @type {HTMLImageElement|null} */ (
       utils.container.querySelector(`img[src="${FULL_SRC}"]`)
     ),
@@ -31,26 +28,21 @@ function renderMedia({ photo: photoOverrides, ...props } = {}) {
 }
 
 describe("LightboxMedia progressive reveal", () => {
-  it("shows the thumbnail small with an animated ring while the full image loads hidden", () => {
-    const { thumb, ring, full } = renderMedia();
+  it("shows the thumbnail small while the full image loads hidden", () => {
+    const { thumb, full } = renderMedia();
 
     expect(thumb).toHaveAttribute("src", photo.thumb);
-    expect(thumb.className).toContain("max-h-[45cqh]");
-    expect(ring).toHaveStyle({ opacity: "1" });
-    expect(ring.querySelector(".m-thumb-ring")).not.toBeNull();
+    expect(thumb.className).toContain("max-h-[45%]");
     expect(full).toHaveStyle({ opacity: "0" });
   });
 
-  it("grows the full image in once it loads and fades the thumbnail and ring out", async () => {
-    const { thumb, ring, full } = renderMedia();
+  it("shows the full image at once when it loads and hides the thumbnail", async () => {
+    const { thumb, full } = renderMedia();
 
     fireEvent.load(full);
-    // Primed: media pinned at thumbnail scale while fading in.
-    expect(full.style.transform).toMatch(/^scale\(/);
-    expect(ring).toHaveStyle({ opacity: "0" });
 
-    await waitFor(() => expect(full.style.transform).toBe(""));
-    expect(full).toHaveStyle({ opacity: "1" });
+    await waitFor(() => expect(full).toHaveStyle({ opacity: "1" }));
+    expect(full.style.transform).toBe("");
     expect(thumb).toHaveStyle({ opacity: "0" });
   });
 
@@ -68,15 +60,13 @@ describe("LightboxMedia progressive reveal", () => {
     await waitFor(() => expect(video).toHaveStyle({ opacity: "1" }));
   });
 
-  it("still reveals the image when no thumbnail exists and shows a spinner until loaded", async () => {
-    const { thumb, full, container } = renderMedia({ photo: { thumb: undefined } });
+  it("still reveals the image when no thumbnail exists", async () => {
+    const { thumb, full } = renderMedia({ photo: { thumb: undefined } });
     expect(thumb).toBeNull();
-    expect(container.querySelector('[data-slot="spinner"]')).not.toBeNull();
     expect(full).toHaveStyle({ opacity: "0" });
 
     fireEvent.load(full);
     await waitFor(() => expect(full).toHaveStyle({ opacity: "1" }));
-    expect(container.querySelector('[data-slot="spinner"]')).toBeNull();
   });
 
   it("reveals immediately under prefers-reduced-motion", async () => {
@@ -101,10 +91,9 @@ describe("LightboxMedia progressive reveal", () => {
     }
   });
 
-  it("thumbnail-only in lite mode with loading ring — no full image request", () => {
-    const { thumb, ring, full } = renderMedia({ lite: true });
+  it("thumbnail-only in lite mode — no full image request", () => {
+    const { thumb, full } = renderMedia({ lite: true });
     expect(thumb).toBeInTheDocument();
-    expect(ring).toHaveStyle({ opacity: "1" });
     expect(full).toBeNull();
   });
 
