@@ -182,6 +182,69 @@ describe("useAnimatedHeight", () => {
     }
   });
 
+  it("shrinks on the critically damped collapse spring without bouncing past the new height", async () => {
+    /** @type {ResizeObserverCallback[]} */
+    const callbacks = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        /** @param {ResizeObserverCallback} cb */
+        constructor(cb) {
+          this.cb = cb;
+          callbacks.push(cb);
+        }
+        observe() {
+          this.cb([], this);
+        }
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    /** @type {any[]} */
+    const played = [];
+    HTMLElement.prototype.animate = /** @type {any} */ (function animate(frames, options) {
+      const anim = {
+        frames,
+        options,
+        currentTime: 0,
+        onfinish: null,
+        oncancel: null,
+        cancel: vi.fn(),
+        pause: vi.fn(),
+        play: vi.fn(),
+      };
+      played.push(anim);
+      return anim;
+    });
+
+    try {
+      const report = () => act(() => callbacks.forEach((cb) => cb([], /** @type {ResizeObserver} */ ({}))));
+      const { getByTestId, rerender } = render(<Probe innerHeight={240} />);
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(r));
+      });
+      expect(played).toHaveLength(0);
+
+      rerender(<Probe innerHeight={80} />);
+      report();
+      expect(played).toHaveLength(1);
+      const heights = played[0].frames.map((frame) => parseFloat(frame.height));
+      expect(Math.min(...heights)).toBeGreaterThanOrEqual(80);
+      for (let index = 1; index < heights.length; index += 1) {
+        expect(heights[index]).toBeLessThanOrEqual(heights[index - 1]);
+      }
+      expect(played[0].frames[0]).toMatchObject({ offset: 0, height: "240px" });
+      expect(played[0].frames.at(-1)).toMatchObject({ offset: 1, height: "80px" });
+      expect(played[0].options).toMatchObject({
+        duration: M3_SPRING.collapse.settleMs,
+        easing: "linear",
+      });
+      expect(getByTestId("outer").style.height).toBe("80px");
+    } finally {
+      delete (/** @type {any} */ (HTMLElement.prototype)).animate;
+    }
+  });
+
   it("pins without gliding when either end is over the glide height limit, then glides again under it", async () => {
     /** @type {ResizeObserverCallback[]} */
     const callbacks = [];
@@ -631,6 +694,14 @@ describe("useAnimatedHeight", () => {
         effect: { getKeyframes: () => [{ height: "100px" }, { height: "200px" }] },
       },
     ]);
+    expect(hasRunningChildHeightAnimation(el)).toBe(true);
+
+    // A nested animated card is detected from its own marker even before its
+    // first paused frame starts playing.
+    el.getAnimations = /** @type {any} */ (() => []);
+    const nested = document.createElement("div");
+    nested.setAttribute(HEIGHT_ANIMATING_ATTR, "");
+    el.appendChild(nested);
     expect(hasRunningChildHeightAnimation(el)).toBe(true);
   });
 });

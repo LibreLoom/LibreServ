@@ -48,6 +48,8 @@ import IconActions from "@libreloom/ui/components/ui/IconActions.jsx";
 import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import PrivateBadge from "../private/PrivateBadge.jsx";
 import { apiErrorMessage, getJson, putJson } from "../../lib/api.js";
+import { formatDateTime } from "../../lib/timeFormat.js";
+import { useTimeFormat } from "../../hooks/useTimeFormat.jsx";
 import { fileExtension, openableKind } from "../../lib/fileKinds.js";
 import { fileSourceScope, useFileSource } from "../../lib/fileSource.jsx";
 import {
@@ -131,15 +133,13 @@ function typeLabel(name, kind) {
 }
 
 /** Full timestamp for the modal — the list only had room for a short date. */
-function fmtWhen(unix) {
+function fmtWhen(unix, use12Hour) {
   const seconds = Number(unix) || 0;
   if (seconds <= 0) return "";
-  return new Date(seconds * 1000).toLocaleString(undefined, {
+  return formatDateTime(seconds * 1000, use12Hour, {
     year: "numeric",
     month: "short",
     day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
   });
 }
 
@@ -448,6 +448,7 @@ function FilePropertiesSheet({
   inTrash = false,
 }) {
   const source = useFileSource();
+  const { use12HourTime } = useTimeFormat();
   const stat = useQuery({
     queryKey: ["file-stat", fileSourceScope(source, driveId), path],
     queryFn: () => /** @type {Promise<import("./FileBrowser.jsx").FileStat>} */ (source.stat(driveId, path)),
@@ -656,9 +657,9 @@ function FilePropertiesSheet({
 
           {/* Timeline facts. */}
           <Section title="Activity">
-            <DetailRow icon={Clock} label="Last changed" value={fmtWhen(modified)} mono />
+            <DetailRow icon={Clock} label="Last changed" value={fmtWhen(modified, use12HourTime)} mono />
             {data?.created ? (
-              <DetailRow icon={CalendarPlus} label="Added" value={fmtWhen(data.created)} mono />
+              <DetailRow icon={CalendarPlus} label="Added" value={fmtWhen(data.created, use12HourTime)} mono />
             ) : null}
           </Section>
 
@@ -686,6 +687,7 @@ function FilePropertiesSheet({
  */
 function BackupPropertiesSheet({ open = true, onClose, driveId, driveLabel = "Drive", path, entry = null }) {
   const source = useFileSource();
+  const { use12HourTime } = useTimeFormat();
   const backup = entry?.backup || null;
   const { id, sub } = splitBackupPath(path === BACKUPS_PATH ? "" : path.slice(BACKUPS_PATH.length + 1));
   const isBackup = !sub;
@@ -753,17 +755,17 @@ function BackupPropertiesSheet({ open = true, onClose, driveId, driveLabel = "Dr
             <DetailRow
               icon={Clock}
               label="Last copy"
-              value={backup?.last_ok_at > 0 ? fmtWhen(backup.last_ok_at) : "No copy finished yet"}
+              value={backup?.last_ok_at > 0 ? fmtWhen(backup.last_ok_at, use12HourTime) : "No copy finished yet"}
               mono
             />
           ) : (
-            <DetailRow icon={Clock} label="Last changed" value={fmtWhen(entry?.modified)} mono />
+            <DetailRow icon={Clock} label="Last changed" value={fmtWhen(entry?.modified, use12HourTime)} mono />
           )}
           {deleted ? (
-            <DetailRow icon={Trash2} label="Deleted" value={fmtWhen(entry?.deleted_at)} mono />
+            <DetailRow icon={Trash2} label="Deleted" value={fmtWhen(entry?.deleted_at, use12HourTime)} mono />
           ) : null}
           {keptUntil ? (
-            <DetailRow icon={CalendarPlus} label="Kept until" value={fmtWhen(keptUntil)} mono />
+            <DetailRow icon={CalendarPlus} label="Kept until" value={fmtWhen(keptUntil, use12HourTime)} mono />
           ) : null}
         </Section>
 

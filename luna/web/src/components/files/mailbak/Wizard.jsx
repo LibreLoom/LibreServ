@@ -243,7 +243,7 @@ export default function Wizard({ file, canWrite, onDone }) {
   // it fades in when the answer replaces the loader instead of snapping on.
   return (
     <div className="flex flex-1 items-center justify-center p-4">
-      <Card className="w-full max-w-[560px]" late>
+      <Card className="w-full max-w-[560px]" late noHeightAnim={false}>
         <div className="space-y-4">
           <div className="flex items-center gap-3">
             <span className="flex-1 font-mono text-sm">

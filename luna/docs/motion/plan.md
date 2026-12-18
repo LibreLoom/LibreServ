@@ -30,9 +30,11 @@ decorations.
 (`useSmoothResize`), measured card/modal heights (`useAnimatedHeight`) and
 collapsible panels (`useSpringExpand`) run those springs directly through the
 Web Animations API, sampled by `shared/ui/motion/spring.js`, so an interrupted
-resize keeps its velocity. Card heights and collapsible panels use the
-underdamped default spatial spring; button widths use its critically damped
-`resize` variant so an overshoot never shoves the surrounding row.
+resize keeps its velocity. Growing card heights and opening collapsible panels
+use the underdamped default spatial spring; shrinking/closing uses the
+critically damped `collapse` spring so nothing bounces past its resting edge.
+Button widths use the matching critically damped `resize` variant so an
+overshoot never shoves the surrounding row.
 
 ### Where this system differs from Expressive
 
@@ -50,16 +52,19 @@ These are deliberate, not oversights:
   widths use the default spatial stiffness critically damped
   (`M3_SPRING.resize`, 500ms) so an overshoot never shoves the surrounding
   row; a palette chip asks for the underdamped fast spatial spring
-  (`M3_SPRING.spatialFast`, 350ms) so its pill and neighbours bounce. Card/modal heights and
-  collapsible panels use the underdamped default spatial spring
-  (`M3_SPRING.spatialDefault`, 500ms, about 1.5% overshoot) so expansion has
-  the Expressive bounce; a contract hitting zero reflects its arrival velocity
-  into a small spring rebound instead of going negative. CSS `m-expand` grid
-  folds clamp at max-content too, which is why card panels use the measured
-  spring hook. CSS `m-resize-*`
-  transitions still use the spatial default conversion. The lightbox drag is
-  its own JavaScript spring, using Expressive default spatial (damping 0.8,
-  stiffness 380).
+  (`M3_SPRING.spatialFast`, 350ms) so its pill and neighbours bounce. Growing
+  card/modal heights and opening collapsible panels use the underdamped
+  default spatial spring (`M3_SPRING.spatialDefault`, 500ms, about 1.5%
+  overshoot) so expansion has the Expressive bounce; shrinking heights and
+  closing panels use the critically damped `M3_SPRING.collapse` spring (500ms)
+  with no rebound, so a section never bounces past its closed edge. CSS
+  `m-expand` grid folds clamp at max-content too, which is why card panels use
+  the measured spring hook. CSS collapse recipes switch geometry to the
+  non-overshooting `--m3-easing-collapse` curve when closed (`data-open="false"`
+  or `data-state="closed"`), while expansion keeps the spatial default
+  conversion. CSS `m-resize-*` transitions still use the spatial default
+  conversion. The lightbox drag is its own JavaScript spring, using Expressive
+  default spatial (damping 0.8, stiffness 380).
 - Progress bars keep the legacy curves; they are data, not springs. The
   shared theme-fade default keeps 250ms legacy easing; Luna overrides it to
   the effects-slow spring over its slow 1.5s palette melt, so the colour
@@ -116,6 +121,7 @@ Components use the semantic durations; the spring tokens name the family.
 | `--m3-spring-effects-fast` | `cubic-bezier(0.31, 0.94, 0.34, 1)` | small fades: tooltip, tick, check, menu fade |
 | `--m3-spring-effects-default` | `cubic-bezier(0.34, 0.8, 0.34, 1)` | most opacity: dialog, sheet, late content, image load |
 | `--m3-spring-effects-slow` | `cubic-bezier(0.34, 0.88, 0.34, 1)` | full-screen fades: pages, shared axis |
+| `--m3-easing-collapse` | `cubic-bezier(0.05, 0.7, 0.1, 1)` | closing/collapsing geometry: `m-expand`, `m-expand-margin`, `m-slide`, `m-collapse-x`, `m-clamp`, `m-toast-row` |
 | `--m3-duration-spatial-fast` | 350ms | paired with spatial fast |
 | `--m3-duration-spatial-default` | 500ms | paired with spatial default |
 | `--m3-duration-spatial-slow` | 650ms | paired with spatial slow |
@@ -143,8 +149,9 @@ Components use the semantic durations; the spring tokens name the family.
 The JS constants in `shared/ui/motion/index.js` mirror these for the places
 that time an unmount or a Web Animation. `M3_SPRING` stores the matching
 damping ratio and stiffness (plus the critically damped `resize` variant used
-for button width changes), and `spring.js` evaluates them into keyframes and
-interruption snapshots. Keep them in step.
+for button width changes and `collapse` for closing geometry), and `spring.js`
+evaluates them into keyframes and interruption snapshots. `M3_CURVE.collapse`
+mirrors `--m3-easing-collapse`. Keep them in step.
 
 ## Recipes
 
@@ -167,19 +174,25 @@ interruption snapshots. Keep them in step.
 - `m-late`: content that arrives after the page is visible. Never first paint.
 - `m-late-down`: the same, for a bar that drops in from above.
 - `m-expand`, `m-chevron`: a grid row between 0fr and 1fr, plus a rotating
-  chevron. The child needs `overflow: clip`. Grid folds clamp at max-content,
-  so their overshoot curve flattens at the target.
+  chevron. The child needs `overflow: clip`. Expansion uses the default spatial
+  spring (`m-chevron` uses fast spatial); `data-open="false"` switches the
+  grid row and chevron rotation to `--m3-easing-collapse` so closing does not
+  overshoot. Grid folds clamp at max-content too.
 - `useSpringExpand`: measured-height disclosure for card panels
-  (`CollapsibleSection`). It owns the clip's pixel height and runs the
-  underdamped default spatial spring, so opening overshoots slightly and
-  closing reflects off zero into a small rebound before settling.
+  (`CollapsibleSection`, Needs you rows). It owns the clip's pixel height:
+  opening runs the underdamped default spatial spring (slight overshoot), and
+  closing or shrinking runs the critically damped collapse spring with no
+  rebound.
 - `useSmoothResize`, `useAnimatedHeight`: content-sized buttons run the
   critically damped resize spring by default, or a caller-chosen spring
   (palette chips use fast spatial for the bounce); measured card/modal
-  heights run the underdamped default spatial spring. An interruption
-  retargets from the current size and velocity on the same physics.
-- `m-slide`: `SlideCollapse`'s one-axis grid collapse on the default spatial
-  spring and default effects fade.
+  heights run the underdamped default spatial spring while growing and the
+  critically damped collapse spring while shrinking. An interruption retargets
+  from the current size and velocity on those physics.
+- `m-slide`, `m-collapse-x`, `m-expand-margin`, `m-clamp`, `m-toast-row`:
+  one-axis folds and collapsible edges. Expansion uses the spatial default
+  spring and effects fade; the closed state switches geometry to
+  `--m3-easing-collapse`, so a section never bounces past its resting edge.
 - `m-dialog`, `m-scrim`, `m-sheet`, `m-menu`, `m-tooltip`, `m-toast`,
   `m-toast-row`: surfaces. They read `data-state="open|closed"` and are kept
   mounted through the exit by `usePresence`.

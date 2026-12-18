@@ -23,8 +23,10 @@ import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import { useAnimatedHeight } from "@libreloom/ui/hooks/useAnimatedHeight.jsx";
 import useStrandedErrorToast from "../../../hooks/useStrandedErrorToast";
+import { useTimeFormat } from "../../../hooks/useTimeFormat.jsx";
 import usePasswordBreachCheck from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
 import { checkPasswordBreach } from "../../../lib/passwordCheck.js";
+import { formatDateTime } from "../../../lib/timeFormat.js";
 import { useOptionalAuth } from "../../../context/AuthContext";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 
@@ -35,12 +37,9 @@ const TOKEN_EXPIRY_OPTIONS = [
   { value: "365", label: "Expires in a year" },
 ];
 
-function formatWhen(unix) {
+function formatWhen(unix, use12Hour) {
   if (!unix) return "Never";
-  return new Date(unix * 1000).toLocaleString(undefined, {
-    dateStyle: "short",
-    timeStyle: "short",
-  });
+  return formatDateTime(unix * 1000, use12Hour, { dateStyle: "short" });
 }
 
 /**
@@ -49,6 +48,7 @@ function formatWhen(unix) {
  */
 function AccessTokenItem({ token, nowUnix, usageFor, usageRows, usagePending, revokePending, onToggleUsage, onRevoke }) {
   const { outerRef, innerRef } = useAnimatedHeight();
+  const { use12HourTime } = useTimeFormat();
   const expanded = usageFor === token.id;
   const expired = token.expires_at != null && token.expires_at <= nowUnix;
 
@@ -61,10 +61,10 @@ function AccessTokenItem({ token, nowUnix, usageFor, usageRows, usagePending, re
         <div className="flex items-center gap-2 px-4 py-1.5">
           <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-1">
             <p className="text-sm font-mono truncate">{token.name}</p>
-            <Pill>{token.last_used_at ? `Last used ${formatWhen(token.last_used_at)}` : "Never used"}</Pill>
+            <Pill>{token.last_used_at ? `Last used ${formatWhen(token.last_used_at, use12HourTime)}` : "Never used"}</Pill>
             {token.expires_at != null && (
               <Pill variant={expired ? "warning" : "default"}>
-                {expired ? "Expired" : "Expires"} {formatWhen(token.expires_at)}
+                {expired ? "Expired" : "Expires"} {formatWhen(token.expires_at, use12HourTime)}
               </Pill>
             )}
           </div>
@@ -111,7 +111,7 @@ function AccessTokenItem({ token, nowUnix, usageFor, usageRows, usagePending, re
                     <li key={`${row.used_at}-${i}`} className="flex flex-col gap-0.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-mono truncate">{label}</span>
-                        <span className="text-[11px] shrink-0">{formatWhen(row.used_at)}</span>
+                        <span className="text-[11px] shrink-0">{formatWhen(row.used_at, use12HourTime)}</span>
                       </div>
                       {row.client || row.origin ? (
                         <div className="text-[11px] flex items-center gap-1.5 truncate">
@@ -323,7 +323,7 @@ function ProfileCard() {
   }
 
   return (
-    <SettingsCard icon={UserRound} title="You" index={-1}>
+    <SettingsCard icon={UserRound} title="You" index={-1} noHeightAnim={false}>
       {user && (
         <div className="flex items-center gap-3">
           <div className="h-12 w-12 rounded-full surface-primary flex items-center justify-center flex-shrink-0">
@@ -574,7 +574,7 @@ export default function AccessCategory() {
 
       <ProfileCard />
 
-      <SettingsCard icon={Globe2} title="Browsers" padding={false} index={0}>
+      <SettingsCard icon={Globe2} title="Browsers" padding={false} index={0} noHeightAnim={false}>
         <SettingsRow
           label="Sign out of Luna in every browser"
           description="Signs you out in every browser, including this one. Apps that use an access token keep working."
@@ -606,7 +606,7 @@ export default function AccessCategory() {
         </SettingsRow>
       </SettingsCard>
 
-      <SettingsCard icon={Smartphone} title="Apps and access tokens" index={1}>
+      <SettingsCard icon={Smartphone} title="Apps and access tokens" index={1} noHeightAnim={false}>
         <p className="text-primary text-sm">
           A phone app, Luna Desktop, or script can keep working without typing
           your password each time.

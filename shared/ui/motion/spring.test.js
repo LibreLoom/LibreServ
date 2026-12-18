@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { M3_SPRING, springDurationMs, springKeyframes, springSnapshot, springStateAt } from "./index.js";
 
 describe("M3 Expressive springs", () => {
-  it("keeps the spatial default spring overshooting slightly and the resize spring closed", () => {
+  it("keeps the spatial default spring overshooting slightly and the resize/collapse springs closed", () => {
     const spatial = { from: 0, to: 100, velocity: 0 };
     const maxSpatial = Math.max(
       ...Array.from({ length: 200 }, (_, index) =>
@@ -12,12 +12,14 @@ describe("M3 Expressive springs", () => {
     expect(maxSpatial).toBeGreaterThan(100);
     expect(maxSpatial).toBeLessThan(102);
 
-    const resizeMax = Math.max(
-      ...Array.from({ length: 200 }, (_, index) =>
-        springStateAt(M3_SPRING.resize, spatial, index * 0.005).value,
-      ),
-    );
-    expect(resizeMax).toBeLessThanOrEqual(100);
+    for (const closed of [M3_SPRING.resize, M3_SPRING.collapse]) {
+      const max = Math.max(
+        ...Array.from({ length: 200 }, (_, index) =>
+          springStateAt(closed, spatial, index * 0.005).value,
+        ),
+      );
+      expect(max).toBeLessThanOrEqual(100);
+    }
   });
 
   it("starts at the given position and velocity and settles on the target", () => {
@@ -67,7 +69,7 @@ describe("M3 Expressive springs", () => {
     }
   });
 
-  it("reflects a collapse off zero into a small spring rebound", () => {
+  it("reflects a floor hit into a small spring rebound only when bounce is requested", () => {
     const { frames } = springKeyframes(
       M3_SPRING.spatialDefault,
       { height: { from: 100, to: 0, velocity: 0 } },

@@ -21,8 +21,10 @@ import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { fmtSize, folderHref } from "../../lib/paths.js";
+import { useTimeFormat } from "../../hooks/useTimeFormat.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { M3_TIME } from "@libreloom/ui/motion/index.js";
+import MapPlaceholder from "./MapPlaceholder.jsx";
 import MapZoomControl from "./MapZoomControl.jsx";
 
 /** Same layer as other dialogs stacked over PhotoLightbox (its z-[80]). */
@@ -203,6 +205,7 @@ PhotoLocationMap.propTypes = {
 };
 
 function PhotoInfoBodyView({ photo, photos, onSelectPhoto, showMap = true, showOpenFolder = true }) {
+  const { formatDateTime } = useTimeFormat();
   const hasCoords = Number.isFinite(photo.lat) && Number.isFinite(photo.lon);
   const folder = (photo.path || "").split("/").slice(0, -1).join("/");
   const camera = [photo.camera_make, photo.camera_model].filter(Boolean).join(" ");
@@ -240,7 +243,7 @@ function PhotoInfoBodyView({ photo, photos, onSelectPhoto, showMap = true, showO
       >
         <p className="text-sm">
           {photo.taken_at
-            ? new Date(photo.taken_at * 1000).toLocaleString()
+            ? formatDateTime(photo.taken_at * 1000)
             : "Date unknown"}
         </p>
       </Section>
@@ -255,12 +258,14 @@ function PhotoInfoBodyView({ photo, photos, onSelectPhoto, showMap = true, showO
               onSelectPhoto={onSelectPhoto}
             />
           ) : (
-            // Same footprint as the map, so the panel does not jump when the
-            // map replaces it one glide later.
+            // Same footprint and zoom-control slot as the map, so the panel
+            // does not jump when the map replaces it one glide later.
             <div
               data-slot="photo-location-placeholder"
-              className="h-40 overflow-hidden rounded-large-element border-2 border-secondary/30 surface-primary"
-            />
+              className="relative h-40 overflow-hidden rounded-large-element border-2 border-secondary/30 surface-primary"
+            >
+              <MapPlaceholder className="h-full w-full" />
+            </div>
           )}
         </Section>
       )}

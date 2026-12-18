@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
 import { motionIsInstant } from "../../lib/motionPreference.js";
 import { M3_EASING, M3_TIME } from "../../motion/index.js";
+import SlideCollapse from "../common/SlideCollapse.jsx";
 import Card from "./Card";
 
 /** Card `p-5` on each side — content must fit inside the padded area. */
@@ -63,7 +64,10 @@ export default function HeaderCard({
   const rightProbeRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   const titleRef = useRef(/** @type {HTMLHeadingElement | null} */ (null));
   const [measuredSplit, setMeasuredSplit] = useState(false);
-  const split = hasSides && measuredSplit;
+  // Keep the split layout once a side has split it, even if that side then
+  // goes away: its card can fold out in place instead of the whole header
+  // swapping back to the combined branch on the same frame.
+  const split = measuredSplit;
   // A side prop is usually an element that may render nothing (a tip chip with
   // no tip). `Boolean(leftContent)` cannot see that, so the slot is measured:
   // an empty slot never becomes its own card in the split view.
@@ -224,7 +228,7 @@ export default function HeaderCard({
     </div>
   ) : null;
 
-  if (hasSides && split) {
+  if (split) {
     return (
       <div
         ref={containerRef}
@@ -232,22 +236,22 @@ export default function HeaderCard({
         data-slot="header-card-split"
       >
         {probe}
-        <Card noHeightAnim className={titleCardClass}>
+        <Card noHeightAnim={false} className={titleCardClass}>
           <div className="flex items-center justify-center min-h-10">
             <h1 ref={titleRef} id={id} className={titleClasses}>
               {title}
             </h1>
           </div>
         </Card>
-        {hasLeft && !leftEmpty ? (
-          <Card noHeightAnim className={baseCardClass}>
+        <SlideCollapse show={hasLeft && !leftEmpty} gap="0.75rem" axis="y">
+          <Card noHeightAnim={false} className={baseCardClass}>
             <div className="flex items-center justify-center text-center min-h-10">
               {leftContent}
             </div>
           </Card>
-        ) : null}
-        {hasRight && !rightEmpty ? (
-          <Card noHeightAnim className={baseCardClass}>
+        </SlideCollapse>
+        <SlideCollapse show={hasRight && !rightEmpty} gap="0.75rem" axis="y">
+          <Card noHeightAnim={false} className={baseCardClass}>
             <div
               className={cn(
                 "flex items-center justify-center gap-3 text-center min-h-10",
@@ -258,7 +262,7 @@ export default function HeaderCard({
               {children}
             </div>
           </Card>
-        ) : null}
+        </SlideCollapse>
       </div>
     );
   }

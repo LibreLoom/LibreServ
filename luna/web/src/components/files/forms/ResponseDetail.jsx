@@ -6,6 +6,7 @@ import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { responseSentAt } from "../../../lib/formDocument.js";
+import { useTimeFormat } from "../../../hooks/useTimeFormat.jsx";
 import { formatAnswer } from "./questionTypes.js";
 
 /**
@@ -51,6 +52,7 @@ export default function ResponseDetail({
   position,
 }) {
   const open = response != null;
+  const { formatDateTime } = useTimeFormat();
   useShortcut("Left", () => (hasPrev ? onPrev?.() : false), {
     label: "Previous answer",
     group: "Files",
@@ -71,7 +73,7 @@ export default function ResponseDetail({
         <div className="space-y-4">
           <div className="flex items-center justify-between gap-3">
             <p className="flex items-center gap-1 text-sm text-primary">
-              {sent ? `Sent ${new Date(sent * 1000).toLocaleString()}` : "Sent earlier"}
+              {sent ? `Sent ${formatDateTime(sent * 1000)}` : "Sent earlier"}
               {response.id ? <InfoHint surface="secondary" content={`Response ID: ${response.id}`} /> : null}
             </p>
             <div className="flex items-center gap-2">

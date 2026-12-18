@@ -16,7 +16,7 @@ export default function SystemChecksCard({ index = 1 }) {
 
   if (isLoading && !data) {
     return (
-      <SettingsCard icon={Activity} title="System checks" padding={false} index={index}>
+      <SettingsCard icon={Activity} title="System checks" padding={false} index={index} noHeightAnim={false}>
         <div className="px-5 py-4 space-y-3 m-skeleton">
           {[0, 1, 2, 3].map((i) => (
             <div key={i} className="flex items-center gap-3">
@@ -31,7 +31,7 @@ export default function SystemChecksCard({ index = 1 }) {
 
   if (!data && error) {
     return (
-      <SettingsCard icon={Activity} title="System checks" padding={false} index={index}>
+      <SettingsCard icon={Activity} title="System checks" padding={false} index={index} noHeightAnim={false}>
         <p className="m-late flex items-start gap-2 px-5 py-4 text-sm" role="alert">
           <TriangleAlert size={ICON_SIZE.md} className="mt-0.5 shrink-0 text-error" aria-hidden="true" />
           <span>Luna couldn&apos;t run system checks right now. Try again in a moment.</span>
@@ -69,7 +69,7 @@ export default function SystemChecksCard({ index = 1 }) {
         : { text: "Healthy", tone: "bg-success/20 border-success/30" };
 
   return (
-    <SettingsCard icon={Activity} title="System checks" padding={false} index={index}>
+    <SettingsCard icon={Activity} title="System checks" padding={false} index={index} noHeightAnim={false}>
       <div className="m-late px-5 py-4">
         <div className="flex items-center justify-between gap-3 mb-4">
           <p className="text-sm">{summaryText}</p>

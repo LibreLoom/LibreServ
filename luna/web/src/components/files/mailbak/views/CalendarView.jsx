@@ -14,6 +14,7 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage } from "../../../../lib/api.js";
+import { useTimeFormat } from "../../../../hooks/useTimeFormat.jsx";
 import SlidePages from "../../../common/SlidePages.jsx";
 import ListRow from "../ListRow.jsx";
 import { useEvents } from "../queries.js";
@@ -46,11 +47,6 @@ const WEEKDAY_MONTH_DAY = new Intl.DateTimeFormat(undefined, {
   weekday: "short",
   month: "short",
   day: "numeric",
-  timeZone: "UTC",
-});
-const TIME = new Intl.DateTimeFormat(undefined, {
-  hour: "numeric",
-  minute: "2-digit",
   timeZone: "UTC",
 });
 
@@ -108,17 +104,19 @@ function dayLabel(date) {
 }
 
 /** The time of day, or `All day` for a whole-day event. */
-function timeLabel(event) {
+function timeLabel(event, formatTime) {
   if (event.all_day) return "All day";
   const start = new Date(Number(event.starts) * 1000);
-  return Number.isNaN(start.getTime()) ? "" : TIME.format(start);
+  return Number.isNaN(start.getTime()) ? "" : formatTime(start, { timeZone: "UTC" });
 }
 
-/** The day and time the event starts: `Fri Nov 6, 6:40 AM`. */
-function startLabel(event) {
+/** The day and time the event starts: `Fri Nov 6, 06:40` or `Fri Nov 6, 6:40 AM`. */
+function startLabel(event, formatTime) {
   const start = new Date(Number(event.starts) * 1000);
   if (Number.isNaN(start.getTime())) return "";
-  return event.all_day ? `${dayLabel(start)}, all day` : `${dayLabel(start)}, ${TIME.format(start)}`;
+  return event.all_day
+    ? `${dayLabel(start)}, all day`
+    : `${dayLabel(start)}, ${formatTime(start, { timeZone: "UTC" })}`;
 }
 
 /** The day key of an event, from its Unix start time. */
@@ -520,13 +518,14 @@ function DayAgenda({ day, events, onOpen }) {
  * }} props
  */
 function EventRow({ event, selected = false, onOpen }) {
+  const { formatTime } = useTimeFormat();
   return (
     <ListRow
       selected={selected}
       onClick={() => onOpen(event)}
       title={event.title}
       subtitle={event.location || undefined}
-      meta={timeLabel(event)}
+      meta={timeLabel(event, formatTime)}
     />
   );
 }
@@ -542,12 +541,13 @@ function EventRow({ event, selected = false, onOpen }) {
  * }} props
  */
 function EventDetail({ event, goTo, showTitle = true }) {
+  const { formatTime } = useTimeFormat();
   return (
     <div className="space-y-3">
       {showTitle ? <h3 className="font-mono text-lg">{event.title}</h3> : null}
       <Card surface="primary" padding={false}>
         <div className="space-y-1 p-4">
-          <div>{startLabel(event)}</div>
+          <div>{startLabel(event, formatTime)}</div>
           {event.source ? (
             <div className="text-sm">From an invite in {event.source}</div>
           ) : null}

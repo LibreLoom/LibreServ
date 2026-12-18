@@ -36,6 +36,7 @@ import { showPageLevelError } from "../lib/modalScopedError";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import PhotosToolbar from "../components/photos/PhotosToolbar.jsx";
+import PlacesMapShell from "../components/photos/PlacesMapShell.jsx";
 import PhotosFilterSheet, {
   EMPTY_FILTERS,
   clearFilterChip,
@@ -1794,16 +1795,9 @@ export default function PhotosPage() {
 
   // The Places card with no map in it yet: what slides in while Leaflet
   // waits for the slide to settle (see mapPage above), and what stands in
-  // if the map code is still loading when the slide lands. Same box as the
-  // real map card, without importing it.
-  const placesMapShell = (
-    <Card
-      noHeightAnim
-      padding={false}
-      aria-hidden="true"
-      className="@container relative isolate flex min-h-0 flex-1 flex-col overflow-hidden border-2 border-secondary/30"
-    />
-  );
+  // if the map code is still loading when the slide lands. Same card, draw
+  // pill and map box as the real map, without importing Leaflet.
+  const placesMapShell = <PlacesMapShell decorative />;
 
   if (noDrives && !memberAlbumOnly) {
     if (memberAlbumsGatePending) {
@@ -2058,7 +2052,7 @@ export default function PhotosPage() {
       )}
 
       {indexing && photos.length === 0 && !photoQuery.isLoading && activeSegment === "library" && (
-        <Card className="mb-4">
+        <Card className="mb-4" noHeightAnim={false}>
           <p className="font-mono text-sm">Looking through your drives</p>
           <p className="mt-2 text-sm">
             Luna is finding photos in the background. They&apos;ll show up here as they&apos;re found.

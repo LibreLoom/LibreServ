@@ -24,6 +24,7 @@ import { SummaryBarRow, SummaryBody } from "./ResponseSummaries.jsx";
 import ResponsesToolbar from "./ResponsesToolbar.jsx";
 import ResponseDetail from "./ResponseDetail.jsx";
 import { apiErrorMessage } from "../../../lib/api.js";
+import { useTimeFormat } from "../../../hooks/useTimeFormat.jsx";
 import { responseSentAt, responsesToCsv } from "../../../lib/formDocument.js";
 import { useFileSource } from "../../../lib/fileSource.jsx";
 import { pathBasename } from "../../../lib/paths.js";
@@ -76,7 +77,11 @@ const ResponsesTable = memo(/**
  *   onToggle?: (id: string, on: boolean) => void,
  * }} props
  */ function ResponsesTable({ columns, responses, onOpen, selected = null, onToggle }) {
-  const sent = useMemo(() => new Map(responses.map((rec) => [rec, formatSent(rec)])), [responses]);
+  const { formatDateTime } = useTimeFormat();
+  const sent = useMemo(
+    () => new Map(responses.map((rec) => [rec, formatSent(rec, formatDateTime)])),
+    [responses, formatDateTime],
+  );
   // A page of answers can be up to 100 rows, six cells each; mounting them all
   // in the commit that opens the tab was a 117ms task. Twenty-five mount with
   // the page and the rest arrive a page at a time on request — pagination, not
@@ -1253,12 +1258,9 @@ BarRows.propTypes = {
   answered: PropTypes.number,
 };
 
-function formatTime(unix) {
-  return unix ? new Date(unix * 1000).toLocaleString() : "";
-}
-
-function formatSent(rec) {
-  return formatTime(responseSentAt(rec)) || "earlier";
+function formatSent(rec, formatDateTime) {
+  const unix = responseSentAt(rec);
+  return (unix ? formatDateTime(unix * 1000) : "") || "earlier";
 }
 
 function formatCount(n) {

@@ -449,6 +449,7 @@ export default function RecoveryPhraseCard() {
         icon={KeyRound}
         title="Recovery phrase"
         padding={false}
+        noHeightAnim={false}
         headerActions={
           <InfoHint
             label="What the recovery phrase is"

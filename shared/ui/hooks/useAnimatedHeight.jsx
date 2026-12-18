@@ -8,10 +8,15 @@ import {
 } from "../motion/index.js";
 
 /**
- * Rest-to-rest settle duration of the height spring. A retarget that carries
- * velocity from an interrupted glide can run a little longer until it settles.
+ * Rest-to-rest settle duration of the height springs: opening runs the default
+ * spatial spring and collapsing the critically damped collapse spring, both at
+ * 500ms. A retarget that carries velocity from an interrupted glide can run a
+ * little longer until it settles.
  */
-export const HEIGHT_MAX_MS = M3_SPRING.spatialDefault.settleMs;
+export const HEIGHT_MAX_MS = Math.max(
+  M3_SPRING.spatialDefault.settleMs,
+  M3_SPRING.collapse.settleMs,
+);
 /** Attribute set on the outer element while a resize is in flight. */
 export const HEIGHT_ANIMATING_ATTR = "data-height-animating";
 /**
@@ -49,6 +54,12 @@ const CHILD_HEIGHT_TRANSITION_PROPS = new Set([
  * @returns {boolean}
  */
 export function hasRunningChildHeightAnimation(inner) {
+  // A nested useAnimatedHeight card flags its own outer while it glides (even
+  // on the first paused frame before it starts playing), so honour that marker
+  // as well as live CSS/WAAPI animations found below.
+  if (typeof inner.querySelector === "function") {
+    if (inner.querySelector(`[${HEIGHT_ANIMATING_ATTR}]`)) return true;
+  }
   if (typeof inner.getAnimations !== "function") return false;
   return inner.getAnimations({ subtree: true }).some((anim) => {
     if (anim.playState !== "running") return false;
@@ -110,10 +121,11 @@ export function resolvedMaxHeightPx(outer) {
  *
  * CSS `transition` cannot animate `height: auto`. This hook measures the inner
  * content with ResizeObserver, pins the outer container to the new pixel height,
- * and plays one sampled M3 Expressive spring from the height currently on
- * screen to it. The hook owns the whole animation (physics, interruption), so
- * callers add no transition classes of their own: they only need
- * `overflow-hidden`.
+ * and plays one sampled M3 spring from the height currently on screen to it:
+ * growing runs the Expressive default spatial spring, while shrinking runs the
+ * critically damped collapse spring with no bounce. The hook owns the whole
+ * animation (physics, interruption), so callers add no transition classes of
+ * their own: they only need `overflow-hidden`.
  *
  * The first measurement comes from the observer's first delivery, not from a
  * read in the layout effect: measuring the subtree React just mounted would
@@ -193,11 +205,12 @@ export function useAnimatedHeight(enabled = true) {
       /** @type {number} */ velocity,
     ) => {
       if (motionIsInstant() || typeof outer.animate !== "function") return;
+      const shrinking = to < from;
       const controller = startSpringAnimation(
         outer,
         { height: { from, to, velocity } },
-        M3_SPRING.spatialDefault,
-        { minValue: 0, bounce: 2 },
+        shrinking ? M3_SPRING.collapse : M3_SPRING.spatialDefault,
+        shrinking ? { minValue: 0, bounce: 0 } : { minValue: 0, bounce: 2 },
       );
       if (!controller) return;
       animationRef.current = controller;

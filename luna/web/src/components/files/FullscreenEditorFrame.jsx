@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from "react-dom";
 import PropTypes from "prop-types";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
-import { M3_TIME } from "@libreloom/ui/motion/index.js";
+import { M3_TIME, PRESENCE_SLACK_MS } from "@libreloom/ui/motion/index.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { Check, CircleAlert, Download, Ellipsis, LoaderCircle, Pencil, RefreshCw, Save, X } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
@@ -39,6 +39,9 @@ const FRAME_MENU_VALUES = new Set(["save", "share", "close"]);
 const SETTLE_MAX_MS = 600;
 /** The loading screen's m-fade exit (effects-default 200ms) plus a frame of slack. */
 const LOADER_EXIT_MS = M3_TIME.feedback;
+/** The save chrome's state-colour transition (effects-fast) plus a frame of slack. */
+const SAVE_COLOR_MS = M3_TIME.state + PRESENCE_SLACK_MS;
+
 function useEntranceSettled(overlayRef, sessionKey, isClosing) {
   const canWait = () =>
     typeof document !== "undefined" &&
@@ -80,6 +83,26 @@ function useEntranceSettled(overlayRef, sessionKey, isClosing) {
     };
   }, [settled, overlayRef, sessionKey, isClosing]);
   return settled;
+}
+
+/**
+ * True only during the effects-fast window after `value` changes. The save
+ * button carries `m-color` for that window, so the clean/dirty colour change
+ * springs while hover still answers instantly.
+ */
+function useStateColorMotion(value) {
+  const [active, setActive] = useState(false);
+  const previous = useRef(value);
+  if (previous.current !== value) {
+    previous.current = value;
+    if (!motionIsInstant()) setActive(true);
+  }
+  useEffect(() => {
+    if (!active) return undefined;
+    const timer = setTimeout(() => setActive(false), SAVE_COLOR_MS);
+    return () => clearTimeout(timer);
+  }, [active, value]);
+  return active;
 }
 
 /**
@@ -546,6 +569,8 @@ export default function FullscreenEditorFrame({
   // Save are one row: it names the state (Saved, Unsaved, Saving…) and, while
   // there are changes, it is the Save button. A failed save's message shows
   // under it in place of the state.
+  const savePrimary = saveReady && hasUnsaved;
+  const saveColorMotion = useStateColorMotion(savePrimary);
   const canSaveNow = canWrite && saveReady && hasUnsaved && !saving;
   const saveNote = saving ? "Saving…" : saveError ? "Not saved" : hasUnsaved ? "Unsaved" : "Saved";
   const SaveIcon = saving ? LoaderCircle : saveError ? CircleAlert : hasUnsaved ? Save : Check;
@@ -646,10 +671,11 @@ export default function FullscreenEditorFrame({
                          ghost when clean. The status text lives in the
                          tooltip only. */
                       <Button
-                        variant={saveReady && hasUnsaved ? "primary" : "ghost"}
+                        variant={savePrimary ? "primary" : "ghost"}
                         surface="secondary"
                         size="icon"
                         smoothResize={false}
+                        className={cn(saveColorMotion && "m-color")}
                         haptic="light"
                         loading={saving}
                         disabled={!saveReady || !hasUnsaved}
@@ -706,10 +732,11 @@ export default function FullscreenEditorFrame({
                     renderTrigger={({ open, toggle, onKeyDown }) => (
                       <Button
                         ref={closeRef}
-                        variant={canWrite && saveReady && hasUnsaved ? "primary" : "ghost"}
+                        variant={canWrite && savePrimary ? "primary" : "ghost"}
                         surface="secondary"
                         size="iconSm"
                         smoothResize={false}
+                        className={cn(saveColorMotion && "m-color")}
                         haptic={false}
                         loading={saving}
                         onClick={toggle}

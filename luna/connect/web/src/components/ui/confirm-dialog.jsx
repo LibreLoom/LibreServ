@@ -1,5 +1,8 @@
 import { useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
+import { usePresence } from "@libreloom/ui/motion/usePresence.js";
+import { M3_EXIT } from "@libreloom/ui/motion/index.js";
+import { cn } from "../../lib/utils.js";
 import { Button } from "./button.jsx";
 
 /**
@@ -32,6 +35,7 @@ export default function ConfirmDialog({
   const titleId = useId();
   const descriptionId = useId();
   const dialogRef = useRef(null);
+  const { present, state } = usePresence(open, { exit: M3_EXIT.dialog });
   const onCancelRef = useRef(onCancel);
   const loadingRef = useRef(loading);
   onCancelRef.current = onCancel;
@@ -47,32 +51,48 @@ export default function ConfirmDialog({
   }, [open]);
 
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open || !present) return undefined;
     const previous = document.activeElement;
     dialogRef.current?.focus();
     return () => {
       if (previous instanceof HTMLElement) previous.focus();
     };
-  }, [open]);
+  }, [open, present]);
 
-  if (!open) return null;
+  if (!present) return null;
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/50 dark:bg-background/70 p-4 animate-fade-in"
+      className={cn(
+        "fixed inset-0 z-50 flex items-center justify-center p-4",
+        state === "closed" && "pointer-events-none",
+      )}
       data-testid="confirm-dialog-backdrop"
+      data-state={state}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !loading) onCancel();
+        if (event.target === event.currentTarget && state === "open" && !loading) onCancel();
       }}
     >
+      <div
+        aria-hidden="true"
+        data-state={state}
+        className="m-scrim pointer-events-none absolute inset-0 bg-foreground/50 dark:bg-background/70"
+      />
       <div
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
+        aria-hidden={state === "closed" || undefined}
         aria-labelledby={titleId}
         aria-describedby={description ? descriptionId : undefined}
+        aria-busy={loading || undefined}
+        inert={state === "closed" || undefined}
         tabIndex={-1}
-        className="w-full max-w-sm space-y-4 rounded-large-element border border-border bg-card p-6 text-card-foreground outline-none animate-fade-in"
+        data-state={state}
+        className={cn(
+          "m-dialog relative z-10 w-full max-w-sm space-y-4 rounded-large-element border border-border bg-card p-6 text-card-foreground outline-none",
+          state === "closed" && "pointer-events-none",
+        )}
       >
         <h2 id={titleId} className="font-mono text-lg break-words">
           {title}

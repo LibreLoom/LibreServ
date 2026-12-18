@@ -334,6 +334,7 @@ function PhotosToolbar({
   const selectButton = (
     <div
       data-slot="photos-select-wrapper"
+      data-open={hasSelect ? "true" : "false"}
       className={cn(
         "grid shrink-0 min-w-0",
         "m-slide",

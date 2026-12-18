@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { M3_TIME } from "../../motion/index.js";
 
-/** Matches the m-slide resize below, with slack for a missed transitionend. */
-export const SLIDE_COLLAPSE_MS = M3_TIME.resize + 40;
+/** Matches the m-slide collapse below, with slack for a missed transitionend. */
+export const SLIDE_COLLAPSE_MS = M3_TIME.collapse + 40;
 
 /**
  * SlideCollapse — an item that grows in and shrinks out, so its neighbours
@@ -50,6 +50,7 @@ export default function SlideCollapse({ show, gap = "0.5rem", axis = "x", childr
   return (
     <div
       className={vertical ? "m-slide grid" : "m-slide grid shrink-0"}
+      data-open={open ? "true" : "false"}
       style={
         vertical
           ? { gridTemplateRows: size, marginTop: open ? 0 : `-${gap}`, opacity: open ? 1 : 0 }

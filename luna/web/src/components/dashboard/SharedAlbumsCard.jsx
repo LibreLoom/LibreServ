@@ -24,7 +24,7 @@ export default function SharedAlbumsCard({ albums }) {
   if (!Array.isArray(albums) || albums.length === 0) return null;
 
   return (
-    <Card title="Albums shared with you">
+    <Card title="Albums shared with you" noHeightAnim={false}>
       <ul className="space-y-3">
         {albums.slice(0, MAX_ALBUMS).map((album) => (
           <li key={album.id} className="flex items-center justify-between gap-3">

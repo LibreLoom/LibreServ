@@ -11,6 +11,7 @@ import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage } from "../../../../lib/api.js";
+import { useTimeFormat } from "../../../../hooks/useTimeFormat.jsx";
 import { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import FolderPickerModal from "../../FolderPickerModal.jsx";
 import { attachmentUrl, rawUrl, saveAttachment } from "../api.js";
@@ -19,21 +20,20 @@ import { useMessage, useStageDeletes } from "../queries.js";
 import Avatar from "../Avatar.jsx";
 import MessageBody from "./MessageBody.jsx";
 
-const TIME = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-
 /**
- * A stored date with its time, for the message header: `Nov 27, 9:14 AM`.
- * The day part reuses the shared short date so a message from another year
- * keeps its year.
+ * A stored date with its time, for the message header: `Nov 27, 09:14` or
+ * `Nov 27, 9:14 AM`. The day part reuses the shared short date so a message
+ * from another year keeps its year.
  * @param {number} unix seconds
+ * @param {(date: Date) => string} formatTime
  * @returns {string}
  */
-function formatWithTime(unix) {
+function formatWithTime(unix, formatTime) {
   const seconds = Number(unix) || 0;
   if (seconds <= 0) return "";
   const date = new Date(seconds * 1000);
   if (Number.isNaN(date.getTime())) return "";
-  return `${formatWhen(seconds)}, ${TIME.format(date)}`;
+  return `${formatWhen(seconds)}, ${formatTime(date)}`;
 }
 
 /**
@@ -74,9 +74,10 @@ function AttachmentLinks({ file, attachments, surface = "secondary" }) {
  */
 function ThreadMessage({ file, header }) {
   const [open, setOpen] = useState(false);
+  const { formatTime } = useTimeFormat();
   const q = useMessage(file, open ? header.id : null);
   const sender = header.from?.name || header.from?.addr || "Older message";
-  const title = header.date ? `${sender}, ${formatWithTime(header.date)}` : sender;
+  const title = header.date ? `${sender}, ${formatWithTime(header.date, formatTime)}` : sender;
 
   let body = null;
   if (open && q.isPending) {
@@ -130,6 +131,7 @@ function ThreadMessage({ file, header }) {
  */
 export default function ReadingPane({ file, id = null, canWrite = false, onOpenPerson, onFilters }) {
   const q = useMessage(file, id);
+  const { formatTime } = useTimeFormat();
   const stage = useStageDeletes(file);
   const { addToast } = useToast();
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -264,7 +266,7 @@ export default function ReadingPane({ file, id = null, canWrite = false, onOpenP
                   ) : null}
                 </div>
                 <div className="text-sm">
-                  {recipientLine}, {formatWithTime(message.date)}, {message.folder}
+                  {recipientLine}, {formatWithTime(message.date, formatTime)}, {message.folder}
                 </div>
                 {message.left_folder ? (
                   <Pill variant="warning">

@@ -20,7 +20,7 @@ export default function BackupsLine({ rows }) {
   const lastTested = lastTestedLine(rows);
   return (
     <section aria-label="Backups">
-      <Card padding={false}>
+      <Card padding={false} noHeightAnim={false}>
         {/* Layout classes go on this inner row, not on Card: Card's className lands on its height-animated clip, which would clip the row. */}
         <div className="p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">

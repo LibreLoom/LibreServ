@@ -182,7 +182,7 @@ export default function NeedsYou({ items, onAction }) {
 
   return (
     <section aria-label="Needs you">
-      <Card title="Needs you">
+      <Card title="Needs you" noHeightAnim={false}>
         {/* Row spacing is padding INSIDE each row's clipped body, not a gap on
             the list: a folded row then contributes exactly zero height, so the
             card grows and shrinks through it instead of jumping. Top padding

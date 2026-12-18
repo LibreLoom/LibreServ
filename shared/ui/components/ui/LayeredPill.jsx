@@ -106,6 +106,7 @@ export default function LayeredPill({
           wrap-to-two-lines behavior when the pill has no room. */}
       <span
         aria-hidden={!hasAction}
+        data-open={hasAction ? "true" : "false"}
         className={cn(
           "grid shrink-0 min-w-0 overflow-hidden",
           "m-slide",

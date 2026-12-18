@@ -2,6 +2,7 @@ import { cloneElement } from "react";
 import PropTypes from "prop-types";
 import { ArrowRight } from "lucide-react";
 import { cn } from "../../lib/utils";
+import { useAnimatedHeight } from "../../hooks/useAnimatedHeight.jsx";
 import Button from "../ui/Button.jsx";
 import { haptic } from "../../utils/haptics.js";
 import { ICON_SIZE } from "../../lib/ui-tokens.js";
@@ -63,6 +64,7 @@ export default function LayeredCard({
   actionRef,
   className,
 }) {
+  const { outerRef, innerRef } = useAnimatedHeight();
   const chipIcon = icon
     ? cloneElement(icon, { className: cn("shrink-0", icon.props?.className) })
     : null;
@@ -120,31 +122,35 @@ export default function LayeredCard({
 
   return (
     <div
+      ref={outerRef}
+      data-slot="layered-card-clip"
       className={cn(
-        "flex w-full flex-col rounded-large-element surface-secondary",
+        "w-full overflow-hidden rounded-large-element surface-secondary",
         className,
       )}
     >
-      <div className="relative flex min-h-16 items-center gap-3 px-5">
-        {bandTarget}
-        <div className="pointer-events-none flex min-w-0 items-center gap-2.5">
-          {chipIcon}
-          {title ? (
-            // surface-scan: ignore-next-line -- card title, mono is the heading face
-            <h2 className="truncate font-mono font-normal">{title}</h2>
-          ) : null}
+      <div ref={innerRef} className="flex w-full flex-col">
+        <div className="relative flex min-h-16 items-center gap-3 px-5">
+          {bandTarget}
+          <div className="pointer-events-none flex min-w-0 items-center gap-2.5">
+            {chipIcon}
+            {title ? (
+              // surface-scan: ignore-next-line -- card title, mono is the heading face
+              <h2 className="truncate font-mono font-normal">{title}</h2>
+            ) : null}
+          </div>
+          {button}
         </div>
-        {button}
-      </div>
-      <div className="flex-1 px-2 pb-2">
-        <div className="surface-primary h-full rounded-[calc(var(--radius-large-element)-0.5rem)] p-5">
-          {/* Floated, not stacked: the corner is already empty on every card, so
-              the panel's contents keep their place and long first lines wrap
-              around the pill instead of running under it. The negative margins
-              pull it into the padding, 0.5rem from each edge — the same gutter
-              the panel keeps from the tray — so it hugs the corner. */}
-          {panelActions ? <div className="float-right -mr-3 -mt-3 mb-1 ml-3">{panelActions}</div> : null}
-          {children}
+        <div className="flex-1 px-2 pb-2">
+          <div className="surface-primary h-full rounded-[calc(var(--radius-large-element)-0.5rem)] p-5">
+            {/* Floated, not stacked: the corner is already empty on every card, so
+                the panel's contents keep their place and long first lines wrap
+                around the pill instead of running under it. The negative margins
+                pull it into the padding, 0.5rem from each edge — the same gutter
+                the panel keeps from the tray — so it hugs the corner. */}
+            {panelActions ? <div className="float-right -mr-3 -mt-3 mb-1 ml-3">{panelActions}</div> : null}
+            {children}
+          </div>
         </div>
       </div>
     </div>

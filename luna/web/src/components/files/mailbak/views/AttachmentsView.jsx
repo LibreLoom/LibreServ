@@ -2,7 +2,7 @@
 // with type, sender, year and order filters. A tile toggles selection; a
 // single selected file can be downloaded, and a selected set can be saved to
 // Files or opened at its message in Mail.
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import PropTypes from "prop-types";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Download, Mail, Paperclip, RefreshCw } from "lucide-react";
@@ -13,13 +13,13 @@ import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
-import { useFlipList } from "@libreloom/ui/motion/useFlip.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage, getDrives } from "../../../../lib/api.js";
 import { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
+import SlidePages from "../../../common/SlidePages.jsx";
 import FolderPickerModal from "../../FolderPickerModal.jsx";
 import { attachmentUrl, saveAttachment, thumbUrl } from "../api.js";
 import FilterChips from "../FilterChips.jsx";
@@ -161,10 +161,13 @@ export default function AttachmentsView({ file, canWrite: _canWrite, initialFrom
     ];
   }, [peopleQuery.data]);
 
-  // A new order keeps the tiles it already has and glides them into place;
-  // the grid never blanks to a spinner for a filter change.
-  const listRef = useRef(/** @type {HTMLDivElement|null} */ (null));
-  useFlipList(listRef, items.map((item) => item.id).join("\u0000"));
+  // The type chips are a multiselector, so each type is a page: changing it
+  // slides the old grid out and the new one in, the way the view tabs do.
+  // Sender, year and order filter inside the current page.
+  const kindPosition = Math.max(
+    0,
+    KIND_OPTIONS.findIndex((option) => option.value === kind),
+  );
 
   /** Every filter change starts a new set of results, so an old selection goes. */
   function changeFilter(setValue, value) {
@@ -260,87 +263,93 @@ export default function AttachmentsView({ file, canWrite: _canWrite, initialFrom
         </FilterChips>
       </div>
 
-      {query.isPending ? (
-        <div className="flex min-h-[30vh] items-center justify-center">
-          <Spinner size="md" decorative />
-        </div>
-      ) : query.isError ? (
-        <PageNotice variant="error" surface="primary">
-          <div className="flex flex-wrap items-center gap-3">
-            <p className="min-w-0 flex-1">
-              {apiErrorMessage(query.error, "Couldn't load the attachments.")}
-            </p>
-            <Button variant="outline" size="sm" surface="primary" onClick={() => query.refetch()}>
-              <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
-              Retry
-            </Button>
+      <SlidePages
+        pageKey={kind}
+        position={kindPosition}
+        className="min-h-0"
+        innerClassName="flex flex-col gap-3"
+      >
+        {query.isPending ? (
+          <div className="flex min-h-[30vh] items-center justify-center">
+            <Spinner size="md" decorative />
           </div>
-        </PageNotice>
-      ) : items.length === 0 ? (
-        <EmptyState
-          icon={Paperclip}
-          title={filtered ? "No attachments match" : "No attachments"}
-          description={
-            filtered
-              ? "Try a different type, sender, or year."
-              : "Files attached to your mail show up here."
-          }
-        />
-      ) : (
-        <>
-          <div ref={listRef} className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
-            {items.map((attachment) => {
-              const isSelected = selected.has(attachment.id);
-              return (
-                <button
-                  key={attachment.id}
-                  data-flip-key={attachment.id}
-                  type="button"
-                  aria-pressed={isSelected}
-                  onClick={() => toggle(attachment)}
-                  onDoubleClick={() => downloadAttachment(attachment)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      downloadAttachment(attachment);
-                    }
-                  }}
-                  className={cn(
-                    "flex w-full cursor-pointer flex-col overflow-hidden rounded-large-element border-2 border-transparent text-left m-state m-press-row",
-                    isSelected
-                      ? cn(SELECTED_BG, "border-secondary text-primary")
-                      : "surface-secondary",
-                  )}
-                >
-                  <div className="flex aspect-[4/3] items-center justify-center surface-primary">
-                    <AttachmentThumb attachment={attachment} file={file} />
-                  </div>
-                  <div className="min-w-0 p-2">
-                    <div className="truncate">{attachment.name}</div>
-                    <div className="truncate text-sm">
-                      {[attachment.from_name, formatBytes(attachment.size)].filter(Boolean).join(", ")}
-                    </div>
-                    <div className="text-sm">{formatWhen(attachment.date)}</div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-          {query.hasNextPage ? (
-            <div className="flex justify-center">
-              <Button
-                variant="outline"
-                surface="primary"
-                loading={query.isFetchingNextPage}
-                onClick={() => query.fetchNextPage()}
-              >
-                <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
-                Load more
+        ) : query.isError ? (
+          <PageNotice variant="error" surface="primary">
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="min-w-0 flex-1">
+                {apiErrorMessage(query.error, "Couldn't load the attachments.")}
+              </p>
+              <Button variant="outline" size="sm" surface="primary" onClick={() => query.refetch()}>
+                <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
+                Retry
               </Button>
             </div>
-          ) : null}
-        </>
-      )}
+          </PageNotice>
+        ) : items.length === 0 ? (
+          <EmptyState
+            icon={Paperclip}
+            title={filtered ? "No attachments match" : "No attachments"}
+            description={
+              filtered
+                ? "Try a different type, sender, or year."
+                : "Files attached to your mail show up here."
+            }
+          />
+        ) : (
+          <>
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
+              {items.map((attachment) => {
+                const isSelected = selected.has(attachment.id);
+                return (
+                  <button
+                    key={attachment.id}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => toggle(attachment)}
+                    onDoubleClick={() => downloadAttachment(attachment)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        downloadAttachment(attachment);
+                      }
+                    }}
+                    className={cn(
+                      "flex w-full cursor-pointer flex-col overflow-hidden rounded-large-element border-2 border-transparent text-left m-state m-press-row",
+                      isSelected
+                        ? cn(SELECTED_BG, "border-secondary text-primary")
+                        : "surface-secondary",
+                    )}
+                  >
+                    <div className="flex aspect-[4/3] items-center justify-center surface-primary">
+                      <AttachmentThumb attachment={attachment} file={file} />
+                    </div>
+                    <div className="min-w-0 p-2">
+                      <div className="truncate">{attachment.name}</div>
+                      <div className="truncate text-sm">
+                        {[attachment.from_name, formatBytes(attachment.size)].filter(Boolean).join(", ")}
+                      </div>
+                      <div className="text-sm">{formatWhen(attachment.date)}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            {query.hasNextPage ? (
+              <div className="flex justify-center">
+                <Button
+                  variant="outline"
+                  surface="primary"
+                  loading={query.isFetchingNextPage}
+                  onClick={() => query.fetchNextPage()}
+                >
+                  <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
+                  Load more
+                </Button>
+              </div>
+            ) : null}
+          </>
+        )}
+      </SlidePages>
 
       {chosen.length > 0 ? (
         <div className="sticky bottom-0 z-10 mt-auto">

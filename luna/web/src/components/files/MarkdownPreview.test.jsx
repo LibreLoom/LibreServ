@@ -34,4 +34,13 @@ describe("MarkdownPreview", () => {
 
     expect(screen.getByText("npm")).toBeInTheDocument();
   });
+
+  it("keeps adjacent emphasis lines on separate lines", () => {
+    const { container } = render(
+      <MarkdownPreview name="notes.md" text={"*hi*\n*hi*"} />,
+    );
+
+    expect(container.querySelectorAll("em")).toHaveLength(2);
+    expect(container.querySelector("p br")).toBeInTheDocument();
+  });
 });

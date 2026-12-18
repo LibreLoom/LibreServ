@@ -39,7 +39,7 @@ export default [
   {
     id: "encryption/locked-section", area: A, title: "An added locked drive and a password-protected one Luna hasn't added", url: "/files",
     seed: (w) => { encryptDrive(w, "d1"); w.detected = [vault()]; },
-    check: ["Both drives are under Locked drives", "The added drive asks for its password", "The drive Luna hasn't added offers Add drive, which asks for the password", "No Unrecognized drives section"],
+    check: ["The added drive is under Locked drives and asks for its password", "The drive Luna hasn't added is under Unrecognized drives, not Locked drives", "Its Add drive opens the Add-drive window, which asks for the password"],
   },
   {
     id: "encryption/locked-card-dark", area: A, title: "A locked drive's card, dark", url: "/files", theme: "dark",
@@ -121,7 +121,7 @@ export default [
   {
     id: "encryption/add-encrypted", area: A, title: "Add a protected drive Luna hasn't added", url: "/files",
     seed: (w) => { w.detected = [vault()]; },
-    check: ["The card sits under Locked drives, says Protected with a password, and Add drive is enabled", "Add drive asks for the password with Unlock and add, and no Add this drive button", "A wrong password shakes inline; the right one (correct-horse-1) adds it: one toast, the card is gone, the drive is Ready", "No sentence says Luna can't open encrypted drives"],
+    check: ["The card sits under Unrecognized drives, says Protected with a password, and Add drive is enabled", "Add drive opens the Add-drive window showing what's on the drive and asks for the password with Unlock and add, and no Add this drive button", "A wrong password shakes inline; the right one (correct-horse-1) adds it: one toast, the card is gone, the drive is Ready", "No sentence says Luna can't open encrypted drives"],
   },
   {
     id: "encryption/add-encrypted-forgotten", area: A, title: "Forgot the password: erase and start over", url: "/files",

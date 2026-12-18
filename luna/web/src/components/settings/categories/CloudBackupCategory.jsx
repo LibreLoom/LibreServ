@@ -269,6 +269,7 @@ export default function CloudBackupCategory() {
         <SettingsCard
           icon={Cloud}
           title="Cloud backup"
+          noHeightAnim={false}
           headerActions={
             <InfoHint
               label="What cloud backup means"

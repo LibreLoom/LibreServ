@@ -39,6 +39,7 @@ export default function VariablesEditor({ variables, questions, canWrite, onAdd,
   return (
     <Card
       padding={false}
+      noHeightAnim={false}
       title={(
         <span className="inline-flex items-center gap-2">
           Calculated values

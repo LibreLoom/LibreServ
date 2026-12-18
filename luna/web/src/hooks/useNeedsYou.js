@@ -5,6 +5,7 @@ import { drivesQuery } from "../lib/dashboardData.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { buildNeedsYouItems } from "../lib/needsYou.js";
 import { withDevMockDetected } from "../lib/devMockDrives.js";
+import { notAddedDrives } from "../lib/drives.js";
 import useBackupRows from "./useBackupRows.js";
 import { useSystemHealthCheck } from "./useSystemHealthCheck.jsx";
 import { driveHealthQueryOptions } from "./useDriveHealth.js";
@@ -70,7 +71,10 @@ export default function useNeedsYou(connectLink = null) {
   const backupRowsResult = useBackupRows();
 
   const driveList = Array.isArray(drives.data) ? drives.data : NO_DRIVES;
-  const pluggedIn = useMemo(() => withDevMockDetected(detected.data), [detected.data]);
+  const pluggedIn = useMemo(
+    () => notAddedDrives(withDevMockDetected(detected.data), driveList),
+    [detected.data, driveList],
+  );
   const summaryOptions = useMemo(
     () => driveList.map((drive) => {
       const ready = isReady(drive) && drive.mounted !== false;

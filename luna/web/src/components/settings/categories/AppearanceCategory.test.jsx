@@ -134,4 +134,17 @@ describe("AppearanceCategory", () => {
     renderAppearance();
     expect(screen.getByRole("switch", { name: "Animations" })).not.toBeChecked();
   });
+
+  it("defaults to 24-hour time and switches to 12-hour time", async () => {
+    const user = userEvent.setup();
+    renderAppearance();
+
+    const toggle = screen.getByRole("switch", { name: "12-hour time" });
+    expect(toggle).not.toBeChecked();
+
+    await user.click(toggle);
+
+    expect(toggle).toBeChecked();
+    expect(localStorage.getItem("use12HourTime")).toBe("true");
+  });
 });

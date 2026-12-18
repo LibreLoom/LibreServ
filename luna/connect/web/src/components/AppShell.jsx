@@ -1,6 +1,8 @@
 import { useId, useState } from "react";
 import { NavLink } from "react-router-dom";
 import { Menu, X } from "lucide-react";
+import { usePresence } from "@libreloom/ui/motion/usePresence.js";
+import { M3_EXIT } from "@libreloom/ui/motion/index.js";
 import { Button } from "./ui/button.jsx";
 import { Separator } from "./ui/separator.jsx";
 import { cn } from "../lib/utils.js";
@@ -21,24 +23,34 @@ import { cn } from "../lib/utils.js";
  */
 export function AppShell({ brandLabel, brandSrc, navItems, footer, children, maxWidth = "max-w-5xl", testId }) {
   const [open, setOpen] = useState(false);
+  const drawer = usePresence(open, { exit: M3_EXIT.sheet });
   const sidebarId = useId();
 
   return (
     <div className="flex min-h-screen bg-background text-foreground" data-testid={testId}>
-      {open ? (
+      {drawer.present ? (
         <button
           type="button"
           aria-label="Close navigation"
-          className="fixed inset-0 z-30 bg-foreground/40 lg:hidden"
+          aria-hidden={!open}
+          tabIndex={open ? 0 : -1}
+          data-state={drawer.state}
+          className={cn(
+            "m-scrim fixed inset-0 z-30 bg-foreground/40 lg:hidden",
+            drawer.state === "closed" && "pointer-events-none",
+          )}
           data-no-press-scale
           onClick={() => setOpen(false)}
         />
       ) : null}
       <aside
         id={sidebarId}
+        data-state={open ? "open" : "closed"}
         className={cn(
-          "fixed inset-y-0 left-0 z-40 flex w-72 max-w-[85vw] flex-col overflow-y-auto border-r border-border bg-card motion-safe:transition-transform motion-safe:duration-200 lg:w-64 lg:translate-x-0",
-          open ? "translate-x-0" : "-translate-x-full",
+          "m-panel-in fixed inset-y-0 left-0 z-40 flex w-72 max-w-[85vw] flex-col overflow-y-auto border-r border-border bg-card lg:w-64 lg:translate-x-0 lg:opacity-100 lg:pointer-events-auto",
+          open
+            ? "translate-x-0 opacity-100"
+            : "-translate-x-full opacity-0 pointer-events-none",
         )}
       >
         <div className="flex h-16 shrink-0 items-center justify-between gap-2 px-5 lg:px-6">

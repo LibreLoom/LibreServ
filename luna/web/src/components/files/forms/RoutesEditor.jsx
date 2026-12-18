@@ -44,6 +44,7 @@ export default function RoutesEditor({ options, routes, sections, canWrite, onCh
   return (
     <Card
       padding={false}
+      noHeightAnim={false}
       title={(
         <span className="inline-flex items-center gap-2">
           Go to a section by answer

@@ -67,6 +67,7 @@ export default function RemoteCategory() {
       icon={Globe2}
       title="Pairing and address"
       padding={false}
+      noHeightAnim={false}
       headerActions={<Pill variant={pill.variant}>{pill.label}</Pill>}
     >
       <div className="px-5 py-4">

@@ -357,7 +357,7 @@ describe("FilesPage", () => {
     expect(screen.queryByText(/Nothing new plugged in/i)).not.toBeInTheDocument();
   });
 
-  it("puts locked drives in their own section above the unrecognized drives", async () => {
+  it("keeps added locked drives in their own section above the drives Luna hasn't added", async () => {
     stubDrivesApi({
       fetch: (u) => {
         if (u.endsWith("/drives")) {
@@ -391,7 +391,7 @@ describe("FilesPage", () => {
     expect(within(unrecognized).getByText("Lexar USB Flash Drive")).toBeInTheDocument();
   });
 
-  it("puts a password-protected drive Luna hasn't added under Locked drives too", async () => {
+  it("sends a password-protected drive Luna hasn't added through the add-drive flow", async () => {
     stubDrivesApi({
       fetch: (u) => {
         if (u.endsWith("/drives/detected")) {
@@ -407,14 +407,71 @@ describe("FilesPage", () => {
             needs_setup: false, folders: 0, files: 0, sample: [],
           }), { status: 200, headers: { "Content-Type": "application/json" } });
         }
+        if (u.includes("/drives/sdq/inspect")) {
+          return new Response(JSON.stringify({
+            device: "sdq", model: "Samsung portable SSD", fs_type: "crypto_LUKS",
+            mount_point: "/mnt", mounted_by_luna: true, has_marker: false,
+            folders: 0, files: 0, unreadable: 0, entries: [],
+            needs_setup: false, encrypted: true, readable: false, writable: false,
+          }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
         return null;
       },
     });
     renderPage();
-    const locked = await screen.findByRole("region", { name: "Locked drives" });
-    expect(within(locked).getByText("Samsung portable SSD")).toBeInTheDocument();
-    expect(within(locked).getByRole("button", { name: "Add drive" })).toBeEnabled();
+    const unrecognized = await screen.findByRole("region", { name: "Unrecognized drives" });
+    expect(within(unrecognized).getByText("Samsung portable SSD")).toBeInTheDocument();
+    expect(await within(unrecognized).findByText("Protected with a password")).toBeInTheDocument();
+    expect(within(unrecognized).getByText("Add drive asks for the password.")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Locked drives" })).not.toBeInTheDocument();
+    const { default: userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    await user.click(within(unrecognized).getByRole("button", { name: "Add drive" }));
+    const dialog = await screen.findByRole("dialog", { name: /Add Samsung portable SSD/i });
+    expect(await within(dialog).findByText(/protected with a password/i)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Unlock and add" })).toBeInTheDocument();
+  });
+
+  it("treats an added encrypted drive that is unlocked as an added drive", async () => {
+    stubDrivesApi({
+      fetch: driveFetch({
+        id: "d2", label: "Vault", state: "as_is", fs_type: "crypto_LUKS",
+        device: "sdq", mounted: true, encrypted: true, locked: false,
+      }, OK_HEALTH),
+    });
+    renderPage();
+    expect(await screen.findByText("Vault")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open" })).toHaveAttribute("href", "/files/d2");
+    expect(screen.queryByRole("region", { name: "Locked drives" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Unrecognized drives" })).not.toBeInTheDocument();
+  });
+
+  it("never offers an added drive a second time as a new detected drive", async () => {
+    stubDrivesApi({
+      fetch: (u) => {
+        if (u.endsWith("/drives")) {
+          return new Response(JSON.stringify([{
+            id: "d1", label: "Vault", state: "ejected", fs_type: "crypto_LUKS",
+            device: "sdq", mounted: false, encrypted: true, locked: true,
+          }]), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (u.endsWith("/drives/detected")) {
+          return new Response(JSON.stringify([{
+            name: "sdq", model: "Vault stick", size_bytes: 500000000000,
+            removable: true, usb: true, mount_point: null, fs_type: "crypto_LUKS",
+            encrypted: true,
+          }]), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (u.includes("/health")) {
+          return new Response(JSON.stringify(OK_HEALTH), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return null;
+      },
+    });
+    renderPage();
+    expect(await screen.findByText("Vault")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Unrecognized drives" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add drive" })).not.toBeInTheDocument();
   });
 
   it("keeps an unplugged locked drive in Locked drives without asking for a password", async () => {

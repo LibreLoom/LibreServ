@@ -13,7 +13,6 @@ import "leaflet/dist/leaflet.css";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
-import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useSmoothResize } from "@libreloom/ui/hooks/useSmoothResize.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
@@ -24,6 +23,7 @@ import {
 } from "@libreloom/ui/motion/index.js";
 import MapAreaDraw, { bboxToBounds } from "./MapAreaDraw.jsx";
 import MapZoomControl from "./MapZoomControl.jsx";
+import PlacesMapShell from "./PlacesMapShell.jsx";
 import { usePlacesIndex } from "./usePlacesIndex.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
@@ -421,22 +421,7 @@ export default function PlacesMap({
   }, [isDrawMode, setDrawMode]);
 
   if (loading) {
-    return (
-      <Card
-        noHeightAnim
-        padding={false}
-        className="@container relative isolate flex min-h-0 flex-1 flex-col overflow-hidden border-2 border-secondary/30"
-      >
-        <div
-          className="flex flex-1 items-center justify-center gap-3 py-20"
-          role="status"
-          aria-live="polite"
-        >
-          <p className="text-sm font-mono">Loading places…</p>
-          <Spinner size="lg" decorative />
-        </div>
-      </Card>
-    );
+    return <PlacesMapShell loading />;
   }
 
   // With filters on, no matches is just an empty map, not an empty state.

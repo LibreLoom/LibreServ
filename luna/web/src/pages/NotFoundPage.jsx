@@ -276,7 +276,7 @@ function FindFile({ initialTerm, user, className }) {
   const searched = q.length >= 2 && results.isSuccess;
 
   return (
-    <Card icon={Search} title="Find a file" className={className}>
+    <Card icon={Search} title="Find a file" className={className} noHeightAnim={false}>
       <label className="flex items-center gap-2 rounded-pill border-2 border-transparent surface-primary px-4 py-2 m-state focus-within:border-accent">
         <Search size={16} aria-hidden="true" className="shrink-0" />
         <input
@@ -432,7 +432,7 @@ export default function NotFoundPage() {
             </Card>
           )}
 
-          <Card icon={Compass} title="Where to next">
+          <Card icon={Compass} title="Where to next" noHeightAnim={false}>
             <p className="mb-4 text-sm text-primary">{quip}</p>
             <div className="flex flex-col gap-2">
               {signedOut ? (

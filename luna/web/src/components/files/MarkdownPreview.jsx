@@ -25,6 +25,34 @@ function mermaidChart(children) {
 }
 
 /**
+ * Remark plugin: turn single newlines into hard line breaks, so adjacent
+ * lines stay separate in the rendered view instead of collapsing together.
+ */
+function remarkLineBreaks() {
+  /** @param {any} node */
+  const walk = (node) => {
+    if (!Array.isArray(node.children)) return;
+    /** @type {any[]} */
+    const children = [];
+    for (const child of node.children) {
+      if (child.type === "text" && child.value.includes("\n")) {
+        const lines = child.value.split("\n");
+        lines.forEach((line, i) => {
+          if (line) children.push({ type: "text", value: line });
+          if (i < lines.length - 1) children.push({ type: "break" });
+        });
+      } else {
+        walk(child);
+        children.push(child);
+      }
+    }
+    node.children = children;
+  };
+  /** @param {any} tree */
+  return (tree) => walk(tree);
+}
+
+/**
  * Markdown element -> themed element. Mono headings (Simplex Mono identity),
  * accent links, layered inverted code blocks. Container is expected to set
  * bg-primary/text-secondary, so body text inherits and only structure gets
@@ -101,7 +129,7 @@ export default function MarkdownPreview({ text, name, className, emptyHint }) {
     >
       {text.trim() ? (
         <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
+          remarkPlugins={[remarkGfm, remarkLineBreaks]}
           rehypePlugins={[rehypeSanitize]}
           components={markdownComponents}
         >

@@ -22,11 +22,11 @@ describe("NewDriveCard", () => {
     );
   });
 
-  it("sends a password-protected drive to the Locked drives section", () => {
+  it("sends a password-protected drive Luna hasn't added to the add-drive flow", () => {
     renderCard([{ name: "sdq", model: "Samsung", fs_type: "crypto_LUKS" }]);
     expect(screen.getByRole("link", { name: "Add drive" })).toHaveAttribute(
       "href",
-      "/files#locked-drives",
+      "/files#unrecognized-drives",
     );
   });
 

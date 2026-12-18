@@ -41,13 +41,16 @@ export const M3_CURVE = {
   emphasizedDecelerate: [0.05, 0.7, 0.1, 1],
   emphasizedAccelerate: [0.3, 0, 0.8, 0.15],
   /* M3 Expressive springs, Material's published web conversions. Spatial
-     curves overshoot; effects curves never do. */
+     curves overshoot; effects curves never do. Collapsing geometry uses the
+     non-overshooting decelerate curve instead (same shape as
+     --m3-easing-collapse in motion.css). */
   spatialFast: [0.42, 1.67, 0.21, 0.9],
   spatialDefault: [0.38, 1.21, 0.22, 1],
   spatialSlow: [0.39, 1.29, 0.35, 0.98],
   effectsFast: [0.31, 0.94, 0.34, 1],
   effectsDefault: [0.34, 0.8, 0.34, 1],
   effectsSlow: [0.34, 0.88, 0.34, 1],
+  collapse: [0.05, 0.7, 0.1, 1],
 };
 
 /** @param {[number, number, number, number]} points */
@@ -66,6 +69,7 @@ export const M3_EASING = {
   effectsFast: cssCurve(M3_CURVE.effectsFast),
   effectsDefault: cssCurve(M3_CURVE.effectsDefault),
   effectsSlow: cssCurve(M3_CURVE.effectsSlow),
+  collapse: cssCurve(M3_CURVE.collapse),
 };
 
 /** Expressive fast spatial as a tuple, for Motion and Web Animations. */
@@ -77,9 +81,11 @@ export const M3_SPRING_CURVE = M3_CURVE.spatialFast;
  * published rest-to-rest settle duration for the CSS conversion. The six
  * named springs match the cubic-bezier tokens in `motion.css`; `resize` is
  * the same default spatial stiffness critically damped for button width
- * changes, where an overshoot would shove the surrounding row. Card heights
- * and collapsible panels use `spatialDefault`, whose slight overshoot is the
- * Expressive spring feel.
+ * changes, where an overshoot would shove the surrounding row; `collapse` is
+ * the same critically damped curve for a section or panel folding closed,
+ * where an overshoot would bounce past its resting edge. Expanding card
+ * heights and collapsible panels use `spatialDefault`, whose slight overshoot
+ * is the Expressive spring feel.
  */
 export const M3_SPRING = {
   spatialFast: { dampingRatio: 0.6, stiffness: 800, settleMs: 350 },
@@ -89,6 +95,7 @@ export const M3_SPRING = {
   effectsDefault: { dampingRatio: 1, stiffness: 1600, settleMs: 200 },
   effectsSlow: { dampingRatio: 1, stiffness: 800, settleMs: 300 },
   resize: { dampingRatio: 1, stiffness: 380, settleMs: 500 },
+  collapse: { dampingRatio: 1, stiffness: 380, settleMs: 500 },
 };
 
 /** Spring settle durations Material pairs with the conversions above. */
@@ -99,6 +106,7 @@ export const M3_SPRING_TIME = {
   effectsFast: M3_SPRING.effectsFast.settleMs,
   effectsDefault: M3_SPRING.effectsDefault.settleMs,
   effectsSlow: M3_SPRING.effectsSlow.settleMs,
+  collapse: M3_SPRING.collapse.settleMs,
 };
 
 export {
@@ -125,6 +133,7 @@ export const M3_TIME = {
   toast: M3_SPRING_TIME.spatialFast,
   tooltip: M3_SPRING_TIME.effectsFast,
   resize: M3_SPRING_TIME.spatialDefault,
+  collapse: M3_SPRING_TIME.collapse,
   page: M3_SPRING_TIME.spatialDefault,
   large: M3_SPRING_TIME.spatialSlow,
   direct: M3_SPRING_TIME.spatialFast,

@@ -44,7 +44,7 @@ export default function RecentsCard({ items, drives = [] }) {
   if (visible.length === 0) return null;
 
   return (
-    <Card icon={History} title="Recents">
+    <Card icon={History} title="Recents" noHeightAnim={false}>
       <ul className="space-y-3">
         {visible.slice(0, MAX_RECENTS).map((item) => {
           const KindIcon = KIND_ICONS[item.kind] || Folder;

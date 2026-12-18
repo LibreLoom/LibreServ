@@ -9,11 +9,9 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { getJson } from "../../lib/api.js";
 import { DESKTOP_APP_DOWNLOAD_URL, MOBILE_APP_DOWNLOAD_URL } from "../../lib/appDownloads.js";
-import { M3_TIME, PRESENCE_SLACK_MS } from "@libreloom/ui/motion/index.js";
-
-/** How long the card takes to fold away, in ms. Matches m-expand-margin's
- * default spatial spring, plus a frame of slack before unmounting. */
-const FOLD_MS = M3_TIME.resize + PRESENCE_SLACK_MS;
+import { M3_TIME } from "@libreloom/ui/motion/index.js";
+import { usePresence } from "@libreloom/ui/motion/usePresence.js";
+import { useSpringExpand } from "@libreloom/ui/hooks/useSpringExpand.js";
 
 export const DEVICES_CARD_DISMISS_KEY = "luna-devices-card-dismissed";
 
@@ -32,9 +30,10 @@ function readDismissed() {
  * an access token (they found the apps themselves).
  */
 export default function DevicesCard() {
-  const [dismissed] = useState(readDismissed);
-  // "in" once the card has had a frame to unfold; "out" while it folds away after Not now.
-  const [fold, setFold] = useState(/** @type {"pre" | "in" | "out" | "gone"} */ ("pre"));
+  const [dismissed, setDismissed] = useState(readDismissed);
+  // Unfold only after the card has had a frame at zero height, so the sections
+  // below it ease down instead of jumping.
+  const [arrived, setArrived] = useState(false);
   const tokens = useQuery({
     queryKey: ["device-tokens"],
     queryFn: () => getJson("/api/v1/device-tokens"),
@@ -45,22 +44,17 @@ export default function DevicesCard() {
   const hasToken = Array.isArray(list) && list.some((token) => !token.revoked);
   // Wait for the answer so the card never flashes at someone who already has a token.
   const show = !dismissed && !tokens.isLoading && !tokens.isError && !hasToken;
+  const { present } = usePresence(show, { exit: M3_TIME.resize });
+  const open = show && arrived;
+  const { outerRef, innerRef } = useSpringExpand(open);
 
-  // Unfold on arrival (from zero height) so the sections below it ease down instead of jumping.
   useEffect(() => {
-    if (!show || fold !== "pre") return;
-    const frame = requestAnimationFrame(() => setFold("in"));
+    if (!show || arrived) return;
+    const frame = requestAnimationFrame(() => setArrived(true));
     return () => cancelAnimationFrame(frame);
-  }, [show, fold]);
+  }, [show, arrived]);
 
-  // Unmount once the fold has finished. A timer, not transitionend: reduced motion has no transition.
-  useEffect(() => {
-    if (fold !== "out") return;
-    const timer = setTimeout(() => setFold("gone"), FOLD_MS);
-    return () => clearTimeout(timer);
-  }, [fold]);
-
-  if (!show || fold === "gone") return null;
+  if (!present) return null;
 
   function dismiss() {
     try {
@@ -68,19 +62,21 @@ export default function DevicesCard() {
     } catch {
       // Private mode: it hides for this visit only.
     }
-    setFold("out");
+    setDismissed(true);
   }
 
-  const open = fold === "in";
   return (
     <section
+      ref={outerRef}
       aria-label="Luna apps"
-      style={/** @type {any} */ ({ "--m-expand-margin": "-2rem" })}
+      style={/** @type {any} */ ({
+        marginBottom: open ? 0 : "-2rem",
+        opacity: open ? 1 : 0,
+      })}
       inert={!open || undefined}
-      className="m-expand-margin"
-      data-open={open ? "true" : "false"}
+      className="m-slide overflow-clip"
     >
-      <div className="min-h-0 overflow-hidden px-8">
+      <div ref={innerRef} className="min-h-0 px-8">
       <Card icon={Smartphone} title="Luna apps">
         <div className="space-y-4">
           <p className="text-primary text-sm">

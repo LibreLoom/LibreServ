@@ -11,11 +11,11 @@ import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { InfoHint, TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { getJson } from "../../lib/api";
 import { photosPlacesQuery } from "../../lib/photosPlaces.js";
+import { GeozoneMapPlaceholder } from "./GeozoneMapFrame.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const GeozoneMap = lazy(() => import("./GeozoneMap.jsx"));
 const EMPTY_LIST = [];
-const mapPlaceholder = <div className="h-64 rounded-large-element surface-primary border-2 border-secondary/30" aria-hidden="true" />;
 
 function FilterPlacesMap({ url, open, value, onChange }) {
   const { data } = useQuery({
@@ -24,7 +24,7 @@ function FilterPlacesMap({ url, open, value, onChange }) {
     placeholderData: keepPreviousData,
   });
   return (
-    <Suspense fallback={mapPlaceholder}>
+    <Suspense fallback={<GeozoneMapPlaceholder value={value} onChange={onChange} />}>
       <GeozoneMap places={data || EMPTY_LIST} value={value} onChange={onChange} />
     </Suspense>
   );
@@ -721,11 +721,13 @@ function PhotosFilterSheet({
               placesUrl ? (
                 <FilterPlacesMap url={placesUrl} open={open} value={draft.placeBbox || null} onChange={changeArea} />
               ) : (
-                <Suspense fallback={mapPlaceholder}>
+                <Suspense fallback={<GeozoneMapPlaceholder value={draft.placeBbox || null} onChange={changeArea} />}>
                   <GeozoneMap places={places} value={draft.placeBbox || null} onChange={changeArea} />
                 </Suspense>
               )
-            ) : mapPlaceholder}
+            ) : (
+              <GeozoneMapPlaceholder value={draft.placeBbox || null} onChange={changeArea} />
+            )}
           </div>
         </section>
 

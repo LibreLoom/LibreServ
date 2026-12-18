@@ -9,7 +9,7 @@ import { ICON_SIZE } from "../../lib/ui-tokens";
  * @property {import('react').ReactNode} [children]
  * @property {string} [className]
  * @property {boolean} [late] Content that arrives after the page is already on screen: fades in quickly. Cards on first paint stay still.
- * @property {boolean} [noHeightAnim] Defaults to true so cards resize with their content in real time. Pass false only for a card that genuinely needs a height glide.
+ * @property {boolean} [noHeightAnim] Defaults to true so static cards resize with their content in real time. Pass false for a card whose content changes height abruptly: the measured height glide follows animated children instead of double-animating them.
  * @property {import('react').ElementType} [icon]
  * @property {import('react').ReactNode} [title]
  * @property {import('react').ReactNode} [headerActions]

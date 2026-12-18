@@ -309,6 +309,7 @@ function ToastView({ toast, onDismiss, onPause, onResume }) {
       <div className="flex-1 min-w-0">
         <div
           className="m-clamp min-w-0 overflow-hidden"
+          data-open={expanded ? "true" : "false"}
           style={{ maxHeight: expanded ? (fullHeightRef.current ? `${fullHeightRef.current}px` : "none") : COLLAPSED_H }}
         >
           <p ref={msgRef} className="font-mono text-sm text-primary leading-snug">

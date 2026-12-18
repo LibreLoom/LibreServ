@@ -2012,7 +2012,10 @@ export default function FileBrowser({
             </div>
           ) : null}
 
-          <Card padding surface={surface}>
+          {/* The path card grows when Up one folder, headerExtra, or the drag
+              target joins the row. Its own measured height glide handles that,
+              while still following any child that animates its own height. */}
+          <Card padding surface={surface} noHeightAnim={false}>
             <div
               className={cn(
                 "flex items-start gap-3",
@@ -2428,7 +2431,10 @@ export default function FileBrowser({
                   {/* Always rendered so the bar keeps its height: the button is
                       taller than the text row. Hidden until there's text, and
                       zero-width then so the counter sits at the pill's edge. */}
-                  <div className={`overflow-hidden m-collapse-x ${filterText ? "max-w-10 ml-0 opacity-100" : "pointer-events-none max-w-0 -ml-2 opacity-0"}`}>
+                  <div
+                    data-open={filterText ? "true" : "false"}
+                    className={`overflow-hidden m-collapse-x ${filterText ? "max-w-10 ml-0 opacity-100" : "pointer-events-none max-w-0 -ml-2 opacity-0"}`}
+                  >
                     <Button
                       variant="ghost"
                       surface={well}

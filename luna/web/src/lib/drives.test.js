@@ -7,6 +7,7 @@ import {
   isUnopenable,
   isWaitingForPassword,
   isWritableDrive,
+  notAddedDrives,
   releaseInspectedDrive,
 } from "./drives.js";
 
@@ -56,6 +57,24 @@ describe("encrypted drives", () => {
     expect(isEncryptedDrive({ fs_type: "crypto_luks" })).toBe(true);
     expect(isEncryptedDrive({ encrypted: false, fs_type: "exfat" })).toBe(false);
     expect(isEncryptedDrive({})).toBe(false);
+  });
+});
+
+describe("notAddedDrives", () => {
+  it("drops detected devices that already belong to an added drive, encrypted or not", () => {
+    const added = [{ device: "sda" }, { device: "" }];
+    const detected = [
+      { name: "sda", encrypted: true, fs_type: "crypto_LUKS" },
+      { name: "sdb", encrypted: true, fs_type: "crypto_LUKS" },
+    ];
+    expect(notAddedDrives(detected, added)).toEqual([
+      { name: "sdb", encrypted: true, fs_type: "crypto_LUKS" },
+    ]);
+  });
+
+  it("keeps every detected drive when none is added yet", () => {
+    const detected = [{ name: "sdb" }, { name: "sdc" }];
+    expect(notAddedDrives(detected, [])).toEqual(detected);
   });
 });
 

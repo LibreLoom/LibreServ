@@ -88,7 +88,7 @@ export default function RecoveryWizardPage() {
     <main data-slot="recovery-wizard" className="min-h-screen surface-primary px-4 py-8" id="main-content" tabIndex={-1}>
       <a href="#main-content" className="skip-link">Skip to main content</a>
       <div className="mx-auto w-full max-w-xl">
-        <Card surface="secondary" padding={false}>
+        <Card surface="secondary" padding={false} noHeightAnim={false}>
           <div className="p-5 sm:p-7">
             <span className="block text-center text-primary font-mono text-2xl">Luna</span>
             <div className="my-5 h-px bg-accent" />

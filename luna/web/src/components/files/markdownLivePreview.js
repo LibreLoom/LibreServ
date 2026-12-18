@@ -258,12 +258,29 @@ function lineActive(state, pos) {
   return rangeActive(state, line.from, line.to);
 }
 
+/**
+ * Does any selection range's line touch [from, to)? Inline formatting keeps
+ * its raw marks visible while the cursor sits anywhere on that line, so
+ * nested or 3+ asterisk runs never hide part of the line being edited.
+ * @param {import("@codemirror/state").EditorState} state
+ */
+function lineRangeActive(state, from, to) {
+  for (const range of state.selection.ranges) {
+    for (const pos of [range.from, range.to]) {
+      const line = state.doc.lineAt(pos);
+      if (line.from <= to && line.to >= from) return true;
+    }
+  }
+  return false;
+}
+
 function buildDecorations(view, resolveImage) {
   // Collected unsorted — a node can emit decorations for several lines plus
   // marks between them, so RangeSet.of sorts the final set instead of
   // requiring emission in document order.
   /** @type {{ from: number, to: number, value: Decoration }[]} */
   const decos = [];
+  const quoteLines = new Set();
   const { state } = view;
 
   /** @param {number} from @param {number} to @param {Decoration} deco */
@@ -278,12 +295,12 @@ function buildDecorations(view, resolveImage) {
   /**
    * Hide child marks of a node. With `perLine` a mark stays hidden unless
    * the cursor is on the mark's own line (block furniture: `>`, `#`, list
-   * marks); otherwise the marks hide unless the cursor is inside the node
-   * (inline furniture: `**`, backticks, link brackets).
+   * marks); otherwise the marks hide unless the cursor is on a line the node
+   * touches (inline furniture: `**`, backticks, link brackets).
    * @param {import("@lezer/common").SyntaxNodeRef} node
    */
   const hideMarks = (node, markNames, perLine = false) => {
-    if (!perLine && rangeActive(state, node.from, node.to)) return;
+    if (!perLine && lineRangeActive(state, node.from, node.to)) return;
     for (const childName of markNames) {
       for (const mark of node.node.getChildren(childName)) {
         if (perLine && lineActive(state, mark.from)) continue;
@@ -359,14 +376,24 @@ function buildDecorations(view, resolveImage) {
 
         if (name === "Blockquote") {
           // Every line in the quote gets the bar; the `>` marks hide on
-          // lines away from the cursor.
+          // lines away from the cursor. Nested quotes reuse the outer line,
+          // so only decorate each line once.
           const startLine = state.doc.lineAt(nFrom);
           const endLine = state.doc.lineAt(nTo);
           for (let l = startLine.number; l <= endLine.number; l += 1) {
-            decorateLine(state.doc.line(l).from, "cm-lp-quote");
+            const lineFrom = state.doc.line(l).from;
+            if (quoteLines.has(lineFrom)) continue;
+            quoteLines.add(lineFrom);
+            decorateLine(lineFrom, "cm-lp-quote");
           }
-          hideMarks(node, ["QuoteMark"], true);
           return;
+        }
+
+        if (name === "QuoteMark") {
+          // Continuation lines put their `>` marks under the paragraph, not
+          // the Blockquote, so hide marks wherever they appear in the tree.
+          if (!lineActive(state, nFrom)) add(nFrom, nTo, hide);
+          return false;
         }
 
         if (name === "FencedCode") {

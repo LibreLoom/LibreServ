@@ -44,7 +44,7 @@ export default function NoticesCard({ notices, onDismiss }) {
 
   return (
     <section aria-label="Notices">
-      <Card title="Notices">
+      <Card title="Notices" noHeightAnim={false}>
         <ul className="flex flex-col">
           {rows.map(({ notice, copy }, index) => {
             const Icon = copy.tone === "problem" ? TriangleAlert : Info;

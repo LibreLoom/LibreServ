@@ -333,6 +333,7 @@ export default function LogicEditor({ item, earlier, variables = [], canWrite, o
 
   return (
     <Card
+      noHeightAnim={false}
       title={(
         <span className="inline-flex items-center gap-2">
           Logic

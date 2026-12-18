@@ -178,12 +178,7 @@ describe("CalendarView", () => {
     // time, and that is the invite's own wall clock.
     fireEvent.click(await screen.findByRole("radio", { name: "Agenda" }));
 
-    const wallClock = new Intl.DateTimeFormat(undefined, {
-      hour: "numeric",
-      minute: "2-digit",
-      timeZone: "UTC",
-    }).format(new Date(starts * 1000));
-    expect((await screen.findAllByText(wallClock)).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("09:30")).length).toBeGreaterThan(0);
   });
 
   it("switches to the agenda and opens one of its events", async () => {

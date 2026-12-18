@@ -127,7 +127,7 @@ export default function ReconnectView({ file, canWrite, status }) {
 
   return (
     <div className="flex flex-1 items-center justify-center p-4">
-      <Card className="w-full max-w-[560px]">
+      <Card className="w-full max-w-[560px]" noHeightAnim={false}>
         <div className="space-y-4">
           <h3 className="font-mono text-base">Sign in again</h3>
           <p className="text-sm">This backup lost its sign-in. Your mail is still here.</p>

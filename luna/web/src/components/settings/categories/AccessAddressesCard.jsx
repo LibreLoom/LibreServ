@@ -12,7 +12,7 @@ export default function AccessAddressesCard({ index = 2 }) {
   const noneReady = Boolean(addresses) && !publicUrl && local.length === 0;
 
   return (
-    <SettingsCard icon={MapPin} title="Where to open Luna" padding={false} index={index}>
+    <SettingsCard icon={MapPin} title="Where to open Luna" padding={false} index={index} noHeightAnim={false}>
       <div className="px-5 py-4 space-y-5">
         {publicUrl ? (
           <section className="m-late space-y-2" aria-labelledby="access-everywhere-heading">

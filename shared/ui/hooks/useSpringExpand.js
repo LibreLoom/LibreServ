@@ -15,9 +15,10 @@ import {
  * height, so their overshoot curve never actually overshoots. This hook owns
  * an explicit pixel height on the clip, observes the inner content, and runs
  * the default spatial spring (about 1.5% overshoot) through Web Animations.
- * A height hitting zero cannot go negative, so a collapsing panel reflects
- * its arrival velocity into a spring rebound before settling closed.
- * An interrupted toggle continues from the current height and velocity.
+ * Opening keeps that Expressive overshoot; closing and shrinking run the
+ * critically damped collapse spring with no rebound, so a section folds shut
+ * without bouncing past its edge. An interrupted toggle continues from the
+ * current height and velocity.
  *
  * First paint is still: mount pins the initial open/closed height without an
  * animation. Callers provide `overflow-clip` on the outer element and the
@@ -25,11 +26,17 @@ import {
  * measured while the outer sits collapsed.
  *
  * @param {boolean} open
- * @param {{ spring?: { dampingRatio: number, stiffness: number, settleMs?: number } }} [options]
+ * @param {{
+ *   spring?: { dampingRatio: number, stiffness: number, settleMs?: number },
+ *   collapseSpring?: { dampingRatio: number, stiffness: number, settleMs?: number },
+ * }} [options]
  * @returns {{ outerRef: React.RefObject<any>, innerRef: React.RefObject<any> }}
  */
 export function useSpringExpand(open, options = {}) {
-  const { spring = M3_SPRING.spatialDefault } = options;
+  const {
+    spring = M3_SPRING.spatialDefault,
+    collapseSpring = M3_SPRING.collapse,
+  } = options;
   const outerRef = useRef(/** @type {any} */ (null));
   const innerRef = useRef(/** @type {any} */ (null));
   const controllerRef = useRef(/** @type {any} */ (null));
@@ -72,13 +79,15 @@ export function useSpringExpand(open, options = {}) {
       const moving = Math.abs(from - to) > 0.5 || Math.abs(velocity) > 1;
       if (!moving || motionIsInstant()) return;
 
+      // Closing folds shut on the critically damped curve and never reflects
+      // off zero; an open panel whose content shrinks keeps the same no-bounce
+      // close. Opening keeps the Expressive spatial overshoot.
+      const collapsing = !openRef.current || to < from;
       const controller = startSpringAnimation(
         outer,
         { height: { from, to, velocity } },
-        spring,
-        // A little more rise on the rebound than the expansion overshoot so
-        // the return has its own expressive bounce before settling closed.
-        { minValue: 0, bounce: 2 },
+        collapsing ? collapseSpring : spring,
+        collapsing ? { minValue: 0, bounce: 0 } : { minValue: 0, bounce: 2 },
       );
       if (!controller) return;
       controllerRef.current = controller;
@@ -97,7 +106,7 @@ export function useSpringExpand(open, options = {}) {
         if (controllerRef.current === controller) animation.play();
       });
     },
-    [spring, stop],
+    [spring, collapseSpring, stop],
   );
 
   useLayoutEffect(() => {

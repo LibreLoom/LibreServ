@@ -50,7 +50,7 @@ export default function UploadFilesPanel({
   const shownError = error;
 
   return (
-    <Card title={title}>
+    <Card title={title} noHeightAnim={false}>
       {shownError && <InlineError className="mb-3">{shownError}</InlineError>}
       {pickNotice && <PageNotice variant="info" className="mb-3">{pickNotice}</PageNotice>}
       <div

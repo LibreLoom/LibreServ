@@ -34,6 +34,22 @@ export function isWaitingForPassword(drive) {
 }
 
 /**
+ * Drives Luna has found but has not added. A device that already belongs to an
+ * added drive is Luna's, whatever state that drive is in (for example an
+ * ejected encrypted drive still plugged in), so it never enters the add-drive
+ * flow or appears twice.
+ * @param {any[]} detected
+ * @param {any[]} addedDrives
+ * @returns {any[]}
+ */
+export function notAddedDrives(detected, addedDrives) {
+  const addedDevices = new Set(
+    (addedDrives || []).map((drive) => drive?.device).filter(Boolean),
+  );
+  return (detected || []).filter((drive) => !addedDevices.has(drive?.name));
+}
+
+/**
  * Luna knows this drive and it is plugged in, but Luna can't open it (its
  * mount is gone). Its files and free space aren't available. A locked drive
  * is not this: it just needs its password.

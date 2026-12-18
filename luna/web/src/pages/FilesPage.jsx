@@ -41,7 +41,7 @@ import { withDevMockDetected, isMockUnknownDrive, mockInspectResult } from "../l
 import { DRIVE_POLL_MS, detectedDrivesQueryOptions } from "../hooks/detectedDrives.js";
 import { describeDriveHealth } from "../lib/driveHealth";
 import { formatBytes } from "../lib/formatBytes.js";
-import { isEncryptedDrive, isLocked, isUnopenable, isWaitingForPassword } from "../lib/drives.js";
+import { isLocked, isUnopenable, isWaitingForPassword, notAddedDrives } from "../lib/drives.js";
 import useDriveHealth from "../hooks/useDriveHealth.js";
 import DriveHealthDetails from "../components/files/DriveHealthDetails.jsx";
 import { ROOT_TERM_HINT } from "../lib/rootTerm.js";
@@ -581,7 +581,10 @@ export default function FilesPage() {
   const [encryptionDrive, setEncryptionDrive] = useState(null);
   const closeErase = () => { setEraseDevice(null); setErasePassword(undefined); };
   const protectAvailable = useCanProtect(isAdmin);
-  const unknownDrives = useMemo(() => withDevMockDetected(detected.data), [detected.data]);
+  const unknownDrives = useMemo(
+    () => notAddedDrives(withDevMockDetected(detected.data), drives.data),
+    [detected.data, drives.data],
+  );
   // The dashboard's "New drive detected" card links to #unrecognized-drives. The drives load after
   // the page does, so the browser's own hash scrolling can't find the section; do it once it shows.
   const location = useLocation();
@@ -658,8 +661,9 @@ export default function FilesPage() {
   const protectDrive = useCallback((drive) => setProtectingDrive({ id: drive.id, path: "" }), []);
   const grants = useMemo(() => memberAccessRoots(access.data).filter((grant) => grant.kind !== KIND_ALBUM), [access.data]);
   const lockedDriveIds = useMemo(() => new Set((drives.data || []).filter(isLocked).map((drive) => drive.id)), [drives.data]);
-  // Anything LUKS-encrypted and not open belongs here, added to Luna or not.
-  // A drive being erased stays in the main list, where its progress shows.
+  // Added drives stay added: a locked one (encrypted or not) asks for its
+  // password here, and every other added drive gets its normal card. A drive
+  // being erased stays in the main list, where its progress shows.
   const lockedDrives = useMemo(
     () => (drives.data || []).filter((drive) => isLocked(drive) && !drive.formatting),
     [drives.data],
@@ -668,14 +672,10 @@ export default function FilesPage() {
     () => (drives.data || []).filter((drive) => !isLocked(drive) || drive.formatting),
     [drives.data],
   );
-  const lockedDetected = useMemo(
-    () => unknownDrives.filter((drive) => isEncryptedDrive(drive) && !drive.formatting),
-    [unknownDrives],
-  );
-  const unrecognizedDrives = useMemo(
-    () => unknownDrives.filter((drive) => !isEncryptedDrive(drive) || drive.formatting),
-    [unknownDrives],
-  );
+  // Drives Luna has not added all enter the add-drive flow, encrypted or not.
+  // Add drive opens the window that shows what is on the drive; an encrypted
+  // one asks for its password there.
+  const unrecognizedDrives = unknownDrives;
 
   const eject = useMutation({
     mutationFn: (/** @type {any} */ drive) => postJson(`/api/v1/drives/${drive.id}/eject`, {}),
@@ -720,7 +720,7 @@ export default function FilesPage() {
             // A locked drive asks for its password right here; anyone with access may enter it.
             const locked = lockedDriveIds.has(grant.drive_id);
             return (
-            <Card key={grant.id} icon={FolderOpen} title={grant.name || grant.drive_label}>
+            <Card key={grant.id} icon={FolderOpen} title={grant.name || grant.drive_label} noHeightAnim={false}>
               <p className="text-primary text-sm">
                 {grant.path ? <InlinePill>{`${grant.drive_label} · ${grant.path}`}</InlinePill> : "Whole drive"}
               </p>
@@ -834,14 +834,13 @@ export default function FilesPage() {
         </div>
       )}
 
-      {(lockedDrives.length > 0 || (isAdmin && lockedDetected.length > 0)) && (
+      {lockedDrives.length > 0 && (
         <div className="m-late"><DriveGroup
           id="locked-drives"
           title="Locked drives"
           hint="These drives are protected with a password and closed."
         >
           {lockedDrives.map(renderDrive)}
-          {isAdmin && lockedDetected.map(renderDetected)}
         </DriveGroup></div>
       )}
 

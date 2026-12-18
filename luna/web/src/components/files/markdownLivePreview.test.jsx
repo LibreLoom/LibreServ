@@ -32,6 +32,13 @@ function cmView() {
   return /** @type {any} */ (host).__cmView;
 }
 
+function mountSource(source) {
+  const sync = makeSync();
+  sync.ytext.insert(0, source);
+  render(<Surface sync={sync} />);
+  return cmView();
+}
+
 describe("markdown live preview diagrams", () => {
   it("draws a mermaid fence away from the cursor and shows its source under it", async () => {
     const sync = makeSync();
@@ -61,5 +68,49 @@ describe("markdown live preview diagrams", () => {
 
     await waitFor(() => expect(document.querySelector(".cm-lp-mermaid")).toBeNull());
     expect(view.contentDOM.textContent).toContain("const a = 1;");
+  });
+});
+
+describe("markdown live preview formatting", () => {
+  it("reveals every asterisk of a 3-star run while the cursor is on its line", async () => {
+    const view = mountSource("***hi***\n\ntail");
+
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    await waitFor(() => {
+      if (view.contentDOM.textContent.includes("*")) {
+        throw new Error("asterisks still visible away from the line");
+      }
+    });
+
+    view.dispatch({ selection: { anchor: 8 } });
+    await waitFor(() => {
+      expect(view.contentDOM.textContent).toContain("***hi***");
+    });
+  });
+
+  it("hides nested quote marks on inactive lines and reveals only the active line", async () => {
+    const source = ">> one\n>> two\n\nplain";
+    const view = mountSource(source);
+
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    await waitFor(() => {
+      if (view.contentDOM.textContent.includes(">")) {
+        throw new Error("quote marks still visible away from the lines");
+      }
+    });
+    expect(view.contentDOM.textContent).toContain("one");
+    expect(view.contentDOM.textContent).toContain("two");
+
+    view.dispatch({ selection: { anchor: 0 } });
+    await waitFor(() => {
+      expect(view.contentDOM.textContent).toContain(">> one");
+    });
+    expect(view.contentDOM.textContent).not.toContain(">> two");
+
+    view.dispatch({ selection: { anchor: source.indexOf("two") } });
+    await waitFor(() => {
+      expect(view.contentDOM.textContent).toContain(">> two");
+    });
+    expect(view.contentDOM.textContent).not.toContain(">> one");
   });
 });

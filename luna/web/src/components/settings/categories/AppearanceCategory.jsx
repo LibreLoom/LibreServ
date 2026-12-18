@@ -7,6 +7,7 @@ import {
   Monitor,
   RotateCcw,
   Check,
+  Clock,
   Lightbulb,
   Sparkles,
   Vibrate,
@@ -486,11 +487,30 @@ const ColorsCard = memo(function ColorsCard() {
   );
 });
 
+/** Time format. Its own subscriber: flipping it does not rebuild the palette. */
+const TimeCard = memo(function TimeCard() {
+  const { use12HourTime, setUse12HourTime } = useTheme();
+  return (
+    <SettingsCard icon={Clock} title="Time" padding={false} index={2}>
+      <div className="px-4 py-4">
+        <Toggle
+          checked={Boolean(use12HourTime)}
+          onChange={setUse12HourTime}
+          label="12-hour time"
+          description="Show times like 2:30 PM instead of 14:30."
+          iconOn={Check}
+          iconOff={Clock}
+        />
+      </div>
+    </SettingsCard>
+  );
+});
+
 /** Animations. Live and persistent; its own subscriber for the same reason. */
 const AnimationsCard = memo(function AnimationsCard() {
   const motionEnabled = useMotionEnabled();
   return (
-    <SettingsCard icon={Sparkles} title="Animations" padding={false} index={2}>
+    <SettingsCard icon={Sparkles} title="Animations" padding={false} index={3}>
       <div className="px-4 py-4">
         <Toggle
           checked={motionEnabled}
@@ -512,7 +532,7 @@ const AnimationsCard = memo(function AnimationsCard() {
 const HapticsCard = memo(function HapticsCard() {
   const hapticsEnabled = useHapticsEnabled();
   return (
-    <SettingsCard icon={Vibrate} title="Haptics" padding={false} index={3}>
+    <SettingsCard icon={Vibrate} title="Haptics" padding={false} index={4}>
       <div className="px-4 py-4">
         <Toggle
           checked={hapticsEnabled}
@@ -531,7 +551,7 @@ const HapticsCard = memo(function HapticsCard() {
 const TipsCard = memo(function TipsCard() {
   const tips = useTipState();
   return (
-    <SettingsCard icon={Lightbulb} title="Tips" padding={false} index={4}>
+    <SettingsCard icon={Lightbulb} title="Tips" padding={false} index={5}>
       <div className="px-4 py-4 space-y-4">
         <Toggle
           checked={tips.enabled}
@@ -562,6 +582,7 @@ export default function AppearanceCategory() {
     <div className="space-y-4" data-slot="appearance-category">
       <ThemeCard />
       <ColorsCard />
+      <TimeCard />
       <AnimationsCard />
       <HapticsCard />
       <TipsCard />

@@ -3,8 +3,11 @@ import { createPortal } from "react-dom";
 import { Check, Copy, Eye, X } from "lucide-react";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import PathTrail from "@libreloom/ui/components/common/PathTrail.jsx";
+import { usePresence } from "@libreloom/ui/motion/usePresence.js";
+import { M3_EXIT } from "@libreloom/ui/motion/index.js";
 
 import { api } from "../api.js";
+import { cn } from "../lib/utils.js";
 import { adminApi } from "../context/AdminAuthContext.jsx";
 import { formatDeviceToken } from "../lib/devicePairing.js";
 import { Button } from "./ui/button.jsx";
@@ -45,16 +48,20 @@ export default function DeviceTokenReveal({
   const dialogRef = useRef(null);
   const busyRef = useRef(busy);
   busyRef.current = busy;
+  const dialogPresence = usePresence(open, { exit: M3_EXIT.dialog });
   const isAccount = audience === "account";
 
-  function closeDialog() {
-    if (busy) return;
-    setOpen(false);
+  function resetDialog() {
     setPrompting(false);
     setPassword("");
     setToken("");
     setError("");
     setCopied(false);
+  }
+
+  function closeDialog() {
+    if (busy) return;
+    setOpen(false);
   }
   const closeDialogRef = useRef(closeDialog);
   closeDialogRef.current = closeDialog;
@@ -69,13 +76,13 @@ export default function DeviceTokenReveal({
   }, [dialog, open]);
 
   useEffect(() => {
-    if (!dialog || !open) return undefined;
+    if (!dialog || !open || !dialogPresence.present) return undefined;
     const previous = document.activeElement;
     dialogRef.current?.focus();
     return () => {
       if (previous instanceof HTMLElement) previous.focus();
     };
-  }, [dialog, open]);
+  }, [dialog, open, dialogPresence.present]);
 
   async function reveal(event) {
     event.preventDefault();
@@ -158,7 +165,15 @@ export default function DeviceTokenReveal({
             <span className="text-sm text-muted-foreground">Not set</span>
           )}
           {canReveal ? (
-            <Button type="button" size="sm" variant="outline" onClick={() => setOpen(true)}>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                resetDialog();
+                setOpen(true);
+              }}
+            >
               <Eye className="h-3.5 w-3.5" aria-hidden="true" />
               Show token
             </Button>
@@ -171,22 +186,38 @@ export default function DeviceTokenReveal({
               : "No token was saved. Mint a new token to get one."}
           </p>
         ) : null}
-        {open
+        {dialogPresence.present
           ? createPortal(
               <div
-                className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/50 dark:bg-background/70 p-4 animate-fade-in"
+                className={cn(
+                  "fixed inset-0 z-50 flex items-center justify-center p-4",
+                  dialogPresence.state === "closed" && "pointer-events-none",
+                )}
+                data-state={dialogPresence.state}
                 onMouseDown={(event) => {
-                  if (event.target === event.currentTarget) closeDialog();
+                  if (event.target === event.currentTarget && dialogPresence.state === "open") closeDialog();
                 }}
               >
+                <div
+                  aria-hidden="true"
+                  data-state={dialogPresence.state}
+                  className="m-scrim pointer-events-none absolute inset-0 bg-foreground/50 dark:bg-background/70"
+                />
                 <div
                   ref={dialogRef}
                   role="dialog"
                   aria-modal="true"
+                  aria-hidden={dialogPresence.state === "closed" || undefined}
                   aria-labelledby={titleId}
                   aria-describedby={dialogMeta ? descriptionId : undefined}
+                  aria-busy={busy || undefined}
+                  inert={dialogPresence.state === "closed" || undefined}
                   tabIndex={-1}
-                  className="w-full max-w-md space-y-4 rounded-large-element border border-border bg-card p-6 text-card-foreground outline-none animate-fade-in"
+                  data-state={dialogPresence.state}
+                  className={cn(
+                    "m-dialog relative z-10 w-full max-w-md space-y-4 rounded-large-element border border-border bg-card p-6 text-card-foreground outline-none",
+                    dialogPresence.state === "closed" && "pointer-events-none",
+                  )}
                 >
                   <div className="flex items-start justify-between gap-4">
                     <div className="min-w-0 space-y-1">

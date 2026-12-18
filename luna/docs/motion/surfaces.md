@@ -138,7 +138,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Primitive | Motion |
 | --- | --- |
 | `Button` | Press scale, spring width resize, spinner/label crossfade |
-| `Card` | Static, content-sized by default; opt-in measured spring height with `noHeightAnim={false}`; optional `m-late` |
+| `Card` | Static, content-sized by default; opt-in measured spring height with `noHeightAnim={false}` (tracks an animated child's height directly instead of double-animating); optional `m-late` |
 | `PageNotice`, `EmptyState`, `Callout`, `InlineError` | `m-late` |
 | `Table` | Row press, `useFlipList` reorder |
 | `Toggle`, `SegmentedControl`, `AnimatedCheckbox` | Switch spring, `m-indicator`, `m-check` |

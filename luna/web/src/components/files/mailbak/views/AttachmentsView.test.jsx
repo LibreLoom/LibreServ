@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import * as api from "../api.js";
@@ -81,10 +81,15 @@ describe("AttachmentsView", () => {
       ),
     );
 
-    // The tiles already on screen stay put while the new type loads, instead
-    // of the grid dropping to a spinner and repainting.
-    expect(screen.getByText("quote-v2.pdf")).toBeInTheDocument();
-    expect(screen.getByText("layout.png")).toBeInTheDocument();
+    // The new type is its own page of the selector: it slides in with the
+    // tiles already on screen while its answer loads, instead of the grid
+    // dropping to a spinner or reshuffling the previous page's tiles.
+    const page = /** @type {HTMLElement} */ (document.querySelector('[data-slide-page="pdf"]'));
+    expect(page).not.toBeNull();
+    expect(within(page).getByText("quote-v2.pdf")).toBeInTheDocument();
+    expect(within(page).getByText("layout.png")).toBeInTheDocument();
+    const leaving = document.querySelector('[data-slide-page="all"]');
+    if (leaving) expect(leaving).toHaveAttribute("inert");
 
     answer({
       total: 1,
@@ -101,8 +106,8 @@ describe("AttachmentsView", () => {
         },
       ],
     });
-    await waitFor(() => expect(screen.queryByText("layout.png")).toBeNull());
-    expect(screen.getByText("quote-v2.pdf")).toBeInTheDocument();
+    await waitFor(() => expect(within(page).queryByText("layout.png")).toBeNull());
+    expect(within(page).getByText("quote-v2.pdf")).toBeInTheDocument();
   });
 
   it("shows the empty state when the mailbox has no attachments", async () => {

@@ -12,6 +12,7 @@ import SlideCollapse from "@libreloom/ui/components/common/SlideCollapse.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { apiErrorMessage, withCsrfHeaders } from "../../../lib/api.js";
+import { useTimeFormat } from "../../../hooks/useTimeFormat.jsx";
 import { cleanRedirectUrl, newEditToken } from "../../../lib/formDocument.js";
 import { clearDraft, draftKey, formFingerprint, loadDraft, saveDraft } from "../../../lib/formDraft.js";
 import { computeFlow, isLayoutType } from "../../../lib/formFlow.js";
@@ -445,11 +446,11 @@ function paymentAmountLabel(question, answers, variableValues) {
   }
 }
 
-/** "Mar 3, 7:41 PM" for the picker, or a plain fallback for old records. */
-function formatSentAt(at) {
+/** A date and time for the picker, or a plain fallback for old records. */
+function formatSentAt(at, formatDateTime) {
   const when = new Date(at);
   return at && !Number.isNaN(when.getTime())
-    ? when.toLocaleString()
+    ? formatDateTime(when)
     : "earlier";
 }
 
@@ -1663,6 +1664,7 @@ StageCard.propTypes = {
  * }} props
  */
 function ResponsePicker({ responses, questions, onPick, onBack }) {
+  const { formatDateTime } = useTimeFormat();
   const inputs = questions.filter((q) => !isLayoutType(q.type));
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -1680,7 +1682,7 @@ function ResponsePicker({ responses, questions, onPick, onBack }) {
                   onPick(entry);
                 }}
               >
-                <span className="font-mono text-xs font-normal">Sent {formatSentAt(entry.at)}</span>
+                <span className="font-mono text-xs font-normal">Sent {formatSentAt(entry.at, formatDateTime)}</span>
                 <span className="truncate text-sm text-primary">
                   {responsePreview(entry, inputs)}
                 </span>

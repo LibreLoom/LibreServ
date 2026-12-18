@@ -8,7 +8,9 @@
  * The target is Material 3 Expressive, and the recipes follow its two token
  * families rather than the legacy easing set:
  *   - spatial springs (position, size, scale, rotation, corner, grid tracks)
- *     overshoot slightly and settle;
+ *     overshoot slightly and settle; geometry folding closed uses the
+ *     non-overshooting decelerate curve instead, so it never bounces past its
+ *     resting edge;
  *   - effects springs (colour, opacity) never overshoot;
  *   - press uses Expressive's squish: shrink in place, with no pressed colour
  *     layer of its own;
@@ -33,6 +35,12 @@
   --m3-easing-standard-accelerate: cubic-bezier(0.3, 0, 1, 1);
   --m3-easing-emphasized-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
   --m3-easing-emphasized-accelerate: cubic-bezier(0.3, 0, 0.8, 0.15);
+
+  /* Collapsing geometry: the same non-overshooting decelerate as the
+     emphasized curve. Expanding keeps the spatial spring; closing uses this
+     so a section never bounces past its closed edge. Mirrors M3_CURVE.collapse
+     in motion/index.js. */
+  --m3-easing-collapse: cubic-bezier(0.05, 0.7, 0.1, 1);
 
   /* M3 Expressive springs, as Material's published web conversions: the
      stand-in for a spring wherever the motion cannot be interrupted. Spatial
@@ -104,9 +112,9 @@
 @layer components {
   /* ---------------------------------------------------------------------
      State feedback
-     Hover is instant by decision: no state, hover or selection colour is
-     allowed to transition. The classes stay as markers for the motion scan
-     and for tests; the motion lives in press, layout and surfaces.
+     Hover is instant by decision: no hover or selection colour is allowed
+     to transition. The classes stay as markers for the motion scan and for
+     tests; the motion lives in press, layout and surfaces.
      --------------------------------------------------------------------- */
   .m-state,
   .m-state-slow {
@@ -121,6 +129,28 @@
   }
   .m-press:active {
     scale: 0.95;
+  }
+
+  /* A state colour change (clean/dirty, saved/unsaved, a status fill) springs
+     on the effects-fast spring. Wear it only for the state transition itself:
+     keeping it on a hoverable control would animate hover colours too. */
+  .m-color {
+    transition: background-color var(--m3-duration-effects-fast) var(--m3-spring-effects-fast),
+      border-color var(--m3-duration-effects-fast) var(--m3-spring-effects-fast),
+      color var(--m3-duration-effects-fast) var(--m3-spring-effects-fast),
+      fill var(--m3-duration-effects-fast) var(--m3-spring-effects-fast),
+      stroke var(--m3-duration-effects-fast) var(--m3-spring-effects-fast),
+      opacity var(--m3-duration-effects-fast) var(--m3-spring-effects-fast);
+  }
+  /* A button that carries m-color keeps its press spring. */
+  .m-press.m-color {
+    transition: scale var(--m3-duration-press) var(--m3-spring-spatial-fast),
+      background-color var(--m3-duration-effects-fast) var(--m3-spring-effects-fast),
+      border-color var(--m3-duration-effects-fast) var(--m3-spring-effects-fast),
+      color var(--m3-duration-effects-fast) var(--m3-spring-effects-fast),
+      fill var(--m3-duration-effects-fast) var(--m3-spring-effects-fast),
+      stroke var(--m3-duration-effects-fast) var(--m3-spring-effects-fast),
+      opacity var(--m3-duration-effects-fast) var(--m3-spring-effects-fast);
   }
 
   .m-press-row {
@@ -260,6 +290,10 @@
     grid-template-rows: 1fr;
     opacity: 1;
   }
+  .m-expand[data-open="false"] {
+    transition-timing-function: var(--m3-easing-collapse),
+      var(--m3-spring-effects-default);
+  }
   .m-expand > * {
     overflow: clip;
     min-height: 0;
@@ -270,6 +304,9 @@
   }
   .m-chevron[data-open="true"] {
     rotate: 180deg;
+  }
+  .m-chevron[data-open="false"] {
+    transition-timing-function: var(--m3-easing-collapse);
   }
 
   /* ---------------------------------------------------------------------
@@ -366,6 +403,9 @@
     grid-template-rows: 0fr;
     opacity: 0;
     margin-bottom: 0;
+    transition-timing-function: var(--m3-easing-collapse),
+      var(--m3-spring-effects-default),
+      var(--m3-easing-collapse);
   }
   .m-toast-row > * {
     overflow: clip;
@@ -376,9 +416,16 @@
   .m-clamp {
     transition: max-height var(--m3-duration-spatial-default) var(--m3-spring-spatial-default);
   }
+  .m-clamp[data-open="false"] {
+    transition-timing-function: var(--m3-easing-collapse);
+  }
   .m-clamp-fade {
     transition: max-height var(--m3-duration-spatial-default) var(--m3-spring-spatial-default),
       opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default);
+  }
+  .m-clamp-fade[data-open="false"] {
+    transition-timing-function: var(--m3-easing-collapse),
+      var(--m3-spring-effects-default);
   }
 
   /* Opacity only: a label swapping, a spinner appearing. */
@@ -421,6 +468,11 @@
     transition: max-width var(--m3-duration-spatial-default) var(--m3-spring-spatial-default),
       margin var(--m3-duration-spatial-default) var(--m3-spring-spatial-default),
       opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default);
+  }
+  .m-collapse-x[data-open="false"] {
+    transition-timing-function: var(--m3-easing-collapse),
+      var(--m3-easing-collapse),
+      var(--m3-spring-effects-default);
   }
 
   /* A panel hand-off: one view leaves while the next arrives. */
@@ -504,6 +556,11 @@
     opacity: 1;
     margin-bottom: 0;
   }
+  .m-expand-margin[data-open="false"] {
+    transition-timing-function: var(--m3-easing-collapse),
+      var(--m3-spring-effects-default),
+      var(--m3-easing-collapse);
+  }
   .m-expand-margin > * {
     overflow: clip;
     min-height: 0;
@@ -516,6 +573,12 @@
       grid-template-columns var(--m3-duration-spatial-default) var(--m3-spring-spatial-default),
       margin var(--m3-duration-spatial-default) var(--m3-spring-spatial-default),
       opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default);
+  }
+  .m-slide[data-open="false"] {
+    transition-timing-function: var(--m3-easing-collapse),
+      var(--m3-easing-collapse),
+      var(--m3-easing-collapse),
+      var(--m3-spring-effects-default);
   }
 
   /* A rotating busy glyph, for a refresh or sync icon that is working. */
@@ -914,6 +977,7 @@
   .m-press-row,
   .m-press-card,
   .m-press-photo,
+  .m-color,
   .m-indicator,
   .m-indicator-fit,
   .m-segment-item,
@@ -1005,6 +1069,7 @@ html[data-motion="off"] .m-press,
 html[data-motion="off"] .m-press-row,
 html[data-motion="off"] .m-press-card,
 html[data-motion="off"] .m-press-photo,
+html[data-motion="off"] .m-color,
 html[data-motion="off"] .m-indicator,
 html[data-motion="off"] .m-indicator-fit,
 html[data-motion="off"] .m-segment-item,
