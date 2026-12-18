@@ -491,8 +491,8 @@ pub fn skip_photos_dir(name: &str) -> bool {
 /// Same name Android uses, so a folder a phone already marked stays out too.
 pub const NO_MEDIA_MARKER: &str = ".nomedia";
 
-/// Marker file that keeps a folder, and everything under it, out of every
-/// index: name search, file content, OCR, meaning search and Photos.
+/// Marker file that keeps a folder and its contents out of Search, including
+/// file content, OCR and meaning search.
 pub const NO_INDEX_MARKER: &str = ".noindex";
 
 /// Which part of Luna's indexing a path can be kept out of.
@@ -530,29 +530,13 @@ impl BackupIndexing {
 }
 
 /// True when this on-disk folder holds the Photos marker.
-fn photos_marker(dir: &Path) -> bool {
+pub fn folder_excluded(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir.join(NO_MEDIA_MARKER)).is_ok()
 }
 
-/// True when this on-disk folder holds the all-indexing marker.
-fn index_marker(dir: &Path) -> bool {
-    std::fs::symlink_metadata(dir.join(NO_INDEX_MARKER)).is_ok()
-}
-
-/// True when this on-disk folder itself holds the Photos-only marker.
-pub fn folder_photos_excluded(dir: &Path) -> bool {
-    photos_marker(dir)
-}
-
-/// True when this on-disk folder holds either exclusion marker. A folder kept
-/// out of every index is also out of Photos.
-pub fn folder_excluded(dir: &Path) -> bool {
-    photos_marker(dir) || index_marker(dir)
-}
-
-/// True when this on-disk folder is kept out of every index.
+/// True when this on-disk folder holds the Search marker.
 pub fn folder_index_excluded(dir: &Path) -> bool {
-    index_marker(dir)
+    std::fs::symlink_metadata(dir.join(NO_INDEX_MARKER)).is_ok()
 }
 
 /// True when the folder at `dir_rel` (a path as people see it), or any folder
@@ -562,7 +546,7 @@ pub fn rel_dir_excluded(root: &Path, dir_rel: &str) -> bool {
 }
 
 /// True when the folder at `dir_rel`, or any folder above it, is kept out of
-/// every index.
+/// Search.
 pub fn rel_dir_index_excluded(root: &Path, dir_rel: &str) -> bool {
     prefix_marker(root, dir_rel, folder_index_excluded)
 }
@@ -672,7 +656,7 @@ pub fn set_folder_excluded(root: &Path, dir_rel: &str, excluded: bool) -> std::i
     set_marker(root, dir_rel, NO_MEDIA_MARKER, excluded)
 }
 
-/// Turn the all-indexing marker on or off for the folder at `dir_rel`.
+/// Turn the Search marker on or off for the folder at `dir_rel`.
 pub fn set_folder_index_excluded(
     root: &Path,
     dir_rel: &str,

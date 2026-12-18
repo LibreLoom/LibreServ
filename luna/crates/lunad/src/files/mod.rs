@@ -1507,7 +1507,7 @@ pub fn is_photos_marker(name: &str) -> bool {
 }
 
 /// A marker that keeps its folder out of an index: Photos' `.nomedia`, or the
-/// general `.noindex` that also covers search, OCR and the meaning index.
+/// `.noindex` for Search, including OCR and the meaning index.
 /// Both are bookkeeping and never listed as user files.
 pub fn is_index_marker(name: &str) -> bool {
     let base = name.rsplit('/').next();

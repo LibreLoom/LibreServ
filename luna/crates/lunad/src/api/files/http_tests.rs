@@ -330,7 +330,7 @@ async fn put_exclusion(
 }
 
 #[tokio::test]
-async fn folder_exclusions_report_photos_and_every_index() {
+async fn folder_exclusions_report_photos_and_search_independently() {
     let mount = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(mount.path().join("Trips/Spain")).unwrap();
     let (_dir, app) = test_app(mount.path());
@@ -344,9 +344,8 @@ async fn folder_exclusions_report_photos_and_every_index() {
     assert_eq!(state["all_excluded"], false);
     assert_eq!(state["all_inherited"], false);
 
-    // Scope "all" writes `.noindex`: out of Search and Photos, and inherited
-    // by folders below. The original `excluded` still reports Photos.
-    let res = put_exclusion(&app, &cookie, &csrf, "Trips", true, Some("all")).await;
+    // Search exclusion applies to subfolders. The GET's `excluded` reports Photos.
+    let res = put_exclusion(&app, &cookie, &csrf, "Trips", true, Some("search")).await;
     assert_eq!(res.status(), 200);
     let body = body_json(res).await;
     assert_eq!(body["ok"], true);
@@ -357,14 +356,14 @@ async fn folder_exclusions_report_photos_and_every_index() {
     assert!(!mount.path().join("Trips/.nomedia").exists());
 
     let state = exclusion_state(&app, &cookie, &csrf, "Trips").await;
-    assert_eq!(state["excluded"], true);
+    assert_eq!(state["excluded"], false);
     assert_eq!(state["all_excluded"], true);
     assert_eq!(state["photos_excluded"], false);
 
     let below = exclusion_state(&app, &cookie, &csrf, "Trips/Spain").await;
     assert_eq!(below["excluded"], false);
-    assert_eq!(below["inherited"], true);
-    assert_eq!(below["photos_inherited"], true);
+    assert_eq!(below["inherited"], false);
+    assert_eq!(below["photos_inherited"], false);
     assert_eq!(below["all_inherited"], true);
 
     // The Photos switch keeps only `.nomedia`; `.noindex` is untouched.
@@ -378,7 +377,7 @@ async fn folder_exclusions_report_photos_and_every_index() {
     assert!(mount.path().join("Trips/.noindex").exists());
 
     // Turning Search off leaves the Photos marker and its exclusion in place.
-    let res = put_exclusion(&app, &cookie, &csrf, "Trips", false, Some("all")).await;
+    let res = put_exclusion(&app, &cookie, &csrf, "Trips", false, Some("search")).await;
     assert_eq!(res.status(), 200);
     let body = body_json(res).await;
     assert_eq!(body["excluded"], false);

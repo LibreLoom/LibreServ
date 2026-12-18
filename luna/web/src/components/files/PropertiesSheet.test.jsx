@@ -62,7 +62,7 @@ describe("PropertiesSheet folder exclusions", () => {
       if (!u.includes("photos-excluded")) return json(stat);
       if (method === "PUT") {
         const body = JSON.parse(String(init.body || "{}"));
-        if (body.scope === "all") state.all_excluded = Boolean(body.excluded);
+        if (body.scope === "search") state.all_excluded = Boolean(body.excluded);
         else state.photos_excluded = Boolean(body.excluded);
         return json({
           ok: true,
@@ -73,7 +73,7 @@ describe("PropertiesSheet folder exclusions", () => {
           all_inherited: state.all_inherited,
         });
       }
-      const out = state.photos_excluded || state.all_excluded;
+      const out = state.photos_excluded;
       return json({
         excluded: out,
         inherited: state.photos_inherited && !out,
@@ -103,28 +103,27 @@ describe("PropertiesSheet folder exclusions", () => {
     renderFolder(dirStat, { photos_excluded: true });
     const photos = await screen.findByRole("switch", { name: "Exclude contents from Photos" });
     expect(photos).toBeChecked();
-    const search = screen.getByRole("switch", { name: "Exclude contents from Search and Photos" });
+    const search = screen.getByRole("switch", { name: "Exclude contents from Search" });
     expect(search).not.toBeChecked();
   });
 
-  it("can exclude a folder from Search and Photos", async () => {
+  it("can exclude a folder from Search", async () => {
     const { calls } = renderFolder(dirStat);
-    const search = await screen.findByRole("switch", { name: "Exclude contents from Search and Photos" });
+    const search = await screen.findByRole("switch", { name: "Exclude contents from Search" });
     expect(search).not.toBeChecked();
     fireEvent.click(search);
     await waitFor(() => expect(search).toBeChecked());
     const put = calls.find((c) => c.method === "PUT");
-    expect(JSON.parse(put.body)).toEqual({ path: "Trips", excluded: true, scope: "all" });
-    expect(await screen.findByText("Excluded from Search and Photos")).toBeInTheDocument();
+    expect(JSON.parse(put.body)).toEqual({ path: "Trips", excluded: true, scope: "search" });
+    expect(await screen.findByText("Excluded from Search")).toBeInTheDocument();
   });
 
-  it("shows Photos as excluded and disabled when Search excludes it too", async () => {
+  it("keeps Photos available when Search is excluded", async () => {
     renderFolder(dirStat, { all_excluded: true });
     const photos = await screen.findByRole("switch", { name: "Exclude contents from Photos" });
-    expect(photos).toBeChecked();
-    expect(photos).toBeDisabled();
-    expect(screen.getByText("Also excluded from Search and Photos.")).toBeInTheDocument();
-    const search = screen.getByRole("switch", { name: "Exclude contents from Search and Photos" });
+    expect(photos).not.toBeChecked();
+    expect(photos).not.toBeDisabled();
+    const search = screen.getByRole("switch", { name: "Exclude contents from Search" });
     expect(search).toBeChecked();
     expect(search).not.toBeDisabled();
   });
@@ -132,12 +131,13 @@ describe("PropertiesSheet folder exclusions", () => {
   it("shows both switches as excluded and disabled when a folder above excludes them", async () => {
     renderFolder(dirStat, { photos_inherited: true, all_inherited: true });
     const photos = await screen.findByRole("switch", { name: "Exclude contents from Photos" });
-    const search = screen.getByRole("switch", { name: "Exclude contents from Search and Photos" });
+    const search = screen.getByRole("switch", { name: "Exclude contents from Search" });
     expect(photos).toBeChecked();
     expect(photos).toBeDisabled();
     expect(search).toBeChecked();
     expect(search).toBeDisabled();
-    expect(screen.getAllByText("A folder above is excluded from Search and Photos.")).toHaveLength(2);
+    expect(screen.getByText("A folder above is excluded from Photos.")).toBeInTheDocument();
+    expect(screen.getByText("A folder above is excluded from Search.")).toBeInTheDocument();
   });
 
   it("keeps Search available when only Photos is excluded above", async () => {
@@ -145,16 +145,16 @@ describe("PropertiesSheet folder exclusions", () => {
     const photos = await screen.findByRole("switch", { name: "Exclude contents from Photos" });
     expect(photos).toBeChecked();
     expect(photos).toBeDisabled();
-    const search = screen.getByRole("switch", { name: "Exclude contents from Search and Photos" });
+    const search = screen.getByRole("switch", { name: "Exclude contents from Search" });
     expect(search).not.toBeChecked();
     expect(search).not.toBeDisabled();
-    expect(screen.getByText("A folder above is already excluded.")).toBeInTheDocument();
+    expect(screen.getByText("A folder above is excluded from Photos.")).toBeInTheDocument();
   });
 
   it("does not offer them for a file or a folder that can't be changed", async () => {
     renderFolder({ name: "Trips", kind: "dir", size: 0, modified: 1, writable: false });
     expect(await screen.findByText("View only")).toBeInTheDocument();
     expect(screen.queryByText("Exclude contents from Photos")).toBeNull();
-    expect(screen.queryByText("Exclude contents from Search and Photos")).toBeNull();
+    expect(screen.queryByText("Exclude contents from Search")).toBeNull();
   });
 });
