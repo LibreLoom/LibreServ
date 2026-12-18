@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
-import { HardDrive, Lock, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, HardDrive, Lock, RefreshCw, Trash2 } from "lucide-react";
 import Page from "@libreloom/ui/components/ui/Page.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
@@ -23,6 +23,7 @@ import { CAP, hasCapOnDrive, memberWritableRoots } from "../lib/shareTree.js";
 import { isPresentDrive, isUnopenable, isWaitingForPassword } from "../lib/drives.js";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import UnlockPrompt from "../components/drives/UnlockPrompt.jsx";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 export default function FilePage() {
   const { id } = useParams();
@@ -153,6 +154,7 @@ export default function FilePage() {
           description={apiErrorMessage(drives.error, "Try again in a moment.")}
           action={
             <Button size="sm" variant="primary" loading={drives.isFetching} onClick={() => drives.refetch()}>
+              <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
               Try again
             </Button>
           }
@@ -171,7 +173,10 @@ export default function FilePage() {
           }
           action={
             <Button size="sm" variant="primary" asChild>
-              <Link to="/files">{isAdmin ? "Go to Files" : "Back to Files"}</Link>
+              <Link to="/files">
+                {isAdmin ? <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /> : <ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" />}
+                {isAdmin ? "Go to Files" : "Back to Files"}
+              </Link>
             </Button>
           }
         />
@@ -191,7 +196,10 @@ export default function FilePage() {
           }
           action={
             <Button size="sm" variant="primary" asChild>
-              <Link to="/files">{isAdmin ? "Go to Files" : "Back to Files"}</Link>
+              <Link to="/files">
+                {isAdmin ? <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /> : <ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" />}
+                {isAdmin ? "Go to Files" : "Back to Files"}
+              </Link>
             </Button>
           }
         />
@@ -220,7 +228,10 @@ export default function FilePage() {
           }
           action={
             <Button size="sm" variant="primary" asChild>
-              <Link to="/files">{isAdmin ? "Go to Files" : "Back to Files"}</Link>
+              <Link to="/files">
+                {isAdmin ? <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /> : <ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" />}
+                {isAdmin ? "Go to Files" : "Back to Files"}
+              </Link>
             </Button>
           }
         />
@@ -248,7 +259,7 @@ export default function FilePage() {
           description="You need Write access somewhere on this drive to open Trash."
           action={
             <Button size="sm" variant="primary" asChild>
-              <Link to={folderHref(id, "")}>Back to files</Link>
+              <Link to={folderHref(id, "")}><ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" /> Back to files</Link>
             </Button>
           }
         />

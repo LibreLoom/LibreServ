@@ -58,6 +58,21 @@ function stubFetch({
         ...connect,
       });
     }
+    if (u.includes("/api/v1/network/addresses")) {
+      const net = /** @type {Record<string, any>} */ (network);
+      const conn = /** @type {Record<string, any>} */ (connect);
+      const ipv4 = (net.ipv4 || []).filter(Boolean);
+      const active = Boolean(conn.connect_active ?? connectActive);
+      const remote = active && !conn.connect_error ? (conn.hostname || conn.domain || "") : "";
+      const lanBlocked = Boolean(active && !conn.lan_override);
+      return jsonResponse({
+        remote: remote ? { host: remote, url: `https://${remote}` } : null,
+        local: !lanBlocked && ipv4.length > 0
+          ? [{ host: "luna.local", url: "http://luna.local" }, ...ipv4.map((ip) => ({ host: ip, url: `http://${ip}` }))]
+          : [],
+        lan_blocked: lanBlocked,
+      });
+    }
     if (u.includes("/api/v1/setup/preflight")) return jsonResponse(healthyPreflight());
     if (u.includes("/api/v1/setup/fetch-mag") && method === "POST") {
       return jsonResponse({ ok: false, source: "none", attempts: 0 });
@@ -171,6 +186,43 @@ describe("SetupPage", () => {
     expect(screen.queryByText("http://169.254.42.42")).toBeNull();
     expect(screen.queryByText(/Luna Setup/i)).toBeNull();
     expect(screen.getByRole("button", { name: /Begin setup/i })).toBeTruthy();
+  });
+
+  it("renders the wizard on the shared secondary Card without a height glide", async () => {
+    vi.stubGlobal("fetch", stubFetch());
+    renderSetup();
+    await screen.findByRole("heading", { name: "Welcome." });
+    const card = document.querySelector('[data-slot="setup-page"] [data-slot="card"][data-surface="secondary"]');
+    expect(card).toBeTruthy();
+    expect(card.className).toContain("max-w-md");
+    // Static Card: no animated-height clip wrapper that lags behind content.
+    expect(document.querySelector('[data-slot="setup-page"] [data-slot="card-clip"]')).toBeNull();
+  });
+
+  it("lands on Welcome when the saved setup read never answers, instead of holding the loading card", async () => {
+    const base = stubFetch();
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "GET" && String(url).endsWith("/api/v1/setup")) {
+        throw new TypeError("Failed to fetch");
+      }
+      return base(url, init);
+    }));
+    renderSetup();
+    expect(await screen.findByRole("heading", { name: "Welcome." })).toBeTruthy();
+  });
+
+  it("lands on the account step when the setup read needs sign-in but an Admin exists", async () => {
+    const base = stubFetch({ hasAdmin: true });
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "GET" && String(url).endsWith("/api/v1/setup")) {
+        return jsonResponse({ error: "Sign in to view setup." }, 401);
+      }
+      return base(url, init);
+    }));
+    renderSetup();
+    expect(await screen.findByRole("heading", { name: /Sign in to continue/i })).toBeTruthy();
   });
 
   it("advances to system check then Create your account when Begin setup is clicked", async () => {
@@ -478,22 +530,58 @@ describe("SetupPage", () => {
 
     const token = await openDeviceTokenField();
     expect(token).toHaveValue("");
+    expect(token).toHaveAttribute("placeholder", "****-****-****-****-****");
     expect(screen.getByText(/quick-start guide/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: /Create account/i })).toBeDisabled();
     expect(screen.queryByLabelText(/setup key/i)).toBeNull();
   });
 
-  it("says setup needs the home network when Luna has no device token", async () => {
+  it("replaces the account form when Luna has no device token", async () => {
     vi.stubGlobal("fetch", stubFetch({
       network: { ethernet_connected: true, has_default_route: true, ipv4: ["192.168.1.8"] },
+      setup: {
+        name: "Luna",
+        setup_completed: false,
+        current_step: "account",
+        step_data: { network_connected: true, preflight_passed: true },
+      },
       offLan: true,
       deviceTokenSet: false,
     }));
     renderSetup();
 
-    await openDeviceTokenField({ asked: false });
-    expect(screen.getByText("This Luna has no device token. Set it up from the same network as Luna.")).toBeTruthy();
-    expect(screen.queryByLabelText(/^Device token/i)).toBeNull();
+    expect(
+      await screen.findByText("This Luna has no device token, so finish setup from the same network as Luna."),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText(/What's your name/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Create account/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /Try again/i })).toBeTruthy();
+  });
+
+  it("reloads the status from Try again and shows the form once a token exists", async () => {
+    let tokenSet = false;
+    const base = stubFetch({
+      network: { ethernet_connected: true, has_default_route: true, ipv4: ["192.168.1.8"] },
+      setup: {
+        name: "Luna",
+        setup_completed: false,
+        current_step: "account",
+        step_data: { network_connected: true, preflight_passed: true },
+      },
+      offLan: true,
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      if (String(url).includes("/auth/status")) {
+        return jsonResponse({ has_admin: false, connect_active: false, setup_off_lan: true, device_token_set: tokenSet });
+      }
+      return base(url, init);
+    }));
+    renderSetup();
+
+    await screen.findByText("This Luna has no device token, so finish setup from the same network as Luna.");
+    tokenSet = true;
+    fireEvent.click(screen.getByRole("button", { name: /Try again/i }));
+    expect(await screen.findByLabelText(/What's your name/i)).toBeTruthy();
   });
 
   it("never asks for a device token on the home network", async () => {

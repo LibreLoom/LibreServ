@@ -59,7 +59,9 @@ export default function MfaChallenge({ mfaToken, methods, email, onSuccess, onBa
   const [code, setCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
-  const [entryError, setEntryError] = useState(null);
+  // Only the 401 wrong-code branch sets this; offline/generic failures show
+  // their toast without shaking the entry field.
+  const [entryShake, setEntryShake] = useState(null);
 
   // Tick down the email resend cooldown once a second.
   useEffect(() => {
@@ -89,20 +91,17 @@ export default function MfaChallenge({ mfaToken, methods, email, onSuccess, onBa
   async function verifyCode(type) {
     if (!code) return;
     setLoading(true);
-    setEntryError(null);
+    setEntryShake(null);
     try {
       await mfaVerify(mfaToken, type, { code });
-      addToast({ type: "success", message: "Signed in." });
       onSuccess();
     } catch (err) {
       if (err?.cause?.status === 401) {
-        setEntryError("That code didn't work. Try again.");
+        setEntryShake("That code didn't work. Try again.");
         addToast({ type: "error", message: "That code didn't work. Try again." });
       } else if (!navigator.onLine) {
-        setEntryError("You're offline. Check your connection and try again.");
         addToast({ type: "error", message: "You're offline. Check your connection and try again." });
       } else {
-        setEntryError("Something went wrong. Try again.");
         addToast({ type: "error", message: "Something went wrong. Try again." });
       }
     } finally {
@@ -135,7 +134,6 @@ export default function MfaChallenge({ mfaToken, methods, email, onSuccess, onBa
         type: assertion?.type,
       };
       await mfaVerify(mfaToken, type, { assertion: payload });
-      addToast({ type: "success", message: "Signed in." });
       onSuccess();
     } catch (err) {
       if (err?.name === "NotAllowedError" || err?.name === "AbortError") {
@@ -153,20 +151,17 @@ export default function MfaChallenge({ mfaToken, methods, email, onSuccess, onBa
   async function recover() {
     if (!code) return;
     setLoading(true);
-    setEntryError(null);
+    setEntryShake(null);
     try {
       await mfaRecover(mfaToken, code.trim());
-      addToast({ type: "success", message: "Signed in." });
       onSuccess();
     } catch (err) {
       if (err?.cause?.status === 401) {
-        setEntryError("That recovery code didn't work.");
+        setEntryShake("That recovery code didn't work.");
         addToast({ type: "error", message: "That recovery code didn't work." });
       } else if (!navigator.onLine) {
-        setEntryError("You're offline. Check your connection and try again.");
         addToast({ type: "error", message: "You're offline. Check your connection and try again." });
       } else {
-        setEntryError("Something went wrong. Try again.");
         addToast({ type: "error", message: "Something went wrong. Try again." });
       }
     } finally {
@@ -202,6 +197,7 @@ export default function MfaChallenge({ mfaToken, methods, email, onSuccess, onBa
                   onClick={() => {
                     setSelected(m.type);
                     setCode("");
+                    setEntryShake(null);
                     if (m.type === "email") {
                       setResendCooldown(RESEND_COOLDOWN_S);
                       startEmail();
@@ -232,6 +228,7 @@ export default function MfaChallenge({ mfaToken, methods, email, onSuccess, onBa
             onClick={() => {
               setSelected("recovery");
               setCode("");
+              setEntryShake(null);
             }}
             className="flex items-center gap-2 text-xs hover:text-primary motion-safe:transition-colors"
           >
@@ -241,7 +238,10 @@ export default function MfaChallenge({ mfaToken, methods, email, onSuccess, onBa
           {onBack && (
             <button
               type="button"
-              onClick={onBack}
+              onClick={() => {
+                setEntryShake(null);
+                onBack?.();
+              }}
               className="flex items-center gap-1 text-xs hover:text-primary motion-safe:transition-colors"
             >
               <ArrowLeft size={ICON_SIZE.xs} /> Back to password
@@ -261,16 +261,19 @@ export default function MfaChallenge({ mfaToken, methods, email, onSuccess, onBa
       <StepTransition step="recovery" order={MFA_STEPS}>
         <EntryShell
           title="Recovery code"
-          onBack={() => setSelected(null)}
+          onBack={() => {
+            setSelected(null);
+            setEntryShake(null);
+          }}
           onSubmit={recover}
           loading={loading}
           disabled={!code}
           code={code}
           setCode={(v) => {
-            setEntryError(null);
+            setEntryShake(null);
             setCode(v);
           }}
-          shake={entryError}
+          shake={entryShake}
           placeholder="Enter a recovery code"
           autoFocus
         />
@@ -305,7 +308,10 @@ export default function MfaChallenge({ mfaToken, methods, email, onSuccess, onBa
           </button>
           <button
             type="button"
-            onClick={() => setSelected(null)}
+            onClick={() => {
+              setSelected(null);
+              setEntryShake(null);
+            }}
             className="flex items-center gap-1 text-xs hover:text-primary motion-safe:transition-colors"
           >
             <ArrowLeft size={ICON_SIZE.xs} /> Choose another method
@@ -324,16 +330,19 @@ export default function MfaChallenge({ mfaToken, methods, email, onSuccess, onBa
       <EntryShell
         title={meta.label}
         hint={entryHint}
-        onBack={() => setSelected(null)}
+        onBack={() => {
+          setSelected(null);
+          setEntryShake(null);
+        }}
         onSubmit={() => verifyCode(selected)}
         loading={loading}
         disabled={!code}
         code={code}
         setCode={(v) => {
-          setEntryError(null);
+          setEntryShake(null);
           setCode(v);
         }}
-        shake={entryError}
+        shake={entryShake}
         maxLength={6}
         autoFocus
         email={selected === "email" ? email : undefined}

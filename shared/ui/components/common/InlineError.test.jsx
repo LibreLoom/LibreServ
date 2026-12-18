@@ -18,6 +18,14 @@ describe("InlineError", () => {
     expect(screen.getByRole("alert").className).toContain("text-secondary");
   });
 
+  it("draws a server path string with PathTrail", () => {
+    const { container } = render(
+      <InlineError>{"Set the token in Settings -> About -> Advanced."}</InlineError>,
+    );
+    expect(container.querySelector('[data-slot="path-trail"]')).toBeInTheDocument();
+    expect(container.textContent).not.toContain("->");
+  });
+
   it("takes an id so a field can describe itself with it", () => {
     render(<InlineError id="field-problem">Try again.</InlineError>);
     expect(screen.getByRole("alert")).toHaveAttribute("id", "field-problem");

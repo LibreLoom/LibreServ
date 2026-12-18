@@ -1,5 +1,5 @@
 import { Suspense, useState } from "react";
-import { Shield } from "lucide-react";
+import { ChevronRight, Shield } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
@@ -32,6 +32,7 @@ export default function BackupsLine({ rows }) {
           </div>
           <Button size="sm" variant="primary" onClick={() => setShowAll(true)}>
             See all backups
+            <ChevronRight size={ICON_SIZE.sm} aria-hidden="true" />
           </Button>
         </div>
       </Card>

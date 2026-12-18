@@ -5,6 +5,8 @@ import { Input } from "../ui/input.jsx";
 import { Label } from "../ui/label.jsx";
 import { Chip, ROW_CLASS, RowIcon } from "./Chip.jsx";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card.jsx";
+import { InlineError } from "../ui/inline-error.jsx";
+import { ProgressBar } from "../ui/progress.jsx";
 import { createShareLink, listShareLinks, revokeShareLink, shareUrl } from "../../lib/shareLinks.js";
 import { formatWhen } from "../../lib/cloudTree.js";
 
@@ -12,9 +14,9 @@ import { formatWhen } from "../../lib/cloudTree.js";
  * One Luna's share link: make it, copy it once, or turn it off. The link reaches
  * the Luna's encrypted backups; the recipient still needs a recovery phrase to
  * open anything. Making a new link turns the old one off.
- * @param {{ lunaId: string }} props
+ * @param {{ lunaId: string, purgeAfter?: number }} props
  */
-export function ShareLinksCard({ lunaId }) {
+export function ShareLinksCard({ lunaId, purgeAfter = 0 }) {
   const fieldId = useId();
   const [links, setLinks] = useState([]);
   const [loaded, setLoaded] = useState(false);
@@ -124,8 +126,16 @@ export function ShareLinksCard({ lunaId }) {
       </CardHeader>
       <CardContent className="space-y-3">
         <p className="text-sm leading-relaxed">
-          Anyone with this link and the matching recovery phrase can open everything that phrase opens on this Luna,
-          for 7 days. Send it to the person whose phrase opens the backups; the link alone opens nothing.
+          {purgeAfter > 0 ? (
+            <>
+              Anyone with this link and the matching recovery phrase can open these backups. It stops after 7 days, or
+              when the copies are deleted on {formatWhen(purgeAfter)}.
+            </>
+          ) : (
+            <>
+              Anyone with this link and the matching recovery phrase can open these backups. It stops after 7 days.
+            </>
+          )}
         </p>
 
         {link ? (
@@ -135,8 +145,7 @@ export function ShareLinksCard({ lunaId }) {
               <Input id={fieldId} readOnly value={link.url} className="bg-card" onFocus={(e) => e.target.select()} />
             </div>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              This link turns off {formatWhen(link.expiresAt)}. It is shown only once, so copy it now; Done or leaving
-              this Luna hides it.
+              This link turns off {formatWhen(link.expiresAt)}. It is shown only once, so copy it now.
             </p>
             <div className="flex flex-wrap gap-2">
               <Button type="button" variant="outline" size="sm" onClick={copy} aria-live="polite">
@@ -173,11 +182,17 @@ export function ShareLinksCard({ lunaId }) {
               </li>
             </ul>
             {confirmAction ? (
-              <div className="rounded-large-element border border-error/30 bg-error/10 px-4 py-4 space-y-3">
+              <div
+                className={`space-y-3 rounded-large-element border px-4 py-4 ${
+                  confirmAction === "off"
+                    ? "border-error/30 bg-error/10"
+                    : "border-warning/30 bg-warning/20"
+                }`}
+              >
                 <p className="text-sm leading-relaxed">
                   {confirmAction === "off"
                     ? "Turn off this link? Anyone using it loses access now."
-                    : "Make a new link? The old one turns off now, so anyone using it loses access."}
+                    : "Make a new link? Anyone using the old one loses access now."}
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <Button
@@ -213,12 +228,15 @@ export function ShareLinksCard({ lunaId }) {
           <Button type="button" variant="outline" size="sm" loading={busy} onClick={makeLink}>
             Make a link
           </Button>
+        ) : !error ? (
+          <div className="space-y-2" role="status">
+            <p className="text-sm text-muted-foreground">Loading share links…</p>
+            <ProgressBar label="Loading share links" />
+          </div>
         ) : null}
 
         {error ? (
-          <p role="alert" className="text-sm text-error">
-            {error}
-          </p>
+          <InlineError>{error}</InlineError>
         ) : null}
       </CardContent>
     </Card>

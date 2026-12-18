@@ -36,9 +36,13 @@ describe("SyncPill", () => {
     expect(screen.getByText("Synced 4 min ago, 48,212 messages")).toBeInTheDocument();
   });
 
-  it("shows a missing sign-in and a pause", () => {
-    const { unmount } = renderPill({ state: "reconnect" });
+  it("shows a missing sign-in ahead of its problem and a pause", () => {
+    const { unmount } = renderPill({
+      state: "reconnect",
+      problem: { code: "needs_reconnect", message: "This backup needs to sign in again." },
+    });
     expect(screen.getByText("Needs sign-in")).toBeInTheDocument();
+    expect(screen.queryByText("Needs attention")).toBeNull();
     unmount();
     renderPill({ state: "paused" });
     expect(screen.getByText("Paused")).toBeInTheDocument();

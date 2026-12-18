@@ -26,6 +26,28 @@ describe("CheckoutButton", () => {
     });
   });
 
+  it("sends entry_id for the Luna being billed and passes it back on done", async () => {
+    api.mockResolvedValue({ ok: true, done: true, entry_id: "entry_2", device_id: "dev_2" });
+    const onDone = vi.fn();
+    render(
+      <div className="surface-secondary">
+        <CheckoutButton kind="backup" returnTo="backups" entryId="entry_2" onDone={onDone}>
+          Add a payment card
+        </CheckoutButton>
+      </div>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Add a payment card" }));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(api).toHaveBeenCalledWith("/api/v1/billing/checkout", {
+      method: "POST",
+      body: JSON.stringify({ kind: "backup", return_to: "backups", entry_id: "entry_2" }),
+    });
+    expect(onDone).toHaveBeenCalledWith(
+      "backup",
+      expect.objectContaining({ entry_id: "entry_2", device_id: "dev_2" }),
+    );
+  });
+
   it("reports a refusal and lets the person try again", async () => {
     const err = Object.assign(new Error("Your last cloud backup payment didn't go through."), { status: 409 });
     api.mockRejectedValue(err);

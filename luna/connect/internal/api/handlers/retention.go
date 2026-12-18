@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/database"
 	"log/slog"
 	"strings"
@@ -17,20 +18,43 @@ const backupRetentionDays = 30
 
 var purgeWarningDays = []int{0, 3, 7, 14, 21, 27}
 
-func scheduleBackupPurge(db *database.DB, accountID string) int64 {
-	if db == nil || accountID == "" {
+// scheduleBackupPurgeForEntry starts one entry's 30-day countdown, keeping
+// an existing deadline when one is already running.
+func scheduleBackupPurgeForEntry(db *database.DB, entryID string) int64 {
+	if db == nil || entryID == "" {
 		return 0
 	}
+	deadline := time.Now().Unix() + int64(backupRetentionDays)*86400
+	// Compare-and-set: only a row with no deadline running gets one. A losing
+	// race (or an unlock that just cleared the deadline) re-reads instead of
+	// overwriting, so a deadline another caller set is never pushed out.
+	res, err := db.Exec(`UPDATE lunas SET backup_purge_after = ?, purge_mail_day = -1
+WHERE id = ? AND (backup_purge_after IS NULL OR backup_purge_after <= 0)`, deadline, entryID)
+	if err != nil {
+		slog.Error("schedule backup purge", "err", err)
+		return deadline
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return deadline
+	}
 	var existing sql.NullInt64
-	_ = db.QueryRow(`SELECT backup_purge_after FROM accounts WHERE id = ?`, accountID).Scan(&existing)
+	_ = db.QueryRow(`SELECT backup_purge_after FROM lunas WHERE id = ?`, entryID).Scan(&existing)
 	if existing.Valid && existing.Int64 > 0 {
 		return existing.Int64
 	}
-	deadline := time.Now().Unix() + int64(backupRetentionDays)*86400
-	if _, err := db.Exec(`UPDATE accounts SET backup_purge_after = ?, purge_mail_day = -1 WHERE id = ?`, deadline, accountID); err != nil {
-		slog.Error("schedule backup purge", "err", err)
-	}
 	return deadline
+}
+
+// entryMailLabel names a Luna in mail copy: its display name, else its
+// hostname, else a plain "this Luna".
+func entryMailLabel(e lunaEntry) string {
+	if strings.TrimSpace(e.Name) != "" {
+		return e.Name
+	}
+	if e.Subdomain != "" {
+		return e.Subdomain
+	}
+	return "this Luna"
 }
 
 // purgeMail is the warning for day of the 30-day countdown. paymentFailed is
@@ -38,10 +62,14 @@ func scheduleBackupPurge(db *database.DB, accountID string) int64 {
 // bank's confirmation (the subscription still exists), not because payment
 // was turned off. payURL is that unpaid bill's Stripe page, where the payment
 // can be confirmed or paid with another card ("" when Stripe has none).
-func purgeMail(day int, paymentFailed bool, payURL string) (subject, text string) {
+func purgeMail(day int, paymentFailed bool, payURL string, lunaLabel ...string) (subject, text string) {
+	label := "this account"
+	if len(lunaLabel) > 0 && strings.TrimSpace(lunaLabel[0]) != "" {
+		label = lunaLabel[0]
+	}
 	if day >= backupRetentionDays {
 		return "Your cloud backups were deleted",
-			"The 30 days are over, so we deleted the cloud backups for this account. Your files on Luna are not affected."
+			"The 30 days are over, so we deleted the cloud backups for " + label + ". Your files on Luna are not affected."
 	}
 	left := backupRetentionDays - day
 	if left < 1 {
@@ -59,15 +87,15 @@ func purgeMail(day int, paymentFailed bool, payURL string) (subject, text string
 			fix = "To keep them, pay the bill. You can confirm it with your bank or use a different card: " + payURL
 		}
 		return "Your cloud backup payment didn't go through",
-			"We delete your cloud backups in " + days + ". " + fix + " You can also sign in at connect.luna.libreloom.org and download your files before then."
+			"We delete the cloud backups for " + label + " in " + days + ". " + fix + " You can also sign in at connect.luna.libreloom.org and download your files before then."
 	}
 	return "Make sure you have your files",
-		"Payment for cloud backup is off. We delete your cloud backups in " + days + ". Sign in at connect.luna.libreloom.org and download your files before then."
+		"Payment for cloud backup is off for " + label + ". We delete its cloud backups in " + days + ". Sign in at connect.luna.libreloom.org and download your files before then."
 }
 
-func sendPurgeWarning(sender mail.Sender, email string, day int, deadline int64, paymentFailed bool, payURL string) {
+func sendPurgeWarning(sender mail.Sender, email string, day int, deadline int64, paymentFailed bool, payURL string, lunaLabel ...string) {
 	email = strings.TrimSpace(email)
-	subject, text := purgeMail(day, paymentFailed, payURL)
+	subject, text := purgeMail(day, paymentFailed, payURL, lunaLabel...)
 	if sender == nil || email == "" {
 		if email != "" {
 			slog.Info("purge warning (no mailer)", "day", day, "deadline", deadline, "subject", subject)
@@ -79,14 +107,21 @@ func sendPurgeWarning(sender mail.Sender, email string, day int, deadline int64,
 	}
 }
 
-func markAndSendPurgeWarning(deps Deps, accountID, email string, day int, deadline int64) {
-	if accountID == "" {
+func markAndSendPurgeWarning(deps Deps, entry lunaEntry, email string, day int, deadline int64) {
+	if entry.ID == "" {
 		return
 	}
 	var last sql.NullInt64
 	var status, sub string
-	_ = deps.DB.QueryRow(`SELECT purge_mail_day, COALESCE(billing_status, ''), COALESCE(stripe_subscription_id, '') FROM accounts WHERE id = ?`, accountID).Scan(&last, &status, &sub)
+	var currentDeadline sql.NullInt64
+	_ = deps.DB.QueryRow(`SELECT purge_mail_day, COALESCE(billing_status, ''), COALESCE(stripe_subscription_id, ''), backup_purge_after FROM lunas WHERE id = ?`, entry.ID).Scan(&last, &status, &sub, &currentDeadline)
 	if last.Valid && int(last.Int64) >= day {
+		return
+	}
+	// The countdown this warning belongs to must still be the running one: a
+	// payment that landed meanwhile clears the deadline, and warning anyway
+	// would tell a paid-up Luna its backups are about to go.
+	if deadline > 0 && (!currentDeadline.Valid || currentDeadline.Int64 != deadline) {
 		return
 	}
 	paymentFailed := sub != "" && paymentFailedStatus(status)
@@ -94,16 +129,16 @@ func markAndSendPurgeWarning(deps Deps, accountID, email string, day int, deadli
 	if paymentFailed {
 		var err error
 		if payURL, err = billing.OpenInvoiceURL(sub); err != nil {
-			slog.Warn("could not look up the unpaid bill's page for the warning mail", "account", accountID, "error", err)
+			slog.Warn("could not look up the unpaid bill's page for the warning mail", "entry", entry.ID, "error", err)
 		}
 	}
-	sendPurgeWarning(deps.Mail, email, day, deadline, paymentFailed, payURL)
-	_, _ = deps.DB.Exec(`UPDATE accounts SET purge_mail_day = ? WHERE id = ?`, day, accountID)
+	sendPurgeWarning(deps.Mail, email, day, deadline, paymentFailed, payURL, entryMailLabel(entry))
+	_, _ = deps.DB.Exec(`UPDATE lunas SET purge_mail_day = ? WHERE id = ?`, day, entry.ID)
 }
 
-func beginBackupPurgeForAccount(deps Deps, accountID, email string) int64 {
-	deadline := scheduleBackupPurge(deps.DB, accountID)
-	markAndSendPurgeWarning(deps, accountID, email, 0, deadline)
+func beginBackupPurgeForEntry(deps Deps, entry lunaEntry, email string) int64 {
+	deadline := scheduleBackupPurgeForEntry(deps.DB, entry.ID)
+	markAndSendPurgeWarning(deps, entry, email, 0, deadline)
 	return deadline
 }
 
@@ -111,11 +146,22 @@ func beginBackupPurgeForSubscription(deps Deps, subID string) {
 	if subID == "" || deps.DB == nil {
 		return
 	}
-	var accountID, email string
-	if err := deps.DB.QueryRow(`SELECT id, email FROM accounts WHERE stripe_subscription_id = ?`, subID).Scan(&accountID, &email); err != nil || accountID == "" {
+	entry, found, err := entryForSubscription(deps.DB, subID)
+	if err != nil || !found {
 		return
 	}
-	beginBackupPurgeForAccount(deps, accountID, email)
+	var email string
+	_ = deps.DB.QueryRow(`SELECT email FROM accounts WHERE id = ?`, entry.AccountID).Scan(&email)
+	beginBackupPurgeForEntry(deps, entry, email)
+}
+
+// entryForSubscription resolves the entry owning a Stripe subscription.
+func entryForSubscription(db *database.DB, subID string) (lunaEntry, bool, error) {
+	e, err := scanLunaEntry(db.QueryRow(`SELECT `+lunaEntryColumns+` FROM lunas WHERE stripe_subscription_id = ?`, subID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return lunaEntry{}, false, nil
+	}
+	return e, err == nil, err
 }
 
 func daysSincePurgeStart(purgeAfter, now int64) int {
@@ -138,7 +184,8 @@ func shouldSendWarning(day, lastSent int) bool {
 	return false
 }
 
-// ProcessRetention sends backup-delete warnings and deletes copies after 30 days.
+// ProcessRetention sends backup-delete warnings and deletes copies after 30 days,
+// one Luna entry at a time.
 func ProcessRetention(deps Deps, now int64) {
 	if deps.DB == nil {
 		return
@@ -147,81 +194,147 @@ func ProcessRetention(deps Deps, now int64) {
 		now = time.Now().Unix()
 	}
 	rows, err := deps.DB.Query(`
-		SELECT id, email, backup_purge_after, COALESCE(purge_mail_day, -1)
-		FROM accounts
+		SELECT ` + lunaEntryColumns + `, COALESCE((SELECT email FROM accounts WHERE accounts.id = lunas.account_id), '')
+		FROM lunas
 		WHERE backup_purge_after IS NOT NULL AND backup_purge_after > 0
 	`)
 	if err != nil {
 		slog.Error("retention query", "err", err)
 		return
 	}
-	defer rows.Close()
-
 	type row struct {
-		id, email string
-		after     int64
-		last      int64
+		entry lunaEntry
+		email string
+		last  int64
 	}
 	var list []row
 	for rows.Next() {
 		var r row
-		if err := rows.Scan(&r.id, &r.email, &r.after, &r.last); err != nil {
+		var purgeMailDay sql.NullInt64
+		var quota sql.NullInt64
+		var has int
+		// Scan through scanLunaEntry shape plus email. Columns are the
+		// lunaEntryColumns list followed by the account email.
+		if err := rows.Scan(&r.entry.ID, &r.entry.AccountID, &r.entry.DeviceID, &r.entry.Name, &r.entry.Subdomain,
+			&has, &r.entry.BillingStatus, &r.entry.StripeCustomer, &r.entry.StripeSub, &quota,
+			&r.entry.BackupPurgeAfter, &purgeMailDay, &r.email); err != nil {
 			continue
+		}
+		r.entry.HasCard = has == 1
+		r.entry.BackupQuotaBytes = quota
+		r.entry.PurgeMailDay = purgeMailDay
+		if purgeMailDay.Valid {
+			r.last = purgeMailDay.Int64
+		} else {
+			r.last = -1
 		}
 		list = append(list, r)
 	}
 	rows.Close()
 	for _, r := range list {
-		if now >= r.after {
-			purgeAccountBackups(deps, r.id, r.email)
+		if now >= r.entry.BackupPurgeAfter {
+			purgeEntryBackups(deps, r.entry, r.email)
 			continue
 		}
-		day := daysSincePurgeStart(r.after, now)
+		day := daysSincePurgeStart(r.entry.BackupPurgeAfter, now)
 		if shouldSendWarning(day, int(r.last)) {
-			markAndSendPurgeWarning(deps, r.id, r.email, day, r.after)
+			markAndSendPurgeWarning(deps, r.entry, r.email, day, r.entry.BackupPurgeAfter)
 		}
 	}
 	// Unlinking does not end paid storage. Clear former unlink deadlines.
 	_, _ = deps.DB.Exec(`UPDATE luna_ids SET purge_after = 0 WHERE purge_after != 0`)
 }
 
-// deleteCloudCopiesNow deletes an account's cloud copies right after it turned
-// off payment. The purge is recorded as due now (with the 30-day mails marked
-// sent), so ProcessRetention finishes it if this process stops partway; only
-// the "deleted" mail below goes out.
+func purgeEntryBackups(deps Deps, entry lunaEntry, email string) {
+	// Re-read the deadline: the entry list is a snapshot, and a payment that
+	// landed while earlier entries purged clears the deadline. Purging from
+	// the snapshot anyway would delete a paid Luna's backups.
+	var currentDeadline sql.NullInt64
+	_ = deps.DB.QueryRow(`SELECT backup_purge_after FROM lunas WHERE id = ?`, entry.ID).Scan(&currentDeadline)
+	if !currentDeadline.Valid || currentDeadline.Int64 != entry.BackupPurgeAfter {
+		return
+	}
+	if err := accounts.PurgeEntryStorage(context.Background(), deps.DB, deps.Store, entry.AccountID, entry.ID); err != nil {
+		slog.Error("purge entry storage", "entry", entry.ID, "err", err)
+		return
+	}
+	markAndSendPurgeWarning(deps, entry, email, backupRetentionDays, 0)
+	_, _ = deps.DB.Exec(`UPDATE lunas SET backup_purge_after = NULL, purge_mail_day = ? WHERE id = ?`, backupRetentionDays, entry.ID)
+}
+
 // runInBackground starts slow work a request should not wait for. Tests swap it
 // for a direct call so they can check the result.
 var runInBackground = func(f func()) { go f() }
 
-func deleteCloudCopiesNow(deps Deps, accountID, email string) {
-	if _, err := deps.DB.Exec(`UPDATE accounts SET backup_purge_after = ?, purge_mail_day = ? WHERE id = ?`,
-		time.Now().Unix(), backupRetentionDays, accountID); err != nil {
-		slog.Error("schedule immediate backup purge", "account", accountID, "err", err)
+// deleteCloudCopiesNowEntry deletes one entry's cloud copies right after it
+// turned off payment. The purge is recorded as due now (with the 30-day mails
+// marked sent), so ProcessRetention finishes it if this process stops
+// partway; only the "deleted" mail below goes out.
+func deleteCloudCopiesNowEntry(deps Deps, entry lunaEntry, email string) {
+	dueAt := time.Now().Unix()
+	if _, err := deps.DB.Exec(`UPDATE lunas SET backup_purge_after = ?, purge_mail_day = ? WHERE id = ?`,
+		dueAt, backupRetentionDays, entry.ID); err != nil {
+		slog.Error("schedule immediate backup purge", "entry", entry.ID, "err", err)
 	}
 	runInBackground(func() {
-		if err := accounts.PurgeStorage(context.Background(), deps.DB, deps.Store, accountID); err != nil {
-			slog.Error("purge storage after payment off; retention retries it", "account", accountID, "err", err)
+		// A resubscription that landed before this purge runs wins: its
+		// backups must not be deleted by the old turn-off.
+		if current, found, loadErr := loadEntryBilling(deps.DB, entry.ID); loadErr == nil && found && current.StripeSub != "" {
+			_, _ = deps.DB.Exec(`UPDATE lunas SET backup_purge_after = NULL WHERE id = ? AND backup_purge_after = ?`, entry.ID, dueAt)
 			return
 		}
-		_, _ = deps.DB.Exec(`UPDATE accounts SET backup_purge_after = NULL WHERE id = ?`, accountID)
+		if err := accounts.PurgeEntryStorage(context.Background(), deps.DB, deps.Store, entry.AccountID, entry.ID); err != nil {
+			slog.Error("purge entry storage after payment off; retention retries it", "entry", entry.ID, "err", err)
+			return
+		}
+		_, _ = deps.DB.Exec(`UPDATE lunas SET backup_purge_after = NULL WHERE id = ? AND backup_purge_after = ?`, entry.ID, dueAt)
 		email = strings.TrimSpace(email)
 		if deps.Mail == nil || email == "" {
 			return
 		}
 		if err := deps.Mail.Send(email, "Your cloud backups were deleted",
-			"You turned off payment for cloud backup, so we deleted the cloud backups for this account. Your files on Luna are not affected."); err != nil {
+			"You turned off payment for cloud backup, so we deleted the cloud backups for "+entryMailLabel(entry)+". Your files on Luna are not affected."); err != nil {
 			slog.Warn("payment-off deletion mail failed", "err", err)
 		}
 	})
 }
 
-func purgeAccountBackups(deps Deps, accountID, email string) {
-	if err := accounts.PurgeStorage(context.Background(), deps.DB, deps.Store, accountID); err != nil {
-		slog.Error("purge storage", "account", accountID, "err", err)
-		return
+// deleteCloudCopiesNow deletes a whole account's cloud copies right after it
+// turned off payment everywhere. Entry-scoped cancels use
+// deleteCloudCopiesNowEntry; this account variant remains for account-wide
+// paths.
+func deleteCloudCopiesNow(deps Deps, accountID, email string) {
+	entries, err := entryIDsForAccount(deps.DB, accountID)
+	if err != nil {
+		slog.Error("schedule immediate backup purge", "account", accountID, "err", err)
 	}
-	markAndSendPurgeWarning(deps, accountID, email, backupRetentionDays, 0)
-	_, _ = deps.DB.Exec(`UPDATE accounts SET backup_purge_after = NULL, purge_mail_day = ? WHERE id = ?`, backupRetentionDays, accountID)
+	for _, entry := range entries {
+		deleteCloudCopiesNowEntry(deps, entry, email)
+	}
+	if len(entries) == 0 {
+		runInBackground(func() {
+			if err := accounts.PurgeStorage(context.Background(), deps.DB, deps.Store, accountID); err != nil {
+				slog.Error("purge storage after payment off; retention retries it", "account", accountID, "err", err)
+			}
+		})
+	}
+}
+
+func entryIDsForAccount(db *database.DB, accountID string) ([]lunaEntry, error) {
+	rows, err := db.Query(`SELECT `+lunaEntryColumns+` FROM lunas WHERE account_id = ?`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []lunaEntry
+	for rows.Next() {
+		e, err := scanLunaEntry(rows)
+		if err != nil {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 // paymentFailedStatus: the subscription exists but its last bill is unpaid

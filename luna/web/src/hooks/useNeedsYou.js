@@ -45,9 +45,11 @@ async function getJsonSkipForbidden(path) {
 /**
  * Every query the Needs you zone reads, with keys shared with the dashboard and
  * the Files page so nothing is fetched twice. Admin-only requests stay disabled
- * for Members.
+ * for Members. `connectLink` is the Luna Connect link from the dashboard's auth
+ * status read; the page passes it so the paused-backup row covers Members too.
+ * @param {import("../lib/needsYou.js").NeedsYouInput["connectLink"]} [connectLink]
  */
-export default function useNeedsYou() {
+export default function useNeedsYou(connectLink = null) {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
   const userId = user?.id ?? "";
@@ -109,11 +111,12 @@ export default function useNeedsYou() {
       backupRows: backupRowsResult.rows,
       phrase: backupRowsResult.phrase,
       connect: connect.data ?? null,
+      connectLink,
       network: network.data ?? null,
       detected: pluggedIn,
     });
   }, [isAdmin, userId, driveList, drives.isSuccess, summaries, health, systemChecks.data,
-    backupRowsResult.rows, backupRowsResult.phrase, connect.data, network.data, pluggedIn]);
+    backupRowsResult.rows, backupRowsResult.phrase, connect.data, connectLink, network.data, pluggedIn]);
 
   return {
     items,

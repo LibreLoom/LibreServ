@@ -24,8 +24,12 @@ pub const CHUNK_MAX: u32 = 4 * 1024 * 1024;
 /// A pack is sealed once its plain chunks reach this many bytes.
 pub const PACK_TARGET: usize = 32 * 1024 * 1024;
 
-/// Pack layout version, the first byte of every pack.
-const PACK_VERSION: u8 = 1;
+/// Pack layout version, the first byte of every pack. Version 2 seals the index and the body with
+/// AES-256-GCM; version 1 (still read, never written) used XChaCha20-Poly1305. The wrapped pack key
+/// is XChaCha in both, because it is a few dozen bytes and its unwrap is the caller's business.
+const PACK_VERSION: u8 = 2;
+/// The older pack version, read but no longer written.
+const PACK_VERSION_XCHACHA: u8 = 1;
 /// AAD for the pack body (the chunks), under the pack's own key.
 const PACK_BODY_AAD: &[u8] = b"luna-pack-v1";
 /// AAD for the encrypted pack index, under the pack's own key.
@@ -93,8 +97,8 @@ impl PackBuilder {
 
         let wrapped = pack_key_wrap(&pack_key);
         let index = encode_index(&self.scope_id, &self.entries);
-        let sealed_index = crypto::encrypt(&pack_key, PACK_INDEX_AAD, &index);
-        let body = crypto::encrypt(&pack_key, PACK_BODY_AAD, &self.plain);
+        let sealed_index = crypto::aes_encrypt(&pack_key, PACK_INDEX_AAD, &index);
+        let body = crypto::aes_encrypt(&pack_key, PACK_BODY_AAD, &self.plain);
 
         // Layout: version (1) ‖ wrapped key len (u32 BE) ‖ wrapped key ‖ index len (u32 BE) ‖
         // sealed index ‖ sealed body (the body runs to the end of the pack).
@@ -155,7 +159,7 @@ pub fn open_pack(
     }
     let mut rest = bytes;
     let version = take(&mut rest, 1)?[0];
-    if version != PACK_VERSION {
+    if version != PACK_VERSION && version != PACK_VERSION_XCHACHA {
         bail!("This backup file uses a format this Luna does not understand.");
     }
     let wrapped_len = take_len(&mut rest)?;
@@ -164,9 +168,17 @@ pub fn open_pack(
     let index_len = take_len(&mut rest)?;
     let sealed_index = take(&mut rest, index_len)?;
 
-    let index = Zeroizing::new(crypto::decrypt(&pack_key, PACK_INDEX_AAD, sealed_index)?);
+    // Version 1 packs keep their XChaCha index and body readable after the move to AES-GCM.
+    let open = |sealed: &[u8], aad: &[u8]| -> Result<Vec<u8>> {
+        if version == PACK_VERSION_XCHACHA {
+            crypto::decrypt(&pack_key, aad, sealed)
+        } else {
+            crypto::aes_decrypt(&pack_key, aad, sealed)
+        }
+    };
+    let index = Zeroizing::new(open(sealed_index, PACK_INDEX_AAD)?);
     let (scope_id, entries) = decode_index(&index)?;
-    let plain = Zeroizing::new(crypto::decrypt(&pack_key, PACK_BODY_AAD, rest)?);
+    let plain = Zeroizing::new(open(rest, PACK_BODY_AAD)?);
 
     let mut map = HashMap::with_capacity(entries.len());
     for (chunk_id, offset, len) in entries {
@@ -571,6 +583,7 @@ mod tests {
     #[test]
     fn pack_round_trip() {
         let (sealed, pieces) = sample_pack();
+        assert_eq!(sealed.bytes[0], PACK_VERSION);
         assert_eq!(sealed.id, crypto::pack_id(&sealed.bytes));
         assert_eq!(sealed.entries.len(), pieces.len());
 
@@ -580,6 +593,64 @@ mod tests {
             assert_eq!(opened.chunk(id), Some(data.as_slice()));
         }
         assert_eq!(opened.chunk(&[0u8; 32]), None);
+    }
+
+    /// A pack in the version 1 layout (XChaCha index and body), as Luna wrote it before version 2.
+    /// Version 1 packs stay readable, so this pins that path.
+    fn sample_pack_v1() -> (Vec<u8>, [u8; 32], Vec<ChunkPiece>) {
+        let mut pieces = Vec::new();
+        let mut builder = PackBuilder::new([4u8; 32]);
+        for data in [noise(900, 11), noise(4000, 12)] {
+            let id = chunk_id(&data);
+            builder.add(id, &data);
+            pieces.push((id, data));
+        }
+        let mut plain = Vec::new();
+        let mut entries = Vec::new();
+        for (id, data) in &pieces {
+            entries.push((*id, plain.len() as u64, data.len() as u32));
+            plain.extend_from_slice(data);
+        }
+        let pack_key = [0x5au8; 32];
+        let wrapped = pack_key_wrap(&pack_key);
+        let index = encode_index(&[4u8; 32], &entries);
+        let sealed_index = crypto::encrypt(&pack_key, PACK_INDEX_AAD, &index);
+        let body = crypto::encrypt(&pack_key, PACK_BODY_AAD, &plain);
+
+        let mut bytes = vec![PACK_VERSION_XCHACHA];
+        push_len(&mut bytes, wrapped.len());
+        bytes.extend_from_slice(&wrapped);
+        push_len(&mut bytes, sealed_index.len());
+        bytes.extend_from_slice(&sealed_index);
+        bytes.extend_from_slice(&body);
+        let id = crypto::pack_id(&bytes);
+        (bytes, id, pieces)
+    }
+
+    #[test]
+    fn version_one_packs_still_open() {
+        let (bytes, id, pieces) = sample_pack_v1();
+        let opened = open_pack(&bytes, &id, pack_key_unwrap).unwrap();
+        assert_eq!(opened.scope_id(), [4u8; 32]);
+        for (chunk_id, data) in &pieces {
+            assert_eq!(opened.chunk(chunk_id), Some(data.as_slice()));
+        }
+    }
+
+    #[test]
+    fn an_unknown_pack_version_is_refused() {
+        let (sealed, _) = sample_pack();
+        let mut bytes = sealed.bytes.clone();
+        bytes[0] = 3;
+        let id = crypto::pack_id(&bytes);
+        let err = match open_pack(&bytes, &id, pack_key_unwrap) {
+            Ok(_) => panic!("an unknown pack version must not open"),
+            Err(err) => err,
+        };
+        assert!(
+            err.to_string().contains("does not understand"),
+            "unexpected message: {err}"
+        );
     }
 
     #[test]

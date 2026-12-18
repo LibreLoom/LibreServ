@@ -1,7 +1,7 @@
 import { memo, useState } from "react";
 import PropTypes from "prop-types";
 import { AnimatePresence, motion as Motion } from "motion/react";
-import { AlertTriangle, ChevronRight } from "lucide-react";
+import { AlertTriangle, ChevronRight, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { useFileOps } from "../../../context/FileOpsContext.jsx";
@@ -97,6 +97,7 @@ function FileOpRow({ op }) {
               className="shrink-0"
             >
               <Button variant="outline" size="sm" surface="primary" onClick={() => ops.cancel(op.id)}>
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
                 {labels.cancel}
               </Button>
             </Motion.div>
@@ -111,6 +112,7 @@ function FileOpRow({ op }) {
               className="shrink-0"
             >
               <Button variant="outline" size="sm" surface="primary" onClick={() => ops.dismiss(op.id)}>
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
                 {labels.clear}
               </Button>
             </Motion.div>

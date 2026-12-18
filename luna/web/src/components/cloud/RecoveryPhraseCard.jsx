@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound } from "lucide-react";
+import { ArrowRight, Check, CloudUpload, KeyRound, Trash2 } from "lucide-react";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
+import Callout from "@libreloom/ui/components/common/Callout.jsx";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import LinearProgress from "@libreloom/ui/components/common/LinearProgress.jsx";
@@ -77,6 +78,12 @@ function useMoveEta(pct) {
  * percent of its own; when both are known they share one line instead of two.
  * When Connect storage is full it adds what happened and what to do, inline (no toast).
  */
+function pauseMessage(member) {
+  return member
+    ? "Connect storage is full, so the update is paused and nothing old was deleted. An Admin can free up space or add storage."
+    : "Connect storage is full, so the update is paused and nothing old was deleted. Free up space or add storage on Luna Connect to continue.";
+}
+
 export function MovingNote({ moving, resealing = false, className = "", member = false, surface = "secondary" }) {
   const pct = moving ? movingPercent(moving) : null;
   const eta = useMoveEta(pct);
@@ -104,12 +111,53 @@ export function MovingNote({ moving, resealing = false, className = "", member =
       {pct != null && !eta && (
         <p className="text-xs">This runs in the background. You can close this page.</p>
       )}
+      {moving?.paused_full && <p>{pauseMessage(member)}</p>}
+    </div>
+  );
+}
+
+/**
+ * Settings card panel for backups moving to a new phrase. The dashboard rows
+ * keep the compact MovingNote; this hangs its own surface inside the card so
+ * the progress, time left, and pause notice read as one section.
+ */
+function MovingPanel({ moving, resealing = false, member = false }) {
+  const pct = moving ? movingPercent(moving) : null;
+  const eta = useMoveEta(pct);
+  if (!moving && !resealing) return null;
+  return (
+    <div
+      data-slot="moving-panel"
+      className="m-late surface-primary rounded-large-element p-4 space-y-3"
+    >
+      <div className="flex items-start gap-3">
+        <CloudUpload size={ICON_SIZE.xl} className="mt-0.5 shrink-0" aria-hidden="true" />
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+            <h3 className="font-mono text-sm font-normal">Updating cloud backups</h3>
+            {pct != null && (
+              <span className="shrink-0 text-xs tabular-nums">{pct}%</span>
+            )}
+          </div>
+          <p className="text-sm">
+            Luna is updating them to use your new recovery phrase.
+          </p>
+        </div>
+      </div>
+      <LinearProgress
+        surface="primary"
+        value={pct}
+        active={pct == null}
+        label="Updating cloud backups"
+      />
+      {eta ? <p className="text-xs">{eta}</p> : null}
+      {pct != null && !eta && (
+        <p className="text-xs">This runs in the background. You can close this page.</p>
+      )}
       {moving?.paused_full && (
-        <p>
-          {member
-            ? "Connect storage is full, so the update is paused and nothing old was deleted. An Admin can free up space or add storage."
-            : "Connect storage is full, so the update is paused and nothing old was deleted. Free up space or add storage on Luna Connect to continue."}
-        </p>
+        <Callout tone="warning" surface="primary">
+          {pauseMessage(member)}
+        </Callout>
       )}
     </div>
   );
@@ -324,6 +372,7 @@ export default function RecoveryPhraseCard() {
           <StatusPill tone="bg-warning/20 border-warning/30">Not set up</StatusPill>
           <Button variant="primary" size="sm" onClick={() => setDialog({ kind: "setup" })}>
             Set up
+            <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" />
           </Button>
         </div>
       </div>
@@ -347,6 +396,7 @@ export default function RecoveryPhraseCard() {
               <StatusPill tone="bg-success/20 border-success/30">Ready</StatusPill>
             )}
             <Button variant={checkDue ? "primary" : "outline"} size="sm" onClick={() => setDialog({ kind: "check" })}>
+              <Check size={ICON_SIZE.sm} aria-hidden="true" />
               Check my phrase
             </Button>
             <Button
@@ -355,10 +405,11 @@ export default function RecoveryPhraseCard() {
               disabled={!userId || !lunaId}
               onClick={() => setDialog({ kind: "change" })}
             >
+              <KeyRound size={ICON_SIZE.sm} aria-hidden="true" />
               Change phrase
             </Button>
           </div>
-          <MovingNote
+          <MovingPanel
             moving={status.data?.moving}
             resealing={Boolean(status.data?.resealing)}
             member={isMember}
@@ -372,6 +423,7 @@ export default function RecoveryPhraseCard() {
             description={oldCopiesLine}
           >
             <Button variant="outline" size="sm" onClick={() => setConfirmingDelete(true)}>
+              <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
               Delete now
             </Button>
           </SettingsRow>
@@ -382,6 +434,7 @@ export default function RecoveryPhraseCard() {
               Get a new phrase without the old one. The new phrase opens your shared cloud backups, but not private items backed up with the old phrase.
             </p>
             <Button variant="accent" size="sm" disabled={!userId || !lunaId} onClick={() => setDialog({ kind: "lost" })}>
+              <KeyRound size={ICON_SIZE.sm} aria-hidden="true" />
               Get a new phrase
             </Button>
           </CollapsibleSection>

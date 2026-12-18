@@ -539,6 +539,11 @@ fn index_marker(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir.join(NO_INDEX_MARKER)).is_ok()
 }
 
+/// True when this on-disk folder itself holds the Photos-only marker.
+pub fn folder_photos_excluded(dir: &Path) -> bool {
+    photos_marker(dir)
+}
+
 /// True when this on-disk folder holds either exclusion marker. A folder kept
 /// out of every index is also out of Photos.
 pub fn folder_excluded(dir: &Path) -> bool {

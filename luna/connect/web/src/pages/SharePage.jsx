@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
+import { Lock, LockOpen } from "lucide-react";
+import { ThemeToggle } from "../components/ThemeToggle.jsx";
 import { Button } from "../components/ui/button.jsx";
+import { InlineError } from "../components/ui/inline-error.jsx";
 import { UnlockCard } from "../components/cloud/UnlockCard.jsx";
 import { CloudBrowser } from "../components/cloud/CloudBrowser.jsx";
 import { getShareInfo, shareSource } from "../lib/cloudSource.js";
@@ -43,24 +46,26 @@ export default function SharePage() {
   let body;
   if (!token) {
     body = (
-      <p role="alert" className="text-sm text-error">
+      <InlineError>
         This link is not complete. Ask the person who sent it to copy the whole link again.
-      </p>
+      </InlineError>
     );
   } else if (loadError) {
     body = (
-      <p role="alert" className="text-sm text-error">
-        {loadError}
-      </p>
+      <InlineError>{loadError}</InlineError>
     );
   } else if (!info) {
-    body = <p className="text-sm text-muted-foreground">Checking the link...</p>;
+    body = <p className="text-sm text-muted-foreground" role="status">Checking the link...</p>;
   } else if (unlocked) {
     body = (
       <div className="space-y-4">
-        <div className="flex items-center justify-between gap-3">
-          <p className="text-sm text-muted-foreground">Viewing shared backups.</p>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-large-element bg-secondary px-4 py-2">
+          <span className="inline-flex items-center gap-2 text-sm">
+            <LockOpen className="size-4" aria-hidden="true" />
+            Viewing shared backups.
+          </span>
           <Button type="button" variant="outline" size="sm" onClick={() => setUnlocked(null)}>
+            <Lock className="size-4" aria-hidden="true" />
             Lock
           </Button>
         </div>
@@ -71,7 +76,7 @@ export default function SharePage() {
     const lunaName = info.luna_name || "their Luna";
     body = (
       <div className="space-y-4">
-        <p className="text-sm text-muted-foreground">
+        <p className="text-sm leading-relaxed text-muted-foreground">
           {info.sent_by} shared backups from {lunaName}. The link stops working on {formatWhen(info.expires_at)}.
         </p>
         <UnlockCard
@@ -85,8 +90,18 @@ export default function SharePage() {
 
   return (
     <div className="min-h-screen bg-background text-foreground">
-      <div className="mx-auto max-w-3xl px-4 py-10 space-y-6">
-        <h1 className="font-mono text-3xl">Shared cloud backups</h1>
+      <header className="border-b border-border bg-card">
+        <div className="mx-auto flex h-16 max-w-3xl items-center justify-between gap-3 px-4">
+          <div className="flex items-center gap-2.5">
+            <img src="/favicon.svg" alt="" className="size-8 shrink-0 dark:hidden" width={32} height={32} />
+            <img src="/favicon-dark.svg" alt="" className="hidden size-8 shrink-0 dark:block" width={32} height={32} />
+            <span className="font-mono text-lg leading-none">Luna Connect</span>
+          </div>
+          <ThemeToggle />
+        </div>
+      </header>
+      <div className="mx-auto max-w-3xl space-y-6 px-4 py-10">
+        <h1 className="font-mono text-3xl leading-tight">Shared cloud backups</h1>
         {body}
       </div>
     </div>

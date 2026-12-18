@@ -2,6 +2,8 @@ import { Link } from "react-router-dom";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { sharedItemAction, sharedItemHref } from "../../lib/access.js";
+import { ArrowRight, ChevronRight } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /** The dashboard lists only the first few; the Photos page holds the full list. */
 const MAX_ALBUMS = 8;
@@ -28,7 +30,7 @@ export default function SharedAlbumsCard({ albums }) {
           <li key={album.id} className="flex items-center justify-between gap-3">
             <span className="text-primary text-sm">{album.name}</span>
             <Button size="sm" variant="primary" asChild>
-              <Link to={sharedItemHref(album)}>{sharedItemAction(album)}</Link>
+              <Link to={sharedItemHref(album)}>{sharedItemAction(album)} <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /></Link>
             </Button>
           </li>
         ))}
@@ -36,7 +38,7 @@ export default function SharedAlbumsCard({ albums }) {
       {albums.length > MAX_ALBUMS ? (
         <div className="mt-3">
           <Button size="sm" variant="outline" asChild>
-            <Link to="/photos#albums">See all albums</Link>
+            <Link to="/photos#albums">See all albums <ChevronRight size={ICON_SIZE.sm} aria-hidden="true" /></Link>
           </Button>
         </div>
       ) : null}

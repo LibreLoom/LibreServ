@@ -2,6 +2,23 @@
 
 Status: every brief below shipped (spinners `5134a023`, file list `ed629e48`, gallery/engine `fb8ca0a7`, lunad locks `dfa5a8ed`, async workers and marker memo `1a97dc89`, desktop `d7eb3576`). The findings sections stay as the record of what was measured.
 
+## Luna Connect backup downloads (measured 2026-12-14)
+
+The Connect backup viewer decrypted a file by pulling whole packs (8 MiB each, `PACK_FLUSH_BYTES` in `lunad/src/backup/cloud/run.rs`) into the page and running every byte through JavaScript on the main thread. Measured in V8 on this machine, 32 MiB at a time:
+
+| Step | Then | Now |
+|---|---|---|
+| Pack hash (`packId`, SHA-256) | `@noble/hashes`, 46 MiB/s | `crypto.subtle`, 330 MiB/s |
+| Pack body decrypt | `@noble/ciphers` XChaCha20-Poly1305, 25 MiB/s | WebCrypto AES-256-GCM, 432 MiB/s |
+| Per-chunk check (`chunkId`, HMAC-SHA256) | `@noble/hashes`, 52 MiB/s | `crypto.subtle`, 1.3 GiB/s |
+| Combining with network | fetched and decrypted one pack at a time, both on the main thread | packs fetched in parallel, hashed and decrypted in Web Workers |
+
+That was about 16 MiB/s end to end: a 1 GiB backup cost roughly 62 seconds of blocked UI, plus the network, because nothing overlapped. Every new pack froze the tab for about half a second.
+
+What changed: packs are version 2 and seal their index and body with AES-256-GCM (version 1 packs still open; the wrapped pack key, trees, metadata and sealed copies stay XChaCha20-Poly1305, where the cost does not matter). The viewer reads packs through `luna/connect/web/src/lib/packPool.js`, up to three at a time in workers, hands each pack's ciphertext over instead of copying it, and writes each file into the zip as it arrives (`ZipWriter` in `zip.js`) rather than holding the whole backup in memory. Pack responses also carry `Cache-Control: private, max-age=31536000, immutable` and an `ETag` of the pack id, since a pack id is the SHA-256 of its bytes, so a second look at the same backup costs no bytes at all. Files now land in the archive in whatever order their packs finish, not tree order.
+
+The post-quantum position is unchanged: both bulk ciphers take a 256-bit key, so both sit at about 128 bits against Grover, and the hybrid X25519 + ML-KEM-768 seal is untouched. Design: `luna/docs/protect-rebuild/plan.md` §5.
+
 ## What made the gallery note box lag
 
 **The biggest cost is in Luna, not the gallery.** Every icon-only button in shared/ui keeps a hidden spinner mounted, and its 8 dots animate forever. That happens even while the spinner is invisible, wrapped in two `will-change-transform` layers:

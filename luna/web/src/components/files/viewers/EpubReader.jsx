@@ -6,6 +6,7 @@ import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import {
   bookAuthor,
   bookTitle,
@@ -21,7 +22,6 @@ import {
 
 const isEditableTarget = (target) =>
   Boolean(target?.closest?.("input, textarea, select, [contenteditable='true'], [role='textbox']"));
-const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 
 /**
  * Paginated EPUB reader. foliate-js (<foliate-view>) owns rendering —
@@ -164,7 +164,7 @@ export default function EpubReader({ bytes, driveId, path, fill = false }) {
 
         const renderer = view.renderer;
         renderer.setAttribute("flow", "paginated");
-        if (!window.matchMedia?.(REDUCED_MOTION).matches) renderer.setAttribute("animated", "");
+        if (!motionIsInstant()) renderer.setAttribute("animated", "");
         let appliedStyles = "";
         const applyTheme = () => {
           if (cancelled) return;

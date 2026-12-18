@@ -445,6 +445,13 @@ impl ConnectService {
             .is_some_and(|data_dir| data_dir.join(LAN_OVERRIDE_FILE).exists())
     }
 
+    /// Whether a client on Luna's own network may reach the HTTP listener.
+    /// Closed while bound to Luna Connect, unless root opted in with the
+    /// override file.
+    pub fn lan_allowed(&self) -> bool {
+        !crate::net::addresses::lan_blocked(self.is_connect_active(), self.lan_override())
+    }
+
     pub fn wan_ip(&self) -> Option<std::net::IpAddr> {
         *self.cached_wan_ip.lock().unwrap_or_else(|e| e.into_inner())
     }

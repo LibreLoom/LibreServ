@@ -147,7 +147,7 @@ pub fn plain_connect_error(err: &ureq::Error) -> String {
 
 pub fn login(base_url: &str, username: &str, password: &str) -> Result<String, String> {
     let cookies = session_login_cookies(base_url, username, password)?;
-    let token = create_device_token(base_url, &cookies, crate::product_name())?;
+    let token = create_access_token(base_url, &cookies, crate::product_name())?;
     let _ = drop_session_cookie(base_url, &cookies);
     Ok(token)
 }
@@ -205,7 +205,7 @@ fn session_login_cookies(
     })
 }
 
-fn create_device_token(
+fn create_access_token(
     base_url: &str,
     cookies: &SessionCookies,
     name: &str,

@@ -21,28 +21,35 @@
             android:orientation="vertical"
             android:padding="20dp">
 
-            <androidx.appcompat.widget.AppCompatTextView
-                android:id="@+id/contactCount"
+            <LinearLayout
+                android:id="@+id/contactCountBlock"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:fontFamily="monospace"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:textColor="@color/luna_page"
-                android:textSize="40sp"
-                android:visibility="gone"
-                app:autoSizeMaxTextSize="40sp"
-                app:autoSizeMinTextSize="28sp"
-                app:autoSizeStepGranularity="2sp"
-                app:autoSizeTextType="uniform" />
+                android:orientation="vertical"
+                android:paddingBottom="8dp"
+                android:visibility="gone">
 
-            <TextView
-                android:id="@+id/contactCountLabel"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:textColor="@color/luna_page"
-                android:textSize="15sp"
-                android:visibility="gone" />
+                <androidx.appcompat.widget.AppCompatTextView
+                    android:id="@+id/contactCount"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:textColor="@color/luna_page"
+                    android:textSize="40sp"
+                    app:autoSizeMaxTextSize="40sp"
+                    app:autoSizeMinTextSize="28sp"
+                    app:autoSizeStepGranularity="2sp"
+                    app:autoSizeTextType="uniform" />
+
+                <TextView
+                    android:id="@+id/contactCountLabel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="@color/luna_page"
+                    android:textSize="15sp" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/contactsState"
@@ -51,7 +58,6 @@
                 android:accessibilityLiveRegion="polite"
                 android:accessibilityHeading="true"
                 android:fontFamily="monospace"
-                android:paddingTop="8dp"
                 android:textColor="@color/luna_page"
                 android:textSize="18sp" />
 
@@ -103,6 +109,7 @@
                 android:textSize="14sp" />
 
             <com.google.android.material.button.MaterialButton
+                style="@style/Widget.Luna.Button"
                 android:id="@+id/contactsAllow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -111,6 +118,7 @@
         </LinearLayout>
 
         <com.google.android.material.button.MaterialButton
+            style="@style/Widget.Luna.Button"
             android:id="@+id/contactsBackupNow"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -135,15 +143,13 @@
                 android:textColor="@color/luna_ink"
                 android:textSize="14sp" />
 
-            <TextView
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/contactsNoticeOpen"
+                style="@style/Widget.Luna.Button.Outline"
                 android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:background="?attr/selectableItemBackground"
-                android:gravity="center_vertical"
-                android:text="@string/notice_open_settings"
-                android:textColor="@color/luna_ink"
-                android:textSize="15sp" />
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/notice_open_settings" />
         </LinearLayout>
 
         <LinearLayout
@@ -256,36 +262,22 @@
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/contactsRestoreButton"
-                style="@style/Widget.Material3.Button.OutlinedButton"
+                style="@style/Widget.Luna.Button"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
                 android:text="@string/contacts_restore" />
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/contactsRestoreButtonFilled"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:text="@string/contacts_restore"
-                android:visibility="gone" />
         </LinearLayout>
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/contactsSetup"
-            style="@style/Widget.Material3.Button.OutlinedButton"
+            style="@style/Widget.Luna.Button"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:text="@string/contacts_setup"
             android:visibility="gone" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/contactsSetupFilled"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="@string/contacts_setup"
-            android:visibility="gone" />
     </LinearLayout>
 </ScrollView>

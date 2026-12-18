@@ -1,6 +1,7 @@
 import { describeDriveHealth } from "./driveHealth.js";
 import { isUnopenable } from "./drives.js";
 import { formatBytes } from "./formatBytes.js";
+import { DEVICE_TOKEN_HREF, DEVICE_TOKEN_STATE } from "./deviceTokenLink.js";
 import { withConnectLinkReason } from "./backupRows.js";
 import { buildBackupItems, buildPhraseItem, visibleBackupRows } from "./needsYouBackups.js";
 import { isPausedByLock, lockedDrives, lockedDrivesTitle } from "./driveCrypt.js";
@@ -13,7 +14,7 @@ import { buildSystemCheckItems } from "./needsYouChecks.js";
  *   tone: "problem" | "warning" | "info",
  *   title: Array<string | { name: string }>,
  *   detail?: string | Array<string | { name: string }>,
- *   action?: { label: string, ariaLabel?: string, href?: string, intent?: "open-backup" | "check-phrase", payload?: any },
+ *   action?: { label: string, ariaLabel?: string, href?: string, state?: any, intent?: "open-backup" | "check-phrase", payload?: any },
  * }} NeedsYouItem
  */
 
@@ -29,6 +30,7 @@ import { buildSystemCheckItems } from "./needsYouChecks.js";
  *   backupRows: import("./backupRows.js").BackupRow[],
  *   phrase: { check_due?: boolean } | null,
  *   connect: { connect_error?: string, state?: string } | null,
+ *   connectLink?: { managed?: boolean, device_token_set?: boolean, connect_active?: boolean, state?: string } | null,
  *   network: { has_default_route?: boolean } | null,
  *   detected: any[],
  *   now?: number,
@@ -37,6 +39,9 @@ import { buildSystemCheckItems } from "./needsYouChecks.js";
 
 /** A drive below this share of free space is flagged as almost full. */
 const ALMOST_FULL_RATIO = 0.1;
+
+/** The website is the only place a lunad bound to Connect can be relinked or removed. */
+const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
 
 /**
  * Every "Needs you" row for this viewer, most urgent first (lower rank first, ties by id).
@@ -59,6 +64,11 @@ export function buildNeedsYouItems(input) {
   const items = [];
   if (isAdmin) items.push(...buildAdminItems(input));
 
+  // A device-token row already explains a revoked or rejected Connect link, so the paused
+  // backup row would repeat it. An unlinked Luna with a saved token has no other row.
+  const pausedItem = connectPausedItem(input);
+  if (pausedItem && !items.some((item) => item.id === "device-token")) items.push(pausedItem);
+
   // Everyone who can see a drive can unlock it, so everyone is told it is locked.
   const lockedItem = buildLockedItem({ drives: input?.drives, backupRows, isAdmin, userId });
   if (lockedItem) items.push(lockedItem);
@@ -68,6 +78,40 @@ export function buildNeedsYouItems(input) {
   if (phraseItem) items.push(phraseItem);
 
   return items.sort(byRankThenId);
+}
+
+/**
+ * True when this Luna was provisioned to Luna Connect and no longer links, with its device
+ * token still saved. A pairing, a healthy link or a failed status read never matches.
+ * @param {NeedsYouInput["connectLink"]} link
+ */
+function connectPaused(link) {
+  return Boolean(link)
+    && link.managed === true
+    && link.device_token_set === true
+    && link.connect_active === false
+    && (link.state === "unbound" || link.state === "revoked");
+}
+
+/**
+ * Cloud backups are paused while a managed Luna with a device token is unlinked. An Admin can
+ * relink or remove it on the website; a Member can only be told an Admin handles it.
+ * @param {NeedsYouInput} input
+ * @returns {NeedsYouItem | null}
+ */
+function connectPausedItem(input) {
+  if (!connectPaused(input?.connectLink)) return null;
+  const isAdmin = !!input?.isAdmin;
+  return {
+    id: "connect-paused",
+    rank: 55,
+    tone: "warning",
+    title: ["Luna Connect isn't accepting this Luna's connection"],
+    detail: isAdmin
+      ? "Cloud backups are paused. Reconnect this Luna on the Luna Connect website."
+      : "Cloud backups are paused. Ask an Admin to reconnect this Luna on the Luna Connect website.",
+    ...(isAdmin ? { action: { label: "Open Luna Connect", href: LUNA_CONNECT_URL } } : {}),
+  };
 }
 
 /**
@@ -137,7 +181,7 @@ function buildAdminItems(input) {
   // A revoked Luna always carries the credential-rejected error; the website is where it is fixed.
   const revoked = input.connect?.state === "revoked";
   const connectError = revoked
-    ? "Luna Connect revoked this Luna. Reconnect it on the Luna Connect website."
+    ? "Luna Connect revoked this Luna, so cloud backups are paused. Reconnect it on the Luna Connect website."
     : input.connect?.connect_error || "";
   const connectShown = typeof connectError === "string" && connectError.trim() !== "";
   if (connectShown) items.push(deviceTokenItem(connectError, revoked));
@@ -225,9 +269,6 @@ function driveFullItem(drive, summary) {
   };
 }
 
-/** The website is the only place a revoked Luna can be relinked. */
-const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
-
 /**
  * One Connect row. A revoked Luna is relinked on the website, so its button goes there;
  * any other Connect error is about the device token, which lives in Settings.
@@ -244,7 +285,7 @@ function deviceTokenItem(error, revoked = false) {
     detail: error,
     action: revoked
       ? { label: "Open Luna Connect", href: LUNA_CONNECT_URL }
-      : { label: "Open Device token", href: "/settings#about" },
+      : { label: "Open Device token", href: DEVICE_TOKEN_HREF, state: DEVICE_TOKEN_STATE },
   };
 }
 

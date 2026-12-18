@@ -3,6 +3,7 @@ import PropTypes from "prop-types";
 import { cn } from "../../lib/utils";
 import { haptic } from "../../utils/haptics.js";
 import { useFlipList } from "../../motion/useFlip.js";
+import { pressSurfaceProps } from "../../motion/rowPress.js";
 
 const CELL_BASE = "py-2.5 text-primary";
 const CELL_BG = "surface-secondary";
@@ -148,6 +149,7 @@ export default function Table({
                       striped && rowIndex % 2 === 1 ? chrome.stripe : chrome.bg,
                       onRowClick && chrome.interactive,
                     )}
+                    {...(onRowClick ? pressSurfaceProps : {})}
                     onClick={
                       onRowClick
                         ? () => {
@@ -169,6 +171,7 @@ export default function Table({
                     onRowClick &&
                       chrome.interactive,
                   )}
+                  {...(onRowClick ? pressSurfaceProps : {})}
                   onClick={
                     onRowClick
                       ? () => {
@@ -273,6 +276,7 @@ export default function Table({
                     // small scale; it never moves sideways.
                     onRowClick && ROW_INTERACTIVE,
                   )}
+                  {...(onRowClick ? pressSurfaceProps : {})}
                   onClick={
                     onRowClick
                       ? () => {
@@ -313,6 +317,10 @@ export default function Table({
                     const isLast = colIndex === columns.length - 1;
                     const cellClasses = [
                       CELL_BASE,
+                      // The header label and its values are aligned the same
+                      // way; a right-aligned column of numbers left-aligned
+                      // under its label reads as a broken table.
+                      ALIGN[col.align] || ALIGN.left,
                       striped && rowIndex % 2 === 1 ? CELL_BG_STRIPE : CELL_BG,
                       columnInsets(colIndex, columns.length),
                       isFirst ? CELL_FIRST : "",

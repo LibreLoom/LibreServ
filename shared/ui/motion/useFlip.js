@@ -22,7 +22,7 @@ import { M3_EASING, M3_TIME } from "./index.js";
  * @param {{ duration?: number, easing?: string }} [options]
  */
 export function useFlipList(containerRef, revision, options = {}) {
-  const { duration = M3_TIME.resize, easing = M3_EASING.emphasizedDecelerate } = options;
+  const { duration = M3_TIME.resize, easing = M3_EASING.spatialDefault } = options;
   const positions = useRef(new Map());
 
   useLayoutEffect(() => {

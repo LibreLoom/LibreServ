@@ -5,12 +5,13 @@ import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import Toggle from "@libreloom/ui/components/common/Toggle.jsx";
 import { postJson, apiErrorMessage } from "../../lib/api";
 import { capsHint, joinShareCaps } from "../../lib/access.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
+import { Plus, X } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
  * Give one Luna user access to a subject — the member counterpart of
@@ -68,17 +69,15 @@ export default function AddPersonModal({
       {({ close }) => (
         <div className="space-y-3">
           {error && <InlineError>{error}</InlineError>}
-          <ShakeTarget shake={error}>
-            <Dropdown
-              options={peopleOptions}
-              value={personId}
-              onChange={setPersonId}
-              placeholder="Pick someone"
-              fullWidth
-              bg="primary"
-              aria-label="Person"
-            />
-          </ShakeTarget>
+          <Dropdown
+            options={peopleOptions}
+            value={personId}
+            onChange={setPersonId}
+            placeholder="Pick someone"
+            fullWidth
+            bg="primary"
+            aria-label="Person"
+          />
           <Dropdown
             options={options}
             value={picked}
@@ -114,9 +113,11 @@ export default function AddPersonModal({
                 })
               }
             >
+              <Plus size={ICON_SIZE.sm} aria-hidden="true" />
               Add
             </Button>
             <Button variant="outline" onClick={close} disabled={mutation.isPending}>
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Cancel
             </Button>
           </div>

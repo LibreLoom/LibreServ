@@ -3,7 +3,9 @@ package database
 import "fmt"
 
 // Migrate creates the schema. Connect is in early development with no data to
-// preserve, so the schema is rewritten in place rather than migrated.
+// preserve, so the schema is rewritten in place rather than migrated. The one
+// exception is the device-code to device-token column rename, which keeps the
+// hash, hint, and sealed token already stored.
 func Migrate(db *DB) error {
 	if db == nil {
 		return fmt.Errorf("migrate: nil db")
@@ -18,9 +20,21 @@ func Migrate(db *DB) error {
 		return err
 	}
 	// Checked before the schema runs: CREATE TABLE IF NOT EXISTS leaves an old
+	// devices table alone, so its device-code column names would survive a
+	// fresh CREATE. Rename them in place, sealed token included.
+	if err := renameDeviceTokenColumns(db); err != nil {
+		return err
+	}
+	// Checked before the schema runs: CREATE TABLE IF NOT EXISTS leaves an old
 	// share_links table alone, and creating its new unique index could fail on
 	// old rows before the shape is refused. A missing table counts as current.
 	if err := rejectOldShareLinks(db); err != nil {
+		return err
+	}
+	// Also before the schema runs: a database from before entries existed has
+	// no lunas table (the schema would manufacture a current one and hide the
+	// refusal) while its billing tables are still keyed by account.
+	if err := rejectOldLunaBilling(db); err != nil {
 		return err
 	}
 	if _, err := db.Exec(schema); err != nil {
@@ -42,24 +56,65 @@ func Migrate(db *DB) error {
 	return nil
 }
 
-// ensureDeviceSealedColumn adds the sealed copy of a device token to a devices
-// table created before Connect kept one. A fresh database already has it.
-func ensureDeviceSealedColumn(db *DB) error {
+// renameDeviceTokenColumns moves a database from the discarded device-code
+// vocabulary to the current device-token names. SQLite and PostgreSQL both
+// rename a column in place, so the hash, the hint, and the sealed token keep
+// their data. A database that already uses the current names is untouched.
+func renameDeviceTokenColumns(db *DB) error {
+	renames := []struct{ from, to string }{
+		{"code_hash", "device_token_hash"},
+		{"code_hint", "device_token_hint"},
+		{"code_sealed", "device_token_sealed"},
+	}
+	for _, rename := range renames {
+		fromExists, err := deviceColumnExists(db, rename.from)
+		if err != nil {
+			return err
+		}
+		if !fromExists {
+			continue
+		}
+		toExists, err := deviceColumnExists(db, rename.to)
+		if err != nil {
+			return err
+		}
+		if toExists {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE devices RENAME COLUMN ` + rename.from + ` TO ` + rename.to); err != nil {
+			return fmt.Errorf("migrate: rename devices.%s to %s: %w", rename.from, rename.to, err)
+		}
+	}
+	return nil
+}
+
+// deviceColumnExists reports whether the devices table has the named column.
+func deviceColumnExists(db *DB, column string) (bool, error) {
 	var n int
 	var err error
 	if db.driver == DriverPostgres {
 		err = db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns
-WHERE table_schema = current_schema() AND table_name = 'devices' AND column_name = 'code_sealed'`).Scan(&n)
+WHERE table_schema = current_schema() AND table_name = 'devices' AND column_name = ?`, column).Scan(&n)
 	} else {
-		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name = 'code_sealed'`).Scan(&n)
+		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name = ?`, column).Scan(&n)
 	}
 	if err != nil {
-		return fmt.Errorf("migrate: check sealed token column: %w", err)
+		return false, fmt.Errorf("migrate: check devices.%s: %w", column, err)
 	}
-	if n > 0 {
+	return n > 0, nil
+}
+
+// ensureDeviceSealedColumn adds the sealed copy of a device token to a devices
+// table created before Connect kept one. A fresh database already has it.
+func ensureDeviceSealedColumn(db *DB) error {
+	exists, err := deviceColumnExists(db, "device_token_sealed")
+	if err != nil {
+		return err
+	}
+	if exists {
 		return nil
 	}
-	if _, err := db.Exec(`ALTER TABLE devices ADD COLUMN code_sealed TEXT`); err != nil {
+	if _, err := db.Exec(`ALTER TABLE devices ADD COLUMN device_token_sealed TEXT`); err != nil {
 		return fmt.Errorf("migrate: add sealed token column: %w", err)
 	}
 	return nil
@@ -95,13 +150,13 @@ func rejectOldLunaIdentities(db *DB) error {
 	var err error
 	if db.driver == DriverPostgres {
 		err = db.QueryRow(`SELECT COUNT(DISTINCT column_name) FROM information_schema.columns
-WHERE table_schema = current_schema() AND table_name = 'luna_ids' AND column_name IN ('name', 'unlinked_at')`).Scan(&identityColumns)
+WHERE table_schema = current_schema() AND table_name = 'luna_ids' AND column_name IN ('name', 'unlinked_at', 'entry_id')`).Scan(&identityColumns)
 		if err == nil {
 			err = db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns
 WHERE table_schema = current_schema() AND table_name = 'device_pairings' AND column_name = 'reopen'`).Scan(&pairingReopen)
 		}
 	} else {
-		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('luna_ids') WHERE name IN ('name', 'unlinked_at')`).Scan(&identityColumns)
+		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('luna_ids') WHERE name IN ('name', 'unlinked_at', 'entry_id')`).Scan(&identityColumns)
 		if err == nil {
 			err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('device_pairings') WHERE name = 'reopen'`).Scan(&pairingReopen)
 		}
@@ -109,7 +164,7 @@ WHERE table_schema = current_schema() AND table_name = 'device_pairings' AND col
 	if err != nil {
 		return fmt.Errorf("migrate: check schema columns: %w", err)
 	}
-	if identityColumns < 2 {
+	if identityColumns < 3 {
 		return fmt.Errorf("migrate: this database has an old luna_ids table; start with a fresh database")
 	}
 	if pairingReopen < 1 {
@@ -137,6 +192,76 @@ WHERE table_schema = current_schema() AND table_name = 'sessions' AND column_nam
 		return fmt.Errorf("migrate: this database has an old sessions table; start with a fresh database")
 	}
 	return nil
+}
+
+// rejectOldLunaBilling refuses a database from before billing moved onto the
+// Luna entry. CREATE TABLE IF NOT EXISTS leaves existing tables in their old
+// shape, so every billing query would fail at runtime instead. It runs before
+// the schema: a pre-entry database has no lunas table to refuse, and the
+// schema run would manufacture a current one and hide the old billing tables.
+// A missing table counts as current (the schema creates it below).
+func rejectOldLunaBilling(db *DB) error {
+	lunaBilling := []string{"stripe_customer_id", "stripe_subscription_id", "has_card", "billing_status", "backup_quota_bytes", "backup_purge_after", "purge_mail_day"}
+	if exists, err := tableExists(db, "lunas"); err != nil {
+		return fmt.Errorf("migrate: check lunas table: %w", err)
+	} else if exists {
+		present, err := tableColumnCount(db, "lunas", lunaBilling)
+		if err != nil {
+			return fmt.Errorf("migrate: check luna billing columns: %w", err)
+		}
+		if present < len(lunaBilling) {
+			return fmt.Errorf("migrate: this database has an old lunas table; start with a fresh database")
+		}
+	}
+	for _, table := range []string{"billing_storage_samples", "billing_period_egress", "oss_payments"} {
+		exists, err := tableExists(db, table)
+		if err != nil {
+			return fmt.Errorf("migrate: check %s table: %w", table, err)
+		}
+		if !exists {
+			continue
+		}
+		present, err := tableColumnCount(db, table, []string{"entry_id"})
+		if err != nil {
+			return fmt.Errorf("migrate: check %s columns: %w", table, err)
+		}
+		if present < 1 {
+			return fmt.Errorf("migrate: this database has old billing tables; start with a fresh database")
+		}
+	}
+	return nil
+}
+
+// tableExists reports whether a table is present, for reject checks that run
+// before the schema creates missing tables.
+func tableExists(db *DB, table string) (bool, error) {
+	var n int
+	var err error
+	if db.driver == DriverPostgres {
+		err = db.QueryRow(`SELECT COUNT(*) FROM information_schema.tables
+WHERE table_schema = current_schema() AND table_name = ?`, table).Scan(&n)
+	} else {
+		err = db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&n)
+	}
+	return n > 0, err
+}
+
+// tableColumnCount counts how many of the named columns a table has. The
+// names are internal constants, never user input.
+func tableColumnCount(db *DB, table string, columns []string) (int, error) {
+	inList := "'" + columns[0] + "'"
+	for _, c := range columns[1:] {
+		inList += ", '" + c + "'"
+	}
+	var n int
+	var err error
+	if db.driver == DriverPostgres {
+		err = db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns
+WHERE table_schema = current_schema() AND table_name = ? AND column_name IN (`+inList+`)`, table).Scan(&n)
+	} else {
+		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('` + table + `') WHERE name IN (` + inList + `)`).Scan(&n)
+	}
+	return n, err
 }
 
 // rejectOldShareLinks refuses a share_links table from before the per-Luna link.

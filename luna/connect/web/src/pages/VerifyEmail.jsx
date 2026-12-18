@@ -3,7 +3,10 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { Loader2, MailCheck, X } from "lucide-react";
 import { api } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
+import { ThemeToggle } from "../components/ThemeToggle.jsx";
 import { Button } from "../components/ui/button.jsx";
+import { Card } from "../components/ui/card.jsx";
+import { InlineError } from "../components/ui/inline-error.jsx";
 import { notifyEmailVerifiedCrossTab } from "../lib/emailVerifiedSync.js";
 
 /** The token is in the query for verification and in the fragment for step-up. */
@@ -72,53 +75,56 @@ export default function VerifyEmail() {
   const stepUp = purpose === "step_up";
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex items-center justify-center px-4">
-      <div className="w-full max-w-md text-center">
+    <div className="relative flex min-h-screen items-center justify-center bg-background px-4 py-10 text-foreground">
+      <ThemeToggle className="absolute right-4 top-4" />
+      <Card className="w-full max-w-md p-8 text-center">
         {status === "verifying" && (
           <div className="flex flex-col items-center gap-4" role="status">
-            <Loader2 className="w-10 h-10 animate-spin text-muted-foreground" />
+            <Loader2 className="h-10 w-10 animate-spin text-muted-foreground" aria-hidden="true" />
             <h1 className="font-mono text-2xl text-foreground">
               {stepUp ? "Confirming this browser…" : "Verifying your email…"}
             </h1>
-            <p className="text-muted-foreground text-sm">Just a moment while we check the link.</p>
+            <p className="text-sm text-muted-foreground">Just a moment while we check the link.</p>
           </div>
         )}
 
         {status === "success" && (
           <div className="flex flex-col items-center gap-4 animate-fade-in-up">
-            <div className="w-16 h-16 rounded-full bg-success/20 flex items-center justify-center">
-              <MailCheck className="w-8 h-8 text-success" />
+            <div className="flex h-16 w-16 items-center justify-center rounded-full bg-success/20">
+              <MailCheck className="h-8 w-8 text-success" aria-hidden="true" />
             </div>
             <h1 className="font-mono text-2xl text-foreground">
               {stepUp ? "You're confirmed!" : "Email verified!"}
             </h1>
-            <p className="text-muted-foreground text-sm leading-relaxed max-w-sm">
-              {stepUp
-                ? "Go back to the page where you asked to view or share backups. It updates on its own."
-                : fromOnboarding
-                  ? "Your email address is confirmed. Go back to finish setting up Luna."
-                  : "Your email address is confirmed. You can use Luna Connect now."}
-            </p>
+            {stepUp ? (
+              <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
+                Go back to the page where you started; it updates on its own.
+              </p>
+            ) : fromOnboarding ? (
+              <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
+                Go back to finish setting up Luna.
+              </p>
+            ) : null}
             <Button
               size="lg"
               className="mt-2"
-              onClick={() => navigate(stepUp ? "/backups" : fromOnboarding ? "/onboarding" : "/", { replace: true })}
+              onClick={() => navigate(stepUp ? "/backups" : fromOnboarding ? "/onboarding" : "/login", { replace: true })}
             >
-              {stepUp ? "Back to backups" : fromOnboarding ? "Back to setup" : "Go to Luna Connect"}
+              {stepUp ? "Back to backups" : fromOnboarding ? "Back to setup" : "Sign in to continue"}
             </Button>
           </div>
         )}
 
         {status === "error" && (
           <div className="flex flex-col items-center gap-4">
-            <div className="w-16 h-16 rounded-full bg-error/20 flex items-center justify-center">
-              <X className="w-8 h-8 text-error" />
+            <div className="flex h-16 w-16 items-center justify-center rounded-full bg-error/20">
+              <X className="h-8 w-8 text-error" aria-hidden="true" />
             </div>
             <h1 className="font-mono text-2xl text-foreground">
               {stepUp ? "Confirmation failed" : "Verification failed"}
             </h1>
-            <p role="alert" className="text-error text-sm leading-relaxed max-w-sm">{error}</p>
-            <div className="flex gap-3 mt-2">
+            <InlineError className="w-full max-w-sm text-left">{error}</InlineError>
+            <div className="mt-2 flex flex-wrap justify-center gap-3">
               {stepUp ? (
                 <Button variant="outline" onClick={() => navigate("/backups", { replace: true })}>
                   Back to backups
@@ -132,7 +138,7 @@ export default function VerifyEmail() {
             </div>
           </div>
         )}
-      </div>
+      </Card>
     </div>
   );
 }

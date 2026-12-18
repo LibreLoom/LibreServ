@@ -150,17 +150,23 @@ func validStorageName(s string) bool {
 }
 
 // bindLuna returns the device that owns a Luna's cloud storage. The first device
-// to bind a Luna id claims it.
+// to bind a Luna id claims it, under that device's Luna entry. An identity whose
+// entry now belongs to a different device can never be rebound: the entry check
+// in authorizeLuna refuses it, and Luna mints a fresh identity for a new device.
 func bindLuna(exec storageQueryExec, accountID, lunaID, deviceID string) (boundDevice string, err error) {
 	const query = `SELECT device_id FROM luna_ids WHERE account_id = ? AND luna_id = ?`
 	err = exec.QueryRow(query, accountID, lunaID).Scan(&boundDevice)
 	if errors.Is(err, sql.ErrNoRows) {
+		entryID, err := ensureLunaEntryTx(exec, accountID, deviceID, time.Now().Unix())
+		if err != nil {
+			return "", err
+		}
 		// One statement counts and inserts, so parallel claims cannot pass the cap together.
 		// The Luna keeps the device's name at this point so it still has one after unlinking.
-		if _, err = exec.Exec(`INSERT INTO luna_ids (account_id, luna_id, device_id, signing_public, name, created_at)
-SELECT ?, ?, ?, '', COALESCE((SELECT name FROM devices WHERE id = ?), ''), ?
+		if _, err = exec.Exec(`INSERT INTO luna_ids (account_id, luna_id, device_id, entry_id, signing_public, name, created_at)
+SELECT ?, ?, ?, ?, '', COALESCE((SELECT name FROM devices WHERE id = ?), ''), ?
 WHERE (SELECT COUNT(*) FROM luna_ids WHERE account_id = ?) < ?
-ON CONFLICT(account_id, luna_id) DO NOTHING`, accountID, lunaID, deviceID, deviceID, time.Now().Unix(),
+ON CONFLICT(account_id, luna_id) DO NOTHING`, accountID, lunaID, deviceID, entryID, deviceID, time.Now().Unix(),
 			accountID, maxLunasPerAccount); err != nil {
 			return "", err
 		}
@@ -168,8 +174,22 @@ ON CONFLICT(account_id, luna_id) DO NOTHING`, accountID, lunaID, deviceID, devic
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", errLunaLimit
 		}
+		return boundDevice, nil
 	}
-	return boundDevice, err
+	if err != nil {
+		return "", err
+	}
+	// Backfill the entry on identities recorded before entries existed, so the
+	// entry check covers them from their first write under the entry model.
+	// Only the owning device may stamp its entry onto the identity.
+	if boundDevice == deviceID {
+		if entryID, err := ensureLunaEntryTx(exec, accountID, deviceID, time.Now().Unix()); err == nil {
+			_, _ = exec.Exec(`UPDATE luna_ids SET entry_id = ?
+WHERE account_id = ? AND luna_id = ? AND (entry_id IS NULL OR entry_id = '')`,
+				entryID, accountID, lunaID)
+		}
+	}
+	return boundDevice, nil
 }
 
 // lookupLuna reads a Luna's owner and signing key without claiming or changing it.
@@ -198,13 +218,13 @@ func writeLunaBindError(w http.ResponseWriter, err error) {
 // authorizeLuna lets the owning device use a Luna's storage. A PUT claims an
 // unclaimed Luna. Other requests leave unknown Luna IDs unclaimed.
 func authorizeLuna(exec storageQueryExec, w http.ResponseWriter, accountID, lunaID, deviceID string, write bool) bool {
-	var bound string
+	var bound, entryID string
 	var err error
 	if write {
 		bound, err = bindLuna(exec, accountID, lunaID, deviceID)
 	} else {
-		err = exec.QueryRow(`SELECT device_id FROM luna_ids WHERE account_id = ? AND luna_id = ?`,
-			accountID, lunaID).Scan(&bound)
+		err = exec.QueryRow(`SELECT device_id, COALESCE(entry_id, '') FROM luna_ids WHERE account_id = ? AND luna_id = ?`,
+			accountID, lunaID).Scan(&bound, &entryID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return true
 		}
@@ -214,7 +234,28 @@ func authorizeLuna(exec storageQueryExec, w http.ResponseWriter, accountID, luna
 		return false
 	}
 	if bound != deviceID {
-		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another device on your account.")
+		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another Luna on your account.")
+		return false
+	}
+	// Storage access derives from the device's current entry link, not from
+	// the X-Luna-Id header alone: an identity whose entry has moved to another
+	// device (or been detached) is refused even when presented by a device
+	// that was once bound to it.
+	if entryID == "" && write {
+		err = exec.QueryRow(`SELECT COALESCE(entry_id, '') FROM luna_ids WHERE account_id = ? AND luna_id = ?`,
+			accountID, lunaID).Scan(&entryID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			writeLunaBindError(w, err)
+			return false
+		}
+	}
+	allowed, err := lunaEntryDeviceAllows(exec, entryID, deviceID)
+	if err != nil {
+		writeLunaBindError(w, err)
+		return false
+	}
+	if !allowed {
+		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another Luna on your account.")
 		return false
 	}
 	keepLunaWith(exec, accountID, lunaID)
@@ -255,7 +296,7 @@ func setSigningPublic(exec storageQueryExec, w http.ResponseWriter, accountID, l
 		return false
 	}
 	if bound != deviceID {
-		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another device on your account.")
+		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another Luna on your account.")
 		return false
 	}
 	// Check the key and owner in the write itself so concurrent registrations
@@ -343,10 +384,11 @@ func (h StorageHandler) putPackPrecheck(w http.ResponseWriter, r *http.Request) 
 		return 0, false, false
 	}
 	if found && bound != deviceIDFrom(r) {
-		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another device on your account.")
+		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another Luna on your account.")
 		return 0, false, false
 	}
-	if !backupUnlocked(h.DB, accountID) {
+	entry, entryFound := resolveEntryReadOnly(h.DB, accountID, lunaID, deviceIDFrom(r))
+	if entryFound && !backupUnlockedForEntry(entry) {
 		JSONError(w, http.StatusPaymentRequired, "Add a payment card at connect.luna.libreloom.org to store your cloud backup.")
 		return 0, false, false
 	}
@@ -365,7 +407,11 @@ func (h StorageHandler) putPackPrecheck(w http.ResponseWriter, r *http.Request) 
 	if n > 0 {
 		return 0, true, true
 	}
-	remain = accountBackupCap(h.DB, accountID) - storageUsed(h.DB, accountID)
+	if entryFound {
+		remain = entryBackupCap(h.DB, entry) - storedBytesForEntry(h.DB, entry)
+	} else {
+		remain = accountBackupCapDefault()
+	}
 	if remain <= 0 {
 		storageFull(w)
 		return 0, false, false
@@ -447,7 +493,12 @@ func (h StorageHandler) PutPack(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	dev, _ := DeviceFrom(r.Context())
-	if !backupUnlocked(tx, accountID) {
+	entry, err := entryForStorageTx(tx, accountID, lunaID, dev.ID)
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Cloud storage could not check this Luna. Try again.")
+		return
+	}
+	if !backupUnlockedForEntry(entry) {
 		JSONError(w, http.StatusPaymentRequired, "Add a payment card at connect.luna.libreloom.org to store your cloud backup.")
 		return
 	}
@@ -468,7 +519,7 @@ func (h StorageHandler) PutPack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Quota may have shrunk while the body streamed in.
-	if size > accountBackupCap(tx, accountID)-storageUsed(tx, accountID) {
+	if size > entryBackupCap(tx, entry)-storedBytesForEntry(tx, entry) {
 		storageFull(w)
 		return
 	}
@@ -542,10 +593,23 @@ func (h StorageHandler) GetPack(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rc.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
-	n, err := io.Copy(w, rc)
-	if err == nil && n > 0 {
-		billing.RecordEgress(h.DB, accountID, n)
+	n, _ := io.Copy(w, rc)
+	// Bytes already sent are egress even when the client went away mid-copy;
+	// charging only completed copies would make aborted downloads free.
+	if n > 0 {
+		recordEgressForIdentity(h.DB, accountID, lunaID, n)
 	}
+}
+
+// recordEgressForIdentity bills downloaded bytes to the entry behind a cloud
+// identity. A resolution failure skips the charge rather than failing a read
+// that already succeeded.
+func recordEgressForIdentity(db *database.DB, accountID, lunaID string, n int64) {
+	entryID, err := entryIDForLunaIdentity(db, accountID, lunaID)
+	if err != nil || entryID == "" {
+		return
+	}
+	billing.RecordEgress(db, entryID, n)
 }
 
 func (h StorageHandler) DeletePack(w http.ResponseWriter, r *http.Request) {
@@ -626,15 +690,20 @@ func (h StorageHandler) PutRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	dev, _ := DeviceFrom(r.Context())
-	if !backupUnlocked(tx, accountID) {
+	entry, err := entryForStorageTx(tx, accountID, lunaID, dev.ID)
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Cloud storage could not check this Luna. Try again.")
+		return
+	}
+	if !backupUnlockedForEntry(entry) {
 		JSONError(w, http.StatusPaymentRequired, "Add a payment card at connect.luna.libreloom.org to store your cloud backup.")
 		return
 	}
 	var oldBytes int64
 	_ = tx.QueryRow(`SELECT bytes FROM storage_records WHERE account_id = ? AND luna_id = ? AND kind = ? AND name = ?`,
 		accountID, lunaID, kind, name).Scan(&oldBytes)
-	used := storageUsed(tx, accountID) - oldBytes
-	if used+int64(len(data)) > accountBackupCap(tx, accountID) {
+	used := storedBytesForEntry(tx, entry) - oldBytes
+	if used+int64(len(data)) > entryBackupCap(tx, entry) {
 		storageFull(w)
 		return
 	}
@@ -757,9 +826,11 @@ func (h StorageHandler) GetRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rc.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
-	n, err := io.Copy(w, rc)
-	if err == nil && n > 0 {
-		billing.RecordEgress(h.DB, accountID, n)
+	n, _ := io.Copy(w, rc)
+	// Bytes already sent are egress even when the client went away mid-copy;
+	// charging only completed copies would make aborted downloads free.
+	if n > 0 {
+		recordEgressForIdentity(h.DB, accountID, lunaID, n)
 	}
 }
 
@@ -1076,6 +1147,23 @@ func (h StorageHandler) SetSigningPublic(w http.ResponseWriter, r *http.Request)
 		JSONError(w, http.StatusInternalServerError, "Cloud storage could not check this Luna. Try again.")
 		return
 	}
+	// Same fences as a storage write: this route claims an identity, so the
+	// entry behind it must belong to this device and be paid up.
+	if entry, entryFound := resolveEntryReadOnly(tx, accountID, lunaID, current.ID); entryFound {
+		allowed, err := lunaEntryDeviceAllows(tx, entry.ID, current.ID)
+		if err != nil {
+			JSONError(w, http.StatusInternalServerError, "Cloud storage could not check this Luna. Try again.")
+			return
+		}
+		if !allowed {
+			JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another Luna on your account.")
+			return
+		}
+		if !backupUnlockedForEntry(entry) {
+			JSONError(w, http.StatusPaymentRequired, "Add a payment card at connect.luna.libreloom.org to store your cloud backup.")
+			return
+		}
+	}
 	if !setSigningPublic(tx, w, accountID, lunaID, current.ID, string(body)) {
 		return
 	}
@@ -1119,7 +1207,7 @@ func (h StorageHandler) RevokeUserShareLinks(w http.ResponseWriter, r *http.Requ
 }
 
 func (h StorageHandler) Usage(w http.ResponseWriter, r *http.Request) {
-	accountID, _, _, ok := storageScope(h.Deps, w, r)
+	accountID, lunaID, _, ok := storageScope(h.Deps, w, r)
 	if !ok {
 		return
 	}
@@ -1128,30 +1216,78 @@ func (h StorageHandler) Usage(w http.ResponseWriter, r *http.Request) {
 		writeDeviceAuthError(w, err)
 		return
 	}
+	entry, err := entryForStorageTx(h.DB, accountID, lunaID, dev.ID)
+	if err != nil {
+		JSON(w, http.StatusOK, map[string]any{
+			"used_bytes":  int64(0),
+			"quota_bytes": accountBackupCapDefault(),
+		})
+		return
+	}
 	JSON(w, http.StatusOK, map[string]any{
-		"used_bytes":  storageUsed(h.DB, accountID),
-		"quota_bytes": accountBackupCap(h.DB, accountID),
+		"used_bytes":  storedBytesForEntry(h.DB, entry),
+		"quota_bytes": entryBackupCap(h.DB, entry),
 	})
 }
 
-func backupUnlocked(exec storageQueryExec, accountID string) bool {
-	if accountID == "" {
-		return false
-	}
-	var has int
-	var status string
-	err := exec.QueryRow(`SELECT has_card, billing_status FROM accounts WHERE id = ?`, accountID).Scan(&has, &status)
-	return err == nil && billing.BackupsUnlocked(has == 1, status)
+// backupUnlockedForEntry reports whether an entry's billing lets its Luna
+// store cloud backups right now.
+func backupUnlockedForEntry(e lunaEntry) bool {
+	return billing.BackupsUnlocked(e.HasCard, e.BillingStatus)
 }
 
-func accountBackupCap(exec storageQueryExec, accountID string) int64 {
-	var quota sql.NullInt64
-	_ = exec.QueryRow(`SELECT backup_quota_bytes FROM accounts WHERE id = ?`, accountID).Scan(&quota)
-	if quota.Valid && quota.Int64 > 0 {
-		return quota.Int64
+// entryForStorageTx resolves the entry behind a storage identity inside a
+// transaction: the identity's stamped entry, falling back to ensuring the
+// bound device's entry (bindLuna has normally stamped it already).
+func entryForStorageTx(exec storageQueryExec, accountID, lunaID, deviceID string) (lunaEntry, error) {
+	entryID, err := entryIDForLunaIdentity(exec, accountID, lunaID)
+	if err != nil {
+		return lunaEntry{}, err
 	}
+	e, found, err := loadEntryBilling(exec, entryID)
+	if err != nil {
+		return lunaEntry{}, err
+	}
+	if !found {
+		return lunaEntry{}, sql.ErrNoRows
+	}
+	return e, nil
+}
+
+// resolveEntryReadOnly finds an entry for precheck paths that must not
+// write: the identity's stamped entry, else the device's current entry.
+// found is false when neither exists yet (the fenced write path binds and
+// decides authoritatively).
+func resolveEntryReadOnly(exec storageQueryExec, accountID, lunaID, deviceID string) (lunaEntry, bool) {
+	var entryID string
+	_ = exec.QueryRow(`SELECT COALESCE(entry_id, '') FROM luna_ids WHERE account_id = ? AND luna_id = ?`,
+		accountID, lunaID).Scan(&entryID)
+	if entryID == "" {
+		id, err := lunaEntryIDForDeviceTx(exec, accountID, deviceID)
+		if err != nil || id == "" {
+			return lunaEntry{}, false
+		}
+		entryID = id
+	}
+	e, found, err := loadEntryBilling(exec, entryID)
+	return e, err == nil && found
+}
+
+// accountBackupCapDefault is the site-wide per-Luna storage cap used when an
+// entry has no quota of its own.
+func accountBackupCapDefault() int64 {
 	if config.C.Backup.MaxAccountBytes > 0 {
 		return config.C.Backup.MaxAccountBytes
 	}
 	return 2_000_000_000_000
+}
+
+// accountBackupCap reads one entry's cap by id. Kept for callers that hold
+// only an entry id.
+func accountBackupCap(exec storageQueryExec, entryID string) int64 {
+	e, found, err := loadEntryBilling(exec, entryID)
+	if err != nil || !found {
+		return accountBackupCapDefault()
+	}
+	return entryBackupCap(exec, e)
 }

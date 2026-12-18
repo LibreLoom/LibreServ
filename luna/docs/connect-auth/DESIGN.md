@@ -11,8 +11,8 @@ Backup formats, backup keys, retention, and cloud archive behavior are out of sc
 - The **device token** is 20 random Crockford-base32 characters (about 100 bits), displayed in groups of four (`7K4M-2Q9X-R8N3-6T5W-1PZH`) and stored and compared ungrouped, uppercase, case-insensitive, with lookalike letters normalized.
 - The device token does three jobs. It **identifies** the device to Connect, it **pairs** the device to an account, and it **proves** whoever is at an off-LAN setup page holds this Luna's token.
 - The device token is **never** the ongoing credential. After pairing, Luna authenticates with the rolling `auth_token`.
-- Tokens are **minted only** by Connect staff (admin console, singly or in bulk) and by the DIY flow after its $1 card check. Nothing else mints, rotates, or replaces a token. A lost token is shown again by support after a password step-up; minting a new one is the fallback for a row saved before Connect kept a sealed copy.
-- Connect stores a **hash** for lookup and comparison plus a **sealed copy** encrypted with the at-rest key. The token is displayed when it is minted and can be shown again only by staff who re-enter their password (step-up).
+- Tokens are **minted only** by Connect staff (admin console, singly or in bulk) and by the DIY flow after its $1 card check. Nothing else mints, rotates, or replaces a token. A lost token is shown again to the account owner or by support after a password step-up; minting a new one is the fallback for a row saved before Connect kept a sealed copy.
+- Connect stores a **hash** for lookup and comparison plus a **sealed copy** encrypted with the at-rest key. The token is displayed when it is minted and can be shown again only after the account owner or staff re-enter their password (step-up).
 - Pairing may happen any number of times. The token is accepted only while the device is `unbound` or has an active `pairing` attempt, and is ignored while `bound`.
 - Pairing requires a verified Connect account and a running Luna. The first valid claim wins and closes pairing.
 - An account may **reopen** pairing for a Luna that is still linked, after password step-up. Reopening keeps the account link, name, address, tunnel, and port, invalidates the current credential, and opens the same ten-minute window. A Connect-managed Luna claims it automatically.
@@ -24,9 +24,9 @@ Backup formats, backup keys, retention, and cloud archive behavior are out of sc
 - The device token survives credential refresh, unbind, reopen, and factory reset; the Connect device row survives unbind. Factory reset clears the local cloud identity, backup tables, and cloud key files, so backups after a reset start as a new identity on the account.
 - Off-LAN first-Admin setup requires the full device token, **checked by Luna against its own file**. Connect is not asked, and no separate setup grant or setup key exists.
 - An Admin may **replace or remove** the saved device token in Settings -> About -> Advanced -> Device token, in any Connect state. Both are local-only and make no Connect request: they delete the rolling credential, clear the bound and remote fields, save the state as unbound, and stop the tunnel. Connect still lists the Luna until it is unbound on the website, and the managed marker stays, so a provisioned Luna with a new token may claim an opened pairing window.
-- An Admin may **show** the saved token in that same section after re-entering their Luna password. The HDMI status screen also shows it, because physical access to the console already proves ownership. Any other read of a full token is a step-up action.
+- An Admin may **show** the saved token in that same section after re-entering their Luna password. The HDMI status screen also shows it while Luna is not bound, because physical access to the console already proves ownership; while bound, Connect ignores the token (Luna uses the rolling credential), so the screen hides it. Any other read of a full token is a step-up action.
 - Physical access to a Luna is ownership. The token is not rotated on resale or handover.
-- The current one-device-per-Connect-account limit remains unchanged.
+- An account may hold up to 25 active Lunas (linked or pairing). Past, unlinked Lunas stay listed for downloads and do not count toward the cap.
 - The old permanent-token authentication path stays removed.
 
 ## Connect device states
@@ -152,14 +152,15 @@ A token is created in exactly two places:
 - **Staff:** the admin console mints unbound tokens, singly or in bulk, optionally against an order reference and kind. Each token is returned for the `TOKENS` magazine or quick-start print, and staff can show it again later with their password.
 - **DIY:** after the one-time $1 card check, the DIY flow mints one token for that account and shows it once. The account owns the device from the start.
 
-Connect stores `hash(token)` as the lookup and comparison value, a short non-secret hint for support, and the full token sealed with `server.at_rest_key` (`code_sealed`). Support looks up devices by order reference, hint, or the Luna's address, then reveals the token for that one device by re-entering their staff password. Lists and device details never carry the token. Every read of a full token requires that step-up.
+Connect stores `hash(token)` as the lookup and comparison value, a short non-secret hint for support, and the full token sealed with `server.at_rest_key` (`device_token_sealed`). The account owner reveals the token for their own linked Luna on the Lunas page by re-entering their Luna Connect account password; support looks up devices by order reference, hint, or the Luna's address, then reveals the token for that one device by re-entering their staff password. Lists and device details never carry the token. Every read of a full token requires that step-up.
 
 ## Pairing rate limits
 
-All verification paths, including unauthenticated Luna polling, share persisted counters. An invalid token cannot be attributed to a device, so limits are per account and per client IP.
+All verification paths, including unauthenticated Luna polling, share persisted counters. Each submitted token hash gets its own bucket first, so one stale or unknown token polling repeatedly cannot exhaust the shared client-IP budget for a whole household. Limits also apply per account (when known) and per trusted client IP.
 
 Default limits:
 
+- Five failed attempts per submitted token hash per ten minutes; twenty when the client IP matches the device's last public IP from the last ten minutes.
 - Twenty failed attempts per account per hour.
 - Fifty failed attempts per trusted client IP per ten minutes.
 

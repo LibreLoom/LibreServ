@@ -377,7 +377,9 @@ get("/api/v1/drives/detected", ({ world, user }) => {
   driveGate(user);
   return world.detected.map((d) => ({
     name: d.name, model: d.model ?? "", size_bytes: d.size_bytes ?? 0, removable: d.removable ?? true, usb: d.usb ?? true,
-    mount_point: d.mount_point ?? null, fs_type: d.fs_type ?? null, read_only: Boolean(d.read_only),
+    mount_point: d.mount_point ?? null, fs_type: d.fs_type ?? null,
+    encrypted: Boolean(d.encrypted) || String(d.fs_type ?? "").toLowerCase() === "crypto_luks",
+    read_only: Boolean(d.read_only),
     ...formatFields(world, user, d.name),
   }));
 });
@@ -571,6 +573,30 @@ get("/api/v1/network/status", ({ world, user }) => {
   const base = { ethernet_connected: true, wifi_connected: false, has_default_route: true, ...world.network };
   if (isAdmin(user)) return base;
   return { ethernet_connected: base.ethernet_connected, wifi_connected: false, has_default_route: base.has_default_route };
+}, { public: true });
+// The same policy as crate::net::addresses: one answer for every address surface.
+get("/api/v1/network/addresses", ({ world, user }) => {
+  const connect = world.connect || {};
+  const active = fakeConnectActive(world);
+  const state = fakeConnectState(world);
+  const connectError = connect.connect_error || (state === "revoked" ? CONNECT_REVOKED_ERROR : "");
+  const remoteHost = active && !connectError
+    ? String(connect.hostname || connect.domain || "").trim().replace(/^[a-z]+:\/\//i, "").replace(/\/+$/, "")
+    : "";
+  const lanBlocked = active && !connect.lan_override;
+  const ipv4 = (world.network?.ipv4 || []).map((ip) => String(ip).trim()).filter(Boolean);
+  const local = [];
+  if (!lanBlocked && ipv4.length > 0) {
+    local.push({ host: "luna.local", url: "http://luna.local" });
+    if (isAdmin(user)) {
+      for (const ip of ipv4) local.push({ host: ip, url: `http://${ip}` });
+    }
+  }
+  return {
+    remote: remoteHost ? { host: remoteHost, url: `https://${remoteHost}` } : null,
+    local,
+    lan_blocked: lanBlocked,
+  };
 }, { public: true });
 get("/api/v1/connect/status", ({ world, user }) => {
   const admin = isAdmin(user) || world.users.length === 0;

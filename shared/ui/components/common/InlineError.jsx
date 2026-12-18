@@ -2,6 +2,7 @@ import PropTypes from "prop-types";
 import { AlertCircle } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { ICON_SIZE } from "../../lib/ui-tokens";
+import PathText from "./PathText.jsx";
 
 /**
  * A plain-language error beside the thing that failed: a red icon carries the
@@ -40,7 +41,7 @@ export default function InlineError({
       )}
     >
       <AlertCircle size={ICON_SIZE.sm} className="mt-0.5 shrink-0 text-error" aria-hidden="true" />
-      <span>{children}</span>
+      <span>{typeof children === "string" ? <PathText text={children} /> : children}</span>
     </p>
   );
 }

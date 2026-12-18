@@ -63,7 +63,7 @@ func TestAdminSeedLoginAndMint(t *testing.T) {
 		t.Fatalf("session token must be opaque, got prefix of admin id")
 	}
 
-	mintReq := httptest.NewRequest(http.MethodPost, "/admin/device-codes", bytes.NewBufferString(`{}`))
+	mintReq := httptest.NewRequest(http.MethodPost, "/admin/device-tokens", bytes.NewBufferString(`{}`))
 	mintReq.AddCookie(&http.Cookie{Name: AdminSessionCookie, Value: token})
 	mintReq = mintReq.WithContext(WithAdminID(mintReq.Context(), loginOut["id"].(string)))
 	mintRec := httptest.NewRecorder()
@@ -72,7 +72,7 @@ func TestAdminSeedLoginAndMint(t *testing.T) {
 		t.Fatalf("mint %d %s", mintRec.Code, mintRec.Body.String())
 	}
 
-	bulkReq := httptest.NewRequest(http.MethodPost, "/admin/device-codes/bulk", bytes.NewBufferString(`{"count":5}`))
+	bulkReq := httptest.NewRequest(http.MethodPost, "/admin/device-tokens/bulk", bytes.NewBufferString(`{"count":5}`))
 	bulkReq.AddCookie(&http.Cookie{Name: AdminSessionCookie, Value: token})
 	bulkReq = bulkReq.WithContext(WithAdminID(bulkReq.Context(), loginOut["id"].(string)))
 	bulkRec := httptest.NewRecorder()

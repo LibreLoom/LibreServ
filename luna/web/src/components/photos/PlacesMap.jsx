@@ -1,6 +1,6 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { Check, Crop, ImageIcon, MapPin, Pencil, X } from "lucide-react";
+import { Check, Crop, ImageIcon, Images, MapPin, Pencil, X } from "lucide-react";
 import {
   MapContainer,
   TileLayer,
@@ -16,15 +16,33 @@ import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useSmoothResize } from "@libreloom/ui/hooks/useSmoothResize.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import {
+  M3_EASING,
+  M3_SPRING,
+  M3_TIME,
+} from "@libreloom/ui/motion/index.js";
 import MapAreaDraw, { bboxToBounds } from "./MapAreaDraw.jsx";
+import MapZoomControl from "./MapZoomControl.jsx";
 import { usePlacesIndex } from "./usePlacesIndex.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+
+const DRAW_PILL_ORDER = { idle: 0, draw: 1, drawn: 2 };
+const DRAW_PILL_SHIFT_PX = 12;
 
 function FitBounds({ points }) {
   const map = useMap();
+  const fitted = useRef(false);
   useEffect(() => {
     if (!points.length) return;
+    // The first fit lands without Leaflet's zoom animation: animating from
+    // the initial centre repaints tiles that are still loading on every
+    // frame of the zoom, right where the page slide lands. Later fits
+    // (filters changing while on the map) keep the animation.
+    const first = !fitted.current;
+    fitted.current = true;
     if (points.length === 1) {
-      map.setView([points[0].lat, points[0].lon], 10);
+      map.setView([points[0].lat, points[0].lon], 10, first ? { animate: false } : undefined);
       return;
     }
     let west = Infinity;
@@ -38,7 +56,7 @@ function FitBounds({ points }) {
       north = Math.max(north, lat);
     }
     const bounds = bboxToBounds([west, south, east, north]);
-    if (bounds) map.fitBounds(bounds, { padding: [40, 40], maxZoom: 12 });
+    if (bounds) map.fitBounds(bounds, { padding: [40, 40], maxZoom: 12, animate: !first });
   }, [map, points]);
   return null;
 }
@@ -133,6 +151,7 @@ export function PlacePopupContent({ place, onSelect }) {
             onSelect?.(place);
           }}
         >
+          <Images size={ICON_SIZE.sm} aria-hidden="true" />
           Open
         </Button>
       </div>
@@ -330,9 +349,45 @@ export default function PlacesMap({
   // rest, resizing in place to fit the draw instructions/actions when active.
   // X only — the pill's height is fixed, content scrolls instead of wrapping.
   const drawCtlRef = useRef(/** @type {HTMLDivElement|null} */ (null));
-  useSmoothResize(drawCtlRef);
+  // The pill is absolutely positioned, so its width can take the snappy
+  // Expressive fast spatial spring without shoving any neighbour.
+  useSmoothResize(drawCtlRef, { spring: M3_SPRING.spatialFast });
 
   const [drawnBbox, setDrawnBbox] = useState(/** @type {[number, number, number, number]|null} */ (null));
+  const pillState = !isDrawMode ? "idle" : !drawnBbox ? "draw" : "drawn";
+  const pillPrevState = useRef(/** @type {string|null} */ (null));
+
+  // The pill content swaps on compact M3 keyframes: the new content slides
+  // along the shared axis toward its place (direction follows the state order)
+  // on the fast spatial curve and fades in on fast effects. First paint stays
+  // still; only a state change after that animates.
+  useLayoutEffect(() => {
+    const previous = pillPrevState.current;
+    pillPrevState.current = pillState;
+    if (!previous) return;
+    const el = drawCtlRef.current?.firstElementChild;
+    if (!(el instanceof HTMLElement) || motionIsInstant()) return;
+    if (typeof el.animate !== "function") return;
+
+    const forward = DRAW_PILL_ORDER[pillState] >= DRAW_PILL_ORDER[previous];
+    const fromX = forward ? DRAW_PILL_SHIFT_PX : -DRAW_PILL_SHIFT_PX;
+    el.animate(
+      [
+        { translate: `${fromX}px 0`, scale: "0.96" },
+        { translate: "none", scale: "none" },
+      ],
+      {
+        duration: M3_TIME.direct,
+        easing: M3_EASING.spatialFast,
+        fill: "both",
+      },
+    );
+    el.animate([{ opacity: 0 }, { opacity: 1 }], {
+      duration: M3_TIME.state,
+      easing: M3_EASING.effectsFast,
+      fill: "both",
+    });
+  }, [pillState]);
 
   const markers = useMemo(
     () => (places || []).filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon)),
@@ -367,14 +422,20 @@ export default function PlacesMap({
 
   if (loading) {
     return (
-      <div
-        className="flex items-center justify-center gap-3 py-20 text-secondary"
-        role="status"
-        aria-live="polite"
+      <Card
+        noHeightAnim
+        padding={false}
+        className="@container relative isolate flex min-h-0 flex-1 flex-col overflow-hidden border-2 border-secondary/30"
       >
-        <p className="text-sm font-mono">Loading places…</p>
-        <Spinner size="lg" decorative className="text-secondary" />
-      </div>
+        <div
+          className="flex flex-1 items-center justify-center gap-3 py-20"
+          role="status"
+          aria-live="polite"
+        >
+          <p className="text-sm font-mono">Loading places…</p>
+          <Spinner size="lg" decorative />
+        </div>
+      </Card>
     );
   }
 
@@ -411,14 +472,14 @@ export default function PlacesMap({
             aria-label="Draw a custom area"
             title="Draw a custom area"
             onClick={handleStartDraw}
-            className="m-late flex h-10 w-10 shrink-0 items-center justify-center rounded-pill m-state hover:bg-primary hover:text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-pill m-state hover:bg-primary hover:text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
           >
             <Pencil size={16} aria-hidden="true" />
           </button>
         ) : !drawnBbox ? (
           <div
             key="draw"
-            className="m-late flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap px-3.5 py-2 text-xs font-mono no-scrollbar"
+            className="flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap px-3.5 py-2 text-xs font-mono no-scrollbar"
           >
             <Crop size={15} className="shrink-0" aria-hidden="true" />
             <span>Draw custom area</span>
@@ -443,7 +504,7 @@ export default function PlacesMap({
         ) : (
           <div
             key="drawn"
-            className="m-late flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap px-3.5 py-2 text-xs font-mono no-scrollbar"
+            className="flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap px-3.5 py-2 text-xs font-mono no-scrollbar"
           >
             <span
               className="flex h-5 w-5 shrink-0 items-center justify-center rounded-pill surface-primary"
@@ -504,8 +565,9 @@ export default function PlacesMap({
       <MapContainer
         center={center}
         zoom={markers.length ? 4 : 2}
-        className="places-map min-h-0 h-full w-full flex-1 [&_.leaflet-control-attribution]:text-[10px]"
+        className="luna-map places-map min-h-0 h-full w-full flex-1 [&_.leaflet-control-attribution]:text-[10px]"
         scrollWheelZoom
+        zoomControl={false}
       >
         <TileLayer
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
@@ -518,6 +580,7 @@ export default function PlacesMap({
           // has nothing to announce, so the tiles just paint.
           {.../** @type {any} */ ({ fadeAnimation: false })}
         />
+        <MapZoomControl />
         <InvalidateOnResize />
         <FitBounds points={markers} />
         <EscapeDismiss onCancel={handleCancelDraw} />

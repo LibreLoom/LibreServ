@@ -205,6 +205,8 @@ struct TestBody {
 struct TestPlan {
     host: String,
     port: u16,
+    /// The address this backup is for, which a Microsoft token must match.
+    address: String,
     username: String,
     credential: Credential,
     signin: SigninMethod,
@@ -235,6 +237,13 @@ async fn test_server(
         off_thread(move || open_file(&open_state, &open_user, &drive_id, &path, CAP_EDIT)).await?;
     // A test that reuses the saved sign-in must also reuse the saved server.
     // The request may not point that secret at another host or certificate.
+    // A file the wizard has not finished has no saved server yet, so its
+    // draft supplies one below.
+    let finished = opened
+        .store
+        .meta("address")
+        .map_err(mailbak_error)?
+        .is_some_and(|address| !address.trim().is_empty());
     let typed_password = body
         .password
         .as_deref()
@@ -301,7 +310,17 @@ async fn test_server(
                 "The connection test stopped before it finished. Try again.",
             )
         })?;
-        let credential = typed_credential(signin, body.password.as_deref())?;
+        // A Microsoft sign-in has no password to type. The code the person
+        // approved in the wizard has already saved a refresh token, so a test
+        // in the wizard signs in with that token and the draft's server.
+        let credential = match signin {
+            SigninMethod::Microsoft => {
+                microsoft_credential(&state.data_dir, &opened, finished, body.password.as_deref())?
+            }
+            SigninMethod::AppPassword | SigninMethod::Password => {
+                typed_credential(signin, body.password.as_deref())?
+            }
+        };
         let username = saved_username(
             body.username.as_deref(),
             opened.store.meta("username").ok().flatten(),
@@ -333,6 +352,7 @@ async fn test_server(
     let plan = TestPlan {
         host,
         port,
+        address,
         username,
         credential,
         signin,
@@ -354,6 +374,28 @@ async fn test_server(
         })?
         .map_err(TestFailure::into_api_error)?;
     Ok(Json(outcome.into_json()))
+}
+
+/// The sentence for a refused Microsoft sign-in. A refusal with a token that
+/// names a different account is the common setup mistake: the person approved
+/// the code with the wrong Microsoft account, so say that instead of blaming
+/// the code.
+fn microsoft_refusal(
+    error: MailbakError,
+    signed_in: Option<String>,
+    address: &str,
+) -> MailbakError {
+    match (error, signed_in) {
+        (MailbakError::TokenExpired, Some(signed_in))
+            if !signed_in.trim().eq_ignore_ascii_case(address.trim()) =>
+        {
+            MailbakError::MicrosoftAccountMismatch {
+                signed_in,
+                address: address.trim().to_string(),
+            }
+        }
+        (error, _) => error,
+    }
 }
 
 /// The steps the test reached, in order, and the folders it found.
@@ -390,6 +432,11 @@ impl TestFailure {
             body["fingerprint"] = json!(fingerprint);
             body["can_trust"] = json!(can_trust);
         }
+        // The wizard offers to point the backup at the account that signed in,
+        // so it needs the address Microsoft named.
+        if let MailbakError::MicrosoftAccountMismatch { signed_in, .. } = &self.error {
+            body["signed_in"] = json!(signed_in);
+        }
         (self.error.status(), Json(body))
     }
 }
@@ -424,26 +471,27 @@ fn run_test(plan: TestPlan) -> Result<TestOutcome, TestFailure> {
     };
     steps.push(step("Reached the server", true));
 
-    let signed_in = match plan.signin {
+    let (signed_in, signed_in_as) = match plan.signin {
         SigninMethod::Microsoft => match plan.microsoft.as_ref() {
             Some(sign_in) if matches!(&plan.credential, Credential::MicrosoftRefresh(_)) => {
                 match sign_in.refresh(plan.credential.secret()) {
                     Ok(access) => {
+                        let account = access.account().map(str::to_string);
                         let sasl = xoauth2_string(&plan.username, access.token());
-                        client.authenticate_xoauth2(sasl.as_str())
+                        (client.authenticate_xoauth2(sasl.as_str()), account)
                     }
-                    Err(error) => Err(error),
+                    Err(error) => (Err(error), None),
                 }
             }
-            _ => Err(MailbakError::NeedsReconnect),
+            _ => (Err(MailbakError::NeedsReconnect), None),
         },
         SigninMethod::AppPassword | SigninMethod::Password => {
-            client.login(&plan.username, plan.credential.secret())
+            (client.login(&plan.username, plan.credential.secret()), None)
         }
     };
     if let Err(error) = signed_in {
         let error = if plan.signin == SigninMethod::Microsoft {
-            error
+            microsoft_refusal(error, signed_in_as, &plan.address)
         } else if error == MailbakError::SignInRefused {
             // Fastmail's Basic plan and Yahoo's ordinary password need their
             // own sentence, not the generic one.
@@ -497,32 +545,26 @@ struct SavedTarget {
 }
 
 /// Load the saved sign-in and the server details it was saved for. `None`
-/// means there is no saved credential; a backup with a credential but no
-/// server details is treated as needing reconnect.
+/// means there is no finished backup to re-test: either nothing is saved, or
+/// the wizard is still running (a Microsoft sign-in saves its refresh token
+/// before the wizard's last step saves the address and the server).
 fn saved_target(
     data_dir: &std::path::Path,
     opened: &OpenedFile,
 ) -> Result<Option<SavedTarget>, ApiError> {
-    let Some(file_id) = opened
-        .store
-        .meta("file_id")
-        .map_err(mailbak_error)?
-        .filter(|id| !id.trim().is_empty())
-    else {
+    let Some(credential) = stored_credential(data_dir, opened)? else {
         return Ok(None);
     };
-    let key = credential_key(opened, &file_id);
-    let Some(credential) = secrets::load_mail_credential(data_dir, &key)
-        .map_err(|error| internal("could not read the saved sign-in", error))?
-    else {
-        return Ok(None);
-    };
-    let address = opened
+    let Some(address) = opened
         .store
         .meta("address")
         .map_err(mailbak_error)?
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| mailbak_error(MailbakError::NeedsReconnect))?;
+    else {
+        // `finish` saves the address first. Without it this file is still in
+        // setup, so the wizard's draft, not the file, names the server.
+        return Ok(None);
+    };
     let signin = opened
         .store
         .meta("signin")
@@ -577,23 +619,61 @@ fn saved_target(
     }))
 }
 
+/// The credential saved for this file, if any. A wizard saves a Microsoft
+/// refresh token as soon as the person approves the code, so this answers for
+/// a backup that is still being set up too.
+fn stored_credential(
+    data_dir: &std::path::Path,
+    opened: &OpenedFile,
+) -> Result<Option<Credential>, ApiError> {
+    let Some(file_id) = opened
+        .store
+        .meta("file_id")
+        .map_err(mailbak_error)?
+        .filter(|id| !id.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    secrets::load_mail_credential(data_dir, &credential_key(opened, &file_id))
+        .map_err(|error| internal("could not read the saved sign-in", error))
+}
+
 /// The credential a test signs in with when the person typed a new password.
-/// A saved credential goes through [`saved_target`] instead, so this function
-/// never reaches into the credential store.
+/// A finished backup's saved credential goes through [`saved_target`] instead,
+/// so this function never reaches into the credential store.
 fn typed_credential(signin: SigninMethod, password: Option<&str>) -> Result<Credential, ApiError> {
-    if signin == SigninMethod::Microsoft {
-        return if password.is_some_and(|password| !password.trim().is_empty()) {
-            Err(bad_request(
-                "Microsoft sign-in uses a code, not a password.",
-            ))
-        } else {
-            Err(mailbak_error(MailbakError::NeedsReconnect))
-        };
-    }
     let Some(password) = password.filter(|password| !password.trim().is_empty()) else {
-        return Err(bad_request("Enter the password to test the connection."));
+        return Err(bad_request(match signin {
+            SigninMethod::AppPassword => "Enter the app password to test the connection.",
+            _ => "Enter the password to test the connection.",
+        }));
     };
     Ok(credential_from_password(signin, password))
+}
+
+/// The credential a Microsoft test signs in with. The person approves a code
+/// in the sign-in step, so there is no password to type: the refresh token
+/// that approval saved is the only thing a test can use. A wizard that never
+/// finished that approval says to go back; a finished backup that lost its
+/// token asks to sign in again.
+fn microsoft_credential(
+    data_dir: &std::path::Path,
+    opened: &OpenedFile,
+    finished: bool,
+    password: Option<&str>,
+) -> Result<Credential, ApiError> {
+    if password.is_some_and(|password| !password.trim().is_empty()) {
+        return Err(bad_request(
+            "Microsoft sign-in uses a code, not a password.",
+        ));
+    }
+    match stored_credential(data_dir, opened)? {
+        Some(credential @ Credential::MicrosoftRefresh(_)) => Ok(credential),
+        _ if finished => Err(mailbak_error(MailbakError::NeedsReconnect)),
+        _ => Err(bad_request(
+            "Go back and finish the Microsoft sign-in first.",
+        )),
+    }
 }
 
 /// Pinning a certificate is only for a server the owner runs. A known
@@ -1482,6 +1562,27 @@ mod tests {
     }
 
     #[test]
+    fn an_account_mismatch_carries_the_signed_in_address() {
+        let failure = TestFailure {
+            error: MailbakError::MicrosoftAccountMismatch {
+                signed_in: "other@outlook.example".to_string(),
+                address: "maria@outlook.example".to_string(),
+            },
+            steps: vec![step("Reached the server", true), step("Signed in", false)],
+        };
+        let (status, body) = failure.into_api_error();
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body.0["code"], "microsoft_account_mismatch");
+        assert_eq!(body.0["signed_in"], "other@outlook.example");
+        assert!(
+            body.0["error"]
+                .as_str()
+                .unwrap()
+                .contains("maria@outlook.example")
+        );
+    }
+
+    #[test]
     fn a_saved_sign_in_uses_only_the_server_saved_with_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("maria.lunamailbak");
@@ -1534,5 +1635,159 @@ mod tests {
             trust_fingerprint: None,
         };
         assert!(!server_details_changed(&opened, &unchanged).unwrap());
+    }
+
+    /// One opened backup with a credential saved under its file id.
+    fn wizard_file(dir: &std::path::Path, credential: Credential) -> OpenedFile {
+        let path = dir.join("maria.lunamailbak");
+        let mut store = crate::mailbak::store::Store::open(&path).unwrap();
+        store
+            .set_meta_many(&[
+                ("file_id", "c6-wizard-file".to_string()),
+                ("created_at", "1".to_string()),
+            ])
+            .unwrap();
+        let key = crate::secrets::MailCredentialKey::new(
+            "drive-1",
+            "maria.lunamailbak",
+            "c6-wizard-file",
+        );
+        crate::secrets::save_mail_credential(dir, &key, &credential).unwrap();
+        OpenedFile {
+            abs_path: path,
+            drive_id: "drive-1".to_string(),
+            path: "maria.lunamailbak".to_string(),
+            rel: "maria.lunamailbak".to_string(),
+            store,
+            can_edit: true,
+        }
+    }
+
+    #[test]
+    fn a_wizard_that_has_not_finished_has_no_saved_server_to_reuse() {
+        let dir = tempfile::tempdir().unwrap();
+        // The Microsoft sign-in saves its refresh token in the step before the
+        // test, while the wizard still holds the address and server.
+        let opened = wizard_file(dir.path(), Credential::microsoft_refresh("token"));
+        assert!(saved_target(dir.path(), &opened).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_microsoft_test_uses_the_token_the_wizard_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let opened = wizard_file(dir.path(), Credential::microsoft_refresh("token"));
+        let credential = microsoft_credential(dir.path(), &opened, false, None).unwrap();
+        assert_eq!(credential.secret(), "token");
+    }
+
+    #[test]
+    fn a_microsoft_test_says_to_finish_the_sign_in_when_there_is_no_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("maria.lunamailbak");
+        let mut store = crate::mailbak::store::Store::open(&path).unwrap();
+        store
+            .set_meta_many(&[("file_id", "c6-wizard-file".to_string())])
+            .unwrap();
+        let opened = OpenedFile {
+            abs_path: path,
+            drive_id: "drive-1".to_string(),
+            path: "maria.lunamailbak".to_string(),
+            rel: "maria.lunamailbak".to_string(),
+            store,
+            can_edit: true,
+        };
+
+        let Err((status, body)) = microsoft_credential(dir.path(), &opened, false, None) else {
+            panic!("a wizard with no approved code has no Microsoft sign-in to test");
+        };
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body.0["error"],
+            "Go back and finish the Microsoft sign-in first."
+        );
+    }
+
+    #[test]
+    fn a_typed_password_is_not_part_of_a_microsoft_test() {
+        let dir = tempfile::tempdir().unwrap();
+        let opened = wizard_file(dir.path(), Credential::microsoft_refresh("token"));
+        let Err((status, body)) = microsoft_credential(dir.path(), &opened, false, Some("secret"))
+        else {
+            panic!("a Microsoft test takes no password");
+        };
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body.0["error"],
+            "Microsoft sign-in uses a code, not a password."
+        );
+    }
+
+    #[test]
+    fn a_microsoft_refusal_names_the_account_when_it_is_the_wrong_one() {
+        let error = microsoft_refusal(
+            MailbakError::TokenExpired,
+            Some("other@outlook.example".into()),
+            "maria@outlook.example",
+        );
+        assert!(matches!(
+            error,
+            MailbakError::MicrosoftAccountMismatch { .. }
+        ));
+        assert_eq!(error.code(), "microsoft_account_mismatch");
+
+        // The same account in other capitals is the code's fault, not the
+        // person's, so the old sentence stands.
+        assert_eq!(
+            microsoft_refusal(
+                MailbakError::TokenExpired,
+                Some("Maria@Outlook.Example".into()),
+                "maria@outlook.example",
+            ),
+            MailbakError::TokenExpired
+        );
+        // A token that names no account cannot prove a mismatch.
+        assert_eq!(
+            microsoft_refusal(MailbakError::TokenExpired, None, "maria@outlook.example"),
+            MailbakError::TokenExpired
+        );
+        // A Microsoft outage is never rewritten as the person's mistake.
+        assert_eq!(
+            microsoft_refusal(
+                MailbakError::CannotReachServer {
+                    host: "login.microsoftonline.com".into()
+                },
+                Some("other@outlook.example".into()),
+                "maria@outlook.example",
+            ),
+            MailbakError::CannotReachServer {
+                host: "login.microsoftonline.com".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_finished_backup_without_its_microsoft_token_asks_to_sign_in_again() {
+        let dir = tempfile::tempdir().unwrap();
+        // A finished backup keeps its address; only its credential went away.
+        let mut opened = wizard_file(dir.path(), Credential::microsoft_refresh("token"));
+        opened
+            .store
+            .set_meta_many(&[("address", "maria@outlook.example".to_string())])
+            .unwrap();
+        crate::secrets::remove_mail_credential(
+            dir.path(),
+            &crate::secrets::MailCredentialKey::new(
+                "drive-1",
+                "maria.lunamailbak",
+                "c6-wizard-file",
+            ),
+        )
+        .unwrap();
+
+        let Err((status, body)) = microsoft_credential(dir.path(), &opened, true, None) else {
+            panic!("a finished backup with no token has nothing to test");
+        };
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body.0["code"], "needs_reconnect");
     }
 }

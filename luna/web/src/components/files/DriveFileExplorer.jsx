@@ -1,7 +1,7 @@
 import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Download, FolderInput, HardDrive, Lock, Pencil, RotateCcw, Shield, Trash2 } from "lucide-react";
+import { ArrowRight, Check, Copy, Download, FolderInput, HardDrive, Lock, Pencil, RotateCcw, Shield, Trash2, X } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import PropTypes from "prop-types";
 import FileBrowser from "./FileBrowser.jsx";
@@ -52,8 +52,10 @@ import { CAP_MANAGE, canSeeLinks, capsBits } from "../../lib/access.js";
 import { isPresentDrive, isWritableDrive } from "../../lib/drives.js";
 import { useFileOps } from "../../context/FileOpsContext.jsx";
 import { parseCreateName } from "../../lib/createName.js";
+import { recordCreateUse } from "../../lib/createUsage.js";
 import { renameExtensionWarning } from "../../lib/renameExtension.js";
 import { blankOfficeStub } from "../../lib/officeStubs.js";
+import { isLightboxMedia, openableKind } from "../../lib/fileKinds.js";
 import {
   fileHref as defaultFileHref,
   folderHref as defaultFolderHref,
@@ -139,6 +141,13 @@ export default function DriveFileExplorer({
   const setActionError = (/** @type {string|null} */ text) => {
     setActionErrorText(text);
     setActionHold(null);
+  };
+  // Only create/rename/restore failures (and create's local parse check) may
+  // shake a name field; other action errors stay on the page/toast surface.
+  const [nameError, setNameErrorText] = useState(/** @type {string|null} */ (null));
+  const setNameError = (/** @type {string|null} */ text) => {
+    setNameErrorText(text);
+    setActionError(text);
   };
   const [deletePaths, setDeletePaths] = useState(/** @type {string[]|null} */ (null));
   const [renameTarget, setRenameTarget] = useState(/** @type {{ fullPath: string, name: string, isDir: boolean }|null} */ (null));
@@ -301,6 +310,35 @@ export default function DriveFileExplorer({
     });
   }
 
+  const viewerIsMedia = viewerPath != null && isLightboxMedia(pathBasename(viewerPath));
+  const viewerFolder = viewerPath != null ? (parentPath(viewerPath) ?? "") : path;
+  const viewerListing = useQuery({
+    queryKey: fileListKey(source, driveId, viewerFolder),
+    queryFn: ({ signal }) => /** @type {Promise<import("./FileBrowser.jsx").FileEntry[]>} */ (source.listDir(driveId, viewerFolder, signal)),
+    enabled: viewerIsMedia && Boolean(driveId) && !source.isFile,
+  });
+  const viewerMediaItems = useMemo(() => {
+    if (!viewerIsMedia || !Array.isArray(viewerListing.data)) return [];
+    const viewerInTrash = isTrashPath(viewerFolder);
+    /** @type {Array<{ path: string, name: string, kind: "image"|"video", size?: number, modified?: number }>} */
+    const items = [];
+    for (const entry of viewerListing.data) {
+      if (!entry || entry.kind === "dir") continue;
+      const displayName = viewerInTrash ? trashDisplayName(entry.name) : entry.name;
+      const kind = openableKind(displayName);
+      if (kind !== "image" && kind !== "video") continue;
+      items.push({
+        path: joinPath(viewerFolder, entry.name),
+        name: displayName,
+        kind,
+        size: entry.size,
+        modified: entry.modified,
+      });
+    }
+    items.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+    return items;
+  }, [viewerIsMedia, viewerListing.data, viewerFolder]);
+
   // One item moves to Trash with a toast and (on failure) an error in its modal.
   // More than one goes to the file task card, which carries on past failures.
   const removeMutation = useMutation({
@@ -313,6 +351,17 @@ export default function DriveFileExplorer({
     onSuccess: (_d, paths) => {
       addToast({ type: "success", message: "Moved to Trash." });
       invalidate(paths);
+      if (viewerPath && paths.includes(viewerPath)) {
+        const deleted = new Set(paths);
+        const curIdx = viewerMediaItems.findIndex((item) => item.path === viewerPath);
+        const remaining = viewerMediaItems.filter((item) => !deleted.has(item.path));
+        if (remaining.length > 0 && curIdx >= 0) {
+          const next = remaining[Math.min(curIdx, remaining.length - 1)];
+          setViewerPath(next.path);
+        } else {
+          setViewerPath(null);
+        }
+      }
     },
     onError: (err) => {
       haptic("error");
@@ -334,36 +383,42 @@ export default function DriveFileExplorer({
   }
 
   const mkdirMutation = useMutation({
-    mutationFn: (/** @type {string} */ fullPath) =>
-      source.mkdir(driveId, fullPath, createKind?.private ? { private: true } : undefined),
-    onSuccess: () => {
-      addToast({ type: "success", message: createKind?.private ? "Private folder created." : "Folder created." });
+    mutationFn: (
+      /** @type {{ fullPath: string, kind: import("../../lib/createKinds.js").CreateKind }} */ {
+        fullPath,
+        kind,
+      },
+    ) => source.mkdir(driveId, fullPath, kind.private ? { private: true } : undefined),
+    onSuccess: (_data, { kind }) => {
+      recordCreateUse(kind.id);
+      addToast({ type: "success", message: kind.private ? "Private folder created." : "Folder created." });
       invalidate();
     },
     onError: (err) => {
       haptic("error");
-      setActionError(apiErrorMessage(err, "Couldn't create that folder. Try again."));
+      setNameError(apiErrorMessage(err, "Couldn't create that folder. Try again."));
     },
   });
 
   const createFileMutation = useMutation({
-    mutationFn: async (/** @type {string} */ fullPath) => {
-      if (
-        createKind?.stub ||
-        createKind?.initialContent ||
-        createKind?.initialBytes
-      ) {
+    mutationFn: async (
+      /** @type {{ fullPath: string, kind: import("../../lib/createKinds.js").CreateKind }} */ {
+        fullPath,
+        kind,
+      },
+    ) => {
+      if (kind.stub || kind.initialContent || kind.initialBytes) {
         const folder = fullPath.includes("/")
           ? fullPath.slice(0, fullPath.lastIndexOf("/"))
           : "";
         const name = fullPath.split("/").pop() || fullPath;
-        const blob = createKind.initialBytes
-          ? new Blob([new Uint8Array(createKind.initialBytes())], {
+        const blob = kind.initialBytes
+          ? new Blob([new Uint8Array(kind.initialBytes())], {
               type: "application/vnd.sqlite3",
             })
-          : createKind.initialContent
-            ? new Blob([createKind.initialContent()], { type: "application/json" })
-            : blankOfficeStub(createKind.stub);
+          : kind.initialContent
+            ? new Blob([kind.initialContent()], { type: "application/json" })
+            : blankOfficeStub(kind.stub);
         const file = new File([blob], name, { type: blob.type || "application/octet-stream" });
         await source.uploadFile(driveId, file, folder, name);
         return fullPath;
@@ -371,16 +426,17 @@ export default function DriveFileExplorer({
       await source.createFile(driveId, fullPath);
       return fullPath;
     },
-    onSuccess: (_data, fullPath) => {
+    onSuccess: (_data, { fullPath, kind }) => {
+      recordCreateUse(kind.id);
       addToast({ type: "success", message: "File created." });
       invalidate();
-      if (createKind?.openAfter === "text" || createKind?.openAfter === "viewer") {
+      if (kind.openAfter === "text" || kind.openAfter === "viewer") {
         setViewerPath(fullPath);
       }
     },
     onError: (err) => {
       haptic("error");
-      setActionError(apiErrorMessage(err, "Couldn't create that file. Try again."));
+      setNameError(apiErrorMessage(err, "Couldn't create that file. Try again."));
     },
   });
 
@@ -388,12 +444,14 @@ export default function DriveFileExplorer({
   // its New menu must not be handed a fresh callback every time.
   const openCreate = useCallback((kind) => {
     setActionErrorText(null);
+    setNameErrorText(null);
     setActionHold(null);
     setCreateName(kind.defaultName || "");
     setCreateKind(kind);
   }, []);
 
   function submitCreate() {
+    setNameErrorText(null);
     if (!createKind) return Promise.reject(new Error("Choose what to create."));
     const parsed = parseCreateName(
       createName,
@@ -404,12 +462,12 @@ export default function DriveFileExplorer({
           : {},
     );
     if (parsed.error) {
-      setActionError(parsed.error);
+      setNameError(parsed.error);
       return Promise.reject(new Error(parsed.error));
     }
     const fullPath = joinPath(path, parsed.name);
     const mutation = createKind.action === "create-file" ? createFileMutation : mkdirMutation;
-    return mutation.mutateAsync(fullPath).then(() => undefined);
+    return mutation.mutateAsync({ fullPath, kind: createKind }).then(() => undefined);
   }
 
   const renameMutation = useMutation({
@@ -421,7 +479,7 @@ export default function DriveFileExplorer({
     },
     onError: (err) => {
       haptic("error");
-      setActionError(apiErrorMessage(err, "Couldn't rename that. Try again."));
+      setNameError(apiErrorMessage(err, "Couldn't rename that. Try again."));
     },
   });
 
@@ -492,12 +550,13 @@ export default function DriveFileExplorer({
         setBroadenRetry({ retry: () => restoreMutation.mutateAsync({ ...item, confirm_broaden: true }) });
         return;
       }
-      setActionError(apiErrorMessage(err, "Couldn't restore that. Try again."));
+      setNameError(apiErrorMessage(err, "Couldn't restore that. Try again."));
     },
   });
 
   /** Send the restore under the typed name; the folder above may be gone, lunad re-creates it. */
   function startRestore(/** @type {() => void} */ close) {
+    setNameErrorText(null);
     if (!restoreTarget) return Promise.resolve();
     return restoreMutation.mutateAsync({
       path: restoreTarget.fullPath,
@@ -671,6 +730,7 @@ export default function DriveFileExplorer({
         icon: RotateCcw,
         run: () => {
           setActionError(null);
+          setNameErrorText(null);
           setRestoreTarget({
             fullPath: ctx.fullPath,
             displayName: ctx.displayName,
@@ -706,6 +766,7 @@ export default function DriveFileExplorer({
           icon: Pencil,
           run: () => {
             setActionError(null);
+            setNameErrorText(null);
             setRenameTarget({ fullPath: ctx.fullPath, name: ctx.displayName, isDir: ctx.entry.kind === "dir" });
             setRenameValue(ctx.displayName);
           },
@@ -872,7 +933,7 @@ export default function DriveFileExplorer({
         description="Open items shared with you from Shared instead."
         action={(
           <Button size="sm" variant="primary" asChild>
-            <Link to="/shared">Open Shared</Link>
+            <Link to="/shared">Open Shared <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /></Link>
           </Button>
         )}
       />
@@ -1097,14 +1158,19 @@ export default function DriveFileExplorer({
         path={viewerPath || ""}
         name={viewerPath === "" && source.isFile ? driveLabel : undefined}
         initialMessageId={initialMessageId}
+        mediaItems={viewerMediaItems}
         canWrite={!inTrash && (guest
           ? (guestCaps & CAP.EDIT) !== 0
           : isAdmin || (capsForPath(viewerPath || "") & CAP.EDIT) !== 0)}
         onShare={!guest && !inTrash && viewerPath && (isAdmin || canSeeLinks(capsForPath(viewerPath)))
-          ? () => setAccessTarget({ path: viewerPath })
+          ? (targetPath) => setAccessTarget({ path: targetPath || viewerPath })
+          : undefined}
+        onTrash={!guest && !inTrash && canEditRows
+          ? (targetPath) => setDeletePaths([targetPath])
           : undefined}
         onClose={() => setViewerPath(null)}
         onSaved={() => viewerPath && invalidate([viewerPath])}
+        onNavigateMedia={(next) => setViewerPath(next)}
         onOpenPath={(next) => {
           invalidate([next]);
           setViewerPath(next);
@@ -1171,6 +1237,7 @@ export default function DriveFileExplorer({
       <ModalCard
         open={deletePaths != null}
         title="Move to trash?"
+        overlayClassName={NESTED_OVERLAY_CLASS}
         onClose={() => {
           setActionError(null);
           setDeletePaths(null);
@@ -1202,9 +1269,10 @@ export default function DriveFileExplorer({
                     .catch(() => {});
                 }}
               >
+                <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                 Move to trash
               </Button>
-              <Button variant="outline" onClick={close}>Keep it</Button>
+              <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Keep it</Button>
             </div>
           </>
         )}
@@ -1215,6 +1283,7 @@ export default function DriveFileExplorer({
         title="Restore this?"
         onClose={() => {
           setActionError(null);
+          setNameErrorText(null);
           setRestoreTarget(null);
         }}
       >
@@ -1225,17 +1294,20 @@ export default function DriveFileExplorer({
               {restoreDestFolder ? <InlinePill>{restoreDestFolder}</InlinePill> : <>the top of <InlinePill>{driveLabel}</InlinePill></>}.
               Choose a name for it.
             </p>
-            <ShakeTarget shake={actionError}>
+            <ShakeTarget shake={nameError}>
               <input
                 className="mt-3 w-full rounded-pill surface-primary border-2 border-secondary/30 px-4 py-2 text-sm outline-none focus:border-accent"
                 value={restoreName}
                 maxLength={255}
                 placeholder="File name"
-                onChange={(e) => setRestoreName(e.target.value)}
+                onChange={(e) => {
+                  setRestoreName(e.target.value);
+                  setNameErrorText(null);
+                }}
                 aria-label="Restored file name"
               />
             </ShakeTarget>
-            <ModalErrorNotice error={actionError} />
+            <ModalErrorNotice error={nameError} />
             <div className="mt-4 flex gap-3">
               <Button
                 variant="primary"
@@ -1256,9 +1328,10 @@ export default function DriveFileExplorer({
                   startRestore(close);
                 }}
               >
+                <RotateCcw size={ICON_SIZE.sm} aria-hidden="true" />
                 Restore
               </Button>
-              <Button variant="outline" onClick={close}>Not now</Button>
+              <Button variant="outline" onClick={close}><X size={ICON_SIZE.sm} aria-hidden="true" /> Not now</Button>
             </div>
           </>
         )}
@@ -1302,9 +1375,10 @@ export default function DriveFileExplorer({
                   close();
                 }}
               >
+                <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                 Delete permanently
               </Button>
-              <Button variant="outline" onClick={close}>Keep in trash</Button>
+              <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Keep in trash</Button>
             </div>
           </>
         )}
@@ -1332,9 +1406,10 @@ export default function DriveFileExplorer({
                   close();
                 }}
               >
+                <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                 Empty trash
               </Button>
-              <Button variant="outline" onClick={close}>Keep it all</Button>
+              <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Keep it all</Button>
             </div>
           </>
         )}
@@ -1355,13 +1430,17 @@ export default function DriveFileExplorer({
           </>
         ) : "Luna will put it in the folder you are in now."}
         value={createName}
-        onChange={setCreateName}
+        onChange={(value) => {
+          setCreateName(value);
+          setNameErrorText(null);
+        }}
         confirmLabel={createKind?.confirmLabel || "Create"}
         busy={mkdirMutation.isPending || createFileMutation.isPending}
-        error={actionError}
+        error={nameError}
         onSubmit={submitCreate}
         onClose={() => {
           setActionError(null);
+          setNameErrorText(null);
           setCreateKind(null);
         }}
       />
@@ -1371,12 +1450,16 @@ export default function DriveFileExplorer({
         title={`Rename ${shownRename?.name || ""}`}
         label="New name"
         value={renameValue}
-        onChange={setRenameValue}
+        onChange={(value) => {
+          setRenameValue(value);
+          setNameErrorText(null);
+        }}
         keepExtension={!shownRename?.isDir}
         confirmLabel="Rename"
         busy={renameMutation.isPending}
-        error={actionError}
+        error={nameError}
         onSubmit={() => {
+          setNameErrorText(null);
           if (!renameTarget) return Promise.reject(new Error("Nothing to rename."));
           const warning = renameExtensionWarning(renameTarget.name, renameValue, renameTarget.isDir);
           if (warning) {
@@ -1391,6 +1474,7 @@ export default function DriveFileExplorer({
         }}
         onClose={() => {
           setActionError(null);
+          setNameErrorText(null);
           setRenameTarget(null);
           setRenameWarning(null);
         }}

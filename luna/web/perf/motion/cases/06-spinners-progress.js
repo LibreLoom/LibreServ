@@ -28,8 +28,9 @@ export default [
     group: "spinners",
     // The breadcrumb spinner while a folder's listing is on its way, and the
     // route bars for the navigation, in one window. Same page component, so the
-    // window is the spinner and not a page mount.
-    covers: ["m-comet-dot", "m-progress-bar-1", "m-progress-bar-2"],
+    // window is the spinner and not a page mount. The navigation also carries
+    // the route bar's own rise-in and sink-out (`m-loading-bar`).
+    covers: ["m-comet-dot", "m-loading-bar", "m-progress-bar-1", "m-progress-bar-2"],
     scenario: { id: "files/upload-ok", url: "/files/d1?path=Documents" },
     ready: "main",
     ms: 900,

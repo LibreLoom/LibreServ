@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Download, FileText, Filter, Mail, Trash2 } from "lucide-react";
+import { Download, FileText, Filter, Mail, RefreshCw, Trash2 } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
@@ -9,6 +9,7 @@ import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage } from "../../../../lib/api.js";
 import { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import FolderPickerModal from "../../FolderPickerModal.jsx";
@@ -158,6 +159,7 @@ export default function ReadingPane({ file, id = null, canWrite = false, onOpenP
         <div className="flex flex-wrap items-center gap-3">
           <span>{apiErrorMessage(q.error, "Couldn't load the message.")}</span>
           <Button size="sm" variant="outline" surface="primary" onClick={() => q.refetch()}>
+            <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Retry
           </Button>
         </div>
@@ -234,14 +236,18 @@ export default function ReadingPane({ file, id = null, canWrite = false, onOpenP
               <Avatar name={senderName} surface="primary" size="lg" />
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-1">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    surface="primary"
-                    onClick={() => onOpenPerson?.(sender.addr || "")}
+                  {/* The sender reads like a file name in the explorer: mono,
+                      a link that underlines on hover, no pill around it. */}
+                  <button
+                    type="button"
+                    className="max-w-full truncate rounded-pill text-left font-mono text-sm underline-offset-4 decoration-accent hover:underline"
+                    onClick={() => {
+                      haptic("medium");
+                      onOpenPerson?.(sender.addr || "");
+                    }}
                   >
                     {senderName}
-                  </Button>
+                  </button>
                   {onFilters ? (
                     <Button
                       variant="ghost"
@@ -283,7 +289,7 @@ export default function ReadingPane({ file, id = null, canWrite = false, onOpenP
               </Button>
             ) : null}
             <Button asChild variant="outline" size="sm">
-              <a href={rawUrl(file, message.id)}>Export .eml</a>
+              <a href={rawUrl(file, message.id)}><Download size={ICON_SIZE.sm} aria-hidden="true" /> Export .eml</a>
             </Button>
             {canWrite ? (
               <Button

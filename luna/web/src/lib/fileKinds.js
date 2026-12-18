@@ -339,3 +339,12 @@ export function openableKind(name) {
   if (isTextFile(name)) return "text";
   return null;
 }
+
+/**
+ * True when a file opens in the full-screen photo/video lightbox.
+ * @param {string} name
+ */
+export function isLightboxMedia(name) {
+  const kind = openableKind(name);
+  return kind === "image" || kind === "video";
+}

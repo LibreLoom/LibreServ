@@ -7,6 +7,7 @@ describe("healthChecks", () => {
     expect(labelFor("data_path_writable")).toBe("Luna data folder");
     expect(labelFor("database")).toBe("Accounts and settings");
     expect(labelFor("office_pack")).toBe("Documents, spreadsheets, and presentations");
+    expect(labelFor("os_update_record")).toBe("Installed system version");
   });
 
   it("ranks failures before warnings before passes", () => {

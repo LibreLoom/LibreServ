@@ -282,6 +282,127 @@ async fn mkdir_creates_folder_and_respects_grants() {
     assert!(!mount.path().join("secret/nope").exists());
 }
 
+async fn exclusion_state(
+    app: &axum::Router,
+    cookie: &str,
+    csrf: &str,
+    path: &str,
+) -> serde_json::Value {
+    let mut http = HttpReq::builder()
+        .method(Method::GET)
+        .uri(format!(
+            "/api/v1/drives/photos/files/photos-excluded?path={}",
+            urlencoding(path)
+        ))
+        .header("cookie", cookie)
+        .header("x-csrf-token", csrf)
+        .body(Body::empty())
+        .unwrap();
+    http.extensions_mut().insert(ConnectInfo(CLIENT));
+    let res = call(app, http).await;
+    assert_eq!(res.status(), 200);
+    body_json(res).await
+}
+
+async fn put_exclusion(
+    app: &axum::Router,
+    cookie: &str,
+    csrf: &str,
+    path: &str,
+    excluded: bool,
+    scope: Option<&str>,
+) -> axum::response::Response {
+    let mut body = serde_json::json!({ "path": path, "excluded": excluded });
+    if let Some(scope) = scope {
+        body["scope"] = serde_json::json!(scope);
+    }
+    call(
+        app,
+        json_req(
+            Method::PUT,
+            "/api/v1/drives/photos/files/photos-excluded",
+            &body.to_string(),
+            Some(cookie),
+            Some(csrf),
+        ),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn folder_exclusions_report_photos_and_every_index() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("Trips/Spain")).unwrap();
+    let (_dir, app) = test_app(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+
+    let state = exclusion_state(&app, &cookie, &csrf, "Trips").await;
+    assert_eq!(state["excluded"], false);
+    assert_eq!(state["inherited"], false);
+    assert_eq!(state["photos_excluded"], false);
+    assert_eq!(state["photos_inherited"], false);
+    assert_eq!(state["all_excluded"], false);
+    assert_eq!(state["all_inherited"], false);
+
+    // Scope "all" writes `.noindex`: out of Search and Photos, and inherited
+    // by folders below. The original `excluded` still reports Photos.
+    let res = put_exclusion(&app, &cookie, &csrf, "Trips", true, Some("all")).await;
+    assert_eq!(res.status(), 200);
+    let body = body_json(res).await;
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["excluded"], true);
+    assert_eq!(body["all_excluded"], true);
+    assert_eq!(body["photos_excluded"], false);
+    assert!(mount.path().join("Trips/.noindex").exists());
+    assert!(!mount.path().join("Trips/.nomedia").exists());
+
+    let state = exclusion_state(&app, &cookie, &csrf, "Trips").await;
+    assert_eq!(state["excluded"], true);
+    assert_eq!(state["all_excluded"], true);
+    assert_eq!(state["photos_excluded"], false);
+
+    let below = exclusion_state(&app, &cookie, &csrf, "Trips/Spain").await;
+    assert_eq!(below["excluded"], false);
+    assert_eq!(below["inherited"], true);
+    assert_eq!(below["photos_inherited"], true);
+    assert_eq!(below["all_inherited"], true);
+
+    // The Photos switch keeps only `.nomedia`; `.noindex` is untouched.
+    let res = put_exclusion(&app, &cookie, &csrf, "Trips", true, None).await;
+    assert_eq!(res.status(), 200);
+    let body = body_json(res).await;
+    assert_eq!(body["excluded"], true);
+    assert_eq!(body["photos_excluded"], true);
+    assert_eq!(body["all_excluded"], true);
+    assert!(mount.path().join("Trips/.nomedia").exists());
+    assert!(mount.path().join("Trips/.noindex").exists());
+
+    // Turning Search off leaves the Photos marker and its exclusion in place.
+    let res = put_exclusion(&app, &cookie, &csrf, "Trips", false, Some("all")).await;
+    assert_eq!(res.status(), 200);
+    let body = body_json(res).await;
+    assert_eq!(body["excluded"], false);
+    assert_eq!(body["all_excluded"], false);
+    assert_eq!(body["photos_excluded"], true);
+    let state = exclusion_state(&app, &cookie, &csrf, "Trips").await;
+    assert_eq!(state["excluded"], true);
+    assert_eq!(state["photos_excluded"], true);
+    assert_eq!(state["all_excluded"], false);
+    assert!(!mount.path().join("Trips/.noindex").exists());
+
+    let res = put_exclusion(&app, &cookie, &csrf, "Trips", false, Some("photos")).await;
+    assert_eq!(res.status(), 200);
+    let state = exclusion_state(&app, &cookie, &csrf, "Trips").await;
+    assert_eq!(state["excluded"], false);
+    assert_eq!(state["photos_excluded"], false);
+
+    // An unknown scope is refused instead of silently changing Photos.
+    let res = put_exclusion(&app, &cookie, &csrf, "Trips", true, Some("elsewhere")).await;
+    assert_eq!(res.status(), 400);
+    assert!(!mount.path().join("Trips/.noindex").exists());
+    assert!(!mount.path().join("Trips/.nomedia").exists());
+}
+
 async fn body_json(res: axum::response::Response) -> serde_json::Value {
     let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
         .await

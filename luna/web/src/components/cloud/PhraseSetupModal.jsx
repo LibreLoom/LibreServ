@@ -1,5 +1,6 @@
 import PropTypes from "prop-types";
 import { useQueryClient } from "@tanstack/react-query";
+import Card from "@libreloom/ui/components/cards/Card.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { useAuth } from "../../context/AuthContext";
@@ -39,11 +40,15 @@ export default function PhraseSetupModal({
       size="md"
       overlayClassName={overlayClassName}
     >
-      <PhraseStep
-        onSaved={saved}
-        saveLabel="Save recovery phrase"
-        titles={{ show: "", confirm: "Confirm your recovery phrase" }}
-      />
+      <Card noHeightAnim padding={false} className="border-2 border-primary/30">
+        <div className="p-4">
+          <PhraseStep
+            onSaved={saved}
+            saveLabel="Save recovery phrase"
+            titles={{ show: "", confirm: "Confirm your recovery phrase" }}
+          />
+        </div>
+      </Card>
     </ModalCard>
   );
 }

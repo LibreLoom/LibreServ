@@ -4,6 +4,7 @@ import {
   Check,
   ChevronLeft,
   Copy,
+  CreditCard,
   EthernetPort,
   Globe,
   HardDrive,
@@ -19,13 +20,14 @@ import {
   User,
   X,
 } from "lucide-react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { api } from "../api.js";
-import { startCheckout, useCheckoutReturn } from "../billing/checkout.js";
+import { CHECKOUT_CONTEXT_KEY, startCheckout, useCheckoutReturn } from "../billing/checkout.js";
 import { Button } from "../components/ui/button.jsx";
+import { InlineError } from "../components/ui/inline-error.jsx";
 import ShakeTarget from "../components/ui/shake-target.jsx";
-import { TermHint } from "../components/ui/Tooltip.jsx";
+import { InfoHint, TermHint } from "../components/ui/Tooltip.jsx";
 import { BackupPricingTable } from "../components/BackupPricingTable.jsx";
 import { CheckoutButton } from "../components/CheckoutButton.jsx";
 import { ProvisioningDomainAnimation } from "../components/ProvisioningDomainAnimation.jsx";
@@ -59,31 +61,51 @@ const PAIRING_TIMEOUT_MS = 10 * 60 * 1000;
 const OFFICIAL_STEPS = [
   { id: "welcome", label: "Welcome" },
   { id: "account", label: "Account" },
-  { id: "code", label: "Pair" },
+  { id: "code", label: "Token" },
   { id: "domain", label: "Name" },
   { id: "backup", label: "Backup" },
+  { id: "link", label: "Link" },
   { id: "done", label: "Done" },
 ];
 
 const DIY_STEPS = [
   { id: "account", label: "Account" },
-  { id: "card", label: "Confirm" },
-  { id: "diy-code", label: "Pair" },
+  { id: "card", label: "Card" },
+  { id: "diy-code", label: "Token" },
   { id: "domain", label: "Name" },
   { id: "backup", label: "Backup" },
+  { id: "link", label: "Link" },
   { id: "done", label: "Done" },
 ];
 
 const PROGRESS_KEY = "luna-connect-onboarding-progress";
+const TOKEN_KEY = "luna-connect-onboarding-token";
 const PUBLIC_ZONE = "luna.servers.libreloom.org";
 
-function loadProgress() {
+/** Progress is stored per Luna: a suffixed key once the device or entry is known. */
+function progressStorageKey(id) {
+  return id ? `${PROGRESS_KEY}-${id}` : PROGRESS_KEY;
+}
+
+function readProgressKey(key) {
   try {
-    const raw = localStorage.getItem(PROGRESS_KEY);
+    const raw = localStorage.getItem(key);
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Read this Luna's saved progress. The legacy single key is read once as a
+ * fallback when no suffixed entry exists for the resumed device.
+ */
+function loadProgress(resumeDevice = "") {
+  if (resumeDevice) {
+    const own = readProgressKey(progressStorageKey(resumeDevice));
+    if (own) return own;
+  }
+  return readProgressKey(PROGRESS_KEY);
 }
 
 function saveProgress(data) {
@@ -95,17 +117,51 @@ function saveProgress(data) {
       pairingId: _pairingId,
       ...rest
     } = data || {};
-    localStorage.setItem(PROGRESS_KEY, JSON.stringify(rest));
+    const keyId = rest.entryId || rest.deviceId || rest.resumeDevice || "";
+    localStorage.setItem(progressStorageKey(keyId), JSON.stringify(rest));
   } catch {
     /* storage unavailable */
   }
 }
 
-function clearProgress() {
+function clearProgress(id = "") {
   try {
     localStorage.removeItem(PROGRESS_KEY);
+    if (id) localStorage.removeItem(progressStorageKey(id));
+    sessionStorage.removeItem(TOKEN_KEY);
   } catch {
     /* storage unavailable */
+  }
+}
+
+/**
+ * The Done step builds the setup link from the device token, so the token has
+ * to survive a reload in this tab or the link loses its fragment. It lives in
+ * sessionStorage only: it dies with the tab, never reaches localStorage, and
+ * is stamped with the Luna it belongs to so one flow never adopts another's.
+ */
+function saveSessionToken(keyId, token) {
+  try {
+    if (!keyId) return;
+    if (!token) {
+      sessionStorage.removeItem(TOKEN_KEY);
+      return;
+    }
+    sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ keyId, token }));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function loadSessionToken(keyId) {
+  try {
+    if (!keyId) return "";
+    const raw = sessionStorage.getItem(TOKEN_KEY);
+    if (!raw) return "";
+    const saved = JSON.parse(raw);
+    return saved?.keyId === keyId ? String(saved.token || "") : "";
+  } catch {
+    return "";
   }
 }
 
@@ -115,7 +171,6 @@ function emailOk(email) {
 
 const STRENGTH_LABEL = ["", "Weak", "Fair", "Good", "Strong"];
 const STRENGTH_COLOR = ["", "bg-error", "bg-warning", "bg-warning", "bg-success"];
-const STRENGTH_TEXT = ["", "text-error", "text-warning", "text-warning", "text-success"];
 
 /** @param {{ score: number }} props */
 function PasswordStrengthBar({ score }) {
@@ -141,10 +196,14 @@ function ReqChip({ ok, label }) {
     <span
       className={cn(
         "inline-flex items-center gap-1 font-mono text-xs motion-safe:transition-colors motion-safe:duration-200",
-        ok ? "text-success" : "text-muted-foreground",
+        ok ? "text-foreground" : "text-muted-foreground",
       )}
     >
-      {ok ? <Check className="w-3 h-3" aria-hidden="true" /> : <X className="w-3 h-3" aria-hidden="true" />}
+      {ok ? (
+        <Check className="h-3 w-3 text-success" aria-hidden="true" />
+      ) : (
+        <X className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+      )}
       {label}
     </span>
   );
@@ -158,11 +217,9 @@ function PasswordRequirements({ password }) {
   return (
     <div className="mt-1" aria-live="polite">
       <PasswordStrengthBar score={strength.score} />
-      <div className="flex items-center justify-between mt-1.5">
-        <p className={cn("text-xs font-mono", STRENGTH_TEXT[strength.score])}>
-          {STRENGTH_LABEL[strength.score]}
-        </p>
-        <p className={cn("text-xs font-mono", strength.ok ? "text-success" : "text-muted-foreground")}>
+      <div className="mt-1.5 flex items-center justify-between">
+        <p className="font-mono text-xs text-foreground">{STRENGTH_LABEL[strength.score]}</p>
+        <p className={cn("font-mono text-xs", strength.ok ? "text-foreground" : "text-muted-foreground")}>
           {strength.ok ? "✓ Acceptable" : "Not strong enough yet"}
         </p>
       </div>
@@ -183,25 +240,25 @@ function pathFromLocation(pathname) {
 
 function progressIndex(stepId, path) {
   const steps = path === "diy" ? DIY_STEPS : OFFICIAL_STEPS;
-  const map = {
+  const firstStep = path === "diy" ? "account" : "welcome";
+  // Each rendered step maps to exactly one bar step. Verify sits inside
+  // Account, and all three plug-in states share the Link step, so Done never
+  // lights early.
+  const mapped = {
     welcome: "welcome",
     account: "account",
     verify: "account",
     card: "card",
-    "diy-code": "diy-code",
     code: "code",
-    pair: path === "diy" ? "diy-code" : "code",
-    bind: "diy-code",
+    "diy-code": "diy-code",
+    bind: path === "diy" ? "diy-code" : "code",
     domain: "domain",
-    name: "domain",
     backup: "backup",
-    copies: "backup",
-    "plug-in": "backup",
+    "plug-in": "link",
     done: "done",
-  };
-  const mapped = map[stepId] || (path === "diy" ? "account" : "welcome");
+  }[stepId] || firstStep;
   const idx = steps.findIndex((s) => s.id === mapped);
-  return idx < 0 ? 0 : idx;
+  return idx < 0 ? steps.findIndex((s) => s.id === firstStep) : idx;
 }
 
 function ProgressBar({ stepId, path }) {
@@ -218,7 +275,7 @@ function ProgressBar({ stepId, path }) {
                 i < step
                   ? "bg-foreground text-background"
                   : i === step
-                    ? "bg-foreground text-background scale-110 shadow-[0_0_0_5px_var(--ring-soft)]"
+                    ? "bg-foreground text-background ring-2 ring-ring"
                     : "bg-muted text-muted-foreground",
               )}
               aria-current={i === step ? "step" : undefined}
@@ -255,23 +312,38 @@ function ProgressBar({ stepId, path }) {
 function ErrorBanner({ error }) {
   if (!error) return null;
   return (
-    <div className="rounded-large-element bg-error/10 border-2 border-error/30 p-4 mb-8 animate-fade-in-up">
-      <p className="text-sm text-error leading-relaxed">{error}</p>
-    </div>
+    <InlineError className="mb-8 animate-fade-in-up">{error}</InlineError>
   );
 }
 
-/** @param {{ icon: import("react").ElementType, title: string, className?: string, fullWidth?: boolean, children?: import("react").ReactNode }} props */
-function StepShell({ icon: Icon, title, className, fullWidth = false, children }) {
+/**
+ * Fades content in once after first paint, then drops the animation class.
+ * Leaving the class on the element lets any later animation shutdown (such as
+ * a password manager toggling animations on a focused field) replay the fade.
+ * @param {{ animate?: boolean, children?: import("react").ReactNode }} props
+ */
+function FadeIn({ animate = true, children }) {
+  const [entering, setEntering] = useState(animate);
+  useEffect(() => {
+    if (!animate) return undefined;
+    setEntering(true);
+    const timer = setTimeout(() => setEntering(false), 250);
+    return () => clearTimeout(timer);
+  }, [animate]);
+  return <div className={cn(entering && "animate-fade-in")}>{children}</div>;
+}
+
+/** @param {{ icon: import("react").ElementType, title: string, className?: string, children?: import("react").ReactNode }} props */
+function StepShell({ icon: Icon, title, className, children }) {
   return (
-    <div className={cn("flex flex-col items-center text-center", fullWidth ? "w-[calc(100%+3rem)] sm:w-[calc(100%+6rem)] -mx-6 sm:-mx-12" : "w-full")}>
+    <div className="flex flex-col items-center text-center w-full">
       <div className="w-14 h-14 rounded-full bg-muted flex items-center justify-center mb-6 animate-step-icon">
         <Icon size={26} className="text-foreground" strokeWidth={1.75} />
       </div>
       <h1 className="font-mono text-[1.75rem] leading-snug font-normal text-card-foreground tracking-tight mb-3 text-balance px-6 sm:px-12">
         {title}
       </h1>
-      <div className={cn(fullWidth ? "w-full" : "w-full max-w-sm", className)}>
+      <div className={cn("w-full max-w-sm", className)}>
         {children}
       </div>
     </div>
@@ -301,6 +373,7 @@ function stepAfterBind(account, path) {
 export default function OnboardingPage() {
   const {
     isAuthenticated,
+    ready: authReady,
     register,
     login,
     me,
@@ -311,7 +384,41 @@ export default function OnboardingPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const path = pathFromLocation(location.pathname);
-  const saved = useRef(loadProgress());
+  const initialSearch = new URLSearchParams(location.search);
+  // Stripe returns the browser with only the session id in the address, so
+  // add/resume context comes back from what checkout left in this browser.
+  const checkoutContext = (() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(CHECKOUT_CONTEXT_KEY) || "null");
+    } catch {
+      return null;
+    }
+  })();
+  const returningFromCheckout = Boolean(initialSearch.get("checkout"));
+  const addMode =
+    initialSearch.get("add") === "1" || Boolean(returningFromCheckout && checkoutContext?.add);
+  const resumeDevice =
+    initialSearch.get("resume_device") ||
+    (returningFromCheckout ? checkoutContext?.resumeDevice || "" : "");
+  const [cancelledPayment] = useState(
+    () => Boolean(checkoutContext && !returningFromCheckout),
+  );
+  useEffect(() => {
+    if (!returningFromCheckout) {
+      try {
+        sessionStorage.removeItem(CHECKOUT_CONTEXT_KEY);
+      } catch {
+        /* already cleared */
+      }
+    }
+    // One-shot read on mount only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const isAddFresh = addMode && !resumeDevice;
+  const saved = useRef(loadProgress(resumeDevice));
+  const savedForThisLuna = Boolean(
+    resumeDevice && saved.current?.deviceId && saved.current.deviceId === resumeDevice,
+  );
 
   const [step, setStep] = useState(() => {
     const searchParams = new URLSearchParams(location.search);
@@ -320,33 +427,66 @@ export default function OnboardingPage() {
     const stepParam = searchParams.get("step");
     if (stepParam) return stepParam;
 
-    const local = saved.current?.path === path ? saved.current : null;
+    // Adding a new Luna always starts at the first step; another Luna's saved
+    // progress must not carry it past pairing. A resume only picks up saved
+    // progress that belongs to the device being resumed.
+    if (isAddFresh) return path === "diy" ? "account" : "welcome";
+    let local = saved.current?.path === path ? saved.current : null;
+    if (resumeDevice) {
+      local = savedForThisLuna && saved.current?.path === path ? saved.current : null;
+    }
     if (path === "diy") {
       const resumed = resumeStepFromServer("diy", null, local);
       return resumed === "welcome" ? "account" : resumed || "account";
     }
     return resumeStepFromServer("official", null, local) || "welcome";
   });
-  const [direction, setDirection] = useState("right");
+  // Motion explains a change, never the opening paint: the first screen is
+  // still, and every step after it fades in.
+  const [fadeContent, setFadeContent] = useState(false);
   const [error, setError] = useState("");
+  const [signedInEmailShake, setSignedInEmailShake] = useState("");
+  const [tokenShake, setTokenShake] = useState("");
+  const [nameShake, setNameShake] = useState("");
   const { outerRef, innerRef } = useAnimatedHeight();
 
-  // The device token is never restored from storage — the user re-enters it.
+  // The device token is restored for this tab and this Luna only, so a reload
+  // keeps the setup link's `#token=` fragment. Done clears it.
   const [deviceToken, setDeviceToken] = useState("");
   // Prefill from the signed-in account on first paint when available; later seeding is step-entry only.
   const [email, setEmail] = useState(() => saved.current?.email || me?.email || "");
   const accountEmailVisitSeededRef = useRef(false);
   const [password, setPassword] = useState("");
-  const [name, setName] = useState(saved.current?.name || "");
-  const [deviceId, setDeviceId] = useState(saved.current?.deviceId || "");
-  const [hostname, setHostname] = useState(saved.current?.hostname || "");
+  const [name, setName] = useState(
+    isAddFresh || (resumeDevice && !savedForThisLuna) ? "" : saved.current?.name || "",
+  );
+  const [deviceId, setDeviceId] = useState(() => {
+    if (returningFromCheckout && checkoutContext?.deviceId) return checkoutContext.deviceId;
+    if (isAddFresh) return "";
+    if (resumeDevice) return savedForThisLuna ? saved.current.deviceId : resumeDevice;
+    return saved.current?.deviceId || "";
+  });
+  const [entryId, setEntryId] = useState(() => {
+    // A fresh add starts with no entry: the previous Luna's saved entry id
+    // must never be reused for checkout or minting. Only a resumed Luna may
+    // adopt its own saved entry, or the entry the account lists for it.
+    if (returningFromCheckout && checkoutContext?.entry_id) return checkoutContext.entry_id;
+    if (isAddFresh && !resumeDevice) return "";
+    if (savedForThisLuna && saved.current?.entryId) return saved.current.entryId;
+    const entry = (me?.lunas || []).find(
+      (item) => item?.device_id && item.device_id === (resumeDevice || saved.current?.deviceId || ""),
+    );
+    return entry?.entry_id || "";
+  });
+  const [hostname, setHostname] = useState(
+    isAddFresh || (resumeDevice && !savedForThisLuna) ? "" : saved.current?.hostname || "",
+  );
   const [loading, setLoading] = useState(false);
   const [pairingId, setPairingId] = useState("");
   const [pairingPhase, setPairingPhase] = useState("idle");
   const pairingStartedAtRef = useRef(0);
   const [isLoginMode, setIsLoginMode] = useState(false);
   const [authSubStep, setAuthSubStep] = useState(0);
-  const [authSubDir, setAuthSubDir] = useState("right");
   const [copied, setCopied] = useState("");
   const [checkingVerification, setCheckingVerification] = useState(false);
   const [resendState, setResendState] = useState("idle");
@@ -380,16 +520,29 @@ export default function OnboardingPage() {
   });
   const activeReadiness = devReadinessOverride ?? readiness;
 
+  // Keep the token for this tab, so a reload still fills the setup link's
+  // fragment, and pick it back up for the same Luna only. A half-typed token
+  // is not worth restoring, so only a complete one is saved.
+  const flowKey = entryId || deviceId || resumeDevice || "";
+  useEffect(() => {
+    if (!deviceToken) {
+      const restored = loadSessionToken(flowKey);
+      if (restored) setDeviceToken(restored);
+      return;
+    }
+    if (isValidDeviceToken(deviceToken)) saveSessionToken(flowKey, deviceToken);
+  }, [deviceToken, flowKey]);
+
   const emailVerified = Boolean(me?.email_verified);
 
-  const goTo = useCallback((next, dir = "right") => {
-    setDirection(dir);
+  const goTo = useCallback((next) => {
+    setFadeContent(true);
     setStep(next);
   }, []);
 
-  const goToFinish = useCallback(async () => {
+  const goToFinish = useCallback(async (idOverride) => {
     try {
-      const status = await fetchDeviceSetupReadiness(api, deviceId);
+      const status = await fetchDeviceSetupReadiness(api, idOverride || deviceId);
       setReadiness(status);
       if (status.hostname && !hostname) setHostname(status.hostname);
       goTo(status.ready ? "done" : "plug-in");
@@ -398,37 +551,94 @@ export default function OnboardingPage() {
     }
   }, [deviceId, hostname, goTo]);
 
+  const entryForDevice = useCallback((account, id) => {
+    if (!account || !id) return null;
+    return (account.lunas || []).find((item) => item?.device_id === id) || null;
+  }, []);
+
   const seedFromOnboardingAccount = useCallback((account) => {
     if (!account) return;
+    if (isAddFresh) return;
+    if (resumeDevice) {
+      const entry = entryForDevice(account, resumeDevice);
+      if (entry?.entry_id) setEntryId(entry.entry_id);
+      if (account.onboarding_device_id === resumeDevice) {
+        setDeviceId(resumeDevice);
+        if (account.onboarding_hostname) {
+          setHostname(account.onboarding_hostname);
+          const sub = account.onboarding_hostname.split(".")[0];
+          if (sub) setName(sub);
+        }
+        return;
+      }
+      if (entry?.hostname) {
+        setHostname(entry.hostname);
+        const sub = entry.hostname.split(".")[0];
+        if (sub) setName(sub);
+      }
+      return;
+    }
     if (account.onboarding_device_id) setDeviceId(account.onboarding_device_id);
+    const ownEntry = entryForDevice(account, account.onboarding_device_id || deviceId);
+    if (ownEntry?.entry_id) setEntryId(ownEntry.entry_id);
     if (account.onboarding_hostname) {
       setHostname(account.onboarding_hostname);
       const sub = account.onboarding_hostname.split(".")[0];
       if (sub) setName(sub);
     }
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entryForDevice, isAddFresh, resumeDevice]);
 
+  /**
+   * Whether pairing can be skipped for the Luna being set up. Adding a new Luna
+   * never skips because another Luna is bound; resuming the same device skips
+   * only when that device is the bound or onboarding device, or local progress
+   * for that device already passed pairing.
+   */
   const shouldSkipCodeEntry = useCallback((account) => {
+    if (isAddFresh) return false;
+    if (resumeDevice) {
+      if (account?.onboarding_device_id === resumeDevice
+        && (account?.has_bound_device || account?.skip_code_entry)) {
+        return true;
+      }
+      const entry = entryForDevice(account, resumeDevice);
+      if (entry && (entry.has_bound_device || entry.onboarding_hostname || entry.hostname)) return true;
+      if (entry && account?.onboarding_device_id === resumeDevice) return true;
+      const local = saved.current;
+      if (local?.deviceId === resumeDevice
+        && ["domain", "name", "backup", "plug-in", "done"].includes(local.step || "")) {
+        return true;
+      }
+      return false;
+    }
     return Boolean(account?.has_bound_device || account?.skip_code_entry);
-  }, []);
+  }, [entryForDevice, isAddFresh, resumeDevice]);
 
   const persistServerProgress = useCallback(
     async (nextStep) => {
       if (!isAuthenticated || !emailVerified) return;
       try {
+        const body = { path, step: nextStep };
+        const knownDevice = deviceId || resumeDevice;
+        if (knownDevice) body.device_id = knownDevice;
         await api("/api/v1/onboarding/progress", {
           method: "POST",
-          body: JSON.stringify({ path, step: nextStep }),
+          body: JSON.stringify(body),
         });
       } catch {
         /* local progress still saved */
       }
     },
-    [isAuthenticated, emailVerified, path],
+    [isAuthenticated, emailVerified, path, deviceId, resumeDevice],
   );
 
   useEffect(() => {
     if (step === "welcome" && !email) return;
+    // A fresh add has no Luna of its own yet: saving now would key the
+    // welcome state under whatever ids are still empty or stale, and could
+    // overwrite the previous Luna's saved progress in this browser.
+    if (isAddFresh && !resumeDevice && !deviceId && !entryId) return;
     saveProgress({
       step,
       path,
@@ -436,8 +646,10 @@ export default function OnboardingPage() {
       name,
       deviceId,
       hostname,
+      entryId,
+      resumeDevice,
     });
-  }, [step, path, email, name, deviceId, hostname]);
+  }, [step, path, email, name, deviceId, hostname, entryId, resumeDevice, isAddFresh]);
 
   useEffect(() => {
     if (step === "welcome" || step === "account" || step === "verify" || step === "plug-in") return;
@@ -472,6 +684,45 @@ export default function OnboardingPage() {
 
   useEffect(() => {
     if (!isAuthenticated || !me) return;
+    // Adding a new Luna never reconciles to another Luna's server progress.
+    if (isAddFresh) return;
+    if (resumeDevice) {
+      const entry = entryForDevice(me, resumeDevice);
+      const entryPath = entry?.onboarding_path;
+      if (entryPath && entryPath !== path) return;
+      if (!entryPath && me.onboarding_path && me.onboarding_path !== path
+        && me.onboarding_device_id === resumeDevice) return;
+
+      seedFromOnboardingAccount(me);
+
+      const codeSteps = ["code", "diy-code", "bind"];
+      const atDefaultEntry = step === (path === "diy" ? "account" : "welcome");
+      const serverStep = entry?.onboarding_step
+        || (me.onboarding_device_id === resumeDevice ? me.onboarding_step : "");
+      const accountForStep = entry?.hostname
+        ? { ...me, onboarding_hostname: entry.hostname, onboarding_step: serverStep }
+        : { ...me, onboarding_step: serverStep };
+
+      if (shouldSkipCodeEntry(me) && (codeSteps.includes(step) || atDefaultEntry)) {
+        const after = stepAfterBind(accountForStep, path);
+        // stepAfterBind defaults to the name step; a resumed step past pairing wins.
+        const resumedStep = serverStep && serverStep !== "done"
+          ? resumeStepFromServer(path, serverStep, null)
+          : "";
+        goTo(["domain", "backup", "done", "plug-in"].includes(resumedStep) ? resumedStep : after);
+        return;
+      }
+
+      if (!serverStep || serverStep === "done") return;
+      const resumed = resumeStepFromServer(path, serverStep, null);
+      if (!resumed || resumed === step) return;
+      const shouldReconcile =
+        atDefaultEntry ||
+        (codeSteps.includes(step) && resumed !== step) ||
+        (step === "domain" && resumed === "backup");
+      if (shouldReconcile) goTo(resumed);
+      return;
+    }
     if (me.onboarding_path && me.onboarding_path !== path) return;
 
     seedFromOnboardingAccount(me);
@@ -496,7 +747,7 @@ export default function OnboardingPage() {
     }
     // Reconcile once when auth/me loads; avoid fighting mid-flow navigation.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAuthenticated, me?.onboarding_step, me?.onboarding_path, me?.has_bound_device, me?.skip_code_entry]);
+  }, [isAuthenticated, me?.onboarding_step, me?.onboarding_path, me?.has_bound_device, me?.skip_code_entry, me?.lunas]);
 
   // Prefill the change-email field once when entering the account step — never on empty edits.
   useEffect(() => {
@@ -522,6 +773,8 @@ export default function OnboardingPage() {
       body: JSON.stringify({ device_token: formatDeviceToken(deviceToken) }),
     });
     if (!res.pairing_id) throw new Error("Luna Connect could not start pairing. Try again.");
+    if (res.entry_id) setEntryId(res.entry_id);
+    if (res.device_id) setDeviceId(res.device_id);
     setDeviceToken(formatDeviceToken(deviceToken));
     setPairingId(res.pairing_id);
     pairingStartedAtRef.current = Date.now();
@@ -543,31 +796,58 @@ export default function OnboardingPage() {
     }
   }
 
-  async function mintDiyToken() {
-    const minted = await api("/api/v1/account/diy-token", { method: "POST", body: "{}", cache: "no-store" });
+  async function mintDiyToken(entryOverride) {
+    const knownEntry = entryOverride || entryId;
+    const minted = await api("/api/v1/account/diy-token", {
+      method: "POST",
+      body: JSON.stringify(knownEntry ? { entry_id: knownEntry } : {}),
+      cache: "no-store",
+    });
     if (!minted.device_token) {
       throw new Error("Luna Connect could not make a device token. Try again.");
     }
     setDeviceToken(formatDeviceToken(minted.device_token));
     if (minted.device_id) setDeviceId(minted.device_id);
+    if (minted.entry_id) setEntryId(minted.entry_id);
     setPairingId("");
     setPairingPhase("idle");
     goTo("diy-code");
   }
 
-  async function finishDiyVerify() {
+  async function finishDiyVerify(extra) {
+    // A completed activation checkout may already carry this Luna's token.
+    const carriedToken = extra?.device_token || "";
+    if (carriedToken) {
+      setDeviceToken(formatDeviceToken(carriedToken));
+      if (extra.device_id) setDeviceId(extra.device_id);
+      if (extra.entry_id) setEntryId(extra.entry_id);
+    }
     const account = await refresh();
     if (shouldSkipCodeEntry(account)) {
       seedFromOnboardingAccount(account);
       goTo(stepAfterBind(account, path));
       return;
     }
-    if (deviceToken) {
+    if (carriedToken || deviceToken) {
       goTo("diy-code");
       return;
     }
-    await mintDiyToken();
+    await mintDiyToken(extra?.entry_id);
   }
+
+  // Landing on the DIY token screen after a reload loses the minted token
+  // from state. Fetch it back for this Luna instead of stranding the person
+  // on an editable empty field.
+  const diyTokenFetchTried = useRef(false);
+  useEffect(() => {
+    if (path !== "diy" || step !== "diy-code" || deviceToken || diyTokenFetchTried.current) return;
+    diyTokenFetchTried.current = true;
+    mintDiyToken(entryId || checkoutContext?.entry_id).catch((err) =>
+      setError(err.message || "Could not show the device token. Try again."),
+    );
+    // Run once when the step mounts; entryId is read at that moment.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, path]);
 
   async function afterDiyAccount(account) {
     const current = account || me;
@@ -576,7 +856,12 @@ export default function OnboardingPage() {
       goTo(stepAfterBind(current, path));
       return;
     }
-    if (current?.human_verified) {
+    // The $1 check is per Luna. A new Luna is charged even when the account
+    // was verified for another Luna; only a resumed Luna keeps the old skip.
+    const maySkipCardCheck = resumeDevice
+      ? Boolean((current?.lunas || []).find((item) => item?.device_id === resumeDevice)?.card_checked)
+      : !addMode;
+    if (current?.human_verified && maySkipCardCheck) {
       await finishDiyVerify();
       return;
     }
@@ -585,17 +870,28 @@ export default function OnboardingPage() {
       return;
     }
     // No Stripe on this site (local test setup): the check passes at once.
-    const res = await startCheckout("card_check", "diyonboarding");
-    if (res.done) await finishDiyVerify();
+    const res = await startCheckout("card_check", "diyonboarding", entryId || undefined);
+    if (res.done) await finishDiyVerify(res);
   }
 
-  const checkout = useCheckoutReturn(async (kind) => {
+  const checkout = useCheckoutReturn(async (kind, extra) => {
     setError("");
     try {
-      if (kind === "card_check") await finishDiyVerify();
+      if (extra?.entry_id) setEntryId(extra.entry_id);
+      if (extra?.device_id) setDeviceId(extra.device_id);
+      if (extra?.device_token) setDeviceToken(formatDeviceToken(extra.device_token));
+      if (kind === "card_check") await finishDiyVerify(extra);
       else if (kind === "backup") {
-        await refresh();
-        await goToFinish();
+        const account = await refresh();
+        const resolvedDeviceId =
+          extra?.device_id ||
+          deviceId ||
+          (account?.lunas || []).find(
+            (item) => item?.entry_id && item.entry_id === (extra?.entry_id || entryId),
+          )?.device_id ||
+          "";
+        if (resolvedDeviceId) setDeviceId(resolvedDeviceId);
+        await goToFinish(resolvedDeviceId);
       }
     } catch (err) {
       setError(err.message);
@@ -709,7 +1005,7 @@ export default function OnboardingPage() {
     const poll = async () => {
       if (cancelled) return;
       if (Date.now() - pairingStartedAtRef.current >= PAIRING_TIMEOUT_MS) {
-        failPairing("This pairing expired. Check the device token and start again.");
+        failPairing("This pairing expired before Luna answered. Check that Luna is plugged in and online, then start again.");
         return;
       }
       try {
@@ -721,17 +1017,18 @@ export default function OnboardingPage() {
             return;
           }
           setDeviceId(status.device_id);
+          if (status.entry_id) setEntryId(status.entry_id);
           setPairingPhase("bound");
           await refresh().catch(() => {});
           if (!cancelled) goTo("domain");
           return;
         }
         if (status.status === "expired") {
-          failPairing("Pairing closed. Open pairing again from the Devices page.");
+          failPairing("Pairing closed. Open pairing again from the Lunas page.");
           return;
         }
         if (status.status === "unbound") {
-          failPairing("This pairing expired. Check the device token and start again.");
+          failPairing("This pairing expired before Luna answered. Check that Luna is plugged in and online, then start again.");
           return;
         }
         if (status.status !== "waiting") {
@@ -821,7 +1118,7 @@ export default function OnboardingPage() {
             method: "POST",
             body: JSON.stringify({ email: email.trim() }),
           });
-          setAuthSubDir("right");
+          setFadeContent(true);
           setAuthSubStep((s) => s + 1);
         } catch (err) {
           setError(err.message || "Could not continue. Check your details and try again.");
@@ -830,7 +1127,8 @@ export default function OnboardingPage() {
         }
         return;
       }
-      setAuthSubDir("right");
+      setError("");
+      setFadeContent(true);
       setAuthSubStep((s) => s + 1);
       return;
     }
@@ -865,7 +1163,9 @@ export default function OnboardingPage() {
   // Once a Luna is paired, Back never returns to the pairing step: that would
   // have to disconnect it, which removes its address and tunnel.
   const linked = Boolean(
-    me?.has_bound_device || pairingPhase === "bound" || (path === "official" && deviceId),
+    pairingPhase === "bound" || deviceId
+    || (!isAddFresh && me?.has_bound_device)
+    || (resumeDevice && shouldSkipCodeEntry(me)),
   );
   const backStep = () => {
     const officialBack = {
@@ -899,22 +1199,25 @@ export default function OnboardingPage() {
       return;
     }
     if (step === "account" && authSubStep > 0) {
-      setAuthSubDir("left");
+      setFadeContent(true);
       setAuthSubStep((s) => s - 1);
       return;
     }
     if (backPastLink) return;
-    goTo(backStep(), "left");
+    goTo(backStep());
   };
 
   const renderWelcome = () => (
-    <StepShell icon={Sparkles} title="Set up your Luna">
+    <StepShell icon={Sparkles} title={isAuthenticated && isAddFresh ? "Set up another Luna" : "Set up your Luna"}>
       <div className="space-y-2 mb-10 text-left">
         <p className="text-muted-foreground text-sm leading-relaxed text-pretty">
-          Using Luna Connect is the recommended way to set up Luna.
+          {isAuthenticated && isAddFresh
+            ? "You are signed in. Continue to pair the next Luna by entering its device token."
+            : "Using Luna Connect is the recommended way to set up Luna."}
         </p>
         <p className="text-muted-foreground text-sm leading-relaxed text-pretty">
-          To set up Luna without Luna Connect, follow &quot;Set up without Luna Connect&quot; in the quick-start guide.
+          To set up Luna without Luna Connect, follow &quot;Set up without Luna Connect&quot; in the guide in this
+          Luna&apos;s box.
         </p>
       </div>
       <Button
@@ -933,44 +1236,28 @@ export default function OnboardingPage() {
   const renderAccount = () => (
     <StepShell
       icon={User}
-      title={isLoginMode ? "Welcome back" : path === "diy" ? "Set up your own hardware" : "Create your account"}
+      title={isLoginMode ? "Welcome back" : path === "diy" ? "Set up a Luna I installed myself" : "Create your account"}
     >
-      <div className="w-full mb-10">
-        <div className="flex items-center justify-between mb-2.5">
-          <span className="text-xs font-mono text-muted-foreground">
-            {authSubStep + 1} of {authFields.length}
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              setIsLoginMode(!isLoginMode);
-              setError("");
-              setAuthSubStep(0);
-              setAuthSubDir("left");
-            }}
-            className="text-xs text-muted-foreground hover:text-card-foreground underline underline-offset-4 motion-safe:transition-colors"
-          >
-            {isLoginMode ? "Need an account? Register" : "Already have an account? Sign in"}
-          </button>
-        </div>
-        <div className="flex gap-1.5">
-          {authFields.map((f, i) => (
-            <div key={f.id} className="flex-1 h-1 rounded-full bg-muted overflow-hidden">
-              <div
-                className="h-full bg-foreground motion-safe:transition-[width] motion-safe:duration-500"
-                style={{ width: i <= authSubStep ? "100%" : "0%" }}
-              />
-            </div>
-          ))}
-        </div>
+      <div className="flex w-full items-center justify-between mb-8">
+        <span className="text-xs font-mono text-muted-foreground">
+          {authSubStep + 1} of {authFields.length}
+        </span>
+        <button
+          type="button"
+          onClick={() => {
+            setIsLoginMode(!isLoginMode);
+            setError("");
+            setFadeContent(true);
+            setAuthSubStep(0);
+          }}
+          className="text-xs text-muted-foreground hover:text-card-foreground underline underline-offset-4 motion-safe:transition-colors"
+        >
+          {isLoginMode ? "Need an account? Register" : "Already have an account? Sign in"}
+        </button>
       </div>
       <form onSubmit={handleAuth} className="w-full text-left">
         <ShakeTarget shake={error} loading={loading}>
-          <div
-            key={`${isLoginMode ? "login" : "register"}-${authSubStep}`}
-            className={cn(authSubDir === "left" ? "slide-in-from-left-pop" : "slide-in-from-right-pop")}
-            style={{ animationDuration: "300ms", animationFillMode: "both" }}
-          >
+          <FadeIn key={`${isLoginMode ? "login" : "register"}-${authSubStep}`} animate={fadeContent}>
             <label htmlFor={currentAuthField.id} className="block font-mono text-xl text-card-foreground mb-5 leading-snug">
               {currentAuthField.question}
             </label>
@@ -991,7 +1278,7 @@ export default function OnboardingPage() {
             {currentAuthField.showPasswordRequirements && (
               <PasswordRequirements password={currentAuthField.value} />
             )}
-          </div>
+          </FadeIn>
         </ShakeTarget>
         <Button
           type="submit"
@@ -1004,10 +1291,21 @@ export default function OnboardingPage() {
           <ArrowRight className="w-4 h-4" />
         </Button>
       </form>
+      {!isLoginMode && path === "diy" ? (
+        <p className="text-sm text-muted-foreground leading-relaxed mt-4 text-left">
+          After you verify your email, a $1 card check on Stripe confirms your card before we show your device token.
+        </p>
+      ) : null}
     </StepShell>
   );
 
   const renderSignedInAccount = () => {
+    const resumeEntry = resumeDevice
+      ? (me?.lunas || []).find((item) => item?.device_id === resumeDevice) || null
+      : null;
+    const cardCheckedThisLuna = resumeDevice
+      ? Boolean(resumeEntry?.card_checked)
+      : Boolean(me?.human_verified);
     if (!emailVerified) {
       return (
         <StepShell icon={User} title="Change your email address">
@@ -1021,9 +1319,11 @@ export default function OnboardingPage() {
               const nextEmail = email.trim();
               if (!emailOk(nextEmail)) {
                 setError("Enter a valid email address.");
+                setSignedInEmailShake("Enter a valid email address.");
                 return;
               }
               setError("");
+              setSignedInEmailShake("");
               setLoading(true);
               try {
                 if (nextEmail !== me?.email) {
@@ -1031,13 +1331,15 @@ export default function OnboardingPage() {
                 }
                 goTo("verify");
               } catch (err) {
-                setError(err.message || "Could not update your email. Check it and try again.");
+                const message = err.message || "Could not update your email. Check it and try again.";
+                setError(message);
+                setSignedInEmailShake(message);
               } finally {
                 setLoading(false);
               }
             }}
           >
-            <ShakeTarget shake={error} loading={loading}>
+            <ShakeTarget shake={signedInEmailShake} loading={loading}>
               <div>
                 <label htmlFor="signed-in-email" className="block font-mono text-xl text-card-foreground mb-3 leading-snug">
                   Email address
@@ -1074,17 +1376,25 @@ export default function OnboardingPage() {
           {path === "diy"
             ? shouldSkipCodeEntry(me)
               ? "You are already signed in and this Luna is linked. Continue to name it or finish setup."
-              : me?.human_verified
+              : cardCheckedThisLuna && (!addMode || resumeDevice)
                 ? "You are signed in and already paid the $1 card check. Continue to pair this Luna."
-                : "You are already signed in. Next we verify your card with a $1 check, then pair this Luna."
+                : "You are already signed in. Next we verify your card for this Luna with a $1 check, then pair this Luna."
             : shouldSkipCodeEntry(me)
               ? "You are already signed in and this Luna is linked. Continue to name it or finish setup."
               : "You are already signed in. Continue to pair this Luna."}
         </p>
-        <p className="font-mono text-sm text-card-foreground mb-8 break-all">{me?.email}</p>
+        {resumeEntry ? (
+          <p className="text-muted-foreground text-sm leading-relaxed mb-2 text-pretty">
+            Continue setting up {resumeEntry.name || resumeEntry.hostname}.
+          </p>
+        ) : isAddFresh ? (
+          <p className="text-muted-foreground text-sm leading-relaxed mb-2 text-pretty">
+            Set up another Luna on this account.
+          </p>
+        ) : null}
         <Button
           size="lg"
-          className="w-full"
+          className="w-full mt-6"
           loading={loading}
           onClick={async () => {
             setError("");
@@ -1110,7 +1420,8 @@ export default function OnboardingPage() {
       <StepShell icon={MailOpen} title="Check your inbox">
         <p className="text-muted-foreground text-sm leading-relaxed mb-8 text-pretty">
           Open the email we sent to <span className="font-mono text-card-foreground">{displayEmail}</span> and
-          select <span className="font-mono text-card-foreground">Verify my email</span>. This page continues by itself.
+          select <span className="font-mono text-card-foreground">Verify my email</span>, checking spam if you do not
+          see it. This page continues by itself.
         </p>
         <div className="space-y-5">
           <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
@@ -1191,20 +1502,6 @@ export default function OnboardingPage() {
               </>
             )}
           </p>
-          <p className="text-center text-sm text-muted-foreground">
-            Want to change your email?{" "}
-            <button
-              type="button"
-              className="underline underline-offset-2 hover:text-card-foreground motion-safe:transition-colors"
-              onClick={() => {
-                setError("");
-                if (!email && displayEmail) setEmail(displayEmail);
-                goTo("account", "left");
-              }}
-            >
-              Go back
-            </button>
-          </p>
         </div>
       </StepShell>
     );
@@ -1219,9 +1516,11 @@ export default function OnboardingPage() {
         <p className="text-muted-foreground text-sm leading-relaxed mb-5 text-pretty">
           {path === "diy"
             ? diyGenerated
-              ? <>Copy this device token now, then enter it on Luna in <PathTrail steps={["Settings", "About", "Advanced", "Device token"]} /> and select Pair Luna here. Staff can show it again if you lose it.</>
+              ? <>Copy this device token now, then enter it on Luna in <PathTrail steps={["Settings", "About", "Advanced", "Device token"]} /> and select Pair Luna here.</>
               : "Enter the device token you saved for this Luna."
-            : "Enter the device token from the card in Luna's box."}
+            : isAddFresh
+              ? "Enter the device token from the card in this new Luna's box. Plug Luna into power and your router or modem with the included Ethernet cable."
+              : "Enter the device token from the card in Luna's box. Plug Luna into power and your router or modem with the included Ethernet cable."}
         </p>
         <form
           className="space-y-5 text-left"
@@ -1229,19 +1528,25 @@ export default function OnboardingPage() {
             e.preventDefault();
             if (!detailsValid || waiting) return;
             setError("");
+            setTokenShake("");
             setPairingPhase("idle");
             setLoading(true);
             try {
               await startPairing();
             } catch (err) {
               setPairingPhase("error");
-              setError(err.message || "Luna Connect could not start pairing. Try again.");
+              const raw = err.message || "Luna Connect could not start pairing. Try again.";
+              const message = raw.includes("device token is wrong")
+                ? "Check that this device token is from the card for this Luna. If this Luna is already linked, sign in to the account that owns it or disconnect it from the Lunas page."
+                : raw;
+              setError(message);
+              setTokenShake(message);
             } finally {
               setLoading(false);
             }
           }}
         >
-          <ShakeTarget shake={error} loading={loading} className="space-y-5">
+          <ShakeTarget shake={tokenShake} loading={loading} className="space-y-5">
             <div>
               <label htmlFor="device-token" className="block font-mono text-xl text-card-foreground mb-3 leading-snug">
                 Device token
@@ -1253,20 +1558,31 @@ export default function OnboardingPage() {
                 onChange={(e) => {
                   setDeviceToken(e.target.value.toUpperCase());
                   setError("");
+                  setTokenShake("");
                   if (pairingPhase === "error") setPairingPhase("idle");
                 }}
                 onBlur={() => {
                   if (isValidDeviceToken(deviceToken)) setDeviceToken(formatDeviceToken(deviceToken));
                 }}
-                placeholder="7K4M-2Q9X-R8N3-6T5W-1PZH"
+                placeholder="****-****-****-****-****"
                 autoComplete="off"
                 autoCapitalize="characters"
                 spellCheck={false}
                 autoFocus
                 disabled={waiting}
                 readOnly={diyGenerated}
-                aria-invalid={Boolean(error && !isValidDeviceToken(deviceToken))}
+                aria-invalid={Boolean(tokenShake && !isValidDeviceToken(deviceToken))}
               />
+              {!diyGenerated ? (
+                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                  Use the 20 characters from the card.
+                  <InfoHint
+                    className="ml-1"
+                    label="About letters in a device token"
+                    content="Letters I, L, and O in a device token are read as 1, 1, and 0."
+                  />
+                </p>
+              ) : null}
               {diyGenerated ? (
                 <Button
                   type="button"
@@ -1307,9 +1623,17 @@ export default function OnboardingPage() {
     );
   };
 
-  const renderDomain = () => (
+  const renderDomain = () => {
+    const trimmedName = name.trim().toLowerCase();
+    const nameValid =
+      trimmedName.length >= 3 &&
+      trimmedName.length <= 32 &&
+      /^[a-z0-9-]+$/.test(trimmedName) &&
+      !trimmedName.startsWith("-") &&
+      !trimmedName.endsWith("-");
+    return (
     <StepShell icon={Globe} title="Name this Luna">
-      <p className="text-muted-foreground text-sm leading-relaxed mb-8 text-pretty">
+      <p className="text-muted-foreground text-sm leading-relaxed text-pretty mb-8">
         This name becomes the address that opens Luna from anywhere. Use 3 to 32 letters, numbers, or dashes.
       </p>
       <form
@@ -1317,32 +1641,35 @@ export default function OnboardingPage() {
         onSubmit={async (e) => {
           e.preventDefault();
           setError("");
+          setNameShake("");
           setLoading(true);
           try {
-            let id = deviceId;
-            if (!id) {
-              const devices = await api("/api/v1/account/devices");
-              id = devices.devices?.[0]?.id || "";
-              if (id) setDeviceId(id);
-            }
+            const id = deviceId || resumeDevice;
             if (!id) {
               setError("We could not find a paired Luna yet. Go back and enter the device token again.");
+              goTo(path === "diy" ? "diy-code" : "code");
               return;
             }
             const created = await api(`/api/v1/devices/${id}/domain`, {
               method: "POST",
-              body: JSON.stringify({ subdomain: name }),
+              body: JSON.stringify({ subdomain: trimmedName }),
             });
+            if (created.entry_id) setEntryId(created.entry_id);
+            if (created.device_id) setDeviceId(created.device_id);
             setHostname(created.hostname);
             goTo("backup");
           } catch (err) {
-            setError(err.message);
+            const message = (err.message || "").includes("already in use")
+              ? "That name is already used for another Luna's address. Pick another name."
+              : err.message;
+            setError(message);
+            setNameShake(message);
           } finally {
             setLoading(false);
           }
         }}
       >
-        <ShakeTarget shake={error} loading={loading}>
+        <ShakeTarget shake={nameShake} loading={loading}>
           <div>
             <label htmlFor="name" className="block font-mono text-xl text-card-foreground mb-3 leading-snug">
               Name
@@ -1351,28 +1678,34 @@ export default function OnboardingPage() {
               id="name"
               className="font-mono"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => setName(e.target.value.toLowerCase())}
               placeholder="kitchen"
               maxLength={32}
               autoFocus
             />
-            <p className="text-sm font-mono text-foreground">
+            <p className="mt-2 break-all rounded-large-element border border-border bg-muted px-3 py-2 font-mono text-sm text-foreground">
               {name.trim() ? `${name.trim().toLowerCase()}.${PUBLIC_ZONE}` : `kitchen.${PUBLIC_ZONE}`}
             </p>
           </div>
         </ShakeTarget>
         <p className="text-xs text-muted-foreground leading-relaxed">
-          Luna applies this address when it is online. You can finish here either way.
+          We save this address here, and Luna uses it when it is online.
         </p>
-        <Button type="submit" size="lg" className="w-full" loading={loading} disabled={name.trim().length < 3}>
+        <Button type="submit" size="lg" className="w-full" loading={loading} disabled={!nameValid}>
           Use this name <ArrowRight className="w-4 h-4" />
         </Button>
       </form>
     </StepShell>
-  );
+    );
+  };
 
   const renderBackup = () => (
-    <StepShell icon={HardDrive} title="Optional cloud backup">
+    <StepShell icon={HardDrive} title="Optional cloud backup" className="max-w-md">
+      {cancelledPayment ? (
+        <InlineError className="mb-6">
+          That payment was not finished. Try again, or use a different card on Stripe&apos;s payment page.
+        </InlineError>
+      ) : null}
       <p className="text-sm text-foreground leading-relaxed mb-6 text-pretty">
         Add a card to back up the files on Luna to the cloud.
       </p>
@@ -1380,19 +1713,22 @@ export default function OnboardingPage() {
       <CheckoutButton
         kind="backup"
         returnTo={path === "diy" ? "diyonboarding" : "onboarding"}
+        entryId={entryId || undefined}
+        context={{ add: addMode, resumeDevice: resumeDevice || undefined, deviceId: deviceId || undefined }}
         loading={loading || checkout.status === "checking"}
-        onDone={goToFinish}
+        onDone={async (_kind, extra) => {
+          if (extra?.entry_id) setEntryId(extra.entry_id);
+          if (extra?.device_id) setDeviceId(extra.device_id);
+          await goToFinish(undefined);
+        }}
         onError={(err) => setError(err.message)}
       >
         Turn on cloud backup
       </CheckoutButton>
-      <p className="text-sm text-foreground leading-relaxed mt-3">
-        You add the card on Stripe&apos;s payment page, then come back here.
-      </p>
       {checkout.status === "checking" && (
         <p className="text-sm text-foreground mt-3" role="status">Checking your payment with Stripe…</p>
       )}
-      {checkout.error && <p className="text-sm text-error mt-3">{checkout.error}</p>}
+      {checkout.error && <InlineError className="mt-3">{checkout.error}</InlineError>}
       <Button
         variant="outline"
         size="lg"
@@ -1400,14 +1736,15 @@ export default function OnboardingPage() {
         onClick={async () => {
           setError("");
           try {
+            const knownDevice = deviceId || resumeDevice;
             await api("/api/v1/onboarding/backups", {
               method: "POST",
-              body: JSON.stringify({ enable: false }),
+              body: JSON.stringify(knownDevice ? { enable: false, device_id: knownDevice } : { enable: false }),
             });
           } catch {
             /* still allow finishing */
           }
-          await goToFinish();
+          await goToFinish(undefined);
         }}
       >
         Skip for now
@@ -1441,6 +1778,9 @@ export default function OnboardingPage() {
             <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
             <span>Waiting…</span>
           </div>
+          <Button variant="outline" className="w-full mt-6" asChild>
+            <Link to="/">Finish later</Link>
+          </Button>
         </StepShell>
       );
     }
@@ -1450,22 +1790,29 @@ export default function OnboardingPage() {
       const chosenDomain =
         name || (hostname ? hostname.split(".")[0] : "") || "kitchen";
       return (
-        <StepShell icon={Globe} title="Making your address..." className="max-w-lg">
+        <StepShell icon={Globe} title="Setting up the address" className="max-w-lg">
           <p className="text-sm text-foreground leading-relaxed mb-6 text-pretty text-left">
-            Cloudflare is making the address for this Luna. This can take up to 10 minutes.
+            We are setting up the address for this Luna. This can take up to 10 minutes, and this page will continue
+            by itself.
           </p>
           <ProvisioningDomainAnimation domain={chosenDomain} />
+          <Button variant="outline" className="w-full mt-8" asChild>
+            <Link to="/">Finish later</Link>
+          </Button>
         </StepShell>
       );
     }
 
     // State 3: Domain provisioned, connecting securely to Luna
     return (
-      <StepShell icon={Radio} title="Finishing up..." className="max-w-lg">
+      <StepShell icon={Radio} title="Finishing the connection" className="max-w-lg">
         <p className="text-sm text-foreground leading-relaxed mb-6 text-pretty text-left">
           Luna is connecting to its new address. This usually takes a moment.
         </p>
         <FinishingTransferAnimation />
+        <Button variant="outline" className="w-full mt-8" asChild>
+          <Link to="/">Finish later</Link>
+        </Button>
       </StepShell>
     );
   };
@@ -1481,43 +1828,41 @@ export default function OnboardingPage() {
           <p className="text-sm text-foreground leading-relaxed text-pretty">
             Luna is linked to your account, and you can open it from anywhere.
           </p>
+          {hasSetupLink ? (
           <div>
-            <p className="text-sm text-foreground mb-2">Open this link to finish setup on Luna.</p>
-            {hasSetupLink ? (
-              <div className="rounded-large-element bg-muted border border-border p-4 flex items-center gap-3">
-                <a
-                  href={setupHref}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-mono text-sm break-all flex-1 min-w-0 text-foreground underline hover:no-underline motion-safe:transition-colors"
-                >
-                  {setupDisplay}
-                </a>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => handleCopy("host", setupHref)}
-                  aria-label="Copy setup link"
-                >
-                  {copied === "host" ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                </Button>
-              </div>
-            ) : null}
-            {hasSetupLink && deviceToken ? (
+            <p className="text-sm text-foreground mb-2">
+              Open this link to create your Admin account on Luna and finish setup there.
+            </p>
+            <div className="rounded-large-element bg-muted border border-border p-4 flex items-center gap-3">
+              <a
+                href={setupHref}
+                target="_blank"
+                rel="noreferrer"
+                className="font-mono text-sm break-all flex-1 min-w-0 text-foreground underline hover:no-underline motion-safe:transition-colors"
+              >
+                {setupDisplay}
+              </a>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => handleCopy("host", setupHref)}
+                aria-label="Copy setup link"
+              >
+                {copied === "host" ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+              </Button>
+            </div>
+            {deviceToken ? (
               <p className="text-xs text-muted-foreground mt-2">
-                This link includes your device token, so share it only with someone you trust.
-              </p>
-            ) : hasSetupLink ? (
-              <p className="text-xs text-muted-foreground mt-2">
-                Luna will ask for your device token when you open it from outside your home.
+                This link includes your device token, so share it only with someone you trust to set up Luna.
               </p>
             ) : null}
           </div>
+          ) : null}
           <Button
             size="lg"
             className="w-full"
             onClick={() => {
-              clearProgress();
+              clearProgress(entryId || deviceId || resumeDevice);
               navigate("/");
             }}
           >
@@ -1535,19 +1880,27 @@ export default function OnboardingPage() {
   else if (step === "verify") body = renderVerify();
   else if (step === "card") {
     body = (
-      <StepShell icon={User} title="Verify your card">
+      <StepShell icon={CreditCard} title="Verify your card">
+        {cancelledPayment ? (
+          <InlineError className="mb-6">
+            That payment was not finished. Try again, or use a different card on Stripe&apos;s payment page.
+          </InlineError>
+        ) : null}
         <p className="text-sm text-foreground mb-6 leading-relaxed">
-          We charge $1 once, plus any sales tax or VAT, to confirm your card works. That dollar counts toward cloud backup if you turn it on later.
+          We charge $1 once, plus any sales tax or VAT, to confirm your card works. That $1 becomes credit for this
+          Luna&apos;s cloud backup.
         </p>
         <CheckoutButton
           kind="card_check"
           returnTo="diyonboarding"
+          entryId={entryId || undefined}
+          context={{ add: addMode, resumeDevice: resumeDevice || undefined, deviceId: deviceId || undefined }}
           loading={loading || checkout.status === "checking"}
-          onDone={async () => {
+          onDone={async (_kind, extra) => {
             setError("");
             setLoading(true);
             try {
-              await finishDiyVerify();
+              await finishDiyVerify(extra);
             } catch (err) {
               setError(err.message);
             } finally {
@@ -1556,7 +1909,7 @@ export default function OnboardingPage() {
           }}
           onError={(err) => setError(err.message)}
         >
-          Pay $1 on Stripe
+          Pay $1 plus tax on Stripe
         </CheckoutButton>
         <p className="text-sm text-foreground leading-relaxed mt-3">
           Stripe&apos;s payment page opens, then brings you back here. Your card statement shows the charge as LINK.COM.
@@ -1564,7 +1917,7 @@ export default function OnboardingPage() {
         {checkout.status === "checking" && (
           <p className="text-sm text-foreground mt-3" role="status">Checking your payment with Stripe…</p>
         )}
-        {checkout.error && <p className="text-sm text-error mt-3">{checkout.error}</p>}
+        {checkout.error && <InlineError className="mt-3">{checkout.error}</InlineError>}
       </StepShell>
     );
   } else if (step === "diy-code" || step === "code" || step === "bind") body = renderPairing();
@@ -1575,8 +1928,12 @@ export default function OnboardingPage() {
   else if (path === "diy") body = isAuthenticated ? renderSignedInAccount() : renderAccount();
   else body = renderWelcome();
 
+  const resumeHasAddress = Boolean(
+    resumeDevice && (me?.lunas || []).some((item) => item?.device_id === resumeDevice && item?.hostname),
+  );
   const showBack = !(
     backPastLink ||
+    (step === "backup" && resumeHasAddress) ||
     (path === "official" && step === "welcome") ||
     step === "done" ||
     step === "plug-in" ||
@@ -1584,7 +1941,7 @@ export default function OnboardingPage() {
   );
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex flex-col">
+    <div className="relative min-h-screen bg-background text-foreground flex flex-col">
       <button
         type="button"
         onClick={toggle}
@@ -1598,18 +1955,23 @@ export default function OnboardingPage() {
       <div className="flex-1 flex items-start sm:items-center justify-center px-4 pb-8">
         <div
           ref={outerRef}
-          className="w-full max-w-xl rounded-large-element border border-border bg-card text-card-foreground shadow-[0_32px_80px_rgba(0,0,0,0.12)] overflow-hidden transition-[height] ease-[cubic-bezier(0.05,0.7,0.1,1)]"
+          className="w-full max-w-xl rounded-large-element border border-border bg-card text-card-foreground overflow-hidden transition-[height] ease-[cubic-bezier(0.05,0.7,0.1,1)]"
           style={{ transitionDuration: "300ms" }}
         >
           <div ref={innerRef} className="px-6 sm:px-12 py-12">
             <ErrorBanner error={error} />
-            <div
-              key={step}
-              className={cn(direction === "left" ? "slide-in-from-left-pop" : "slide-in-from-right-pop")}
-              style={{ animationDuration: "300ms", animationFillMode: "both" }}
-            >
-              {body}
-            </div>
+            <FadeIn key={step} animate={fadeContent}>
+              {authReady ? (
+                body
+              ) : (
+                <StepShell icon={User} title="Setting up Luna Connect">
+                  <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    <span>Checking your sign-in…</span>
+                  </div>
+                </StepShell>
+              )}
+            </FadeIn>
           </div>
         </div>
       </div>
@@ -1622,7 +1984,7 @@ export default function OnboardingPage() {
       )}
       {import.meta.env.DEV && (
         <div
-          className="fixed bottom-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-muted border border-border text-xs font-mono shadow-lg text-foreground"
+          className="fixed bottom-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-muted border border-border text-xs font-mono text-foreground"
           role="region"
           aria-label="Dev state switcher"
         >

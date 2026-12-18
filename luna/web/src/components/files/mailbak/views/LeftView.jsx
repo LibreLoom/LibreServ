@@ -2,7 +2,7 @@
 // backed up. Nothing here is lost, and none of it is removed until Save. A row
 // opens the stored message in a dialog so the list keeps its full width.
 import { useMemo, useState } from "react";
-import { Download, FileText, Ghost, Trash2 } from "lucide-react";
+import { ChevronDown, Download, FileText, Ghost, RefreshCw, Trash2 } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
@@ -121,33 +121,14 @@ export default function LeftView({ file, canWrite = false }) {
     );
   };
 
-  if (query.isPending) {
-    return (
-      <div className="flex min-h-[30vh] items-center justify-center">
-        <Spinner size="md" decorative />
-      </div>
-    );
-  }
-
-  if (query.isError) {
-    return (
-      <PageNotice variant="error">
-        <div className="flex flex-wrap items-center gap-3">
-          <p className="min-w-0 flex-1">
-            {apiErrorMessage(query.error, "Couldn't load messages that moved or were deleted.")}
-          </p>
-          <Button variant="outline" surface="primary" size="sm" onClick={() => query.refetch()}>
-            Retry
-          </Button>
-        </div>
-      </PageNotice>
-    );
-  }
-
+  // The header and filters render for every state, so a filter change keeps
+  // its place while the list swaps underneath it.
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto surface-primary">
       <ViewHeader
-        title={`${total.toLocaleString()} message${total === 1 ? "" : "s"} moved or deleted`}
+        title={query.isPending
+          ? "Moved or deleted"
+          : `${total.toLocaleString()} message${total === 1 ? "" : "s"} moved or deleted`}
         subtitle="Removed from a folder on the server. They are safe here."
         actions={canWrite && total > 0 ? (
           <Button variant="outline" size="sm" onClick={() => setDeleteAllOpen(true)}>
@@ -178,56 +159,77 @@ export default function LeftView({ file, canWrite = false }) {
         />
       </FilterChips>
 
-      {items.length === 0 ? (
-        <EmptyState
-          icon={Ghost}
-          title={folder || year ? "Nothing moved or deleted in this view" : "Nothing moved or deleted"}
-          description={
-            folder || year
-              ? "Try another folder or year."
-              : "Mail you move or delete on the server shows up here."
-          }
-        />
+      {query.isPending ? (
+        <div className="flex min-h-[30vh] items-center justify-center">
+          <Spinner size="md" decorative />
+        </div>
+      ) : query.isError ? (
+        <PageNotice variant="error">
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="min-w-0 flex-1">
+              {apiErrorMessage(query.error, "Couldn't load messages that moved or were deleted.")}
+            </p>
+            <Button variant="outline" surface="primary" size="sm" onClick={() => query.refetch()}>
+              <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
+              Retry
+            </Button>
+          </div>
+        </PageNotice>
       ) : (
-        <div className="flex flex-col gap-2">
-          {items.map((item) => (
-            <ListRow
-              key={item.id}
-              selected={item.id === selectedId}
-              onClick={() => setSelectedId(item.id)}
-              leading={<Avatar name={item.from_name || item.from_addr} />}
-              title={item.from_name || item.from_addr}
-              subtitle={item.subject}
-              meta={(
-                <Pill variant="warning">
-                  <Ghost size={ICON_SIZE.xs} aria-hidden="true" />
-                  Moved or deleted {formatWhen(item.left_at)}
-                </Pill>
-              )}
-              trailing={<span className="text-sm">{item.folder}</span>}
-              struck={item.pending_delete}
+        <>
+          {items.length === 0 ? (
+            <EmptyState
+              icon={Ghost}
+              title={folder || year ? "Nothing moved or deleted in this view" : "Nothing moved or deleted"}
+              description={
+                folder || year
+                  ? "Try another folder or year."
+                  : "Mail you move or delete on the server shows up here."
+              }
             />
-          ))}
-        </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {items.map((item) => (
+                <ListRow
+                  key={item.id}
+                  selected={item.id === selectedId}
+                  onClick={() => setSelectedId(item.id)}
+                  leading={<Avatar name={item.from_name || item.from_addr} />}
+                  title={item.from_name || item.from_addr}
+                  subtitle={item.subject}
+                  meta={(
+                    <Pill variant="warning">
+                      <Ghost size={ICON_SIZE.xs} aria-hidden="true" />
+                      Moved or deleted {formatWhen(item.left_at)}
+                    </Pill>
+                  )}
+                  trailing={<span className="text-sm">{item.folder}</span>}
+                  struck={item.pending_delete}
+                />
+              ))}
+            </div>
+          )}
+
+          {query.hasNextPage ? (
+            <div className="flex justify-center">
+              <Button
+                variant="outline"
+                surface="primary"
+                loading={query.isFetchingNextPage}
+                onClick={() => query.fetchNextPage()}
+              >
+                <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
+                Load more
+              </Button>
+            </div>
+          ) : null}
+
+          <p className="text-sm">
+            Pick a message to read it. Deleting from backup asks first, and sync will not bring it
+            back even if the server still has it.
+          </p>
+        </>
       )}
-
-      {query.hasNextPage ? (
-        <div className="flex justify-center">
-          <Button
-            variant="outline"
-            surface="primary"
-            loading={query.isFetchingNextPage}
-            onClick={() => query.fetchNextPage()}
-          >
-            Load more
-          </Button>
-        </div>
-      ) : null}
-
-      <p className="text-sm">
-        Pick a message to read it. Deleting from backup asks first, and sync will not bring it back
-        even if the server still has it.
-      </p>
 
       <DeleteConfirm
         open={deleteAllOpen}
@@ -341,6 +343,7 @@ function MessageDialog({ file, id, canWrite, onClose }) {
                 {apiErrorMessage(query.error, "Couldn't load this message.")}
               </p>
               <Button variant="outline" surface="primary" size="sm" onClick={() => query.refetch()}>
+                <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                 Retry
               </Button>
             </div>
@@ -390,7 +393,7 @@ function MessageDialog({ file, id, canWrite, onClose }) {
                 </Button>
               ) : null}
               <Button asChild variant="outline" size="sm">
-                <a href={rawUrl(file, message.id)}>Export .eml</a>
+                <a href={rawUrl(file, message.id)}><Download size={ICON_SIZE.sm} aria-hidden="true" /> Export .eml</a>
               </Button>
               {canWrite ? (
                 <Button

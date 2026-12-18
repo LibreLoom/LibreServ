@@ -136,6 +136,33 @@ describe("FileSearch", () => {
     expect(labels).toEqual(["Best match", "Open budget.jpg", "Folders", "Open budget", "Files", "Open budget.txt"]);
   });
 
+  it("keeps email apart from files, under its own heading at the bottom", async () => {
+    /** @param {string} name */
+    const file = (name) => ({ drive_id: "d1", path: name, parent: "", name, kind: "file", size: 0, modified: 0, match: "name" });
+    const mail = {
+      drive_id: "d1",
+      path: "backups/Fastmail.lunamailbak/Inbox/981",
+      parent: "backups/Fastmail.lunamailbak/Inbox",
+      name: "981",
+      kind: "message",
+      size: 2048,
+      modified: 0,
+      match: "name",
+      container: "backups/Fastmail.lunamailbak",
+      message_id: 981,
+      subject: "Your order",
+    };
+    renderSearch([file("shopping list.txt"), mail]);
+    await openSearchOverlay();
+    fireEvent.change(screen.getByRole("textbox", { name: "Search for a file" }), { target: { value: "shopping" } });
+    await screen.findByRole("link", { name: /^Open shopping list.txt$/i });
+    const list = /** @type {HTMLElement} */ (document.querySelector('[data-slot="file-search-list"]'));
+    const labels = Array.from(list.children).map((child) => child.getAttribute("role") === "presentation" ? child.textContent : child.querySelector('[data-slot="file-search-link"]')?.getAttribute("aria-label"));
+    expect(labels).toEqual(["Best match", "Open shopping list.txt", "Emails", "Open this message"]);
+    // Mail reads as mail: its subject, not the numeric virtual file name.
+    expect(screen.getByText("Your order")).toBeInTheDocument();
+  });
+
   it("keeps the highest-ranked file as the default before a weaker folder", async () => {
     renderSearch([
       { drive_id: "d1", path: "report.txt", parent: "", name: "report.txt", kind: "file", size: 0, modified: 0, match: "name" },
@@ -227,7 +254,7 @@ describe("FileSearch", () => {
       target: { value: "zz" },
     });
     expect(await screen.findByText(/Nothing matched/i)).toBeInTheDocument();
-    expect(screen.getByText(/shows only the files you can open/i)).toBeInTheDocument();
+    expect(screen.getByText(/shows only the files and emails you can open/i)).toBeInTheDocument();
   });
 
   it("offers open and download actions on a file hit", async () => {

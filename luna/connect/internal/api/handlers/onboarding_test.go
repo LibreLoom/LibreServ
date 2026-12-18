@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -48,22 +47,27 @@ func TestOnboardingStatusSkipsCodeWhenBound(t *testing.T) {
 	}
 }
 
-func TestPairRejectsSecondLuna(t *testing.T) {
+func TestPairAcceptsSecondLuna(t *testing.T) {
 	d := testDeps(t)
 	acctH := AccountHandler{Deps: d}
 	devH := DeviceHandler{Deps: d}
 	cookie := registerAccount(t, acctH, "one@b.co")
 	verifyEmailFor(t, acctH, "one@b.co")
 	_, uid1 := mintDevice(t, d, "official")
-	pairDeviceForAccount(t, acctH, devH, cookie, uid1)
+	firstID, _ := pairDeviceForAccount(t, acctH, devH, cookie, uid1)
 
 	_, uid2 := mintDevice(t, d, "official")
-	body, _ := json.Marshal(pairingInput{DeviceToken: uid2})
-	req := httptest.NewRequest(http.MethodPost, "/devices/pair", bytes.NewReader(body))
-	req.AddCookie(cookie)
-	rec := withVerifiedAccount(acctH, devH.StartPair, req)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("second pair expected 409, got %d %s", rec.Code, rec.Body.String())
+	secondID, _ := pairDeviceForAccount(t, acctH, devH, cookie, uid2)
+	if firstID == secondID {
+		t.Fatalf("second Luna reused device %s", firstID)
+	}
+	var entries int
+	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM lunas WHERE account_id = (SELECT account_id FROM devices WHERE id = ?)`,
+		firstID).Scan(&entries); err != nil {
+		t.Fatal(err)
+	}
+	if entries != 2 {
+		t.Fatalf("account entries %d, want one per Luna", entries)
 	}
 }
 
@@ -112,7 +116,7 @@ func TestMintDIYReturnsOneTokenOnceAndStoresOnlyItsHash(t *testing.T) {
 		t.Fatalf("DIY mint output: %v", out)
 	}
 	var hash string
-	if err := d.DB.QueryRow(`SELECT code_hash FROM devices WHERE id = ?`, out["device_id"]).Scan(&hash); err != nil || hash != security.HashToken(norm) {
+	if err := d.DB.QueryRow(`SELECT device_token_hash FROM devices WHERE id = ?`, out["device_id"]).Scan(&hash); err != nil || hash != security.HashToken(norm) {
 		t.Fatalf("stored hash %q err=%v", hash, err)
 	}
 	// The minted token pairs, typed with grouping and lowercase.

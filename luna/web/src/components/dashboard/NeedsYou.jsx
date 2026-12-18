@@ -1,12 +1,14 @@
 import { Fragment, memo, useId, useState } from "react";
 import { Link } from "react-router-dom";
-import { Info, TriangleAlert } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronUp, Info, TriangleAlert } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
+import PathText from "@libreloom/ui/components/common/PathText.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
+import { useSpringExpand } from "@libreloom/ui/hooks/useSpringExpand.js";
 
 /**
  * One thing that needs the person's attention. `title` is a list of segments: a string is plain
@@ -20,7 +22,7 @@ import { cn } from "@libreloom/ui/lib/utils.js";
  *   title: Array<string | { name: string }>,
  *   detail?: string | Array<string | { name: string }>,
  *   hint?: string,
- *   action?: { label: string, ariaLabel?: string, href?: string, intent?: "open-backup" | "check-phrase", payload?: any },
+ *   action?: { label: string, ariaLabel?: string, href?: string, state?: any, intent?: "open-backup" | "check-phrase", payload?: any },
  * }} NeedsYouItem
  */
 
@@ -61,7 +63,7 @@ function Detail({ detail }) {
   return (
     <p className="text-xs">
       {typeof detail === "string"
-        ? detail
+        ? <PathText text={detail} />
         : detail.map((segment, i) =>
             typeof segment === "string" ? (
               <Fragment key={i}>{segment}</Fragment>
@@ -86,8 +88,9 @@ function RowAction({ item, onAction }) {
   if (action.href) {
     return (
       <Button size="sm" variant="outline" surface="primary" asChild>
-        <Link to={action.href} aria-label={action.ariaLabel}>
+        <Link to={action.href} state={action.state} aria-label={action.ariaLabel}>
           {action.label}
+          <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" />
         </Link>
       </Button>
     );
@@ -102,6 +105,7 @@ function RowAction({ item, onAction }) {
         aria-label={action.ariaLabel}
       >
         {action.label}
+        <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" />
       </Button>
     );
   }
@@ -121,15 +125,17 @@ const NeedsYouRow = memo(function NeedsYouRow({ item, index, folded, onAction })
   const Icon = item.tone === "info" ? Info : TriangleAlert;
   const iconTone =
     item.tone === "problem" ? "text-error" : item.tone === "warning" ? "text-warning" : "text-info";
+  const { outerRef, innerRef } = useSpringExpand(!folded);
   return (
     <li
+      ref={outerRef}
       data-tone={item.tone}
       aria-hidden={folded || undefined}
       inert={folded || undefined}
-      className="m-expand"
+      className={cn("m-fade overflow-clip", folded && "opacity-0")}
       data-open={folded ? "false" : "true"}
     >
-      <div className="min-h-0 overflow-hidden">
+      <div ref={innerRef} className="min-h-0 overflow-clip">
         <div className={index > 0 ? "pt-3" : undefined}>
           <div className="surface-primary rounded-large-element p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 items-start gap-3">
@@ -205,6 +211,9 @@ export default function NeedsYou({ items, onAction }) {
               aria-expanded={expanded}
               aria-controls={listId}
             >
+              {expanded
+                ? <ChevronUp size={ICON_SIZE.sm} aria-hidden="true" />
+                : <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />}
               {expanded ? "Show fewer" : `Show ${hiddenCount} more`}
             </Button>
           </div>

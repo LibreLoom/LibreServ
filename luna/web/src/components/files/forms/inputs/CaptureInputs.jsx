@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { Camera, CheckCircle2, Upload, X } from "lucide-react";
+import { Camera, Check, CheckCircle2, Redo2, Upload, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
@@ -163,6 +163,7 @@ export function SignatureInput({ question, value, onChange, disabled = false, id
           Signature saved
         </p>
         <Button type="button" variant="outline" surface="secondary" disabled={disabled} onClick={redo}>
+          <Redo2 size={ICON_SIZE.sm} aria-hidden="true" />
           Redo
         </Button>
       </div>
@@ -189,9 +190,11 @@ export function SignatureInput({ question, value, onChange, disabled = false, id
       <p className="text-sm text-primary">Draw with a finger or mouse.</p>
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" variant="outline" surface="secondary" disabled={disabled || busy || !hasInk} onClick={clear}>
+          <X size={ICON_SIZE.sm} aria-hidden="true" />
           Clear
         </Button>
         <Button type="button" variant="primary" surface="secondary" disabled={disabled || busy || !hasInk} onClick={confirm}>
+          <Check size={ICON_SIZE.sm} aria-hidden="true" />
           {busy ? "Saving…" : "Use this signature"}
         </Button>
       </div>

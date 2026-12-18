@@ -656,7 +656,7 @@ func TestPurgeLunaStorageNowRefusesTheCurrentIdentityOfALinkedLuna(t *testing.T)
 	insertStorageAccount(t, db, "acct_else")
 	packA, packB := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	for _, q := range []string{
-		`INSERT INTO devices (id, code_hash, state, account_id, name, created_at) VALUES ('dev_1', 'hash_1', 'bound', 'acct_guard', 'Living room drive', 1)`,
+		`INSERT INTO devices (id, device_token_hash, state, account_id, name, created_at) VALUES ('dev_1', 'hash_1', 'bound', 'acct_guard', 'Living room drive', 1)`,
 		`INSERT INTO luna_ids (account_id, luna_id, device_id, created_at) VALUES ('acct_guard', 'luna-a', 'dev_1', 1)`,
 		`INSERT INTO storage_packs (account_id, luna_id, id, size, created_at) VALUES ('acct_guard', 'luna-a', '` + packA + `', 4, 1)`,
 	} {

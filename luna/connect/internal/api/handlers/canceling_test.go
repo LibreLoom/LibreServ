@@ -20,9 +20,7 @@ import (
 func cancelingAccount(t *testing.T, d Deps, email, sub string) string {
 	t.Helper()
 	id := checkoutAccount(t, d, email)
-	if _, err := d.DB.Exec(`UPDATE accounts SET has_card = 0, billing_status = 'canceling', stripe_subscription_id = ? WHERE id = ?`, sub, id); err != nil {
-		t.Fatal(err)
-	}
+	updateTestEntryBilling(t, d, id, "has_card = 0, billing_status = 'canceling', stripe_subscription_id = ?", sub)
 	return id
 }
 
@@ -43,9 +41,7 @@ func sendWebhook(t *testing.T, d Deps, payload string) {
 
 func accountBilling(t *testing.T, d Deps, id string) (has int, status, sub string, purge int64) {
 	t.Helper()
-	_ = d.DB.QueryRow(`SELECT has_card, billing_status, COALESCE(stripe_subscription_id, ''), COALESCE(backup_purge_after, 0) FROM accounts WHERE id = ?`, id).
-		Scan(&has, &status, &sub, &purge)
-	return
+	return testEntryBilling(t, d, id)
 }
 
 func TestCancelingIgnoresTheUpdateThatSchedulesTheEnd(t *testing.T) {
@@ -74,14 +70,14 @@ func TestCancelingEndsCleanlyAndClearsBilledUsage(t *testing.T) {
 	d := testDeps(t)
 	id := cancelingAccount(t, d, "end@b.co", "sub_c4")
 	period := billing.PeriodKeyUTC(time.Now())
-	_, _ = d.DB.Exec(`INSERT INTO billing_storage_samples (account_id, period_ym, sampled_at, stored_bytes) VALUES (?, ?, ?, ?)`, id, period, time.Now().Unix()-3600, int64(2_000_000_000_000))
-	_, _ = d.DB.Exec(`INSERT INTO billing_period_egress (account_id, period_ym, egress_bytes) VALUES (?, ?, ?)`, id, period, int64(5_000_000_000))
+	_, _ = d.DB.Exec(`INSERT INTO billing_storage_samples (entry_id, period_ym, sampled_at, stored_bytes) VALUES (?, ?, ?, ?)`, testEntryIDForAccount(t, d, id), period, time.Now().Unix()-3600, int64(2_000_000_000_000))
+	_, _ = d.DB.Exec(`INSERT INTO billing_period_egress (entry_id, period_ym, egress_bytes) VALUES (?, ?, ?)`, testEntryIDForAccount(t, d, id), period, int64(5_000_000_000))
 	sendWebhook(t, d, `{"id":"evt_c4","object":"event","type":"customer.subscription.deleted","data":{"object":{"id":"sub_c4","object":"subscription","status":"canceled"}}}`)
 	has, status, sub, purge := accountBilling(t, d, id)
 	if has != 0 || status != "canceled" || sub != "" || purge != 0 {
 		t.Fatalf("after the scheduled end: has=%d status=%s sub=%q purge=%d", has, status, sub, purge)
 	}
-	if avg, egress := billing.AccountPeriodUsage(d.DB, id); avg != 0 || egress != 0 {
+	if avg, egress := billing.EntryPeriodUsage(d.DB, testEntryIDForAccount(t, d, id)); avg != 0 || egress != 0 {
 		t.Fatalf("billed usage must be cleared so a new subscription this month starts at zero: avg=%d egress=%d", avg, egress)
 	}
 }
@@ -89,7 +85,7 @@ func TestCancelingEndsCleanlyAndClearsBilledUsage(t *testing.T) {
 func TestLinkCancelStillStartsTheCountdown(t *testing.T) {
 	d := testDeps(t)
 	id := checkoutAccount(t, d, "link@b.co")
-	_, _ = d.DB.Exec(`UPDATE accounts SET has_card = 1, billing_status = 'active', stripe_subscription_id = 'sub_c5' WHERE id = ?`, id)
+	updateTestEntryBilling(t, d, id, "has_card = 1, billing_status = 'active', stripe_subscription_id = 'sub_c5'")
 	sendWebhook(t, d, `{"id":"evt_c5","object":"event","type":"customer.subscription.deleted","data":{"object":{"id":"sub_c5","object":"subscription","status":"canceled"}}}`)
 	if _, status, sub, purge := accountBilling(t, d, id); status != "canceled" || sub != "" || purge == 0 {
 		t.Fatalf("a cancel we didn't start (link.com) keeps the 30-day countdown: status=%s sub=%q purge=%d", status, sub, purge)
@@ -100,7 +96,7 @@ func TestNoNewSubscriptionWhilePaymentIsBeingTurnedOff(t *testing.T) {
 	devStripe(t)
 	d := testDeps(t)
 	id := cancelingAccount(t, d, "wait@b.co", "sub_c6")
-	acct := Account{ID: id, Email: "wait@b.co", BillingStatus: "canceling", StripeSub: "sub_c6"}
+	acct := Account{ID: id, Email: "wait@b.co"}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/billing/checkout", strings.NewReader(`{"kind":"backup","return_to":"backups"}`))
 	req = req.WithContext(WithAccount(req.Context(), acct))
 	rec := httptest.NewRecorder()

@@ -1,7 +1,7 @@
 import { memo, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { HardDrive } from "lucide-react";
+import { ArrowRight, HardDrive, RefreshCw } from "lucide-react";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import Page from "@libreloom/ui/components/ui/Page.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
@@ -37,6 +37,7 @@ import DevicesCard from "../components/dashboard/DevicesCard.jsx";
 import NewDriveCard from "../components/dashboard/NewDriveCard.jsx";
 import SharedAlbumsCard from "../components/dashboard/SharedAlbumsCard.jsx";
 import BackupsLine from "../components/dashboard/BackupsLine.jsx";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const ProtectSheet = lazyWithPreload(() => import("../components/files/ProtectSheet.jsx"));
 const RecoveryPhraseCheck = lazyWithPreload(() => import("../components/cloud/RecoveryPhraseCheck.jsx"));
@@ -78,13 +79,35 @@ export default function DashboardPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
 
-  const { items, drives, initialLoading, driveList: adopted, pluggedIn, systemChecks: systemHealth, rows, phrase } = useNeedsYou();
+  const connect = useConnectStatus();
+  // A Luna that Connect managed, that still holds its device token, and that Connect no longer
+  // links: cloud backups are paused. Wait for the answer, so a slow or failed read never claims
+  // it. A pairing window and a healthy link have their own state.
+  const connectLink = useMemo(
+    () =>
+      connect.isLoading || connect.isError
+        ? null
+        : {
+            managed: connect.connectManaged,
+            device_token_set: connect.deviceTokenSet,
+            connect_active: connect.connectActive,
+            state: connect.connectState,
+          },
+    [
+      connect.isLoading,
+      connect.isError,
+      connect.connectManaged,
+      connect.deviceTokenSet,
+      connect.connectActive,
+      connect.connectState,
+    ],
+  );
+  const { items, drives, initialLoading, driveList: adopted, pluggedIn, systemChecks: systemHealth, rows, phrase } = useNeedsYou(connectLink);
   // The same queries the two header pills read, so nothing is fetched twice. Both stay off for
   // Members. The page reads them to know whether any pill will draw: the header turns an empty
   // right-hand slot into a blank card when it splits on a phone.
   const updates = useSoftwareUpdates();
   const access = useQuery(myAccessQuery(!isAdmin));
-  const connect = useConnectStatus();
   const notices = useQuery(noticesQuery);
 
   // Backup row that opened its protect sheet, and whether the recovery phrase check is open.
@@ -183,18 +206,6 @@ export default function DashboardPage() {
     grants.length === 0 &&
     albumsShared.length === 0;
 
-  // A Luna that Connect managed, that still holds its device token, and that Connect no longer
-  // links: cloud backups are paused. Wait for the answer, so a slow or failed read never flashes
-  // the notice at someone who never linked. A pairing window and a healthy link have their own
-  // state, and saying "Link it again" there would be wrong.
-  const showConnectPaused =
-    !connect.isLoading &&
-    !connect.isError &&
-    connect.connectManaged === true &&
-    connect.deviceTokenSet === true &&
-    connect.connectActive === false &&
-    (connect.connectState === "unbound" || connect.connectState === "revoked");
-
   // What the right-hand column holds. Its heading is always there when the column is: an Admin
   // with no drives and nothing new plugged in gets no column at all (the Needs you "No drives yet" row covers it).
   const hasRecents = recentItems.length > 0;
@@ -251,16 +262,6 @@ export default function DashboardPage() {
     >
       {ready && (
       <div className={cn("flex flex-col gap-8", lateClass)}>
-        {showConnectPaused && (
-          <div className={cn("px-8", lateClass)}>
-            <PageNotice>
-              {isAdmin
-                ? "Cloud backups are paused because this Luna is not connected to Luna Connect. Reconnect or remove this Luna on the Luna Connect website."
-                : "Cloud backups are paused because this Luna is not connected to Luna Connect. An Admin can reconnect or remove this Luna on the Luna Connect website."}
-            </PageNotice>
-          </div>
-        )}
-
         {items.length > 0 && (
           <div className={cn("px-8", lateClass)}>
             <NeedsYouCard items={items} onAction={handleAction} />
@@ -311,6 +312,7 @@ export default function DashboardPage() {
                         loading={drives.isFetching}
                         onClick={() => drives.refetch()}
                       >
+                        <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                         Try again
                       </Button>
                     </div>
@@ -338,7 +340,7 @@ export default function DashboardPage() {
                 {memberHasGrants && firstReadyIndex === -1 && (
                   <Card className={lateClass}>
                     <Button size="sm" variant="outline" asChild>
-                      <Link to="/shared">See all shared items</Link>
+                      <Link to="/shared">See all shared items <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /></Link>
                     </Button>
                   </Card>
                 )}
@@ -376,7 +378,7 @@ export default function DashboardPage() {
               addToast(PHRASE_CHECKED_TOAST);
               closeCheck();
             }}
-            onLost={() => navigate("/settings#cloud_backup")}
+            onLost={() => navigate("/settings#luna_connect")}
             onClose={closeCheck}
           />
         )}

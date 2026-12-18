@@ -3,17 +3,17 @@
 // so changing a folder or a switch is one small write, not a second wizard.
 import { useCallback, useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { ChevronLeft } from "lucide-react";
+import { ChevronLeft, Eraser, LogIn, Pause, RefreshCw, Save, ShieldOff, Wifi, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
+import Card from "@libreloom/ui/components/cards/Card.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
-import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
@@ -21,6 +21,7 @@ import { apiErrorMessage } from "../../../lib/api.js";
 import { checkAddress, putSettings, setCredentials, stopSyncing as stopSync } from "./api.js";
 import { invalidateAll, useCompact, useSettings, useStorage } from "./queries.js";
 import { formatAgo, formatBytes } from "./format.js";
+import InsetRow from "./InsetRow.jsx";
 import FoldersStep from "./steps/FoldersStep.jsx";
 import ScheduleStep from "./steps/ScheduleStep.jsx";
 import SearchStep from "./steps/SearchStep.jsx";
@@ -149,6 +150,7 @@ export default function SettingsView({ file, canWrite, onBack, goTo, status }) {
               storageQuery.refetch();
             }}
           >
+            <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Retry
           </Button>
         </PageNotice>
@@ -292,9 +294,11 @@ function SettingsBody({
   const needsSignIn = status?.state === "reconnect";
   const needsAttention =
     !needsSignIn && status?.state !== "paused" && Boolean(status?.problem?.code);
-  const signInAction = SIGNIN_ACTIONS[status?.signin] || SIGNIN_ACTIONS.app_password;
+  const signInAction = needsSignIn
+    ? "Sign in again"
+    : SIGNIN_ACTIONS[status?.signin] || SIGNIN_ACTIONS.app_password;
 
-  const stepCtx = { file, canWrite, mode: SETTINGS_MODE };
+  const stepCtx = { file, canWrite, mode: SETTINGS_MODE, needsSignIn };
   const forgetCertificate = Boolean(
     status?.cert_fingerprint && connectionDraft?.trust_fingerprint === "",
   );
@@ -425,61 +429,78 @@ function SettingsBody({
       <div className="grid gap-3 lg:grid-cols-2">
         <div className="flex min-w-0 flex-col gap-3">
           <SettingsCard title="Account" index={0}>
-            <SettingsRow label={status?.address || "This backup"}>
-              <Pill
-                variant={
-                  needsSignIn
-                    ? "error"
-                    : status?.state === "paused"
-                      ? "muted"
-                      : needsAttention
+            <div className="space-y-3">
+              <Card surface="primary" padding={false}>
+                <InsetRow label={status?.address || "This backup"}>
+                  <Pill
+                    variant={
+                      needsSignIn
                         ? "warning"
-                        : "success"
-                }
-              >
-                {needsSignIn
-                  ? "Needs sign-in"
-                  : status?.state === "paused"
-                    ? "Paused"
-                    : needsAttention
-                      ? "Needs attention"
-                      : "Connected"}
-              </Pill>
-            </SettingsRow>
-            {needsAttention && status?.problem?.message ? (
-              <SettingsRow label="Problem">{status.problem.message}</SettingsRow>
-            ) : null}
-            <SettingsRow label="Provider">{status?.provider_name || "Unknown"}</SettingsRow>
-            {status?.provider === "generic" && status?.host ? (
-              <SettingsRow label="Server">
-                <InfoHint
-                  content={`${status.host}${status.port ? `:${status.port}` : ""}`}
-                  label="Server address"
-                />
-              </SettingsRow>
-            ) : null}
-            <SettingsRow label="Sign-in">
-              {SIGNIN_LABELS[status?.signin] || SIGNIN_LABELS.app_password}
-            </SettingsRow>
-            {isGmail && (
-              <div className="px-4 pb-3 text-sm">
-                Google can stop allowing app passwords. If it does, Luna asks you to sign in
-                another way.
-              </div>
-            )}
-            <SettingsRow label="Last successful check">
-              {status?.last_sync_at ? formatAgo(status.last_sync_at) : "Not yet"}
-            </SettingsRow>
-            {canWrite && (
-              <div className="flex flex-wrap gap-2 px-4 py-3">
-                <Button variant="outline" size="sm" onClick={() => openConnection(true)}>
-                  Test connection
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => openConnection(false)}>
-                  {signInAction}
-                </Button>
-              </div>
-            )}
+                        : status?.state === "paused"
+                          ? "muted"
+                          : needsAttention
+                            ? "warning"
+                            : "success"
+                    }
+                  >
+                    {needsSignIn
+                      ? "Needs sign-in"
+                      : status?.state === "paused"
+                        ? "Paused"
+                        : needsAttention
+                          ? "Needs attention"
+                          : "Connected"}
+                  </Pill>
+                </InsetRow>
+                {needsAttention && status?.problem?.message ? (
+                  <InsetRow label="Problem">{status.problem.message}</InsetRow>
+                ) : null}
+                <InsetRow label="Provider">{status?.provider_name || "Unknown"}</InsetRow>
+                {status?.provider === "generic" && status?.host ? (
+                  <InsetRow label="Server">
+                    <InfoHint
+                      surface="primary"
+                      content={`${status.host}${status.port ? `:${status.port}` : ""}`}
+                      label="Server address"
+                    />
+                  </InsetRow>
+                ) : null}
+                <InsetRow label="Sign-in">
+                  {SIGNIN_LABELS[status?.signin] || SIGNIN_LABELS.app_password}
+                </InsetRow>
+                <InsetRow label="Last successful check" hideDivider={!canWrite}>
+                  {status?.last_sync_at ? formatAgo(status.last_sync_at) : "Not yet"}
+                </InsetRow>
+                {canWrite && (
+                  <div className="flex flex-wrap justify-end gap-2 px-4 py-3">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      surface="primary"
+                      onClick={() => openConnection(true)}
+                    >
+                      <Wifi size={ICON_SIZE.sm} aria-hidden="true" />
+                      Test connection
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      surface="primary"
+                      onClick={() => openConnection(false)}
+                    >
+                      <LogIn size={ICON_SIZE.sm} aria-hidden="true" />
+                      {signInAction}
+                    </Button>
+                  </div>
+                )}
+              </Card>
+              {isGmail && (
+                <p className="text-sm">
+                  Google can stop allowing app passwords. If it does, Luna asks you to sign in
+                  another way.
+                </p>
+              )}
+            </div>
           </SettingsCard>
 
           <SettingsCard title="Folders" index={1}>
@@ -497,49 +518,57 @@ function SettingsBody({
           </SettingsCard>
 
           <SettingsCard title="Backup file" index={4}>
-            <SettingsRow label="Size">{formatBytes(storage?.file_bytes)}</SettingsRow>
-            <SettingsRow label="Messages">
-              {(Number(counts.messages) || 0).toLocaleString()}
-            </SettingsRow>
-            <SettingsRow label="Attachments">
-              {(Number(counts.attachments) || 0).toLocaleString()}
-            </SettingsRow>
-            <SettingsRow label="Moved or deleted">
-              {typeof goTo === "function" ? (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => goTo("left")}
-                >
-                  {leftCount.toLocaleString()}
-                </Button>
-              ) : (
-                leftCount.toLocaleString()
-              )}
-            </SettingsRow>
-            {skippedCount > 0 ? (
-              <SettingsRow label="Too large to back up">
-                <span className="flex items-center gap-2">
-                  <span>{skippedCount.toLocaleString()}</span>
-                  <InfoHint content="Luna skips single messages over 64 MB. They are still in your email account." />
-                </span>
-              </SettingsRow>
-            ) : null}
-            <SettingsRow label="Deleted, not yet freed" hideDivider>
-              <span className="flex items-center gap-3">
-                <span>{formatBytes(reclaimable)}</span>
-                {canWrite && reclaimable > 0 && (
+            <Card surface="primary" padding={false}>
+              <InsetRow label="Size">{formatBytes(storage?.file_bytes)}</InsetRow>
+              <InsetRow label="Messages">
+                {(Number(counts.messages) || 0).toLocaleString()}
+              </InsetRow>
+              <InsetRow label="Attachments">
+                {(Number(counts.attachments) || 0).toLocaleString()}
+              </InsetRow>
+              <InsetRow label="Moved or deleted">
+                {typeof goTo === "function" ? (
                   <Button
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
-                    loading={compact.isPending}
-                    onClick={freeUp}
+                    surface="primary"
+                    onClick={() => goTo("left")}
                   >
-                    Free up space
+                    {leftCount.toLocaleString()}
                   </Button>
+                ) : (
+                  leftCount.toLocaleString()
                 )}
-              </span>
-            </SettingsRow>
+              </InsetRow>
+              {skippedCount > 0 ? (
+                <InsetRow label="Too large to back up">
+                  <span className="flex items-center gap-2">
+                    <span>{skippedCount.toLocaleString()}</span>
+                    <InfoHint
+                      surface="primary"
+                      content="Luna skips single messages over 64 MB. They are still in your email account."
+                    />
+                  </span>
+                </InsetRow>
+              ) : null}
+              <InsetRow label="Deleted, not yet freed" hideDivider>
+                <span className="flex items-center gap-3">
+                  <span>{formatBytes(reclaimable)}</span>
+                  {canWrite && reclaimable > 0 && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      surface="primary"
+                      loading={compact.isPending}
+                      onClick={freeUp}
+                    >
+                      <Eraser size={ICON_SIZE.sm} aria-hidden="true" />
+                      Free up space
+                    </Button>
+                  )}
+                </span>
+              </InsetRow>
+            </Card>
           </SettingsCard>
 
           <SettingsCard title="Stop syncing" index={5}>
@@ -550,6 +579,7 @@ function SettingsBody({
               </p>
               {canWrite && (
                 <Button variant="accent" size="sm" onClick={() => setStopOpen(true)}>
+                  <Pause size={ICON_SIZE.sm} aria-hidden="true" />
                   Stop syncing
                 </Button>
               )}
@@ -567,12 +597,14 @@ function SettingsBody({
           connectionTestOnly ? (
             <div className="flex justify-end">
               <Button variant="outline" onClick={closeConnection}>
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
                 Close
               </Button>
             </div>
           ) : (
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={closeConnection} disabled={savingConnection}>
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
                 Cancel
               </Button>
               <Button
@@ -580,6 +612,7 @@ function SettingsBody({
                 loading={savingConnection}
                 disabled={!connectionReady && !forgetCertificate}
               >
+                <Save size={ICON_SIZE.sm} aria-hidden="true" />
                 Save
               </Button>
             </div>
@@ -615,6 +648,7 @@ function SettingsBody({
                     setConnectionDraft((current) => ({ ...current, trust_fingerprint: "" }))
                   }
                 >
+                  <ShieldOff size={ICON_SIZE.sm} aria-hidden="true" />
                   Forget certificate
                 </Button>
               </div>

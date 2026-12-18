@@ -927,6 +927,10 @@ fn is_noselect(folder: &Folder) -> bool {
 
 /// Whether a failure means the sign-in itself is gone. Those set the file to
 /// `reconnect` so the scheduler stops trying and the person is asked in the UI.
+///
+/// [`MailbakError::ServerBusy`] is deliberately absent: the server refused the
+/// attempt without judging the password, so the run is retried on its normal
+/// window instead of waiting for a person.
 fn is_credential_error(err: &MailbakError) -> bool {
     matches!(
         err,
@@ -940,20 +944,22 @@ fn is_credential_error(err: &MailbakError) -> bool {
 
 /// Record the run's failure in the file and return what the caller records.
 ///
-/// A credential-class failure is stored as `needs_reconnect` whatever its
-/// specific cause: that is the code the state machine reads, and the cause is
-/// in the log for whoever looks. Everything else keeps its own contract code
-/// and plain sentence.
+/// A credential-class failure is stored under the `needs_reconnect` code,
+/// which is what moves the state machine to reconnect, but its own sentence
+/// stays in the file, so the problem shows why the card appeared (a refusal, a
+/// revoked Microsoft token, or a missing saved sign-in). Everything else keeps
+/// its own contract code and plain sentence.
 fn report(store: &mut Store, err: MailbakError) -> MailbakError {
-    let reported = if is_credential_error(&err) {
+    let (code, message, reported) = if is_credential_error(&err) {
         warn!(code = err.code(), error = %err, "email backup needs to sign in again");
-        MailbakError::NeedsReconnect
+        let reported = MailbakError::NeedsReconnect;
+        (reported.code(), err.message(), reported)
     } else {
-        err
+        (err.code(), err.message(), err)
     };
     // An unfinished file is not a problem to show: the wizard is still open.
     if !matches!(reported, MailbakError::NotSetUp)
-        && let Err(save) = store.set_problem(reported.code(), &reported.message())
+        && let Err(save) = store.set_problem(code, &message)
     {
         warn!(error = %save, "could not record the email backup problem");
     }
@@ -1508,8 +1514,44 @@ mod tests {
         drop(server);
 
         let store = Store::open_readonly(&path).unwrap();
-        assert_eq!(store.problem().unwrap().unwrap().code, "needs_reconnect");
+        let problem = store.problem().unwrap().unwrap();
+        assert_eq!(problem.code, "needs_reconnect");
+        // The file keeps the provider's reason, not just the generic state
+        // sentence, so the problem can say why the sign-in card appeared.
+        assert_eq!(problem.message, MailbakError::AppPasswordsOff.message());
         assert_eq!(store.state().unwrap(), "reconnect");
+        assert_eq!(store.counts().unwrap().messages, 0);
+    }
+
+    #[test]
+    fn a_rate_limited_sign_in_is_retried_without_asking_the_person() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = prepare_file(dir.path(), &["INBOX"]);
+        save_credential(dir.path());
+
+        let server = FakeServer::start(|socket| {
+            reply(socket, "* OK ready\r\n");
+            assert_eq!(read_command(socket), format!("a1 LOGIN {OWNER} secret"));
+            reply(
+                socket,
+                "a1 NO [AUTHENTICATIONFAILED] Too many simultaneous connections. (Failure)\r\n",
+            );
+        });
+
+        let err = sync_file_with(&context(dir.path()), &path, |_, _, _| {
+            open_scripted(&server)
+        })
+        .unwrap_err();
+        assert_eq!(err, MailbakError::ServerBusy);
+        drop(server);
+
+        let store = Store::open_readonly(&path).unwrap();
+        let problem = store.problem().unwrap().unwrap();
+        assert_eq!(problem.code, "server_busy");
+        assert_eq!(problem.message, MailbakError::ServerBusy.message());
+        // The backup stays ready, so the scheduler retries on its own; the
+        // saved password is never thrown away and nobody is asked for it.
+        assert_eq!(store.state().unwrap(), "ready");
         assert_eq!(store.counts().unwrap().messages, 0);
     }
 

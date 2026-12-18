@@ -4,9 +4,11 @@ import { useMutation } from "@tanstack/react-query";
 import { RotateCcw } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
 import { postJson, apiErrorMessage } from "../../../lib/api";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
  * Admin-only: wipe accounts, shares and settings and start setup over.
@@ -47,6 +49,7 @@ export default function ResetLunaCard({ index = 0 }) {
         stack
       >
         <Button variant="accent" onClick={() => setOpen(true)}>
+          <RotateCcw size={ICON_SIZE.sm} aria-hidden="true" />
           Reset this Luna
         </Button>
       </SettingsRow>
@@ -57,28 +60,25 @@ export default function ResetLunaCard({ index = 0 }) {
         variant="danger"
         icon={RotateCcw}
         title="Reset this Luna?"
-        message="Everyone is signed out and backups stop. Files on your drives are not deleted, and cloud backups are left alone."
+        message="Everyone is signed out and backups stop. This Luna stays linked to Luna Connect and keeps its device token; unlink it on the Luna Connect website. Files on your drives are not deleted, and cloud backups are left alone."
         confirmLabel="Reset this Luna"
         loading={reset.isPending}
         disabledConfirm={!password.trim()}
         error={error}
         initialFocusRef={passwordRef}
       >
-        <label className="block text-sm" htmlFor="reset-luna-password">
-          <span className="block translate-x-5">Type your password to confirm</span>
-        </label>
+        <FieldLabel htmlFor="reset-luna-password" surface="secondary">
+          Type your password to confirm
+        </FieldLabel>
         <input
           id="reset-luna-password"
           type="password"
           autoComplete="current-password"
-          className="mt-2 w-full rounded-pill surface-primary border-2 border-secondary/30 px-4 py-2 text-sm outline-none focus:border-accent"
+          className="w-full rounded-pill surface-primary border-2 border-secondary/30 px-5 py-2 text-sm outline-none focus:border-accent"
           value={password}
           ref={passwordRef}
           onChange={(e) => setPassword(e.target.value)}
         />
-        <p className="mt-3 text-sm text-primary">
-          If this Luna is linked, you can disconnect it on the Luna Connect website.
-        </p>
       </ConfirmModal>
     </SettingsCard>
   );

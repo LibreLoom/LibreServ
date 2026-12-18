@@ -52,7 +52,7 @@ describe("ScheduleStep", () => {
     const { onChange, onValid } = renderStep();
 
     expect(screen.getByText(/The first backup of a large mailbox can take hours\./)).toBeTruthy();
-    fireEvent.click(screen.getByRole("radio", { name: "Day" }));
+    fireEvent.click(screen.getByRole("radio", { name: "day" }));
 
     expect(onChange).toHaveBeenCalledWith({ schedule: "1d" });
     await waitFor(() => expect(onValid).toHaveBeenCalledWith(true));
@@ -70,6 +70,11 @@ describe("ScheduleStep", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Sync" }));
     await waitFor(() => expect(mocks.syncNow).toHaveBeenCalledWith(file));
+  });
+
+  it("disables Sync until the backup signs in again", () => {
+    renderStep({ ctx: { mode: "settings", needsSignIn: true } });
+    expect(screen.getByRole("button", { name: "Sync" })).toBeDisabled();
   });
 
   it("hides the sync button from people with Read", () => {

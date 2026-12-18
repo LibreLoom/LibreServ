@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { CheckCircle2 } from "lucide-react";
+import { CheckCircle2, CreditCard } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const STRIPE_SRC = "https://js.stripe.com/v3";
 const LOAD_ERROR = "Luna could not load the payment form. Check your connection and try again.";
@@ -250,6 +251,7 @@ export default function PaymentInput({
               onClick={pay}
               disabled={disabled || phase === "paying"}
             >
+              <CreditCard size={ICON_SIZE.sm} aria-hidden="true" />
               Pay now
             </Button>
           </div>
@@ -262,6 +264,7 @@ export default function PaymentInput({
             onClick={start}
             disabled={disabled || phase === "loading"}
           >
+            <CreditCard size={ICON_SIZE.sm} aria-hidden="true" />
             {serverLabel || amountLabel ? `Pay ${serverLabel || amountLabel}` : "Pay"}
           </Button>
         </div>

@@ -34,6 +34,12 @@ pub enum MailbakError {
         fingerprint: String,
         can_trust: bool,
     },
+    /// The server is reachable but says it cannot take a sign-in right now:
+    /// too many attempts or connections, or its own temporary trouble. The
+    /// credentials may be perfectly good, so the run is retried instead of
+    /// stopping and asking the person for the password again.
+    #[error("The mail server is not accepting sign-ins right now. Try again in a few minutes.")]
+    ServerBusy,
     /// The server said NO to LOGIN.
     #[error(
         "The server said no. Check the password, and that it is an app password, not your usual one."
@@ -50,6 +56,12 @@ pub enum MailbakError {
     /// The Microsoft token was revoked, expired, or never approved.
     #[error("Microsoft did not approve the sign-in. Go back and try a new code.")]
     TokenExpired,
+    /// The Microsoft account that approved the code is not the one the setup
+    /// is for, so the mail server refuses its token.
+    #[error(
+        "You signed in as {signed_in}, but this backup is for {address}. Sign in with {address}, or change the address to {signed_in}."
+    )]
+    MicrosoftAccountMismatch { signed_in: String, address: String },
     /// A route that needs a finished setup was called before it finished.
     #[error("Finish setting up this backup first.")]
     NotSetUp,
@@ -85,10 +97,12 @@ impl MailbakError {
             Self::ProviderUnsupported => "provider_unsupported",
             Self::CannotReachServer { .. } => "cannot_reach_server",
             Self::CertificateNotTrusted { .. } => "certificate_not_trusted",
+            Self::ServerBusy => "server_busy",
             Self::SignInRefused => "sign_in_refused",
             Self::AppPasswordsOff => "app_passwords_off",
             Self::YahooUseAppPassword => "yahoo_use_app_password",
             Self::TokenExpired => "token_expired",
+            Self::MicrosoftAccountMismatch { .. } => "microsoft_account_mismatch",
             Self::NotSetUp => "not_set_up",
             Self::NeedsReconnect => "needs_reconnect",
             Self::Busy => "busy",
@@ -103,9 +117,11 @@ impl MailbakError {
             Self::NoMailServers { .. } | Self::ProviderUnsupported => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
+            Self::MicrosoftAccountMismatch { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             Self::CannotReachServer { .. } | Self::CertificateNotTrusted { .. } => {
                 StatusCode::BAD_GATEWAY
             }
+            Self::ServerBusy => StatusCode::SERVICE_UNAVAILABLE,
             Self::SignInRefused
             | Self::AppPasswordsOff
             | Self::YahooUseAppPassword
@@ -163,7 +179,7 @@ mod tests {
     use super::*;
 
     /// Every variant, with the code and status from the contract.
-    fn samples() -> [(MailbakError, &'static str, u16); 15] {
+    fn samples() -> [(MailbakError, &'static str, u16); 17] {
         [
             (
                 MailbakError::NoMailServers {
@@ -192,6 +208,7 @@ mod tests {
                 "certificate_not_trusted",
                 502,
             ),
+            (MailbakError::ServerBusy, "server_busy", 503),
             (MailbakError::SignInRefused, "sign_in_refused", 401),
             (MailbakError::AppPasswordsOff, "app_passwords_off", 401),
             (
@@ -200,6 +217,14 @@ mod tests {
                 401,
             ),
             (MailbakError::TokenExpired, "token_expired", 401),
+            (
+                MailbakError::MicrosoftAccountMismatch {
+                    signed_in: "other@outlook.example".into(),
+                    address: "maria@outlook.example".into(),
+                },
+                "microsoft_account_mismatch",
+                422,
+            ),
             (MailbakError::NotSetUp, "not_set_up", 409),
             (MailbakError::NeedsReconnect, "needs_reconnect", 409),
             (MailbakError::Busy, "busy", 409),
@@ -247,6 +272,18 @@ mod tests {
         assert_eq!(
             MailbakError::YahooUseAppPassword.message(),
             "Yahoo said no. Use an app password, not your usual one; Yahoo's help page shows how."
+        );
+    }
+
+    #[test]
+    fn the_account_mismatch_sentence_names_both_addresses() {
+        let mismatch = MailbakError::MicrosoftAccountMismatch {
+            signed_in: "other@outlook.example".into(),
+            address: "maria@outlook.example".into(),
+        };
+        assert_eq!(
+            mismatch.message(),
+            "You signed in as other@outlook.example, but this backup is for maria@outlook.example. Sign in with maria@outlook.example, or change the address to other@outlook.example."
         );
     }
 

@@ -1,7 +1,7 @@
 /* eslint-disable react-refresh/only-export-components */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { UNAUTHORIZED_EVENT, getJson, postJson } from "../lib/api";
+import { STARTUP_TIMEOUT_MS, UNAUTHORIZED_EVENT, getJson, postJson } from "../lib/api";
 
 const AuthContext = createContext(undefined);
 
@@ -47,15 +47,15 @@ export function AuthProvider({ children }) {
     let me = null;
     let meFailed = false;
     try {
-      me = await getJson("/api/v1/auth/me");
+      me = await getJson("/api/v1/auth/me", { timeoutMs: STARTUP_TIMEOUT_MS });
     } catch {
       meFailed = true;
     }
     let setupFailed = false;
     let statusFailed = false;
     const [setupState, authStatus] = await Promise.all([
-      getJson("/api/v1/setup").catch(() => { setupFailed = true; return null; }),
-      getJson("/api/v1/auth/status").catch(() => { statusFailed = true; return null; }),
+      getJson("/api/v1/setup", { timeoutMs: STARTUP_TIMEOUT_MS }).catch(() => { setupFailed = true; return null; }),
+      getJson("/api/v1/auth/status", { timeoutMs: STARTUP_TIMEOUT_MS }).catch(() => { statusFailed = true; return null; }),
     ]);
 
     // Luna unreachable: every request failed, which is what a restart after an

@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+pub mod addresses;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct InterfaceStatus {
     pub name: String,
@@ -346,3 +348,4 @@ mod tests {
 
 pub mod connect;
 pub mod dhcp;
+pub mod listen;

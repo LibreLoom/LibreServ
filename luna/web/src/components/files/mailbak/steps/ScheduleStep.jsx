@@ -7,15 +7,19 @@ import Card from "@libreloom/ui/components/cards/Card.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import Toggle from "@libreloom/ui/components/common/Toggle.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
+import { cn } from "@libreloom/ui/lib/utils.js";
 import { apiErrorMessage } from "../../../../lib/api.js";
 import { useSyncNow } from "../queries.js";
 import InsetRow from "../InsetRow.jsx";
+import { RefreshCw } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
+// The pill's shell says "Every", so each label finishes that sentence.
 const SCHEDULE_OPTIONS = [
   { value: "15m", label: "15 minutes" },
-  { value: "1h", label: "Hour" },
+  { value: "1h", label: "hour" },
   { value: "6h", label: "6 hours" },
-  { value: "1d", label: "Day" },
+  { value: "1d", label: "day" },
 ];
 
 /**
@@ -26,6 +30,7 @@ const SCHEDULE_OPTIONS = [
  *     file: { driveId: string, path: string },
  *     canWrite: boolean,
  *     mode: "wizard" | "settings",
+ *     needsSignIn?: boolean,
  *     onValid?: (ok: boolean) => void,
  *   },
  * }} props
@@ -48,17 +53,32 @@ export default function ScheduleStep({ value, onChange, ctx }) {
     onValid?.(true);
   }, [onValid]);
 
+  // One layered pill: the outer shell reads "Every", and the picker is inset
+  // inside it, so the four options read as the end of that sentence. The shell
+  // inverts against whatever it sits on, the way LayeredPill does, and the
+  // picker takes the shell as its backdrop.
+  const onSettings = ctx.mode === "settings";
+  const shellSurface = onSettings ? "secondary" : "primary";
   const control = (
-    <SegmentedControl
-      aria-label="How often Luna checks"
-      options={SCHEDULE_OPTIONS.map((option) => ({ ...option, disabled: !ctx.canWrite }))}
-      value={schedule}
-      onChange={(next) => {
-        if (!ctx.canWrite) return;
-        onChange({ schedule: next });
-      }}
-      surface={ctx.mode === "settings" ? "primary" : "default"}
-    />
+    <div
+      className={cn(
+        "inline-flex max-w-full items-center gap-1 rounded-pill p-1",
+        onSettings ? "surface-secondary" : "surface-primary",
+      )}
+    >
+      <span className="pl-3 pr-1 text-xs">Every</span>
+      <SegmentedControl
+        className="min-w-0"
+        aria-label="How often Luna checks"
+        options={SCHEDULE_OPTIONS.map((option) => ({ ...option, disabled: !ctx.canWrite }))}
+        value={schedule}
+        onChange={(next) => {
+          if (!ctx.canWrite) return;
+          onChange({ schedule: next });
+        }}
+        surface={shellSurface}
+      />
+    </div>
   );
 
   return (
@@ -99,8 +119,11 @@ export default function ScheduleStep({ value, onChange, ctx }) {
                   size="sm"
                   surface="primary"
                   loading={sync.isPending}
+                  disabled={Boolean(ctx.needsSignIn)}
+                  tooltip={ctx.needsSignIn ? "Sign in again to sync" : undefined}
                   onClick={() => sync.mutate()}
                 >
+                  <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                   Sync
                 </Button>
               )}
@@ -127,6 +150,7 @@ ScheduleStep.propTypes = {
     file: PropTypes.shape({ driveId: PropTypes.string, path: PropTypes.string }).isRequired,
     canWrite: PropTypes.bool,
     mode: PropTypes.oneOf(["wizard", "settings"]),
+    needsSignIn: PropTypes.bool,
     onValid: PropTypes.func,
   }).isRequired,
 };

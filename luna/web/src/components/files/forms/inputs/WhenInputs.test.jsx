@@ -4,7 +4,7 @@ import { DateAnswer, DateRangeAnswer, TimeAnswer } from "./WhenInputs.jsx";
 import { todayLocal } from "./whenDate.js";
 
 function onPage(node) {
-  return <div className="surface-primary p-4">{node}</div>;
+  return <div className="surface-secondary p-4">{node}</div>;
 }
 
 describe("todayLocal", () => {

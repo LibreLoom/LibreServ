@@ -61,7 +61,7 @@ export default function AboutCategory() {
           </div>
           <div className="mt-4 pt-4 border-t border-primary/10">
             <div className="flex items-center gap-2 text-sm">
-              <Heart size={ICON_SIZE.sm} className="text-error" aria-hidden="true" />
+              <Heart size={ICON_SIZE.sm} className="text-primary" aria-hidden="true" />
               <span>Made with love: for everyone, by everyone.</span>
             </div>
           </div>

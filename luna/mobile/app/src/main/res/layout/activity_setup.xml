@@ -66,30 +66,27 @@
                 android:textSize="14sp" />
 
             <com.google.android.material.button.MaterialButton
+                style="@style/Widget.Luna.Button"
                 android:id="@+id/driveContinue"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/continue_label" />
 
-            <TextView
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/skipMedia"
+                style="@style/Widget.Luna.Button.Outline"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:background="?attr/selectableItemBackground"
-                android:gravity="center"
-                android:text="@string/setup_skip_media"
-                android:textColor="@color/luna_ink"
-                android:textSize="15sp" />
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/setup_skip_media" />
 
-            <TextView
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/setupSignOut"
+                style="@style/Widget.Luna.Button.Outline"
                 android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:background="?attr/selectableItemBackground"
-                android:gravity="center_vertical"
-                android:text="@string/sign_out"
-                android:textColor="@color/luna_ink"
-                android:textSize="15sp" />
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/sign_out" />
         </LinearLayout>
     </ScrollView>
 
@@ -126,6 +123,7 @@
                 android:paddingBottom="4dp">
 
                 <LinearLayout
+                    android:id="@+id/permPhotosRow"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:gravity="center_vertical"
@@ -172,7 +170,9 @@
                         android:textSize="12sp" />
                 </LinearLayout>
 
-                <include layout="@layout/view_row_divider" />
+                <include
+                    android:id="@+id/permLocationDivider"
+                    layout="@layout/view_row_divider" />
 
                 <LinearLayout
                     android:id="@+id/permLocationRow"
@@ -232,20 +232,19 @@
                 android:textSize="14sp" />
 
             <com.google.android.material.button.MaterialButton
+                style="@style/Widget.Luna.Button"
                 android:id="@+id/grantButton"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/perm_continue" />
 
-            <TextView
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/skipMediaPerm"
+                style="@style/Widget.Luna.Button.Outline"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:background="?attr/selectableItemBackground"
-                android:gravity="center"
-                android:text="@string/setup_skip_media"
-                android:textColor="@color/luna_ink"
-                android:textSize="15sp" />
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/setup_skip_media" />
         </LinearLayout>
     </ScrollView>
 
@@ -306,163 +305,13 @@
                 android:orientation="vertical"
                 android:visibility="gone" />
 
-            <TextView
-                android:id="@+id/contactsNotNow"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:background="?attr/selectableItemBackground"
-                android:gravity="center"
-                android:text="@string/setup_not_now"
-                android:textColor="@color/luna_ink"
-                android:textSize="15sp" />
-        </LinearLayout>
-    </ScrollView>
-
-    <!-- Contacts backup folder -->
-    <ScrollView
-        android:id="@+id/contactsFolderStep"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:fillViewport="true"
-        android:visibility="gone">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:padding="24dp">
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:accessibilityHeading="true"
-                android:fontFamily="monospace"
-                android:paddingBottom="16dp"
-                android:text="@string/setup_where_to_save"
-                android:textColor="@color/luna_ink"
-                android:textSize="20sp" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:background="@drawable/luna_card"
-                android:orientation="vertical"
-                android:paddingTop="4dp"
-                android:paddingBottom="4dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:minHeight="56dp"
-                    android:orientation="horizontal"
-                    android:paddingStart="16dp"
-                    android:paddingEnd="16dp">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/drive_label"
-                        android:textColor="@color/luna_ink"
-                        android:textSize="16sp" />
-
-                    <TextView
-                        android:id="@+id/contactsSetupDrive"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:gravity="end"
-                        android:textColor="@color/luna_ink"
-                        android:textSize="15sp" />
-                </LinearLayout>
-
-                <include layout="@layout/view_row_divider" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:minHeight="56dp"
-                    android:orientation="horizontal"
-                    android:paddingStart="16dp"
-                    android:paddingEnd="16dp">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/folder_label"
-                        android:textColor="@color/luna_ink"
-                        android:textSize="16sp" />
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:gravity="end"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:id="@+id/contactsSetupFolder"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:ellipsize="end"
-                            android:gravity="end"
-                            android:maxLines="1"
-                            android:textColor="@color/luna_ink"
-                            android:textSize="15sp" />
-
-                        <TextView
-                            android:id="@+id/contactsSetupPrivacy"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_gravity="end"
-                            android:layout_marginTop="4dp"
-                            android:background="@drawable/luna_chip"
-                            android:paddingStart="10dp"
-                            android:paddingTop="2dp"
-                            android:paddingEnd="10dp"
-                            android:paddingBottom="2dp"
-                            android:text="@string/contacts_private"
-                            android:textColor="@color/luna_ink"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-                </LinearLayout>
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/contactsChange"
-                android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:background="?attr/selectableItemBackground"
-                android:gravity="center_vertical"
-                android:text="@string/setup_change"
-                android:textColor="@color/luna_ink"
-                android:textSize="15sp" />
-
-            <TextView
-                android:id="@+id/contactsFolderNote"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:paddingBottom="8dp"
-                android:text="@string/setup_private_folder_note"
-                android:textColor="@color/luna_ink"
-                android:textSize="14sp" />
-
-            <TextView
-                android:id="@+id/contactsFolderStatus"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:paddingTop="8dp"
-                android:paddingBottom="8dp"
-                android:textColor="@color/luna_ink"
-                android:textSize="14sp" />
-
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/contactsFolderContinue"
+                android:id="@+id/contactsNotNow"
+                style="@style/Widget.Luna.Button.Outline"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/continue_label" />
+                android:layout_marginTop="8dp"
+                android:text="@string/setup_not_now" />
         </LinearLayout>
     </ScrollView>
 
@@ -547,7 +396,7 @@
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/setupNotifyAllow"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        style="@style/Widget.Luna.Button"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
@@ -598,7 +447,7 @@
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/setupBackgroundAllow"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        style="@style/Widget.Luna.Button"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
@@ -616,21 +465,20 @@
                 android:textSize="14sp" />
 
             <com.google.android.material.button.MaterialButton
+                style="@style/Widget.Luna.Button"
                 android:id="@+id/thisPhoneContinue"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
                 android:text="@string/continue_label" />
 
-            <TextView
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/thisPhoneNotNow"
+                style="@style/Widget.Luna.Button.Outline"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:background="?attr/selectableItemBackground"
-                android:gravity="center"
-                android:text="@string/setup_not_now"
-                android:textColor="@color/luna_ink"
-                android:textSize="15sp" />
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/setup_not_now" />
         </LinearLayout>
     </ScrollView>
 </FrameLayout>

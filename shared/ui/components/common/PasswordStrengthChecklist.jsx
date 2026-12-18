@@ -74,7 +74,7 @@ export default function PasswordStrengthChecklist({
 
   return (
     <div
-      className={cn("m-late mt-1", className)}
+      className={cn("m-late mt-1 mb-3", className)}
       data-slot="password-strength-checklist"
       aria-live="polite"
     >

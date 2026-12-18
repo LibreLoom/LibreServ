@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { KeyRound, Trash2, Plus, Loader2 } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import CopyableValue from "@libreloom/ui/components/ui/CopyableValue.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import { useAuth } from "../../hooks/useAuth";
@@ -31,7 +30,6 @@ export default function ApiTokensCard() {
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState(null);
   const [newToken, setNewToken] = useState(null); // { token, id, name }
   const [revokingId, setRevokingId] = useState(null);
 
@@ -58,7 +56,6 @@ export default function ApiTokensCard() {
     const trimmed = name.trim();
     if (!trimmed) return;
     setCreating(true);
-    setCreateError(null);
     try {
       const res = await request("/api-tokens", {
         method: "POST",
@@ -79,7 +76,6 @@ export default function ApiTokensCard() {
       });
     } catch {
       const message = "We couldn't create that API token. Please try again.";
-      setCreateError(message);
       addToast({ type: "error", message });
     } finally {
       setCreating(false);
@@ -139,19 +135,16 @@ export default function ApiTokensCard() {
         )}
 
         <form onSubmit={handleCreate} className="flex items-center gap-2">
-          <ShakeTarget shake={createError}>
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => {
-                setName(e.target.value);
-                setCreateError(null);
-              }}
-              placeholder="Token name (e.g. Backup script)"
-              className="flex-1 px-4 py-2 border-2 border-secondary/30 rounded-large-element surface-secondary outline-none focus:border-accent"
-              disabled={creating}
-            />
-          </ShakeTarget>
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+            }}
+            placeholder="Token name (e.g. Backup script)"
+            className="flex-1 px-4 py-2 border-2 border-secondary/30 rounded-large-element surface-secondary outline-none focus:border-accent"
+            disabled={creating}
+          />
           <Button type="submit" disabled={creating || !name.trim()}>
             {creating ? <Loader2 size={ICON_SIZE.md} className="animate-spin" /> : <Plus size={ICON_SIZE.md} />}
             Create

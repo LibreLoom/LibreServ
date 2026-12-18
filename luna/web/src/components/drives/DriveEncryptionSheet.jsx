@@ -14,6 +14,8 @@ import NewPasswordFields from "./NewPasswordFields.jsx";
 import UnlockPrompt from "./UnlockPrompt.jsx";
 import { apiErrorMessage, getJson, postJson } from "../../lib/api.js";
 import { newPasswordProblem } from "../../lib/driveCrypt.js";
+import { ArrowLeft, ArrowRight, Eraser, KeyRound, Lock, LockOpen } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const NO_RECOVERY = "There is no way to get this password back. If you forget it, the files on this drive are lost.";
 
@@ -147,8 +149,8 @@ function SheetBody({ drive, close, onProtect, onRemove }) {
         <Callout tone="warning">{NO_RECOVERY}</Callout>
         <NewPasswordFields idPrefix={`protect-${drive.id}`} password={password} again={again} onPassword={(v) => { setPassword(v); setMismatch(""); }} onAgain={(v) => { setAgain(v); setMismatch(""); }} error={mismatch} />
         <div className="flex flex-wrap gap-3">
-          <Button type="submit">Continue</Button>
-          <Button variant="outline" onClick={goHome}>Back</Button>
+          <Button type="submit">Continue <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /></Button>
+          <Button variant="outline" onClick={goHome}><ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" /> Back</Button>
         </div>
       </form>
     );
@@ -172,8 +174,8 @@ function SheetBody({ drive, close, onProtect, onRemove }) {
         <Callout tone="warning">{NO_RECOVERY}</Callout>
         {error && <InlineError>{error}</InlineError>}
         <div className="flex flex-wrap gap-3">
-          <Button type="submit" loading={change.isPending}>Change password</Button>
-          <Button variant="outline" onClick={goHome}>Back</Button>
+          <Button type="submit" loading={change.isPending}><KeyRound size={ICON_SIZE.sm} aria-hidden="true" /> Change password</Button>
+          <Button variant="outline" onClick={goHome}><ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" /> Back</Button>
         </div>
       </form>
     );
@@ -185,8 +187,8 @@ function SheetBody({ drive, close, onProtect, onRemove }) {
         <Callout tone="warning">Removing protection erases everything on <InlinePill>{drive.label}</InlinePill>. Luna then sets it up again without a password. This can&apos;t be undone.</Callout>
         <p className="text-sm">Next, Luna shows what&apos;s on the drive so you can check it&apos;s the right one.</p>
         <div className="flex flex-wrap gap-3">
-          <Button variant="accent" onClick={() => { close(); onRemove(drive); }}>Remove protection and erase</Button>
-          <Button variant="outline" onClick={goHome}>Back</Button>
+          <Button variant="accent" onClick={() => { close(); onRemove(drive); }}><Eraser size={ICON_SIZE.sm} aria-hidden="true" /> Remove protection and erase</Button>
+          <Button variant="outline" onClick={goHome}><ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" /> Back</Button>
         </div>
       </div>
     );
@@ -221,12 +223,12 @@ function SheetBody({ drive, close, onProtect, onRemove }) {
 
       <div className="flex flex-wrap gap-3">
         {!drive.encrypted ? (
-          canProtect && <Button disabled={actionsOff} onClick={() => setView("protect")}>Protect with a password</Button>
+          canProtect && <Button disabled={actionsOff} onClick={() => setView("protect")}><Lock size={ICON_SIZE.sm} aria-hidden="true" /> Protect with a password</Button>
         ) : (
           <>
-            {!locked && <Button variant="outline" disabled={actionsOff} loading={lock.isPending} onClick={() => { setError(""); lock.mutate(); }}>Lock</Button>}
-            <Button variant="outline" disabled={actionsOff} onClick={() => setView("change")}>Change password</Button>
-            <Button variant="accent" disabled={actionsOff} onClick={() => setView("remove")}>Remove protection</Button>
+            {!locked && <Button variant="outline" disabled={actionsOff} loading={lock.isPending} onClick={() => { setError(""); lock.mutate(); }}><Lock size={ICON_SIZE.sm} aria-hidden="true" /> Lock</Button>}
+            <Button variant="outline" disabled={actionsOff} onClick={() => setView("change")}><KeyRound size={ICON_SIZE.sm} aria-hidden="true" /> Change password</Button>
+            <Button variant="accent" disabled={actionsOff} onClick={() => setView("remove")}><LockOpen size={ICON_SIZE.sm} aria-hidden="true" /> Remove protection</Button>
           </>
         )}
       </div>

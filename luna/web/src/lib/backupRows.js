@@ -62,6 +62,10 @@ export const PAUSED_FROM_DRIVE_HINT =
 
 /** lunad's reason while cloud backups wait for a Luna Connect device token. */
 const CONNECT_NOT_SET_UP =
+  "Connect this Luna to Luna Connect to use cloud backups.";
+
+/** Older lunad releases sent this longer reason, with the settings path spelled out. */
+const CONNECT_NOT_SET_UP_LEGACY =
   "Connect this Luna to Luna Connect in Settings -> About -> Advanced to use cloud backups.";
 
 /** What a cloud backup says once the link is gone but the device token is still saved. */
@@ -99,7 +103,9 @@ export function withConnectLinkReason(backup, connect) {
  * @param {{ kind?: string, last_error?: string, waiting_reason?: string | null }} backup
  */
 export function backupWaitingReason({ kind, last_error: error, waiting_reason: reason }) {
-  if (reason !== undefined) return reason;
+  if (reason !== undefined) {
+    return reason === CONNECT_NOT_SET_UP_LEGACY ? CONNECT_NOT_SET_UP : reason;
+  }
   if (!error || (kind !== "drive" && kind !== "cloud")) return null;
   if (error.startsWith("Waiting: ")) return error.slice("Waiting: ".length);
   if (kind !== "cloud") return null;
@@ -116,6 +122,7 @@ export function backupWaitingReason({ kind, last_error: error, waiting_reason: r
     return "Cloud storage is full. Delete a cloud backup you no longer need or ask Luna Connect support to raise the limit.";
   }
   if (error.startsWith("Cloud storage is full.")) return error;
+  if (error === CONNECT_NOT_SET_UP_LEGACY) return CONNECT_NOT_SET_UP;
   if (
     error === CONNECT_NOT_SET_UP ||
     error.startsWith("Add a payment card at connect.luna.libreloom.org") ||
@@ -146,6 +153,15 @@ export function needsALook(b, now = Date.now()) {
 }
 
 /**
+ * True while a backup is copying right now: a run is in flight, or its first
+ * upload is in progress. One test for every screen that describes that state.
+ * @param {any} b
+ */
+export function backupIsRunning(b) {
+  return b.state === "in_progress" || b.running === true;
+}
+
+/**
  * Status pill for one backup row. One vocabulary for every screen that shows a backup.
  * @param {any} b
  * @returns {{ label: string, variant: "success"|"warning"|"error"|"default", hint?: string }}
@@ -166,6 +182,11 @@ export function backupStatus(b, now = Date.now()) {
     return { label: "Backup paused", variant: "warning" };
   }
   if (b.state === "failing") return { label: "Last copy failed", variant: "error" };
+  if (backupIsRunning(b) && !b.check_problem) {
+    return b.last_ok_at
+      ? { label: "Backing up", variant: "default" }
+      : { label: "First backup in progress", variant: "default" };
+  }
   if (b.state === "stale") return { label: lastBackedUpLine(b.last_ok_at, now), variant: "warning" };
   if (b.kind === "cloud" && b.check_problem) return { label: "Check failed", variant: "warning" };
   if (!b.last_ok_at) return { label: "No copy yet", variant: "default" };
@@ -201,6 +222,7 @@ export function lastBackedUpLine(lastOkAt, now = Date.now()) {
 
 /** @param {any} b @param {number} [now] */
 export function lastCopyLine(b, now = Date.now()) {
+  if (!b.last_ok_at && backupIsRunning(b)) return "Backing up…";
   return lastBackedUpLine(b.last_ok_at, now);
 }
 
@@ -234,7 +256,9 @@ export function backupHeadline(rows) {
     const waiting = rows.filter((b) => b.status === "active" && !b.covered_by && backupWaitingReason(b)).length;
     if (waiting === 1) return "1 backup is waiting";
     if (waiting > 1) return `${waiting} backups are waiting`;
-    const uploading = rows.filter((b) => b.status === "active" && !b.covered_by && b.state === "in_progress").length;
+    const uploading = rows.filter(
+      (b) => b.status === "active" && !b.covered_by && !b.last_ok_at && backupIsRunning(b),
+    ).length;
     if (uploading === 1) return "First backup in progress";
     if (uploading > 1) return `${uploading} first backups in progress`;
     const noCopy = rows.filter((b) => b.status === "active" && !b.covered_by && !b.last_ok_at).length;

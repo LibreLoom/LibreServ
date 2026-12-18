@@ -89,7 +89,7 @@ function applyAnswerQuery(params, query = {}) {
  * answers file snapshot the page came from, when Luna sends one.
  *
  * @typedef {{
- *   responses: object[],
+ *   responses: import("./formDocument.js").FormResponse[],
  *   total: number,
  *   next_offset: number | null,
  *   notice: string,

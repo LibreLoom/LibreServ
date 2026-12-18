@@ -9,12 +9,14 @@
 import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { cn } from "@libreloom/ui/lib/utils.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import { M3_TIME, PRESENCE_SLACK_MS } from "@libreloom/ui/motion/index.js";
 
 // Hand-off, not a cross-fade: the outgoing view clears quickly and the
 // incoming one arrives just before it is gone, so the two never show through
 // each other and the white table header never ghosts over the result.
 
-const EXIT_MS = 150;
+const EXIT_MS = M3_TIME.feedback + PRESENCE_SLACK_MS;
 
 /**
  * @param {{
@@ -38,9 +40,7 @@ export default function SqliteDataViewStack({
   else if (!wasShowing && !exiting) lastVisibleResult.current = null;
   if (showingResult !== wasShowing) {
     setWasShowing(showingResult);
-    setExiting(!showingResult && !hasResult &&
-      typeof window !== "undefined" &&
-      !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+    setExiting(!showingResult && !hasResult && !motionIsInstant());
   }
   useEffect(() => {
     if (!exiting) return undefined;

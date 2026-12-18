@@ -41,6 +41,24 @@ object BackupConfig {
             !isGranted(context, Manifest.permission.READ_MEDIA_IMAGES) &&
             isGranted(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
 
+    /**
+     * True when this phone already allows every photo and video, or the ones
+     * someone picked. Anything less still needs asking for.
+     */
+    fun hasFullPhotoAccess(context: Context): Boolean {
+        if (hasSelectedPhotosOnly(context)) return true
+        return if (Build.VERSION.SDK_INT >= 33) {
+            isGranted(context, Manifest.permission.READ_MEDIA_IMAGES) &&
+                isGranted(context, Manifest.permission.READ_MEDIA_VIDEO)
+        } else {
+            isGranted(context, Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
+    /** True when the location inside photos has not been allowed yet on this phone. */
+    fun isMissingMediaLocation(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= 29 && !isGranted(context, Manifest.permission.ACCESS_MEDIA_LOCATION)
+
     /** Photos and videos, including the picked-only access Android 14 added. */
     fun photoPermissions(): Array<String> {
         val list = ArrayList<String>()
@@ -54,10 +72,18 @@ object BackupConfig {
         return list.toTypedArray()
     }
 
-    /** Photos, videos, and the location Android hides from them, asked together. */
-    fun mediaPermissions(): Array<String> {
-        val list = photoPermissions().toMutableList()
-        if (Build.VERSION.SDK_INT >= 29) list += Manifest.permission.ACCESS_MEDIA_LOCATION
+    /**
+     * What setup still has to ask for on this phone, and nothing it already
+     * allows. Empty means the permission screen can be skipped entirely.
+     */
+    fun mediaPermissionsToAsk(context: Context): Array<String> {
+        val list = ArrayList<String>()
+        if (!hasFullPhotoAccess(context)) {
+            for (permission in photoPermissions()) {
+                if (!isGranted(context, permission)) list += permission
+            }
+        }
+        if (isMissingMediaLocation(context)) list += Manifest.permission.ACCESS_MEDIA_LOCATION
         return list.toTypedArray()
     }
 
@@ -111,28 +137,7 @@ object BackupConfig {
     fun contactsDeniedMessage(): String =
         "Luna needs access to the contacts on this phone. Allow it in this phone's Settings -> Apps -> Luna -> Permissions."
 
-    /**
-     * Whether an existing folder is private, from its parent's listing. Null
-     * when it cannot be checked (the folder is new or Luna is unreachable).
-     */
-    fun folderIsPrivate(baseUrl: String, token: String, driveId: String, folder: String): Boolean? {
-        val path = folder.trim().trim('/')
-        if (path.isEmpty()) return false
-        return try {
-            val parent = LunaApi.parentPath(path)
-            val name = path.substringAfterLast('/')
-            LunaApi.listFiles(baseUrl, token, driveId, parent)
-                .firstOrNull { it.name == name }
-                ?.let { it.isPrivate || it.inPrivate }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    /**
-     * Checks the saved folder for one feature. Contacts folders are private by
-     * default: a folder that does not exist yet is created that way first.
-     */
+    /** Checks that the saved drive and folder still exist and accept a file. */
     fun testSaved(context: Context, feature: BackupFeature = BackupFeature.MEDIA): Result {
         val url = BackupPrefs.baseUrl(context)
         val token = BackupPrefs.token(context)
@@ -186,12 +191,6 @@ object BackupConfig {
         }
     }
 
-    fun testContacts(baseUrl: String, token: String, driveId: String, folder: String, isPrivate: Boolean = true): Result {
-        return timed {
-            testBlocking(baseUrl, token, BackupTarget(driveId, "", folder, isPrivate), BackupFeature.CONTACTS)
-        }
-    }
-
     private fun timed(block: () -> Result): Result {
         val exec = Executors.newSingleThreadExecutor()
         val future = exec.submit(Callable {
@@ -242,13 +241,6 @@ object BackupConfig {
                 )
             drive.unavailableHelp?.let { return Result(false, it) }
             LunaApi.listFiles(baseUrl, token, target.driveId, target.folder)
-            if (feature == BackupFeature.CONTACTS && target.folder.isNotEmpty()) {
-                try {
-                    LunaApi.mkdir(baseUrl, token, target.driveId, target.folder, isPrivate = target.isPrivate)
-                } catch (_: LunaApi.ApiException) {
-                    // Already there, or the probe below will say what is wrong.
-                }
-            }
             LunaApi.probeWrite(baseUrl, token, target.driveId, target.folder)
             val where = if (target.folder.isEmpty()) "${drive.label} (drive root)" else "${drive.label} / ${target.folder}"
             Result(

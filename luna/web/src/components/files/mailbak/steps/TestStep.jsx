@@ -3,7 +3,7 @@
 // and an untrusted certificate can be trusted from here.
 import { useCallback, useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { Check, X } from "lucide-react";
+import { Check, LogIn, RefreshCw, ShieldCheck, Wifi, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
@@ -61,9 +61,10 @@ export default function TestStep({ value, onChange, ctx }) {
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
-  const perform = useCallback(async (trustFingerprint) => {
+  const perform = useCallback(async (trustFingerprint, patch) => {
     try {
-      const answer = await setupTest(fileRef.current, testBody(valueRef.current, trustFingerprint));
+      const body = testBody({ ...valueRef.current, ...patch }, trustFingerprint);
+      const answer = await setupTest(fileRef.current, body);
       setSteps(Array.isArray(answer?.steps) ? answer.steps : []);
       setFailure(null);
       onValidRef.current?.(true);
@@ -77,9 +78,10 @@ export default function TestStep({ value, onChange, ctx }) {
       setSteps(Array.isArray(data.steps) ? data.steps : []);
       setFailure({
         code: err?.code || "",
-        message: apiErrorMessage(err, "The test didn't pass."),
+        message: apiErrorMessage(err, "Check the sign-in details and try again."),
         fingerprint: typeof data.fingerprint === "string" ? data.fingerprint : null,
         canTrust: data.can_trust !== false,
+        signedIn: typeof data.signed_in === "string" ? data.signed_in : null,
       });
       onValidRef.current?.(false);
     } finally {
@@ -87,8 +89,12 @@ export default function TestStep({ value, onChange, ctx }) {
     }
   }, []);
 
-  /** Test again from a button: clear the last answer while the new one runs. */
-  const run = (trustFingerprint) => {
+  /**
+   * Test again from a button: clear the last answer while the new one runs.
+   * `patch` is merged into the draft for this run only, so a correction can be
+   * tested before the parent has re-rendered with it.
+   */
+  const run = (trustFingerprint, patch) => {
     setRunning(true);
     setFailure(null);
     setSteps([]);
@@ -97,13 +103,25 @@ export default function TestStep({ value, onChange, ctx }) {
     if (trustFingerprint) {
       onChangeRef.current?.({ trust_fingerprint: trustFingerprint });
     }
-    perform(trustFingerprint);
+    perform(trustFingerprint, patch);
+  };
+
+  /**
+   * The Microsoft account that signed in is not the address the wizard is for.
+   * Pointing the backup at the account that actually signed in fixes it
+   * without asking the person to approve another code.
+   */
+  const useSignedInAccount = () => {
+    const address = failure?.signedIn;
+    if (!address) return;
+    onChangeRef.current?.({ address });
+    run(undefined, { address });
   };
 
   // The wizard tests as soon as the step opens; Settings asks first, unless
   // the Account card's Test connection opened this as a test-only view.
   useEffect(() => {
-    if (ctx.mode === "wizard" || ctx.autoTest === true) perform();
+    if (ctx.mode === "wizard" || ctx.autoTest === true) perform(undefined, undefined);
   }, [ctx.mode, ctx.autoTest, perform]);
 
   const fingerprint = failure?.fingerprint || null;
@@ -153,6 +171,19 @@ export default function TestStep({ value, onChange, ctx }) {
       {failure && !running && <SignInFailure error={failure.message} />}
 
       <div className="flex flex-wrap gap-2">
+        {failure?.code === "microsoft_account_mismatch" &&
+          failure.signedIn &&
+          ctx.mode === "wizard" && (
+            <Button
+              variant="outline"
+              size="sm"
+              surface="secondary"
+              onClick={useSignedInAccount}
+            >
+              <LogIn size={ICON_SIZE.sm} aria-hidden="true" />
+              Use the signed-in account
+            </Button>
+          )}
         {failure?.code === "certificate_not_trusted" &&
           fingerprint &&
           failure.canTrust !== false &&
@@ -163,16 +194,19 @@ export default function TestStep({ value, onChange, ctx }) {
               surface="secondary"
               onClick={() => run(fingerprint)}
             >
+              <ShieldCheck size={ICON_SIZE.sm} aria-hidden="true" />
               Trust this certificate
             </Button>
           )}
         {failure && (
           <Button variant="outline" size="sm" surface="secondary" onClick={() => run()}>
+            <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Try again
           </Button>
         )}
         {ctx.mode === "settings" && !failure && !running && (
           <Button variant="outline" size="sm" surface="secondary" onClick={() => run()}>
+            <Wifi size={ICON_SIZE.sm} aria-hidden="true" />
             Test connection
           </Button>
         )}

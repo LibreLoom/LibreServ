@@ -155,7 +155,8 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 2. **Confirm.**
    - Heading `Confirm your recovery phrase`.
    - `Type words 3, 7 and 11 from what you wrote down.` 3 random positions in different places, sorted. The 3 boxes are the same word boxes with chips.
-   - Wrong word: shake, focus that box, `Word 7 doesn't match. Check what you wrote down.`
+   - Wrong word: shake, focus the first wrong box, `Word 7 doesn't match. Check what you wrote down.`
+   - Several wrong words: `Words 3 and 15 don't match. Check what you wrote down.`
    - Buttons: outline `Back to the phrase`, primary `Save and continue`.
    - Save fails: Luna's message inline, or `Could not save your recovery phrase. Try again.`
    - Success moves to the next step. No toast: the step change is the result, as on the other setup steps.

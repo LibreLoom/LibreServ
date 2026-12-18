@@ -155,6 +155,42 @@ func TestClaimPairRepeatedNoAttemptPollingDoesNotCountAsFailure(t *testing.T) {
 	_, _ = pairDeviceForAccount(t, acctH, devH, cookie, uid)
 }
 
+func TestRepeatedClaimPollsForOneUnknownTokenDoNotExhaustSharedIPBudget(t *testing.T) {
+	d := testDeps(t)
+	acctH := AccountHandler{Deps: d}
+	devH := DeviceHandler{Deps: d}
+	stale := security.DeviceToken()
+
+	for i := 0; i < pairingIPFailures; i++ {
+		rec := claimPairRequest(devH, stale)
+		want := http.StatusNotFound
+		if i >= pairingDeviceFailures {
+			want = http.StatusTooManyRequests
+		}
+		if rec.Code != want {
+			t.Fatalf("stale poll %d: got %d %s, want %d", i+1, rec.Code, rec.Body.String(), want)
+		}
+	}
+	ip := ClientIP(httptest.NewRequest(http.MethodPost, "/devices/pair/claim", nil))
+	var deviceFailures, ipFailures int
+	if err := d.DB.QueryRow(`SELECT count FROM guess_attempts WHERE key = ?`,
+		"pair-device:"+security.HashToken(stale)).Scan(&deviceFailures); err != nil || deviceFailures != pairingDeviceFailures {
+		t.Fatalf("device bucket count=%d err=%v, want %d", deviceFailures, err, pairingDeviceFailures)
+	}
+	if err := d.DB.QueryRow(`SELECT count FROM guess_attempts WHERE key = ?`, "pair-ip:"+ip).Scan(&ipFailures); err != nil || ipFailures != pairingDeviceFailures {
+		t.Fatalf("IP bucket count=%d err=%v, want %d", ipFailures, err, pairingDeviceFailures)
+	}
+
+	// Pairing from the same household IP must still work while a stale Luna
+	// keeps polling with an unknown token.
+	cookie := registerAccount(t, acctH, "stale-poller@b.co")
+	verifyEmailFor(t, acctH, "stale-poller@b.co")
+	_, uid := mintDevice(t, d, "official")
+	if rec := startPairRequest(t, acctH, devH, cookie, uid); rec.Code != http.StatusOK {
+		t.Fatalf("start pairing after stale polls: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestClaimPairInvalidTokenIsGenericAndThrottled(t *testing.T) {
 	d := testDeps(t)
 	devH := DeviceHandler{Deps: d}

@@ -73,7 +73,7 @@ function ToastView({ toast, onDismiss, onPause, onResume }) {
     const el = rootRef.current;
     const timer = setTimeout(
       () => el?.setAttribute("data-entered", "true"),
-      M3_TIME.surfaceEnter + 80,
+      M3_TIME.toast + 80,
     );
     return () => clearTimeout(timer);
   }, []);
@@ -225,7 +225,7 @@ function ToastView({ toast, onDismiss, onPause, onResume }) {
         opacity: swipedOut ? 0 : Math.max(0.35, 1 - dragDistance / 260),
         // motion-scan: ignore-next-line -- the drag snap-back uses the M3 JS constants
         transition: snapping && !motionIsInstant()
-          ? `transform ${SNAP_BACK_MS}ms ${M3_EASING.emphasizedDecelerate}, opacity ${SNAP_BACK_MS}ms ${M3_EASING.standard}`
+          ? `transform ${SNAP_BACK_MS}ms ${M3_EASING.spatialDefault}, opacity ${M3_TIME.feedback}ms ${M3_EASING.effectsDefault}`
           : "none",
       }
     : undefined;

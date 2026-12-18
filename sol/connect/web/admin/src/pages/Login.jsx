@@ -20,15 +20,17 @@ export default function Login() {
   const [totpCode, setTotpCode] = useState("");
   const [needs2FA, setNeeds2FA] = useState(false);
   const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError("");
+    setInfo("");
     try {
       if (mode === "seed") {
         await seedAdmin(email, password, name);
         setMode("login");
-        setError("Admin account created. Please sign in.");
+        setInfo("Admin account created. Please sign in.");
         return;
       }
       const res = await login(email, password, totpCode);
@@ -98,6 +100,7 @@ export default function Login() {
               </ShakeTarget>
             )}
             {error && <p className="text-sm text-destructive">{error}</p>}
+            {info && <p className="text-sm text-success">{info}</p>}
             <Button type="submit" className="w-full" size="lg" loading={loading}>
               {needs2FA ? "Verify" : mode === "seed" ? "Create Admin" : "Sign in"}
             </Button>

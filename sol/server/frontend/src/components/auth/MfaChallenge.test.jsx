@@ -94,6 +94,7 @@ describe("MfaChallenge", () => {
       expect(mockVerify).toHaveBeenCalledWith(TOKEN, "totp", { code: "123456" }),
     );
     await waitFor(() => expect(mockOnSuccess).toHaveBeenCalled());
+    expect(mockAddToast).not.toHaveBeenCalled();
   });
 
   it("verifies an email code (the default method) with the email type", async () => {
@@ -111,6 +112,7 @@ describe("MfaChallenge", () => {
       expect(mockVerify).toHaveBeenCalledWith(TOKEN, "email", { code: "999111" }),
     );
     await waitFor(() => expect(mockOnSuccess).toHaveBeenCalled());
+    expect(mockAddToast).not.toHaveBeenCalled();
   });
 
   it("recovers with a recovery code (fallback when a device is lost)", async () => {
@@ -122,6 +124,7 @@ describe("MfaChallenge", () => {
     fireEvent.click(screen.getByText("Verify"));
     await waitFor(() => expect(mockRecover).toHaveBeenCalledWith(TOKEN, "RECOVERY-1"));
     await waitFor(() => expect(mockOnSuccess).toHaveBeenCalled());
+    expect(mockAddToast).not.toHaveBeenCalled();
   });
 
   it("toasts an error on bad code without completing login (no softlock — user retries)", async () => {
@@ -176,5 +179,6 @@ describe("MfaChallenge", () => {
     await waitFor(() => expect(fakeCredentialsGet).toHaveBeenCalled());
     await waitFor(() => expect(mockVerify).toHaveBeenCalledWith(TOKEN, "passkey", expect.any(Object)));
     await waitFor(() => expect(mockOnSuccess).toHaveBeenCalled());
+    expect(mockAddToast).not.toHaveBeenCalled();
   });
 });

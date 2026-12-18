@@ -1,7 +1,7 @@
 import { Fragment, lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Search, X } from "lucide-react";
+import { Check, RefreshCw, Search, Trash2, X } from "lucide-react";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
@@ -12,7 +12,6 @@ import { holdsPrivateOf } from "../../lib/holdsPrivate.js";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import LinearProgress from "@libreloom/ui/components/common/LinearProgress.jsx";
 import { showPageLevelError } from "../../lib/modalScopedError";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import FileSearchRow from "./FileSearchRow.jsx";
@@ -36,6 +35,9 @@ import { useAuth } from "../../context/AuthContext.jsx";
 import { useFileOps } from "../../context/FileOpsContext.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { lockBodyScroll } from "@libreloom/ui/utils/bodyScrollLock.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import { M3_EXIT, PRESENCE_SLACK_MS } from "@libreloom/ui/motion/index.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
  * Within a group, matches that aren't by name sit under a small heading
@@ -68,8 +70,8 @@ function usualTextSize() {
   return usualTextSizeSeen;
 }
 
-/** Panel exit + backdrop fade (`--m3-duration-surface-exit`), with a frame to spare. */
-const OVERLAY_EXIT_MS = 170;
+/** Dialog exit (default spatial spring) plus a frame of slack before unmount. */
+const OVERLAY_EXIT_MS = M3_EXIT.dialog + PRESENCE_SLACK_MS;
 
 const KIND_OPTIONS = [
   { value: "all", label: "All" },
@@ -110,12 +112,6 @@ function sameHit(a, b) {
     return false;
   }
   return true;
-}
-
-function prefersReducedMotion() {
-  return typeof window !== "undefined"
-    && typeof window.matchMedia === "function"
-    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 /**
@@ -224,12 +220,19 @@ export default function FileSearch({ initialRequest }) {
     const folders = { label: "Folders", hits: [] };
     const files = { label: "Files", hits: [] };
     const images = { label: "Image files", hits: [] };
+    const emails = { label: "Emails", hits: [] };
     for (let i = 1; i < hits.length; i += 1) {
       const hit = hits[i];
-      const group = hit.kind === "dir" ? folders : isImageFile(hit.name) ? images : files;
+      const group = hit.kind === "dir"
+        ? folders
+        : hit.kind === "message"
+          ? emails
+          : isImageFile(hit.name) ? images : files;
       group.hits.push(hit);
     }
-    return [best, folders, files, images].filter((group) => group.hits.length > 0);
+    // Mail is its own kind, not a file, and one mailbox can answer with
+    // hundreds of messages, so it sits last and never pushes files down.
+    return [best, folders, files, images, emails].filter((group) => group.hits.length > 0);
   }, [hits]);
 
   // Pace a fresh search (new text or kind) and a materially different answer
@@ -365,7 +368,7 @@ export default function FileSearch({ initialRequest }) {
 
     exitTimerRef.current = setTimeout(() => {
       finishClose();
-    }, prefersReducedMotion() ? 0 : OVERLAY_EXIT_MS);
+    }, motionIsInstant() ? 0 : OVERLAY_EXIT_MS);
   }, [finishClose, present]);
 
   // Stable for the memoized result rows: typing re-renders the panel, not
@@ -595,35 +598,30 @@ export default function FileSearch({ initialRequest }) {
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-center gap-2 px-4 pt-4 pb-3 shrink-0 border-b border-primary/20">
-              <ShakeTarget
-                shake={showPageLevelError(actionError, actionModalOpen) ? actionError : null}
-                className="min-w-0 flex-1"
-              >
-                <label className="block min-w-0">
-                  <span className="sr-only">Search for a file</span>
-                  <span className="flex items-center gap-3 rounded-pill surface-primary border-2 border-transparent px-4 py-2.5 focus-within:border-accent m-state">
-                    <Search size={18} className="shrink-0" aria-hidden="true" />
-                    <span className="flex-1 min-w-0">
-                      <input
-                        ref={inputRef}
-                        className="file-search-input w-full min-w-0 appearance-none bg-transparent text-secondary text-sm border-0 shadow-none outline-none no-focus-outline"
-                        placeholder="Search your files"
-                        value={typed}
-                        onChange={(e) => {
-                          perfStart("W10");
-                          perfStart("W11");
-                          setTyped(e.target.value);
-                        }}
-                        onKeyDown={handleInputKeyDown}
-                        aria-label="Search for a file"
-                        autoComplete="off"
-                        autoCorrect="off"
-                        spellCheck={false}
-                      />
-                    </span>
+              <label className="block min-w-0 flex-1">
+                <span className="sr-only">Search for a file</span>
+                <span className="flex items-center gap-3 rounded-pill surface-primary border-2 border-transparent px-4 py-2.5 focus-within:border-accent m-state">
+                  <Search size={18} className="shrink-0" aria-hidden="true" />
+                  <span className="flex-1 min-w-0">
+                    <input
+                      ref={inputRef}
+                      className="file-search-input w-full min-w-0 appearance-none bg-transparent text-secondary text-sm border-0 shadow-none outline-none no-focus-outline"
+                      placeholder="Search your files"
+                      value={typed}
+                      onChange={(e) => {
+                        perfStart("W10");
+                        perfStart("W11");
+                        setTyped(e.target.value);
+                      }}
+                      onKeyDown={handleInputKeyDown}
+                      aria-label="Search for a file"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      spellCheck={false}
+                    />
                   </span>
-                </label>
-              </ShakeTarget>
+                </span>
+              </label>
               <Button
                 variant="ghost"
                 surface="secondary"
@@ -682,6 +680,7 @@ export default function FileSearch({ initialRequest }) {
                   <span className="flex flex-wrap items-center justify-between gap-2">
                     {apiErrorMessage(search.error, "Luna couldn't search right now.")}
                     <Button variant="outline" surface="primary" size="sm" onClick={() => search.retry()}>
+                      <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                       Try again
                     </Button>
                   </span>
@@ -715,7 +714,7 @@ export default function FileSearch({ initialRequest }) {
                     className="mt-1"
                     surface="primary"
                     title="Nothing matched"
-                    description="Try other words, or open a drive and browse. Luna shows only the files you can open."
+                    description="Try other words, or open a drive and browse. Luna shows only the files and emails you can open."
                   />
                 )
               )}
@@ -779,7 +778,7 @@ export default function FileSearch({ initialRequest }) {
 
               {trimmed.length === 0 && (
                 <div className="py-6 text-center font-mono text-primary">
-                  <p className="block text-sm">Search every file and folder you can open.</p>
+                  <p className="block text-sm">Search every file, folder and email you can open.</p>
                   <p className="mt-2 text-xs">Press / on any page to open search.</p>
                 </div>
               )}
@@ -805,12 +804,10 @@ export default function FileSearch({ initialRequest }) {
       >
         {({ close }) => (
           <>
-            <ShakeTarget shake={actionError}>
-              <p className="text-primary text-sm">
-                <InlinePill>{deleteTarget?.name}</InlinePill> will move to
-                Luna&apos;s trash on its drive. You can get it back later from Trash.
-              </p>
-            </ShakeTarget>
+            <p className="text-primary text-sm">
+              <InlinePill>{deleteTarget?.name}</InlinePill> will move to
+              Luna&apos;s trash on its drive. You can get it back later from Trash.
+            </p>
             {actionHold
               ? <HoldsPrivateNotice hold={actionHold} />
               : <ModalErrorNotice error={actionError} />}
@@ -830,9 +827,11 @@ export default function FileSearch({ initialRequest }) {
                     .catch(() => {});
                 }}
               >
+                <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                 Move to trash
               </Button>
               <Button variant="outline" onClick={close}>
+                <Check size={ICON_SIZE.sm} aria-hidden="true" />
                 Keep it
               </Button>
             </div>

@@ -7,27 +7,10 @@ function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
-function stubFetch({ network = {}, connect = /** @type {Record<string, unknown>} */ ({}) } = {}) {
+function stubFetch(addresses) {
   return vi.fn(async (url) => {
     const u = String(url);
-    if (u.includes("/api/v1/connect/status")) {
-      return jsonResponse({
-        connect_active: Boolean(connect.hostname || connect.domain),
-        enabled: Boolean(connect.hostname || connect.domain),
-        paired: Boolean(connect.hostname || connect.domain),
-        hostname: null,
-        domain: null,
-        ...connect,
-      });
-    }
-    if (u.includes("/network/status")) {
-      return jsonResponse({
-        ethernet_connected: true,
-        has_default_route: true,
-        ipv4: [],
-        ...network,
-      });
-    }
+    if (u.includes("/api/v1/network/addresses")) return jsonResponse(addresses);
     return jsonResponse({ error: "not found" }, 404);
   });
 }
@@ -46,16 +29,17 @@ describe("DiscoveryPaths", () => {
     vi.unstubAllGlobals();
   });
 
-  it("shows remote access above local network addresses when configured", async () => {
-    vi.stubGlobal(
-      "fetch",
-      stubFetch({
-        network: { ipv4: ["192.168.1.118"] },
-        connect: { hostname: "kitchen.luna.servers.libreloom.org", enabled: true, lan_override: true },
-      }),
-    );
+  it("shows the remote address above local addresses when both are open", async () => {
+    vi.stubGlobal("fetch", stubFetch({
+      remote: { host: "kitchen.luna.servers.libreloom.org", url: "https://kitchen.luna.servers.libreloom.org" },
+      local: [
+        { host: "luna.local", url: "http://luna.local" },
+        { host: "192.168.1.118", url: "http://192.168.1.118" },
+      ],
+      lan_blocked: false,
+    }));
     renderPaths();
-    expect(await screen.findByText("From anywhere:")).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "kitchen.luna.servers.libreloom.org" })).toBeTruthy();
     const remoteLink = screen.getByRole("link", { name: "kitchen.luna.servers.libreloom.org" });
     expect(remoteLink.getAttribute("href")).toBe("https://kitchen.luna.servers.libreloom.org");
     expect(remoteLink.getAttribute("target")).toBe("_blank");
@@ -68,61 +52,50 @@ describe("DiscoveryPaths", () => {
     expect(screen.queryByText(/On your home network only/i)).toBeNull();
   });
 
-  it("hides remote access when it is not configured", async () => {
-    vi.stubGlobal(
-      "fetch",
-      stubFetch({
-        network: { ipv4: ["192.168.1.20"] },
-      }),
-    );
+  it("shows only local addresses when remote access is not configured", async () => {
+    vi.stubGlobal("fetch", stubFetch({
+      remote: null,
+      local: [
+        { host: "luna.local", url: "http://luna.local" },
+        { host: "192.168.1.20", url: "http://192.168.1.20" },
+      ],
+      lan_blocked: false,
+    }));
     renderPaths();
     expect(await screen.findByRole("link", { name: "192.168.1.20" })).toBeTruthy();
-    expect(screen.queryByText("From anywhere:")).toBeNull();
+    expect(screen.queryByRole("link", { name: "kitchen.luna.servers.libreloom.org" })).toBeNull();
     expect(screen.getByText("On your local network:")).toBeTruthy();
     expect(screen.getByRole("link", { name: "luna.local" })).toHaveAttribute("href", "http://luna.local");
   });
 
-  it("keeps LAN access when only a device token is saved", async () => {
-    vi.stubGlobal("fetch", stubFetch({
-      network: { ipv4: ["192.168.1.20"] },
-      connect: { paired: false, connect_active: true, device_token_set: true },
-    }));
-    renderPaths();
-    expect(await screen.findByRole("link", { name: "192.168.1.20" })).toBeTruthy();
-    expect(screen.queryByText("From anywhere:")).toBeNull();
-  });
-
-  it("hides remote access when the Connect credential was rejected", async () => {
+  it("shows only the Connect address while LAN access is blocked", async () => {
     vi.stubGlobal(
       "fetch",
       stubFetch({
-        network: { ipv4: ["192.168.1.20"] },
-        connect: {
-          hostname: "kitchen.luna.servers.libreloom.org",
-          enabled: false,
-          paired: false,
-          connect_error: "Connect did not accept this Luna's credential.",
-          lan_override: true,
-        },
+        remote: { host: "kitchen.luna.servers.libreloom.org", url: "https://kitchen.luna.servers.libreloom.org" },
+        local: [],
+        lan_blocked: true,
       }),
     );
     renderPaths();
-    expect(await screen.findByRole("link", { name: "192.168.1.20" })).toBeTruthy();
-    expect(screen.queryByText("From anywhere:")).toBeNull();
-    expect(screen.queryByRole("link", { name: "kitchen.luna.servers.libreloom.org" })).toBeNull();
-  });
-
-  it("hides local addresses while Connect is on without the LAN override", async () => {
-    vi.stubGlobal(
-      "fetch",
-      stubFetch({
-        network: { ipv4: ["192.168.1.20"] },
-        connect: { hostname: "kitchen.luna.servers.libreloom.org", enabled: true, state: "bound", paired: true },
-      }),
-    );
-    renderPaths();
-    expect(await screen.findByText("From anywhere:")).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "kitchen.luna.servers.libreloom.org" })).toBeTruthy();
     expect(screen.queryByText("On your local network:")).toBeNull();
     expect(screen.queryByRole("link", { name: "192.168.1.20" })).toBeNull();
+    expect(screen.queryByText(/No way to open Luna/i)).toBeNull();
+  });
+
+  it("never renders local addresses while the authoritative answer is pending", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+    renderPaths();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText("On your local network:")).toBeNull();
+    expect(screen.queryByRole("link", { name: "luna.local" })).toBeNull();
+    expect(screen.queryByText(/No way to open Luna/i)).toBeNull();
+  });
+
+  it("says no way is ready when every address list is empty", async () => {
+    vi.stubGlobal("fetch", stubFetch({ remote: null, local: [], lan_blocked: true }));
+    renderPaths();
+    expect(await screen.findByText(/No way to open Luna is ready right now/i)).toBeTruthy();
   });
 });

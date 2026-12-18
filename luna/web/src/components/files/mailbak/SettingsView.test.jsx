@@ -113,6 +113,21 @@ describe("SettingsView", () => {
     ).toBeChecked();
   });
 
+  it("puts the account and file tables on an inset card", async () => {
+    renderSettings();
+    await screen.findByText("maria@chenfamily.example");
+
+    for (const label of [
+      "maria@chenfamily.example",
+      "Last successful check",
+      "Size",
+      "Messages",
+      "Deleted, not yet freed",
+    ]) {
+      expect(screen.getByText(label).closest('[data-slot="inset-row"]')).not.toBeNull();
+    }
+  });
+
   it("saves a switch change after a short pause", async () => {
     renderSettings();
     await screen.findByText("maria@chenfamily.example");
@@ -160,6 +175,22 @@ describe("SettingsView", () => {
     expect(
       screen.getByRole("switch", { name: "Search this backup from anywhere" }),
     ).toBeDisabled();
+  });
+
+  it("offers to sign in again after a lost credential", async () => {
+    renderSettings({
+      status: {
+        ...STATUS,
+        state: "reconnect",
+        problem: { code: "needs_reconnect", message: "This backup needs to sign in again." },
+      },
+    });
+
+    expect(await screen.findByText("Needs sign-in")).toBeInTheDocument();
+    const signIn = screen.getByRole("button", { name: "Sign in again" });
+    expect(screen.getByRole("button", { name: "Sync" })).toBeDisabled();
+    fireEvent.click(signIn);
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
   });
 
   it("saves a new app password from the sign-in dialog", async () => {

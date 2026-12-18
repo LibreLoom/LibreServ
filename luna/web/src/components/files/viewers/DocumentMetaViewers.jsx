@@ -5,6 +5,8 @@ import { BytesLoader } from "./bytesLoader.jsx";
 import { fileExtension } from "../../../lib/fileKinds.js";
 import { parseDelimited } from "../../../lib/delimited.js";
 import { parseIcsEvents, parseVcf } from "../../../lib/officeConvert.js";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const TEXT_DECODER = new TextDecoder("utf-8");
 const GEO_PREVIEW_LIMIT = 200_000;
@@ -18,10 +20,12 @@ function PreviewPager({ page, size, count, label, onChange }) {
     <nav aria-label={label} className="flex flex-wrap items-center justify-end gap-2">
       <span className="text-sm" role="status">{start + 1}–{end} of {count}</span>
       <Button variant="outline" size="sm" disabled={start === 0} onClick={() => onChange(page - 1)}>
+        <ChevronLeft size={ICON_SIZE.sm} aria-hidden="true" />
         Previous
       </Button>
       <Button variant="outline" size="sm" disabled={end === count} onClick={() => onChange(page + 1)}>
         Next
+        <ChevronRight size={ICON_SIZE.sm} aria-hidden="true" />
       </Button>
     </nav>
   );
@@ -63,7 +67,7 @@ function NotebookBody({ bytes }) {
   return (
     <div className="space-y-2">
       <PreviewPager page={page} size={size} count={cells.length} label="Notebook pages" onChange={setPage} />
-      <div key={page} className="space-y-3 max-h-[65vh] overflow-auto">
+      <div key={page} className="m-late space-y-3 max-h-[65vh] overflow-auto">
         {cells.slice(page * size, (page + 1) * size).map((cell, i) => {
           const source = Array.isArray(cell.source) ? cell.source.join("") : String(cell.source || "");
           const kind = cell.cell_type || "code";
@@ -145,7 +149,7 @@ function CalendarList({ bytes }) {
   return (
     <div className="space-y-2">
       <PreviewPager page={page} size={size} count={events.length} label="Calendar pages" onChange={setPage} />
-      <ul key={page} className="space-y-3 max-h-[65vh] overflow-auto">
+      <ul key={page} className="m-late space-y-3 max-h-[65vh] overflow-auto">
         {events.slice(page * size, (page + 1) * size).map((ev, i) => (
           <li
             key={i}
@@ -242,7 +246,7 @@ function CsvTable({ bytes, path }) {
     <div className="space-y-2">
       <PreviewPager page={page} size={CSV_PAGE_ROWS} count={rowCount} label="Table row pages" onChange={setPage} />
       <PreviewPager page={columnPage} size={CSV_PAGE_COLUMNS} count={colCount} label="Table column pages" onChange={setColumnPage} />
-      <div key={`${page}:${columnPage}`} className="rounded-large-element surface-primary border-2 border-secondary/20 max-h-[65vh] overflow-auto">
+      <div key={`${page}:${columnPage}`} className="m-late rounded-large-element surface-primary border-2 border-secondary/20 max-h-[65vh] overflow-auto">
         <table className="w-full border-collapse text-sm">
           <thead>
             <tr>

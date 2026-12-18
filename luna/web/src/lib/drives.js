@@ -16,6 +16,15 @@ export function isLocked(drive) {
 }
 
 /**
+ * The drive has a LUKS container, whether Luna has added it or not. A detected
+ * drive can arrive with only its file system, so the type counts too.
+ * @param {{ encrypted?: boolean, fs_type?: string | null }} drive
+ */
+export function isEncryptedDrive(drive) {
+  return Boolean(drive?.encrypted) || String(drive?.fs_type || "").toLowerCase() === "crypto_luks";
+}
+
+/**
  * A password-protected drive that is here and closed, so its card asks for the
  * password. An unplugged or ejected drive can't be unlocked.
  * @param {{ state?: string, encrypted?: boolean, locked?: boolean }} drive

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -7,6 +7,7 @@ import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import { AuthProvider } from "../../context/AuthContext";
 import { FileOpsProvider } from "../../context/FileOpsContext.jsx";
 import DriveFileExplorer from "./DriveFileExplorer.jsx";
+import { clearCreateUses, createUseCounts } from "../../lib/createUsage.js";
 
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
@@ -62,14 +63,13 @@ async function openNewMenu() {
 }
 
 describe("DriveFileExplorer private folders", () => {
+  beforeEach(() => clearCreateUses());
   afterEach(() => vi.unstubAllGlobals());
 
-  it("lists Private folder right after Folder in the New menu — folders only", async () => {
+  it("offers Private folder in the New menu, without a Private file kind", async () => {
     renderExplorer();
     const menu = await openNewMenu();
     await waitFor(() => expect(within(menu).getByRole("menuitem", { name: "Private folder" })).toBeInTheDocument());
-    const items = within(menu).getAllByRole("menuitem").map((el) => el.textContent);
-    expect(items.indexOf("Private folder")).toBe(items.indexOf("Folder") + 1);
     expect(within(menu).queryByRole("menuitem", { name: "Private file" })).not.toBeInTheDocument();
   });
 
@@ -88,6 +88,8 @@ describe("DriveFileExplorer private folders", () => {
       expect(calls.find(([m, u]) => m === "POST" && u.endsWith("/files/mkdir"))?.[2])
         .toEqual({ path: "Taxes", private: true });
     });
+    // The New menu remembers this device's creations for its ordering.
+    await waitFor(() => expect(createUseCounts()["private-folder"]).toBe(1));
   });
 
   it("browses the Backups folder like Trash: each backup is a folder row", async () => {

@@ -2,7 +2,6 @@ package net.plainskill.luna
 
 import android.app.Activity
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.widget.LinearLayout
@@ -32,7 +31,6 @@ class SetupActivity : AppCompatActivity() {
     private lateinit var mediaDriveStep: View
     private lateinit var mediaPermissionStep: View
     private lateinit var contactsForkStep: View
-    private lateinit var contactsFolderStep: View
     private lateinit var thisPhoneStep: View
 
     private lateinit var driveList: RadioGroup
@@ -43,11 +41,6 @@ class SetupActivity : AppCompatActivity() {
     private lateinit var contactsCards: LinearLayout
     private lateinit var contactsLooking: TextView
     private lateinit var contactsFoundLine: TextView
-    private lateinit var contactsSetupDrive: TextView
-    private lateinit var contactsSetupFolder: TextView
-    private lateinit var contactsSetupPrivacy: TextView
-    private lateinit var contactsFolderStatus: TextView
-    private lateinit var contactsFolderContinue: MaterialButton
     private lateinit var thisPhoneStatus: TextView
     private lateinit var thisPhoneContinue: MaterialButton
 
@@ -56,34 +49,51 @@ class SetupActivity : AppCompatActivity() {
     private var selectedDrive: LunaApi.Drive? = null
     private var mediaTarget: BackupTarget? = null
     private var contactsTarget: BackupTarget? = null
-    private var drivesLoaded = false
     private var searchingCopies = false
     private var finishing = false
     private var reasked = false
+    private var askedMedia: Array<String> = emptyArray()
     private var asking = Asking.NOTHING
+    private var picking = Picking.NOTHING
     private var sharedPending: BackupTarget? = null
 
     private enum class Asking { NOTHING, MEDIA, NOTIFICATIONS, CONTACTS }
+    private enum class Picking { NOTHING, MEDIA, CONTACTS }
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
-        val data = result.data ?: return@registerForActivityResult
-        val driveId = data.getStringExtra(FolderPickerActivity.RESULT_DRIVE_ID) ?: return@registerForActivityResult
+        val pick = picking
+        picking = Picking.NOTHING
+        if (result.resultCode != Activity.RESULT_OK) {
+            afterPickerCancelled(pick)
+            return@registerForActivityResult
+        }
+        val data = result.data ?: run {
+            afterPickerCancelled(pick)
+            return@registerForActivityResult
+        }
+        val driveId = data.getStringExtra(FolderPickerActivity.RESULT_DRIVE_ID)
         val driveLabel = data.getStringExtra(FolderPickerActivity.RESULT_DRIVE_LABEL).orEmpty()
         val folder = data.getStringExtra(FolderPickerActivity.RESULT_FOLDER).orEmpty()
         val isPrivate = data.getBooleanExtra(FolderPickerActivity.RESULT_PRIVATE, false)
-        if (currentStep == contactsFolderStep) {
-            val target = BackupTarget(driveId, driveLabel, folder, isPrivate)
-            if (!isPrivate) {
-                sharedPending = target
-                confirmSharedFolder()
-            } else {
-                contactsTarget = target
-                bindContactsFolder()
+        if (driveId.isNullOrBlank()) {
+            afterPickerCancelled(pick)
+            return@registerForActivityResult
+        }
+        val target = BackupTarget(driveId, driveLabel, folder, isPrivate)
+        when (pick) {
+            Picking.CONTACTS -> {
+                if (!isPrivate) {
+                    sharedPending = target
+                    confirmSharedFolder()
+                } else {
+                    completeContactsTarget(target)
+                }
             }
-        } else {
-            mediaTarget = BackupTarget(driveId, driveLabel, folder, isPrivate)
-            showMediaPermissions()
+            Picking.MEDIA -> {
+                mediaTarget = target
+                showMediaPermissions()
+            }
+            Picking.NOTHING -> Unit
         }
     }
 
@@ -135,37 +145,32 @@ class SetupActivity : AppCompatActivity() {
         savedInstanceState?.let { state ->
             state.getString(STATE_MEDIA)?.let { BackupTarget.fromJson(it) }?.let { mediaTarget = it }
             state.getString(STATE_CONTACTS)?.let { BackupTarget.fromJson(it) }?.let { contactsTarget = it }
+            state.getString(STATE_SHARED_PENDING)?.let { BackupTarget.fromJson(it) }?.let { sharedPending = it }
             asking = runCatching { Asking.valueOf(state.getString(STATE_ASKING).orEmpty()) }
                 .getOrDefault(Asking.NOTHING)
+            picking = runCatching { Picking.valueOf(state.getString(STATE_PICKING).orEmpty()) }
+                .getOrDefault(Picking.NOTHING)
             savedStep = state.getInt(STATE_STEP, -1)
         }
         findViewById<View>(R.id.setupSignOut).visibility = if (mode == Mode.FIRST_RUN) View.VISIBLE else View.GONE
         findViewById<View>(R.id.skipMedia).visibility = if (mode == Mode.FIRST_RUN) View.VISIBLE else View.GONE
         findViewById<View>(R.id.skipMediaPerm).visibility = if (mode == Mode.FIRST_RUN) View.VISIBLE else View.GONE
 
-        findViewById<TextView>(R.id.skipMedia).setOnClickListener { link ->
+        findViewById<MaterialButton>(R.id.skipMedia).setOnClickListener { link ->
             Haptics.tap(link)
             skipMedia()
         }
-        findViewById<TextView>(R.id.skipMediaPerm).setOnClickListener { link ->
+        findViewById<MaterialButton>(R.id.skipMediaPerm).setOnClickListener { link ->
             Haptics.tap(link)
             skipMedia()
         }
-        findViewById<TextView>(R.id.setupSignOut).setOnClickListener { link ->
+        findViewById<MaterialButton>(R.id.setupSignOut).setOnClickListener { link ->
             Haptics.tap(link)
             signOut()
         }
         findViewById<View>(R.id.contactsNotNow).setOnClickListener { link ->
             Haptics.tap(link)
             continueAfterContacts()
-        }
-        findViewById<TextView>(R.id.contactsChange).setOnClickListener { link ->
-            Haptics.tap(link)
-            chooseContactsFolder()
-        }
-        contactsFolderContinue.setOnClickListener { button ->
-            Haptics.tap(button)
-            createContactsAndContinue()
         }
         thisPhoneContinue.setOnClickListener { button ->
             Haptics.tap(button)
@@ -198,28 +203,28 @@ class SetupActivity : AppCompatActivity() {
             STEP_MEDIA_DRIVE -> showMediaDrive()
             STEP_MEDIA_PERMISSION -> showMediaPermissions()
             STEP_CONTACTS_FORK -> showContactsFork()
-            STEP_CONTACTS_FOLDER -> showContactsFolder()
             STEP_THIS_PHONE -> showThisPhone()
             else -> when (mode) {
-                Mode.CONTACTS_BACKUP -> {
-                    prepareContactsDefault()
-                    showContactsFolder()
-                }
+                // Choosing the folder is the whole step: open the picker and
+                // let its result configure contacts, with no confirmation screen.
+                Mode.CONTACTS_BACKUP -> if (savedInstanceState == null) openContactsFolderPicker()
                 else -> showMediaDrive()
             }
         }
+        if (sharedPending != null) confirmSharedFolder()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         mediaTarget?.let { outState.putString(STATE_MEDIA, it.toJson()) }
         contactsTarget?.let { outState.putString(STATE_CONTACTS, it.toJson()) }
+        sharedPending?.let { outState.putString(STATE_SHARED_PENDING, it.toJson()) }
         outState.putString(STATE_ASKING, asking.name)
+        outState.putString(STATE_PICKING, picking.name)
         outState.putInt(STATE_STEP, when (currentStep) {
             mediaDriveStep -> STEP_MEDIA_DRIVE
             mediaPermissionStep -> STEP_MEDIA_PERMISSION
             contactsForkStep -> STEP_CONTACTS_FORK
-            contactsFolderStep -> STEP_CONTACTS_FOLDER
             thisPhoneStep -> STEP_THIS_PHONE
             else -> -1
         })
@@ -235,7 +240,6 @@ class SetupActivity : AppCompatActivity() {
         mediaDriveStep = findViewById(R.id.mediaDriveStep)
         mediaPermissionStep = findViewById(R.id.mediaPermissionStep)
         contactsForkStep = findViewById(R.id.contactsForkStep)
-        contactsFolderStep = findViewById(R.id.contactsFolderStep)
         thisPhoneStep = findViewById(R.id.thisPhoneStep)
         driveList = findViewById(R.id.driveList)
         driveStatus = findViewById(R.id.driveStatus)
@@ -245,11 +249,6 @@ class SetupActivity : AppCompatActivity() {
         contactsCards = findViewById(R.id.contactsCards)
         contactsLooking = findViewById(R.id.contactsLooking)
         contactsFoundLine = findViewById(R.id.contactsFoundLine)
-        contactsSetupDrive = findViewById(R.id.contactsSetupDrive)
-        contactsSetupFolder = findViewById(R.id.contactsSetupFolder)
-        contactsSetupPrivacy = findViewById(R.id.contactsSetupPrivacy)
-        contactsFolderStatus = findViewById(R.id.contactsFolderStatus)
-        contactsFolderContinue = findViewById(R.id.contactsFolderContinue)
         thisPhoneStatus = findViewById(R.id.thisPhoneStatus)
         thisPhoneContinue = findViewById(R.id.thisPhoneContinue)
     }
@@ -262,7 +261,7 @@ class SetupActivity : AppCompatActivity() {
                 Fade().apply { duration = 150 },
             )
         }
-        for (view in listOf(mediaDriveStep, mediaPermissionStep, contactsForkStep, contactsFolderStep, thisPhoneStep)) {
+        for (view in listOf(mediaDriveStep, mediaPermissionStep, contactsForkStep, thisPhoneStep)) {
             view.visibility = if (view === step) View.VISIBLE else View.GONE
         }
         currentStep = step
@@ -301,10 +300,9 @@ class SetupActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (isFinishing) return@runOnUiThread
                     drives = list
-                    drivesLoaded = true
                     if (selectedDrive == null) {
                         selectedDrive = list.firstOrNull {
-                            it.unavailable == null && it.id == (mediaTarget?.driveId ?: contactsTarget?.driveId)
+                            it.unavailable == null && it.id == mediaTarget?.driveId
                         } ?: list.firstOrNull { it.unavailable == null }
                     }
                     bindDriveRows()
@@ -322,10 +320,6 @@ class SetupActivity : AppCompatActivity() {
                         driveStatus.setText(R.string.tap_a_drive)
                         driveContinue.text = getString(R.string.continue_label)
                         driveContinue.isEnabled = selectedDrive != null
-                    }
-                    if (currentStep == contactsFolderStep) {
-                        prepareContactsDefault()
-                        bindContactsFolder()
                     }
                 }
             } catch (e: Exception) {
@@ -366,6 +360,7 @@ class SetupActivity : AppCompatActivity() {
 
     private fun openMediaFolderPicker(drive: LunaApi.Drive) {
         val start = if (mediaTarget?.driveId == drive.id) mediaTarget?.folder.orEmpty() else ""
+        picking = Picking.MEDIA
         pickFolder.launch(
             FolderPickerActivity.intent(
                 this,
@@ -378,12 +373,25 @@ class SetupActivity : AppCompatActivity() {
     }
 
     private fun showMediaPermissions() {
+        // Only what this phone does not allow yet is listed, and only that is
+        // asked for. With everything already allowed the screen is skipped.
+        val missing = BackupConfig.mediaPermissionsToAsk(this)
+        if (missing.isEmpty()) {
+            saveMediaAndContinue()
+            return
+        }
         showStep(mediaPermissionStep)
         grantStatus.text = ""
         grantButton.isEnabled = true
         bindPhotoRow()
-        val hasLocation = Build.VERSION.SDK_INT >= 29
-        findViewById<View>(R.id.permLocationRow).visibility = if (hasLocation) View.VISIBLE else View.GONE
+        val photosMissing = !BackupConfig.hasFullPhotoAccess(this)
+        val locationMissing = BackupConfig.isMissingMediaLocation(this)
+        findViewById<View>(R.id.permPhotosRow).visibility =
+            if (photosMissing) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.permLocationDivider).visibility =
+            if (photosMissing && locationMissing) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.permLocationRow).visibility =
+            if (locationMissing) View.VISIBLE else View.GONE
         grantButton.setOnClickListener { button ->
             Haptics.tap(button)
             startGrant()
@@ -411,15 +419,21 @@ class SetupActivity : AppCompatActivity() {
     }
 
     private fun startGrant() {
+        val missing = BackupConfig.mediaPermissionsToAsk(this)
+        if (missing.isEmpty()) {
+            saveMediaAndContinue()
+            return
+        }
         grantButton.isEnabled = false
         grantStatus.setText(R.string.asking_permissions)
         reasked = false
         asking = Asking.MEDIA
-        requestPermissions.launch(BackupConfig.mediaPermissions())
+        askedMedia = missing
+        requestPermissions.launch(missing)
     }
 
     private fun afterMedia(answers: Map<String, Boolean>) {
-        val unanswered = unanswered(BackupConfig.mediaPermissions(), answers)
+        val unanswered = unanswered(askedMedia, answers)
         if (unanswered.isNotEmpty() && !reasked) {
             reasked = true
             asking = Asking.MEDIA
@@ -434,10 +448,12 @@ class SetupActivity : AppCompatActivity() {
             grantButton.isEnabled = true
             return
         }
-        val target = mediaTarget
-        if (target != null) {
-            BackupPrefs.setTarget(this, BackupFeature.MEDIA, target, enabled = true)
-        }
+        saveMediaAndContinue()
+    }
+
+    /** Keeps the folder picked on the way here and moves on to the next step. */
+    private fun saveMediaAndContinue() {
+        mediaTarget?.let { BackupPrefs.setTarget(this, BackupFeature.MEDIA, it, enabled = true) }
         when (mode) {
             Mode.FIRST_RUN -> showContactsFork()
             Mode.MEDIA_ONLY -> finishFeatureSetup()
@@ -450,123 +466,55 @@ class SetupActivity : AppCompatActivity() {
 
     // ----- Contacts ----------------------------------------------------------
 
-    private fun prepareContactsDefault() {
-        // Keep a folder the person already chose in this flow.
-        contactsTarget?.takeIf { it.driveId.isNotBlank() }?.let { return }
-        val saved = BackupPrefs.target(this, BackupFeature.CONTACTS)
-        if (saved != null && saved.driveId.isNotBlank()) {
-            contactsTarget = saved
-            return
-        }
-        val media = mediaTarget ?: BackupPrefs.target(this, BackupFeature.MEDIA)
-        val drive = drives.firstOrNull { it.id == media?.driveId && it.unavailable == null }
-            ?: drives.firstOrNull { it.unavailable == null }
-        val folder = saved?.folder?.takeIf { it.isNotBlank() } ?: "Phone/Contacts"
-        contactsTarget = BackupTarget(
-            driveId = drive?.id.orEmpty(),
-            driveLabel = drive?.label.orEmpty(),
-            folder = folder,
-            isPrivate = saved?.isPrivate ?: true,
-        )
-    }
-
-    private fun showContactsFolder() {
-        showStep(contactsFolderStep)
-        if (!drivesLoaded) loadDrives()
-        prepareContactsDefault()
-        bindContactsFolder()
-        contactsFolderStatus.text = ""
-    }
-
-    private fun bindContactsFolder() {
-        val target = contactsTarget
-        contactsSetupDrive.text = target?.driveLabel?.ifBlank { null }
-            ?: drives.firstOrNull { it.unavailable == null }?.label.orEmpty()
-        contactsSetupFolder.text = target?.folder?.ifEmpty { getString(R.string.drive_root) }
-            ?: getString(R.string.drive_root)
-        val isPrivate = target?.isPrivate ?: true
-        contactsSetupPrivacy.setText(if (isPrivate) R.string.contacts_private else R.string.contacts_shared)
-        contactsSetupPrivacy.setBackgroundResource(if (isPrivate) R.drawable.luna_chip_filled else R.drawable.luna_chip)
-        contactsSetupPrivacy.setTextColor(
-            ContextCompat.getColor(this, if (isPrivate) R.color.luna_page else R.color.luna_ink),
-        )
-        findViewById<TextView>(R.id.contactsFolderNote).setText(
-            if (isPrivate) R.string.setup_private_folder_note else R.string.setup_shared_folder_warning,
-        )
-    }
-
-    private fun chooseContactsFolder() {
-        val target = contactsTarget
-            ?: BackupTarget(drives.firstOrNull { it.unavailable == null }?.id.orEmpty(), "", "Phone/Contacts", true)
+    /**
+     * Contacts setup is only a destination choice: the folder picker validates
+     * the folder and creates one only when the person asks for it. The result
+     * saves the target and returns to the page that sent us here.
+     */
+    private fun openContactsFolderPicker() {
+        val saved = contactsTarget ?: BackupPrefs.target(this, BackupFeature.CONTACTS)
+        picking = Picking.CONTACTS
         pickFolder.launch(
             FolderPickerActivity.intent(
                 this,
                 pickDrive = true,
-                driveId = target.driveId.ifBlank { null },
-                driveLabel = target.driveLabel.ifBlank { null },
-                startPath = target.folder,
+                driveId = saved?.driveId?.ifBlank { null },
+                driveLabel = saved?.driveLabel?.ifBlank { null },
+                startPath = saved?.folder.orEmpty(),
+                title = getString(R.string.setup_where_to_save),
             ),
         )
+    }
+
+    private fun afterPickerCancelled(pick: Picking) {
+        if (pick != Picking.CONTACTS) return
+        if (mode == Mode.FIRST_RUN) showContactsFork() else finish()
     }
 
     private fun confirmSharedFolder() {
         AlertDialog.Builder(this)
             .setMessage(R.string.setup_shared_folder_warning)
-            .setNegativeButton(R.string.setup_choose_another) { _, _ -> chooseContactsFolder() }
-            .setPositiveButton(R.string.use_this_folder) { _, _ ->
-                sharedPending?.let { contactsTarget = it }
+            .setNegativeButton(R.string.setup_choose_another) { _, _ ->
                 sharedPending = null
-                bindContactsFolder()
+                openContactsFolderPicker()
+            }
+            .setPositiveButton(R.string.use_this_folder) { _, _ ->
+                val target = sharedPending ?: return@setPositiveButton
+                sharedPending = null
+                completeContactsTarget(target)
             }
             .show()
     }
 
-    private fun createContactsAndContinue() {
-        val target = contactsTarget
-        if (target == null || target.driveId.isBlank()) {
-            contactsFolderStatus.setText(R.string.pick_a_drive_first)
-            return
-        }
-        val url = BackupPrefs.baseUrl(this) ?: return
-        val token = BackupPrefs.token(this) ?: return
-        contactsFolderContinue.isEnabled = false
-        contactsFolderStatus.setText(R.string.checking_folder)
-        thread {
-            // The folder may already exist and be shared: warn before putting
-            // anyone's address book in it, even if this is the default name.
-            val actualPrivate = BackupConfig.folderIsPrivate(url, token, target.driveId, target.folder)
-            runOnUiThread {
-                if (isFinishing) return@runOnUiThread
-                if (actualPrivate == false && target.isPrivate) {
-                    contactsFolderContinue.isEnabled = true
-                    sharedPending = target.copy(isPrivate = false)
-                    confirmSharedFolder()
-                    return@runOnUiThread
-                }
-                continueContactsSetup(url, token, target)
-            }
-        }
-    }
-
-    private fun continueContactsSetup(url: String, token: String, target: BackupTarget) {
-        thread {
-            val result = BackupConfig.testContacts(url, token, target.driveId, target.folder, target.isPrivate)
-            runOnUiThread {
-                if (isFinishing) return@runOnUiThread
-                contactsFolderContinue.isEnabled = true
-                if (!result.ok) {
-                    contactsFolderStatus.text = result.message
-                    return@runOnUiThread
-                }
-                BackupPrefs.setTarget(this, BackupFeature.CONTACTS, target, enabled = true)
-                WorkScheduler.schedule(this, BackupFeature.CONTACTS)
-                if (BackupConfig.hasContactsAccess(this)) {
-                    afterContacts()
-                } else {
-                    asking = Asking.CONTACTS
-                    requestPermissions.launch(BackupConfig.contactsPermissions())
-                }
-            }
+    private fun completeContactsTarget(target: BackupTarget) {
+        contactsTarget = target
+        BackupPrefs.setTarget(this, BackupFeature.CONTACTS, target, enabled = true)
+        WorkScheduler.schedule(this, BackupFeature.CONTACTS)
+        if (BackupConfig.hasContactsAccess(this)) {
+            afterContacts()
+        } else {
+            asking = Asking.CONTACTS
+            requestPermissions.launch(BackupConfig.contactsPermissions())
         }
     }
 
@@ -620,7 +568,7 @@ class SetupActivity : AppCompatActivity() {
             addChoiceCard(
                 getString(R.string.setup_backup_contacts),
                 getString(R.string.setup_backup_contacts_body),
-            ) { prepareContactsDefault(); showContactsFolder() }
+            ) { openContactsFolderPicker() }
             addChoiceCard(
                 getString(R.string.setup_restore_contacts),
                 getString(R.string.setup_restore_contacts_body),
@@ -646,7 +594,7 @@ class SetupActivity : AppCompatActivity() {
         addChoiceCard(
             getString(R.string.setup_backup_this_phone),
             getString(R.string.setup_backup_this_phone_body),
-        ) { prepareContactsDefault(); showContactsFolder() }
+        ) { openContactsFolderPicker() }
     }
 
     private fun addChoiceCard(title: String, body: String, onClick: () -> Unit) {
@@ -749,9 +697,6 @@ class SetupActivity : AppCompatActivity() {
             contactsForkStep -> {
                 if (mode == Mode.FIRST_RUN) showMediaDrive() else finish()
             }
-            contactsFolderStep -> {
-                if (mode == Mode.FIRST_RUN) showContactsFork() else finish()
-            }
             thisPhoneStep -> {
                 if (mode == Mode.FIRST_RUN) showContactsFork() else finish()
             }
@@ -772,13 +717,14 @@ class SetupActivity : AppCompatActivity() {
 
         private const val STATE_MEDIA = "state_media"
         private const val STATE_CONTACTS = "state_contacts"
+        private const val STATE_SHARED_PENDING = "state_shared_pending"
         private const val STATE_ASKING = "state_asking"
+        private const val STATE_PICKING = "state_picking"
         private const val STATE_STEP = "state_step"
         private const val STEP_MEDIA_DRIVE = 0
         private const val STEP_MEDIA_PERMISSION = 1
         private const val STEP_CONTACTS_FORK = 2
-        private const val STEP_CONTACTS_FOLDER = 3
-        private const val STEP_THIS_PHONE = 4
+        private const val STEP_THIS_PHONE = 3
 
         fun intent(activity: Activity, mode: Mode): Intent =
             Intent(activity, SetupActivity::class.java).putExtra(EXTRA_MODE, mode.name)

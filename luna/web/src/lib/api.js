@@ -100,19 +100,60 @@ function notifyUnauthorized(path) {
 }
 
 /**
+ * Compose the caller's signal with a deadline. Startup reads (auth, setup)
+ * pass `timeoutMs` so a stalled request - Luna restarting behind a tunnel,
+ * a half-open connection - fails in bounded time and the caller can show
+ * its fallback instead of waiting on a blank page forever. A timeout reads
+ * as "couldn't reach Luna"; a caller abort stays an AbortError.
+ * @param {AbortSignal} [signal]
+ * @param {number} [timeoutMs]
+ * @returns {{ signal: AbortSignal | undefined, clear: () => void }}
+ */
+function signalWithTimeout(signal, timeoutMs) {
+  if (!timeoutMs) return { signal, clear: () => {} };
+  const AbortSignalCtor = /** @type {any} */ (globalThis).AbortSignal;
+  if (AbortSignalCtor?.timeout && AbortSignalCtor?.any) {
+    const combined = signal
+      ? AbortSignalCtor.any([signal, AbortSignalCtor.timeout(timeoutMs)])
+      : AbortSignalCtor.timeout(timeoutMs);
+    return { signal: combined, clear: () => {} };
+  }
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return {
+    signal: controller.signal,
+    clear: () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    },
+  };
+}
+
+/** Bounded wait for startup reads, so a restarting Luna cannot blank the page. */
+export const STARTUP_TIMEOUT_MS = 10_000;
+
+/**
  * Low-level fetch for callers that need a raw Response. Always includes
  * credentials and attaches X-CSRF-Token on mutating methods.
  */
 export async function apiFetch(path, options = {}) {
+  const { timeoutMs, ...fetchOptions } = options;
   const method = (options.method || "GET").toUpperCase();
   const headers = withCsrfHeaders(method, options.headers || {});
+  const timed = signalWithTimeout(options.signal, timeoutMs);
 
   let res;
   try {
     // Spread options first, then force credentials + merged headers so a
     // caller's Content-Type object cannot wipe X-CSRF-Token.
     res = await fetch(path, {
-      ...options,
+      ...fetchOptions,
+      ...(timed.signal ? { signal: timed.signal } : {}),
       credentials: "include",
       headers,
     });
@@ -120,6 +161,8 @@ export async function apiFetch(path, options = {}) {
     // The caller cancelled: keep the AbortError so it is not shown as a lost connection.
     if (/** @type {any} */ (err)?.name === "AbortError") throw err;
     throw new ApiError(0, UNREACHABLE);
+  } finally {
+    timed.clear();
   }
   if (res.status === 401) notifyUnauthorized(path);
   return res;

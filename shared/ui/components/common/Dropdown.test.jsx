@@ -2,6 +2,7 @@ import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import Dropdown from "./Dropdown.jsx";
+import { M3_EXIT, PRESENCE_SLACK_MS } from "../../motion/index.js";
 
 const OPTIONS = [
   { value: "a", label: "Alpha" },
@@ -79,7 +80,7 @@ describe("Dropdown (menu mode)", () => {
       fireEvent.click(screen.getByRole("menuitem", { name: "Beta" }));
       expect(onOpenChange).toHaveBeenLastCalledWith(false);
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(200);
+        await vi.advanceTimersByTimeAsync(M3_EXIT.menu + PRESENCE_SLACK_MS);
       });
       expect(screen.queryByRole("menu")).toBeNull();
     } finally {

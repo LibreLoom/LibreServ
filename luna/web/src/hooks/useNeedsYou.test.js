@@ -190,7 +190,7 @@ describe("useNeedsYou for an Admin", () => {
       action: { label: "Open", intent: "open-backup" },
     });
     expect(result.current.items[2]).toMatchObject({
-      detail: "Luna Connect revoked this Luna. Reconnect it on the Luna Connect website.",
+      detail: "Luna Connect revoked this Luna, so cloud backups are paused. Reconnect it on the Luna Connect website.",
       action: { label: "Open Luna Connect", href: "https://connect.luna.libreloom.org" },
     });
     expect(result.current.items[3]).toMatchObject({

@@ -237,12 +237,12 @@ export default function ReconfigureModal({ app, onClose, request, onSuccess }) {
                   Application settings
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {basicFields.map((field, index) => (
+                  {basicFields.map((field) => (
                     <div
                       key={field.name}
                       className={field.type === "boolean" ? "sm:col-span-2" : ""}
                     >
-                      <ShakeTarget shake={errors[field.name] || (submitError && index === 0 ? submitError : null)}>
+                      <ShakeTarget shake={errors[field.name]}>
                         <div>
                           <ConfigFieldRenderer
                             field={field}

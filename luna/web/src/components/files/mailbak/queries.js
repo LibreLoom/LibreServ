@@ -1,7 +1,13 @@
 // React Query wrappers for the email backup. A view asks for the thing it
 // shows; these hooks name the cache entry, page the lists and refetch what a
 // change touched. Every hook takes the backup `file` first.
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import * as api from "./api.js";
 
 /**
@@ -146,6 +152,9 @@ export function useConversations(file, params) {
       api.conversations(file, { ...filters, offset: pageParam, limit: CONVERSATION_PAGE }),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => nextOffset(lastPage, allPages),
+    // A new folder, search or list mode keeps the rows on screen while its
+    // answer arrives, so the page slides in with content instead of a spinner.
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -170,6 +179,9 @@ export function usePeople(file, params) {
   return useQuery({
     queryKey: key(file, "people", params ?? null),
     queryFn: () => api.people(file, params),
+    // A new sort keeps the rows on screen while its answer arrives, so the
+    // list reorders in place instead of the view vanishing for a spinner.
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -199,6 +211,9 @@ export function useAttachments(file, params) {
       api.attachments(file, { ...filters, offset: pageParam, limit: ATTACHMENT_PAGE }),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => nextOffset(lastPage, allPages),
+    // A new type, sender, year or order keeps the tiles on screen while its
+    // answer arrives, so the grid swaps once instead of vanishing for a spinner.
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -210,6 +225,9 @@ export function useSubscriptions(file, params) {
   return useQuery({
     queryKey: key(file, "subscriptions", params ?? null),
     queryFn: () => api.subscriptions(file, params),
+    // A new sort keeps the rows on screen while its answer arrives, so the
+    // table reorders in place instead of vanishing for a spinner.
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -223,6 +241,9 @@ export function useEvents(file, from, to) {
   return useQuery({
     queryKey: key(file, "events", { from, to }),
     queryFn: () => api.events(file, from, to),
+    // Stepping to another month keeps the calendar on screen while its events
+    // arrive, so the grid does not vanish for a spinner.
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -234,6 +255,9 @@ export function useStorage(file, by) {
   return useQuery({
     queryKey: key(file, "storage", by ?? null),
     queryFn: () => api.storage(file, by),
+    // A new grouping keeps the rows on screen while its answer arrives, so the
+    // list swaps once instead of vanishing for a spinner.
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -250,6 +274,9 @@ export function useLeft(file, params) {
       api.left(file, { ...filters, offset: pageParam, limit: LEFT_PAGE }),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => nextOffset(lastPage, allPages),
+    // A new folder or year keeps the rows on screen while its answer arrives,
+    // so the list swaps once instead of vanishing for a spinner.
+    placeholderData: keepPreviousData,
   });
 }
 

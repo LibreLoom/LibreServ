@@ -8,7 +8,7 @@ import CloudBackupCategory from "./CloudBackupCategory.jsx";
  */
 export default function LunaConnectCategory() {
   return (
-    <div className="space-y-5" data-slot="luna-connect-category">
+    <div className="space-y-4" data-slot="luna-connect-category">
       <RemoteCategory />
       <CloudBackupCategory />
     </div>

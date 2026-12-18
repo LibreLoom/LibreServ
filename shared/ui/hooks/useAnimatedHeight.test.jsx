@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useRef } from "react";
 import { render, act, renderHook } from "@testing-library/react";
-import { HEIGHT_ANIMATING_ATTR, HEIGHT_MAX_MS, HEIGHT_MIN_MS, heightDurationMs, resolvedMaxHeightPx, useAnimatedHeight } from "./useAnimatedHeight.jsx";
+import { HEIGHT_ANIMATING_ATTR, HEIGHT_GLIDE_MAX_PX, HEIGHT_MAX_MS, hasRunningChildHeightAnimation, resolvedMaxHeightPx, useAnimatedHeight } from "./useAnimatedHeight.jsx";
+import { M3_SPRING, springStateAt } from "../motion/index.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -131,9 +132,10 @@ describe("useAnimatedHeight", () => {
       const anim = {
         frames,
         options,
+        currentTime: 0,
         onfinish: null,
         oncancel: null,
-        cancel() {},
+        cancel: vi.fn(),
         pause: vi.fn(),
         play: vi.fn(),
       };
@@ -157,8 +159,10 @@ describe("useAnimatedHeight", () => {
       const outer = getByTestId("outer");
       expect(outer.style.height).toBe("240px");
       expect(played).toHaveLength(1);
-      expect(played[0].frames).toEqual([{ height: "64px" }, { height: "240px" }]);
-      expect(played[0].options.duration).toBe(heightDurationMs(176));
+      expect(played[0].frames[0]).toMatchObject({ offset: 0, height: "64px" });
+      expect(played[0].frames.at(-1)).toMatchObject({ offset: 1, height: "240px" });
+      expect(played[0].frames.length).toBeGreaterThan(2);
+      expect(played[0].options).toMatchObject({ duration: HEIGHT_MAX_MS, easing: "linear" });
       expect(outer.hasAttribute(HEIGHT_ANIMATING_ATTR)).toBe(true);
 
       // The glide is held on its first keyframe and only starts on the next
@@ -173,6 +177,75 @@ describe("useAnimatedHeight", () => {
 
       played[0].onfinish?.();
       expect(outer.hasAttribute(HEIGHT_ANIMATING_ATTR)).toBe(false);
+    } finally {
+      delete (/** @type {any} */ (HTMLElement.prototype)).animate;
+    }
+  });
+
+  it("pins without gliding when either end is over the glide height limit, then glides again under it", async () => {
+    /** @type {ResizeObserverCallback[]} */
+    const callbacks = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        /** @param {ResizeObserverCallback} cb */
+        constructor(cb) {
+          this.cb = cb;
+          callbacks.push(cb);
+        }
+        observe() {
+          this.cb([], this);
+        }
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    /** @type {{ frames: Keyframe[], options: any, onfinish: (() => void) | null, oncancel: (() => void) | null, cancel: () => void, pause: () => void, play: () => void }[]} */
+    const played = [];
+    HTMLElement.prototype.animate = /** @type {any} */ (function animate(frames, options) {
+      const anim = {
+        frames,
+        options,
+        onfinish: null,
+        oncancel: null,
+        cancel() {},
+        pause: vi.fn(),
+        play: vi.fn(),
+      };
+      played.push(anim);
+      return anim;
+    });
+
+    try {
+      const report = () => act(() => callbacks.forEach((cb) => cb([], /** @type {ResizeObserver} */ ({}))));
+      const { getByTestId, rerender } = render(<Probe innerHeight={64} />);
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(r));
+      });
+      expect(played).toHaveLength(0);
+
+      // Growing past the limit (the virtual listing's spacer): the box pins
+      // at the new height and no glide is created.
+      rerender(<Probe innerHeight={HEIGHT_GLIDE_MAX_PX + 1000} />);
+      report();
+      expect(getByTestId("outer").style.height).toBe(`${HEIGHT_GLIDE_MAX_PX + 1000}px`);
+      expect(played).toHaveLength(0);
+      expect(getByTestId("outer").hasAttribute(HEIGHT_ANIMATING_ATTR)).toBe(false);
+
+      // Shrinking back under the limit from over it: still a pin, no glide.
+      rerender(<Probe innerHeight={240} />);
+      report();
+      expect(getByTestId("outer").style.height).toBe("240px");
+      expect(played).toHaveLength(0);
+
+      // Both ends under the limit again: the glide is back.
+      rerender(<Probe innerHeight={320} />);
+      report();
+      expect(played).toHaveLength(1);
+      expect(played[0].frames[0]).toMatchObject({ offset: 0, height: "240px" });
+      expect(played[0].frames.at(-1)).toMatchObject({ offset: 1, height: "320px" });
+      expect(played[0].frames.length).toBeGreaterThan(2);
+      expect(played[0].options).toMatchObject({ duration: HEIGHT_MAX_MS, easing: "linear" });
     } finally {
       delete (/** @type {any} */ (HTMLElement.prototype)).animate;
     }
@@ -236,10 +309,87 @@ describe("useAnimatedHeight", () => {
     expect(getByTestId("outer").style.height).toBe("72px");
   });
 
-  it("scales the glide duration with distance within its bounds", () => {
-    expect(heightDurationMs(1)).toBe(HEIGHT_MIN_MS);
-    expect(heightDurationMs(10_000)).toBe(HEIGHT_MAX_MS);
-    expect(heightDurationMs(-300)).toBeGreaterThan(heightDurationMs(60));
+  it("retargets an interrupted glide from its current height and velocity", async () => {
+    /** @type {ResizeObserverCallback[]} */
+    const callbacks = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        /** @param {ResizeObserverCallback} cb */
+        constructor(cb) {
+          this.cb = cb;
+          callbacks.push(cb);
+        }
+        observe() {
+          this.cb([], this);
+        }
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    /** @type {{ frames: Keyframe[], options: any, currentTime: number, onfinish: (() => void) | null, oncancel: (() => void) | null, cancel: ReturnType<typeof vi.fn>, pause: ReturnType<typeof vi.fn>, play: ReturnType<typeof vi.fn> }[]} */
+    const played = [];
+    HTMLElement.prototype.animate = /** @type {any} */ (function animate(frames, options) {
+      const anim = {
+        frames,
+        options,
+        currentTime: 0,
+        onfinish: null,
+        oncancel: null,
+        cancel: vi.fn(),
+        pause: vi.fn(),
+        play: vi.fn(),
+      };
+      played.push(anim);
+      return anim;
+    });
+
+    try {
+      const report = () => act(() => callbacks.forEach((cb) => cb([], /** @type {ResizeObserver} */ ({}))));
+      const { getByTestId, rerender } = render(<Probe innerHeight={64} />);
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(r));
+      });
+
+      rerender(<Probe innerHeight={240} />);
+      report();
+      expect(played).toHaveLength(1);
+
+      // Interrupt 100ms into the first glide (64 -> 240).
+      played[0].currentTime = 100;
+      const expected = springStateAt(
+        M3_SPRING.spatialDefault,
+        { from: 64, to: 240, velocity: 0 },
+        0.1,
+      );
+      rerender(<Probe innerHeight={320} />);
+      report();
+
+      expect(played).toHaveLength(2);
+      expect(played[0].cancel).toHaveBeenCalledTimes(1);
+      expect(played[1].frames[0]).toMatchObject({
+        offset: 0,
+        height: `${Math.round(expected.value * 1000) / 1000}px`,
+      });
+      expect(played[1].frames.at(-1)).toMatchObject({ offset: 1, height: "320px" });
+      expect(getByTestId("outer").hasAttribute(HEIGHT_ANIMATING_ATTR)).toBe(true);
+    } finally {
+      delete (/** @type {any} */ (HTMLElement.prototype)).animate;
+    }
+  });
+
+  it("uses one overshooting M3 Expressive spring settle time regardless of distance", () => {
+    const short = springStateAt(M3_SPRING.spatialDefault, { from: 64, to: 80, velocity: 0 }, 0.2);
+    const long = springStateAt(M3_SPRING.spatialDefault, { from: 64, to: 3000, velocity: 0 }, 0.2);
+    // A linear spring's normalized progress is distance-independent.
+    expect((short.value - 64) / 16).toBeCloseTo((long.value - 64) / 2936, 6);
+    expect(HEIGHT_MAX_MS).toBe(M3_SPRING.spatialDefault.settleMs);
+    const peak = Math.max(
+      ...Array.from({ length: 120 }, (_, index) =>
+        springStateAt(M3_SPRING.spatialDefault, { from: 64, to: 240, velocity: 0 }, index * 0.005).value,
+      ),
+    );
+    expect(peak).toBeGreaterThan(240);
   });
 
   it("rebinds observation when enabled flips back to true", async () => {
@@ -370,5 +520,117 @@ describe("useAnimatedHeight", () => {
     expect(getByTestId("outer").style.height).toBe("312px");
     expect(getByTestId("outer").getAttribute("data-needs-scroll")).toBe("0");
     expect(resolvedMaxHeightPx(getByTestId("outer"))).toBeNull();
+  });
+
+  it("tracks child height transitions directly instead of starting a competing outer glide", async () => {
+    /** @type {ResizeObserverCallback[]} */
+    const callbacks = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        /** @param {ResizeObserverCallback} cb */
+        constructor(cb) {
+          this.cb = cb;
+          callbacks.push(cb);
+        }
+        observe() {
+          this.cb([], this);
+        }
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    /** @type {any[]} */
+    const played = [];
+    HTMLElement.prototype.animate = /** @type {any} */ (function animate(frames, options) {
+      const anim = {
+        frames,
+        options,
+        onfinish: null,
+        oncancel: null,
+        cancel() {},
+        pause: vi.fn(),
+        play: vi.fn(),
+      };
+      played.push(anim);
+      return anim;
+    });
+
+    let now = 1000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+
+    try {
+      const report = () => act(() => callbacks.forEach((cb) => cb([], /** @type {ResizeObserver} */ ({}))));
+      const { getByTestId, rerender } = render(<Probe innerHeight={120} />);
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(r));
+      });
+      const inner = getByTestId("inner");
+      const outer = getByTestId("outer");
+
+      /** @type {any[]} */
+      let childAnims = [{ playState: "running", transitionProperty: "grid-template-rows" }];
+      inner.getAnimations = /** @type {any} */ (() => childAnims);
+
+      // While a child `.m-expand` grid-row transition is running, outer follows
+      // every frame directly with no WAAPI glide.
+      rerender(<Probe innerHeight={180} />);
+      report();
+      expect(outer.style.height).toBe("180px");
+      expect(played).toHaveLength(0);
+      expect(outer.hasAttribute(HEIGHT_ANIMATING_ATTR)).toBe(false);
+
+      now += 16;
+      rerender(<Probe innerHeight={240} />);
+      report();
+      expect(outer.style.height).toBe("240px");
+      expect(played).toHaveLength(0);
+
+      // Final settle frame right after the transition finishes also pins
+      // cleanly instead of playing a tiny tail glide.
+      now += 16;
+      childAnims = [];
+      rerender(<Probe innerHeight={242} />);
+      report();
+      expect(outer.style.height).toBe("242px");
+      expect(played).toHaveLength(0);
+
+      // After the settle window, a discrete resize glides normally again, even
+      // if an unrelated child transition (like chevron rotation) is running.
+      now += 100;
+      childAnims = [{ playState: "running", transitionProperty: "rotate" }];
+      rerender(<Probe innerHeight={320} />);
+      report();
+      expect(outer.style.height).toBe("320px");
+      expect(played).toHaveLength(1);
+      expect(played[0].frames).toEqual([{ height: "242px" }, { height: "320px" }]);
+    } finally {
+      nowSpy.mockRestore();
+      delete (/** @type {any} */ (HTMLElement.prototype)).animate;
+    }
+  });
+
+  it("detects running child height transitions and nested height keyframes only", () => {
+    const el = document.createElement("div");
+    expect(hasRunningChildHeightAnimation(el)).toBe(false);
+
+    el.getAnimations = /** @type {any} */ (() => [
+      { playState: "running", transitionProperty: "opacity" },
+      { playState: "finished", transitionProperty: "grid-template-rows" },
+    ]);
+    expect(hasRunningChildHeightAnimation(el)).toBe(false);
+
+    el.getAnimations = /** @type {any} */ (() => [
+      { playState: "running", transitionProperty: "grid-template-rows" },
+    ]);
+    expect(hasRunningChildHeightAnimation(el)).toBe(true);
+
+    el.getAnimations = /** @type {any} */ (() => [
+      {
+        playState: "running",
+        effect: { getKeyframes: () => [{ height: "100px" }, { height: "200px" }] },
+      },
+    ]);
+    expect(hasRunningChildHeightAnimation(el)).toBe(true);
   });
 });

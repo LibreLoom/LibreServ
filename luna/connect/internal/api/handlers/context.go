@@ -21,9 +21,11 @@ const (
 	accountKey ctxKey = "account"
 )
 
-// MaxDevicesPerAccount caps how many Lunas one account may bind.
-// Schema supports many; the product UI is built for one.
-const MaxDevicesPerAccount = 1
+// MaxLunasPerAccount caps how many active Lunas one account may hold at once.
+// Active means linked (bound or pairing); past, unlinked Lunas stay listed for
+// backup downloads and do not count toward the cap. The separate cap of 25 cloud
+// identities per account in storage.go protects the shared B2 bucket limit.
+const MaxLunasPerAccount = 25
 
 // OnlineWithinSec is how recent last_seen_at must be for "Online" (2× 5m refresh).
 const OnlineWithinSec = 10 * 60
@@ -41,18 +43,16 @@ type Device struct {
 	Revoked       bool
 }
 
+// Account is the signed-in account as loaded by AccountAuth. Billing state
+// is not here: it lives on each Luna entry (see luna_entry.go) and handlers
+// resolve the entry they need.
 type Account struct {
-	ID               string
-	Email            string
-	HasCard          bool
-	BillingStatus    string
-	StripeCustomer   string
-	StripeSub        string
-	BackupPurgeAfter int64
-	EmailVerified    bool
-	SteppedUpAt      int64
-	OnboardingPath   string
-	OnboardingStep   string
+	ID             string
+	Email          string
+	EmailVerified  bool
+	SteppedUpAt    int64
+	OnboardingPath string
+	OnboardingStep string
 }
 
 func WithDevice(ctx context.Context, d Device) context.Context {

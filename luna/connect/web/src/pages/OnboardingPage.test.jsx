@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import OnboardingPage from "./OnboardingPage.jsx";
 import { api } from "../api.js";
@@ -28,6 +28,7 @@ vi.mock("../api.js", () => ({
 
 vi.mock("../context/AuthContext.jsx", () => ({
   useAuth: () => ({
+    ready: true,
     isAuthenticated: authState.isAuthenticated,
     register,
     login,
@@ -80,6 +81,7 @@ describe("OnboardingPage DIY verify", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    sessionStorage.clear();
     authState.isAuthenticated = false;
     authState.me = null;
     register.mockImplementation(async () => ({ email: "me@example.com", email_verified: true, stripe_enabled: authState.stripe }));
@@ -103,8 +105,7 @@ describe("OnboardingPage DIY verify", () => {
     await createDiyAccount();
 
     expect(await screen.findByRole("heading", { name: /Check your inbox/i })).toBeTruthy();
-    expect(screen.getByText(/Want to change your email\?/i)).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Go Back/i })).toBeTruthy();
+    expect(screen.queryByText(/Want to change your email\?/i)).toBeNull();
     expect(api.mock.calls.map((call) => call[0])).not.toContain(CHECKOUT);
     expect(api.mock.calls.map((call) => call[0])).not.toContain("/api/v1/account/diy-token");
   });
@@ -118,8 +119,8 @@ describe("OnboardingPage DIY verify", () => {
     fireEvent.click(screen.getByRole("button", { name: /Continue to verification/i }));
 
     expect(await screen.findByRole("heading", { name: /Check your inbox/i })).toBeTruthy();
-    expect(screen.getByText(/Want to change your email\?/i)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Go Back/i }));
+    expect(screen.queryByText(/Want to change your email\?/i)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Back$/i }));
 
     expect(await screen.findByRole("heading", { name: "Change your email address" })).toBeTruthy();
     expect(screen.getByLabelText(/email address/i).value).toBe("me@example.com");
@@ -404,6 +405,76 @@ describe("OnboardingPage DIY verify", () => {
     expect(api.mock.calls.map((c) => c[0])).not.toContain("/api/v1/devices/pair");
   });
 
+  it("add mode still pairs a new Luna when another Luna is bound", async () => {
+    authState.isAuthenticated = true;
+    authState.me = {
+      email: "owner@example.com",
+      email_verified: true,
+      has_bound_device: true,
+      skip_code_entry: true,
+      onboarding_device_id: "dev_bound",
+      onboarding_step: "domain",
+    };
+    refresh.mockImplementation(async () => authState.me);
+    api.mockImplementation(async (path) => {
+      if (path === "/api/v1/onboarding/progress") return { ok: true };
+      return {};
+    });
+
+    mount("/onboarding?add=1");
+    fireEvent.click(screen.getByRole("button", { name: /Get Started/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Continue/i }));
+
+    expect(await screen.findByLabelText(/^Device token$/i)).toBeTruthy();
+    expect(screen.queryByLabelText(/^Name$/i)).toBeNull();
+  });
+
+  it("add mode DIY still charges the $1 check for the new Luna", async () => {
+    authState.isAuthenticated = true;
+    authState.me = {
+      email: "owner@example.com",
+      email_verified: true,
+      has_bound_device: true,
+      human_verified: true,
+    };
+    setStripe(true);
+    mount("/diyonboarding?add=1");
+    fireEvent.click(await screen.findByRole("button", { name: /^Continue/i }));
+
+    const pay = await screen.findByRole("button", { name: /Pay \$1 plus tax on Stripe/i });
+    fireEvent.click(pay);
+
+    await waitFor(() => {
+      expect(api).toHaveBeenCalledWith(CHECKOUT, {
+        method: "POST",
+        body: JSON.stringify({ kind: "card_check", return_to: "diyonboarding" }),
+      });
+    });
+    expect(await screen.findByLabelText(/^Device token$/i)).toBeTruthy();
+  });
+
+  it("resuming the same bound device skips pairing", async () => {
+    authState.isAuthenticated = true;
+    authState.me = {
+      email: "owner@example.com",
+      email_verified: true,
+      has_bound_device: true,
+      skip_code_entry: true,
+      onboarding_device_id: "dev_bound",
+      onboarding_step: "domain",
+    };
+    refresh.mockImplementation(async () => authState.me);
+    api.mockImplementation(async (path) => {
+      if (path === "/api/v1/onboarding/progress") return { ok: true };
+      return {};
+    });
+
+    mount("/onboarding?add=1&resume_device=dev_bound");
+
+    expect(await screen.findByLabelText(/^Name$/i)).toBeTruthy();
+    expect(screen.queryByLabelText(/^Device token$/i)).toBeNull();
+  });
+
   it("skips name step when Luna already has an address", async () => {
     authState.isAuthenticated = true;
     authState.me = {
@@ -439,6 +510,7 @@ describe("OnboardingPage DIY verify", () => {
     expect(screen.getByTestId("backup-pricing-table")).toBeTruthy();
     expect(screen.getByText(/\$8 \/ terabyte \/ month/i)).toBeTruthy();
     expect(screen.queryByText(/The address stays free if you skip this/i)).toBeNull();
+    expect(screen.queryByText(/You add the card on Stripe/i)).toBeNull();
     expect(screen.queryByLabelText(/^Name$/i)).toBeNull();
     expect(api.mock.calls.map((c) => c[0])).not.toContain("/api/v1/devices/dev_bound/domain");
   });
@@ -447,17 +519,33 @@ describe("OnboardingPage DIY verify", () => {
     mount();
     expect(screen.getByRole("heading", { name: /Set up your Luna/i })).toBeTruthy();
     expect(screen.getByText(/recommended way to set up Luna/i)).toBeTruthy();
-    expect(screen.getByText(/quick-start guide/i)).toBeTruthy();
+    expect(screen.getByText(/guide in this Luna/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: /Get Started/i })).toBeTruthy();
     expect(screen.queryByLabelText(/email/i)).toBeNull();
     expect(screen.queryByRole("button", { name: /set this computer up myself/i })).toBeNull();
   });
 
-  it("starts /diyonboarding on the bring-your-own account step", () => {
+  it("starts /diyonboarding on the DIY account step", () => {
     mount("/diyonboarding");
-    expect(screen.getByRole("heading", { name: /Set up your own hardware/i })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /Set up a Luna I installed myself/i })).toBeTruthy();
     expect(screen.getByLabelText(/email address/i)).toBeTruthy();
     expect(screen.queryByText(/booklet/i)).toBeNull();
+  });
+
+  it("labels the official progress steps", () => {
+    mount("/onboarding?step=domain");
+    const progress = screen.getByRole("list", { name: /Setup progress/i });
+    for (const label of ["Welcome", "Account", "Token", "Name", "Backup", "Link", "Done"]) {
+      expect(within(progress).getByText(label)).toBeTruthy();
+    }
+  });
+
+  it("labels the DIY progress steps", () => {
+    mount("/diyonboarding?step=domain");
+    const progress = screen.getByRole("list", { name: /Setup progress/i });
+    for (const label of ["Account", "Card", "Token", "Name", "Backup", "Link", "Done"]) {
+      expect(within(progress).getByText(label)).toBeTruthy();
+    }
   });
 
   it("blocks advancing to password when the email already has an account", async () => {
@@ -539,7 +627,7 @@ describe("OnboardingPage DIY verify", () => {
       expect(register).toHaveBeenCalled();
     });
     expect(api.mock.calls.map((c) => c[0])).not.toContain(CHECKOUT);
-    const pay = await screen.findByRole("button", { name: /Pay \$1 on Stripe/i });
+    const pay = await screen.findByRole("button", { name: /Pay \$1 plus tax on Stripe/i });
     expect(screen.getByText(/plus any sales tax or VAT/i)).toBeTruthy();
 
     fireEvent.click(pay);
@@ -587,6 +675,7 @@ describe("OnboardingPage DIY verify", () => {
     });
     expect(await screen.findByLabelText(/^Device token$/i)).toBeTruthy();
     expect(screen.getByText(/Enter it on Luna in/i)).toBeTruthy();
+    expect(screen.queryByText(/Staff can show it again/i)).toBeNull();
     const trail = document.querySelector("[data-slot='path-trail']");
     expect(trail).toHaveTextContent("Settings");
     expect(trail).toHaveTextContent("About");
@@ -600,7 +689,7 @@ describe("OnboardingPage DIY verify", () => {
       cache: "no-store",
     });
     expect(screen.getByRole("button", { name: /Copy device token/i })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Pay \$1 on Stripe/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Pay \$1 plus tax on Stripe/i })).toBeNull();
   });
 
   it("starts pairing and goes to name when Luna claims the DIY details", async () => {
@@ -651,6 +740,9 @@ describe("OnboardingPage DIY verify", () => {
       expect(screen.getByLabelText(/^Device token$/i)).toBeTruthy();
     });
     expect(screen.getByText(/card in Luna's box/i)).toBeTruthy();
+    expect(screen.getByText("Use the 20 characters from the card.")).toBeTruthy();
+    expect(screen.getByLabelText(/^Device token$/i).getAttribute("placeholder"))
+      .toBe("****-****-****-****-****");
     await fillPairingDetails();
     fireEvent.click(screen.getByRole("button", { name: /Pair Luna/i }));
 
@@ -661,12 +753,14 @@ describe("OnboardingPage DIY verify", () => {
       });
     });
     expect(api.mock.calls.map((c) => c[0])).not.toContain(CHECKOUT);
-    expect(screen.queryByRole("button", { name: /Pay \$1 on Stripe/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Pay \$1 plus tax on Stripe/i })).toBeNull();
     expect(await screen.findByLabelText(/^Name$/i)).toBeTruthy();
   });
 
   it("requires a valid device token and rejects invalid letters", async () => {
     mount("/onboarding?step=code");
+    const tokenInput = screen.getByLabelText(/^Device token$/i);
+    expect(tokenInput.getAttribute("placeholder")).toBe("****-****-****-****-****");
     const pair = screen.getByRole("button", { name: /Pair Luna/i });
     expect(pair).toBeDisabled();
     fireEvent.change(screen.getByLabelText(/^Device token$/i), { target: { value: "7K4M2Q9XR8N36T5W1PZU" } });
@@ -716,13 +810,13 @@ describe("OnboardingPage DIY verify", () => {
 
     expect(await screen.findByText(/This pairing expired/)).toBeTruthy();
     expect(screen.getByText(
-      "This pairing expired. Check the device token and start again.",
+      "This pairing expired before Luna answered. Check that Luna is plugged in and online, then start again.",
     )).toBeTruthy();
     expect(screen.queryByText(/Open pairing again/)).toBeNull();
     expect(screen.getByRole("button", { name: /Pair Luna/i })).toBeEnabled();
   });
 
-  it("stops polling and points a closed window back to the Devices page", async () => {
+  it("stops polling and points a closed window back to the Lunas page", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       let polls = 0;
@@ -739,7 +833,7 @@ describe("OnboardingPage DIY verify", () => {
       fireEvent.click(screen.getByRole("button", { name: /Pair Luna/i }));
 
       expect(await screen.findByText(
-        "Pairing closed. Open pairing again from the Devices page.",
+        "Pairing closed. Open pairing again from the Lunas page.",
       )).toBeTruthy();
       expect(screen.queryByText(/Check the device token/)).toBeNull();
       expect(screen.getByRole("button", { name: /Pair Luna/i })).toBeEnabled();
@@ -835,6 +929,7 @@ describe("OnboardingPage finish flow", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    sessionStorage.clear();
     authState.isAuthenticated = true;
     authState.me = { email: "owner@example.com", email_verified: true };
     refresh.mockImplementation(async () => authState.me);
@@ -878,7 +973,7 @@ describe("OnboardingPage finish flow", () => {
 
     expect(await screen.findByRole("heading", { name: /You're connected/i })).toBeTruthy();
     expect(screen.getByText(/Luna is linked to your account/i)).toBeTruthy();
-    expect(screen.getByText(/Open this link to finish setup on Luna\./i)).toBeTruthy();
+    expect(screen.getByText(/Open this link to create your Admin account on Luna and finish setup there\./i)).toBeTruthy();
     const lunaLink = await screen.findByRole("link", {
       name: "kitchen.luna.servers.libreloom.org",
     });
@@ -940,11 +1035,21 @@ describe("OnboardingPage finish flow", () => {
 
     expect(await screen.findByRole("heading", { name: /Plug in Luna/i })).toBeTruthy();
     expect(screen.getByText(/^Waiting…$/)).toBeTruthy();
+    expect(screen.queryByText(/Luna is still offline/i)).toBeNull();
     expect(screen.queryByRole("heading", { name: /You're connected/i })).toBeNull();
     expect(
       screen.queryByText(/setting up its secure address can take a few minutes/i),
     ).toBeNull();
     expect(screen.queryByText(/after 10 minutes, something is wrong/i)).toBeNull();
+
+    // The three loading states live on the Link step, not Backup or Done.
+    const progress = screen.getByRole("list", { name: /Setup progress/i });
+    const backupItem = within(progress).getByText("Backup").closest("[role='listitem']");
+    const linkItem = within(progress).getByText("Link").closest("[role='listitem']");
+    const doneItem = within(progress).getByText("Done").closest("[role='listitem']");
+    expect(backupItem.querySelector('[aria-current="step"]')).toBeNull();
+    expect(linkItem.querySelector('[aria-current="step"]')).toBeTruthy();
+    expect(doneItem.querySelector('[aria-current="step"]')).toBeNull();
   });
 
   it("shows the provisioning address card when Luna is online but tunnel is not ready", async () => {
@@ -979,8 +1084,8 @@ describe("OnboardingPage finish flow", () => {
     await advanceToBackupStep();
     fireEvent.click(screen.getByRole("button", { name: /^Skip for now$/i }));
 
-    expect(await screen.findByRole("heading", { name: /Making your address\.\.\./i })).toBeTruthy();
-    expect(screen.getByText(/Cloudflare is making the address for this Luna/i)).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /Setting up the address/i })).toBeTruthy();
+    expect(screen.getByText(/We are setting up the address for this Luna/i)).toBeTruthy();
     expect(screen.getByText(/\.luna\.servers\.libreloom\.org/)).toBeTruthy();
   });
 
@@ -1016,7 +1121,7 @@ describe("OnboardingPage finish flow", () => {
     await advanceToBackupStep();
     fireEvent.click(screen.getByRole("button", { name: /^Skip for now$/i }));
 
-    expect(await screen.findByRole("heading", { name: /Finishing up\.\.\./i })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /Finishing the connection/i })).toBeTruthy();
     expect(screen.getByText(/Luna is connecting to its new address/i)).toBeTruthy();
     expect(screen.getByRole("region", { name: /Connecting Luna to its web address/i })).toBeTruthy();
     expect(screen.getByLabelText("Cloudflare")).toBeTruthy();
@@ -1063,7 +1168,7 @@ describe("OnboardingPage finish flow", () => {
     await vi.advanceTimersByTimeAsync(5000);
 
     expect(await screen.findByRole("heading", { name: /You're connected/i })).toBeTruthy();
-    expect(screen.getByText(/Open this link to finish setup on Luna\./i)).toBeTruthy();
+    expect(screen.getByText(/Open this link to create your Admin account on Luna and finish setup there\./i)).toBeTruthy();
     expect(
       (await screen.findByRole("link", { name: "kitchen.luna.servers.libreloom.org" }))
         .getAttribute("href"),
@@ -1085,6 +1190,7 @@ describe("OnboardingPage finish flow", () => {
     fireEvent.click(screen.getByRole("button", { name: /Pair Luna/i }));
 
     expect(await screen.findByLabelText(/^Name$/i)).toBeTruthy();
+    expect(screen.queryByText(/pair a different Luna/i)).toBeNull();
     expect(screen.queryByText(/^Waiting…$/)).toBeNull();
   });
 });

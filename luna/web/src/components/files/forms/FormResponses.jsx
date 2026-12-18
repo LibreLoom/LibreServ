@@ -1,7 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { motion as Motion } from "motion/react";
-import { ChevronLeft, ChevronRight, Database, Download, Eye, Inbox, RefreshCw, Search, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Database, Download, Eye, Inbox, RefreshCw, Search, Trash2, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
@@ -21,7 +20,7 @@ import {
   scaleRange,
   typeInfo,
 } from "./questionTypes.js";
-import { SummaryBody } from "./ResponseSummaries.jsx";
+import { SummaryBarRow, SummaryBody } from "./ResponseSummaries.jsx";
 import ResponsesToolbar from "./ResponsesToolbar.jsx";
 import ResponseDetail from "./ResponseDetail.jsx";
 import { apiErrorMessage } from "../../../lib/api.js";
@@ -171,6 +170,7 @@ const ResponsesTable = memo(/**
             size="sm"
             onClick={() => setVisibleRows((count) => count + RESPONSES_ROWS_PER_PAGE)}
           >
+            <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
             {`Show ${Math.min(responses.length - visibleRows, RESPONSES_ROWS_PER_PAGE)} more`}
           </Button>
         </div>
@@ -756,6 +756,7 @@ export default function FormResponses({
               />
               <div className="flex justify-center">
                 <Button variant="outline" surface="primary" size="sm" onClick={resetSearch}>
+                  <X size={ICON_SIZE.sm} aria-hidden="true" />
                   Clear filters
                 </Button>
               </div>
@@ -1234,22 +1235,13 @@ function BarRows({ rows, answered }) {
         // shares can add up past 100%.
         const share = answered ? count / answered : 0;
         return (
-          <div key={label} className="flex items-center gap-2 text-sm">
-            <span className="w-32 shrink-0 truncate text-primary" title={label}>{label}</span>
-            {/* scaleX, not width: a width animation re-lays out the card on
-                every frame of the 300ms grow. */}
-            <div className="h-2 min-w-0 flex-1 overflow-hidden rounded-pill bg-primary/10 p-px">
-              <Motion.div
-                className="h-full w-full origin-left rounded-pill surface-primary"
-                initial={{ scaleX: 0 }}
-                animate={{ scaleX: share }}
-                transition={{ duration: 0.3, ease: [0.2, 0, 0, 1] }}
-              />
-            </div>
-            <span className="w-20 shrink-0 text-right font-mono text-xs font-normal text-primary">
-              {formatCount(count)} · {Math.round(share * 100)}%
-            </span>
-          </div>
+          <SummaryBarRow
+            key={label}
+            label={label}
+            title={label}
+            count={count}
+            share={share}
+          />
         );
       })}
     </div>

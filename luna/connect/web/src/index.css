@@ -1,6 +1,7 @@
 /* color-scan: ignore-file -- this file defines the theme tokens; raw values are the point */
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "../../../../shared/ui/motion/motion.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -62,6 +63,7 @@
   --color-warning: var(--palette-warning, #eab308);
   --color-error: var(--palette-error, #ef4444);
   --color-destructive: var(--color-error);
+  --color-destructive-foreground: #ffffff;
   --color-info: var(--palette-info, #3b82f6);
 
   --radius-pill: 9999px;
@@ -88,7 +90,7 @@
   --secondary-foreground: #000000;
   --muted: #f5f5f5;
   --muted-foreground: #767676;
-  --accent: #f5f5f5;
+  --accent: #ececec;
   --accent-foreground: #000000;
   --border: #e5e5e5;
   --input: #e5e5e5;
@@ -109,7 +111,7 @@
   --secondary-foreground: #ffffff;
   --muted: #242424;
   --muted-foreground: #a3a3a3;
-  --accent: #2a2a2a;
+  --accent: #333333;
   --accent-foreground: #ffffff;
   --border: #2e2e2e;
   --input: #2e2e2e;
@@ -150,6 +152,15 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="
 textarea:focus:not(:focus-visible),
 select:focus:not(:focus-visible) {
   box-shadow: none;
+}
+
+/* Every placeholder: the field's own text color, slightly faded, italic and always sans, so it never reads as typed text. Don't override per field. */
+input::placeholder,
+textarea::placeholder {
+  color: currentColor;
+  opacity: 0.7;
+  font-style: italic;
+  font-family: var(--font-sans);
 }
 
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
@@ -229,8 +240,17 @@ select:focus:not(:focus-visible) {
   animation: glyph-morph 1.2s ease-in-out infinite alternate;
 }
 
+@keyframes progress-indeterminate {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+.progress-indeterminate {
+  animation: progress-indeterminate 1.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-fade-in, .animate-fade-in-up, .animate-pop-in,
   .slide-in-from-right-pop, .slide-in-from-left-pop,
-  .animate-check-pop, .animate-step-icon { animation: none; }
+  .animate-check-pop, .animate-step-icon, .progress-indeterminate { animation: none; }
+  .progress-indeterminate { position: absolute; inset: 0; width: 100%; opacity: 0.35; }
 }

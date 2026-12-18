@@ -25,6 +25,10 @@ func SecurityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("Content-Security-Policy", strings.Join([]string{
 			"default-src 'self'",
 			"script-src 'self' https://js.stripe.com https://static.cloudflareinsights.com",
+			// The backup viewer reads packs in Web Workers, so hashing and decryption never block
+			// the page. Same origin, like every bundle Vite emits; stated here so tightening
+			// script-src later cannot silently break downloads.
+			"worker-src 'self'",
 			"style-src 'self' 'unsafe-inline'",
 			"img-src 'self' data: blob:",
 			"font-src 'self' data:",

@@ -37,9 +37,9 @@ export default [
     check: ["The card sits under a Locked drives heading", "Pill says Locked, with a lock icon", "The card says it is locked and asks for the password: no storage bar, no Open, no Eject", "Encryption is in the card's three-dot button", "The right password (correct-horse-1) opens it: one toast, card turns Ready with Open"],
   },
   {
-    id: "encryption/locked-section", area: A, title: "An added locked drive and an unrecognized one", url: "/files",
+    id: "encryption/locked-section", area: A, title: "An added locked drive and a password-protected one Luna hasn't added", url: "/files",
     seed: (w) => { encryptDrive(w, "d1"); w.detected = [vault()]; },
-    check: ["The added drive is under Locked drives, with its password prompt", "Locked drives is above Unrecognized drives", "The drive Luna hasn't added is under Unrecognized drives, with Add drive"],
+    check: ["Both drives are under Locked drives", "The added drive asks for its password", "The drive Luna hasn't added offers Add drive, which asks for the password", "No Unrecognized drives section"],
   },
   {
     id: "encryption/locked-card-dark", area: A, title: "A locked drive's card, dark", url: "/files", theme: "dark",
@@ -121,7 +121,7 @@ export default [
   {
     id: "encryption/add-encrypted", area: A, title: "Add a protected drive Luna hasn't added", url: "/files",
     seed: (w) => { w.detected = [vault()]; },
-    check: ["The card says Protected with a password and Add drive is enabled", "Add drive asks for the password with Unlock and add, and no Add this drive button", "A wrong password shakes inline; the right one (correct-horse-1) adds it: one toast, the card is gone, the drive is Ready", "No sentence says Luna can't open encrypted drives"],
+    check: ["The card sits under Locked drives, says Protected with a password, and Add drive is enabled", "Add drive asks for the password with Unlock and add, and no Add this drive button", "A wrong password shakes inline; the right one (correct-horse-1) adds it: one toast, the card is gone, the drive is Ready", "No sentence says Luna can't open encrypted drives"],
   },
   {
     id: "encryption/add-encrypted-forgotten", area: A, title: "Forgot the password: erase and start over", url: "/files",

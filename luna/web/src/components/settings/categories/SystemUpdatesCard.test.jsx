@@ -140,4 +140,42 @@ describe("SystemUpdatesCard", () => {
     expect(status.querySelector('[data-slot="spinner"]')).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Update now/ })).toBeNull();
   });
+
+  it("folds long release notes behind an expandable link-style button", async () => {
+    const user = userEvent.setup();
+    const lines = Array.from({ length: 34 }, (_, i) => `- fix(luna): change ${i + 1}`).join("\n");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse({
+          ...UP_TO_DATE,
+          update_available: true,
+          latest_version: "0.0.19",
+          release_notes: lines,
+        }),
+      ),
+    );
+
+    renderCard();
+    await user.click(await screen.findByRole("button", { name: /See what's new in 0\.0\.19/i }));
+
+    expect(await screen.findByText("fix(luna): change 25")).toBeTruthy();
+    const expandButton = screen.getByRole("button", { name: /and 9 more changes/i });
+    expect(expandButton).toHaveAttribute("aria-expanded", "false");
+    const overflow = document.getElementById(expandButton.getAttribute("aria-controls") || "");
+    expect(overflow).toHaveAttribute("data-open", "false");
+    expect(overflow).toHaveAttribute("aria-hidden", "true");
+
+    await user.click(expandButton);
+    expect(expandButton).toHaveAttribute("aria-expanded", "true");
+    expect(expandButton).toHaveTextContent("Show fewer");
+    expect(overflow).toHaveAttribute("data-open", "true");
+    expect(overflow).not.toHaveAttribute("aria-hidden");
+    expect(screen.getByText("fix(luna): change 34")).toBeTruthy();
+
+    await user.click(expandButton);
+    expect(expandButton).toHaveAttribute("aria-expanded", "false");
+    expect(expandButton).toHaveTextContent(/and 9 more changes/i);
+    expect(overflow).toHaveAttribute("data-open", "false");
+  });
 });

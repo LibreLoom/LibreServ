@@ -71,7 +71,7 @@ func (h AdminConsoleHandler) loadDeviceDetail(deviceID string) (map[string]any, 
 	var accountEmail sql.NullString
 	var lastSeen, created int64
 	err := h.DB.QueryRow(`
-SELECT d.id, COALESCE(d.state, 'unbound'), COALESCE(d.name, ''), COALESCE(d.subdomain, ''), COALESCE(d.tunnel_id, ''), COALESCE(d.code_hint, ''), COALESCE(d.code_sealed, ''),
+SELECT d.id, COALESCE(d.state, 'unbound'), COALESCE(d.name, ''), COALESCE(d.subdomain, ''), COALESCE(d.tunnel_id, ''), COALESCE(d.device_token_hint, ''), COALESCE(d.device_token_sealed, ''),
   d.kind, COALESCE(d.order_ref, ''), d.account_id, COALESCE(a.email, ''), COALESCE(d.last_seen_at, 0), d.created_at
 FROM devices d
 LEFT JOIN accounts a ON a.id = d.account_id
@@ -102,24 +102,24 @@ WHERE d.id = ?`, deviceID).
 	hasTunnel := tunnelID != ""
 
 	out := map[string]any{
-		"id":              id,
-		"name":            name,
-		"subdomain":       sub,
-		"device_hostname": hostname,
-		"hostname":        hostname,
-		"tunnel_id":       tunnelID,
-		"has_tunnel":      hasTunnel,
-		"hint":            hint,
-		"can_reveal":      revealableDeviceToken(sealed),
-		"kind":            kind,
-		"status":          state,
-		"order_ref":       orderRef,
-		"account_id":      acctID,
-		"account_email":   email,
-		"last_seen_at":    lastSeen,
-		"online":          online,
-		"revoked":         state == "revoked",
-		"created_at":      created,
+		"id":                id,
+		"name":              name,
+		"subdomain":         sub,
+		"device_hostname":   hostname,
+		"hostname":          hostname,
+		"tunnel_id":         tunnelID,
+		"has_tunnel":        hasTunnel,
+		"device_token_hint": hint,
+		"can_reveal":        revealableDeviceToken(sealed),
+		"kind":              kind,
+		"status":            state,
+		"order_ref":         orderRef,
+		"account_id":        acctID,
+		"account_email":     email,
+		"last_seen_at":      lastSeen,
+		"online":            online,
+		"revoked":           state == "revoked",
+		"created_at":        created,
 	}
 	return out, nil
 }
@@ -135,20 +135,20 @@ func deviceListFields(id, name, sub, tunnelID, hint, kind, orderRef string, last
 	hasTunnel := tunnelID != ""
 	online := state == "bound" && lastSeen > 0 && now-lastSeen <= OnlineWithinSec
 	return map[string]any{
-		"id":              id,
-		"name":            name,
-		"subdomain":       sub,
-		"device_hostname": hostname,
-		"tunnel_id":       tunnelID,
-		"has_tunnel":      hasTunnel,
-		"hint":            hint,
-		"can_reveal":      canReveal,
-		"kind":            kind,
-		"status":          state,
-		"order_ref":       orderRef,
-		"last_seen_at":    lastSeen,
-		"online":          online,
-		"revoked":         state == "revoked",
-		"created_at":      created,
+		"id":                id,
+		"name":              name,
+		"subdomain":         sub,
+		"device_hostname":   hostname,
+		"tunnel_id":         tunnelID,
+		"has_tunnel":        hasTunnel,
+		"device_token_hint": hint,
+		"can_reveal":        canReveal,
+		"kind":              kind,
+		"status":            state,
+		"order_ref":         orderRef,
+		"last_seen_at":      lastSeen,
+		"online":            online,
+		"revoked":           state == "revoked",
+		"created_at":        created,
 	}
 }

@@ -576,3 +576,82 @@ Daemon CPU for the four dedicated runs ranged from 1.40–1.79 s before and
 
 Raw benchmark and response snapshots are under `perf/results/backend-pass/`
 in the local checkout.
+
+## First-load compression and cache ceilings (2026-12-10)
+
+Lunad used to serve the embedded build verbatim: the W1 JS/CSS crossed the
+wire at raw size. The build now writes `.br` and `.gz` siblings at quality
+11/9, and `system/staticweb.rs` serves brotli first when the client accepts
+it (then gzip, then raw), with `Vary: Accept-Encoding` whenever a sibling
+exists. The regular/oblique font tiers and the lazy shortcuts sheet are the
+shared changes described in `sol/perf/RESULTS.md`. Same basis as round 15:
+the regular face actually fetched, not every shipped face.
+
+| Luna basis (W1) | Before | After | Ratio |
+|---|---|---|---|
+| Initial load, regular face actually fetched | 874,299 B | 209,345 B | 4.18x |
+| Initial + DashboardPage chunk | 910,294 B | 220,235 B | 4.13x |
+| Initial load, all shipped faces (upper bound) | 1,128,431 B | 656,969 B | 1.72x |
+
+The entry chunk also shrank with the lazy shortcuts sheet (192,316 B to
+181,862 B raw). Runtime check: a debug lunad built from this tree served
+the entry asset as brotli (181,862 B raw -> 50,879 B br, 59,094 B gz),
+gzip when brotli was refused (`br;q=0`), and raw with no coding header when
+nothing was accepted; both compressed bodies decode byte-identical to the
+raw file, and `index.html` serves its brotli sibling too.
+
+Daemon memory ceilings (the reclaimable caches are empty at idle, so this
+moves peak-under-load, not idle RSS): the thumbnail cache ceiling falls
+from 1/8 of free RAM capped at 64 MiB to 1/10 capped at 48 MiB (at 400 MiB
+free: 50 MiB -> 40 MiB shown in the `budget` unit test), the dirty-write
+pool from 1/16 capped at 24 MiB to 1/20 capped at 16 MiB, the main SQLite
+page cache from 8 MiB to 4 MiB, and each drive database from 4 MiB to
+2 MiB. That is 28 MiB of ceilings (thumb 16 + dirty 8 + main SQLite 4)
+plus 2 MiB per drive database against a full-cache peak. Thumbnails and
+listing pages rebuild from disk in milliseconds; the freed pages matter
+more on the 2 GiB target. The other cost is binary size: the `.br`/`.gz`
+siblings measured about 7.9 MiB in the dist and ride along embedded in
+the lunad binary, and brotli quality 11 adds seconds to the web build.
+
+Not measured here: W/D journey wall-clock on the 3040 stand-in. The ratios
+above are first-load wire bytes fetched, the round-15 basis; on LAN the
+remaining W1 time is parse, layout and round trips (round 15 measured
+1.08x wall-clock for the font-bytes win alone). `cargo check -p lunad`
+passes under Rust 1.99.1, and `./ci check -r` passes 9 of 10 checks; the
+`luna-pq-guardrails` container image does not build on this ARM host
+(x86_64 downloads, `Exec format error`), while the guardrail script passes
+on the host. See `sol/perf/RESULTS.md` for the shared verification notes.
+
+### Wall-clock and RSS follow-up measurements (2026-12-10)
+
+Throttled-browser journeys as in `sol/perf/RESULTS.md` (debug lunad
+serving the production web build; server speed is not the bottleneck
+under a 4x-throttled browser), and release-binary RSS under a
+cache-filling workload: a 6,000-photo mock drive, adopted and indexed,
+then every photo thumbnail fetched once (~280-340 MB of thumb responses)
+with the indexer idle before measuring. Three interleaved pairs,
+before/after in every pair:
+
+| Journey (median ms) | Before | After | Ratio |
+|---|---|---|---|
+| Luna remote (80 ms RTT, 20 Mbit/s), to setup | 2267 | 2097 | 1.08x |
+| Luna LAN (CPU throttle only), to setup | 1464 | 1545 | 0.95x |
+| Luna FCP, remote | ~1980 | ~1906 | 1.04x |
+
+Same conclusion as Sol: first paint is ~1.9 s into the ~2.1 s journey on
+both sides, and the gap is raw JS parse plus the auth/setup round trips.
+Compression removes ~270 ms of transfer at 20 Mbit/s, inside the
++/-200 ms run noise on this shared host. No 2x wall-clock claim is made.
+
+| Luna peak RSS after thumb fetch (median KiB) | Before | After | Ratio |
+|---|---|---|---|
+| RSS (= VmHWM in these runs) | 195,424 | 141,868 | 0.726 |
+| Anonymous | 174,124 | 123,660 | 0.710 |
+
+After was lower in all three pairs (RSS deltas -6%, -27%, -19%; the
+spread is glibc arena retention and background indexer timing, so the
+median is the honest summary, not the best pair). Idle RSS with caches
+empty was unchanged within noise, as expected: the ceilings only bite
+when the caches fill. "Before" here is the parent commit with only
+`budget.rs`, `db.rs` and `drive_db.rs` reverted, so the delta is the
+cache-ceiling change itself.

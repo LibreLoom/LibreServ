@@ -8,6 +8,14 @@ describe("PageNotice", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Something went right");
   });
 
+  it("draws a server path string with PathTrail", () => {
+    const { container } = render(
+      <PageNotice variant="error">{"Open Settings -> About -> Advanced."}</PageNotice>,
+    );
+    expect(container.querySelector('[data-slot="path-trail"]')).toBeInTheDocument();
+    expect(container.textContent).not.toContain("->");
+  });
+
   it("spaces direct content blocks consistently", () => {
     render(
       <PageNotice variant="error">
@@ -20,13 +28,13 @@ describe("PageNotice", () => {
 
   it("is its own opaque surface with the status tint layered on top", () => {
     const { container } = render(<PageNotice variant="error">Error message</PageNotice>);
-    const clip = container.querySelector("[data-slot=card-clip]");
-    expect(clip.className).toContain("surface-primary");
-    expect(clip.className).toContain("from-error/20");
-    expect(clip.className).toContain("border-error/50");
+    const card = container.querySelector("[data-slot=page-notice]");
+    expect(card.className).toContain("surface-primary");
+    expect(card.className).toContain("from-error/20");
+    expect(card.className).toContain("border-error/50");
     // Text keeps the surface's color: no status-colored text, no bg override.
-    expect(clip.className).not.toMatch(/\btext-error\b/);
-    expect(clip.className).not.toMatch(/\bbg-error\//);
+    expect(card.className).not.toMatch(/\btext-error\b/);
+    expect(card.className).not.toMatch(/\bbg-error\//);
   });
 
   it("uses the requested surface for every variant", () => {
@@ -34,7 +42,7 @@ describe("PageNotice", () => {
       const { container, unmount } = render(
         <PageNotice variant={variant} surface="secondary">On a card</PageNotice>,
       );
-      expect(container.querySelector("[data-slot=card-clip]").className).toContain("surface-secondary");
+      expect(container.querySelector("[data-slot=page-notice]").className).toContain("surface-secondary");
       unmount();
     }
   });

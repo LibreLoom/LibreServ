@@ -77,10 +77,14 @@ describe("MovingNote", () => {
 });
 
 describe("RecoveryPhraseCard moving status", () => {
-  it("shows the percent as a neutral line with no toast", async () => {
+  it("shows a structured panel with the heading, percent, and progress bar", async () => {
     stubFetch({ ...PHRASE, moving: { percent: 40.2, paused_full: false } });
     wrap(<RecoveryPhraseCard />);
-    expect(await screen.findByText("Updating your cloud backups to the new phrase · 40%")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Updating cloud backups" })).toBeInTheDocument();
+    expect(screen.getByText("Luna is updating them to use your new recovery phrase.")).toBeInTheDocument();
+    expect(screen.getByText("40%")).toBeInTheDocument();
+    const bar = screen.getByRole("progressbar", { name: "Updating cloud backups" });
+    expect(bar).toHaveAttribute("aria-valuenow", "40");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByText("Ready")).toBeInTheDocument();
   });
@@ -96,7 +100,8 @@ describe("RecoveryPhraseCard moving status", () => {
     stubFetch({ ...PHRASE, moving: null });
     wrap(<RecoveryPhraseCard />);
     await screen.findByText("Ready");
-    expect(screen.queryByText(/Updating your cloud backups to the new phrase/)).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Updating cloud backups" })).toBeNull();
+    expect(screen.queryByRole("progressbar", { name: "Updating cloud backups" })).toBeNull();
   });
 });
 

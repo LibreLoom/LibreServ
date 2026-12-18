@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Lock, Settings2, Trash2 } from "lucide-react";
+import { ChevronRight, Link2, Lock, Settings2, Trash2, UserPlus, Users } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
@@ -548,6 +548,7 @@ function ShareSheetSession({ subject, open = true, startWithNewLink = false, onC
                       {inspectableParents.length === 1
                         ? "View parent shares"
                         : `View ${p.name} shares`}
+                      <ChevronRight size={ICON_SIZE.sm} aria-hidden="true" />
                     </Button>
                   ))}
                 </div>
@@ -563,7 +564,7 @@ function ShareSheetSession({ subject, open = true, startWithNewLink = false, onC
           )}
 
           {subj && (
-            <>
+            <div className="m-late space-y-5">
               <section className="space-y-2">
                 <h3 className="font-mono text-primary text-sm">People</h3>
                 {members.slice(0, shownMembers).map((m) => (
@@ -602,6 +603,7 @@ function ShareSheetSession({ subject, open = true, startWithNewLink = false, onC
                     {user?.role === "admin" && (
                       <Button variant="secondary" surface="primary" size="sm" asChild>
                         <Link to="/settings#users" onClick={onClose}>
+                          <Users size={ICON_SIZE.sm} aria-hidden="true" />
                           Go to Users
                         </Link>
                       </Button>
@@ -617,6 +619,7 @@ function ShareSheetSession({ subject, open = true, startWithNewLink = false, onC
                         setAddingPerson(true);
                       }}
                     >
+                      <UserPlus size={ICON_SIZE.sm} aria-hidden="true" />
                       Add a person
                     </Button>
                   )
@@ -658,11 +661,12 @@ function ShareSheetSession({ subject, open = true, startWithNewLink = false, onC
                       setCreatingLink(true);
                     }}
                   >
+                    <Link2 size={ICON_SIZE.sm} aria-hidden="true" />
                     New link
                   </Button>
                 )}
               </section>
-            </>
+            </div>
           )}
         </div>
       </ModalCard>

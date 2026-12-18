@@ -1,9 +1,13 @@
 // Reads a Luna cloud backup's format: signed snapshot records, packs, the file list and backup
 // details. Browser side of luna/crates/lunad/src/backup/cloud/format.rs. Every check runs before
 // the bytes are used.
-import { sha256 } from '@noble/hashes/sha2.js';
+//
+// Two AEADs, as in the Rust writer. Small values (a wrapped pack key, a tree, metadata) use
+// XChaCha20-Poly1305 in JavaScript. Pack indexes and bodies use AES-256-GCM through WebCrypto,
+// which is the difference between a few tens and several hundred MiB/s on every download. Pack
+// version 1 (XChaCha) stays readable; version 2 is what Luna writes now.
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
-import { canonical, chunkId, decrypt, packId, verify } from './backupCrypto.js';
+import { aesOpen, canonical, decrypt, hmacSha256Hex, sha256Hex, verify } from './backupCrypto.js';
 
 export const DAMAGED = "Part of this backup can't be read. It may be damaged.";
 export const CHANGED = "A backup file doesn't match its fingerprint, so it was not used. Try again later.";
@@ -23,19 +27,14 @@ export const PACK_BODY_AAD = utf8ToBytes('luna-pack-v1');
 export const TREE_AAD = utf8ToBytes('luna-tree-v1');
 export const META_AAD = utf8ToBytes('luna-meta-v1');
 
-const PACK_VERSION = 1;
+const PACK_VERSION = 2;
+/** The pack version Luna wrote before the move to AES-GCM. Read, never written. */
+const PACK_VERSION_XCHACHA = 1;
 const KEY_LEN = 32;
 const ID_LEN = 32;
 const INDEX_HEADER_LEN = 36; // scope id (32) + count (u32)
 const INDEX_ENTRY_LEN = 44; // chunk id (32) + offset (u64) + length (u32)
 const HEX64 = /^[0-9a-f]{64}$/;
-
-/** @param {Uint8Array} a @param {Uint8Array} b */
-function sameBytes(a, b) {
-	if (a.length !== b.length) return false;
-	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-	return true;
-}
 
 /** @param {Uint8Array} bytes @param {number} pos */
 function u32At(bytes, pos) {
@@ -153,7 +152,7 @@ function unwrapWithBackupKey(backupKey) {
  * @param {Uint8Array} bytes the whole pack
  * @param {string} idHex the pack id, lowercase hex (SHA-256 of bytes)
  * @param {Uint8Array} backupKey
- * @returns {{ scopeId: Uint8Array, chunk: (idBytes: Uint8Array) => Uint8Array | null, dispose: () => void }}
+ * @returns {Promise<{ scopeId: Uint8Array, chunk: (idBytes: Uint8Array) => Uint8Array | null, dispose: () => void }>}
  *   chunk returns the plain bytes of one chunk, or null if this pack does not hold it.
  */
 export function openPack(bytes, idHex, backupKey) {
@@ -166,12 +165,14 @@ export function openPack(bytes, idHex, backupKey) {
  * @param {Uint8Array} bytes the whole pack
  * @param {string} idHex the pack id, lowercase hex (SHA-256 of bytes)
  * @param {(wrapped: Uint8Array) => Uint8Array} unwrapKey returns the 32-byte pack key; throws if it cannot
- * @returns {{ scopeId: Uint8Array, chunk: (idBytes: Uint8Array) => Uint8Array | null, dispose: () => void }}
+ * @returns {Promise<{ scopeId: Uint8Array, chunk: (idBytes: Uint8Array) => Uint8Array | null, dispose: () => void }>}
  */
-export function openPackWith(bytes, idHex, unwrapKey) {
-	if (bytesToHex(packId(bytes)) !== idHex) throw new Error(CHANGED);
+export async function openPackWith(bytes, idHex, unwrapKey) {
+	// The pack id is the SHA-256 of the whole pack, so a changed pack never opens. WebCrypto does
+	// this hash on hardware: about 0.1 s for a 32 MiB pack instead of about 0.7 s in JavaScript.
+	if ((await sha256Hex(bytes)) !== idHex) throw new Error(CHANGED);
 	try {
-		return openPackParts(bytes, unwrapKey);
+		return await openPackParts(bytes, unwrapKey);
 	} catch (e) {
 		if (e instanceof MissingKeyError) throw e;
 		throw new Error(DAMAGED);
@@ -179,8 +180,9 @@ export function openPackWith(bytes, idHex, unwrapKey) {
 }
 
 /** @param {Uint8Array} bytes @param {(wrapped: Uint8Array) => Uint8Array} unwrapKey */
-function openPackParts(bytes, unwrapKey) {
-	if (bytes[0] !== PACK_VERSION) throw new Error(DAMAGED);
+async function openPackParts(bytes, unwrapKey) {
+	const version = bytes[0];
+	if (version !== PACK_VERSION && version !== PACK_VERSION_XCHACHA) throw new Error(DAMAGED);
 	let pos = 1;
 	const wrappedLen = u32At(bytes, pos);
 	pos += 4;
@@ -193,12 +195,18 @@ function openPackParts(bytes, unwrapKey) {
 	try {
 		if (packKey.length !== KEY_LEN) throw new Error(DAMAGED);
 
+		const open = (sealed, aad) =>
+			version === PACK_VERSION_XCHACHA
+				? Promise.resolve(decrypt(packKey, aad, sealed))
+				: aesOpen(packKey, aad, sealed);
+
 		const indexLen = u32At(bytes, pos);
 		pos += 4;
-		const sealedIndex = sliceChecked(bytes, pos, indexLen);
+		const sealedIndex = bytes.subarray(pos, pos + indexLen);
+		if (sealedIndex.length !== indexLen) throw new Error(DAMAGED);
 		pos += indexLen;
-		index = decrypt(packKey, PACK_INDEX_AAD, sealedIndex);
-		body = decrypt(packKey, PACK_BODY_AAD, bytes.slice(pos));
+		index = await open(sealedIndex, PACK_INDEX_AAD);
+		body = await open(bytes.subarray(pos), PACK_BODY_AAD);
 
 		if (index.length < INDEX_HEADER_LEN) throw new Error(DAMAGED);
 		const scopeId = index.slice(0, ID_LEN);
@@ -249,7 +257,7 @@ function openPackParts(bytes, unwrapKey) {
  * @param {Uint8Array} treePackBytes the tree pack, as stored on Connect
  * @param {{ treePackId: string, treeHash: Uint8Array }} snap a verified snapshot
  * @param {Uint8Array} backupKey
- * @returns {Array<{ path: string, size: number, mtime: number, chunks: Array<{ id: string, pack: string, offset: number, len: number }> }>}
+ * @returns {Promise<Array<{ path: string, size: number, mtime: number, chunks: Array<{ id: string, pack: string, offset: number, len: number }> }>>}
  */
 export function readTree(treePackBytes, snap, backupKey) {
 	return readTreeWith(treePackBytes, snap, unwrapWithBackupKey(backupKey), (sealed) =>
@@ -264,10 +272,10 @@ export function readTree(treePackBytes, snap, backupKey) {
  * @param {{ treePackId: string, treeHash: Uint8Array }} snap a verified snapshot
  * @param {(wrapped: Uint8Array) => Uint8Array} unwrapKey
  * @param {(sealed: Uint8Array) => Uint8Array} openTreeBytes returns the plain tree JSON; throws if it cannot
- * @returns {Array<{ path: string, size: number, mtime: number, chunks: Array<{ id: string, pack: string, offset: number, len: number }> }>}
+ * @returns {Promise<Array<{ path: string, size: number, mtime: number, chunks: Array<{ id: string, pack: string, offset: number, len: number }> }>>}
  */
-export function readTreeWith(treePackBytes, snap, unwrapKey, openTreeBytes) {
-	const tree = readRawTreeWith(treePackBytes, snap, unwrapKey, openTreeBytes);
+export async function readTreeWith(treePackBytes, snap, unwrapKey, openTreeBytes) {
+	const tree = await readRawTreeWith(treePackBytes, snap, unwrapKey, openTreeBytes);
 	try {
 		const entries = tree.entries;
 		if (!Array.isArray(entries)) throw new Error(DAMAGED);
@@ -283,15 +291,15 @@ export function readTreeWith(treePackBytes, snap, unwrapKey, openTreeBytes) {
  * @param {{ treePackId: string, treeHash: Uint8Array }} snap a verified snapshot
  * @param {(wrapped: Uint8Array) => Uint8Array} unwrapKey
  * @param {(sealed: Uint8Array) => Uint8Array} openTreeBytes
- * @returns {any} the parsed tree JSON, as stored
+ * @returns {Promise<any>} the parsed tree JSON, as stored
  */
-export function readRawTreeWith(treePackBytes, snap, unwrapKey, openTreeBytes) {
-	const pack = openPackWith(treePackBytes, snap.treePackId, unwrapKey);
+export async function readRawTreeWith(treePackBytes, snap, unwrapKey, openTreeBytes) {
+	const pack = await openPackWith(treePackBytes, snap.treePackId, unwrapKey);
 	try {
 		const sealed = pack.chunk(snap.treeHash);
 		if (!sealed) throw new Error(DAMAGED);
 		try {
-			if (!sameBytes(sha256(sealed), snap.treeHash)) throw new Error(CHANGED);
+			if ((await sha256Hex(sealed)) !== bytesToHex(snap.treeHash)) throw new Error(CHANGED);
 			let plain;
 			try {
 				plain = openTreeBytes(sealed);
@@ -351,7 +359,7 @@ export function makePackReader(getPack, backupKey, keep = 3) {
  * @returns {PackReader}
  */
 export function makePackReaderWith(getPack, unwrapKey, keep = 3) {
-	/** @typedef {{ opening: Promise<ReturnType<typeof openPackWith>>, leases: number, evicted: boolean, disposeStarted: boolean, disposed: Promise<void>, resolveDisposed: () => void }} CacheEntry */
+	/** @typedef {{ opening: Promise<Awaited<ReturnType<typeof openPackWith>>>, leases: number, evicted: boolean, disposeStarted: boolean, disposed: Promise<void>, resolveDisposed: () => void }} CacheEntry */
 	/** @type {Map<string, CacheEntry>} */
 	const cache = new Map();
 	/** @type {Set<CacheEntry>} */
@@ -476,10 +484,12 @@ export function makePackReaderForVersions(getPack, keysByVersion, keep = 3) {
 /**
  * The unwrap step for several keys: the first one that opens the wrapped pack key wins.
  * AEAD fails fast on a wrong key, so a miss costs little.
+ * Exported for callers that open one pack at a time instead of through a reader (the Connect
+ * viewer's pack workers), so they unwrap with exactly the same rules.
  * @param {Uint8Array[]} keys tried in order
  * @returns {(wrapped: Uint8Array) => Uint8Array}
  */
-function unwrapWithAnyKey(keys) {
+export function unwrapWithAnyKey(keys) {
 	return (wrapped) => {
 		for (const key of keys) {
 			try {
@@ -497,9 +507,10 @@ function unwrapWithAnyKey(keys) {
  * @param {{ size: number, chunks: Array<{ id: string, pack: string, len: number }> }} entry
  * @param {(idHex: string) => Promise<{ chunk: (idBytes: Uint8Array) => Uint8Array | null, release?: () => void, dispose?: () => void }>} readPack
  * @param {Uint8Array} dedupKey
+ * @param {(loadedBytes: number, totalBytes: number) => void} [onProgress]
  * @returns {Promise<Blob>}
  */
-export async function readFile(entry, readPack, dedupKey) {
+export async function readFile(entry, readPack, dedupKey, onProgress) {
 	/** @type {BlobPart[]} */
 	const parts = [];
 	let total = 0;
@@ -510,9 +521,10 @@ export async function readFile(entry, readPack, dedupKey) {
 			try {
 				bytes = pack.chunk(hexToBytes(chunk.id));
 				if (!bytes || bytes.length !== chunk.len) throw new Error(DAMAGED);
-				if (bytesToHex(chunkId(dedupKey, bytes)) !== chunk.id) throw new Error(CHANGED);
+				if ((await hmacSha256Hex(dedupKey, bytes)) !== chunk.id) throw new Error(CHANGED);
 				parts.push(new Uint8Array(bytes));
 				total += bytes.length;
+				onProgress?.(total, entry.size);
 			} finally {
 				bytes?.fill(0);
 				if (pack.release) pack.release();

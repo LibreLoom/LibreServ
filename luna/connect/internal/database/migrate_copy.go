@@ -25,6 +25,7 @@ var migrateTables = []string{
 	"accounts",
 	"email_tokens",
 	"devices",
+	"lunas",
 	"device_pairings",
 	"domain_reservations",
 	"sessions",

@@ -7,18 +7,20 @@ import { useQueryClient } from "@tanstack/react-query";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import StepTransition from "@libreloom/ui/components/common/StepTransition.jsx";
-import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { apiErrorMessage } from "../../../lib/api.js";
 import { setupFinish } from "./api.js";
 import { invalidateAll } from "./queries.js";
+import InsetRow from "./InsetRow.jsx";
 import AccountStep from "./steps/AccountStep.jsx";
 import FoldersStep from "./steps/FoldersStep.jsx";
 import ScheduleStep from "./steps/ScheduleStep.jsx";
 import SignInStep from "./steps/SignInStep.jsx";
 import TestStep from "./steps/TestStep.jsx";
+import { ArrowLeft, ArrowRight } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const STEPS = ["account", "signin", "test", "folders", "schedule", "start"];
 
@@ -194,12 +196,12 @@ export default function Wizard({ file, canWrite, onDone }) {
   } else {
     body = (
       <div className="space-y-3">
-        <div>
-          <SettingsRow label="Account">
+        <Card surface="primary" padding={false}>
+          <InsetRow label="Account">
             {draft.address ? <InlinePill>{draft.address}</InlinePill> : "Not set"}
-          </SettingsRow>
-          <SettingsRow label="Sign-in">{signInLabel(draft.signin)}</SettingsRow>
-          <SettingsRow label="Folders">
+          </InsetRow>
+          <InsetRow label="Sign-in">{signInLabel(draft.signin)}</InsetRow>
+          <InsetRow label="Folders">
             {draft.folders.length > 0 ? (
               <span className="flex max-w-[240px] flex-wrap justify-end gap-1">
                 {draft.folders.map((name) => (
@@ -209,24 +211,39 @@ export default function Wizard({ file, canWrite, onDone }) {
             ) : (
               "None"
             )}
-          </SettingsRow>
-          <SettingsRow label="Check">
-            {SCHEDULE_LABELS[draft.schedule] || "Every hour"}
-          </SettingsRow>
-          <SettingsRow label="In search and Photos" hideDivider>
+          </InsetRow>
+          <InsetRow label="Check">{SCHEDULE_LABELS[draft.schedule] || "Every hour"}</InsetRow>
+          <InsetRow label="In search and Photos" hideDivider>
             {searchOn(draft) ? "On" : "Off"}
-          </SettingsRow>
-        </div>
+          </InsetRow>
+        </Card>
         <p className="text-sm">Mail will show up in search and Photos. Change this in Settings.</p>
+      </div>
+    );
+  }
+
+  // Setup writes the sign-in, so a Read-only person gets the sentence that
+  // says who can do it instead of a wizard whose first step cannot be saved.
+  if (!canWrite) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-4">
+        <Card className="w-full max-w-[560px]" late>
+          <div className="space-y-4">
+            <h3 className="font-mono text-base">Set up this email backup</h3>
+            <p className="text-sm">Ask someone with Write access to set this backup up.</p>
+          </div>
+        </Card>
       </div>
     );
   }
 
   const canContinue = step === "start" ? true : validByStep[step] === true;
 
+  // The editor opens on its loading screen, so the setup card is late content:
+  // it fades in when the answer replaces the loader instead of snapping on.
   return (
     <div className="flex flex-1 items-center justify-center p-4">
-      <Card className="w-full max-w-[560px]">
+      <Card className="w-full max-w-[560px]" late>
         <div className="space-y-4">
           <div className="flex items-center gap-3">
             <span className="flex-1 font-mono text-sm">
@@ -256,11 +273,13 @@ export default function Wizard({ file, canWrite, onDone }) {
           <div className="flex flex-wrap justify-end gap-2">
             {stepIndex > 0 && (
               <Button variant="outline" onClick={goBack} disabled={saving}>
+                <ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" />
                 Back
               </Button>
             )}
             <Button onClick={goNext} loading={saving} disabled={!canContinue}>
               {step === "start" ? "Start backup" : "Continue"}
+              <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" />
             </Button>
           </div>
         </div>

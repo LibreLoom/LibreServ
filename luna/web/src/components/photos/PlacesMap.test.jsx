@@ -1,15 +1,16 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { M3_EASING, M3_TIME } from "@libreloom/ui/motion/index.js";
 import PlacesMap, { PlacePopupContent } from "./PlacesMap.jsx";
 
-const mocks = vi.hoisted(() => ({ closePopup: vi.fn() }));
+const mocks = vi.hoisted(() => ({ closePopup: vi.fn(), fitBounds: vi.fn() }));
 
 vi.mock("react-leaflet", () => {
   const mapStub = {
     closePopup: mocks.closePopup,
     setView: () => {},
-    fitBounds: () => {},
+    fitBounds: mocks.fitBounds,
     invalidateSize: () => {},
     getContainer: () => {
       const el = document.createElement("div");
@@ -96,10 +97,14 @@ describe("PlacePopupContent", () => {
 });
 
 describe("PlacesMap", () => {
-  it("shows a loading status while places are fetching", () => {
+  it("shows a loading status inside the map card while places are fetching", () => {
     render(<PlacesMap places={[]} loading onSelect={vi.fn()} />);
     expect(screen.getByText(/Loading places/i)).toBeInTheDocument();
     expect(document.querySelector("[data-slot=spinner]")).toBeTruthy();
+    const card = document.querySelector("[data-slot=card]");
+    expect(card?.className).toMatch(/\brounded-large-element\b/);
+    expect(card?.className).toMatch(/\bflex-1\b/);
+    expect(card?.className).toMatch(/\bmin-h-0\b/);
   });
 
   it("shows a bare map, not an empty state, when filters match nothing", () => {
@@ -114,7 +119,7 @@ describe("PlacesMap", () => {
     expect(screen.getByText(/location from the phone or camera/i)).toBeInTheDocument();
     const empty = document.querySelector("[data-slot=empty-state]");
     expect(empty).toBeTruthy();
-    const clip = empty?.closest("[data-slot=card-clip]") || empty?.closest("[data-slot=card]");
+    const clip = empty?.closest("[data-slot=card-clip]") ?? empty;
     // The empty state arrives after the places request, so it takes the shared
     // late-content fade, never a per-cell cascade.
     expect(clip?.className).toMatch(/\bm-late\b/);
@@ -137,6 +142,26 @@ describe("PlacesMap", () => {
     expect(card?.className).not.toMatch(/70vh/);
   });
 
+  it("fits the first view without animating, so no zoom repaint lands on the page slide", () => {
+    mocks.fitBounds.mockClear();
+    render(
+      <PlacesMap
+        places={[
+          { key: "a", label: "A", count: 1, lat: 1, lon: 2 },
+          { key: "b", label: "B", count: 1, lat: 3, lon: 4 },
+        ]}
+        onSelect={vi.fn()}
+      />,
+    );
+    expect(mocks.fitBounds).toHaveBeenCalledWith(
+      [
+        [1, 2],
+        [3, 4],
+      ],
+      expect.objectContaining({ animate: false }),
+    );
+  });
+
   it("configures TileLayer with strict-origin-when-cross-origin referrerPolicy", () => {
     render(
       <PlacesMap
@@ -147,6 +172,73 @@ describe("PlacesMap", () => {
     const tileLayer = screen.getByTestId("tile-layer");
     expect(tileLayer).toBeInTheDocument();
     expect(tileLayer).toHaveAttribute("data-referrer-policy", "strict-origin-when-cross-origin");
+  });
+
+  it("animates the draw control content on snappy M3 keyframes after first paint", async () => {
+    const user = userEvent.setup();
+    const played = [];
+    const animate = vi.fn((frames, options) => {
+      const animation = {
+        frames,
+        options,
+        currentTime: 0,
+        onfinish: null,
+        oncancel: null,
+        cancel: vi.fn(),
+        pause: vi.fn(),
+        play: vi.fn(),
+        effect: { updateTiming: vi.fn() },
+      };
+      played.push(animation);
+      return /** @type {any} */ (animation);
+    });
+    const hadAnimate = Object.prototype.hasOwnProperty.call(HTMLElement.prototype, "animate");
+    const original = HTMLElement.prototype.animate;
+    Object.defineProperty(HTMLElement.prototype, "animate", {
+      configurable: true,
+      writable: true,
+      value: animate,
+    });
+    try {
+      render(
+        <PlacesMap
+          places={[{ key: "home", label: "Home", count: 2, lat: 37.7, lon: -122.4 }]}
+          onSelect={vi.fn()}
+        />,
+      );
+      // First paint is still: the pencil button stays put until a change.
+      expect(animate).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole("button", { name: "Draw a custom area" }));
+      expect(played).toHaveLength(2);
+      const spatial = played.find((anim) => anim.frames[0].translate !== undefined);
+      const fade = played.find((anim) => anim.frames[0].opacity !== undefined);
+      expect(spatial?.options).toMatchObject({
+        duration: M3_TIME.direct,
+        easing: M3_EASING.spatialFast,
+        fill: "both",
+      });
+      expect(fade?.options).toMatchObject({
+        duration: M3_TIME.state,
+        easing: M3_EASING.effectsFast,
+        fill: "both",
+      });
+      expect(spatial?.frames).toEqual([
+        { translate: "12px 0", scale: "0.96" },
+        { translate: "none", scale: "none" },
+      ]);
+      expect(fade?.frames).toEqual([{ opacity: 0 }, { opacity: 1 }]);
+
+      // Returning to idle travels the shared axis the other way.
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      const backSpatial = played
+        .slice(2)
+        .find((anim) => anim.frames[0].translate !== undefined);
+      expect(backSpatial?.frames[0]).toMatchObject({ translate: "-12px 0", scale: "0.96" });
+    } finally {
+      if (hadAnimate) HTMLElement.prototype.animate = original;
+      else delete HTMLElement.prototype.animate;
+    }
   });
 
   it("displays floating draw custom area toolbar when drawMode is active", async () => {

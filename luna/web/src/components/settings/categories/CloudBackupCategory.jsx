@@ -1,6 +1,6 @@
 import { memo, useCallback, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Cloud } from "lucide-react";
+import { Check, ChevronRight, Cloud, CloudUpload, RefreshCw, Trash2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -13,8 +13,9 @@ import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage, deleteJson, getJson, postJson } from "../../../lib/api";
-import { backupWaitingReason, connectLinkGone, LINK_AGAIN_REASON, withConnectLinkReason } from "../../../lib/backupRows.js";
+import { backupIsRunning, backupWaitingReason, connectLinkGone, LINK_AGAIN_REASON, withConnectLinkReason } from "../../../lib/backupRows.js";
 import { connectState } from "../../../lib/connectState.js";
+import { DEVICE_TOKEN_HREF, DEVICE_TOKEN_STATE } from "../../../lib/deviceTokenLink.js";
 import { formatBytes } from "../../../lib/formatBytes.js";
 import { useOptionalAuth } from "../../../context/AuthContext";
 import useConnectActive from "../../../hooks/useConnectActive";
@@ -44,7 +45,7 @@ function CloudBackupRowBase({ backup, needsPayment, onRun, onCheck, onDelete, pe
     ...backup,
     kind: "cloud",
     last_error: needsPayment
-      ? "Add a payment card at connect.luna.libreloom.org to store your cloud backup."
+      ? "Add a payment card for this Luna at connect.luna.libreloom.org to store your cloud backup."
       : backup.last_error,
     destination: "Cloud",
     source_name: backup.source_name || backup.source_path || "Whole drive",
@@ -55,6 +56,7 @@ function CloudBackupRowBase({ backup, needsPayment, onRun, onCheck, onDelete, pe
   const running = pending === "run";
   const checking = pending === "check";
   const busy = running || checking;
+  const backingUp = backupIsRunning(backup);
   return (
     <BackupItem
       backup={item}
@@ -86,11 +88,12 @@ function CloudBackupRowBase({ backup, needsPayment, onRun, onCheck, onDelete, pe
           size="sm"
           variant="outline"
           surface="primary"
-          loading={running || backup.running}
-          disabled={busy || backup.running}
+          loading={running}
+          disabled={busy || backingUp}
           onClick={() => onRun(backup)}
         >
-          Back up now
+          <CloudUpload size={ICON_SIZE.sm} aria-hidden="true" />
+          {backingUp ? "Backing up" : "Back up now"}
         </Button>
       )}
       {active && (
@@ -99,14 +102,16 @@ function CloudBackupRowBase({ backup, needsPayment, onRun, onCheck, onDelete, pe
           variant="outline"
           surface="primary"
           loading={checking}
-          disabled={busy || backup.running}
+          disabled={busy || backingUp}
           onClick={() => onCheck(backup)}
         >
+          <Check size={ICON_SIZE.sm} aria-hidden="true" />
           Check
         </Button>
       )}
       {backup.can_delete && (
         <Button size="sm" variant="danger" surface="primary" onClick={() => onDelete(backup)}>
+          <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
           Delete
         </Button>
       )}
@@ -153,6 +158,7 @@ export default function CloudBackupCategory() {
   // Connect still has this Luna's device token but no longer links it: only the website can
   // relink it, so never send the person to enter a token they already have.
   const linkGone = connectLinkGone(connect.data);
+  const tokenSet = Boolean(connect.data?.device_token_set);
   const cloudQuery = useQuery({
     queryKey: ["cloud-backups"],
     queryFn: () => getJson("/api/v1/cloud/backups"),
@@ -284,21 +290,23 @@ export default function CloudBackupCategory() {
                       : linkGone
                         ? LINK_AGAIN_REASON
                         : isAdmin
-                          ? "Cloud backup needs Luna Connect. Pair this Luna with its device token."
+                          ? tokenSet
+                            ? "Cloud backup needs Luna Connect. Pair this Luna on the Luna Connect website."
+                            : "Cloud backup needs Luna Connect. Pair this Luna with its device token."
                           : "Cloud backup needs Luna Connect. An Admin can pair this Luna."}
               </p>
               {isAdmin && state !== "pairing" && (
                 <Button variant="outline" surface="secondary" size="sm" asChild>
-                  {state === "revoked" || linkGone ? (
+                  {state === "unbound" && !tokenSet ? (
+                    <Link to={DEVICE_TOKEN_HREF} state={DEVICE_TOKEN_STATE}>
+                      <span>Open Device token</span>
+                      <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
+                    </Link>
+                  ) : (
                     <a href={LUNA_CONNECT_URL} target="_blank" rel="noopener noreferrer">
                       <span>Open Luna Connect</span>
                       <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
                     </a>
-                  ) : (
-                    <Link to="/settings#about">
-                      <span>Open Device token</span>
-                      <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
-                    </Link>
                   )}
                 </Button>
               )}
@@ -308,13 +316,13 @@ export default function CloudBackupCategory() {
           ) : cloudQuery.isError ? (
             <PageNotice variant="error">
               <p>Luna couldn't load your cloud backups.</p>
-              <Button variant="outline" surface="primary" size="sm" onClick={() => cloudQuery.refetch()}>Try again</Button>
+              <Button variant="outline" surface="primary" size="sm" onClick={() => cloudQuery.refetch()}><RefreshCw size={ICON_SIZE.sm} aria-hidden="true" /> Try again</Button>
             </PageNotice>
           ) : backups.length === 0 ? (
             <div className="m-late space-y-3">
               {needsPayment && (
                 <p className="text-primary text-sm">
-                  Add a payment card at Luna Connect: <InlinePill>connect.luna.libreloom.org</InlinePill>. Cloud backup can start after that.
+                  Add a payment card for this Luna at Luna Connect: <InlinePill>connect.luna.libreloom.org</InlinePill>. Cloud backup can start after that.
                 </p>
               )}
               <p className="text-primary text-sm">
@@ -322,10 +330,10 @@ export default function CloudBackupCategory() {
               </p>
             </div>
           ) : (
-            <div ref={listRef} className="space-y-3">
+            <div ref={listRef} className="m-late space-y-3">
               {needsPayment && (
                 <p className="text-primary text-sm">
-                  Add a payment card at Luna Connect: <InlinePill>connect.luna.libreloom.org</InlinePill>. Backups wait until then.
+                  Add a payment card for this Luna at Luna Connect: <InlinePill>connect.luna.libreloom.org</InlinePill>. Backups wait until then.
                 </p>
               )}
               <p className="text-primary text-sm">

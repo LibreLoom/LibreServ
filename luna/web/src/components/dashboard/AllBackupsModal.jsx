@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Lock, Shield } from "lucide-react";
+import { ChevronRight, CloudUpload, Lock, Play, Shield, Trash2 } from "lucide-react";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -14,6 +14,7 @@ import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage, deleteJson, getJson, postJson } from "../../lib/api";
 import {
+  backupIsRunning,
   backupWaitingReason,
   groupByCreator,
   needsALook,
@@ -39,6 +40,37 @@ function filterBackups(list, filter) {
   if (filter === "cloud") return list.filter((b) => b.kind === "cloud");
   if (filter === "drives") return list.filter((b) => b.kind === "drive");
   return list;
+}
+
+function emptyStateCopy(filter, hasAnyBackups) {
+  if (!hasAnyBackups) {
+    return {
+      title: "No backups yet",
+      description: "To back up a drive or folder, open its menu and select Back up.",
+    };
+  }
+  if (filter === "needs") {
+    return {
+      title: "No issues found",
+      description: "No backup needs your attention right now.",
+    };
+  }
+  if (filter === "cloud") {
+    return {
+      title: "No cloud backups",
+      description: "Open a drive or folder, select Back up, then choose Back up to the cloud.",
+    };
+  }
+  if (filter === "drives") {
+    return {
+      title: "No drive backups",
+      description: "To back up a drive or folder to another drive, open its menu and select Back up.",
+    };
+  }
+  return {
+    title: "No backups yet",
+    description: "To back up a drive or folder, open its menu and select Back up.",
+  };
 }
 
 const linkClass =
@@ -75,8 +107,9 @@ function BackupRow({ backup, onOpen, onRun, running, onResume, resuming, member 
   // Paused (came back from a drive): its copies are fine, it waits for a Resume.
   const paused = backup.status === "paused";
   const ended = !active && !paused;
-  // A first cloud upload holds the backup; pressing Back up now would only be told it is busy.
-  const busy = running || backup.running || backup.state === "in_progress";
+  // A copy in flight holds the backup; pressing Back up now would only be told it is busy.
+  const backingUp = backupIsRunning(backup);
+  const busy = running || backingUp;
   return (
     <li>
       <BackupItem
@@ -106,6 +139,7 @@ function BackupRow({ backup, onOpen, onRun, running, onResume, resuming, member 
             aria-label={`Resume ${backup.source_name}`}
             onClick={() => onResume(backup)}
           >
+            <Play size={ICON_SIZE.sm} aria-hidden="true" />
             Resume
           </Button>
         )}
@@ -114,11 +148,12 @@ function BackupRow({ backup, onOpen, onRun, running, onResume, resuming, member 
             variant="outline"
             surface="primary"
             size="sm"
-            loading={busy}
+            loading={running}
             disabled={busy}
             onClick={() => onRun(backup)}
           >
-            Back up now
+            <CloudUpload size={ICON_SIZE.sm} aria-hidden="true" />
+            {backingUp ? "Backing up" : "Back up now"}
           </Button>
         )}
         {(active || paused) && (
@@ -130,6 +165,7 @@ function BackupRow({ backup, onOpen, onRun, running, onResume, resuming, member 
             onClick={() => onOpen(backup)}
           >
             Details
+            <ChevronRight size={ICON_SIZE.sm} aria-hidden="true" />
           </Button>
         )}
       </BackupItem>
@@ -166,6 +202,7 @@ function PrivateItemsRow({ owner, isYours, isAdmin, onRemove }) {
         {owner.deleted && isAdmin && (
           <div>
             <Button variant="accent" surface="primary" size="sm" onClick={() => onRemove(owner)}>
+              <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
               Remove
             </Button>
           </div>
@@ -294,6 +331,7 @@ export default function AllBackupsModal({ open, onClose, backups = [] }) {
       });
   }
   const isYours = (ownerId) => !!user && ownerId === user.id;
+  const emptyCopy = emptyStateCopy(filter, backups.length > 0 || owners.length > 0);
 
   return (
     <>
@@ -305,22 +343,14 @@ export default function AllBackupsModal({ open, onClose, backups = [] }) {
             value={filter}
             onChange={setFilter}
           />
-          {sections.length === 0 &&
-            (backups.length === 0 && owners.length === 0 ? (
-              <EmptyState
-                surface="primary"
-                icon={Shield}
-                title="No backups yet"
-                description="To back up a drive or folder, open its menu and select Back up."
-              />
-            ) : (
-              <EmptyState
-                surface="primary"
-                icon={Shield}
-                title="Nothing matched"
-                description="No backups fit this filter. Try another one."
-              />
-            ))}
+          {sections.length === 0 && (
+            <EmptyState
+              surface="primary"
+              icon={Shield}
+              title={emptyCopy.title}
+              description={emptyCopy.description}
+            />
+          )}
           {sections.map((group) => (
             <section key={group.ownerId ?? group.name} className="flex flex-col gap-3">
               <h3 className="text-sm font-mono">{isYours(group.ownerId) ? "You" : group.name}</h3>

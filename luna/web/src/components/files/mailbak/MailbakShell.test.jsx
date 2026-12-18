@@ -95,9 +95,9 @@ describe("MailbakShell", () => {
     renderShell();
 
     expect(screen.getByTestId("mail-view")).toBeInTheDocument();
-    expect(screen.getAllByRole("tab")).toHaveLength(7);
+    expect(screen.getAllByRole("radio")).toHaveLength(7);
 
-    fireEvent.click(screen.getByRole("tab", { name: "People" }));
+    fireEvent.click(screen.getByRole("radio", { name: "People" }));
 
     expect(screen.getByTestId("people-view")).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByTestId("mail-view")).toBeNull());
@@ -109,13 +109,13 @@ describe("MailbakShell", () => {
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
 
     expect(screen.getByTestId("settings-view")).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByRole("tablist")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("radiogroup", { name: "Email backup views" })).toBeNull());
 
     fireEvent.click(screen.getByRole("button", { name: "Back to mail" }));
 
     expect(screen.getByTestId("mail-view")).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByTestId("settings-view")).toBeNull());
-    expect(screen.getByRole("tablist")).toBeInTheDocument();
+    expect(screen.getByRole("radiogroup", { name: "Email backup views" })).toBeInTheDocument();
   });
 
   it("carries a person and a sender filter between views", () => {
@@ -133,13 +133,13 @@ describe("MailbakShell", () => {
   it("shows the left-your-folders count on its tab", () => {
     renderShell();
 
-    const left = screen.getByRole("tab", { name: /Moved or deleted/ });
+    const left = screen.getByRole("radio", { name: /Moved or deleted/ });
     expect(within(left).getByText("214")).toBeInTheDocument();
   });
 
   it("sends a search from another view to Mail", async () => {
     renderShell();
-    fireEvent.click(screen.getByRole("tab", { name: "People" }));
+    fireEvent.click(screen.getByRole("radio", { name: "People" }));
 
     fireEvent.change(screen.getByRole("textbox", { name: "Search all mail" }), {
       target: { value: "kitchen" },
@@ -166,7 +166,7 @@ describe("MailbakShell", () => {
     stubPhone();
     renderShell();
 
-    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "Email backup views" })).toBeNull();
     expect(screen.getByRole("button", { name: "More" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "More" }));

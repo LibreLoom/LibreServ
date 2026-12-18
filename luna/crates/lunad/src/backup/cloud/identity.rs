@@ -71,6 +71,10 @@ pub fn load_or_create(conn: &Connection, now: i64) -> Result<Identity> {
 
 /// Meta key holding the Connect account the stored identity was made under.
 const ACCOUNT_KEY: &str = "cloud_identity_account";
+/// Meta key holding the Connect device the stored identity was made under. The device is the
+/// per-Luna entry on Connect: a token swap to a different device on the same account must start
+/// with a fresh identity, never rebind this one to the new device.
+const DEVICE_KEY: &str = "cloud_identity_device";
 
 /// Cloud index tables that describe what the old identity stored. A fresh identity starts empty,
 /// so nothing is skipped as "already uploaded" into storage the new account does not have.
@@ -86,18 +90,24 @@ const CLOUD_INDEX_TABLES: &[&str] = &[
     "cloud_private_trees",
 ];
 
-/// Like `load_or_create`, but a Luna linked to a different Connect account than the one its
-/// identity was made under gets a fresh identity. Its old backups stay with the old account.
-/// Linking again under the same account keeps the identity. With no known account (not linked,
-/// or linked before Connect reported it) the stored identity is kept.
+/// Like `load_or_create`, but a Luna linked to a different Connect account or a different
+/// Connect device than the ones its identity was made under gets a fresh identity. Its old
+/// backups stay with the old account, and the old identity is never rebound to a new device,
+/// even on the same account. Linking again under the same account and device keeps the
+/// identity. With no known account or device (not linked, or linked before Connect reported
+/// them) the stored identity is kept.
 pub fn load_or_create_for_account(
     conn: &Connection,
     account: Option<&str>,
+    device: Option<&str>,
     now: i64,
 ) -> Result<Identity> {
-    let recorded = db::get_meta(conn, ACCOUNT_KEY)?.filter(|a| !a.is_empty());
+    let recorded_account = db::get_meta(conn, ACCOUNT_KEY)?.filter(|a| !a.is_empty());
+    let recorded_device = db::get_meta(conn, DEVICE_KEY)?.filter(|d| !d.is_empty());
     let existing = load(conn)?;
-    let changed = matches!((&existing, account, &recorded), (Some(_), Some(a), Some(r)) if a != r);
+    let changed = existing.is_some()
+        && (matches!((account, &recorded_account), (Some(a), Some(r)) if a != r.as_str())
+            || matches!((device, &recorded_device), (Some(d), Some(r)) if d != r.as_str()));
     let identity = match existing {
         Some(identity) if !changed => identity,
         _ => {
@@ -112,10 +122,22 @@ pub fn load_or_create_for_account(
             Identity { luna_id, signer }
         }
     };
-    if let Some(account) = account
-        && (changed || recorded.is_none())
-    {
-        db::set_meta(conn, ACCOUNT_KEY, account)?;
+    if changed {
+        // Record exactly what the fresh identity belongs to now, clearing a side that is
+        // currently unknown so it cannot force a second remint when it appears later.
+        db::set_meta(conn, ACCOUNT_KEY, account.unwrap_or(""))?;
+        db::set_meta(conn, DEVICE_KEY, device.unwrap_or(""))?;
+    } else {
+        if let Some(account) = account
+            && recorded_account.is_none()
+        {
+            db::set_meta(conn, ACCOUNT_KEY, account)?;
+        }
+        if let Some(device) = device
+            && recorded_device.is_none()
+        {
+            db::set_meta(conn, DEVICE_KEY, device)?;
+        }
     }
     Ok(identity)
 }
@@ -128,9 +150,10 @@ pub fn load_or_create_connected(
     now: i64,
 ) -> Result<Identity> {
     let account = connect.bound_account_id();
+    let device = connect.bound_device_id();
     let identity = {
         let conn = lock(db);
-        load_or_create_for_account(&conn, account.as_deref(), now)?
+        load_or_create_for_account(&conn, account.as_deref(), device.as_deref(), now)?
     };
     ensure_registered(db, connect, &identity);
     Ok(identity)
@@ -231,14 +254,32 @@ mod tests {
     fn identity_is_kept_for_the_same_account_and_new_for_another() {
         let dir = tempfile::tempdir().unwrap();
         let conn = db::open(&dir.path().join("luna.db")).unwrap();
-        let first = load_or_create_for_account(&conn, Some("acct-a"), 1).unwrap();
-        let again = load_or_create_for_account(&conn, Some("acct-a"), 2).unwrap();
+        let first = load_or_create_for_account(&conn, Some("acct-a"), Some("dev-1"), 1).unwrap();
+        let again = load_or_create_for_account(&conn, Some("acct-a"), Some("dev-1"), 2).unwrap();
         assert_eq!(first.luna_id(), again.luna_id());
-        let unknown = load_or_create_for_account(&conn, None, 3).unwrap();
+        let unknown = load_or_create_for_account(&conn, None, None, 3).unwrap();
         assert_eq!(first.luna_id(), unknown.luna_id(), "no account keeps it");
-        let other = load_or_create_for_account(&conn, Some("acct-b"), 4).unwrap();
+        let other = load_or_create_for_account(&conn, Some("acct-b"), Some("dev-1"), 4).unwrap();
         assert_ne!(first.luna_id(), other.luna_id());
-        let stable = load_or_create_for_account(&conn, Some("acct-b"), 5).unwrap();
+        let stable = load_or_create_for_account(&conn, Some("acct-b"), Some("dev-1"), 5).unwrap();
+        assert_eq!(other.luna_id(), stable.luna_id());
+        let stored = db::get_cloud_identity(&conn).unwrap().unwrap();
+        assert_eq!(stored.luna_id, other.luna_id());
+    }
+
+    #[test]
+    fn identity_is_new_for_a_different_device_on_the_same_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        let first = load_or_create_for_account(&conn, Some("acct-a"), Some("dev-1"), 1).unwrap();
+        let again = load_or_create_for_account(&conn, Some("acct-a"), Some("dev-1"), 2).unwrap();
+        assert_eq!(first.luna_id(), again.luna_id());
+        let unknown = load_or_create_for_account(&conn, Some("acct-a"), None, 3).unwrap();
+        assert_eq!(first.luna_id(), unknown.luna_id(), "no device keeps it");
+        let other = load_or_create_for_account(&conn, Some("acct-a"), Some("dev-2"), 4).unwrap();
+        assert_ne!(first.luna_id(), other.luna_id());
+        assert_ne!(first.public(), other.public());
+        let stable = load_or_create_for_account(&conn, Some("acct-a"), Some("dev-2"), 5).unwrap();
         assert_eq!(other.luna_id(), stable.luna_id());
         let stored = db::get_cloud_identity(&conn).unwrap().unwrap();
         assert_eq!(stored.luna_id, other.luna_id());
@@ -249,9 +290,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let conn = db::open(&dir.path().join("luna.db")).unwrap();
         let first = load_or_create(&conn, 1).unwrap();
-        let kept = load_or_create_for_account(&conn, Some("acct-a"), 2).unwrap();
+        let kept = load_or_create_for_account(&conn, Some("acct-a"), Some("dev-1"), 2).unwrap();
         assert_eq!(first.luna_id(), kept.luna_id());
-        let other = load_or_create_for_account(&conn, Some("acct-b"), 3).unwrap();
+        let other = load_or_create_for_account(&conn, Some("acct-b"), Some("dev-1"), 3).unwrap();
         assert_ne!(first.luna_id(), other.luna_id());
     }
 

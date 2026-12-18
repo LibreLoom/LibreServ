@@ -446,7 +446,8 @@ function CustomDomainSection({ device, hasCustom }) {
   const [results, setResults] = useState([]);
   const [checking, setChecking] = useState(null);
   const [purchasing, setPurchasing] = useState(false);
-  const [error, setError] = useState("");
+  const [searchError, setSearchError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [success, setSuccess] = useState("");
   // The domain pending confirmation: {name, price} or null.
   const [confirmPurchase, setConfirmPurchase] = useState(null);
@@ -457,26 +458,28 @@ function CustomDomainSection({ device, hasCustom }) {
 
   const search = async () => {
     if (!query.trim()) return;
-    setError("");
+    setSearchError("");
+    setActionError("");
     setSuccess("");
     try {
       const res = await api.searchDomains(query);
       setResults(res.domains || res.results || []);
     } catch (err) {
-      setError(err.message || "Could not search domains.");
+      setSearchError(err.message || "Could not search domains.");
     }
   };
 
   const check = async (name) => {
     setChecking(name);
-    setError("");
+    setSearchError("");
+    setActionError("");
     try {
       const res = await api.checkDomain(name);
       setResults((prev) =>
         prev.map((d) => d.name === name ? { ...d, available: res.available || res.registrable, price: res.registration_cost } : d)
       );
     } catch (err) {
-      setError(err.message || "Could not check availability.");
+      setActionError(err.message || "Could not check availability.");
     } finally {
       setChecking(null);
     }
@@ -484,7 +487,8 @@ function CustomDomainSection({ device, hasCustom }) {
 
   const purchase = async (name) => {
     setPurchasing(true);
-    setError("");
+    setSearchError("");
+    setActionError("");
     try {
       const res = await api.registerDomain(device.id, name);
       if (res.checkout_url) {
@@ -495,7 +499,7 @@ function CustomDomainSection({ device, hasCustom }) {
         setResults([]);
       }
     } catch (err) {
-      setError(err.message || "Could not register domain.");
+      setActionError(err.message || "Could not register domain.");
     } finally {
       setPurchasing(false);
     }
@@ -522,7 +526,7 @@ function CustomDomainSection({ device, hasCustom }) {
             </p>
 
             <div className="flex gap-2">
-              <ShakeTarget shake={error} className="flex-1 min-w-0">
+              <ShakeTarget shake={searchError} className="flex-1 min-w-0">
                 <Input
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
@@ -537,9 +541,9 @@ function CustomDomainSection({ device, hasCustom }) {
               </Button>
             </div>
 
-            {error && (
+            {(searchError || actionError) && (
               <p className="flex items-center gap-1.5 text-xs text-error">
-                <AlertCircle className="w-3.5 h-3.5" /> {error}
+                <AlertCircle className="w-3.5 h-3.5" /> {searchError || actionError}
               </p>
             )}
             {success && (
@@ -640,31 +644,34 @@ function CustomDomainRegistration() {
   const [results, setResults] = useState([]);
   const [checking, setChecking] = useState(null);
   const [purchasing, setPurchasing] = useState(false);
-  const [error, setError] = useState("");
+  const [searchError, setSearchError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [success, setSuccess] = useState("");
 
   const search = async () => {
     if (!query.trim()) return;
-    setError("");
+    setSearchError("");
+    setActionError("");
     setSuccess("");
     try {
       const res = await api.searchDomains(query);
       setResults(res.domains || res.results || []);
     } catch (err) {
-      setError(err.message || "Could not search domains.");
+      setSearchError(err.message || "Could not search domains.");
     }
   };
 
   const check = async (name) => {
     setChecking(name);
-    setError("");
+    setSearchError("");
+    setActionError("");
     try {
       const res = await api.checkDomain(name);
       setResults((prev) =>
         prev.map((d) => d.name === name ? { ...d, available: res.available || res.registrable, price: res.registration_cost } : d)
       );
     } catch (err) {
-      setError(err.message || "Could not check availability.");
+      setActionError(err.message || "Could not check availability.");
     } finally {
       setChecking(null);
     }
@@ -672,7 +679,8 @@ function CustomDomainRegistration() {
 
   const purchase = async (name) => {
     setPurchasing(true);
-    setError("");
+    setSearchError("");
+    setActionError("");
     try {
       // Register without a device_id — the domain is owned at the account level.
       const res = await api.registerDomain("", name);
@@ -684,7 +692,7 @@ function CustomDomainRegistration() {
         setResults([]);
       }
     } catch (err) {
-      setError(err.message || "Could not register domain.");
+      setActionError(err.message || "Could not register domain.");
     } finally {
       setPurchasing(false);
     }
@@ -700,7 +708,7 @@ function CustomDomainRegistration() {
       </p>
 
       <div className="flex gap-2">
-        <ShakeTarget shake={error} className="flex-1 min-w-0">
+        <ShakeTarget shake={searchError} className="flex-1 min-w-0">
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -715,9 +723,9 @@ function CustomDomainRegistration() {
         </Button>
       </div>
 
-      {error && (
+      {(searchError || actionError) && (
         <p className="flex items-center gap-1.5 text-xs text-error">
-          <AlertCircle className="w-3.5 h-3.5" /> {error}
+          <AlertCircle className="w-3.5 h-3.5" /> {searchError || actionError}
         </p>
       )}
       {success && (

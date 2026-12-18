@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -56,8 +57,13 @@ func cloudLuna(t *testing.T, d Deps, accountID, lunaID, deviceName string) {
 	if _, err := d.DB.Exec(`UPDATE devices SET account_id = ?, name = ? WHERE id = ?`, accountID, deviceName, devID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.DB.Exec(`INSERT INTO luna_ids (account_id, luna_id, device_id, signing_public, purge_after, created_at)
-VALUES (?, ?, ?, '', 0, ?)`, accountID, lunaID, devID, time.Now().Unix()); err != nil {
+	now := time.Now().Unix()
+	entryID, err := ensureLunaEntryTx(d.DB, accountID, devID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.DB.Exec(`INSERT INTO luna_ids (account_id, luna_id, device_id, entry_id, signing_public, purge_after, created_at)
+VALUES (?, ?, ?, ?, '', 0, ?)`, accountID, lunaID, devID, entryID, now); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -210,6 +216,28 @@ func TestCloudGetPack(t *testing.T) {
 	}
 	if ct := rec.Header().Get("Content-Type"); ct != "application/octet-stream" {
 		t.Fatalf("content type %q", ct)
+	}
+	// A pack never changes, so the browser may keep it and must be told how big it is up front.
+	if cc := rec.Header().Get("Cache-Control"); cc != "private, max-age=31536000, immutable" {
+		t.Fatalf("cache control %q", cc)
+	}
+	if cl := rec.Header().Get("Content-Length"); cl != fmt.Sprint(len(data)) {
+		t.Fatalf("content length %q, want %d", cl, len(data))
+	}
+	if etag := rec.Header().Get("ETag"); etag != `"`+hexPack('a')+`"` {
+		t.Fatalf("etag %q", etag)
+	}
+
+	// Asking again with the pack's fingerprint sends nothing back at all.
+	again := httptest.NewRecorder()
+	againReq := cloudReq(owner, http.MethodGet, "/x", map[string]string{"lunaID": "home-luna", "id": hexPack('a')})
+	againReq.Header.Set("If-None-Match", `"`+hexPack('a')+`"`)
+	h.GetPack(again, againReq)
+	if again.Code != http.StatusNotModified {
+		t.Fatalf("status %d, want 304", again.Code)
+	}
+	if again.Body.Len() != 0 {
+		t.Fatalf("304 sent %d bytes", again.Body.Len())
 	}
 
 	cases := map[string]struct {

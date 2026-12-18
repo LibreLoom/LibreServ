@@ -212,25 +212,3 @@ export function createKindsFor(ids, includePrivate = false) {
   const allow = new Set(ids);
   return CREATE_KINDS.filter((kind) => allow.has(kind.id) && (includePrivate || !kind.private));
 }
-
-/**
- * @param {CreateKind[]} [kinds]
- * @returns {Array<{ label: string, items: CreateKind[] }>}
- */
-export function groupedCreateKinds(kinds = CREATE_KINDS) {
-  /** @type {Array<{ label: string, items: CreateKind[] }>} */
-  const groups = [];
-  /** @type {Map<string, { label: string, items: CreateKind[] }>} */
-  const byLabel = new Map();
-  for (const kind of kinds) {
-    const label = kind.group || "";
-    let group = byLabel.get(label);
-    if (!group) {
-      group = { label, items: [] };
-      byLabel.set(label, group);
-      groups.push(group);
-    }
-    group.items.push(kind);
-  }
-  return groups;
-}

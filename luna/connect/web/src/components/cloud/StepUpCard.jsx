@@ -5,6 +5,8 @@ import { Button } from "../ui/button.jsx";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card.jsx";
 import { Input } from "../ui/input.jsx";
 import { Label } from "../ui/label.jsx";
+import { InlineError } from "../ui/inline-error.jsx";
+import { ProgressBar } from "../ui/progress.jsx";
 import { startStepUp } from "../../lib/stepUp.js";
 
 /**
@@ -44,7 +46,7 @@ export function StepUpCard({ stepUp }) {
   }
 
   return (
-    <Card className="animate-fade-in-up" data-testid="backups-step-up">
+    <Card data-testid="backups-step-up">
       <CardHeader>
         <CardTitle>Confirm it&apos;s you</CardTitle>
       </CardHeader>
@@ -64,6 +66,7 @@ export function StepUpCard({ stepUp }) {
                 </p>
               </div>
             </div>
+            <ProgressBar label="Waiting for email confirmation" />
             <Button type="button" variant="outline" size="sm" onClick={startOver}>
               Start over
             </Button>
@@ -95,15 +98,14 @@ export function StepUpCard({ stepUp }) {
                 disabled={busy}
               />
             </div>
+            {busy ? <ProgressBar label="Sending confirmation email" /> : null}
             <Button type="submit" loading={busy} disabled={!password}>
               Send confirmation email
             </Button>
           </form>
         )}
         {error ? (
-          <p role="alert" className="text-sm text-error">
-            {error}
-          </p>
+          <InlineError>{error}</InlineError>
         ) : null}
       </CardContent>
     </Card>

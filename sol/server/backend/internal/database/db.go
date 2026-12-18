@@ -133,6 +133,22 @@ func Open(dbPath string) (*DB, error) {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
 
+	// PERFORMANCE TRADEOFF (audit finding #2, deliberate): a single open
+	// connection serializes reads AND writes. WAL mode's usual benefit —
+	// concurrent readers alongside one writer — is given up here to eliminate
+	// SQLITE_BUSY errors from concurrent writers (jobqueue/scheduler vs HTTP
+	// handlers) that modernc.org/sqlite surfaces even after busy_timeout.
+	// Acceptable for this workload because queries are short and local; if
+	// dashboard polling or backups ever stall behind writes, revisit with a
+	// writer-isolation approach rather than simply raising MaxOpenConns.
+	// Set before the pragmas below so they land on the one retained
+	// connection (per-connection settings) rather than relying on the pool
+	// reusing whichever connection happened to run them.
+	sqlDB.SetMaxOpenConns(1)
+	sqlDB.SetMaxIdleConns(1)
+	// 0 = connections live forever; already the sql.DB default, kept explicit.
+	sqlDB.SetConnMaxLifetime(0)
+
 	// Optimization: Enable Write-Ahead Logging (WAL) for concurrency and reliability
 	if _, err := sqlDB.Exec("PRAGMA journal_mode=WAL"); err != nil {
 		_ = sqlDB.Close()
@@ -145,25 +161,21 @@ func Open(dbPath string) (*DB, error) {
 		return nil, fmt.Errorf("failed to enable foreign keys: %w", err)
 	}
 
+	// Keep the page cache small: the SQLite default (-2000 = 2 MiB) sits
+	// resident on the single connection for the process's life. 512 KiB
+	// still holds the hot settings/apps pages; misses re-read through the
+	// OS page cache, which is not process RSS.
+	if _, err := sqlDB.Exec("PRAGMA cache_size=-512"); err != nil {
+		_ = sqlDB.Close()
+		return nil, fmt.Errorf("failed to set cache size: %w", err)
+	}
+
 	// Set busy timeout to prevent locking errors (converted from milliseconds)
 	busyTimeoutMs := int(constants.DatabaseBusyTimeout.Milliseconds())
 	if _, err := sqlDB.Exec(fmt.Sprintf("PRAGMA busy_timeout=%d", busyTimeoutMs)); err != nil {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("failed to set busy timeout: %w", err)
 	}
-
-	// PERFORMANCE TRADEOFF (audit finding #2, deliberate): a single open
-	// connection serializes reads AND writes. WAL mode's usual benefit —
-	// concurrent readers alongside one writer — is given up here to eliminate
-	// SQLITE_BUSY errors from concurrent writers (jobqueue/scheduler vs HTTP
-	// handlers) that modernc.org/sqlite surfaces even after busy_timeout.
-	// Acceptable for this workload because queries are short and local; if
-	// dashboard polling or backups ever stall behind writes, revisit with a
-	// writer-isolation approach rather than simply raising MaxOpenConns.
-	sqlDB.SetMaxOpenConns(1)
-	sqlDB.SetMaxIdleConns(1)
-	// 0 = connections live forever; already the sql.DB default, kept explicit.
-	sqlDB.SetConnMaxLifetime(0)
 
 	return &DB{
 		db:   sqlDB,

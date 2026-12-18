@@ -1,22 +1,93 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { motionIsInstant } from "../lib/motionPreference.js";
-import { M3_EASING, M3_TIME } from "../motion/index.js";
+import {
+  M3_SPRING,
+  cancelSpringAnimation,
+  currentSpringSnapshot,
+  startSpringAnimation,
+} from "../motion/index.js";
 
 /**
- * Resize timing. Duration grows with the distance travelled so a 30px nudge is
- * quick and a 400px reveal still reads as one even glide, never a snap.
+ * Rest-to-rest settle duration of the height spring. A retarget that carries
+ * velocity from an interrupted glide can run a little longer until it settles.
  */
-export const HEIGHT_MIN_MS = M3_TIME.feedback;
-export const HEIGHT_MAX_MS = M3_TIME.page;
-/** Standard emphasized curve: eases in over a few frames, then settles. A
- * decelerate-only curve moved most of the distance in the first frames. */
-export const HEIGHT_EASING = M3_EASING.emphasizedDecelerate;
+export const HEIGHT_MAX_MS = M3_SPRING.spatialDefault.settleMs;
 /** Attribute set on the outer element while a resize is in flight. */
 export const HEIGHT_ANIMATING_ATTR = "data-height-animating";
+/**
+ * Tallest box (either end of the change) that still glides. Beyond a few
+ * thousand pixels a glide is a sweep nobody can read as one motion, and
+ * animating the height of a box that large re-lays-out the page under it on
+ * every frame (the file listing's virtual spacer is 235,658px for a
+ * 5,000-file folder). Such changes pin straight to the new height instead:
+ * the box is still never wrong, it just does not travel. Short listings
+ * (every non-virtual folder, at most ~3,900px) stay under this and glide.
+ */
+export const HEIGHT_GLIDE_MAX_PX = 4000;
 
-/** @param {number} distance */
-export function heightDurationMs(distance) {
-  return Math.round(Math.min(HEIGHT_MAX_MS, Math.max(HEIGHT_MIN_MS, 120 + Math.abs(distance) * 0.5)));
+/**
+ * Grace window (ms) after a child height transition finishes so its final
+ * settle frame pins directly instead of starting a tiny tail glide.
+ */
+const CHILD_ANIM_SETTLE_MS = 50;
+
+const CHILD_HEIGHT_TRANSITION_PROPS = new Set([
+  "grid-template-rows",
+  "height",
+  "max-height",
+]);
+
+/**
+ * True while a descendant of `inner` is already animating its own height
+ * (for example `CollapsibleSection` / `.m-expand` or `SlideCollapse`
+ * transitioning `grid-template-rows`, or a nested `useAnimatedHeight` card).
+ * Gliding the outer box on top of a frame-by-frame child resize cancels and
+ * re-pauses the outer animation on every frame, freezing the outer box until
+ * the child finishes and then playing a second delayed glide.
+ *
+ * @param {HTMLElement} inner
+ * @returns {boolean}
+ */
+export function hasRunningChildHeightAnimation(inner) {
+  if (typeof inner.getAnimations !== "function") return false;
+  return inner.getAnimations({ subtree: true }).some((anim) => {
+    if (anim.playState !== "running") return false;
+    const transitionProp = /** @type {{ transitionProperty?: string }} */ (anim).transitionProperty;
+    if (transitionProp) {
+      return CHILD_HEIGHT_TRANSITION_PROPS.has(transitionProp);
+    }
+    const effect = anim.effect;
+    if (effect && typeof (/** @type {any} */ (effect)).getKeyframes === "function") {
+      return /** @type {KeyframeEffect} */ (effect)
+        .getKeyframes()
+        .some((frame) => "height" in frame || "maxHeight" in frame || "gridTemplateRows" in frame);
+    }
+    return false;
+  });
+}
+
+/** One window resize listener shared by all active height-animated hooks. */
+const resizeSubscribers = new Set();
+let resizeListenerBound = false;
+
+function onSharedWindowResize() {
+  for (const subscriber of resizeSubscribers) subscriber();
+}
+
+/** @param {() => void} subscriber */
+function subscribeWindowResize(subscriber) {
+  resizeSubscribers.add(subscriber);
+  if (!resizeListenerBound) {
+    window.addEventListener("resize", onSharedWindowResize);
+    resizeListenerBound = true;
+  }
+  return () => {
+    resizeSubscribers.delete(subscriber);
+    if (resizeSubscribers.size === 0 && resizeListenerBound) {
+      window.removeEventListener("resize", onSharedWindowResize);
+      resizeListenerBound = false;
+    }
+  };
 }
 
 /**
@@ -39,18 +110,19 @@ export function resolvedMaxHeightPx(outer) {
  *
  * CSS `transition` cannot animate `height: auto`. This hook measures the inner
  * content with ResizeObserver, pins the outer container to the new pixel height,
- * and plays one Web Animation from the height currently on screen to it. The
- * hook owns the whole animation (timing, easing, interruption), so callers add
- * no transition classes of their own: they only need `overflow-hidden`.
+ * and plays one sampled M3 Expressive spring from the height currently on
+ * screen to it. The hook owns the whole animation (physics, interruption), so
+ * callers add no transition classes of their own: they only need
+ * `overflow-hidden`.
  *
  * The first measurement comes from the observer's first delivery, not from a
  * read in the layout effect: measuring the subtree React just mounted would
  * force a full synchronous layout inside the task that opens the surface.
  *
- * Starting from the rendered height (not the last target) means a resize that
- * is interrupted by another one continues from where it is, with no jump.
- * Nothing in the animation path touches React state, so the modal's children
- * do not re-render while it plays.
+ * An interrupted resize continues from the height and velocity currently on
+ * screen, on the same spring physics, with no restart or jump. Nothing in the
+ * animation path touches React state, so the modal's children do not re-render
+ * while it plays.
  *
  * Each glide is created paused and played on the next frame, so a first frame
  * delayed by a heavy content commit still shows the starting height instead of
@@ -69,7 +141,7 @@ export function useAnimatedHeight(enabled = true) {
   const outerRef = useRef(null);
   const innerRef = useRef(null);
   const [needsVerticalScroll, setNeedsVerticalScroll] = useState(false);
-  const animationRef = useRef(/** @type {Animation | null} */ (null));
+  const animationRef = useRef(/** @type {any} */ (null));
 
   useLayoutEffect(() => {
     if (!enabled) {
@@ -91,6 +163,10 @@ export function useAnimatedHeight(enabled = true) {
 
     /** @type {HTMLElement | null} */
     let outerAtBind = null;
+    /** Timestamp (ms) of the last resize observed while a child height animation was running. */
+    let lastChildAnimAt = -Infinity;
+    /** @type {(() => void) | null} */
+    let unsubscribeResize = null;
 
     const stopAnimation = () => {
       if (playRaf != null) {
@@ -101,29 +177,34 @@ export function useAnimatedHeight(enabled = true) {
       animationRef.current = null;
       // Detach first: cancel() fires oncancel, which must not clear the flag
       // of a newer animation.
-      if (running) {
-        running.onfinish = null;
-        running.oncancel = null;
-        running.cancel();
-      }
+      if (running) cancelSpringAnimation(running);
       outerRef.current?.removeAttribute(HEIGHT_ANIMATING_ATTR);
     };
 
     /**
-     * Glide from `from` to `to` px. The inline height is already `to`, so the
-     * animation is purely visual and a cancelled or unsupported one still
-     * leaves the box at the right size.
+     * Glide from `from` to `to` px with initial velocity `velocity` (px/s).
+     * The inline height is already `to`, so the animation is purely visual and
+     * a cancelled or unsupported one still leaves the box at the right size.
      */
-    const play = (/** @type {HTMLElement} */ outer, /** @type {number} */ from, /** @type {number} */ to) => {
+    const play = (
+      /** @type {HTMLElement} */ outer,
+      /** @type {number} */ from,
+      /** @type {number} */ to,
+      /** @type {number} */ velocity,
+    ) => {
       if (motionIsInstant() || typeof outer.animate !== "function") return;
-      const animation = outer.animate(
-        [{ height: `${from}px` }, { height: `${to}px` }],
-        { duration: heightDurationMs(to - from), easing: HEIGHT_EASING },
+      const controller = startSpringAnimation(
+        outer,
+        { height: { from, to, velocity } },
+        M3_SPRING.spatialDefault,
+        { minValue: 0, bounce: 2 },
       );
-      animationRef.current = animation;
+      if (!controller) return;
+      animationRef.current = controller;
+      const { animation } = controller;
       outer.setAttribute(HEIGHT_ANIMATING_ATTR, "");
       const done = () => {
-        if (animationRef.current !== animation) return;
+        if (animationRef.current !== controller) return;
         animationRef.current = null;
         outer.removeAttribute(HEIGHT_ANIMATING_ATTR);
       };
@@ -139,7 +220,7 @@ export function useAnimatedHeight(enabled = true) {
       animation.pause();
       playRaf = requestAnimationFrame(() => {
         playRaf = null;
-        if (animationRef.current === animation) animation.play();
+        if (animationRef.current === controller) animation.play();
       });
     };
 
@@ -169,19 +250,43 @@ export function useAnimatedHeight(enabled = true) {
       const prevHeight = outer.style.height ? parseFloat(outer.style.height) : Number.NaN;
       if (prevHeight === targetHeight) return;
 
-      // The height on screen right now, which differs from `prevHeight` when an
-      // earlier glide is still in flight. Read it before pinning the new height.
-      const shownHeight = Number.isNaN(prevHeight)
-        ? Number.NaN
-        : parseFloat(getComputedStyle(outer).height);
+      // Capture where the running glide is and how fast it is moving before
+      // cancelling it, so an interrupted resize retargets from that state on
+      // the same spring instead of restarting from the old endpoint.
+      const snapshot = currentSpringSnapshot(animationRef.current);
       stopAnimation();
       outer.style.height = `${targetHeight}px`;
 
       // First paint (no prior px height) does not glide — the dialog's pop-in
       // covers open. Later px -> px changes do.
       if (Number.isNaN(prevHeight)) return;
-      const from = Number.isFinite(shownHeight) ? shownHeight : prevHeight;
-      if (Math.abs(from - targetHeight) > 0.5) play(outer, from, targetHeight);
+
+      // When a descendant is already animating its own height (e.g. a
+      // CollapsibleSection's `.m-expand` grid-row transition), track its height
+      // directly instead of starting a competing outer glide.
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const childAnimating = hasRunningChildHeightAnimation(inner);
+      if (childAnimating) {
+        lastChildAnimAt = now;
+        return;
+      }
+      if (now - lastChildAnimAt < CHILD_ANIM_SETTLE_MS) {
+        return;
+      }
+
+      const state = snapshot?.height;
+      const from = state ? state.value : prevHeight;
+      const velocity = state ? state.velocity : 0;
+      // A box taller than HEIGHT_GLIDE_MAX_PX at either end pins instead of
+      // gliding (see the constant). The pin above already put it at the new
+      // height, so nothing else is owed.
+      if (
+        (Math.abs(from - targetHeight) > 0.5 || Math.abs(velocity) > 1)
+        && from <= HEIGHT_GLIDE_MAX_PX
+        && targetHeight <= HEIGHT_GLIDE_MAX_PX
+      ) {
+        play(outer, from, targetHeight, velocity);
+      }
     };
 
     const onWindowResize = () => {
@@ -219,7 +324,7 @@ export function useAnimatedHeight(enabled = true) {
           applyHeight();
         });
       }
-      window.addEventListener("resize", onWindowResize);
+      unsubscribeResize = subscribeWindowResize(onWindowResize);
     };
 
     bind();
@@ -228,7 +333,7 @@ export function useAnimatedHeight(enabled = true) {
       cancelled = true;
       stopAnimation();
       ro?.disconnect();
-      window.removeEventListener("resize", onWindowResize);
+      unsubscribeResize?.();
       if (resizeRaf != null) cancelAnimationFrame(resizeRaf);
       if (bindRaf) cancelAnimationFrame(bindRaf);
       if (outerAtBind) outerAtBind.style.height = "";

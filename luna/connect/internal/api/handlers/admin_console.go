@@ -39,39 +39,28 @@ func (h AdminConsoleHandler) Stats(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// estimatedMonthlyRevenue is what the current month bills across all accounts.
-// It must be summed per account, not computed from total stored bytes: the
-// monthly minimum applies to each account separately, so two accounts storing
-// 3 GB each bill $6.00, while one account storing 6 GB bills $3.00.
+// estimatedMonthlyRevenue is what the current month bills across all Luna
+// entries. It must be summed per entry, not computed from total stored
+// bytes: the monthly minimum applies to each entry separately, so two
+// entries storing 3 GB each bill $6.00, while one entry storing 6 GB bills
+// $3.00.
 func estimatedMonthlyRevenue(db *database.DB) float64 {
-	period := billing.PeriodKeyUTC(time.Now())
-	rows, err := db.Query(`
-SELECT COALESCE(s.sample_sum, 0), COALESCE(s.sample_count, 0),
-       COALESCE(e.egress_bytes, 0),
-       COALESCE((SELECT SUM(size) FROM storage_packs WHERE account_id = a.id), 0)
-     + COALESCE((SELECT SUM(bytes) FROM storage_records WHERE account_id = a.id), 0)
-FROM accounts a
-LEFT JOIN (
-  SELECT account_id, SUM(stored_bytes) AS sample_sum, COUNT(*) AS sample_count
-  FROM billing_storage_samples WHERE period_ym = ?
-  GROUP BY account_id
-) s ON s.account_id = a.id
-LEFT JOIN billing_period_egress e ON e.account_id = a.id AND e.period_ym = ?`, period, period)
+	rows, err := db.Query(`SELECT id FROM lunas`)
 	if err != nil {
 		return 0
 	}
 	defer rows.Close()
-
-	var totalMills int64
+	var entryIDs []string
 	for rows.Next() {
-		var sum, count, egress, live int64
-		if err := rows.Scan(&sum, &count, &egress, &live); err != nil {
-			continue
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			entryIDs = append(entryIDs, id)
 		}
-		avg := live
-		if count > 0 {
-			avg = billing.AverageStoredBytes(sum, count)
-		}
+	}
+	_ = rows.Close()
+	var totalMills int64
+	for _, entryID := range entryIDs {
+		avg, egress := billing.EntryPeriodUsage(db, entryID)
 		totalMills += billing.MonthMills(avg, egress)
 	}
 	return float64(totalMills) / float64(billing.MillsPerDollar)
@@ -85,7 +74,7 @@ func (h AdminConsoleHandler) Devices(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := h.DB.Query(`
 SELECT d.id, COALESCE(d.state, 'unbound'), COALESCE(d.name, ''), COALESCE(d.subdomain, ''), d.account_id, COALESCE(a.email, ''), d.created_at,
-  COALESCE(d.code_hint, ''), COALESCE(d.code_sealed, ''), d.kind, COALESCE(d.last_seen_at, 0)
+  COALESCE(d.device_token_hint, ''), COALESCE(d.device_token_sealed, ''), d.kind, COALESCE(d.last_seen_at, 0)
 FROM devices d
 LEFT JOIN accounts a ON a.id = d.account_id
 ORDER BY d.created_at DESC
@@ -115,20 +104,20 @@ LIMIT ? OFFSET ?`, limit, offset)
 			hostname = sub + "." + zone
 		}
 		list = append(list, map[string]any{
-			"id":            id,
-			"state":         state,
-			"name":          name,
-			"subdomain":     sub,
-			"hostname":      hostname,
-			"account_id":    acctID,
-			"account_email": email,
-			"code_hint":     hint,
-			"can_reveal":    revealableDeviceToken(sealed),
-			"kind":          kind,
-			"last_seen_at":  lastSeen,
-			"online":        state == "bound" && lastSeen > 0 && now-lastSeen <= OnlineWithinSec,
-			"revoked":       state == "revoked",
-			"created_at":    created,
+			"id":                id,
+			"state":             state,
+			"name":              name,
+			"subdomain":         sub,
+			"hostname":          hostname,
+			"account_id":        acctID,
+			"account_email":     email,
+			"device_token_hint": hint,
+			"can_reveal":        revealableDeviceToken(sealed),
+			"kind":              kind,
+			"last_seen_at":      lastSeen,
+			"online":            state == "bound" && lastSeen > 0 && now-lastSeen <= OnlineWithinSec,
+			"revoked":           state == "revoked",
+			"created_at":        created,
 		})
 	}
 	JSON(w, http.StatusOK, map[string]any{
@@ -143,14 +132,14 @@ func (h AdminConsoleHandler) Accounts(w http.ResponseWriter, r *http.Request) {
 
 	countQuery := `SELECT COUNT(*) FROM accounts a WHERE 1=1`
 	query := `
-SELECT a.id, a.email, a.has_card, a.billing_status, a.email_verified, a.created_at,
+SELECT a.id, a.email, a.email_verified, a.created_at,
   (SELECT COUNT(*) FROM devices d WHERE d.account_id = a.id) AS device_count
 FROM accounts a
 WHERE 1=1`
 	args := []any{}
 	if q != "" {
 		filter := ` AND (a.email LIKE ? OR a.id LIKE ? OR EXISTS (
-			SELECT 1 FROM devices d WHERE d.account_id = a.id AND (d.subdomain LIKE ? OR d.id LIKE ? OR d.code_hint LIKE ?)
+			SELECT 1 FROM devices d WHERE d.account_id = a.id AND (d.subdomain LIKE ? OR d.id LIKE ? OR d.device_token_hint LIKE ?)
 		))`
 		like := "%" + q + "%"
 		countQuery += filter
@@ -171,21 +160,34 @@ WHERE 1=1`
 	}
 	defer rows.Close()
 	list := make([]map[string]any, 0)
+	type accountRow struct {
+		id, email                           string
+		emailVerified, created, deviceCount int64
+	}
+	var accountRows []accountRow
 	for rows.Next() {
-		var id, email, billingStatus string
-		var hasCard, emailVerified, created, deviceCount int64
-		if err := rows.Scan(&id, &email, &hasCard, &billingStatus, &emailVerified, &created, &deviceCount); err != nil {
+		var r accountRow
+		if err := rows.Scan(&r.id, &r.email, &r.emailVerified, &r.created, &r.deviceCount); err != nil {
 			JSONError(w, http.StatusInternalServerError, "Could not list accounts.")
 			return
 		}
+		accountRows = append(accountRows, r)
+	}
+	_ = rows.Close()
+	for _, r := range accountRows {
+		hasCard, billingStatus := false, "none"
+		if entry, found, err := primaryEntryForAccount(h.DB, r.id); err == nil && found {
+			hasCard = entry.HasCard && billing.BackupsUnlocked(entry.HasCard, entry.BillingStatus)
+			billingStatus = entry.BillingStatus
+		}
 		list = append(list, map[string]any{
-			"id":             id,
-			"email":          email,
-			"has_card":       hasCard == 1,
+			"id":             r.id,
+			"email":          r.email,
+			"has_card":       hasCard,
 			"billing_status": billingStatus,
-			"email_verified": emailVerified == 1,
-			"device_count":   deviceCount,
-			"created_at":     created,
+			"email_verified": r.emailVerified == 1,
+			"device_count":   r.deviceCount,
+			"created_at":     r.created,
 		})
 	}
 	JSON(w, http.StatusOK, map[string]any{
@@ -200,12 +202,24 @@ func (h AdminConsoleHandler) GetAccount(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	var email, billingStatus, customerID string
-	var hasCard, emailVerified, created int64
+	var email string
+	var emailVerified, created int64
 	err := h.DB.QueryRow(`
-SELECT email, has_card, billing_status, email_verified, created_at, COALESCE(stripe_customer_id, '')
+SELECT email, email_verified, created_at
 FROM accounts WHERE id = ?`, accountID).
-		Scan(&email, &hasCard, &billingStatus, &emailVerified, &created, &customerID)
+		Scan(&email, &emailVerified, &created)
+	hasCard := int64(0)
+	billingStatus := "none"
+	customerID := ""
+	primaryEntryID := ""
+	if entry, found, entryErr := primaryEntryForAccount(h.DB, accountID); entryErr == nil && found {
+		if entry.HasCard {
+			hasCard = 1
+		}
+		billingStatus = entry.BillingStatus
+		customerID = entry.StripeCustomer
+		primaryEntryID = entry.ID
+	}
 	if err == sql.ErrNoRows {
 		JSONError(w, http.StatusNotFound, "That customer account was not found.")
 		return
@@ -230,16 +244,42 @@ FROM accounts WHERE id = ?`, accountID).
 		creditsError = "Could not load this account's credit from Stripe. Reload in a minute."
 	}
 
+	// Per-Luna billing beside the primary summary, so credit for one Luna is
+	// never read or granted against another Luna's customer by accident.
+	lunaSummaries := []map[string]any{}
+	if entries, err := entryIDsForAccount(h.DB, accountID); err == nil {
+		for _, e := range entries {
+			var creditCents int64
+			if e.StripeCustomer != "" {
+				if cents, err := billing.CreditBalanceCents(e.StripeCustomer); err == nil {
+					creditCents = cents
+				}
+			}
+			lunaSummaries = append(lunaSummaries, map[string]any{
+				"entry_id":             e.ID,
+				"device_id":            e.DeviceID,
+				"name":                 e.Name,
+				"subdomain":            e.Subdomain,
+				"billing_status":       e.BillingStatus,
+				"has_card":             e.HasCard,
+				"credit_balance_cents": creditCents,
+				"is_primary":           e.ID == primaryEntryID,
+			})
+		}
+	}
+
 	JSON(w, http.StatusOK, map[string]any{
-		"id":             accountID,
-		"email":          email,
-		"has_card":       hasCard == 1,
-		"billing_status": billingStatus,
-		"email_verified": emailVerified == 1,
-		"created_at":     created,
-		"devices":        devices,
-		"credits":        credits,
-		"credits_error":  creditsError,
+		"id":               accountID,
+		"email":            email,
+		"has_card":         hasCard == 1,
+		"billing_status":   billingStatus,
+		"primary_entry_id": primaryEntryID,
+		"lunas":            lunaSummaries,
+		"email_verified":   emailVerified == 1,
+		"created_at":       created,
+		"devices":          devices,
+		"credits":          credits,
+		"credits_error":    creditsError,
 	})
 }
 
@@ -258,6 +298,7 @@ func (h AdminConsoleHandler) AddAccountCredit(w http.ResponseWriter, r *http.Req
 	var req struct {
 		AmountCents int64  `json:"amount_cents"`
 		Reason      string `json:"reason"`
+		EntryID     string `json:"entry_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JSONError(w, http.StatusBadRequest, "Could not read that credit.")
@@ -272,8 +313,8 @@ func (h AdminConsoleHandler) AddAccountCredit(w http.ResponseWriter, r *http.Req
 		JSONError(w, http.StatusBadRequest, "Say why this credit is being added.")
 		return
 	}
-	var email, customerID string
-	err := h.DB.QueryRow(`SELECT email, COALESCE(stripe_customer_id, '') FROM accounts WHERE id = ?`, accountID).Scan(&email, &customerID)
+	var email string
+	err := h.DB.QueryRow(`SELECT email FROM accounts WHERE id = ?`, accountID).Scan(&email)
 	if err == sql.ErrNoRows {
 		JSONError(w, http.StatusNotFound, "That customer account was not found.")
 		return
@@ -282,15 +323,57 @@ func (h AdminConsoleHandler) AddAccountCredit(w http.ResponseWriter, r *http.Req
 		JSONError(w, http.StatusInternalServerError, "Could not load that customer account.")
 		return
 	}
+	// Credit belongs to one Luna entry's Stripe customer: the given entry,
+	// else the primary entry, else a fresh pending entry to hold it.
+	entry, found, err := func() (lunaEntry, bool, error) {
+		if strings.TrimSpace(req.EntryID) != "" {
+			e, found, err := loadEntryBilling(h.DB, strings.TrimSpace(req.EntryID))
+			if err != nil || !found || e.AccountID != accountID {
+				return lunaEntry{}, false, err
+			}
+			return e, true, nil
+		}
+		return primaryEntryForAccount(h.DB, accountID)
+	}()
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not load that Luna. Try again.")
+		return
+	}
+	if strings.TrimSpace(req.EntryID) != "" && !found {
+		JSONError(w, http.StatusNotFound, "That Luna is not on this account.")
+		return
+	}
+	if !found {
+		newID, err := createPendingEntryTx(h.DB, accountID, time.Now().Unix())
+		if err != nil {
+			JSONError(w, http.StatusInternalServerError, "Could not add that credit.")
+			return
+		}
+		entry, found, err = loadEntryBilling(h.DB, newID)
+		if err != nil || !found {
+			JSONError(w, http.StatusInternalServerError, "Could not add that credit.")
+			return
+		}
+	}
+	customerID := entry.StripeCustomer
 	cust, err := billing.EnsureCustomer(email, customerID)
 	if err != nil {
 		JSONError(w, providerFailureStatus, "Could not reach Stripe to add that credit. Try again in a minute.")
 		return
 	}
 	if cust != customerID {
-		if _, err := h.DB.Exec(`UPDATE accounts SET stripe_customer_id = ? WHERE id = ?`, cust, accountID); err != nil {
+		// Compare-and-set like checkout: never overwrite a customer another
+		// caller saved first; grant against the stored one instead.
+		res, err := h.DB.Exec(`UPDATE lunas SET stripe_customer_id = ?
+WHERE id = ? AND (stripe_customer_id IS NULL OR stripe_customer_id = '')`, cust, entry.ID)
+		if err != nil {
 			JSONError(w, http.StatusInternalServerError, "Could not add that credit.")
 			return
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			if saved, foundNow, loadErr := loadEntryBilling(h.DB, entry.ID); loadErr == nil && foundNow && saved.StripeCustomer != "" {
+				cust = saved.StripeCustomer
+			}
 		}
 	}
 	if err := billing.GrantCreditBy(cust, req.AmountCents, billing.CreditPromotional, reason, AdminIDFrom(r.Context()), ""); err != nil {
@@ -309,14 +392,16 @@ func (h AdminConsoleHandler) AddAccountCredit(w http.ResponseWriter, r *http.Req
 		JSONError(w, providerFailureStatus, "Credit added, but the new balance could not be read from Stripe.")
 		return
 	}
-	JSON(w, http.StatusOK, map[string]any{"ok": true, "credits": credits})
+	JSON(w, http.StatusOK, map[string]any{"ok": true, "credits": credits, "entry_id": entry.ID})
 }
 
 func (h AdminConsoleHandler) listAccountDevices(accountID string) ([]map[string]any, error) {
 	rows, err := h.DB.Query(`
-SELECT d.id, COALESCE(d.state, 'unbound'), COALESCE(d.name, ''), COALESCE(d.subdomain, ''), COALESCE(d.tunnel_id, ''), COALESCE(d.code_hint, ''), COALESCE(d.code_sealed, ''), d.kind,
-  COALESCE(d.last_seen_at, 0), d.created_at, COALESCE(d.order_ref, '')
+SELECT d.id, COALESCE(d.state, 'unbound'), COALESCE(d.name, ''), COALESCE(d.subdomain, ''), COALESCE(d.tunnel_id, ''), COALESCE(d.device_token_hint, ''), COALESCE(d.device_token_sealed, ''), d.kind,
+  COALESCE(d.last_seen_at, 0), d.created_at, COALESCE(d.order_ref, ''),
+  COALESCE(l.id, ''), COALESCE(l.billing_status, ''), COALESCE(l.has_card, 0)
 FROM devices d
+LEFT JOIN lunas l ON l.device_id = d.id AND l.account_id = d.account_id
 WHERE d.account_id = ?
 ORDER BY d.created_at DESC`, accountID)
 	if err != nil {
@@ -328,18 +413,22 @@ ORDER BY d.created_at DESC`, accountID)
 	now := time.Now().Unix()
 	list := make([]map[string]any, 0)
 	for rows.Next() {
-		var id, state, name, sub, tunnelID, hint, sealed, kind, orderRef string
-		var lastSeen, created int64
-		if err := rows.Scan(&id, &state, &name, &sub, &tunnelID, &hint, &sealed, &kind, &lastSeen, &created, &orderRef); err != nil {
+		var id, state, name, sub, tunnelID, hint, sealed, kind, orderRef, entryID, entryStatus string
+		var lastSeen, created, entryHasCard int64
+		if err := rows.Scan(&id, &state, &name, &sub, &tunnelID, &hint, &sealed, &kind, &lastSeen, &created, &orderRef, &entryID, &entryStatus, &entryHasCard); err != nil {
 			return nil, err
 		}
-		list = append(list, deviceListFields(id, name, sub, tunnelID, hint, kind, orderRef, lastSeen, created, state, zone, now, revealableDeviceToken(sealed)))
+		item := deviceListFields(id, name, sub, tunnelID, hint, kind, orderRef, lastSeen, created, state, zone, now, revealableDeviceToken(sealed))
+		item["entry_id"] = entryID
+		item["billing_status"] = entryStatus
+		item["has_card"] = entryHasCard == 1
+		list = append(list, item)
 	}
 	return list, nil
 }
 
-// DeviceCodes lists provisioned device identities for support and printing.
-func (h AdminConsoleHandler) DeviceCodes(w http.ResponseWriter, r *http.Request) {
+// DeviceTokens lists provisioned device tokens for support and printing.
+func (h AdminConsoleHandler) DeviceTokens(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	status := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
 	all := strings.EqualFold(r.URL.Query().Get("all"), "1") ||
@@ -348,7 +437,7 @@ func (h AdminConsoleHandler) DeviceCodes(w http.ResponseWriter, r *http.Request)
 
 	query := `
 SELECT d.id, d.kind, COALESCE(d.state, 'unbound'),
-  COALESCE(d.code_hint, ''), COALESCE(d.code_sealed, ''), d.account_id, COALESCE(a.email, ''), COALESCE(d.subdomain, ''), COALESCE(d.order_ref, ''), d.created_at
+  COALESCE(d.device_token_hint, ''), COALESCE(d.device_token_sealed, ''), d.account_id, COALESCE(a.email, ''), COALESCE(d.subdomain, ''), COALESCE(d.order_ref, ''), d.created_at
 FROM devices d
 LEFT JOIN accounts a ON a.id = d.account_id
 WHERE 1=1`
@@ -366,10 +455,10 @@ WHERE 1=1`
 
 	if q != "" {
 		like := "%" + q + "%"
-		filter := ` AND (d.code_hint LIKE ? OR d.order_ref LIKE ? OR a.email LIKE ? OR d.id LIKE ? OR d.subdomain LIKE ?)`
+		filter := ` AND (d.device_token_hint LIKE ? OR d.order_ref LIKE ? OR a.email LIKE ? OR d.id LIKE ? OR d.subdomain LIKE ? OR d.kind LIKE ?)`
 		query += filter
 		countQuery += filter
-		args = append(args, like, like, like, like, like)
+		args = append(args, like, like, like, like, like, like)
 	}
 	query += ` ORDER BY d.created_at DESC`
 	var total int
@@ -404,16 +493,16 @@ WHERE 1=1`
 			hostname = subdomain + "." + zone
 		}
 		item := map[string]any{
-			"id":              id,
-			"kind":            kind,
-			"status":          status,
-			"hint":            hint,
-			"account_id":      acctID,
-			"account_email":   email,
-			"device_hostname": hostname,
-			"order_ref":       orderRef,
-			"created_at":      created,
-			"can_revoke":      status == "unbound",
+			"id":                id,
+			"kind":              kind,
+			"status":            status,
+			"device_token_hint": hint,
+			"account_id":        acctID,
+			"account_email":     email,
+			"device_hostname":   hostname,
+			"order_ref":         orderRef,
+			"created_at":        created,
+			"can_revoke":        status == "unbound",
 			// Never ship the token itself in a list. A row that can be revealed
 			// needs a staff password step-up for that one device.
 			"can_reveal": revealableDeviceToken(sealed),
@@ -472,14 +561,14 @@ func (h AdminConsoleHandler) RevealDeviceToken(w http.ResponseWriter, r *http.Re
 		JSONError(w, status, message)
 		return
 	}
-	id := strings.TrimSpace(chi.URLParam(r, "codeID"))
+	id := strings.TrimSpace(chi.URLParam(r, "tokenID"))
 	if id == "" {
 		JSONError(w, http.StatusBadRequest, "Device id is required.")
 		return
 	}
 	var hint, sealed string
 	err := h.DB.QueryRowContext(r.Context(),
-		`SELECT COALESCE(code_hint,''), COALESCE(code_sealed,'') FROM devices WHERE id = ?`, id).
+		`SELECT COALESCE(device_token_hint,''), COALESCE(device_token_sealed,'') FROM devices WHERE id = ?`, id).
 		Scan(&hint, &sealed)
 	if err == sql.ErrNoRows {
 		JSONError(w, http.StatusNotFound, "That device identity was not found.")
@@ -501,13 +590,13 @@ func (h AdminConsoleHandler) RevealDeviceToken(w http.ResponseWriter, r *http.Re
 	}
 	slog.Info("device token revealed by staff", "admin_id", adminID, "device_id", id)
 	JSON(w, http.StatusOK, map[string]any{
-		"device_token": security.GroupCrockford(norm),
-		"hint":         hint,
+		"device_token":      security.GroupCrockford(norm),
+		"device_token_hint": hint,
 	})
 }
 
-func (h AdminConsoleHandler) RevokeDeviceCode(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(chi.URLParam(r, "codeID"))
+func (h AdminConsoleHandler) RevokeDeviceToken(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "tokenID"))
 	if id == "" {
 		JSONError(w, http.StatusBadRequest, "Device id is required.")
 		return
@@ -569,10 +658,10 @@ func (h AdminConsoleHandler) RevokeDeviceCode(w http.ResponseWriter, r *http.Req
 	JSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "status": "revoked"})
 }
 
-// UnlinkDeviceCode detaches a Luna from its customer account and stops its remote
+// UnlinkDeviceToken detaches a Luna from its customer account and stops its remote
 // access, but keeps its device token so it can be paired again.
-func (h AdminConsoleHandler) UnlinkDeviceCode(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(chi.URLParam(r, "codeID"))
+func (h AdminConsoleHandler) UnlinkDeviceToken(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "tokenID"))
 	if id == "" {
 		JSONError(w, http.StatusBadRequest, "Device id is required.")
 		return
@@ -598,9 +687,9 @@ func (h AdminConsoleHandler) UnlinkDeviceCode(w http.ResponseWriter, r *http.Req
 	JSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "status": "unbound"})
 }
 
-// PurgeDeviceCode removes a device identity and its live Connect state. Backups stay.
-func (h AdminConsoleHandler) PurgeDeviceCode(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(chi.URLParam(r, "codeID"))
+// PurgeDeviceToken removes a device identity and its live Connect state. Backups stay.
+func (h AdminConsoleHandler) PurgeDeviceToken(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "tokenID"))
 	if id == "" {
 		JSONError(w, http.StatusBadRequest, "Device id is required.")
 		return

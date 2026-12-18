@@ -17,6 +17,7 @@ import {
   FolderUp,
   Info,
   Pencil,
+  RefreshCw,
   Search,
   SearchX,
   Trash2,
@@ -27,9 +28,11 @@ import {
 import PropTypes from "prop-types";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import { M3_TIME, PRESENCE_SLACK_MS } from "@libreloom/ui/motion/index.js";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import IconActions from "@libreloom/ui/components/ui/IconActions.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import RowActionMenu from "@libreloom/ui/components/ui/RowActionMenu.jsx";
@@ -127,10 +130,6 @@ const FOLDER_CARD_PAD_X = 40;
 const FOLDER_ROW_GAP = 12;
 /** Extra room required before collapsing a split back to one card (anti-flicker). */
 const FOLDER_UNSPLIT_SLACK = 24;
-
-function prefersReducedMotion() {
-  return motionIsInstant();
-}
 
 /** CSS.escape polyfill for attribute selectors. */
 function cssEscape(value) {
@@ -1093,7 +1092,7 @@ export default function FileBrowser({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- deep-link select= seed
     setSelectedPaths([selectPath]);
     setLastClicked(selectPath);
-    revealRow(selectPath, prefersReducedMotion() ? "auto" : "smooth");
+    revealRow(selectPath, motionIsInstant() ? "auto" : "smooth");
     onSelectPathApplied?.();
     // setSelectedPaths is stable enough for this deep-link seed; listing/selectPath drive re-runs.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional seed-once-per-selectPath
@@ -1731,13 +1730,10 @@ export default function FileBrowser({
       return;
     }
     if (!hereDropMounted || hereDropExitRef.current != null) return;
-    const reduceMotion = typeof window !== "undefined"
-      && typeof window.matchMedia === "function"
-      && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     hereDropExitRef.current = setTimeout(() => {
       hereDropExitRef.current = null;
       setHereDropMounted(false);
-    }, reduceMotion ? 0 : 220);
+    }, motionIsInstant() ? 0 : M3_TIME.feedback + PRESENCE_SLACK_MS);
   }, [showHereDrop, hereDropMounted]);
   useEffect(() => () => {
     if (hereDropExitRef.current != null) clearTimeout(hereDropExitRef.current);
@@ -2232,15 +2228,12 @@ export default function FileBrowser({
 
       <Card
         padding={false}
-        // The listing is a virtual scroller: its height is the whole spacer
-        // (235,658px for a 5,000-file folder), not the rows on screen. Card's
-        // height glide would animate that spacer every time the row count
-        // changes — a layout animation on the largest box in the app, for a
-        // change nobody can see. The rows fade in with the list instead.
-        noHeightAnim
-        // Card's animated path carries the clip; keep it here so the first and
-        // last rows still meet the card's rounded corners.
-        className={cn("overflow-hidden", listClassName)}
+        // Opt the listing back into the measured height glide so folder
+        // navigation, deletes, uploads, and filters spring the card instead of
+        // snapping. useAnimatedHeight pins boxes over HEIGHT_GLIDE_MAX_PX, so
+        // the virtual spacer (235,658px for a 5,000-file folder) still snaps.
+        noHeightAnim={false}
+        className={listClassName}
         aria-busy={listBusy || undefined}
         surface={surface}
       >
@@ -2300,6 +2293,7 @@ export default function FileBrowser({
                   <RollingNumber value={selectedCount} /> selected
                 </span>
                 <Button variant="outline" surface={surface} size="sm" className="shrink-0" onClick={clearSelection}>
+                  <X size={ICON_SIZE.sm} aria-hidden="true" />
                   Clear
                 </Button>
                 {collapseSelection ? (
@@ -2348,12 +2342,13 @@ export default function FileBrowser({
                       });
                     }}
                   >
+                    <Share size={ICON_SIZE.sm} aria-hidden="true" />
                     Sharing
                   </Button>
                 </SlideCollapse>
                 <SlideCollapse show={selectedCount === 1 && !!enableDownload}>
                   <Button variant="outline" surface={surface} size="sm" className="shrink-0" asChild>
-                    <a href={source.downloadHref(driveId, selectedPaths[0] ?? "")}>Download</a>
+                    <a href={source.downloadHref(driveId, selectedPaths[0] ?? "")}><Download size={ICON_SIZE.sm} aria-hidden="true" /> Download</a>
                   </Button>
                 </SlideCollapse>
                 {onCopy ? (
@@ -2730,6 +2725,7 @@ export default function FileBrowser({
                   disabled={listing.isFetching}
                   onClick={() => listing.refetch()}
                 >
+                  <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                   Try again
                 </Button>
               </li>
@@ -2757,6 +2753,7 @@ export default function FileBrowser({
                   setKindFilter("all");
                 }}
               >
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
                 Show everything
               </Button>
             </li>
@@ -2788,6 +2785,7 @@ export default function FileBrowser({
                 displayName: pathBasenameSafe(path) || driveLabel,
               })}
             >
+              <Check size={ICON_SIZE.sm} aria-hidden="true" />
               {selectedPath === path ? "Using this folder" : "Use this folder"}
             </Button>
           </div>

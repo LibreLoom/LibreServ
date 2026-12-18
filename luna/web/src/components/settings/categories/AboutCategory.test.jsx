@@ -51,6 +51,19 @@ function stubFetch(sourceBody) {
         headers: { "Content-Type": "application/json" },
       });
     }
+    if (path.startsWith("/api/v1/network/addresses")) {
+      return new Response(
+        JSON.stringify({
+          remote: null,
+          local: [
+            { host: "luna.local", url: "http://luna.local" },
+            { host: "192.168.1.20", url: "http://192.168.1.20" },
+          ],
+          lan_blocked: false,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
     if (path.startsWith("/api/v1/network/status")) {
       return new Response(
         JSON.stringify({
@@ -143,6 +156,9 @@ describe("AboutCategory", () => {
     expect(screen.getByText("Update source")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Edit update source/i })).toBeTruthy();
     expect(await screen.findByRole("heading", { name: "System checks" })).toBeTruthy();
+    const heart = document.querySelector(".lucide-heart");
+    expect(heart).toBeTruthy();
+    expect(heart?.getAttribute("class")).not.toMatch(/text-error/);
   });
 
   it("orders the About page: updates, support, addresses, advanced, checks, then Luna", async () => {

@@ -11,14 +11,14 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-func TestPurgeDeviceCodeBoundDevice(t *testing.T) {
+func TestPurgeDeviceTokenBoundDevice(t *testing.T) {
 	d := testDeps(t)
 	h := AdminConsoleHandler{Deps: d}
 	devH := DeviceHandler{Deps: d}
 	now := time.Now().Unix()
 
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, email_verified, created_at)
-VALUES ('acct_purge', 'purge@b.co', 'x', 0, 'none', 1, ?)`, now)
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
+VALUES ('acct_purge', 'purge@b.co', 'x', 1, ?)`, now)
 
 	devID, uid, err := insertDeviceIdentity(d.DB, "official", "order-purge")
 	if err != nil {
@@ -30,12 +30,12 @@ VALUES ('acct_purge', 'purge@b.co', 'x', 0, 'none', 1, ?)`, now)
 	_, _ = d.DB.Exec(`INSERT INTO device_backup_buckets (device_id, bucket_name, bucket_id, endpoint, key_id, application_key_sealed, provisioned_at)
 VALUES (?, 'bucket-test', 'bid', 'https://b2.example', 'kid', 'sealed', ?)`, devID, now)
 
-	req := httptest.NewRequest(http.MethodPost, "/admin/device-codes/"+devID+"/purge", nil)
+	req := httptest.NewRequest(http.MethodPost, "/admin/device-tokens/"+devID+"/purge", nil)
 	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("codeID", devID)
+	rctx.URLParams.Add("tokenID", devID)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 	rec := httptest.NewRecorder()
-	h.PurgeDeviceCode(rec, req)
+	h.PurgeDeviceToken(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("purge %d %s", rec.Code, rec.Body.String())
 	}
@@ -73,7 +73,7 @@ VALUES (?, 'bucket-test', 'bid', 'https://b2.example', 'kid', 'sealed', ?)`, dev
 	}
 }
 
-func TestPurgeDeviceCodeUnboundRevokesInsteadOfConflict(t *testing.T) {
+func TestPurgeDeviceTokenUnboundRevokesInsteadOfConflict(t *testing.T) {
 	d := testDeps(t)
 	h := AdminConsoleHandler{Deps: d}
 	devID, _, err := insertDeviceIdentity(d.DB, "official", "")
@@ -81,12 +81,12 @@ func TestPurgeDeviceCodeUnboundRevokesInsteadOfConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/admin/device-codes/"+devID+"/purge", nil)
+	req := httptest.NewRequest(http.MethodPost, "/admin/device-tokens/"+devID+"/purge", nil)
 	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("codeID", devID)
+	rctx.URLParams.Add("tokenID", devID)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 	rec := httptest.NewRecorder()
-	h.PurgeDeviceCode(rec, req)
+	h.PurgeDeviceToken(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("purge unbound %d %s", rec.Code, rec.Body.String())
 	}
@@ -103,10 +103,11 @@ func TestDeleteAccountRemovesStorage(t *testing.T) {
 	h := AdminConsoleHandler{Deps: d}
 	now := time.Now().Unix()
 
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, email_verified, created_at)
-VALUES ('acct_del', 'del@b.co', 'x', 0, 'none', 1, ?)`, now)
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
+VALUES ('acct_del', 'del@b.co', 'x', 1, ?)`, now)
 	_, _ = d.DB.Exec(`INSERT INTO sessions (token_hash, account_id, expires_at) VALUES ('hash1', 'acct_del', ?)`, now+3600)
-	_, _ = d.DB.Exec(`INSERT INTO billing_storage_samples (account_id, period_ym, sampled_at, stored_bytes) VALUES ('acct_del', '2026-01', ?, 100)`, now)
+	_, _ = d.DB.Exec(`INSERT INTO lunas (id, account_id, device_id, created_at, updated_at) VALUES ('luna_del_entry', 'acct_del', NULL, ?, ?)`, now, now)
+	_, _ = d.DB.Exec(`INSERT INTO billing_storage_samples (entry_id, period_ym, sampled_at, stored_bytes) VALUES ('luna_del_entry', '2026-01', ?, 100)`, now)
 
 	devID, _, err := insertDeviceIdentity(d.DB, "official", "")
 	if err != nil {
@@ -139,7 +140,7 @@ VALUES ('acct_del', 'del@b.co', 'x', 0, 'none', 1, ?)`, now)
 	}
 
 	var sampleCount int
-	_ = d.DB.QueryRow(`SELECT COUNT(*) FROM billing_storage_samples WHERE account_id = 'acct_del'`).Scan(&sampleCount)
+	_ = d.DB.QueryRow(`SELECT COUNT(*) FROM billing_storage_samples WHERE entry_id = 'luna_del_entry'`).Scan(&sampleCount)
 	if sampleCount != 0 {
 		t.Fatal("billing samples should be deleted")
 	}
@@ -181,24 +182,24 @@ func TestStorageCallClearsPendingLunaPurge(t *testing.T) {
 	}
 }
 
-func TestUnlinkDeviceCodeKeepsToken(t *testing.T) {
+func TestUnlinkDeviceTokenKeepsToken(t *testing.T) {
 	d := testDeps(t)
 	h := AdminConsoleHandler{Deps: d}
 	now := time.Now().Unix()
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, email_verified, created_at)
-VALUES ('acct_unlink', 'unlink@b.co', 'x', 0, 'none', 1, ?)`, now)
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
+VALUES ('acct_unlink', 'unlink@b.co', 'x', 1, ?)`, now)
 	devID, _, err := insertDeviceIdentity(d.DB, "official", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, _ = d.DB.Exec(`UPDATE devices SET state = 'bound', account_id = 'acct_unlink', subdomain = 'unlinkbox' WHERE id = ?`, devID)
 
-	req := httptest.NewRequest(http.MethodPost, "/admin/device-codes/"+devID+"/unlink", nil)
+	req := httptest.NewRequest(http.MethodPost, "/admin/device-tokens/"+devID+"/unlink", nil)
 	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("codeID", devID)
+	rctx.URLParams.Add("tokenID", devID)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 	rec := httptest.NewRecorder()
-	h.UnlinkDeviceCode(rec, req)
+	h.UnlinkDeviceToken(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("unlink %d %s", rec.Code, rec.Body.String())
 	}
@@ -212,7 +213,7 @@ VALUES ('acct_unlink', 'unlink@b.co', 'x', 0, 'none', 1, ?)`, now)
 	}
 
 	rec = httptest.NewRecorder()
-	h.UnlinkDeviceCode(rec, req)
+	h.UnlinkDeviceToken(rec, req)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("second unlink %d, want 409", rec.Code)
 	}

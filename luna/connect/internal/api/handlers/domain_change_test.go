@@ -30,9 +30,9 @@ func setAddress(t *testing.T, acctH AccountHandler, devH DeviceHandler, cookie *
 }
 
 // Every address change deletes and recreates Cloudflare tunnels and DNS records
-// on the one credential pair every Luna shares. One account must not be able to
-// loop that; the first address is setup and stays free.
-func TestDomainChangesAreLimitedPerAccount(t *testing.T) {
+// on the one credential pair every Luna shares, so a Luna gets one change a
+// week. Choosing the first address is setup and stays free.
+func TestDomainChangesAreLimitedPerLuna(t *testing.T) {
 	acctH, devH, cookie, devID, _ := domainChangeFixture(t, "domain-limit@b.co")
 
 	if rec := setAddress(t, acctH, devH, cookie, devID, "firstbox"); rec.Code != http.StatusCreated {
@@ -40,49 +40,54 @@ func TestDomainChangesAreLimitedPerAccount(t *testing.T) {
 	} else if rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("domain cache control=%q", rec.Header().Get("Cache-Control"))
 	}
-	names := []string{"box0", "box1", "box2", "box3", "box4"}
-	for _, name := range names {
-		if rec := setAddress(t, acctH, devH, cookie, devID, name); rec.Code != http.StatusCreated {
-			t.Fatalf("change to %s: %d %s", name, rec.Code, rec.Body.String())
-		}
+	if rec := setAddress(t, acctH, devH, cookie, devID, "box0"); rec.Code != http.StatusCreated {
+		t.Fatalf("first change %d %s", rec.Code, rec.Body.String())
 	}
-	blocked := setAddress(t, acctH, devH, cookie, devID, "box5")
+	blocked := setAddress(t, acctH, devH, cookie, devID, "box1")
 	if blocked.Code != http.StatusTooManyRequests {
 		t.Fatalf("over the limit %d %s", blocked.Code, blocked.Body.String())
 	}
-	if !strings.Contains(blocked.Body.String(), "Too many address changes.") {
+	if !strings.Contains(blocked.Body.String(), "changed less than a week ago") {
 		t.Fatalf("plain sentence missing: %s", blocked.Body.String())
 	}
 	// Asking for the address it already has is not a change and still answers.
-	if rec := setAddress(t, acctH, devH, cookie, devID, "box4"); rec.Code != http.StatusOK {
+	if rec := setAddress(t, acctH, devH, cookie, devID, "box0"); rec.Code != http.StatusOK {
 		t.Fatalf("same address %d %s", rec.Code, rec.Body.String())
 	}
 }
 
-// The Luna's own POST /domain moves an address on the same shared token, so it
-// draws from the same per-account allowance.
-func TestLunaDomainChangesShareTheAccountLimit(t *testing.T) {
+// The Luna's own POST /domain spends the same per-Luna budget, and a second
+// Luna on the account keeps its own budget.
+func TestLunaDomainChangesUseTheLunaBudget(t *testing.T) {
 	acctH, devH, cookie, devID, token := domainChangeFixture(t, "luna-domain-limit@b.co")
 	if rec := setAddress(t, acctH, devH, cookie, devID, "firstbox"); rec.Code != http.StatusCreated {
 		t.Fatalf("first address %d %s", rec.Code, rec.Body.String())
 	}
-	change := func(name string) *httptest.ResponseRecorder {
+	change := func(token, name string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/domain", bytes.NewBufferString(`{"subdomain":"`+name+`"}`))
 		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
 		devH.DeviceAuth(http.HandlerFunc(devH.Domain)).ServeHTTP(rec, req)
 		return rec
 	}
-	for _, name := range []string{"box0", "box1", "box2", "box3", "box4"} {
-		if rec := change(name); rec.Code != http.StatusOK {
-			t.Fatalf("change to %s: %d %s", name, rec.Code, rec.Body.String())
-		}
+	if rec := change(token, "box0"); rec.Code != http.StatusOK {
+		t.Fatalf("first change %d %s", rec.Code, rec.Body.String())
 	}
-	blocked := change("box5")
+	blocked := change(token, "box1")
 	if blocked.Code != http.StatusTooManyRequests {
 		t.Fatalf("over the limit %d %s", blocked.Code, blocked.Body.String())
 	}
-	if !strings.Contains(blocked.Body.String(), "Too many address changes.") {
+	if !strings.Contains(blocked.Body.String(), "changed less than a week ago") {
 		t.Fatalf("plain sentence missing: %s", blocked.Body.String())
+	}
+
+	// A second Luna pairs onto the same account and keeps its own weekly budget.
+	_, uid := mintDevice(t, devH.Deps, "official")
+	secondID, token2 := pairDeviceForAccount(t, acctH, devH, cookie, uid)
+	if rec := setAddress(t, acctH, devH, cookie, secondID, "secondbox"); rec.Code != http.StatusCreated {
+		t.Fatalf("second Luna first address %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := change(token2, "secondbox0"); rec.Code != http.StatusOK {
+		t.Fatalf("second Luna first change %d %s", rec.Code, rec.Body.String())
 	}
 }

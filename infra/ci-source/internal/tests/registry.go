@@ -764,7 +764,6 @@ func addLunaTests() {
 			"GRADLE_USER_HOME=/cache/gradle",
 			"ANDROID_USER_HOME=/cache/android",
 			"npm_config_cache=/cache/npm",
-			"LUNA_CONTRACT_RECORD=1",
 		},
 	})
 	for _, scope := range []struct{ id, title, arg string }{
@@ -777,7 +776,7 @@ func addLunaTests() {
 			Type: TestTypeUnit, Container: LocalImagePrefix + "luna-ci",
 			Command: "./luna/ci.sh " + scope.arg, WorkDir: "/repo", Tmpfs: lunaTmpfs,
 			Timeout: 90 * time.Minute,
-			Env:     []string{"CARGO_HOME=/cache/cargo-home", "GRADLE_USER_HOME=/cache/gradle", "ANDROID_USER_HOME=/cache/android", "npm_config_cache=/cache/npm", "LUNA_CONTRACT_RECORD=1"},
+			Env:     []string{"CARGO_HOME=/cache/cargo-home", "GRADLE_USER_HOME=/cache/gradle", "ANDROID_USER_HOME=/cache/android", "npm_config_cache=/cache/npm"},
 		})
 	}
 	DefaultRegistry.Add(&Test{

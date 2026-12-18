@@ -5,7 +5,7 @@
 // (the index chip's slot widening and narrowing the search field), m-swap-in /
 // m-swap-out / m-swap-in-back / m-swap-out-back (the rescan status word),
 // m-press-row (the mobile action rows) and `js:selection-bar` (the WAAPI bar
-// rising and reversing).
+// on the M3 Expressive spatial and effects springs).
 //
 // Notes on what is (and is not) here:
 //
@@ -55,9 +55,10 @@ export default [
   // ── js:selection-bar: the bar rising in ───────────────────────────────────
   {
     // Select turns the whole timeline into a picker, mounts the floating bar
-    // (its WAAPI entrance: translateY(20px) scale(.96) -> none, 250ms), widens
-    // the Select chip to "Cancel" and adds the page's bottom clearance. The
-    // grid behind re-renders every visible thumbnail.
+    // (its WAAPI entrance: translateY(20px) scale(.96) -> none on the 500ms
+    // spatial default spring, fading in on the 200ms effects default spring),
+    // widens the Select chip to "Cancel" and adds the page's bottom clearance.
+    // The grid behind re-renders every visible thumbnail.
     id: "photos18/selection-enter",
     group: "18",
     covers: ["js:selection-bar"],
@@ -97,10 +98,10 @@ export default [
 
   // ── js:selection-bar: the bar leaving ─────────────────────────────────────
   {
-    // Escape exits select mode: the entrance animation is replayed in reverse
-    // from wherever it is, the bar unmounts on its finish, and the page drops
-    // the clearance it reserved. Twenty-four photos are selected so the count
-    // and the action row are at their full state on the first exit frame.
+    // Escape exits select mode: the bar retargets the same M3 Expressive
+    // springs from its live state, unmounts once they settle, and the page
+    // drops the clearance it reserved. Twenty-four photos are selected so the
+    // count and the action row are at their full state on the first exit frame.
     id: "photos18/selection-exit",
     group: "18",
     covers: ["js:selection-bar"],

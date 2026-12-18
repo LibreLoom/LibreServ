@@ -4,7 +4,7 @@
 // that sender; the frame's Save removes them and frees the space.
 import { useState } from "react";
 import PropTypes from "prop-types";
-import { Link as LinkIcon, Newspaper, Trash2 } from "lucide-react";
+import { Link as LinkIcon, Newspaper, RefreshCw, Trash2 } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
@@ -13,7 +13,6 @@ import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import Table from "@libreloom/ui/components/common/Table.jsx";
-import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
@@ -23,15 +22,12 @@ import FilterChips from "../FilterChips.jsx";
 import PendingBanner from "../PendingBanner.jsx";
 import { formatBytes, formatWhen } from "../format.js";
 import { useStageDeletes, useSubscriptions, useUnstageDeletes } from "../queries.js";
-import { useIsMdUp } from "../useIsMdUp.js";
 
 const SORTS = [
   { value: "space", label: "By space" },
   { value: "count", label: "By count" },
   { value: "recent", label: "By last received" },
 ];
-
-const SOURCES_HINT = "Found from the List-Id and List-Unsubscribe headers in your mail.";
 
 /**
  * @typedef {{
@@ -137,7 +133,6 @@ function MobileSubscriptionCard({ row, canWrite, onDelete }) {
  * }} props
  */
 export default function SubscriptionsView({ file, canWrite = false, goTo }) {
-  const isMdUp = useIsMdUp();
   const { addToast } = useToast();
   const [sort, setSort] = useState("space");
   const [subject, setSubject] = useState(/** @type {SubscriptionRow | null} */ (null));
@@ -235,13 +230,7 @@ export default function SubscriptionsView({ file, canWrite = false, goTo }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto surface-primary">
-      <FilterChips
-        trailing={isMdUp ? (
-          <span className="text-sm">{SOURCES_HINT}</span>
-        ) : (
-          <InfoHint surface="primary" label="Where subscriptions come from" content={SOURCES_HINT} />
-        )}
-      >
+      <FilterChips>
         <SegmentedControl
           aria-label="Sort subscriptions"
           options={SORTS}
@@ -262,6 +251,7 @@ export default function SubscriptionsView({ file, canWrite = false, goTo }) {
               {apiErrorMessage(query.error, "Couldn't load the subscriptions.")}
             </p>
             <Button variant="outline" size="sm" surface="primary" onClick={() => query.refetch()}>
+              <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
               Retry
             </Button>
           </div>
@@ -279,6 +269,7 @@ export default function SubscriptionsView({ file, canWrite = false, goTo }) {
           ) : null}
 
           <Table
+            className="m-late"
             columns={columns}
             data={rows}
             rowKey="key"

@@ -12,27 +12,44 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import RollingNumber from "@libreloom/ui/components/common/RollingNumber.jsx";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
+import { Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
-import { M3_EASING, M3_TIME } from "@libreloom/ui/motion/index.js";
+import {
+  M3_SPRING,
+  cancelSpringAnimation,
+  currentSpringSnapshot,
+  startSpringAnimation,
+} from "@libreloom/ui/motion/index.js";
 
-// One sequence for both directions — the exit is this same animation played
-// in reverse via Animation.reverse(), so interrupting select mode turns the
-// bar around from wherever it is instead of restarting a separate exit tween.
-// The fade resolves early (offset 0.55) so the last stretch is a soft landing.
-const BAR_KEYFRAMES = [
-  { opacity: 0, transform: "translateY(20px) scale(0.96)" },
-  { opacity: 1, transform: "translateY(4px) scale(0.99)", offset: 0.55 },
-  { opacity: 1, transform: "none" },
-];
-// Reduced motion keeps the fade, drops the travel.
-const BAR_KEYFRAMES_REDUCED = [{ opacity: 0 }, { opacity: 1 }];
-const BAR_EASING = M3_EASING.emphasizedDecelerate;
-const BAR_DURATION_MS = M3_TIME.resize;
-const BAR_DURATION_REDUCED_MS = M3_TIME.feedback;
+// The bar rises and settles on the M3 Expressive default spatial spring; its
+// fade runs beside it on the default effects spring, which never overshoots.
+// Both directions use the same springs, so toggling select mode mid-flight
+// continues from the bar's live position and velocity instead of restarting.
+const BAR_SHOWN = { translate: 0, scale: 1, opacity: 1 };
+const BAR_HIDDEN = { translate: 20, scale: 0.96, opacity: 0 };
+const BAR_SPRING = M3_SPRING.spatialDefault;
+const BAR_FADE_SPRING = M3_SPRING.effectsDefault;
+
+/**
+ * Format sampled spring values for WAAPI keyframes. Rest values become `none`
+ * so no transform survives the settled bar.
+ *
+ * @param {number} value
+ * @param {string} property
+ */
+function formatBarSpring(value, property) {
+  const rounded = Math.round(value * 10000) / 10000;
+  if (property === "translate") {
+    return rounded === 0 ? "none" : `0 ${rounded}px`;
+  }
+  if (property === "scale") return rounded === 1 ? "none" : String(rounded);
+  return String(Math.round(value * 1000) / 1000);
+}
 
 /**
  * Floating pill of bulk actions for selected photos (Files-style chrome).
@@ -52,6 +69,7 @@ const BAR_DURATION_REDUCED_MS = M3_TIME.feedback;
  *   onRemoveFromAlbum?: () => void,
  *   onClear?: () => void,
  *   favoriting?: boolean,
+ *   allFavorited?: boolean,
  *   busy?: boolean,
  * }} props
  */
@@ -68,10 +86,11 @@ export default function SelectionActionBar({
   onRemoveFromAlbum,
   onClear,
   favoriting = false,
+  allFavorited = false,
   busy = false,
 }) {
-  // Stay mounted through the exit: the entrance animation object is kept and
-  // reverse()d when select mode ends; it unmounts on its reversed finish.
+  // Stay mounted through the exit: the exit runs on the same M3 Expressive
+  // springs from the bar's live state, and the bar unmounts once both settle.
   // Without WAAPI (old browsers, jsdom) there's no motion — mounted just
   // tracks `visible`.
   const canAnimate =
@@ -81,43 +100,102 @@ export default function SelectionActionBar({
   const [rendered, setRendered] = useState(visible);
   const [actionsOpen, setActionsOpen] = useState(false);
   const barRef = useRef(null);
-  const animRef = useRef(null);
+  const animRef = useRef(/** @type {{ spatial: any, opacity: any } | null} */ (null));
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   if (visible && !rendered) setRendered(true);
   const mounted = canAnimate ? rendered : visible;
 
-  // Layout effect so the 0% keyframe is applied before first paint — an
+  // Layout effect so the first spring frame is applied before first paint — an
   // ordinary effect could let the settled bar flash for a frame.
   useLayoutEffect(() => {
     if (!rendered || !canAnimate) return;
     const el = barRef.current;
     if (!el) return;
-    if (!animRef.current) {
-      const reduced =
-        typeof window.matchMedia === "function" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      const anim = el.animate(reduced ? BAR_KEYFRAMES_REDUCED : BAR_KEYFRAMES, {
-        duration: reduced ? BAR_DURATION_REDUCED_MS : BAR_DURATION_MS,
-        easing: BAR_EASING,
-        fill: "both",
-      });
-      anim.onfinish = () => {
-        if (anim.playbackRate < 0 && !visibleRef.current) {
-          animRef.current = null;
-          setRendered(false);
-        }
-      };
-      animRef.current = anim;
+
+    const active = animRef.current;
+    const spatialSnapshot = currentSpringSnapshot(active?.spatial ?? null);
+    const opacitySnapshot = currentSpringSnapshot(active?.opacity ?? null);
+    if (active) {
+      cancelSpringAnimation(active.spatial);
+      cancelSpringAnimation(active.opacity);
+      animRef.current = null;
     }
-    const anim = animRef.current;
-    if (visible !== (anim.playbackRate > 0)) anim.reverse();
+
+    const target = visible ? BAR_SHOWN : BAR_HIDDEN;
+    const fromTranslate = spatialSnapshot?.translate ?? {
+      value: BAR_HIDDEN.translate,
+      velocity: 0,
+    };
+    const fromScale = spatialSnapshot?.scale ?? {
+      value: BAR_HIDDEN.scale,
+      velocity: 0,
+    };
+    const fromOpacity = opacitySnapshot?.opacity ?? {
+      value: BAR_HIDDEN.opacity,
+      velocity: 0,
+    };
+
+    const spatial = startSpringAnimation(
+      el,
+      {
+        translate: {
+          from: fromTranslate.value,
+          to: target.translate,
+          velocity: fromTranslate.velocity,
+        },
+        scale: {
+          from: fromScale.value,
+          to: target.scale,
+          velocity: fromScale.velocity,
+        },
+      },
+      BAR_SPRING,
+      { format: formatBarSpring },
+    );
+    const opacity = startSpringAnimation(
+      el,
+      {
+        opacity: {
+          from: fromOpacity.value,
+          to: target.opacity,
+          velocity: fromOpacity.velocity,
+        },
+      },
+      BAR_FADE_SPRING,
+      { format: formatBarSpring },
+    );
+    const group = { spatial, opacity };
+    animRef.current = group;
+
+    let remaining = 0;
+    const settleOne = () => {
+      if (animRef.current !== group) return;
+      remaining -= 1;
+      if (remaining > 0) return;
+      if (!visibleRef.current) {
+        animRef.current = null;
+        setRendered(false);
+      }
+    };
+    for (const controller of [spatial, opacity]) {
+      if (!controller) continue;
+      remaining += 1;
+      const { animation } = controller;
+      animation.onfinish = settleOne;
+      animation.oncancel = settleOne;
+      animation.effect?.updateTiming?.({ fill: "both" });
+    }
   }, [rendered, visible, canAnimate]);
 
   useEffect(
     () => () => {
-      animRef.current?.cancel();
+      const active = animRef.current;
       animRef.current = null;
+      if (active) {
+        cancelSpringAnimation(active.spatial);
+        cancelSpringAnimation(active.opacity);
+      }
     },
     []
   );
@@ -169,9 +247,19 @@ export default function SelectionActionBar({
   // Everything except "Select all" acts on the current selection, so it
   // stays disabled until at least one photo is picked.
   const noneSelected = count <= 0;
+  const favoriteLabel = allFavorited ? "Unfavorite" : "Favorite";
   const actions = [
     onSelectAll && { key: "all", icon: ListChecks, label: "Select all", onClick: onSelectAll, needsSelection: false },
-    onFavorite && { key: "fav", icon: Heart, label: "Favorite", onClick: onFavorite, loading: favoriting, needsSelection: true },
+    onFavorite && {
+      key: "fav",
+      icon: Heart,
+      iconProps: allFavorited ? { fill: "currentColor" } : undefined,
+      label: favoriteLabel,
+      tooltip: allFavorited ? "Remove from favorites" : favoriteLabel,
+      onClick: onFavorite,
+      loading: favoriting,
+      needsSelection: true,
+    },
     onAddToAlbum && { key: "album", icon: Images, label: "Add to album", onClick: onAddToAlbum, needsSelection: true },
     onNewAlbum && { key: "new", icon: Plus, label: "New album", onClick: onNewAlbum, needsSelection: true },
     onRemoveFromAlbum && { key: "remove", icon: Minus, label: "Remove from album", onClick: onRemoveFromAlbum, needsSelection: true },
@@ -200,7 +288,7 @@ export default function SelectionActionBar({
         {/* Header row (mobile) / leading items (desktop pill via sm:contents) */}
         <div className="flex items-center justify-between gap-2 sm:contents">
           <span className="font-mono text-xs shrink-0 rounded-pill surface-primary px-2.5 py-1">
-            {count} selected
+            <RollingNumber value={count} /> selected
           </span>
           <div className="flex items-center gap-1 sm:contents">
             {onSelectAll && (
@@ -281,7 +369,7 @@ export default function SelectionActionBar({
                   {a.loading ? (
                     <Spinner decorative size="sm" className="shrink-0" />
                   ) : (
-                    <a.icon size={17} className="shrink-0" aria-hidden="true" />
+                    <a.icon size={17} className="shrink-0" aria-hidden="true" {...a.iconProps} />
                   )}
                   {a.label}
                 </button>
@@ -314,19 +402,20 @@ export default function SelectionActionBar({
           {actions
             .filter((a) => a.key !== "all")
             .map((a) => (
-              <Button
-                key={a.key}
-                variant="ghost"
-                size="sm"
-                loading={a.loading}
-                disabled={busy || (a.needsSelection && noneSelected)}
-                onClick={a.onClick}
-                aria-label={a.label}
-                smoothResize={false}
-              >
-                <a.icon size={16} />
-                <span className="hidden sm:inline">{a.label}</span>
-              </Button>
+              <Tooltip key={a.key} content={a.tooltip || a.label}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  loading={a.loading}
+                  disabled={busy || (a.needsSelection && noneSelected)}
+                  onClick={a.onClick}
+                  aria-label={a.label}
+                  smoothResize={false}
+                >
+                  <a.icon size={16} {...a.iconProps} />
+                  <span className="hidden sm:inline">{a.label}</span>
+                </Button>
+              </Tooltip>
             ))}
         </div>
       </div>
@@ -348,5 +437,6 @@ SelectionActionBar.propTypes = {
   onRemoveFromAlbum: PropTypes.func,
   onClear: PropTypes.func,
   favoriting: PropTypes.bool,
+  allFavorited: PropTypes.bool,
   busy: PropTypes.bool,
 };

@@ -145,4 +145,50 @@ describe("TestStep", () => {
       expect(onChange).toHaveBeenCalledWith({ trust_fingerprint: "4F:A1:9C:E2" }),
     );
   });
+
+  it("offers the account that signed in when it is not the one typed", async () => {
+    // The person approved the code with another Microsoft account. The test
+    // names it, and one click points the backup at that account without a new
+    // code.
+    const mismatch = Object.assign(
+      new Error(
+        "You signed in as other@outlook.example, but this backup is for maria@chenfamily.example.",
+      ),
+      {
+        code: "microsoft_account_mismatch",
+        status: 422,
+        data: {
+          steps: [
+            { label: "Reached the server", ok: true },
+            { label: "Signed in", ok: false },
+          ],
+          signed_in: "other@outlook.example",
+        },
+      },
+    );
+    mocks.setupTest.mockRejectedValueOnce(mismatch).mockResolvedValueOnce(answer);
+    const { onChange, onValid } = renderStep();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Use the signed-in account" }),
+    );
+
+    await waitFor(() => expect(mocks.setupTest).toHaveBeenCalledTimes(2));
+    expect(mocks.setupTest).toHaveBeenLastCalledWith(
+      file,
+      expect.objectContaining({ address: "other@outlook.example" }),
+    );
+    expect(onChange).toHaveBeenCalledWith({ address: "other@outlook.example" });
+    await waitFor(() => expect(onValid).toHaveBeenLastCalledWith(true));
+  });
+
+  it("points at the sign-in details when Luna gave no reason", async () => {
+    // A 500 with no sentence is the one answer the card cannot explain, so it
+    // points at the sign-in details instead of blaming Luna.
+    mocks.setupTest.mockRejectedValue(Object.assign(new Error(""), { status: 500, data: {} }));
+    renderStep();
+
+    expect(await screen.findByText("Check the sign-in details and try again.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
 });

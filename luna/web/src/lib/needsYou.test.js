@@ -30,6 +30,7 @@ function emptyInput(overrides = {}) {
     backupRows: [],
     phrase: null,
     connect: null,
+    connectLink: null,
     network: null,
     detected: [],
     ...overrides,
@@ -516,7 +517,7 @@ describe("Connect state, no route, new drive, and no drives (Admin)", () => {
         tone: "problem",
         title: ["Luna Connect needs attention"],
         detail: "Luna Connect did not accept this device token.",
-        action: { label: "Open Device token", href: "/settings#about" },
+        action: { label: "Open Device token", href: "/settings#about", state: { focus: "device-token" } },
       },
     ]);
   });
@@ -533,10 +534,72 @@ describe("Connect state, no route, new drive, and no drives (Admin)", () => {
         rank: 50,
         tone: "problem",
         title: ["Luna Connect needs attention"],
-        detail: "Luna Connect revoked this Luna. Reconnect it on the Luna Connect website.",
+        detail: "Luna Connect revoked this Luna, so cloud backups are paused. Reconnect it on the Luna Connect website.",
         action: { label: "Open Luna Connect", href: "https://connect.luna.libreloom.org" },
       },
     ]);
+  });
+
+  it("shows a paused cloud backups row for a managed Luna with a saved token that unlinked", () => {
+    const items = buildNeedsYouItems(
+      emptyInput({
+        connectLink: { managed: true, device_token_set: true, connect_active: false, state: "unbound" },
+      }),
+    );
+    expect(items).toStrictEqual([
+      {
+        id: "connect-paused",
+        rank: 55,
+        tone: "warning",
+        title: ["Luna Connect isn't accepting this Luna's connection"],
+        detail: "Cloud backups are paused. Reconnect this Luna on the Luna Connect website.",
+        action: { label: "Open Luna Connect", href: "https://connect.luna.libreloom.org" },
+      },
+    ]);
+  });
+
+  it("tells a Member an Admin handles the paused cloud backups, with no action", () => {
+    const items = buildNeedsYouItems(
+      emptyInput({
+        ...MEMBER,
+        connectLink: { managed: true, device_token_set: true, connect_active: false, state: "revoked" },
+      }),
+    );
+    expect(items).toStrictEqual([
+      {
+        id: "connect-paused",
+        rank: 55,
+        tone: "warning",
+        title: ["Luna Connect isn't accepting this Luna's connection"],
+        detail: "Cloud backups are paused. Ask an Admin to reconnect this Luna on the Luna Connect website.",
+      },
+    ]);
+    expect(items[0].action).toBeUndefined();
+  });
+
+  it("keeps one revoked Connect row when the auth status also says those backups are paused", () => {
+    const items = buildNeedsYouItems(
+      emptyInput({
+        connect: { state: "revoked", connect_error: "Luna Connect no longer accepts this Luna's connection." },
+        connectLink: { managed: true, device_token_set: true, connect_active: false, state: "revoked" },
+      }),
+    );
+    expect(ids(items)).toEqual(["device-token"]);
+    expect(items[0].detail).toBe(
+      "Luna Connect revoked this Luna, so cloud backups are paused. Reconnect it on the Luna Connect website.",
+    );
+  });
+
+  it("shows no paused row for a pairing window, a healthy link, or an unmanaged Luna", () => {
+    const links = [
+      { managed: true, device_token_set: true, connect_active: false, state: "pairing" },
+      { managed: true, device_token_set: true, connect_active: true, state: "bound" },
+      { managed: true, device_token_set: false, connect_active: false, state: "unbound" },
+      { managed: false, device_token_set: true, connect_active: false, state: "unbound" },
+    ];
+    for (const connectLink of links) {
+      expect(buildNeedsYouItems(emptyInput({ connectLink }))).toEqual([]);
+    }
   });
 
   it("says the website relinks a cloud backup whose device token is still saved", () => {

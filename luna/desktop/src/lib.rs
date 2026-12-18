@@ -248,19 +248,19 @@ fn existing_jobs(skip_backup_id: Option<&str>, skip_sync_id: Option<&str>) -> Ex
         if skip_backup_id == Some(j.id.as_str()) {
             continue;
         }
-        for s in &j.sources {
-            ex.backup_sources.push(PathBuf::from(s));
-        }
-        ex.backup_dests
-            .push(LunaRef::normalized(&j.drive_id, &j.remote_path));
+        ex.backups.push(dest::ExistingBackup {
+            sources: j.sources.iter().map(PathBuf::from).collect(),
+            dest: LunaRef::normalized(&j.drive_id, &j.remote_path),
+        });
     }
     for p in sync::load_pairs() {
         if skip_sync_id == Some(p.id.as_str()) {
             continue;
         }
-        ex.sync_locals.push(PathBuf::from(&p.local_path));
-        ex.sync_remotes
-            .push(LunaRef::normalized(&p.drive_id, &p.remote_path));
+        ex.syncs.push(dest::ExistingSync {
+            local: PathBuf::from(&p.local_path),
+            remote: LunaRef::normalized(&p.drive_id, &p.remote_path),
+        });
     }
     ex
 }
@@ -403,7 +403,7 @@ pub fn save_backup_job(
     let sources = dest::validate_local_dirs(&job.sources)?;
     let dest_ref = dest::validate_luna_folder(&job.drive_id, &job.remote_path)?;
     let existing = existing_jobs(Some(&job.id), None);
-    dest::check_backup_against(&sources, &dest_ref, &existing, None)?;
+    dest::check_backup_against(&sources, &dest_ref, &existing)?;
 
     let mut jobs = backup::load_jobs();
     if let Some(idx) = jobs.iter().position(|j| j.id == job.id) {
@@ -502,7 +502,7 @@ pub fn save_sync_pair(state: &AppState, pair: sync::SyncPair) -> Result<sync::Sy
     let parent = PathBuf::from(&pair.local_parent);
     let local = dest::resolved_sync_local(&parent, &basename)?;
     let existing = existing_jobs(None, Some(&pair.id));
-    dest::check_sync_against(&local, &remote, &existing, None)?;
+    dest::check_sync_against(&local, &remote, &existing)?;
 
     let mut saved = sync::SyncPair {
         id: if pair.id.is_empty() {

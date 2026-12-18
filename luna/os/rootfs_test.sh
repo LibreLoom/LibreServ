@@ -70,8 +70,12 @@ assert_file_has "$BUILD" 'etc/init.d/luna-root-ro' \
 	"rootfs must remount root via a dedicated OpenRC service"
 assert_file_has "$BUILD" 'etc/init.d/luna-boot-ok' \
 	"rootfs must mark tryboot success via a dedicated OpenRC service"
-assert_file_has "$BUILD" 'timeout 2 mount' \
-	"tryboot marker must not block boot on a slow ESP mount"
+assert_file_has "$BUILD" 'timeout 5 mount' \
+	"tryboot marker must bound each ESP mount"
+assert_file_has "$BUILD" 'fsck.fat -a' \
+	"boot-ok must repair a dirty boot partition before confirming a boot"
+assert_file_has "$BUILD" 'after luna' \
+	"boot-ok must still run when lunad fails so GRUB can roll back"
 assert_file_has "$BUILD" '/run/luna/boot-ok' \
 	"boot-ok must tell lunad the boot is confirmed (it settles OS updates on it)"
 assert_file_has "$BUILD" '"$_saved" = 1' \

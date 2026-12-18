@@ -6,12 +6,13 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import CopyableValue from "@libreloom/ui/components/ui/CopyableValue.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import { patchJson, postJson, apiErrorMessage } from "../../lib/api";
 import { capsHint, capsLabel, capsOptions, rememberLinkUrl } from "../../lib/access.js";
 import { isFormFile } from "../../lib/fileKinds.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
+import { Check, Save, X } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const LINK_ERROR = "Couldn't create that link. Try again.";
 const LINK_SAVE_ERROR = "Couldn't save those link settings. Try again.";
@@ -121,7 +122,7 @@ export default function CreateLinkModal({
               ariaLabel="Share link"
             />
             <div className="mt-4 flex gap-3">
-              <Button variant="outline" onClick={close}>Done</Button>
+              <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Done</Button>
             </div>
           </>
         )}
@@ -171,17 +172,15 @@ export default function CreateLinkModal({
           <p className="text-primary text-xs">
             {capsHint(picked, { album: isAlbum, file: isFile, form: isForm })}
           </p>
-          <ShakeTarget shake={error}>
-            <input
-              type="password"
-              className="w-full rounded-pill surface-primary border-2 border-secondary/30 px-4 py-2 text-sm"
-              placeholder={editing ? "New password (leave blank to keep)" : "Optional password"}
-              aria-label="Link password"
-              autoComplete="new-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-          </ShakeTarget>
+          <input
+            type="password"
+            className="w-full rounded-pill surface-primary border-2 border-secondary/30 px-4 py-2 text-sm"
+            placeholder={editing ? "New password (leave blank to keep)" : "Optional password"}
+            aria-label="Link password"
+            autoComplete="new-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
           {editing && link.has_password && (
             <label className="flex items-center gap-2 text-primary text-sm">
               <input
@@ -209,9 +208,11 @@ export default function CreateLinkModal({
               disabled={!subject?.drive_id || !picked}
               onClick={submit}
             >
+              <Save size={ICON_SIZE.sm} aria-hidden="true" />
               {editing ? "Save changes" : "Create link"}
             </Button>
             <Button variant="outline" onClick={close} disabled={mutation.isPending}>
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Cancel
             </Button>
           </div>

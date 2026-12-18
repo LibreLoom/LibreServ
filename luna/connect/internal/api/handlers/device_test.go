@@ -130,12 +130,12 @@ func TestPairClaimStatusUnbindAndIdentityReuse(t *testing.T) {
 	assertAccountDeviceUnbound(t, d, devID)
 	assertDeviceCredentialError(t, status(token), http.StatusForbidden, deviceUnboundCode)
 	var state, storedHash string
-	if err := d.DB.QueryRow(`SELECT state, code_hash FROM devices WHERE id = ?`, devID).
+	if err := d.DB.QueryRow(`SELECT state, device_token_hash FROM devices WHERE id = ?`, devID).
 		Scan(&state, &storedHash); err != nil {
 		t.Fatal(err)
 	}
 	if state != "unbound" || storedHash != security.HashToken(deviceToken) {
-		t.Fatalf("device token not retained across unbind: state=%s code_hash=%s", state, storedHash)
+		t.Fatalf("device token not retained across unbind: state=%s device_token_hash=%s", state, storedHash)
 	}
 
 	_, nextToken := pairDeviceForAccount(t, acctH, devH, cookie, deviceToken)
@@ -311,7 +311,7 @@ func TestUnlinkKeepsPaidCloudCopies(t *testing.T) {
 			_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = 'paid@b.co'`).Scan(&accountID)
 			_, uid := mintDevice(t, d, "official")
 			devID, token := pairDeviceForAccount(t, acctH, devH, cookie, uid)
-			_, _ = d.DB.Exec(`UPDATE accounts SET billing_status = 'active' WHERE id = ?`, accountID)
+			updateTestEntryBilling(t, d, accountID, "billing_status = 'active'")
 			seedLunaWithPack(t, d, accountID, "paid-luna", devID, 0, strings.Repeat("a", 64))
 			var rec *httptest.ResponseRecorder
 			if local {

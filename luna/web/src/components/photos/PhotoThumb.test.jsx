@@ -1,6 +1,8 @@
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render } from "@testing-library/react";
 import PhotoThumb from "./PhotoThumb.jsx";
+import { resetSelectMode, setSelectMode } from "./selectModeStore.js";
 
 const photo = { name: "print.jpg", kind: "image" };
 
@@ -37,10 +39,10 @@ describe("PhotoThumb focus", () => {
 });
 
 describe("PhotoThumb press", () => {
-  it("presses like every other button", () => {
+  it("sinks deeper the longer it is held, and fades the image in", () => {
     const { button } = renderThumb({ thumb: "blob:test" });
-    // The shared press recipe: 95% while held, and the image fades in.
-    expect(button.className).toMatch(/m-press/);
+    // Hold-responsive press recipe: keyframed to a 90% cap, then springs back.
+    expect(button.className).toMatch(/\bm-press-photo\b/);
     expect(button.querySelector("img")?.className).toMatch(/m-fade/);
   });
 });
@@ -150,6 +152,123 @@ describe("PhotoThumb loaded flag on the gated path", () => {
       vi.unstubAllGlobals();
       vi.resetModules();
     }
+  });
+});
+
+describe("PhotoThumb long press", () => {
+  it("keeps a touch long-press selected when contextmenu and click follow", () => {
+    vi.useFakeTimers();
+    try {
+      const onLongPress = vi.fn();
+      function Harness() {
+        const [selected, setSelected] = useState(false);
+        return (
+          <PhotoThumb
+            photo={photo}
+            selected={selected}
+            onLongPress={(p) => {
+              onLongPress(p);
+              setSelected((value) => !value);
+            }}
+          />
+        );
+      }
+      const view = render(<Harness />);
+      const button = view.getByRole("button", { name: "print.jpg" });
+
+      fireEvent.pointerDown(button, { pointerType: "touch", button: 0 });
+      act(() => {
+        vi.advanceTimersByTime(450);
+      });
+      expect(onLongPress).toHaveBeenCalledTimes(1);
+      expect(button).toHaveAttribute("aria-pressed", "true");
+
+      fireEvent.contextMenu(button);
+      fireEvent.pointerUp(button, { pointerType: "touch", button: 0 });
+      fireEvent.click(button, { detail: 1 });
+
+      expect(onLongPress).toHaveBeenCalledTimes(1);
+      expect(button).toHaveAttribute("aria-pressed", "true");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts an early touch contextmenu and the timer as one long press", () => {
+    vi.useFakeTimers();
+    try {
+      const onLongPress = vi.fn();
+      function Harness() {
+        const [selected, setSelected] = useState(false);
+        return (
+          <PhotoThumb
+            photo={photo}
+            selected={selected}
+            onLongPress={(p) => {
+              onLongPress(p);
+              setSelected((value) => !value);
+            }}
+          />
+        );
+      }
+      const view = render(<Harness />);
+      const button = view.getByRole("button", { name: "print.jpg" });
+
+      fireEvent.pointerDown(button, { pointerType: "touch", button: 0 });
+      fireEvent.contextMenu(button);
+      act(() => {
+        vi.advanceTimersByTime(450);
+      });
+      fireEvent.pointerUp(button, { pointerType: "touch", button: 0 });
+      fireEvent.click(button, { detail: 1 });
+
+      expect(onLongPress).toHaveBeenCalledTimes(1);
+      expect(button).toHaveAttribute("aria-pressed", "true");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not toggle again when contextmenu follows a touch selection in select mode", () => {
+    setSelectMode(true);
+    try {
+      const onToggle = vi.fn();
+      const onLongPress = vi.fn();
+      const view = render(
+        <PhotoThumb
+          photo={photo}
+          onToggle={onToggle}
+          onLongPress={onLongPress}
+          onDragSelectStart={vi.fn()}
+        />,
+      );
+      const button = view.getByRole("button", { name: "print.jpg" });
+
+      fireEvent.pointerDown(button, { pointerType: "touch", button: 0 });
+      fireEvent.contextMenu(button);
+      fireEvent.pointerUp(button, { pointerType: "touch", button: 0 });
+      fireEvent.click(button, { detail: 1 });
+
+      expect(onToggle).toHaveBeenCalledTimes(1);
+      expect(onLongPress).not.toHaveBeenCalled();
+    } finally {
+      resetSelectMode();
+    }
+  });
+
+  it("still toggles from a mouse right-click and opens on the next click", () => {
+    const onOpen = vi.fn();
+    const onLongPress = vi.fn();
+    const view = render(<PhotoThumb photo={photo} onOpen={onOpen} onLongPress={onLongPress} />);
+    const button = view.getByRole("button", { name: "print.jpg" });
+
+    fireEvent.pointerDown(button, { pointerType: "mouse", button: 2 });
+    fireEvent.contextMenu(button);
+    fireEvent.pointerUp(button, { pointerType: "mouse", button: 2 });
+    expect(onLongPress).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(button, { detail: 1 });
+    expect(onOpen).toHaveBeenCalledWith(photo);
   });
 });
 

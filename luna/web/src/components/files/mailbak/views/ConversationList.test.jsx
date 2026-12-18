@@ -1,5 +1,6 @@
+import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import ConversationList from "./ConversationList.jsx";
@@ -47,13 +48,26 @@ const ITEMS = [
   },
 ];
 
-function renderList(props = {}) {
+/** A list that keeps its own filters, so a control click really moves the page. */
+function StatefulConversationList(props) {
+  const [filters, setFilters] = useState(/** @type {Record<string, any>} */ ({}));
+  return (
+    <ConversationList
+      {...props}
+      filters={filters}
+      onFilters={(patch) => setFilters((current) => ({ ...current, ...patch }))}
+    />
+  );
+}
+
+function renderList(props = {}, { stateful = false } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const List = stateful ? StatefulConversationList : ConversationList;
   return render(
     <QueryClientProvider client={client}>
       <ToastProvider>
         <div className="surface-primary">
-          <ConversationList file={file} folder="Inbox" {...props} />
+          <List file={file} folder="Inbox" {...props} />
         </div>
       </ToastProvider>
     </QueryClientProvider>,
@@ -105,6 +119,22 @@ describe("ConversationList", () => {
     fireEvent.click(await screen.findByRole("radio", { name: "Flat list" }));
 
     expect(onFilters).toHaveBeenCalledWith({ flat: true });
+  });
+
+  it("slides the flat list in as its own page", async () => {
+    renderList({}, { stateful: true });
+
+    expect(await screen.findByText("Maria Chen")).toBeInTheDocument();
+    expect(document.querySelector('[data-slide-page="conversations"]')).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("radio", { name: "Flat list" }));
+
+    // The new page is a page of the control, not the same rows in place.
+    await waitFor(() => {
+      expect(document.querySelector('[data-slide-page="flat"]')).toHaveTextContent("Maria Chen");
+    });
+    const leaving = document.querySelector('[data-slide-page="conversations"]');
+    if (leaving) expect(leaving).toHaveAttribute("inert");
   });
 
   it("shows the empty state when the folder has no mail", async () => {

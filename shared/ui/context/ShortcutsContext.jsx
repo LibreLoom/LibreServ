@@ -1,8 +1,6 @@
 /* eslint-disable react-refresh/only-export-components -- re-exports the paired hooks */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import ModalCard, { NESTED_OVERLAY_CLASS } from "../components/cards/ModalCard.jsx";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  comboKeycaps,
   isActivatableTarget,
   isActivationKey,
   isBareCombo,
@@ -15,7 +13,10 @@ export { useShortcut, useShortcutsSheet } from "./shortcutsRegistry.js";
 
 /** @typedef {import("./shortcutsRegistry.js").Registration} Registration */
 
-const GROUP_ORDER = ["Search", "Go to", "Files", "Photos", "Settings", "General"];
+// The sheet (and ModalCard with it) loads chunked on its first open, so it
+// stays out of every app's entry download. It latches mounted afterwards:
+// the exit animation needs it to stay.
+const ShortcutsSheet = lazy(() => import("./ShortcutsSheet.jsx"));
 
 let nextId = 0;
 
@@ -26,84 +27,14 @@ function isDialogOpen() {
   );
 }
 
-/** Every entry the sheet shows: one row per shortcut, only for keys it actually wins. */
-function sheetGroups(/** @type {Registration[]} */ registrations) {
-  /** @type {Map<string, Registration>} */
-  const winners = new Map();
-  for (const reg of registrations) {
-    for (const key of reg.keys) {
-      const current = winners.get(key);
-      if (!current || reg.priority > current.priority || (reg.priority === current.priority && reg.id > current.id)) {
-        winners.set(key, reg);
-      }
-    }
-  }
-  /** @type {Map<string, { label: string, keys: string[] }[]>} */
-  const groups = new Map();
-  for (const reg of registrations) {
-    if (reg.hidden) continue;
-    const keys = reg.keys.filter((key) => winners.get(key) === reg);
-    if (keys.length === 0) continue;
-    const rows = groups.get(reg.group) || [];
-    const same = rows.find((row) => row.label === reg.label);
-    if (same) same.keys.push(...keys.filter((k) => !same.keys.includes(k)));
-    else rows.push({ label: reg.label, keys });
-    groups.set(reg.group, rows);
-  }
-  const rank = (/** @type {string} */ name) => {
-    const i = GROUP_ORDER.indexOf(name);
-    return i === -1 ? GROUP_ORDER.length : i;
-  };
-  return [...groups.entries()].sort((a, b) => rank(a[0]) - rank(b[0]));
-}
-
-function Keycaps({ combo }) {
-  return (
-    <span className="inline-flex items-center gap-1">
-      {comboKeycaps(combo).map((cap) => (
-        <kbd key={cap} className="font-mono text-xs rounded-pill surface-primary px-2 py-0.5">
-          {cap}
-        </kbd>
-      ))}
-    </span>
-  );
-}
-
-function ShortcutsSheet({ open, onClose, registrations }) {
-  const groups = useMemo(() => sheetGroups(registrations), [registrations]);
-  return (
-    <ModalCard title="Keyboard shortcuts" open={open} onClose={onClose} size="md" openHaptic="light" overlayClassName={NESTED_OVERLAY_CLASS}>
-      <div className="space-y-5">
-        {groups.map(([group, rows]) => (
-          <section key={group} aria-label={group}>
-            <h3 className="font-mono text-xs mb-2">{group}</h3>
-            <ul className="space-y-1.5">
-              {rows.map((row) => (
-                <li key={row.label} className="flex items-center justify-between gap-4 text-sm text-primary">
-                  <span>{row.label}</span>
-                  <span className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
-                    {row.keys.map((combo, i) => (
-                      <span key={combo} className="inline-flex items-center gap-2">
-                        {i > 0 && <span className="text-xs">or</span>}
-                        <Keycaps combo={combo} />
-                      </span>
-                    ))}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </section>
-        ))}
-      </div>
-    </ModalCard>
-  );
-}
-
 /** One listener for the whole app; pages and controls register through `useShortcut`. */
 export function ShortcutsProvider({ children }) {
   const registry = useRef(/** @type {Map<number, Registration>} */ (new Map()));
   const [version, setVersion] = useState(0);
   const [sheetOpen, setSheetOpen] = useState(false);
+  // Latched on first open: the lazy sheet chunk loads once, then stays
+  // mounted for its exit animation (like Luna's FileOpsDock).
+  const [sheetMounted, setSheetMounted] = useState(false);
 
   const register = useCallback((/** @type {Omit<Registration, "id">} */ reg) => {
     const id = ++nextId;
@@ -116,7 +47,7 @@ export function ShortcutsProvider({ children }) {
   }, []);
 
   const list = useCallback(() => [...registry.current.values()], []);
-  const openSheet = useCallback(() => setSheetOpen(true), []);
+  const openSheet = useCallback(() => { setSheetMounted(true); setSheetOpen(true); }, []);
 
   useEffect(() => {
     function onKeyDown(/** @type {KeyboardEvent} */ event) {
@@ -157,7 +88,11 @@ export function ShortcutsProvider({ children }) {
     <ShortcutsContext.Provider value={value}>
       {children}
       <SheetShortcut onOpen={openSheet} />
-      <ShortcutsSheet open={sheetOpen} onClose={() => setSheetOpen(false)} registrations={registrations} />
+      {sheetMounted && (
+        <Suspense fallback={null}>
+          <ShortcutsSheet open={sheetOpen} onClose={() => setSheetOpen(false)} registrations={registrations} />
+        </Suspense>
+      )}
     </ShortcutsContext.Provider>
   );
 }

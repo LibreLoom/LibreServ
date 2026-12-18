@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, Ellipsis, Mail, Paperclip, Users } from "lucide-react";
+import { ChevronLeft, Ellipsis, Mail, Merge, Paperclip, RefreshCw, Users, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
@@ -11,11 +11,13 @@ import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
+import { useFlipList } from "@libreloom/ui/motion/useFlip.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { apiErrorMessage } from "../../../../lib/api.js";
 import * as api from "../api.js";
 import Avatar from "../Avatar.jsx";
 import ListRow from "../ListRow.jsx";
+import SearchField from "../SearchField.jsx";
 import { formatWhen } from "../format.js";
 import { invalidateAll, usePeople, usePerson } from "../queries.js";
 import useIsMdUp from "../useIsMdUp.js";
@@ -37,7 +39,7 @@ import useIsMdUp from "../useIsMdUp.js";
 const MONTH_YEAR = new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric" });
 
 const SORTS = [
-  { value: "count", label: "Most messages" },
+  { value: "count", label: "Volume" },
   { value: "recent", label: "Recent" },
   { value: "name", label: "A to Z" },
 ];
@@ -68,6 +70,7 @@ function ErrorNotice({ error, fallback, onRetry }) {
     <PageNotice variant="error">
       <p>{apiErrorMessage(error, fallback)}</p>
       <Button variant="outline" surface="primary" size="sm" onClick={() => onRetry?.()}>
+        <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
         Retry
       </Button>
     </PageNotice>
@@ -96,6 +99,11 @@ export default function PeopleView({ file, canWrite = false, goTo, initialKey = 
   const [sort, setSort] = useState("count");
   const [selectedKey, setSelectedKey] = useState(initialKey);
   const peopleQuery = usePeople(file, { sort });
+  const listRef = useRef(/** @type {HTMLDivElement|null} */ (null));
+  // A new sort keeps the rows it already has and glides them into the new
+  // order; the page never blanks to a spinner for it.
+  const people = peopleQuery.data || [];
+  useFlipList(listRef, people.map((person) => person.key).join("\u0000"));
 
   if (peopleQuery.isPending) return <Loading label="Loading people" />;
   if (peopleQuery.isError) {
@@ -108,7 +116,6 @@ export default function PeopleView({ file, canWrite = false, goTo, initialKey = 
     );
   }
 
-  const people = peopleQuery.data || [];
   if (people.length === 0) {
     return (
       <EmptyState
@@ -125,17 +132,21 @@ export default function PeopleView({ file, canWrite = false, goTo, initialKey = 
 
   const list = (
     <div className={isMdUp ? "flex min-h-0 w-72 shrink-0 flex-col gap-3" : "flex min-h-0 flex-col gap-3"}>
-      <SegmentedControl
-        aria-label="Sort people"
-        surface="primary"
-        value={sort}
-        onChange={setSort}
-        options={SORTS}
-      />
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
+      <div className="flex items-center overflow-x-auto">
+        <SegmentedControl
+          aria-label="Sort people"
+          layout="fit"
+          surface="primary"
+          value={sort}
+          onChange={setSort}
+          options={SORTS}
+        />
+      </div>
+      <div ref={listRef} className="m-late flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
         {people.map((person) => (
           <ListRow
             key={person.key}
+            flipKey={person.key}
             selected={person.key === activeKey}
             onClick={() => setSelectedKey(person.key)}
             leading={<Avatar name={personName(person)} />}
@@ -196,8 +207,10 @@ export default function PeopleView({ file, canWrite = false, goTo, initialKey = 
 }
 
 /**
- * One person in full, beside the list. The years chart is the only picture:
- * an image role with its numbers spelled out for a screen reader.
+ * One person in full, beside the list: who they are and what you can do with
+ * their mail in the header, then their counts as one facts band, then their
+ * activity year by year. Everything sits on the card's own surface, so the
+ * numbers and the chart never fight an inverted panel.
  *
  * @param {{
  *   file: { driveId: string, path: string },
@@ -214,12 +227,15 @@ function PersonDetail({ file, personKey, canWrite, goTo, people, onSelectPerson 
   const { addToast } = useToast();
   const [mergeOpen, setMergeOpen] = useState(false);
   const [candidate, setCandidate] = useState(null);
+  const [query, setQuery] = useState("");
+  const searchRef = useRef(null);
   const merge = useMutation({
     mutationFn: (/** @type {string[]} */ keys) => api.mergePeople(file, keys),
     onSuccess: async () => {
       await invalidateAll(queryClient, file);
       setMergeOpen(false);
       setCandidate(null);
+      setQuery("");
       addToast({ type: "success", message: "People merged." });
       // The merged person may answer to either key; the refreshed list picks
       // the name and counts that survived.
@@ -227,7 +243,20 @@ function PersonDetail({ file, personKey, canWrite, goTo, people, onSelectPerson 
     },
   });
 
-  if (personQuery.isPending) return <Loading label="Loading this person" />;
+  const closeMerge = () => {
+    setMergeOpen(false);
+    setCandidate(null);
+    setQuery("");
+    merge.reset();
+  };
+
+  const openMerge = () => {
+    merge.reset();
+    setCandidate(null);
+    setQuery("");
+    setMergeOpen(true);
+  };
+
   if (personQuery.isError) {
     return (
       <ErrorNotice
@@ -238,7 +267,12 @@ function PersonDetail({ file, personKey, canWrite, goTo, people, onSelectPerson 
     );
   }
 
-  const person = personQuery.data;
+  // The row that opened this person already carries the name, addresses and
+  // counts, so the card paints from it at once and only the activity waits on
+  // the detail request. A person reached from another person's list has no
+  // row, and keeps the spinner until their detail arrives.
+  const summary = people.find((other) => other.key === personKey);
+  const person = personQuery.data ?? summary;
   if (!person) return <Loading label="Loading this person" />;
 
   const name = personName(person);
@@ -251,94 +285,96 @@ function PersonDetail({ file, personKey, canWrite, goTo, people, onSelectPerson 
     (other) =>
       !aliases.has(other.key) && !(other.addrs || []).some((alias) => aliases.has(alias)),
   );
+  // A name, an address, or part of either. The list can be long enough that
+  // scrolling for one person is the slow way to merge.
+  const term = query.trim().toLowerCase();
+  const matches = term
+    ? candidates.filter((other) =>
+        [personName(other), other.key, ...(other.addrs || [])]
+          .join(" ")
+          .toLowerCase()
+          .includes(term),
+      )
+    : candidates;
 
   return (
     <>
       <Card padding={false} className="min-h-full">
-        <div className="space-y-4 p-5">
-          <div className="flex items-start gap-3">
-            <Avatar name={name} size="lg" />
-            <div className="min-w-0 flex-1">
-              <h3 className="truncate font-mono text-lg">{name}</h3>
-              <div className="mt-1 text-sm">
-                {addrs.map((addr, index) => (
-                  <span key={addr}>
-                    <InlinePill>{addr}</InlinePill>
-                    {index < addrs.length - 1 ? ", " : ""}
-                  </span>
-                ))}
-              </div>
-            </div>
-            {canWrite && candidates.length > 0 ? (
-              <Dropdown
-                className="shrink-0"
-                menu
-                menuLabel="Person actions"
-                icon={Ellipsis}
-                aria-label="More actions"
-                value=""
-                options={[
-                  { value: "merge", label: "Merge with another person", icon: Users },
-                ]}
-                onChange={() => {
-                  merge.reset();
-                  setCandidate(null);
-                  setMergeOpen(true);
-                }}
-              />
-            ) : null}
-          </div>
-
-          <div className="grid grid-cols-3 gap-3">
-            <Stat label="Messages" value={Number(person.count || 0).toLocaleString()} />
-            <Stat label="First contact" value={monthYear(person.first)} />
-            <Stat label="Last contact" value={formatWhen(person.last)} />
-          </div>
-
-          {years.length > 0 ? <MessagesPerYear years={years} /> : null}
-
-          <div className="flex flex-wrap gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => goTo?.("mail", { from: address })}
-            >
-              <Mail size={ICON_SIZE.sm} aria-hidden="true" />
-              Open their mail
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => goTo?.("attachments", { from: address })}
-            >
-              <Paperclip size={ICON_SIZE.sm} aria-hidden="true" />
-              Their attachments ({Number(person.attachments || 0).toLocaleString()})
-            </Button>
-          </div>
-
-          {oftenWith.length > 0 ? (
-            <Card surface="primary" padding={false}>
-              <div className="space-y-2 p-4">
-                <div className="text-sm">Often together with</div>
-                <div className="flex flex-wrap gap-2">
-                  {oftenWith.map((other) => (
-                    <Button
-                      key={other.key}
-                      variant="outline"
-                      surface="primary"
-                      size="sm"
-                      onClick={() => {
-                        // The detail follows the key even when the list has
-                        // no row for this contact.
-                        onSelectPerson(other.key);
-                      }}
-                    >
-                      {other.name || other.key}
-                    </Button>
+        <div className="flex flex-col gap-5 p-5">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex min-w-0 items-start gap-3">
+              <Avatar name={name} size="lg" />
+              <div className="min-w-0">
+                <h3 className="truncate font-mono text-xl leading-tight">{name}</h3>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {addrs.map((addr) => (
+                    <InlinePill key={addr}>{addr}</InlinePill>
                   ))}
                 </div>
               </div>
-            </Card>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => goTo?.("mail", { from: address })}
+              >
+                <Mail size={ICON_SIZE.sm} aria-hidden="true" />
+                Open their mail
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => goTo?.("attachments", { from: address })}
+              >
+                <Paperclip size={ICON_SIZE.sm} aria-hidden="true" />
+                Their attachments ({Number(person.attachments || 0).toLocaleString()})
+              </Button>
+              {canWrite && candidates.length > 0 ? (
+                <Dropdown
+                  className="shrink-0"
+                  menu
+                  menuLabel="Person actions"
+                  icon={Ellipsis}
+                  aria-label="More actions"
+                  value=""
+                  options={[
+                    { value: "merge", label: "Merge with another person", icon: Users },
+                  ]}
+                  onChange={openMerge}
+                />
+              ) : null}
+            </div>
+          </div>
+
+          <dl className="grid grid-cols-1 divide-y divide-primary/10 border-y border-primary/10 py-2 sm:grid-cols-3 sm:divide-x sm:divide-y-0 sm:py-4">
+            <Fact label="Messages" value={Number(person.count || 0).toLocaleString()} />
+            <Fact label="First contact" value={monthYear(person.first) || "Unknown"} />
+            <Fact label="Last contact" value={formatWhen(person.last) || "Unknown"} />
+          </dl>
+
+          {years.length > 0 ? <MessagesPerYear years={years} /> : null}
+
+          {oftenWith.length > 0 ? (
+            <section className="m-late flex flex-col gap-2 border-t border-primary/10 pt-4">
+              <h4 className="text-sm">Often in the same mail</h4>
+              <div className="flex flex-wrap gap-2">
+                {oftenWith.map((other) => (
+                  <Button
+                    key={other.key}
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      // The detail follows the key even when the list has no
+                      // row for this contact.
+                      onSelectPerson(other.key);
+                    }}
+                  >
+                    {other.name || other.key}
+                  </Button>
+                ))}
+              </div>
+            </section>
           ) : null}
         </div>
       </Card>
@@ -347,23 +383,17 @@ function PersonDetail({ file, personKey, canWrite, goTo, people, onSelectPerson 
         open={mergeOpen}
         title="Merge with another person"
         overlayClassName={NESTED_OVERLAY_CLASS}
-        onClose={() => {
-          setMergeOpen(false);
-          setCandidate(null);
-          merge.reset();
-        }}
+        initialFocusRef={searchRef}
+        onClose={closeMerge}
         footer={(
           <div className="flex items-center justify-end gap-2">
             <Button
               variant="outline"
               surface="secondary"
               size="sm"
-              onClick={() => {
-                setMergeOpen(false);
-                setCandidate(null);
-                merge.reset();
-              }}
+              onClick={closeMerge}
             >
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Cancel
             </Button>
             <Button
@@ -376,25 +406,47 @@ function PersonDetail({ file, personKey, canWrite, goTo, people, onSelectPerson 
                 if (candidate) merge.mutate([person.key, candidate]);
               }}
             >
+              <Merge size={ICON_SIZE.sm} aria-hidden="true" />
               Merge
             </Button>
           </div>
         )}
       >
-        <div className="space-y-3">
-          <p className="text-sm">Pick another person to merge with this one.</p>
+        <div className="space-y-4">
+          <p className="text-sm">Pick someone to add to this person. This person's name stays.</p>
+          <SearchField
+            inputRef={searchRef}
+            value={query}
+            onChange={setQuery}
+            label="Search people"
+            placeholder="Search by name or address"
+            surface="secondary"
+          />
           <Card surface="primary" padding={false}>
-            <div className="max-h-64 overflow-y-auto p-1">
-              {candidates.map((other) => (
-                <ListRow
-                  key={other.key}
-                  selected={other.key === candidate}
-                  onClick={() => setCandidate(other.key)}
-                  leading={<Avatar name={personName(other)} />}
-                  title={personName(other)}
-                  meta={Number(other.count || 0).toLocaleString()}
-                />
-              ))}
+            <div className="max-h-72 space-y-2 overflow-y-auto overscroll-contain p-2">
+              {matches.length > 0 ? (
+                matches.map((other) => {
+                  const otherName = personName(other);
+                  const otherAddr = other.addrs?.[0] || other.key;
+                  return (
+                    <ListRow
+                      key={other.key}
+                      selected={other.key === candidate}
+                      onClick={() => setCandidate(other.key)}
+                      leading={<Avatar name={otherName} />}
+                      title={otherName}
+                      subtitle={
+                        otherAddr.toLowerCase() === otherName.toLowerCase() ? undefined : otherAddr
+                      }
+                      meta={Number(other.count || 0).toLocaleString()}
+                    />
+                  );
+                })
+              ) : (
+                <p className="px-2 py-3 text-sm">
+                  No one matches “{query.trim()}”. Try another name or address.
+                </p>
+              )}
             </div>
           </Card>
           {merge.isError ? (
@@ -408,54 +460,57 @@ function PersonDetail({ file, personKey, canWrite, goTo, people, onSelectPerson 
   );
 }
 
-function Stat({ label, value }) {
+function Fact({ label, value }) {
   return (
-    <Card surface="primary" padding={false} className="p-3">
-      <div className="text-sm">{label}</div>
-      <h3 className="mt-1 font-mono text-lg">{value}</h3>
-    </Card>
+    <div className="flex min-w-0 items-baseline justify-between gap-3 py-2 sm:block sm:px-4 sm:py-0 sm:first:pl-0 sm:last:pr-0">
+      <dt className="text-sm">{label}</dt>
+      <dd className="min-w-0 truncate font-mono text-lg sm:mt-1">{value}</dd>
+    </div>
   );
 }
 
 /**
- * One bar per year, scaled to the busiest year. The chart is drawn, so the
- * label carries the years and their counts for screen readers.
+ * One row per year, oldest first, with a bar scaled to the busiest year and
+ * the count at the end of the line. The chart is drawn, so its label carries
+ * the years and their counts for a screen reader.
  *
  * @param {{ years: Array<{ year: number, count: number }> }} props
  */
 function MessagesPerYear({ years }) {
-  const max = Math.max(...years.map((entry) => Number(entry.count) || 0), 1);
-  const summary = years
-    .map((entry) => `${entry.year} has ${Number(entry.count || 0).toLocaleString()}`)
-    .join(", ");
+  const rows = years
+    .map((entry) => ({ year: Number(entry.year) || 0, count: Number(entry.count) || 0 }))
+    .sort((a, b) => a.year - b.year);
+  const max = Math.max(...rows.map((row) => row.count), 1);
+  const summary = rows.map((row) => `${row.year} has ${row.count.toLocaleString()}`).join(", ");
 
   return (
-    <Card surface="primary" padding={false}>
-      <div className="space-y-2 p-4">
-        <div className="text-sm">Messages per year</div>
-        <div
-          role="img"
-          aria-label={`Messages per year: ${summary}.`}
-          className="flex items-end gap-2"
-        >
-          {years.map((entry) => (
-            <div key={entry.year} className="flex min-w-0 flex-1 flex-col items-center gap-1">
-              <div
-                className="flex h-[70px] w-full items-end"
-                title={`${entry.year}: ${Number(entry.count || 0).toLocaleString()}`}
-              >
-                <div
-                  className="w-full rounded-chip surface-secondary"
-                  style={{
-                    height: `${Math.max(2, Math.round(((Number(entry.count) || 0) / max) * 70))}px`,
-                  }}
-                />
-              </div>
-              <span className="text-xs">{entry.year}</span>
-            </div>
-          ))}
-        </div>
+    <section className="m-late flex flex-col gap-2">
+      <h4 className="text-sm">Messages per year</h4>
+      <div
+        role="img"
+        aria-label={`Messages per year: ${summary}.`}
+        className="flex flex-col gap-2"
+      >
+        {rows.map((row) => (
+          <div
+            key={row.year}
+            className="flex items-center gap-3"
+            title={`${row.year}: ${row.count.toLocaleString()}`}
+          >
+            <span className="w-10 shrink-0 text-sm tabular-nums">{row.year}</span>
+            <span className="h-2.5 min-w-0 flex-1">
+              <span
+                className="block h-full min-w-1 rounded-pill bg-current"
+                style={{ width: `${Math.max(2, Math.round((row.count / max) * 100))}%` }}
+              />
+            </span>
+            <span className="w-14 shrink-0 text-right text-sm tabular-nums">
+              {row.count.toLocaleString()}
+            </span>
+          </div>
+        ))}
       </div>
-    </Card>
+    </section>
   );
 }
+

@@ -2,15 +2,18 @@ import { useEffect, useState } from "react";
 import PropTypes from "prop-types";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Laptop, Smartphone } from "lucide-react";
+import { Download, KeyRound, Laptop, Smartphone, X } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
+import PathTrail from "@libreloom/ui/components/common/PathTrail.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { getJson } from "../../lib/api.js";
 import { DESKTOP_APP_DOWNLOAD_URL, MOBILE_APP_DOWNLOAD_URL } from "../../lib/appDownloads.js";
+import { M3_TIME, PRESENCE_SLACK_MS } from "@libreloom/ui/motion/index.js";
 
-/** How long the card takes to fold away, in ms. Matches m-expand-margin. */
-const FOLD_MS = 300;
+/** How long the card takes to fold away, in ms. Matches m-expand-margin's
+ * default spatial spring, plus a frame of slack before unmounting. */
+const FOLD_MS = M3_TIME.resize + PRESENCE_SLACK_MS;
 
 export const DEVICES_CARD_DISMISS_KEY = "luna-devices-card-dismissed";
 
@@ -23,7 +26,7 @@ function readDismissed() {
 }
 
 /**
- * Tells people the Luna apps exist and sends them to Settings, Devices. It shows on the
+ * Tells people the Luna apps exist and sends them to Settings -> Security. It shows on the
  * dashboard after setup, because an app signs in with an access token that only exists once
  * the account does. It goes away for good when it is dismissed or when the person already has
  * an access token (they found the apps themselves).
@@ -81,7 +84,7 @@ export default function DevicesCard() {
       <Card icon={Smartphone} title="Luna apps">
         <div className="space-y-4">
           <p className="text-primary text-sm">
-            Back up your phone and computer to Luna. Each app signs in with an access token you create here or in Settings, Security.
+            Back up your phone and computer to Luna. Each app signs in with an access token you create here or in <PathTrail steps={["Settings", "Security"]} />.
           </p>
           <div className="grid gap-3 sm:grid-cols-2">
             <AppRow
@@ -101,9 +104,10 @@ export default function DevicesCard() {
           </div>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="primary" asChild>
-              <Link to="/settings#security" state={{ openCreateToken: true }}>Create an access token</Link>
+              <Link to="/settings#security" state={{ openCreateToken: true }}><KeyRound size={ICON_SIZE.sm} aria-hidden="true" /> Create an access token</Link>
             </Button>
             <Button size="sm" variant="outline" onClick={dismiss}>
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Not now
             </Button>
           </div>
@@ -126,7 +130,7 @@ function AppRow({ icon: Icon, title, detail, label, href }) {
         </div>
       </div>
       <Button size="sm" variant="outline" surface="primary" className="self-start" asChild>
-        <a href={href} target="_blank" rel="noopener noreferrer">{label}</a>
+        <a href={href} target="_blank" rel="noopener noreferrer"><Download size={ICON_SIZE.sm} aria-hidden="true" />{label}</a>
       </Button>
     </div>
   );

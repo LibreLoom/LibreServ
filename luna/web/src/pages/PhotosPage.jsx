@@ -1,14 +1,20 @@
 /* eslint-disable react-refresh/only-export-components -- page exports helpers used by tests */
-import { startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { startTransition, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { useReducedMotion } from "motion/react";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  ArrowRight,
+  Crop,
+  FolderPlus,
   Image as ImageIcon,
+  Images,
+  ListChecks,
   Pencil,
-  Plus,
   PlugZap,
+  Plus,
+  RefreshCw,
+  Save,
   Sparkles,
   Trash2,
   X,
@@ -28,6 +34,7 @@ import usePageTitle from "../hooks/usePageTitle.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { showPageLevelError } from "../lib/modalScopedError";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import PhotosToolbar from "../components/photos/PhotosToolbar.jsx";
 import PhotosFilterSheet, {
   EMPTY_FILTERS,
@@ -61,6 +68,8 @@ import { resetSelectMode, setSelectMode } from "../components/photos/selectModeS
 import useSnapshotList from "../hooks/useSnapshotList.js";
 import { useAuth } from "../context/AuthContext";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import { useMotionInstant } from "@libreloom/ui/hooks/useMotionPreference.js";
 import { perfCancel, perfDetailed, perfStart, perfWhenImagesShown } from "../lib/perf.js";
 import { INDEXING_REFRESH_MS, indexingRefreshDelay } from "../lib/photosIndexing.js";
 import lazyWithPreload from "../lib/lazyWithPreload.js";
@@ -78,6 +87,7 @@ import {
   postJson,
   putJson,
 } from "../lib/api";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /** @typedef {import("../components/photos/PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
@@ -454,6 +464,8 @@ export default function PhotosPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
   const queryClient = useQueryClient();
+  const newAlbumNameId = useId();
+  const renameAlbumNameId = useId();
   const initialHash =
     typeof window !== "undefined" ? parsePhotosHash(window.location.hash) : { segment: DEFAULT_SEGMENT };
 
@@ -501,6 +513,7 @@ export default function PhotosPage() {
   const [shareAlbum, setShareAlbum] = useState(null);
   const [albumPick, setAlbumPick] = useState(/** @type {object[]|null} */ (null));
   const [newAlbumOpen, setNewAlbumOpen] = useState(false);
+  const [albumError, setAlbumError] = useState(null);
   const [newAlbumName, setNewAlbumName] = useState("");
   const [newAlbumSeed, setNewAlbumSeed] = useState(/** @type {object[]|null} */ (null));
   const [shareAfterCreate, setShareAfterCreate] = useState(false);
@@ -721,11 +734,16 @@ export default function PhotosPage() {
       (!isAdmin && drivesEmpty),
   });
 
-  // Get album names only after the Library has stopped scrolling. Places
-  // requests its code and coordinates when the user opens the map.
+  // Get album names only after the Library has stopped scrolling. The
+  // Places code (Leaflet) preloads the same way, so opening the map does
+  // not pay its download and parse inside the page slide; the places
+  // themselves still load when the user opens the map.
   useEffect(() => {
     if (activeSegment !== "library" || /** @type {any} */ (navigator).connection?.saveData) return undefined;
-    return whenIdleAndStill(() => { queryClient.prefetchQuery(albumsQuery); });
+    return whenIdleAndStill(() => {
+      queryClient.prefetchQuery(albumsQuery);
+      PlacesMap.preload().catch(() => {});
+    });
   }, [activeSegment, queryClient]);
 
   // Toolbar / filter sheet dates -> unix range. A day click sets a single-day
@@ -921,6 +939,12 @@ export default function PhotosPage() {
 
   // Keep multi-select items in sync with visible photos.
   const selection = useMultiSelect({ items: photos });
+  const selectedPhotos = useMemo(
+    () => selection.getSelectedItems(),
+    [selection.getSelectedItems],
+  );
+  const allSelectedFavorited =
+    selectedPhotos.length > 0 && selectedPhotos.every((photo) => photo.favorited);
 
   useEffect(() => {
     selection.exit();
@@ -1221,6 +1245,7 @@ export default function PhotosPage() {
     },
     onSuccess: (album) => {
       addToast({ type: "success", message: "Album created." });
+      setAlbumError(null);
       setNewAlbumOpen(false);
       setNewAlbumName("");
       setNewAlbumSeed(null);
@@ -1234,7 +1259,7 @@ export default function PhotosPage() {
     },
     onError: (err) => {
       haptic("error");
-      setError(apiErrorMessage(err));
+      setAlbumError(apiErrorMessage(err));
     },
   });
 
@@ -1376,6 +1401,34 @@ export default function PhotosPage() {
     onError: (err) => setError(apiErrorMessage(err)),
   });
 
+  const bulkUnfavorite = useMutation({
+    /** @param {PhotosPhoto[]} items */
+    mutationFn: async (items) => {
+      for (const photo of items) {
+        if (!photo.favorited) continue;
+        await deleteJson("/api/v1/photos/favorites", {
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            drive_id: photo.drive_id,
+            path: photo.path,
+          }),
+        });
+      }
+    },
+    onSuccess: (_d, items) => {
+      selection.exit();
+      addToast({
+        type: "success",
+        message:
+          items.length === 1
+            ? "Removed from Favorites."
+            : `Removed ${items.length} photos from Favorites.`,
+      });
+      queryClient.invalidateQueries({ queryKey: ["photos"] });
+    },
+    onError: (err) => setError(apiErrorMessage(err)),
+  });
+
   const [downloadingSelected, setDownloadingSelected] = useState(false);
 
   async function downloadSelected(items) {
@@ -1485,9 +1538,7 @@ export default function PhotosPage() {
     setJumpTarget(null);
     jumpPagesRef.current = 0;
     if (!nearest) return;
-    const reduced =
-      typeof window.matchMedia === "function"
-      && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduced = motionIsInstant();
     // The timeline can draw the end of a page a little later (its first
     // days come first), so wait up to 2 s for the day to appear.
     const giveUp = performance.now() + 2000;
@@ -1653,7 +1704,7 @@ export default function PhotosPage() {
             // On Places, a drawn area swaps the map for its photos: a new page.
             || (activeSegment === "places" && placeBboxParam ? "area" : "")
           }`;
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useMotionInstant();
 
   // Where this page sits for the slide (SlidePages): detail views sit past
   // the segments, so opening one comes in from the right and Back returns
@@ -1663,17 +1714,49 @@ export default function PhotosPage() {
   // The map page fills the window (fixed-height Page). Leaving it, the page
   // keeps that layout until the map has slid out: resizing the leaving map
   // makes it drop and redraw its tiles mid-slide.
-  const [mapPage, setMapPage] = useState({ key: pageKey, map: placesMapOverview, lingers: false });
+  //
+  // Mounting Leaflet is the other half of the stall in both directions: its
+  // init, tile elements and first clusters are one long main-thread task
+  // (50-120ms measured in the motion pass), so starting it in the entering
+  // cell drops frames from the slide that carries the map in, and the
+  // leaving page's unmount shares the landing frame with the layout flip
+  // back. So a Places entry slides in as the bare map card (placesMapShell
+  // below) and the map mounts only once the slide has settled, a frame
+  // later still, so its task does not share the landing frame with the
+  // leaving page's unmount. The layout flip back likewise waits a frame
+  // after settling instead of relayouting the whole page in that frame.
+  // Loaded straight onto #places there is no slide to protect, and with
+  // reduced motion the switch is instant, so the map mounts at once.
+  const [mapPage, setMapPage] = useState({
+    key: pageKey,
+    rev: 0,
+    map: placesMapOverview,
+    lingers: false,
+    mounted: placesMapOverview || !!reduceMotion,
+  });
   if (mapPage.key !== pageKey) {
     setMapPage({
       key: pageKey,
+      rev: mapPage.rev + 1,
       map: placesMapOverview,
       lingers: (mapPage.map || mapPage.lingers) && !placesMapOverview && !reduceMotion,
+      mounted: placesMapOverview && !!reduceMotion,
     });
   }
   const mapLayout = placesMapOverview || mapPage.lingers;
+  const mapPageRef = useRef(mapPage);
+  mapPageRef.current = mapPage;
   const handlePagesSettled = useCallback(() => {
-    setMapPage((m) => (m.lingers ? { ...m, lingers: false } : m));
+    // Guarded by revision, not key: leaving and re-entering Places within
+    // two frames reuses the same key, and a stale callback must not mount
+    // the map into the new slide.
+    const settledRev = mapPageRef.current.rev;
+    requestAnimationFrame(() => {
+      setMapPage((m) => (m.rev === settledRev && m.lingers ? { ...m, lingers: false } : m));
+      requestAnimationFrame(() => {
+        setMapPage((m) => (m.rev === settledRev && m.map && !m.mounted ? { ...m, mounted: true } : m));
+      });
+    });
   }, []);
   // A switch scrolls the new page to the top; the deep-link `?y=` must not
   // carry the old page's depth to it.
@@ -1709,6 +1792,19 @@ export default function PhotosPage() {
     rangeFromFilters?.label ||
     "Filtered photos";
 
+  // The Places card with no map in it yet: what slides in while Leaflet
+  // waits for the slide to settle (see mapPage above), and what stands in
+  // if the map code is still loading when the slide lands. Same box as the
+  // real map card, without importing it.
+  const placesMapShell = (
+    <Card
+      noHeightAnim
+      padding={false}
+      aria-hidden="true"
+      className="@container relative isolate flex min-h-0 flex-1 flex-col overflow-hidden border-2 border-secondary/30"
+    />
+  );
+
   if (noDrives && !memberAlbumOnly) {
     if (memberAlbumsGatePending) {
       return (
@@ -1730,7 +1826,7 @@ export default function PhotosPage() {
           action={
             isAdmin ? (
               <Button variant="primary" asChild>
-                <Link to="/files">Go to Files</Link>
+                <Link to="/files">Go to Files <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /></Link>
               </Button>
             ) : undefined
           }
@@ -1823,6 +1919,7 @@ export default function PhotosPage() {
                 setFilters({ ...EMPTY_FILTERS });
               }}
             >
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Clear filters
             </Button>
           </div>
@@ -1907,6 +2004,7 @@ export default function PhotosPage() {
                   setNewAlbumOpen(true);
                 }}
               >
+                <FolderPlus size={ICON_SIZE.sm} aria-hidden="true" />
                 Save as album
               </Button>
             )}
@@ -1920,6 +2018,7 @@ export default function PhotosPage() {
                   setFiltersOpen(true);
                 }}
               >
+                <Crop size={ICON_SIZE.sm} aria-hidden="true" />
                 Draw a custom area…
               </Button>
             )}
@@ -2028,6 +2127,7 @@ export default function PhotosPage() {
               loading={rescan.isPending}
               onClick={() => rescan.mutate()}
             >
+              <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
               Rescan drives
             </Button>
           }
@@ -2041,6 +2141,7 @@ export default function PhotosPage() {
           description="Someone shared albums with you. Open Albums to see them."
           action={
             <Button variant="primary" onClick={() => handleSegmentChange("albums")}>
+              <Images size={ICON_SIZE.sm} aria-hidden="true" />
               Open albums
             </Button>
           }
@@ -2060,6 +2161,7 @@ export default function PhotosPage() {
                   setFilters({ ...EMPTY_FILTERS });
                 }}
               >
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
                 Clear filters
               </Button>
               <Button
@@ -2068,6 +2170,7 @@ export default function PhotosPage() {
                   replaceSearch("");
                 }}
               >
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
                 Clear search
               </Button>
             </div>
@@ -2178,31 +2281,35 @@ export default function PhotosPage() {
 
       {placesMapOverview && (
         <div className="flex min-h-0 flex-1 flex-col">
-          <Suspense fallback={null}>
-            <PlacesMap
-              places={places.data || NO_PLACES}
-              loading={places.isLoading}
-              filtered={filterActiveCount > 0}
-              drawMode={placesDrawMode}
-              onDrawModeChange={setPlacesDrawMode}
-              onSelect={(p) => {
-                setPlacesDrawMode(false);
-                setFilters((prev) =>
-                  p.drawn
-                    ? { ...prev, place: null, placeBbox: p.place_bbox || null }
-                    : {
-                        ...prev,
-                        placeBbox: null,
-                        place: {
-                          key: p.key,
-                          label: p.label,
-                          place_bbox: p.place_bbox || null,
+          {mapPage.mounted ? (
+            <Suspense fallback={placesMapShell}>
+              <PlacesMap
+                places={places.data || NO_PLACES}
+                loading={places.isLoading}
+                filtered={filterActiveCount > 0}
+                drawMode={placesDrawMode}
+                onDrawModeChange={setPlacesDrawMode}
+                onSelect={(p) => {
+                  setPlacesDrawMode(false);
+                  setFilters((prev) =>
+                    p.drawn
+                      ? { ...prev, place: null, placeBbox: p.place_bbox || null }
+                      : {
+                          ...prev,
+                          placeBbox: null,
+                          place: {
+                            key: p.key,
+                            label: p.label,
+                            place_bbox: p.place_bbox || null,
+                          },
                         },
-                      },
-                );
-              }}
-            />
-          </Suspense>
+                  );
+                }}
+              />
+            </Suspense>
+          ) : (
+            placesMapShell
+          )}
         </div>
       )}
 
@@ -2225,6 +2332,7 @@ export default function PhotosPage() {
                 setFilters({ ...EMPTY_FILTERS });
               }}
             >
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Clear filters
             </Button>
           }
@@ -2279,6 +2387,7 @@ export default function PhotosPage() {
                   surface="primary"
                   onClick={() => selection.selectItems(group.items || [])}
                 >
+                  <ListChecks size={ICON_SIZE.sm} aria-hidden="true" />
                   Select group
                 </Button>
               </div>
@@ -2305,7 +2414,8 @@ export default function PhotosPage() {
         count={selection.selectedCount}
         visible={selection.selectMode}
         onSelectAll={selection.selectAllInView}
-        favoriting={bulkFavorite.isPending}
+        favoriting={bulkFavorite.isPending || bulkUnfavorite.isPending}
+        allFavorited={allSelectedFavorited}
         busy={
           downloadingSelected ||
           trashMany.isPending ||
@@ -2313,7 +2423,12 @@ export default function PhotosPage() {
           applyAlbumPick.isPending
         }
         onClear={selection.clear}
-        onFavorite={() => bulkFavorite.mutate(selection.getSelectedItems())}
+        onFavorite={() => {
+          const items = selection.getSelectedItems();
+          if (!items.length) return;
+          if (items.every((photo) => photo.favorited)) bulkUnfavorite.mutate(items);
+          else bulkFavorite.mutate(items);
+        }}
         onAddToAlbum={() => setAlbumPick(selection.getSelectedItems())}
         onNewAlbum={() => {
           setShareAfterCreate(false);
@@ -2431,6 +2546,7 @@ export default function PhotosPage() {
           setNewAlbumOpen(false);
           setNewAlbumSeed(null);
           setShareAfterCreate(false);
+          setAlbumError(null);
           setError(null);
         }}>
           {({ close }) => (
@@ -2438,36 +2554,48 @@ export default function PhotosPage() {
               className="space-y-4"
               onSubmit={(e) => {
                 e.preventDefault();
+                const name = newAlbumName.trim();
+                if (!name) {
+                  setAlbumError("Give the album a name.");
+                  return;
+                }
+                setAlbumError(null);
                 createAlbum.mutate({
-                  name: newAlbumName.trim(),
+                  name,
                   items: newAlbumSeed || undefined,
                 });
               }}
             >
-              <ShakeTarget shake={error}>
-                <label className="block text-sm">
-                  <span className="block translate-x-5">Album name</span>
-                  <input
-                    value={newAlbumName}
-                    onChange={(e) => setNewAlbumName(e.target.value)}
-                    placeholder="e.g. Family Trip to Beijing"
-                    className="mt-1 w-full rounded-large-element surface-primary border-2 border-secondary/30 px-3 py-2 focus:border-accent focus:outline-none"
-                    autoFocus
-                    required
-                  />
-                </label>
+              <ShakeTarget shake={albumError}>
+                <FieldLabel htmlFor={newAlbumNameId} surface="secondary">
+                  Album name
+                </FieldLabel>
+                <input
+                  id={newAlbumNameId}
+                  value={newAlbumName}
+                  onChange={(e) => {
+                    setNewAlbumName(e.target.value);
+                    setAlbumError(null);
+                  }}
+                  placeholder="e.g. Family Trip to Beijing"
+                  className="w-full rounded-large-element surface-primary border-2 border-secondary/30 px-5 py-2 focus:border-accent focus:outline-none"
+                  autoFocus
+                  required
+                />
               </ShakeTarget>
               {newAlbumSeed?.length ? (
                 <p className="text-sm">
                   Adds {newAlbumSeed.length} selected {newAlbumSeed.length === 1 ? "photo" : "photos"}.
                 </p>
               ) : null}
-              <ModalErrorNotice error={error} />
+              <ModalErrorNotice error={albumError} />
               <div className="flex gap-2">
                 <Button type="submit" loading={createAlbum.isPending}>
+                  <Plus size={ICON_SIZE.sm} aria-hidden="true" />
                   Create
                 </Button>
                 <Button type="button" variant="outline" onClick={close}>
+                  <X size={ICON_SIZE.sm} aria-hidden="true" />
                   Cancel
                 </Button>
               </div>
@@ -2486,23 +2614,26 @@ export default function PhotosPage() {
                 renameAlbumMut.mutate({ album: renameAlbum, name: renameValue.trim() });
               }}
             >
-              <label className="block text-sm">
-                <span className="block translate-x-5">Album name</span>
-                <input
-                  value={renameValue}
-                  onChange={(e) => setRenameValue(e.target.value)}
-                  placeholder="e.g. Summer 2026"
-                  className="mt-1 w-full rounded-large-element surface-primary border-2 border-secondary/30 px-3 py-2 focus:border-accent focus:outline-none"
-                  required
-                  autoFocus
-                />
-              </label>
+              <FieldLabel htmlFor={renameAlbumNameId} surface="secondary">
+                Album name
+              </FieldLabel>
+              <input
+                id={renameAlbumNameId}
+                value={renameValue}
+                onChange={(e) => setRenameValue(e.target.value)}
+                placeholder="e.g. Summer 2026"
+                className="w-full rounded-large-element surface-primary border-2 border-secondary/30 px-5 py-2 focus:border-accent focus:outline-none"
+                required
+                autoFocus
+              />
               <ModalErrorNotice error={error} />
               <div className="flex gap-2">
                 <Button type="submit" loading={renameAlbumMut.isPending}>
+                  <Save size={ICON_SIZE.sm} aria-hidden="true" />
                   Save
                 </Button>
                 <Button type="button" variant="outline" onClick={close}>
+                  <X size={ICON_SIZE.sm} aria-hidden="true" />
                   Cancel
                 </Button>
               </div>
@@ -2697,6 +2828,7 @@ function AlbumsPanel({
           description="Create an album to group photos, or share one so others can add pictures too."
           action={
             <Button variant="primary" onClick={onCreate}>
+              <Plus size={ICON_SIZE.sm} aria-hidden="true" />
               New album
             </Button>
           }
@@ -2747,7 +2879,7 @@ function AlbumsPanel({
                   aria-label={`Share album ${album.name}`}
                   onClick={() => onShare(album)}
                 >
-                  <Share size={14} /> Share
+                    <Share size={14} /> Share
                 </Button>
                 {manage && (
                   <>

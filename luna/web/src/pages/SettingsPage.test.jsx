@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Link, MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter, useLocation } from "react-router-dom";
 import { AuthProvider } from "../context/AuthContext";
 import { ThemeProvider } from"@libreloom/ui/context/ThemeContext.jsx";
 import SettingsPage from "./SettingsPage";
@@ -49,6 +49,16 @@ function stubFetch(role = "admin", connectActive = false, deviceTokenSet = true)
       });
     }
     if (u.endsWith("/api/v1/drives")) return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    if (u.includes("/network/addresses")) {
+      return new Response(JSON.stringify({
+        remote: null,
+        local: [
+          { host: "luna.local", url: "http://luna.local" },
+          { host: "192.168.1.20", url: "http://192.168.1.20" },
+        ],
+        lan_blocked: false,
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
     if (u.includes("/network/status")) {
       return new Response(JSON.stringify({
         ethernet_connected: true,
@@ -59,6 +69,25 @@ function stubFetch(role = "admin", connectActive = false, deviceTokenSet = true)
     }
     return new Response("{}", { status: 404 });
   }));
+}
+
+/** Phone viewport: useIsDesktop reads matchMedia, so no min-width matches. */
+function useMobileViewport() {
+  window.matchMedia = (query) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  });
+}
+
+function HashProbe() {
+  const location = useLocation();
+  return <output data-testid="hash">{location.hash}</output>;
 }
 
 function renderPage(initialPath = "/settings", extra = null) {
@@ -189,6 +218,32 @@ describe("SettingsPage", () => {
     await userEvent.click(screen.getByRole("link", { name: "Settings overview" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Appearance" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { level: 1, name: "Security" })).toBeNull();
+  });
+
+  it("names the phone category list #home from a bare URL", async () => {
+    stubFetch("admin");
+    useMobileViewport();
+    renderPage("/settings", <HashProbe />);
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("hash")).toHaveTextContent("#home"));
+    expect(screen.queryByRole("button", { name: /^Back$/i })).toBeNull();
+  });
+
+  it("returns to #home on Back from a phone category, keeping it selected", async () => {
+    stubFetch("admin");
+    useMobileViewport();
+    const user = userEvent.setup();
+    renderPage("/settings#security", <HashProbe />);
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Security" })).toBeTruthy();
+    expect(screen.getByTestId("hash")).toHaveTextContent("#security");
+    await user.click(screen.getByRole("button", { name: /^Back$/i }));
+
+    await waitFor(() => expect(screen.getByTestId("hash")).toHaveTextContent("#home"));
+    expect(screen.queryByRole("button", { name: /^Back$/i })).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Security$/i })).toHaveAttribute("aria-current", "page"));
   });
 
   it("switches to Security when the Devices access-token link is clicked", async () => {

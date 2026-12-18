@@ -75,19 +75,11 @@ class ContactsFragment : Fragment() {
             Haptics.tap(button)
             openContactsSetup()
         }
-        view.findViewById<MaterialButton>(R.id.contactsSetupFilled).setOnClickListener { button ->
-            Haptics.tap(button)
-            openContactsSetup()
-        }
         view.findViewById<MaterialButton>(R.id.contactsRestoreButton).setOnClickListener { button ->
             Haptics.tap(button)
             openRestore()
         }
-        view.findViewById<MaterialButton>(R.id.contactsRestoreButtonFilled).setOnClickListener { button ->
-            Haptics.tap(button)
-            openRestore()
-        }
-        view.findViewById<TextView>(R.id.contactsNoticeOpen).setOnClickListener { link ->
+        view.findViewById<MaterialButton>(R.id.contactsNoticeOpen).setOnClickListener { link ->
             Haptics.tap(link)
             (activity as? ShellActivity)?.openSettings()
         }
@@ -202,14 +194,12 @@ class ContactsFragment : Fragment() {
         val count = knownCount.coerceAtLeast(0)
 
         // Hero: the count above, then the state and its detail.
-        val countView = view.findViewById<TextView>(R.id.contactCount)
-        val countLabel = view.findViewById<TextView>(R.id.contactCountLabel)
+        val countBlock = view.findViewById<View>(R.id.contactCountBlock)
         val showCount = hasAccess && knownCount > 0
-        countView.visibility = if (showCount) View.VISIBLE else View.GONE
-        countLabel.visibility = if (showCount) View.VISIBLE else View.GONE
+        countBlock.visibility = if (showCount) View.VISIBLE else View.GONE
         if (showCount) {
-            countView.text = count.toString()
-            countLabel.setText(
+            view.findViewById<TextView>(R.id.contactCount).text = count.toString()
+            view.findViewById<TextView>(R.id.contactCountLabel).setText(
                 if (count == 1) R.string.contacts_count_label_one else R.string.contacts_count_label,
             )
         }
@@ -280,7 +270,7 @@ class ContactsFragment : Fragment() {
                 if (target.isPrivate) View.VISIBLE else View.GONE
         }
 
-        bindRestoreCard(configured, zero)
+        bindRestoreCard(configured)
         // The permission card owns the only action until access is granted.
         view.findViewById<View>(R.id.contactsRestoreCard).visibility =
             if (configured && !hasAccess) View.GONE else View.VISIBLE
@@ -296,20 +286,17 @@ class ContactsFragment : Fragment() {
         }
     }
 
-    private fun bindRestoreCard(configured: Boolean, zero: Boolean) {
+    private fun bindRestoreCard(configured: Boolean) {
         val view = view ?: return
         val card = view.findViewById<View>(R.id.contactsRestoreCard)
         val device = view.findViewById<TextView>(R.id.contactsRestoreDevice)
         val line = view.findViewById<TextView>(R.id.contactsRestoreLine)
         val body = view.findViewById<TextView>(R.id.contactsRestoreBody)
-        val outlined = view.findViewById<MaterialButton>(R.id.contactsRestoreButton)
-        val filled = view.findViewById<MaterialButton>(R.id.contactsRestoreButtonFilled)
+        val restoreButton = view.findViewById<MaterialButton>(R.id.contactsRestoreButton)
 
         fun showButton(text: Int, visible: Boolean) {
-            outlined.visibility = if (visible && !zero) View.VISIBLE else View.GONE
-            filled.visibility = if (visible && zero) View.VISIBLE else View.GONE
-            outlined.setText(text)
-            filled.setText(text)
+            restoreButton.visibility = if (visible) View.VISIBLE else View.GONE
+            restoreButton.setText(text)
         }
 
         if (!configured) {
@@ -366,25 +353,20 @@ class ContactsFragment : Fragment() {
         val view = view ?: return
         val restoreFirst = !configured && zero
         val setup = view.findViewById<View>(R.id.contactsSetup)
-        val setupFilled = view.findViewById<View>(R.id.contactsSetupFilled)
         val restore = view.findViewById<View>(R.id.contactsRestoreCard)
 
-        setup.visibility = if (!configured && !zero) View.VISIBLE else View.GONE
-        setupFilled.visibility = if (!configured && zero) View.VISIBLE else View.GONE
+        setup.visibility = if (!configured) View.VISIBLE else View.GONE
 
         if (!configured && lastRestoreFirst != restoreFirst) {
             lastRestoreFirst = restoreFirst
             val page = view.findViewById<LinearLayout>(R.id.contactsPage)
             page.removeView(restore)
             page.removeView(setup)
-            page.removeView(setupFilled)
             if (restoreFirst) {
                 page.addView(restore)
                 page.addView(setup)
-                page.addView(setupFilled)
             } else {
                 page.addView(setup)
-                page.addView(setupFilled)
                 page.addView(restore)
             }
         }

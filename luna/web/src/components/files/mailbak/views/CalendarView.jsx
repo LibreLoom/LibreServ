@@ -2,7 +2,7 @@
 // to the backed-up mail, as a month grid or an agenda list, with the picked
 // event beside them. It only reads: nothing is added to any calendar.
 import { useMemo, useState } from "react";
-import { CalendarDays, ChevronLeft, ChevronRight, Mail } from "lucide-react";
+import { CalendarDays, ChevronLeft, ChevronRight, Mail, RefreshCw } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
@@ -14,6 +14,7 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage } from "../../../../lib/api.js";
+import SlidePages from "../../../common/SlidePages.jsx";
 import ListRow from "../ListRow.jsx";
 import { useEvents } from "../queries.js";
 import { useIsMdUp } from "../useIsMdUp.js";
@@ -236,6 +237,7 @@ export default function CalendarView({ file, canWrite: _canWrite, goTo }) {
         onChange={setMode}
       />
       <Button variant="outline" surface="primary" size="sm" onClick={goToday}>
+        <CalendarDays size={ICON_SIZE.sm} aria-hidden="true" />
         Today
       </Button>
       <Button
@@ -274,6 +276,7 @@ export default function CalendarView({ file, canWrite: _canWrite, goTo }) {
             {apiErrorMessage(eventsQuery.error, "Couldn't load the calendar.")}
           </p>
           <Button variant="outline" surface="primary" size="sm" onClick={() => eventsQuery.refetch()}>
+            <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Retry
           </Button>
         </div>
@@ -287,27 +290,38 @@ export default function CalendarView({ file, canWrite: _canWrite, goTo }) {
         description="Events come from calendar files attached to your mail."
       />
     );
-  } else if (mode === "agenda") {
-    body = <AgendaList groups={dayGroups} selectedEvent={selectedEvent} onOpen={openEvent} />;
   } else {
+    // Month and agenda are the pages of one selector, so they slide the way
+    // the selector reads. Loading, error and empty above are shared states,
+    // not pages, and stay outside the slide box.
     body = (
-      <>
-        <MonthGrid
-          month={month}
-          byDay={byDay}
-          todayKey={todayKey}
-          selectedKey={selectedKey}
-          isMdUp={isMdUp}
-          onPickDay={pickDay}
-        />
-        {isMdUp ? null : (
-          <DayAgenda
-            day={selectedDay}
-            events={selectedDayEvents}
-            onOpen={openEvent}
-          />
+      <SlidePages
+        pageKey={mode}
+        position={mode === "agenda" ? 1 : 0}
+        className="min-h-0"
+      >
+        {mode === "agenda" ? (
+          <AgendaList groups={dayGroups} selectedEvent={selectedEvent} onOpen={openEvent} />
+        ) : (
+          <>
+            <MonthGrid
+              month={month}
+              byDay={byDay}
+              todayKey={todayKey}
+              selectedKey={selectedKey}
+              isMdUp={isMdUp}
+              onPickDay={pickDay}
+            />
+            {isMdUp ? null : (
+              <DayAgenda
+                day={selectedDay}
+                events={selectedDayEvents}
+                onOpen={openEvent}
+              />
+            )}
+          </>
         )}
-      </>
+      </SlidePages>
     );
   }
 

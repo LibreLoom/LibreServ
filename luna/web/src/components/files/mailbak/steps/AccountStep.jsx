@@ -3,7 +3,7 @@
 // Settings card) is the outer surface.
 import { useCallback, useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { Check, X } from "lucide-react";
+import { Check, Pencil, X } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
@@ -18,7 +18,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 /** Wait this long after the last keystroke before asking about the domain. */
 const CHECK_DELAY_MS = 600;
 const INPUT_CLASS =
-  "w-full rounded-pill border border-transparent surface-primary px-4 py-2 pr-10 outline-none focus:border-accent";
+  "w-full rounded-pill border border-transparent surface-primary py-2 pl-5 pr-10 outline-none focus:border-accent";
 
 /**
  * @typedef {object} StepContext
@@ -41,7 +41,9 @@ export default function AccountStep({ value, onChange, ctx }) {
   const looksValid = EMAIL_RE.test(trimmed);
   /** The answer only counts for the address it was asked about. */
   const found = value.check && value.check.address === trimmed ? value.check : null;
-  const [pending, setPending] = useState(false);
+  /** The address whose answer is on its way, so the loading card names it. */
+  const [checking, setChecking] = useState(null);
+  const pending = checking !== null;
   const [error, setError] = useState(null);
 
   // The callbacks come from a parent that re-renders on every keystroke; refs
@@ -53,7 +55,7 @@ export default function AccountStep({ value, onChange, ctx }) {
   onChangeRef.current = onChange;
   const addressRef = useRef(trimmed);
   addressRef.current = trimmed;
-  /** The address whose answer is on its way, so one address is asked once. */
+  /** The address already being asked about, so one address is asked once. */
   const inFlight = useRef(null);
   /** Addresses already asked about, so a refusal does not retry in a loop. */
   const attempted = useRef(null);
@@ -63,7 +65,7 @@ export default function AccountStep({ value, onChange, ctx }) {
     if (inFlight.current || (!retry && attempted.current === nextAddress)) return;
     attempted.current = nextAddress;
     inFlight.current = nextAddress;
-    setPending(true);
+    setChecking(nextAddress);
     setError(null);
     try {
       const answer = await checkAddress(fileRef.current, nextAddress);
@@ -83,7 +85,7 @@ export default function AccountStep({ value, onChange, ctx }) {
     } finally {
       if (inFlight.current === nextAddress) {
         inFlight.current = null;
-        setPending(false);
+        setChecking(null);
       }
     }
   }, []);
@@ -110,6 +112,8 @@ export default function AccountStep({ value, onChange, ctx }) {
 
   const useGeneric = () => onChange({ provider: "generic", signin: "password" });
   const generic = found && (value.provider === "generic" || found.provider === "generic");
+  /** The domain whose answer is on its way, or "" when the field moved on. */
+  const askingDomain = checking && checking === trimmed ? checking.split("@")[1] : "";
 
   return (
     <div className="space-y-3">
@@ -144,7 +148,7 @@ export default function AccountStep({ value, onChange, ctx }) {
       </div>
 
       {error && (
-        <Card surface="primary" padding={false}>
+        <Card surface="primary" padding={false} late>
           <div className="flex items-start gap-3 px-4 py-3">
             <X size={ICON_SIZE.md} className="mt-0.5 shrink-0 text-error" aria-hidden="true" />
             <p className="text-sm">{error}</p>
@@ -152,8 +156,22 @@ export default function AccountStep({ value, onChange, ctx }) {
         </Card>
       )}
 
+      {!error && !found && askingDomain && (
+        <Card surface="primary" padding={false} late>
+          <div className="flex items-start gap-3 px-4 py-3" role="status">
+            <Spinner size="md" decorative className="mt-0.5" />
+            <div className="min-w-0 flex-1">
+              <p>Checking who hosts this mail</p>
+              <p className="text-sm">
+                Reading the mail records for <InlinePill>{askingDomain}</InlinePill>.
+              </p>
+            </div>
+          </div>
+        </Card>
+      )}
+
       {!error && found && generic && (
-        <Card surface="primary" padding={false}>
+        <Card surface="primary" padding={false} late>
           <div className="px-4 py-3">
             {found.provider === "generic" ? (
               <>
@@ -173,7 +191,7 @@ export default function AccountStep({ value, onChange, ctx }) {
       )}
 
       {!error && found && !generic && (
-        <Card surface="primary" padding={false}>
+        <Card surface="primary" padding={false} late>
           <div className="flex items-start gap-3 px-4 py-3">
             <Check size={ICON_SIZE.md} className="mt-0.5 shrink-0 text-success" aria-hidden="true" />
             <div className="min-w-0 flex-1">
@@ -189,6 +207,7 @@ export default function AccountStep({ value, onChange, ctx }) {
               className="shrink-0"
               onClick={useGeneric}
             >
+              <Pencil size={ICON_SIZE.sm} aria-hidden="true" />
               Not right?
             </Button>
           </div>

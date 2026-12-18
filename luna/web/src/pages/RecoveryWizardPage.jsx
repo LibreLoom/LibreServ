@@ -12,6 +12,8 @@ import usePageTitle from "../hooks/usePageTitle.js";
 import { passwordPolicyError } from "@libreloom/ui/lib/passwordPolicy.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { isValidUsername, USERNAME_POLICY_HINT } from "../lib/usernamePolicy.js";
+import { Download } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const RECOVERY_FILENAME = "luna-recover.luna";
 const SELECTORS = [
@@ -171,7 +173,7 @@ export default function RecoveryWizardPage() {
                   Your browser started to download the recovery file as <InlinePill>{RECOVERY_FILENAME}</InlinePill>.
                 </Callout>
               )}
-              <Button type="submit" variant="primary" surface="secondary" fullWidth>Download recovery file</Button>
+              <Button type="submit" variant="primary" surface="secondary" fullWidth><Download size={ICON_SIZE.sm} aria-hidden="true" /> Download recovery file</Button>
             </form>
 
             <CollapsibleSection title="How to use the recovery file" pill className="mt-6">

@@ -41,9 +41,9 @@ export default function LorePage() {
       <section className="px-8" aria-label="Lore content" data-slot="lore">
         <Card>
           {loading && <Spinner />}
-          {error && <p className="text-primary">Error: {error}</p>}
+          {error && <p className="m-late text-primary">Error: {error}</p>}
           {!loading && !error && (
-            <div className="markdown-content">
+            <div className="markdown-content m-late">
               {/* Map markdown elements to app typography + spacing. */}
               <ReactMarkdown
                 rehypePlugins={[rehypeSanitize]}

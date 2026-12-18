@@ -1,7 +1,7 @@
 import { memo, useCallback, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pencil, Shield, Trash2, User, UserPlus, Users } from "lucide-react";
+import { Pencil, Settings2, Shield, Trash2, User, UserPlus, Users, X } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
@@ -22,6 +22,7 @@ import CreateUserForm from "../../common/forms/CreateUserForm";
 import EditUserModal from "./EditUserModal.jsx";
 import useStrandedErrorToast from "../../../hooks/useStrandedErrorToast";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /** @type {"primary"|"secondary"} */
 const DEFAULT_CELL_SURFACE = "secondary";
@@ -490,6 +491,7 @@ export default function UsersCategory() {
                             setGiveTarget({ kind: "ownerless", folder });
                           }}
                         >
+                          <UserPlus size={ICON_SIZE.sm} aria-hidden="true" />
                           Give…
                         </Button>
                       </li>
@@ -541,6 +543,7 @@ export default function UsersCategory() {
                       }}
                       aria-label={`Manage private folders left by ${o.display_name || o.username}`}
                     >
+                      <Settings2 size={ICON_SIZE.sm} aria-hidden="true" />
                       Manage
                     </Button>
                   </li>
@@ -658,6 +661,7 @@ export default function UsersCategory() {
                     setGiveError("");
                   }}
                 >
+                  <X size={ICON_SIZE.sm} aria-hidden="true" />
                   Cancel
                 </Button>
                 <Button
@@ -667,6 +671,7 @@ export default function UsersCategory() {
                   loading={giveMutation.isPending}
                   onClick={() => giveMutation.mutate({ userId: giveTo, target: giveTarget })}
                 >
+                  <UserPlus size={ICON_SIZE.sm} aria-hidden="true" />
                   Give
                 </Button>
               </div>
@@ -688,6 +693,7 @@ export default function UsersCategory() {
                     setGiveError("");
                   }}
                 >
+                  <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                   Delete these folders
                 </Button>
               </div>

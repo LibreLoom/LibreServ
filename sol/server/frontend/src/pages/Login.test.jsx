@@ -8,9 +8,13 @@ vi.mock("../assets/greetings", () => ({
   login: ["Stay productive!"],
 }));
 
+const { mockAddToast } = vi.hoisted(() => ({
+  mockAddToast: vi.fn(),
+}));
+
 vi.mock("@libreloom/ui/context/ToastContext.jsx", () => ({
   useToast: () => ({
-    addToast: vi.fn(),
+    addToast: mockAddToast,
     dismissToast: vi.fn(),
     clearToasts: vi.fn(),
     toasts: [],
@@ -29,6 +33,7 @@ vi.mock("react-router-dom", async (importOriginal) => {
 describe("Login", () => {
   beforeEach(() => {
     mockNavigate.mockReset();
+    mockAddToast.mockReset();
   });
 
   it("renders login form with username and password fields", () => {
@@ -127,6 +132,7 @@ describe("Login", () => {
 
     await waitFor(() => expect(loginFn).toHaveBeenCalledWith("admin", "hunter2"));
     expect(mockNavigate).toHaveBeenCalledWith("/setup");
+    expect(mockAddToast).not.toHaveBeenCalled();
   });
 
   it("navigates to returnTo after MFA challenge success", async () => {
@@ -159,5 +165,6 @@ describe("Login", () => {
     await user.click(screen.getByRole("button", { name: /Verify/i }));
 
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/setup"));
+    expect(mockAddToast).not.toHaveBeenCalled();
   });
 });

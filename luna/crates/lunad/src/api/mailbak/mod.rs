@@ -132,14 +132,19 @@ pub fn open_file(
     };
     // The drive's database lock is released before the backup is opened: the
     // store has its own connection and may wait on a sync's transaction.
-    // A zero-byte file is a brand-new backup: a writer builds its tables, and
-    // a reader gets the plain "not set up" answer instead of making a shared
-    // file change under a Read cap.
+    // A zero-byte file is a brand-new backup: opening it for writing builds
+    // its tables, so a person with Write access may open it even on a Read
+    // route. `/status` is such a route, and it must answer "setup" for the
+    // wizard to have a first screen; refusing here left a new backup with
+    // nothing but "Finish setting up this backup first." A person with only
+    // Read access cannot build the tables, so they still get that answer
+    // instead of a shared file change under a Read cap.
     let empty = std::fs::metadata(&abs_path).is_ok_and(|meta| meta.len() == 0);
-    if empty && cap & CAP_EDIT != CAP_EDIT {
+    let writable = opens_writable(cap, can_edit, empty);
+    if empty && !writable {
         return Err(mailbak_error(MailbakError::NotSetUp));
     }
-    let store = if cap & CAP_EDIT == CAP_EDIT {
+    let store = if writable {
         Store::open(&abs_path)
     } else {
         Store::open_readonly(&abs_path)
@@ -155,10 +160,40 @@ pub fn open_file(
     })
 }
 
+/// Whether opening the backup may build its tables: a write route always
+/// may, and a Read route may only for a person with Write access opening a
+/// brand-new (zero-byte) file. Every other read stays on a read-only
+/// connection, so a long list never writes under a Read cap.
+fn opens_writable(cap: Caps, can_edit: bool, empty: bool) -> bool {
+    cap & CAP_EDIT == CAP_EDIT || (empty && can_edit)
+}
+
 /// The email backup's one extension. The kind is whatever the last segment
 /// ends with, so `Family Mail.LunaMailBak` is accepted too.
 fn has_mailbak_extension(path: &str) -> bool {
     Path::new(path)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("lunamailbak"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::access::CAP_VIEW;
+
+    #[test]
+    fn only_a_write_route_or_a_new_file_for_its_editor_opens_writable() {
+        // A write route builds the tables whoever asks (the cap check above
+        // has already refused anyone without Write access).
+        assert!(opens_writable(CAP_EDIT, true, true));
+        assert!(opens_writable(CAP_EDIT, true, false));
+        // The editor opening a brand-new file through a Read route (status)
+        // builds them too, or the wizard never gets a first screen.
+        assert!(opens_writable(CAP_VIEW, true, true));
+        // A Read-only person never writes, new file or not, and an editor
+        // reading a finished backup keeps the read-only connection.
+        assert!(!opens_writable(CAP_VIEW, false, true));
+        assert!(!opens_writable(CAP_VIEW, false, false));
+        assert!(!opens_writable(CAP_VIEW, true, false));
+    }
 }

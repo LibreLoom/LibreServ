@@ -42,6 +42,10 @@ vi.mock("./pages/VerifyEmail.jsx", () => ({
   default: () => <div>Verify email page</div>,
 }));
 
+vi.mock("./pages/ResetPasswordPage.jsx", () => ({
+  default: () => <div>Reset password page</div>,
+}));
+
 vi.mock("./pages/BackupsPage.jsx", () => ({
   default: () => <div>Backups page</div>,
   BackupsTab: () => null,
@@ -114,6 +118,12 @@ describe("App root routing", () => {
     expect(await screen.findByText("Dashboard page")).toBeTruthy();
     expect(screen.getByTestId("location").textContent).toBe("/");
     expect(screen.queryByText("Onboarding page")).toBeNull();
+  });
+
+  it("serves /reset-password to logged-out visitors", async () => {
+    mount("/reset-password");
+    expect(await screen.findByText("Reset password page")).toBeTruthy();
+    expect(screen.getByTestId("location").textContent).toBe("/reset-password");
   });
 
   it("serves /share to logged-out visitors without redirecting to /login", async () => {

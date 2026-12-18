@@ -26,6 +26,14 @@ describe("SettingsContent", () => {
     expect(screen.getByRole("region", { name: "cloud backup" })).toBeTruthy();
   });
 
+  it("puts leading content on the same line as the title", () => {
+    render(<SettingsContent category="security" leading={<button type="button">Back</button>} />);
+    const back = screen.getByRole("button", { name: "Back" });
+    const heading = screen.getByRole("heading", { level: 1, name: "Security" });
+    expect(back).toBeTruthy();
+    expect(back.parentElement?.contains(heading)).toBe(true);
+  });
+
   it("falls back to Appearance for the retired External services id, not a card", () => {
     render(<SettingsContent category="external_services" />);
     expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeTruthy();

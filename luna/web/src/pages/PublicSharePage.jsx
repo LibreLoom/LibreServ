@@ -1,7 +1,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Image as ImageIcon, Lock } from "lucide-react";
+import { Check, Download, Image as ImageIcon, Lock, LockOpen, X } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Page from "@libreloom/ui/components/ui/Page.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -29,6 +29,7 @@ import useMultiSelect, { photoSelectionKey } from "../hooks/useMultiSelect.js";
 import { resetSelectMode, setSelectMode } from "../components/photos/selectModeStore.js";
 import usePageTitle from "../hooks/usePageTitle.js";
 import lazyWithPreload from "../lib/lazyWithPreload.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const FormResponder = lazyWithPreload(() => import("../components/files/forms/FormResponder.jsx"));
 
@@ -57,6 +58,7 @@ function PublicShareSession() {
   const [password, setPassword] = useState("");
   const [needPassword, setNeedPassword] = useState(false);
   const [submittedPassword, setSubmittedPassword] = useState("");
+  const [passwordPrompt, setPasswordPrompt] = useState("");
   const [error, setError] = useState("");
   /** The link's meta payload: { kind, name?, size?, item_count?, caps }. */
   const [meta, setMeta] = useState(null);
@@ -163,6 +165,7 @@ function PublicShareSession() {
     async function load() {
       setLoading(true);
       setError("");
+      setPasswordPrompt("");
       setMeta(null);
       setFormDoc(null);
       try {
@@ -179,7 +182,11 @@ function PublicShareSession() {
         if (res.status === 401) {
           if (alive) {
             setNeedPassword(true);
-            setError(submittedPassword ? "That password is wrong. Try again." : "This link needs its password.");
+            if (submittedPassword) {
+              setError("That password is wrong. Try again.");
+            } else {
+              setPasswordPrompt("This link needs its password.");
+            }
           }
           return;
         }
@@ -391,6 +398,9 @@ function PublicShareSession() {
                       size="sm"
                       onClick={() => (selection.selectMode ? selection.exit() : selection.enter())}
                     >
+                      {selection.selectMode
+                        ? <X size={ICON_SIZE.sm} aria-hidden="true" />
+                        : <Check size={ICON_SIZE.sm} aria-hidden="true" />}
                       {selection.selectMode ? "Cancel" : "Select"}
                     </Button>
                     {selection.selectMode && selection.selectedCount > 0 && (
@@ -489,7 +499,9 @@ function PublicShareSession() {
         titleId="public-share-title"
       >
         <FileOpsDock />
-        {error && <PageNotice variant="error" className="mb-4">{error}</PageNotice>}
+        {(error || (needPassword && passwordPrompt)) && (
+          <PageNotice variant="error" className="mb-4">{error || passwordPrompt}</PageNotice>
+        )}
         {uploadError && !isDropbox && <PageNotice variant="error" className="mb-4">{uploadError}</PageNotice>}
 
         {needPassword && (
@@ -501,6 +513,8 @@ function PublicShareSession() {
               className="mt-4 space-y-3"
               onSubmit={(e) => {
                 e.preventDefault();
+                setError("");
+                setPasswordPrompt("");
                 setSubmittedPassword(password);
                 setPasswordRetry((n) => n + 1);
               }}
@@ -512,11 +526,14 @@ function PublicShareSession() {
                   placeholder="Password for this link"
                   aria-label="Password for this link"
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    setError("");
+                  }}
                   autoComplete="off"
                 />
               </ShakeTarget>
-              <Button type="submit" variant="primary" fullWidth>Open</Button>
+              <Button type="submit" variant="primary" fullWidth><LockOpen size={ICON_SIZE.sm} aria-hidden="true" /> Open</Button>
             </form>
           </Card>
         )}

@@ -215,7 +215,7 @@ PlanCard.propTypes = {
 };
 
 // ─── SubdomainPicker — free subdomain with live preview + availability ─────
-function SubdomainPicker({ subdomainName, setSubdomainName, subAvailability, setSubAvailability, suffix, onContinue, error = "" }) {
+function SubdomainPicker({ subdomainName, setSubdomainName, subAvailability, setSubAvailability, suffix, onContinue }) {
   const debounceRef = useRef(null);
   const [checkingSub, setCheckingSub] = useState(false);
   const fullAddress = subdomainName ? `${subdomainName}.${suffix}` : "";
@@ -246,7 +246,7 @@ function SubdomainPicker({ subdomainName, setSubdomainName, subAvailability, set
 
   return (
     <form onSubmit={(e) => { e.preventDefault(); if (valid) onContinue(); }} className="space-y-4 text-left">
-      <ShakeTarget shake={error}>
+      <ShakeTarget shake={subAvailability === false ? "taken" : null}>
         <Field label="Subdomain name" htmlFor="onb-subdomain">
         <div className="relative">
           <Input
@@ -315,12 +315,10 @@ SubdomainPicker.propTypes = {
   setSubAvailability: PropTypes.func.isRequired,
   suffix: PropTypes.string.isRequired,
   onContinue: PropTypes.func.isRequired,
-  error: PropTypes.string,
 };
 
 SubdomainPicker.defaultProps = {
   subAvailability: null,
-  error: "",
 };
 
 // ─── CustomDomainSection — progressive disclosure for BYO domain ────────────
@@ -830,10 +828,12 @@ export default function Onboarding() {
   const isLastAuthSubStep = authSubStep === authFields.length - 1;
 
   const goSubNext = () => {
+    clearError();
     setAuthSubDir("right");
     setAuthSubStep((s) => Math.min(s + 1, authFields.length - 1));
   };
   const goSubPrev = () => {
+    clearError();
     setAuthSubDir("left");
     setAuthSubStep((s) => Math.max(s - 1, 0));
   };
@@ -1103,7 +1103,6 @@ export default function Onboarding() {
           subAvailability={subAvailability}
           setSubAvailability={setSubAvailability}
           suffix={domainSuffix}
-          error={error}
           onContinue={() => { if (subdomainName.trim() && subAvailability !== false) goNext(); }}
         />
       </div>
@@ -1161,7 +1160,6 @@ export default function Onboarding() {
           subAvailability={subAvailability}
           setSubAvailability={setSubAvailability}
           suffix={domainSuffix}
-          error={error}
           onContinue={() => { if (subdomainName.trim() && subAvailability !== false) goNext(); }}
         />
       </div>

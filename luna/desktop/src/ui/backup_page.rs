@@ -19,6 +19,10 @@ use super::toast_error;
 /// The drive check asks Luna over HTTP, so it runs at most this often.
 const DRIVE_CHECK_EVERY: Duration = Duration::from_secs(30);
 
+/// A first copy this big (or this many files) gets a warning first.
+const LARGE_UPLOAD_BYTES: u64 = 100_000_000_000;
+const LARGE_UPLOAD_FILES: u64 = 100_000;
+
 pub struct BackupPage {
     root: gtk::Widget,
 }
@@ -417,6 +421,163 @@ fn redraw_sources(
     list.append(add_row);
 }
 
+/// Measure the chosen folders, warn when they are large, then save.
+fn check_size_then_save(
+    state: Arc<AppState>,
+    toast: Rc<adw::ToastOverlay>,
+    refresh: Rc<dyn Fn()>,
+    dialog: adw::Dialog,
+    save: gtk::Button,
+    draft: BackupJob,
+) {
+    let label = save
+        .label()
+        .map(|l| l.to_string())
+        .unwrap_or_else(|| "Save".into());
+    save.set_sensitive(false);
+    save.set_label("Checking…");
+    let sources = draft.sources.clone();
+    spawn_blocking(
+        move || luna_desktop::backup::estimate_sources(&sources),
+        move |estimate| {
+            if !dialog.is_visible() {
+                return;
+            }
+            let large =
+                estimate.bytes >= LARGE_UPLOAD_BYTES || estimate.files >= LARGE_UPLOAD_FILES;
+            if !large {
+                save_and_start(state, toast, refresh, dialog, save, label, draft);
+                return;
+            }
+            save.set_sensitive(true);
+            save.set_label(&label);
+            let on_start = {
+                let state = state.clone();
+                let toast = toast.clone();
+                let refresh = refresh.clone();
+                let dialog = dialog.clone();
+                let save = save.clone();
+                let label = label.clone();
+                let draft = draft.clone();
+                move || {
+                    save.set_sensitive(false);
+                    save.set_label("Checking…");
+                    save_and_start(
+                        state.clone(),
+                        toast.clone(),
+                        refresh.clone(),
+                        dialog.clone(),
+                        save.clone(),
+                        label.clone(),
+                        draft.clone(),
+                    );
+                }
+            };
+            confirm_large_upload(&dialog, estimate, on_start);
+        },
+    );
+}
+
+fn save_and_start(
+    state: Arc<AppState>,
+    toast: Rc<adw::ToastOverlay>,
+    refresh: Rc<dyn Fn()>,
+    dialog: adw::Dialog,
+    save: gtk::Button,
+    label: String,
+    draft: BackupJob,
+) {
+    spawn_blocking(
+        move || {
+            let saved = luna_desktop::save_backup_job(&state, draft)?;
+            luna_desktop::start_backup_job(&state, &saved.id)?;
+            Ok::<_, String>(saved)
+        },
+        move |r| match r {
+            Ok(_) => {
+                dialog.close();
+                refresh();
+            }
+            Err(e) => {
+                save.set_sensitive(true);
+                save.set_label(&label);
+                toast_error(&toast, e);
+            }
+        },
+    );
+}
+
+fn confirm_large_upload(
+    parent: &adw::Dialog,
+    estimate: luna_desktop::backup::SourceEstimate,
+    on_start: impl Fn() + 'static,
+) {
+    let dialog = adw::AlertDialog::new(
+        Some("This upload is large"),
+        Some(&large_upload_body(estimate)),
+    );
+    dialog.add_responses(&[("cancel", "Cancel"), ("start", "Start upload")]);
+    dialog.set_response_appearance("start", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog.connect_response(None, move |_, response| {
+        if response == "start" {
+            on_start();
+        }
+    });
+    dialog.present(Some(parent));
+}
+
+fn large_upload_body(estimate: luna_desktop::backup::SourceEstimate) -> String {
+    let files = if estimate.files == 1 {
+        "1 file".to_string()
+    } else {
+        format!("{} files", format_count(estimate.files))
+    };
+    if estimate.bytes >= LARGE_UPLOAD_BYTES {
+        format!(
+            "The chosen folders hold {} in {files}. Copying all of it can take hours and needs that much space on Luna.",
+            format_size(estimate.bytes)
+        )
+    } else {
+        format!(
+            "The chosen folders hold {files} ({}). Copying all of them can take hours.",
+            format_size(estimate.bytes)
+        )
+    }
+}
+
+/// Decimal sizes, the same units the Luna web UI uses.
+fn format_size(bytes: u64) -> String {
+    if bytes < 1000 {
+        return format!("{bytes} B");
+    }
+    let units = ["KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64 / 1000.0;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < units.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if value < 10.0 {
+        format!("{value:.1} {}", units[unit])
+    } else {
+        format!("{value:.0} {}", units[unit])
+    }
+}
+
+fn format_count(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn open_editor(
     parent: &impl IsA<gtk::Widget>,
     state: Arc<AppState>,
@@ -435,6 +596,7 @@ fn open_editor(
     );
     let toast = form.toast.clone();
     let dialog = form.dialog.clone();
+    let save_button = form.save.clone();
 
     let drive_id = Rc::new(RefCell::new(job.drive_id.clone()));
     let remote_path = Rc::new(RefCell::new(job.remote_path.clone()));
@@ -524,6 +686,7 @@ fn open_editor(
         let toast = toast.clone();
         let refresh = refresh.clone();
         let dialog = dialog.clone();
+        let save = save_button.clone();
         let name = name.clone();
         let sources = sources.clone();
         let drive_id = drive_id.clone();
@@ -537,25 +700,13 @@ fn open_editor(
                 remote_path: remote_path.borrow().clone(),
                 running: true,
             };
-            let state = state.clone();
-            spawn_blocking(
-                move || {
-                    let saved = luna_desktop::save_backup_job(&state, draft)?;
-                    luna_desktop::start_backup_job(&state, &saved.id)?;
-                    Ok::<_, String>(saved)
-                },
-                {
-                    let toast = toast.clone();
-                    let refresh = refresh.clone();
-                    let dialog = dialog.clone();
-                    move |r| match r {
-                        Ok(_) => {
-                            dialog.close();
-                            refresh();
-                        }
-                        Err(e) => toast_error(&toast, e),
-                    }
-                },
+            check_size_then_save(
+                state.clone(),
+                toast.clone(),
+                refresh.clone(),
+                dialog.clone(),
+                save.clone(),
+                draft,
             );
         }
     });

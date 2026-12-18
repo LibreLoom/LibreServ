@@ -78,6 +78,25 @@ describe("AccountStep", () => {
     await waitFor(() => expect(onValid).toHaveBeenLastCalledWith(true));
   });
 
+  it("shows a loading card for the address while the check is on its way", async () => {
+    /** @type {(value: any) => void} */
+    let finish = () => {};
+    mocks.checkAddress.mockReturnValue(new Promise((resolve) => {
+      finish = resolve;
+    }));
+    renderStep();
+
+    fireEvent.blur(screen.getByLabelText("Email address"));
+
+    expect(await screen.findByText("Checking who hosts this mail")).toBeTruthy();
+    expect(screen.getByText("chenfamily.example")).toBeTruthy();
+
+    finish(answer);
+
+    expect(await screen.findByText("Fastmail found")).toBeTruthy();
+    expect(screen.queryByText("Checking who hosts this mail")).toBeNull();
+  });
+
   it("shows a refused address in plain words", async () => {
     mocks.checkAddress.mockRejectedValue(
       Object.assign(

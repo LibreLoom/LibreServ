@@ -3,7 +3,6 @@ import { Waypoints, Check, AlertTriangle } from "lucide-react";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Toggle from "@libreloom/ui/components/common/Toggle.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import { getConnectWarning } from "./connect-utils.js";
 import { updateConnectService } from "../../lib/connect-api.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -94,15 +93,13 @@ export default function TunnelServiceModal({ open, onClose, onSaved, service, co
             </p>
             <div>
               <label className="block text-xs font-medium mb-1.5 px-4">Tunnel token</label>
-              <ShakeTarget shake={error}>
-                <input
-                  type="password"
-                  value={tunnelToken}
-                  onChange={(e) => setTunnelToken(e.target.value)}
-                  placeholder="Cloudflare Tunnel token"
-                  className="w-full px-4 py-2.5 rounded-pill surface-primary border-2 border-secondary/20 focus:border-accent focus:outline-none motion-safe:transition-colors text-sm"
-                />
-              </ShakeTarget>
+              <input
+                type="password"
+                value={tunnelToken}
+                onChange={(e) => setTunnelToken(e.target.value)}
+                placeholder="Cloudflare Tunnel token"
+                className="w-full px-4 py-2.5 rounded-pill surface-primary border-2 border-secondary/20 focus:border-accent focus:outline-none motion-safe:transition-colors text-sm"
+              />
             </div>
           </div>
         )}

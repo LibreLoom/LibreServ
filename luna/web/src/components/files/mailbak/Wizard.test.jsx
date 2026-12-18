@@ -76,6 +76,22 @@ beforeEach(() => {
 });
 
 describe("Wizard", () => {
+  it("asks for someone with Write access instead of opening the steps", async () => {
+    renderWizard({ canWrite: false });
+
+    expect(screen.getByText("Set up this email backup")).toBeTruthy();
+    expect(screen.getByText("Ask someone with Write access to set this backup up.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+    expect(mocks.checkAddress).not.toHaveBeenCalled();
+  });
+
+  it("fades in as late content instead of snapping on", () => {
+    renderWizard();
+
+    const card = screen.getByText("Which email account?").closest("[data-slot='card']");
+    expect(card).toHaveClass("m-late");
+  });
+
   it("starts on the address step and waits for a provider answer", async () => {
     mocks.checkAddress.mockResolvedValue(CHECK);
     renderWizard();

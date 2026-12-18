@@ -4,8 +4,12 @@ import { Badge } from "../components/ui/badge.jsx";
 import { Button } from "../components/ui/button.jsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card.jsx";
 import { Input } from "../components/ui/input.jsx";
+import ConfirmDialog from "../components/ui/confirm-dialog.jsx";
 import ShakeTarget from "../components/ui/shake-target.jsx";
+import { InlineError } from "../components/ui/inline-error.jsx";
+import { InlineNotice } from "../components/ui/inline-notice.jsx";
 import { Label } from "../components/ui/label.jsx";
+import { PageHeader } from "../components/ui/page-header.jsx";
 import { adminApi, useAdminAuth } from "../context/AdminAuthContext.jsx";
 import usePasswordBreachCheck from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
 import { checkPasswordBreach } from "../lib/passwordCheck.js";
@@ -16,13 +20,16 @@ export default function AdminSecurityPage() {
   const [secret, setSecret] = useState(null);
   const [verifyCode, setVerifyCode] = useState("");
   const [message, setMessage] = useState("");
+  const [messageTone, setMessageTone] = useState(/** @type {"success" | "error"} */ ("success"));
   const [pwd, setPwd] = useState({ current: "", next: "", confirm: "" });
   const [pwdError, setPwdError] = useState("");
+  const [pwdMismatch, setPwdMismatch] = useState("");
   const [pwdSuccess, setPwdSuccess] = useState("");
   const [admins, setAdmins] = useState([]);
   const [adminsError, setAdminsError] = useState("");
   const [adminFormError, setAdminFormError] = useState("");
   const [showAdminForm, setShowAdminForm] = useState(false);
+  const [confirmAdmin, setConfirmAdmin] = useState(null);
   const [newAdmin, setNewAdmin] = useState({ email: "", password: "", name: "" });
   const [busy, setBusy] = useState("");
   // Asked when a new password is first entered (leaving the field), not after Update/Create.
@@ -47,6 +54,7 @@ export default function AdminSecurityPage() {
       const data = await adminApi("/admin/2fa/setup", { method: "POST", body: "{}" });
       setSecret(data);
     } catch (err) {
+      setMessageTone("error");
       setMessage(err.message);
     } finally {
       setBusy("");
@@ -63,9 +71,11 @@ export default function AdminSecurityPage() {
       });
       setSecret(null);
       setVerifyCode("");
+      setMessageTone("success");
       setMessage("Two-factor authentication is on.");
       updateAccount({ has_2fa: true });
     } catch (err) {
+      setMessageTone("error");
       setMessage(err.message);
     } finally {
       setBusy("");
@@ -77,9 +87,10 @@ export default function AdminSecurityPage() {
 
   const changePassword = async () => {
     setPwdError("");
+    setPwdMismatch("");
     setPwdSuccess("");
     if (pwd.next !== pwd.confirm) {
-      setPwdError("New passwords do not match.");
+      setPwdMismatch("New passwords do not match.");
       return;
     }
     setBusy("password");
@@ -124,8 +135,11 @@ export default function AdminSecurityPage() {
     }
   };
 
-  const deactivateAdmin = async (id) => {
-    if (!window.confirm("Deactivate this admin account?")) return;
+  const requestDeactivate = (admin) => setConfirmAdmin(admin);
+
+  const runDeactivate = async () => {
+    if (!confirmAdmin) return;
+    const id = confirmAdmin.id;
     setBusy(`del-${id}`);
     setAdminsError("");
     try {
@@ -135,17 +149,18 @@ export default function AdminSecurityPage() {
       setAdminsError(err.message);
     } finally {
       setBusy("");
+      setConfirmAdmin(null);
     }
   };
 
   return (
     <AdminLayout>
-      <h2 className="font-mono text-2xl mb-6">Security</h2>
+      <PageHeader title="Security" />
 
       <Card className="mb-6">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            <Shield className="h-4 w-4" /> Account
+            <Shield className="h-4 w-4" aria-hidden="true" /> Account
           </CardTitle>
         </CardHeader>
         <CardContent>
@@ -154,7 +169,7 @@ export default function AdminSecurityPage() {
               <dt className="text-muted-foreground">Email</dt>
               <dd className="font-mono">{account?.email || "Unknown"}</dd>
             </div>
-            <div className="flex justify-between items-center gap-4">
+            <div className="flex items-center justify-between gap-4">
               <dt className="text-muted-foreground">Two-factor authentication</dt>
               <dd>
                 {account?.has_2fa ? (
@@ -171,68 +186,69 @@ export default function AdminSecurityPage() {
       <Card className="mb-6">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            <KeyRound className="h-4 w-4" /> Change password
+            <KeyRound className="h-4 w-4" aria-hidden="true" /> Change password
           </CardTitle>
           <CardDescription>Use at least 12 characters with a letter and a number.</CardDescription>
         </CardHeader>
         <CardContent>
-         {/* A real form, so ShakeTarget shakes again when the same mistake is submitted twice. */}
-         <form
-          className="space-y-3 max-w-md"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (busy === "password") return;
-            changePassword();
-          }}
-         >
-          <div>
-            <Label htmlFor="current-password">Current password</Label>
-            <ShakeTarget shake={pwdError}>
+          {/* A real form, so ShakeTarget shakes again when the same mistake is submitted twice. */}
+          <form
+            className="max-w-md space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (busy === "password") return;
+              changePassword();
+            }}
+          >
+            <div>
+              <Label htmlFor="current-password">Current password</Label>
               <Input
                 id="current-password"
                 type="password"
                 placeholder="Enter current password"
+                autoComplete="current-password"
                 value={pwd.current}
                 onChange={(e) => setPwd({ ...pwd, current: e.target.value })}
               />
-            </ShakeTarget>
-          </div>
-          <div>
-            <Label htmlFor="new-password">New password</Label>
-            <ShakeTarget shake={pwdError || pwdBreachMessage}>
-              <Input
-                id="new-password"
-                type="password"
-                placeholder="At least 12 characters"
-                value={pwd.next}
-                onChange={(e) => setPwd({ ...pwd, next: e.target.value })}
-                onBlur={() => pwdBreach.run(pwd.next)}
-              />
-            </ShakeTarget>
-            {pwdBreachMessage && <p className="mt-1 text-sm text-error">{pwdBreachMessage}</p>}
-          </div>
-          <div>
-            <Label htmlFor="confirm-password">Confirm new password</Label>
-            <ShakeTarget shake={pwdError}>
-              <Input
-                id="confirm-password"
-                type="password"
-                placeholder="Re-enter the new password"
-                value={pwd.confirm}
-                onChange={(e) => setPwd({ ...pwd, confirm: e.target.value })}
-              />
-            </ShakeTarget>
-          </div>
-          {pwdError && <p className="text-sm text-error">{pwdError}</p>}
-          {pwdSuccess && <p className="text-sm text-success">{pwdSuccess}</p>}
-          <Button type="submit" loading={busy === "password"}>
-            Update password
-          </Button>
-         </form>
+            </div>
+            <div>
+              <Label htmlFor="new-password">New password</Label>
+              <ShakeTarget shake={pwdMismatch || pwdBreachMessage}>
+                <Input
+                  id="new-password"
+                  type="password"
+                  placeholder="At least 12 characters"
+                  autoComplete="new-password"
+                  value={pwd.next}
+                  onChange={(e) => setPwd({ ...pwd, next: e.target.value })}
+                  onBlur={() => pwdBreach.run(pwd.next)}
+                />
+              </ShakeTarget>
+              {pwdBreachMessage ? <InlineError className="mt-2">{pwdBreachMessage}</InlineError> : null}
+            </div>
+            <div>
+              <Label htmlFor="confirm-password">Confirm new password</Label>
+              <ShakeTarget shake={pwdMismatch}>
+                <Input
+                  id="confirm-password"
+                  type="password"
+                  placeholder="Re-enter the new password"
+                  autoComplete="new-password"
+                  value={pwd.confirm}
+                  onChange={(e) => setPwd({ ...pwd, confirm: e.target.value })}
+                />
+              </ShakeTarget>
+            </div>
+            {pwdMismatch || pwdError ? <InlineError>{pwdMismatch || pwdError}</InlineError> : null}
+            {pwdSuccess ? <InlineNotice tone="success">{pwdSuccess}</InlineNotice> : null}
+            <Button type="submit" loading={busy === "password"}>
+              Update password
+            </Button>
+          </form>
         </CardContent>
       </Card>
 
-      {!account?.has_2fa && (
+      {!account?.has_2fa ? (
         <Card className="mb-6">
           <CardHeader>
             <CardTitle>Enable two-factor authentication</CardTitle>
@@ -240,7 +256,7 @@ export default function AdminSecurityPage() {
               Add a code from an authenticator app when you sign in. Keep the secret private.
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-3">
+          <CardContent className="space-y-4">
             {!secret ? (
               <Button loading={busy === "2fa-setup"} onClick={setup2FA}>
                 Create authenticator secret
@@ -250,7 +266,7 @@ export default function AdminSecurityPage() {
                 <p className="text-sm text-muted-foreground">
                   Add this secret in your authenticator app, then enter the 6-digit code.
                 </p>
-                <p className="font-mono text-sm break-all rounded-large-element border border-border bg-background px-4 py-3">
+                <p className="break-all rounded-large-element border border-border bg-muted px-4 py-3 font-mono text-sm">
                   {secret.secret}
                 </p>
                 <div className="max-w-xs">
@@ -261,6 +277,8 @@ export default function AdminSecurityPage() {
                       value={verifyCode}
                       onChange={(e) => setVerifyCode(e.target.value)}
                       maxLength={6}
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
                       placeholder="000000"
                     />
                   </ShakeTarget>
@@ -270,32 +288,40 @@ export default function AdminSecurityPage() {
                 </Button>
               </>
             )}
-            {message && <p className="text-sm text-muted-foreground">{message}</p>}
+            {message && messageTone === "error" ? (
+              <InlineError>{message}</InlineError>
+            ) : message ? (
+              <InlineNotice tone="success">{message}</InlineNotice>
+            ) : null}
           </CardContent>
         </Card>
-      )}
+      ) : null}
 
-      {account?.has_2fa && message && (
-        <p className="mb-6 text-sm text-success">{message}</p>
-      )}
+      {account?.has_2fa && message ? (
+        messageTone === "error" ? (
+          <InlineError className="mb-6">{message}</InlineError>
+        ) : (
+          <InlineNotice tone="success" className="mb-6">{message}</InlineNotice>
+        )
+      ) : null}
 
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            <Users className="h-4 w-4" /> Admin accounts
+            <Users className="h-4 w-4" aria-hidden="true" /> Admin accounts
           </CardTitle>
           <CardDescription>People who can create device tokens and manage this Luna Connect site.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          {adminsError && <p className="text-sm text-error">{adminsError}</p>}
+          {adminsError ? <InlineError>{adminsError}</InlineError> : null}
           <ul className="space-y-2">
             {admins.map((a) => (
               <li
                 key={a.id}
-                className="rounded-large-element border border-border px-4 py-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
+                className="flex flex-col gap-2 rounded-large-element border border-border px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
               >
-                <div>
-                  <p className="font-mono text-sm">{a.email}</p>
+                <div className="min-w-0">
+                  <p className="break-all font-mono text-sm">{a.email}</p>
                   <p className="text-xs text-muted-foreground">{a.name || "No name"}</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -305,17 +331,17 @@ export default function AdminSecurityPage() {
                   ) : (
                     <Badge variant="destructive">Disabled</Badge>
                   )}
-                  {a.is_active && a.id !== account?.id && (
+                  {a.is_active && a.id !== account?.id ? (
                     <Button
                       variant="ghost"
                       size="sm"
                       loading={busy === `del-${a.id}`}
-                      onClick={() => deactivateAdmin(a.id)}
+                      onClick={() => requestDeactivate(a)}
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
                       Deactivate
                     </Button>
-                  )}
+                  ) : null}
                 </div>
               </li>
             ))}
@@ -323,49 +349,45 @@ export default function AdminSecurityPage() {
 
           {!showAdminForm ? (
             <Button variant="secondary" onClick={() => setShowAdminForm(true)}>
-              <Plus className="h-4 w-4" />
+              <Plus className="h-4 w-4" aria-hidden="true" />
               Add admin
             </Button>
           ) : (
-            <div className="space-y-3 max-w-md rounded-large-element border border-border p-4">
+            <div className="max-w-md space-y-3 rounded-large-element border border-border bg-muted p-4">
               <div>
                 <Label htmlFor="admin-name">Name</Label>
-                <ShakeTarget shake={adminFormError}>
-                  <Input
-                    id="admin-name"
-                    placeholder="Their name"
-                    value={newAdmin.name}
-                    onChange={(e) => setNewAdmin({ ...newAdmin, name: e.target.value })}
-                  />
-                </ShakeTarget>
+                <Input
+                  id="admin-name"
+                  placeholder="Their name"
+                  value={newAdmin.name}
+                  onChange={(e) => setNewAdmin({ ...newAdmin, name: e.target.value })}
+                />
               </div>
               <div>
                 <Label htmlFor="admin-email">Email</Label>
-                <ShakeTarget shake={adminFormError}>
-                  <Input
-                    id="admin-email"
-                    type="email"
-                    placeholder="admin@example.com"
-                    value={newAdmin.email}
-                    onChange={(e) => setNewAdmin({ ...newAdmin, email: e.target.value })}
-                  />
-                </ShakeTarget>
+                <Input
+                  id="admin-email"
+                  type="email"
+                  placeholder="admin@example.com"
+                  autoComplete="email"
+                  value={newAdmin.email}
+                  onChange={(e) => setNewAdmin({ ...newAdmin, email: e.target.value })}
+                />
               </div>
               <div>
                 <Label htmlFor="admin-password">Password</Label>
-                <ShakeTarget shake={adminFormError}>
-                  <Input
-                    id="admin-password"
-                    type="password"
-                    value={newAdmin.password}
-                    onChange={(e) => setNewAdmin({ ...newAdmin, password: e.target.value })}
-                    onBlur={() => adminBreach.run(newAdmin.password)}
-                    placeholder="At least 12 characters"
-                  />
-                </ShakeTarget>
-                {adminBreachMessage && <p className="mt-1 text-sm text-error">{adminBreachMessage}</p>}
+                <Input
+                  id="admin-password"
+                  type="password"
+                  autoComplete="new-password"
+                  value={newAdmin.password}
+                  onChange={(e) => setNewAdmin({ ...newAdmin, password: e.target.value })}
+                  onBlur={() => adminBreach.run(newAdmin.password)}
+                  placeholder="At least 12 characters"
+                />
+                {adminBreachMessage ? <InlineError className="mt-2">{adminBreachMessage}</InlineError> : null}
               </div>
-              {adminFormError && <p className="text-sm text-error">{adminFormError}</p>}
+              {adminFormError ? <InlineError>{adminFormError}</InlineError> : null}
               <div className="flex gap-2">
                 <Button loading={busy === "create-admin"} onClick={createAdmin}>
                   Create
@@ -378,6 +400,17 @@ export default function AdminSecurityPage() {
           )}
         </CardContent>
       </Card>
+
+      <ConfirmDialog
+        open={Boolean(confirmAdmin)}
+        title={`Deactivate ${confirmAdmin?.email || "admin"}`}
+        description="They lose access to this site right away."
+        confirmLabel="Deactivate"
+        variant="danger"
+        loading={Boolean(confirmAdmin && busy === `del-${confirmAdmin.id}`)}
+        onCancel={() => setConfirmAdmin(null)}
+        onConfirm={runDeactivate}
+      />
     </AdminLayout>
   );
 }

@@ -11,6 +11,7 @@ import androidx.core.view.GravityCompat
 import androidx.drawerlayout.widget.DrawerLayout
 import androidx.fragment.app.Fragment
 import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.button.MaterialButton
 import kotlin.concurrent.thread
 
 class ShellActivity : AppCompatActivity() {
@@ -25,7 +26,6 @@ class ShellActivity : AppCompatActivity() {
     private val requestMedia = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
 
     private var currentPage = PAGE_MEDIA
-    private var pendingPage: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,13 +56,7 @@ class ShellActivity : AppCompatActivity() {
         navMedia.setOnClickListener { requestPage(PAGE_MEDIA) }
         navContacts.setOnClickListener { requestPage(PAGE_CONTACTS) }
         navSettings.setOnClickListener { requestPage(PAGE_SETTINGS) }
-        findViewById<TextView>(R.id.signOutButton).setOnClickListener { signOut() }
-
-        drawer.addDrawerListener(object : DrawerLayout.SimpleDrawerListener() {
-            override fun onDrawerClosed(drawerView: android.view.View) {
-                applyPendingPage()
-            }
-        })
+        findViewById<MaterialButton>(R.id.signOutButton).setOnClickListener { signOut() }
 
         val requested = intent.getStringExtra(EXTRA_PAGE)
         currentPage = savedInstanceState?.getString(STATE_PAGE)?.takeIf { it in PAGES }
@@ -139,30 +133,17 @@ class ShellActivity : AppCompatActivity() {
     }
 
     private fun requestPage(page: String) {
-        if (page == currentPage) {
-            if (drawer.isDrawerOpen(GravityCompat.START)) {
-                drawer.closeDrawer(GravityCompat.START)
-            }
-            return
+        // Switch right away so the tap feels responsive. Closing the drawer
+        // afterwards still animates it shut over the new page.
+        if (page != currentPage) {
+            currentPage = page
+            showPage(page)
+            highlight(page)
+            toolbar.title = titleFor(page)
         }
-        pendingPage = page
         if (drawer.isDrawerOpen(GravityCompat.START)) {
-            // Switch pages once the drawer has finished closing (onDrawerClosed),
-            // so building the next page doesn't stutter the animation.
             drawer.closeDrawer(GravityCompat.START)
-        } else {
-            applyPendingPage()
         }
-    }
-
-    private fun applyPendingPage() {
-        val page = pendingPage ?: return
-        pendingPage = null
-        if (page == currentPage) return
-        currentPage = page
-        showPage(page)
-        highlight(page)
-        toolbar.title = titleFor(page)
     }
 
     private fun showPage(page: String) {

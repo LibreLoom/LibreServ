@@ -123,8 +123,11 @@ impl<T: Transport> Client<T> {
     ///
     /// A `NO` becomes [`MailbakError::SignInRefused`]; the setup route turns
     /// that into the provider's own sentence with
-    /// [`MailbakError::sign_in_refused`]. Both arguments travel as literals,
-    /// so any character is safe.
+    /// [`MailbakError::sign_in_refused`]. A refusal the server describes as its
+    /// own temporary trouble (too many attempts or connections, a temporary
+    /// failure) becomes [`MailbakError::ServerBusy`] instead, so the run is
+    /// retried and the person is not asked for a password that is still good.
+    /// Both arguments travel as literals, so any character is safe.
     pub fn login(&mut self, user: &str, password: &str) -> Result<(), MailbakError> {
         let reply = self.command_parts(&[
             Part::Text("LOGIN "),
@@ -136,7 +139,11 @@ impl<T: Transport> Client<T> {
             Ok(())
         } else if reply.status == Status::No {
             debug!(text = %reply.text, "IMAP LOGIN was refused");
-            Err(MailbakError::SignInRefused)
+            if refusal_is_temporary(&reply.text) {
+                Err(MailbakError::ServerBusy)
+            } else {
+                Err(MailbakError::SignInRefused)
+            }
         } else {
             Err(protocol("LOGIN", &reply))
         }
@@ -147,7 +154,9 @@ impl<T: Transport> Client<T> {
     /// `sasl` is the `user=<address>` plus `auth=Bearer <token>` payload built
     /// by the Microsoft sign-in module; it is base64-encoded here. A `NO`
     /// becomes [`MailbakError::TokenExpired`] because a refusal at this point
-    /// means the token was revoked or ran out.
+    /// means the token was revoked or ran out, unless the server says the
+    /// refusal is temporary; then the run is retried instead of asking for a
+    /// new code.
     pub fn authenticate_xoauth2(&mut self, sasl: &str) -> Result<(), MailbakError> {
         let encoded = STANDARD.encode(sasl.as_bytes()).into_bytes();
         let reply = self.command_with_continuation("AUTHENTICATE XOAUTH2", Some(encoded))?;
@@ -155,7 +164,11 @@ impl<T: Transport> Client<T> {
             Ok(())
         } else if reply.status == Status::No {
             debug!(text = %reply.text, "IMAP XOAUTH2 was refused");
-            Err(MailbakError::TokenExpired)
+            if refusal_is_temporary(&reply.text) {
+                Err(MailbakError::ServerBusy)
+            } else {
+                Err(MailbakError::TokenExpired)
+            }
         } else {
             Err(protocol("AUTHENTICATE XOAUTH2", &reply))
         }
@@ -624,6 +637,34 @@ fn protocol(what: &str, reply: &Reply) -> MailbakError {
     ))
 }
 
+/// Whether a sign-in refusal is the server's own temporary trouble rather than
+/// a decision about the password.
+///
+/// Gmail answers `[LIMIT]` or `[UNAVAILABLE]` when it has had too many login
+/// attempts or simultaneous connections, and Gmail (with some other providers)
+/// describes that same condition as `[AUTHENTICATIONFAILED] Too many
+/// simultaneous connections` or `[ALERT] Too many simultaneous connections`.
+/// `[SERVERBUG]` is the server admitting a failure of its own. None of those
+/// means the password is wrong, so the run must retry rather than park the
+/// backup on the sign-in card until someone types the password again.
+fn refusal_is_temporary(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    const MARKERS: &[&str] = &[
+        "[limit]",
+        "[unavailable]",
+        "[serverbug]",
+        "too many",
+        "connection limit",
+        "temporar",
+        "try again",
+        "rate limit",
+        "throttl",
+        "overload",
+        "busy",
+    ];
+    MARKERS.iter().any(|marker| text.contains(marker))
+}
+
 fn unreachable(host: &str, err: &std::io::Error) -> MailbakError {
     debug!(host = %host, error = %err, "IMAP connection failed");
     MailbakError::CannotReachServer {
@@ -1009,6 +1050,68 @@ mod tests {
     }
 
     #[test]
+    fn a_rate_limited_login_is_retried_not_called_a_bad_password() {
+        let server = FakeServer::start(|socket| {
+            reply(socket, "* OK ready\r\n");
+            assert_eq!(read_command(socket), "a1 LOGIN alice secret");
+            reply(
+                socket,
+                "a1 NO [LIMIT] Too many login attempts, please try again later.\r\n",
+            );
+        });
+
+        let mut client = server.client();
+        assert_eq!(
+            client.login("alice", "secret"),
+            Err(MailbakError::ServerBusy)
+        );
+    }
+
+    #[test]
+    fn gmail_connection_limits_beat_its_auth_failed_code() {
+        let server = FakeServer::start(|socket| {
+            reply(socket, "* OK ready\r\n");
+            assert_eq!(read_command(socket), "a1 LOGIN alice secret");
+            reply(
+                socket,
+                "a1 NO [AUTHENTICATIONFAILED] Too many simultaneous connections. (Failure)\r\n",
+            );
+        });
+
+        let mut client = server.client();
+        assert_eq!(
+            client.login("alice", "secret"),
+            Err(MailbakError::ServerBusy)
+        );
+    }
+
+    #[test]
+    fn a_temporary_refusal_is_recognised_from_the_server_text() {
+        for text in [
+            "NO [LIMIT] Too many login attempts, please try again later.",
+            "NO [UNAVAILABLE] Temporary authentication failure.",
+            "NO [SERVERBUG] Internal server error.",
+            "NO [ALERT] Too many simultaneous connections. (Failure)",
+            "NO Too many failed logins; server busy.",
+        ] {
+            assert!(refusal_is_temporary(text), "not temporary: {text}");
+        }
+    }
+
+    #[test]
+    fn a_password_decision_is_not_a_temporary_refusal() {
+        for text in [
+            "NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)",
+            "NO [ALERT] Application-specific password required",
+            "NO [ALERT] Please log in via your web browser",
+            "NO [AUTHORIZATIONFAILED] The account is not permitted",
+            "NO AUTHENTICATE failed",
+        ] {
+            assert!(!refusal_is_temporary(text), "called temporary: {text}");
+        }
+    }
+
+    #[test]
     fn a_refused_microsoft_token_is_an_expired_token() {
         let sasl = "user=maria@chenfamily.example\x01auth=Bearer token\x01\x01";
 
@@ -1032,6 +1135,28 @@ mod tests {
         assert_eq!(
             client.authenticate_xoauth2(sasl),
             Err(MailbakError::TokenExpired)
+        );
+    }
+
+    #[test]
+    fn a_temporary_refusal_of_a_microsoft_token_is_retried() {
+        let sasl = "user=maria@chenfamily.example\x01auth=Bearer token\x01\x01";
+
+        let server = FakeServer::start(move |socket| {
+            reply(socket, "* OK ready\r\n");
+            assert_eq!(read_command(socket), "a1 AUTHENTICATE XOAUTH2");
+            reply(socket, "+ \r\n");
+            let _ = read_line(socket);
+            reply(
+                socket,
+                "a1 NO [UNAVAILABLE] Temporary authentication failure.\r\n",
+            );
+        });
+
+        let mut client = server.client();
+        assert_eq!(
+            client.authenticate_xoauth2(sasl),
+            Err(MailbakError::ServerBusy)
         );
     }
 

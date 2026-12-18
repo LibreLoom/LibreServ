@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   backupHeadline,
   backupStatus,
+  backupWaitingReason,
   buildBackupRows,
   connectLinkGone,
   groupByCreator,
@@ -131,6 +132,17 @@ describe("needsALook", () => {
     expect(backupStatus(checkFailed, NOW)).toEqual({ label: "Check failed", variant: "warning" });
   });
 
+  it("says First backup in progress or Backing up whenever a run is in flight", () => {
+    const first = cloud({ state: "ok", running: true, first_done: false, last_ok_at: 0 });
+    expect(backupStatus(first, NOW)).toEqual({ label: "First backup in progress", variant: "default" });
+    expect(lastCopyLine(first, NOW)).toBe("Backing up…");
+    expect(backupHeadline([first])).toBe("First backup in progress");
+
+    const later = cloud({ state: "ok", running: true, first_done: true, last_ok_at: NOW / 1000 - 300 });
+    expect(backupStatus(later, NOW)).toEqual({ label: "Backing up", variant: "default" });
+    expect(lastCopyLine(later, NOW)).toBe("Last backed up 5 min ago.");
+  });
+
   it("flags a cloud row with a check problem", () => {
     expect(needsALook(cloud({ check_problem: "The copy could not be read." }))).toBe(true);
     expect(needsALook(cloud({ check_problem: "The copy could not be read.", status: "stopped" }))).toBe(false);
@@ -239,7 +251,8 @@ describe("privateGroups", () => {
 });
 
 describe("a Luna Connect link this Luna lost", () => {
-  const NOT_SET_UP = "Connect this Luna to Luna Connect in Settings -> About -> Advanced to use cloud backups.";
+  const NOT_SET_UP = "Connect this Luna to Luna Connect to use cloud backups.";
+  const LEGACY_NOT_SET_UP = "Connect this Luna to Luna Connect in Settings -> About -> Advanced to use cloud backups.";
   const linkGone = { managed: true, device_token_set: true, connect_active: false };
 
   it("is only an old link when the device token is still saved and Connect is not active", () => {
@@ -251,12 +264,18 @@ describe("a Luna Connect link this Luna lost", () => {
   });
 
   it("names the website instead of another device token", () => {
-    const waiting = cloud({ state: "waiting", waiting_reason: NOT_SET_UP, last_error: NOT_SET_UP });
+    const waiting = cloud({ state: "waiting", waiting_reason: LEGACY_NOT_SET_UP, last_error: LEGACY_NOT_SET_UP });
     const shown = withConnectLinkReason(waiting, linkGone);
     expect(shown.waiting_reason).toBe(LINK_AGAIN_REASON);
     expect(shown.last_error).toBe(LINK_AGAIN_REASON);
     expect(backupStatus(shown)).toEqual({ label: "Waiting", variant: "warning" });
     expect(withConnectLinkReason(waiting, { ...linkGone, device_token_set: false })).toBe(waiting);
+  });
+
+  it("prints the short reason without the settings path", () => {
+    expect(backupWaitingReason({ kind: "cloud", last_error: LEGACY_NOT_SET_UP })).toBe(NOT_SET_UP);
+    expect(backupWaitingReason({ kind: "cloud", waiting_reason: LEGACY_NOT_SET_UP })).toBe(NOT_SET_UP);
+    expect(NOT_SET_UP).not.toMatch(/Settings ->/);
   });
 
   it("leaves a different wait and a drive backup alone", () => {

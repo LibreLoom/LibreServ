@@ -25,7 +25,7 @@ export default function TokenReveal({ token }) {
   return (
     <div className="space-y-2 rounded-large-element bg-muted border border-border p-4" data-testid="token-reveal">
       <p className="text-sm text-muted-foreground">Device token</p>
-      <p className="font-mono text-xl tracking-widest break-all">{shown}</p>
+      <p className="font-mono text-xl break-all">{shown}</p>
       <p className="text-sm text-muted-foreground">This token is saved. Staff can show it again from the token list with their password.</p>
       <Button type="button" size="sm" variant="outline" onClick={copy}>
         {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}

@@ -58,4 +58,48 @@ describe("Table", () => {
     expect(headers[1]).toHaveClass("px-3", "md:px-1");
     expect(headers[2]).toHaveClass("pl-3", "pr-3", "md:pl-0");
   });
+
+  it("marks a clickable row as a press surface and leaves a plain row unmarked", () => {
+    const { container, rerender } = render(
+      <Table
+        columns={[{ key: "name", label: "Name" }]}
+        data={[{ name: "Ada" }]}
+        rowKey="name"
+        onRowClick={() => {}}
+      />,
+    );
+    expect(container.querySelector("tbody tr")).toHaveAttribute("data-press-surface");
+
+    rerender(
+      <Table
+        columns={[{ key: "name", label: "Name" }]}
+        data={[{ name: "Ada" }]}
+        rowKey="name"
+      />,
+    );
+    expect(container.querySelector("tbody tr")).not.toHaveAttribute("data-press-surface");
+  });
+
+  it("aligns a cell's values the same way as its header label", () => {
+    render(
+      <Table
+        columns={[
+          { key: "name", label: "Name" },
+          { key: "count", label: "Messages", align: "right" },
+          { key: "kind", label: "Kind", align: "center" },
+        ]}
+        data={[{ name: "Ada", count: 3, kind: "Person" }]}
+        rowKey="name"
+      />,
+    );
+
+    const headers = screen.getAllByRole("columnheader");
+    const cells = screen.getAllByRole("cell");
+    expect(headers[1]).toHaveClass("text-right");
+    expect(cells[1]).toHaveClass("text-right");
+    expect(headers[2]).toHaveClass("text-center");
+    expect(cells[2]).toHaveClass("text-center");
+    expect(headers[0]).toHaveClass("text-left");
+    expect(cells[0]).toHaveClass("text-left");
+  });
 });

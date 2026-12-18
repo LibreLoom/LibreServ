@@ -14,11 +14,14 @@ import (
 )
 
 const (
-	pairingLifetime        = 10 * time.Minute
-	pairingAccountFailures = 20
-	pairingIPFailures      = 50
-	pairingIPWindow        = 10 * time.Minute
-	pairingAccountWindow   = time.Hour
+	pairingLifetime          = 10 * time.Minute
+	pairingDeviceFailures    = 5
+	pairingDeviceIPFailures  = 20
+	pairingAccountFailures   = 20
+	pairingIPFailures        = 50
+	pairingFailureWindow     = 10 * time.Minute
+	pairingAccountWindow     = time.Hour
+	pairingPublicIPRecentFor = 10 * time.Minute
 )
 
 const genericPairingError = "That device token is wrong or is no longer pairing. Check it and try again."
@@ -36,7 +39,7 @@ type pairingInput struct {
 
 // decodePairingInput normalizes the token (grouping, case, lookalike letters)
 // and reports whether it has the right shape. A wrong-shaped token still counts
-// as a failed attempt for the caller's account and client IP.
+// as a failed attempt for its token hash, the caller's account, and client IP.
 func decodePairingInput(r *http.Request) (pairingInput, bool) {
 	var req pairingInput
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -44,38 +47,68 @@ func decodePairingInput(r *http.Request) (pairingInput, bool) {
 	}
 	req.DeviceToken = security.NormalizeDeviceToken(req.DeviceToken)
 	if !security.IsDeviceTokenShape(req.DeviceToken) {
-		return pairingInput{}, false
+		return req, false
 	}
 	return req, true
 }
 
-// tokenHash is the lookup and comparison value stored in devices.code_hash.
+// tokenHash is the lookup and comparison value stored in devices.device_token_hash.
 func (p pairingInput) tokenHash() string {
 	return security.HashToken(p.DeviceToken)
 }
 
 // pairingRateContext names the persisted failure buckets one request charges.
-// An invalid token cannot be attributed to a device, so only the account (when
-// known) and the trusted client IP are limited.
+// The submitted token hash gets its own bucket so one stale token polling in a
+// loop cannot exhaust the shared client-IP budget for a whole household. A
+// device polling from the public IP it last paired from gets the relaxed limit.
 type pairingRateContext struct {
-	accountID string
-	ip        string
+	deviceKey      string
+	deviceFailures int
+	accountID      string
+	ip             string
 }
 
-func pairingContextForRequest(db *database.DB, req pairingInput, accountID string, r *http.Request) pairingRateContext {
-	ctx := pairingRateContext{accountID: accountID, ip: ClientIP(r)}
-	if db == nil || ctx.accountID != "" || req.DeviceToken == "" {
+func pairingContextForRequest(db *database.DB, req pairingInput, accountID string, r *http.Request, now int64) pairingRateContext {
+	ctx := pairingRateContext{
+		accountID:      accountID,
+		ip:             ClientIP(r),
+		deviceFailures: pairingDeviceFailures,
+	}
+	if req.DeviceToken != "" {
+		ctx.deviceKey = req.tokenHash()
+	}
+	if db == nil || req.DeviceToken == "" {
 		return ctx
 	}
-	_ = db.QueryRow(`SELECT p.account_id FROM device_pairings p JOIN devices d ON d.id = p.device_id
-WHERE d.code_hash = ?`, req.tokenHash()).Scan(&ctx.accountID)
+	var lastIP string
+	var lastIPAt sql.NullInt64
+	_ = db.QueryRow(`SELECT COALESCE(last_public_ip,''), last_public_ip_at FROM devices WHERE device_token_hash = ?`,
+		req.tokenHash()).Scan(&lastIP, &lastIPAt)
+	if ctx.ip != "" && lastIP != "" && lastIP == ctx.ip && lastIPAt.Valid &&
+		lastIPAt.Int64 > 0 && now-lastIPAt.Int64 <= int64(pairingPublicIPRecentFor/time.Second) {
+		ctx.deviceFailures = pairingDeviceIPFailures
+	}
+	if ctx.accountID == "" {
+		_ = db.QueryRow(`SELECT p.account_id FROM device_pairings p JOIN devices d ON d.id = p.device_id
+WHERE d.device_token_hash = ?`, req.tokenHash()).Scan(&ctx.accountID)
+	}
 	return ctx
 }
 
-// refreshPairingRateContext runs after the device lock, so the account bucket
-// describes the attempt being verified, not a pairing that existed when the
-// request entered.
-func refreshPairingRateContext(tx *database.Tx, deviceID string, rate pairingRateContext) pairingRateContext {
+// refreshPairingRateContext runs after the device lock, so the token limit,
+// account bucket, and trusted-IP relaxation describe the attempt being
+// verified, not a pairing that existed when the request entered.
+func refreshPairingRateContext(tx *database.Tx, deviceID string, rate pairingRateContext, now int64) pairingRateContext {
+	var lastIP string
+	var lastIPAt sql.NullInt64
+	if err := tx.QueryRow(`SELECT COALESCE(last_public_ip,''), last_public_ip_at FROM devices WHERE id = ?`, deviceID).
+		Scan(&lastIP, &lastIPAt); err == nil {
+		rate.deviceFailures = pairingDeviceFailures
+		if rate.ip != "" && lastIP != "" && lastIP == rate.ip && lastIPAt.Valid &&
+			lastIPAt.Int64 > 0 && now-lastIPAt.Int64 <= int64(pairingPublicIPRecentFor/time.Second) {
+			rate.deviceFailures = pairingDeviceIPFailures
+		}
+	}
 	if rate.accountID == "" {
 		_ = tx.QueryRow(`SELECT account_id FROM device_pairings WHERE device_id = ?`, deviceID).Scan(&rate.accountID)
 	}
@@ -89,6 +122,11 @@ type pairingRateLimit struct {
 
 func pairingRateLimits(rate pairingRateContext) map[string]pairingRateLimit {
 	limits := map[string]pairingRateLimit{}
+	if rate.deviceKey != "" {
+		limits["pair-device:"+rate.deviceKey] = pairingRateLimit{
+			max: rate.deviceFailures, window: int64(pairingFailureWindow / time.Second),
+		}
+	}
 	if rate.accountID != "" {
 		limits["pair-account:"+rate.accountID] = pairingRateLimit{
 			max: pairingAccountFailures, window: int64(pairingAccountWindow / time.Second),
@@ -96,7 +134,7 @@ func pairingRateLimits(rate pairingRateContext) map[string]pairingRateLimit {
 	}
 	if rate.ip != "" {
 		limits["pair-ip:"+rate.ip] = pairingRateLimit{
-			max: pairingIPFailures, window: int64(pairingIPWindow / time.Second),
+			max: pairingIPFailures, window: int64(pairingFailureWindow / time.Second),
 		}
 	}
 	return limits
@@ -104,6 +142,9 @@ func pairingRateLimits(rate pairingRateContext) map[string]pairingRateLimit {
 
 func pairingRateKeys(rate pairingRateContext) []string {
 	keys := []string{}
+	if rate.deviceKey != "" {
+		keys = append(keys, "pair-device:"+rate.deviceKey)
+	}
 	if rate.accountID != "" {
 		keys = append(keys, "pair-account:"+rate.accountID)
 	}
@@ -226,7 +267,7 @@ func (h DeviceHandler) StartPair(w http.ResponseWriter, r *http.Request) {
 	}
 	req, valid := decodePairingInput(r)
 	now := time.Now().Unix()
-	rate := pairingContextForRequest(h.DB, req, acct.ID, r)
+	rate := pairingContextForRequest(h.DB, req, acct.ID, r, now)
 	if !valid {
 		allowed, err := recordInvalidPairingAttempt(h.DB, rate, now)
 		if err != nil {
@@ -242,7 +283,7 @@ func (h DeviceHandler) StartPair(w http.ResponseWriter, r *http.Request) {
 	}
 	pairingID, err := startDevicePairing(r.Context(), h.DB, acct.ID, req, rate, now)
 	if errors.Is(err, errPairingAccountFull) {
-		JSONError(w, http.StatusConflict, "This account already has a Luna. Unbind it first to pair a different Luna.")
+		JSONError(w, http.StatusConflict, "This account already has 25 Lunas. Disconnect one first to pair a different Luna.")
 		return
 	}
 	if errors.Is(err, errPairingRateLimited) {
@@ -257,7 +298,18 @@ func (h DeviceHandler) StartPair(w http.ResponseWriter, r *http.Request) {
 		JSONError(w, http.StatusInternalServerError, "Could not start pairing. Try again.")
 		return
 	}
-	JSON(w, http.StatusOK, map[string]any{"pairing_id": pairingID})
+	out := map[string]any{"pairing_id": pairingID}
+	// The web needs the new Luna's entry id right away: billing and setup
+	// progress are entry-scoped, and a fresh add must never fall back to
+	// another Luna's entry.
+	var startedDeviceID string
+	if err := h.DB.QueryRow(`SELECT device_id FROM device_pairings WHERE id = ?`, pairingID).Scan(&startedDeviceID); err == nil {
+		out["device_id"] = startedDeviceID
+		if entryID, err := lunaEntryIDForDeviceTx(h.DB, acct.ID, startedDeviceID); err == nil && entryID != "" {
+			out["entry_id"] = entryID
+		}
+	}
+	JSON(w, http.StatusOK, out)
 }
 
 func startDevicePairing(ctx context.Context, db *database.DB, accountID string, req pairingInput, rate pairingRateContext, now int64) (string, error) {
@@ -265,7 +317,7 @@ func startDevicePairing(ctx context.Context, db *database.DB, accountID string, 
 	// write, makes SQLite fail the lock upgrade under concurrent claims
 	// instead of waiting. The transaction below starts with LockDevice.
 	var deviceID string
-	err := db.QueryRow(`SELECT id FROM devices WHERE code_hash = ?`, req.tokenHash()).Scan(&deviceID)
+	err := db.QueryRow(`SELECT id FROM devices WHERE device_token_hash = ?`, req.tokenHash()).Scan(&deviceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		allowed, err := recordInvalidPairingAttempt(db, rate, now)
 		if err != nil {
@@ -297,7 +349,7 @@ func startDevicePairing(ctx context.Context, db *database.DB, accountID string, 
 		}
 		return "", err
 	}
-	rate = refreshPairingRateContext(tx, deviceID, rate)
+	rate = refreshPairingRateContext(tx, deviceID, rate, now)
 	if err := database.LockStorageAccount(tx, accountID); err != nil {
 		return "", err
 	}
@@ -346,11 +398,11 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state, &currentAccount)
 		return "", errPairingInvalid
 	}
 
-	var other int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM devices WHERE account_id = ? AND id != ?`, accountID, deviceID).Scan(&other); err != nil {
+	other, err := countActiveLunasTx(tx, accountID, deviceID)
+	if err != nil {
 		return "", err
 	}
-	if other >= MaxDevicesPerAccount {
+	if other >= MaxLunasPerAccount {
 		if err := refundPairingRate(tx, rate); err != nil {
 			return "", err
 		}
@@ -369,6 +421,14 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state, &currentAccount)
 			return "", err
 		}
 	}
+	// The entry is created (or resumed) with the pairing attempt, so setup
+	// progress and the active-Luna slot belong to this Luna from the start.
+	// This is the one path that may move a device off its previous account's
+	// entry, under the device lock and after stamping its identities unlinked.
+	entryID, err := ensureLunaEntryForMoveTx(tx, accountID, deviceID, now)
+	if err != nil {
+		return "", err
+	}
 	res, err := tx.Exec(`UPDATE devices SET state = 'pairing', revoked = 0, account_id = ?,
   auth_token_hash = NULL, auth_token_sealed = NULL,
   previous_auth_token_hash = NULL, previous_auth_token_valid_until = NULL,
@@ -385,11 +445,18 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state, &currentAccount)
 	if n != 1 {
 		return "", errPairingInvalid
 	}
+	if _, err := tx.Exec(`UPDATE lunas SET name = '', subdomain = NULL, updated_at = ?
+WHERE id = ?`, now, entryID); err != nil {
+		return "", err
+	}
+	if err := setLunaEntryOnboardingTx(tx, entryID, "", "pair", now); err != nil {
+		return "", err
+	}
 	if _, err := tx.Exec(`DELETE FROM device_pairings WHERE device_id = ?`, deviceID); err != nil {
 		return "", err
 	}
-	_, err = tx.Exec(`INSERT INTO device_pairings (id, device_id, account_id, reopen, created_at, expires_at)
-VALUES (?, ?, ?, 0, ?, ?)`, pairingID, deviceID, accountID, now, now+int64(pairingLifetime/time.Second))
+	_, err = tx.Exec(`INSERT INTO device_pairings (id, device_id, account_id, reopen, entry_id, created_at, expires_at)
+VALUES (?, ?, ?, 0, ?, ?, ?)`, pairingID, deviceID, accountID, entryID, now, now+int64(pairingLifetime/time.Second))
 	if err != nil {
 		return "", err
 	}
@@ -410,7 +477,7 @@ func (h DeviceHandler) ClaimPair(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	req, valid := decodePairingInput(r)
 	now := time.Now().Unix()
-	rate := pairingContextForRequest(h.DB, req, "", r)
+	rate := pairingContextForRequest(h.DB, req, "", r, now)
 	if !valid {
 		allowed, err := recordInvalidPairingAttempt(h.DB, rate, now)
 		if err != nil {
@@ -455,7 +522,7 @@ func (h DeviceHandler) CancelPairClaim(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	req, valid := decodePairingInput(r)
 	now := time.Now().Unix()
-	rate := pairingContextForRequest(h.DB, req, "", r)
+	rate := pairingContextForRequest(h.DB, req, "", r, now)
 	if !valid {
 		allowed, err := recordInvalidPairingAttempt(h.DB, rate, now)
 		if err != nil {
@@ -497,7 +564,7 @@ func cancelPairClaimByDevice(ctx context.Context, db *database.DB, req pairingIn
 		}
 	}()
 	var deviceID string
-	if err := tx.QueryRow(`SELECT id FROM devices WHERE code_hash = ?`, req.tokenHash()).Scan(&deviceID); err != nil {
+	if err := tx.QueryRow(`SELECT id FROM devices WHERE device_token_hash = ?`, req.tokenHash()).Scan(&deviceID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			if err := reservePairingRate(tx, rate, now); err != nil {
 				return err
@@ -513,7 +580,7 @@ func cancelPairClaimByDevice(ctx context.Context, db *database.DB, req pairingIn
 	if err := database.LockDevice(tx, deviceID); err != nil {
 		return err
 	}
-	rate = refreshPairingRateContext(tx, deviceID, rate)
+	rate = refreshPairingRateContext(tx, deviceID, rate, now)
 	pairing, hasWindow, err := readLockedPairing(tx, deviceID)
 	if err != nil {
 		return err
@@ -569,7 +636,7 @@ func claimDevicePairing(ctx context.Context, db *database.DB, req pairingInput, 
 	// first statement is the write lock (LockDevice); SQLite cannot upgrade a
 	// read snapshot to a writer while another claim holds it.
 	var deviceID string
-	err := db.QueryRow(`SELECT id FROM devices WHERE code_hash = ?`, req.tokenHash()).Scan(&deviceID)
+	err := db.QueryRow(`SELECT id FROM devices WHERE device_token_hash = ?`, req.tokenHash()).Scan(&deviceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		allowed, err := recordInvalidPairingAttempt(db, rate, now)
 		if err != nil {
@@ -599,7 +666,7 @@ func claimDevicePairing(ctx context.Context, db *database.DB, req pairingInput, 
 		}
 		return nil, err
 	}
-	rate = refreshPairingRateContext(tx, deviceID, rate)
+	rate = refreshPairingRateContext(tx, deviceID, rate, now)
 	pairing, hasWindow, err := readLockedPairing(tx, deviceID)
 	if err != nil {
 		return nil, err
@@ -705,11 +772,11 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state); err != nil {
 		committed = true
 		return nil, errPairingInvalid
 	}
-	var other int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM devices WHERE account_id = ? AND id != ?`, accountID, deviceID).Scan(&other); err != nil {
+	other, err := countActiveLunasTx(tx, accountID, deviceID)
+	if err != nil {
 		return nil, err
 	}
-	if other >= MaxDevicesPerAccount {
+	if other >= MaxLunasPerAccount {
 		if err := refundPairingRate(tx, rate); err != nil {
 			return nil, err
 		}
@@ -748,6 +815,22 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state); err != nil {
 	_, _ = tx.Exec(`UPDATE accounts SET onboarding_step = CASE
   WHEN onboarding_step IS NULL OR onboarding_step IN ('verify','bind','diy-code','code','pair') THEN 'domain'
   ELSE onboarding_step END WHERE id = ?`, accountID)
+	entryID := pairing.entryID
+	if entryID == "" {
+		var err error
+		entryID, err = ensureLunaEntryTx(tx, accountID, deviceID, now)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE lunas SET onboarding_step = CASE
+  WHEN onboarding_step IS NULL OR onboarding_step IN ('verify','bind','diy-code','code','pair') THEN 'domain'
+  ELSE onboarding_step END, updated_at = ? WHERE id = ?`, now, entryID); err != nil {
+		return nil, err
+	}
+	if err := mirrorLunaEntryNameTx(tx, deviceID, now); err != nil {
+		return nil, err
+	}
 	if err := refundPairingRate(tx, rate); err != nil {
 		return nil, err
 	}
@@ -759,6 +842,7 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state); err != nil {
 		"auth_token":            token,
 		"device_id":             deviceID,
 		"account_id":            accountID,
+		"entry_id":              entryID,
 		"refresh_after_seconds": authRefreshAfterSeconds,
 	}, nil
 }
@@ -784,6 +868,9 @@ func (h DeviceHandler) PairStatus(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"status": status}
 	if status == "bound" {
 		out["device_id"] = deviceID
+		if entryID, err := lunaEntryIDForDeviceTx(h.DB, acct.ID, deviceID); err == nil && entryID != "" {
+			out["entry_id"] = entryID
+		}
 	}
 	JSON(w, http.StatusOK, out)
 }
@@ -791,6 +878,7 @@ func (h DeviceHandler) PairStatus(w http.ResponseWriter, r *http.Request) {
 type lockedPairing struct {
 	id         string
 	accountID  string
+	entryID    string
 	expiresAt  int64
 	reopen     bool
 	state      string
@@ -800,10 +888,10 @@ type lockedPairing struct {
 func readLockedPairing(tx *database.Tx, deviceID string) (lockedPairing, bool, error) {
 	var pairing lockedPairing
 	var reopen int
-	err := tx.QueryRow(`SELECT p.id, p.account_id, p.expires_at, COALESCE(p.reopen,0),
+	err := tx.QueryRow(`SELECT p.id, p.account_id, COALESCE(p.entry_id,''), p.expires_at, COALESCE(p.reopen,0),
  COALESCE(d.state,'unbound'), COALESCE(d.auth_token_hash,'')
 FROM device_pairings p JOIN devices d ON d.id = p.device_id WHERE p.device_id = ?`, deviceID).
-		Scan(&pairing.id, &pairing.accountID, &pairing.expiresAt, &reopen, &pairing.state, &pairing.credential)
+		Scan(&pairing.id, &pairing.accountID, &pairing.entryID, &pairing.expiresAt, &reopen, &pairing.state, &pairing.credential)
 	if errors.Is(err, sql.ErrNoRows) {
 		return lockedPairing{}, false, nil
 	}
@@ -863,7 +951,15 @@ func closePairingWindow(tx *database.Tx, deviceID string, reopen bool) (bool, er
   subdomain = NULL, tunnel_id = NULL, tunnel_token = NULL, name = NULL, local_port = 8090,
   last_seen_at = NULL, last_public_ip = NULL, last_public_ip_at = NULL
  WHERE id = ? AND state = 'pairing'`, deviceID)
-	return false, err
+	if err != nil {
+		return false, err
+	}
+	// The entry stays as this account's past Luna for the device; its address
+	// mirror goes with the device row's cleared fields.
+	if err := clearLunaEntryAddressTx(tx, deviceID, time.Now().Unix()); err != nil {
+		return false, err
+	}
+	return false, nil
 }
 
 // lockedPairingStatus re-reads the pairing after the device lock. A request

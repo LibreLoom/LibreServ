@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { StrictMode } from "react";
-import { render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import VerifyEmail from "./VerifyEmail.jsx";
 import { api } from "../api.js";
 
@@ -67,6 +67,24 @@ describe("VerifyEmail", () => {
     renderPage("/verify-email?token=abc");
     expect(await screen.findByText("Email verified!")).toBeTruthy();
     expect(markEmailVerified).toHaveBeenCalled();
+  });
+
+  it("states the email is confirmed once and sends the visitor to sign in", async () => {
+    api.mockResolvedValue({ purpose: "verify_email" });
+    render(
+      <MemoryRouter initialEntries={["/verify-email?token=abc"]}>
+        <Routes>
+          <Route path="/verify-email" element={<VerifyEmail />} />
+          <Route path="/login" element={<div>Sign-in page</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("Email verified!")).toBeTruthy();
+    expect(screen.queryByText(/email address is confirmed/i)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to continue" }));
+    expect(await screen.findByText("Sign-in page")).toBeTruthy();
   });
 
   it("shows the server sentence when the link is dead", async () => {

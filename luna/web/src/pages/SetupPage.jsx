@@ -1,11 +1,10 @@
 import { cn } from "@libreloom/ui/lib/utils.js";
-import { useState, useEffect, useLayoutEffect, useCallback, useRef, useContext } from "react";
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { useReducedMotion } from "motion/react";
-import { AlertCircle, ArrowRight, Check, ChevronLeft, Eye, EyeOff, Lock, X } from "lucide-react";
+import { ArrowRight, Check, ChevronLeft, Eye, EyeOff, Lock, RefreshCw, X } from "lucide-react";
 import PropTypes from "prop-types";
 import { LunaMark } from "@libreloom/ui/components/common/ProductMark.jsx";
-import { getJson, postJson, ApiError } from "../lib/api";
+import { STARTUP_TIMEOUT_MS, getJson, postJson, ApiError } from "../lib/api";
 import { isValidDeviceToken, normalizeDeviceToken } from "../lib/deviceIdentity.js";
 import {
   PASSWORD_POLICY_HINT,
@@ -26,24 +25,27 @@ import {
 } from "../lib/setupTokenParam.js";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
-import { useAnimatedHeight } from "@libreloom/ui/hooks/useAnimatedHeight.jsx";
 import useSetupProgress from "../hooks/useSetupProgress";
-import { StepTransitionContext } from "@libreloom/ui/components/setup/StepTransitionContext.js";
-import { StepTransitionProvider } from "@libreloom/ui/components/setup/StepTransition.jsx";
+import StepTransition from "@libreloom/ui/components/common/StepTransition.jsx";
+import { M3_TIME } from "@libreloom/ui/motion/index.js";
+import { useMotionInstant } from "@libreloom/ui/hooks/useMotionPreference.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import Card from "@libreloom/ui/components/cards/Card.jsx";
 import DotMatrixLoader from "@libreloom/ui/components/ui/DotMatrixLoader.jsx";
 import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
-import useLabelErrorState from "@libreloom/ui/hooks/useLabelErrorState.js";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import PreflightStep from "../components/setup/PreflightStep.jsx";
 import DiscoveryPaths from "../components/setup/DiscoveryPaths.jsx";
 import TextLink from "../components/ui/TextLink";
 import PasswordStrengthChecklist from "@libreloom/ui/components/common/PasswordStrengthChecklist.jsx";
+import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import usePasswordBreachCheck, { BREACHED_PASSWORD_MESSAGE } from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
 import { checkPasswordBreach } from "../lib/passwordCheck.js";
 import usePageTitle from "../hooks/usePageTitle.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 // ─── Step constants ───────────────────────────────────────────────────────────
 const STEP = {
@@ -70,65 +72,42 @@ function SetupShell({ children }) {
 }
 SetupShell.propTypes = { children: PropTypes.node.isRequired };
 
-// The step content slides on the M3 shared axis X. The first step is still;
-// SetupCard passes animate={false} until the step key changes. The class is
-// dropped once the entrance ends: Chrome can replay a live animation when a
-// focused input inside it changes style, which made the card jump.
-const SLIDE_MS = 340;
+// The step content slides on the M3 shared axis X (--m3-duration-page). The
+// first step is still; SetupCard passes animate={false} until the step key
+// changes, and the shared StepTransition drops the class once it ends.
+const SLIDE_MS = M3_TIME.page;
 
-function OneShotSlide({ children, className = "", direction = "right", animate = true }) {
-  const [done, setDone] = useState(!animate);
-  useEffect(() => {
-    if (!animate || done) return undefined;
-    const timer = window.setTimeout(() => setDone(true), SLIDE_MS);
-    return () => window.clearTimeout(timer);
-  }, [animate, done]);
-  const playing = animate && !done;
-  return (
-    <div
-      data-slot="one-shot-slide"
-      data-animating={playing ? "true" : "false"}
-      className={cn(className, playing && "m-axis-x")}
-      style={playing ? /** @type {any} */ ({ "--m-axis-from": direction === "left" ? "-16px" : "16px" }) : undefined}
-      onAnimationEnd={(event) => {
-        if (event.target === event.currentTarget) setDone(true);
-      }}
-    >
-      {children}
-    </div>
-  );
-}
-OneShotSlide.propTypes = {
-  children:  PropTypes.node.isRequired,
-  className: PropTypes.string,
-  direction: PropTypes.oneOf(["left", "right"]),
-  animate:   PropTypes.bool,
-};
-
-// ─── Card surface (bg-secondary = inverted, high contrast) ───────────────────
-// All step content lives on this card. Text inside uses text-primary (inverted).
-// Wraps content in an animated-height container so the card resizes smoothly
-// when a step's content height changes (appearing forms, errors, the address
-// list, etc.) instead of snapping.
+// ─── Card surface (standard secondary card) ─────────────────────────────────
+// All step content lives on the shared Card (surface secondary: inverted, high
+// contrast, text-primary). It resizes with its content in real time like every
+// other card — no height glide lagging behind the content.
 //
-// The card itself does NOT fly in on mount — it stays in place and smoothly
-// resizes (useAnimatedHeight). Step-to-step transitions slide the INNER content
-// in from the right (advancing) or left (going back), keyed so it remounts and
-// the slide replays within the card bounds (overflow-hidden clips the offset).
-// Direction/key come from StepTransitionContext, provided by SetupPage.
+// The card itself does NOT fly in on mount — it stays in place. Step-to-step
+// transitions slide the INNER content in from the right (advancing) or left
+// (going back), keyed so it remounts and the slide replays within the card
+// bounds (overflow-hidden clips the offset). Direction and key arrive as props
+// from SetupPage.
 //
 // While `loading`, the card holds its (invisible) content so it is already the
 // size of the first step, and a dot-matrix wave fills it. When loading ends the
 // wave fades out over the content.
-const LOADER_FADE_MS = 200;
+const LOADER_FADE_MS = M3_TIME.feedback;
 
-function SetupCard({ children, className = "", header = null, loading = false }) {
-  const { outerRef, innerRef } = useAnimatedHeight();
-  const { key: tKey, direction } = useContext(StepTransitionContext);
-  const firstKey = useRef(tKey);
-  const animateStep = tKey !== firstKey.current;
+/**
+ * @param {{
+ *   children: import("react").ReactNode,
+ *   className?: string,
+ *   header?: import("react").ReactNode,
+ *   loading?: boolean,
+ *   stepKey: string,
+ *   direction?: "left" | "right",
+ * }} props
+ */
+function SetupCard({ children, className = "", header = null, loading = false, stepKey, direction = "right" }) {
+  const firstKey = useRef(stepKey);
+  const animateStep = stepKey !== firstKey.current;
   const [loaderGone, setLoaderGone] = useState(false);
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = useMotionInstant();
 
   // Keep the loader mounted until its fade-out has finished.
   useEffect(() => {
@@ -138,20 +117,27 @@ function SetupCard({ children, className = "", header = null, loading = false })
   }, [loading, reducedMotion]);
 
   return (
-    <div
-      ref={outerRef}
-      className="relative w-full max-w-md surface-secondary rounded-large-element overflow-hidden"
+    <Card
+      surface="secondary"
+      padding={false}
+      className="relative w-full max-w-md overflow-hidden"
     >
       <div
-        ref={innerRef}
         className={cn("px-10 py-10", loading && "invisible")}
         aria-hidden={loading || undefined}
         inert={loading || undefined}
       >
         {header}
-        <OneShotSlide key={tKey} className={className} direction={direction} animate={animateStep}>
+        <StepTransition
+          key={stepKey}
+          step={stepKey}
+          className={className}
+          direction={direction}
+          animate={animateStep}
+          oneShot
+        >
           {children}
-        </OneShotSlide>
+        </StepTransition>
       </div>
       {(loading || (!reducedMotion && !loaderGone)) && (
         <div
@@ -166,7 +152,7 @@ function SetupCard({ children, className = "", header = null, loading = false })
           </div>
         </div>
       )}
-    </div>
+    </Card>
   );
 }
 SetupCard.propTypes = {
@@ -174,6 +160,8 @@ SetupCard.propTypes = {
   className: PropTypes.string,
   header:    PropTypes.node,
   loading:   PropTypes.bool,
+  stepKey:   PropTypes.string.isRequired,
+  direction: PropTypes.oneOf(["left", "right"]),
 };
 
 // ─── Step progress dots (on the card, so use primary colors) ─────────────────
@@ -275,20 +263,19 @@ function strengthInfo(pw) {
 
 /** @param {{ id: any, label: any, hint?: any, children: any, error?: any, shake?: any, loading?: boolean }} _ */
 function FormField({ id, label, hint, children, error, shake, loading = false }) {
-  const { labelError, containerRef } = useLabelErrorState(error, shake, { loading });
   return (
-    <div ref={containerRef}>
-      <label
+    <div>
+      <FieldLabel
         htmlFor={id}
-        className={cn(
-          "block text-primary font-sans text-sm text-left translate-x-5 mb-1 m-state",
-          labelError && "text-error",
-        )}
+        surface="secondary"
+        error={error}
+        shake={shake}
+        loading={loading}
       >
         {label}
-      </label>
+      </FieldLabel>
       {children}
-      {hint && <p className="text-xs text-primary mt-1.5 translate-x-5">{hint}</p>}
+      {hint && <p className="text-xs text-primary mt-1.5 pl-5">{hint}</p>}
     </div>
   );
 }
@@ -306,7 +293,7 @@ FormField.propTypes = {
 // Focus is sent immediately to the visible text entry box on mount and
 // on every substep transition.
 
-function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet = null }) {
+function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet = null, onRetryDeviceToken }) {
   const { user, register, login } = useAuth();
   const { addToast } = useToast();
   const navigate = useNavigate();
@@ -320,8 +307,9 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
   const [showPw, setShowPw]         = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [fieldError, setFieldError] = useState(null);
+  const [formError, setFormError] = useState(null);
   const [authSubStep, setAuthSubStep] = useState(0);
-  const [authSubDir, setAuthSubDir]   = useState("right");
+  const [authSubDir, setAuthSubDir]   = useState(/** @type {"left" | "right"} */ ("right"));
   // Luna says when this page is reached from outside the home network; only
   // then is the device token asked for. A token from the setup link fills it
   // in and skips the substep, and the substep comes back if Luna refuses it.
@@ -358,6 +346,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
   const setField = (name, value) => {
     setForm((f) => ({ ...f, [name]: value }));
     if (fieldError) setFieldError(null);
+    if (formError) setFormError(null);
   };
 
   const authFields = [
@@ -413,7 +402,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
       hint: "You are setting up from outside your home network, so Luna needs its device token. It is printed in the quick-start guide that came with your Luna.",
       name: "device_token",
       type: "text",
-      placeholder: "7K4M-2Q9X-R8N3-6T5W-1PZH",
+      placeholder: "****-****-****-****-****",
       autoComplete: "off",
       valid: isValidDeviceToken(form.device_token),
       inlineError: form.device_token.trim() && !isValidDeviceToken(form.device_token)
@@ -475,6 +464,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
     }
     setSubmitting(true);
     setFieldError(null);
+    setFormError(null);
     try {
       const displayName = form.display_name.trim() || form.username.trim();
       const created = await register(form.username.trim(), displayName, pw, offLan ? normalizeDeviceToken(form.device_token) || undefined : undefined);
@@ -488,9 +478,9 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
       onContinue();
     } catch (err) {
       const message = err?.message || "Couldn't create your account. Try again.";
-      setFieldError(message);
       // Luna refused the device token — reveal the field so it can be corrected.
       if (offLan && /token/i.test(message)) {
+        setFieldError(message);
         setTokenRefused(true);
         authSubAnimatedRef.current = true;
         setAuthSubDir("right");
@@ -498,11 +488,18 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
       } else {
         const lower = message.toLowerCase();
         if (lower.includes("username") || lower.includes("user name")) {
+          setFieldError(message);
           jumpToField("username");
         } else if (lower.includes("password")) {
+          setFieldError(message);
           jumpToField("password");
         } else if (lower.includes("name") && !lower.includes("user")) {
+          setFieldError(message);
           jumpToField("display_name");
+        } else {
+          // Not attributed to any field: show it without shaking the
+          // confirm field the user is left on.
+          setFormError(message);
         }
       }
       setSubmitting(false);
@@ -522,6 +519,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
       return;
     }
     setFieldError(null);
+    setFormError(null);
     if (currentAuthField.name === "password") {
       const verdict = await breach.run(pw);
       if (verdict === "breached") {
@@ -593,6 +591,23 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
     );
   }
 
+  if (noDeviceToken) {
+    return (
+      <>
+        <div className="mb-8">
+          <h2 className="font-mono text-3xl font-normal text-primary">Create your account</h2>
+        </div>
+        <PageNotice variant="warning" className="mb-6">
+          This Luna has no device token, so finish setup from the same network as Luna.
+        </PageNotice>
+        <Button variant="outline" surface="secondary" onClick={onRetryDeviceToken}>
+          <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
+          Try again
+        </Button>
+      </>
+    );
+  }
+
   return (
     <>
       {/* Header */}
@@ -609,12 +624,6 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
           </div>
         )}
       </div>
-
-      {noDeviceToken ? (
-        <PageNotice variant="warning" className="mb-6">
-          This Luna has no device token. Set it up from the same network as Luna.
-        </PageNotice>
-      ) : null}
 
       {/* Substep progress */}
       <div className="w-full mb-8">
@@ -637,17 +646,20 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
 
       <form onSubmit={handleSubSubmit} className="text-left">
         <ShakeTarget shake={fieldError}>
-          <OneShotSlide
+          <StepTransition
             key={`register-${authSubStep}`}
+            step={`register-${authSubStep}`}
             animate={animateAuthSub}
             direction={authSubDir}
+            oneShot
           >
-            <label
+            <FieldLabel
               htmlFor={currentAuthField.id}
-              className="block font-mono text-xl text-primary mb-5 leading-snug translate-x-5"
+              surface="secondary"
+              className="text-xl mb-5 leading-snug"
             >
               {currentAuthField.question}
-            </label>
+            </FieldLabel>
 
             {(currentAuthField.type === "password") ? (
               <div className="relative">
@@ -727,15 +739,14 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
                 {confirmOk ? "Passwords match" : "Passwords don\u2019t match"}
               </p>
             )}
-          </OneShotSlide>
+          </StepTransition>
         </ShakeTarget>
 
         {fieldError && fieldError !== currentAuthField.inlineError && (
-          <div className="flex items-start gap-2.5 p-4 rounded-card border border-error/25 bg-error/10 mt-6 m-late">
-            <AlertCircle className="w-4 h-4 text-error flex-shrink-0 mt-0.5" />
-            <p className="text-sm text-primary">{fieldError}</p>
-          </div>
+          <InlineError className="mt-6">{fieldError}</InlineError>
         )}
+
+        {formError && <InlineError className="mt-6">{formError}</InlineError>}
 
         <div className="flex items-center gap-3 mt-8">
           {authSubStep > 0 && (
@@ -778,6 +789,7 @@ AccountStep.propTypes = {
   deviceToken: PropTypes.string,
   offLan: PropTypes.bool,
   deviceTokenSet: PropTypes.bool,
+  onRetryDeviceToken: PropTypes.func,
 };
 
 // ─── STEP: Name ───────────────────────────────────────────────────────────────
@@ -816,34 +828,27 @@ function NameStep({ initialName, onFinish }) {
       </div>
 
         <form onSubmit={handleSubmit} className="space-y-5">
-          <ShakeTarget shake={error}>
-            <div className="">
-              <FormField id="luna_name" label="Name" hint="1-40 characters">
-                <input
-                  ref={nameInputRef}
-                  id="luna_name"
-                  type="text"
-                  maxLength={40}
-                  autoComplete="off"
-                  placeholder="e.g. Family Luna"
-                  value={name}
-                  onChange={(e) => { setName(e.target.value); if (error) setError(null); }}
-                  disabled={saving}
-                  required
-                  autoFocus
-                  className={WIZARD_INPUT_CLASS}
-                />
-              </FormField>
-            </div>
-          </ShakeTarget>
+          <div className="">
+            <FormField id="luna_name" label="Name" hint="1-40 characters">
+              <input
+                ref={nameInputRef}
+                id="luna_name"
+                type="text"
+                maxLength={40}
+                autoComplete="off"
+                placeholder="e.g. Family Luna"
+                value={name}
+                onChange={(e) => { setName(e.target.value); if (error) setError(null); }}
+                disabled={saving}
+                required
+                autoFocus
+                className={WIZARD_INPUT_CLASS}
+              />
+            </FormField>
+          </div>
 
           {/* Inline error */}
-          {error && (
-            <div className="flex items-start gap-2.5 p-4 rounded-card border border-error/25 bg-error/10 m-late">
-              <AlertCircle className="w-4 h-4 text-error flex-shrink-0 mt-0.5" />
-              <p className="text-sm text-primary">{error}</p>
-            </div>
-          )}
+          {error && <InlineError>{error}</InlineError>}
 
           {/* Submit */}
           <div className="pt-2">
@@ -947,7 +952,7 @@ export default function SetupPage() {
   const { user, refresh } = useAuth();
   // null until saved progress is loaded — avoids flashing Welcome over a resume.
   const [step, setStep] = useState(null);
-  const [transition, setTransition] = useState({ step, direction: "right" });
+  const [transition, setTransition] = useState(/** @type {{ step: string | null, direction: "left" | "right" }} */ ({ step, direction: "right" }));
   if (step !== transition.step) {
     setTransition({
       step,
@@ -964,8 +969,17 @@ export default function SetupPage() {
   const [hydrated, setHydrated] = useState(false);
   const [offLan, setOffLan] = useState(false);
   const [deviceTokenSet, setDeviceTokenSet] = useState(null);
+  const [statusCheck, setStatusCheck] = useState(0);
   const [deviceToken] = useState(() => readSetupTokenFromHash(location.hash));
   const consumedSetupTokenRef = useRef(false);
+  // The resume effect below runs once on mount. useNavigate() returns a new
+  // function whenever the pathname changes (it closes over it), so depending
+  // on it aborted the in-flight resume read and left the wizard on its
+  // loading card. The ref holds the latest navigate without re-running.
+  const navigateRef = useRef(navigate);
+  useEffect(() => {
+    navigateRef.current = navigate;
+  }, [navigate]);
 
   // Read the device token before the wizard renders and remove it from the
   // visible URL immediately. Query-string secrets are stripped, never accepted.
@@ -997,7 +1011,7 @@ export default function SetupPage() {
   // signs in). Re-checked whenever the signed-in user changes.
   useEffect(() => {
     const request = new AbortController();
-    getJson("/api/v1/auth/status", { signal: request.signal })
+    getJson("/api/v1/auth/status", { signal: request.signal, timeoutMs: STARTUP_TIMEOUT_MS })
       .then((data) => {
         if (request.signal.aborted) return;
         setHasAdmin(Boolean(data?.has_admin));
@@ -1006,21 +1020,23 @@ export default function SetupPage() {
       })
       .catch(() => { /* offline — the account step will surface the error */ });
     return () => request.abort();
-  }, [user]);
+  }, [user, statusCheck]);
 
   // Restore wizard position from the device so a refresh mid-setup continues
-  // where the user left off (same behavior as Sol).
+  // where the user left off (same behavior as Sol). Runs once on mount: the
+  // bounded reads fall back to the first step instead of holding the loading
+  // card when Luna is restarting and does not answer.
   useEffect(() => {
     const request = new AbortController();
     const { signal } = request;
     (async () => {
       try {
-        const setup = await getJson("/api/v1/setup", { signal });
+        const setup = await getJson("/api/v1/setup", { signal, timeoutMs: STARTUP_TIMEOUT_MS });
         if (signal.aborted) return;
         if (setup?.name) setDeviceName(setup.name);
 
         if (setup?.setup_completed) {
-          navigate("/", { replace: true });
+          navigateRef.current("/", { replace: true });
           return;
         }
 
@@ -1043,22 +1059,26 @@ export default function SetupPage() {
         if (next === STEP.DONE) next = STEP.NAME;
         // Read the signed-in person fresh: the `user` captured on mount may be from before sign-in finished.
         if (next === STEP.NAME || (next === STEP.ACCOUNT && savedData.account_completed)) {
-          const me = user || await getJson("/api/v1/auth/me", { signal }).catch(() => null);
+          const me = user || await getJson("/api/v1/auth/me", { signal, timeoutMs: STARTUP_TIMEOUT_MS }).catch(() => null);
           if (signal.aborted) return;
           if (me) next = STEP.NAME;
           else {
-            const status = await getJson("/api/v1/auth/status", { signal }).catch(() => null);
+            const status = await getJson("/api/v1/auth/status", { signal, timeoutMs: STARTUP_TIMEOUT_MS }).catch(() => null);
             if (signal.aborted) return;
             if (status?.has_admin) next = STEP.ACCOUNT;
           }
         }
         setStep(next);
-      } catch {
+      } catch (err) {
         // After the first account exists, setup reads are signed-in only. If an
         // admin exists but this browser isn't signed in, land on the account
-        // step so they can sign in and finish — not Welcome.
+        // step so they can sign in and finish — not Welcome. When Luna never
+        // answered (status 0: unreachable or timed out), a second probe would
+        // only double the wait, so land on Welcome straight away.
         if (signal.aborted) return;
-        const status = await getJson("/api/v1/auth/status", { signal }).catch(() => null);
+        const status = /** @type {any} */ (err)?.status === 0
+          ? null
+          : await getJson("/api/v1/auth/status", { signal, timeoutMs: STARTUP_TIMEOUT_MS }).catch(() => null);
         if (signal.aborted) return;
         setStep(status?.has_admin ? STEP.ACCOUNT : STEP.WELCOME);
       } finally {
@@ -1067,7 +1087,7 @@ export default function SetupPage() {
     })();
     return () => request.abort();
   // eslint-disable-next-line react-hooks/exhaustive-deps -- resume once on mount
-  }, [navigate]);
+  }, []);
 
   useEffect(() => {
     const handler = (e) => {
@@ -1163,6 +1183,7 @@ export default function SetupPage() {
         deviceToken={deviceToken}
         offLan={offLan}
         deviceTokenSet={deviceTokenSet}
+        onRetryDeviceToken={() => setStatusCheck((count) => count + 1)}
       />
     );
   } else if (shownStep === STEP.NAME) {
@@ -1173,22 +1194,20 @@ export default function SetupPage() {
 
   // One persistent shell for the whole wizard. Because the SetupShell +
   // SetupCard (and thus the dot row in the header) survive step changes, the
-  // active dot's width smoothly transitions (m-dot) and the card
-  // resizes smoothly (useAnimatedHeight) as you move between steps — only the
-  // inner content remounts and slides. Each step is content-only for this.
+  // active dot's width smoothly transitions (m-dot) and the card resizes with
+  // its content as you move between steps — only the inner content remounts
+  // and slides. Each step is content-only for this.
   return (
-    <StepTransitionProvider stepKey={shownStep} direction={transition.direction}>
-      <SetupShell>
-        <SetupCard header={<StepDots current={shownStep} />} loading={loading}>
-          {saveError && (
-            <div className="mb-6 flex items-start gap-2.5 p-4 rounded-card border border-error/25 bg-error/10">
-              <AlertCircle className="w-4 h-4 text-error flex-shrink-0 mt-0.5" />
-              <p className="text-sm text-primary">{saveError}</p>
-            </div>
-          )}
-          {renderedStep}
-        </SetupCard>
-      </SetupShell>
-    </StepTransitionProvider>
+    <SetupShell>
+      <SetupCard
+        header={<StepDots current={shownStep} />}
+        loading={loading}
+        stepKey={shownStep}
+        direction={transition.direction}
+      >
+        {saveError && <InlineError className="mb-6">{saveError}</InlineError>}
+        {renderedStep}
+      </SetupCard>
+    </SetupShell>
   );
 }

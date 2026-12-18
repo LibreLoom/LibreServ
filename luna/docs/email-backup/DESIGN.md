@@ -82,9 +82,10 @@ the drive's permissions and whatever encryption the drive provides.
 secret by the drive, path and file id, and the drive registry keys a row by
 path. It is created on the first write that needs one, which is Microsoft's
 code start or `/setup/finish`. A file copied to another Luna keeps the id but
-arrives without the secret, so it opens to Reconnect. A copy on the same Luna
-also opens to Reconnect, because its path is different; it never inherits the
-original's sign-in. Renaming or moving a backup carries its credential to the
+arrives without the secret, so it opens signed out with a sign-in alert while
+its saved mail stays readable. A copy on the same Luna also opens signed out,
+because its path is different; it never inherits the original's sign-in.
+Renaming or moving a backup carries its credential to the
 new key. A different file placed at the old path starts without the old secret.
 
 Credentials live in `{data_dir}/mail-credentials/`, named by a hash of the
@@ -104,9 +105,19 @@ pauses, keeping every message already in the file.
 | `setup` | no address has been saved |
 | `ready` | everything else |
 
-A credential-class sync failure is stored as `needs_reconnect` whatever its
-specific cause, so the scheduler stops trying and the editor shows the
-sign-in card. `/status` exposes that as `problem: { code, message }`.
+A credential-class sync failure is stored under the `needs_reconnect` code,
+whatever its specific cause, so the scheduler stops trying and the editor shows
+a `Needs sign-in` alert while keeping the saved mail readable. The specific sentence (a refused password, a revoked
+Microsoft token, or a missing saved sign-in) stays in `last_error_text`, and
+`/status` exposes both as `problem: { code, message }`.
+
+A `NO` to `LOGIN` is not always a password decision: Gmail and other servers
+answer `[LIMIT]`, `[UNAVAILABLE]`, `[SERVERBUG]`, or
+`[AUTHENTICATIONFAILED] Too many simultaneous connections` when they are
+temporarily limiting sign-ins. Those refusals become `server_busy`, not a
+credential failure: the backup stays `ready`, the saved password stays in
+place, and the scheduler retries on its normal 15-minute window (the UI shows
+the reason as the problem until a run succeeds).
 
 ## Registry and scheduling
 
@@ -119,7 +130,7 @@ authoritative after a copy or a restart.
 
 - `register` on finish, and on a manual sync whose row was lost (a fresh
   drive). The path is the key: a copy at another path gets its own row and no
-  credential, so it opens to Reconnect instead of taking over. The scheduler's
+  credential, so it opens signed out instead of taking over. The scheduler's
   rebuild is the other way a row appears.
 - `on_moved` follows a file or a folder it sits in, on the same drive or onto
   another connected drive, and moves the saved credential with it. It is best
@@ -239,7 +250,13 @@ the folders found. A failure carries the steps so far and, for
 provider's own sentence (`app_passwords_off` for Fastmail, `yahoo_use_app_password`
 for Yahoo, `sign_in_refused` otherwise). When Settings re-tests a finished
 backup, the saved credential is used and the test does not need the password
-again.
+again. A file the wizard has not finished yet has no saved server, so its test
+uses the answers in the draft; for a Microsoft account it signs in with the
+refresh token the approved code already saved, and says to go back and finish
+the sign-in when there is none. A Microsoft sign-in the mail server refuses is
+compared with the account named in the access token: when the code was approved
+with a different Microsoft account, the answer says so, names both addresses,
+and carries the signed-in address so the wizard can offer it.
 
 `PUT /setup/finish` validates the provider, sign-in, folder list and schedule,
 saves the account fields and settings, saves the credential (Microsoft's
@@ -282,11 +299,13 @@ a read, because that open is what creates the schema.
 Feature errors use `{ "error": "<plain sentence>", "code": "<code>" }` and
 the agreed status. The codes are `no_mail_servers` and `provider_unsupported`
 (422), `cannot_reach_server` and `certificate_not_trusted` (502),
+`server_busy` (503, a sign-in the server refused as its own temporary trouble),
 `sign_in_refused`, `app_passwords_off`, `yahoo_use_app_password` and
-`token_expired` (401), `not_set_up`, `needs_reconnect` and `busy` (409), plus
-`internal` (500), which the contract table did not list but `/status` needs so
-a `problem.code` is always one of the set. Path and permission failures use a
-plain `{ "error": ... }` from `json_error`.
+`token_expired` (401), `not_set_up`, `needs_reconnect` and `busy` (409),
+`microsoft_account_mismatch` (422, the approved Microsoft account is not the
+address the backup is for), plus `internal` (500), which the contract table did
+not list but `/status` needs so a `problem.code` is always one of the set. Path
+and permission failures use a plain `{ "error": ... }` from `json_error`.
 
 `/status` returns the state, address, provider and display name, sign-in
 method, last sync, running flag, next run, counts, problem, pending-delete
@@ -314,7 +333,11 @@ body that says the same thing in other words still appears. `/message` returns
 the sanitized HTML, plain text, attachment index, thread ids, `left_folder` and
 `pending_delete`; the client renders HTML only in a fully sandboxed iframe
 whose own `default-src 'none'` content policy is the second wall behind the
-sanitizer.
+sanitizer. A picture hosted on the web keeps its tag and alt text but loses
+its address to `data-remote-src`, which the frame has no permission to follow;
+the reader's Load images button puts the address back for that message and
+limits the policy to the origins those pictures name, so no other host can
+load and the sender learns nothing until the reader asks.
 `/message/raw` is the original `.eml`; `/attachment` and `/attachment/thumb`
 serve bytes; `/attachment/save` copies an attachment into another drive,
 requiring upload permission there and adding " (2)" on a name clash.
@@ -397,13 +420,15 @@ bytes. `FileViewer.jsx` lazy-loads `MailbakEditor` and passes
 message selected.
 
 `MailbakEditor` picks the screen from `/status`: the six-step wizard in
-`setup`, `ReconnectView` in `reconnect`, and `MailbakShell` in `ready` or
-`paused`. It owns the frame contract: Save is registered only when the person
-can edit and the backup is ready, and the staged-delete count is the dirty
+`setup`, and `MailbakShell` in `ready`, `paused`, or `reconnect`. A backup that
+lost its credential stays readable in the shell with a `Needs sign-in` pill;
+Settings offers "Sign in again" and reuses the sign-in components to send the
+credential form. It owns the frame contract: Save is registered only when the
+person can edit and setup is finished, and the staged-delete count is the dirty
 state, so the frame's Save turns solid while something waits. It also gives the
 phone menu its "Settings" and "Sync now" items through the frame's optional
 `menuItems` prop; the desktop rail ignores those, as the frame documents.
-"Sync now" is disabled while a sync runs.
+"Sync now" is disabled while a sync runs or the backup needs sign-in.
 
 The wizard keeps one flat draft, so every step's patch lands at the top level,
 and its step components are the same ones Settings shows as cards: account,

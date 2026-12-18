@@ -493,6 +493,16 @@ describe("FormResponses search and filters", () => {
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByText("No answers match.")).toBeNull();
 
+    // Wait until the debounced search has actually asked the source, so
+    // `release` is the search request's resolver and not the initial load's.
+    await waitFor(() =>
+      expect(formAnswers).toHaveBeenCalledWith(
+        "d1",
+        "forms/rsvp.lunaform",
+        expect.objectContaining({ q: "Ada" }),
+      ),
+    );
+
     // Resolve inside act() so the search result flushes deterministically;
     // a bare release leaves the render to findByRole polling, which under
     // machine load can starve past the shared wait timeout.

@@ -168,10 +168,10 @@ describe("CloudBackupCategory", () => {
     expect(section.className).toMatch(/\bborder\b/);
   });
 
-  it("does not include the Luna Connect card", async () => {
+  it("does not offer a Luna Connect link once this Luna is connected", async () => {
     stubApi({ connected: true });
     renderCard();
-    await screen.findByText("Cloud backup");
+    await screen.findByText(/Nothing is backed up to the cloud yet/);
     expect(screen.queryByText("Open Luna Connect")).toBeNull();
   });
 
@@ -189,6 +189,20 @@ describe("CloudBackupCategory", () => {
       "/api/v1/connect/status",
       expect.objectContaining({ cache: "no-store" }),
     ));
+  });
+
+  it("sends an unbound Admin with a saved token to the Luna Connect website", async () => {
+    stubApi({ connected: false, state: "unbound", connectExtra: { device_token_set: true } });
+    renderCard();
+
+    expect(
+      await screen.findByText("Cloud backup needs Luna Connect. Pair this Luna on the Luna Connect website."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open Luna Connect/ })).toHaveAttribute(
+      "href",
+      "https://connect.luna.libreloom.org",
+    );
+    expect(screen.queryByRole("link", { name: /Open Device token/ })).toBeNull();
   });
 
   it("waits for the website when the link is gone but the device token is still saved", async () => {
@@ -251,7 +265,7 @@ describe("CloudBackupCategory", () => {
   it("asks for a payment card when this Luna is linked but no card is on file", async () => {
     stubApi({ connected: true, cardOnFile: false, backups: [] });
     renderCard();
-    expect(await screen.findByText(/Add a payment card at Luna Connect/)).toBeInTheDocument();
+    expect(await screen.findByText(/Add a payment card for this Luna at Luna Connect/)).toBeInTheDocument();
     expect(screen.getByText("connect.luna.libreloom.org")).toBeInTheDocument();
     expect(screen.getByText(/Nothing is backed up to the cloud yet/)).toBeInTheDocument();
   });
@@ -298,6 +312,20 @@ describe("CloudBackupCategory", () => {
     expect(await screen.findByText(/Luna tries again every 6 hours/)).toBeInTheDocument();
     // The status pill and the notice line both say when the last copy finished.
     expect(screen.getAllByText("Not backed up yet.").length).toBeGreaterThan(0);
+  });
+
+  it("says First backup in progress and labels the button Backing up while a run is in flight", async () => {
+    stubApi({
+      connected: true,
+      backups: [{ ...sampleBackup, last_ok_at: 0, state: "ok", first_done: false, running: true }],
+    });
+    renderCard();
+    expect(await screen.findByText("First backup in progress")).toBeInTheDocument();
+    expect(screen.getByText("Backing up…")).toBeInTheDocument();
+    expect(screen.queryByText("Not backed up yet.")).not.toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Backing up" });
+    expect(button).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Back up now" })).not.toBeInTheDocument();
   });
 
   it("runs a backup through the new run route", async () => {

@@ -578,6 +578,33 @@ describe("ProtectSheet", () => {
     ).toBeInTheDocument();
   });
 
+  it("says First backup in progress and labels the button Backing up while a cloud run is in flight", async () => {
+    stubBackupApi({
+      drives: [{ id: "d1", label: "Main", mount_point: "/mnt/main" }],
+      connect: { connect_active: true },
+      cloudBackups: [
+        cloudBackup({ state: "ok", last_ok_at: 0, first_done: false, running: true }),
+      ],
+    });
+    renderSheet();
+    expect(await screen.findByText("First backup in progress")).toBeInTheDocument();
+    expect(screen.queryByText("Not backed up yet")).not.toBeInTheDocument();
+    const button = await screen.findByRole("button", { name: "Backing up" });
+    expect(button).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Back up now" })).not.toBeInTheDocument();
+  });
+
+  it("says Backing up while a later cloud backup is running", async () => {
+    stubBackupApi({
+      drives: [{ id: "d1", label: "Main", mount_point: "/mnt/main" }],
+      connect: { connect_active: true },
+      cloudBackups: [cloudBackup({ state: "ok", running: true })],
+    });
+    renderSheet();
+    expect((await screen.findAllByText("Backing up")).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "Backing up" })).toBeDisabled();
+  });
+
   it("lets an admin back up a folder to the cloud when connected", async () => {
     const user = userEvent.setup();
     const onCloudCreate = vi.fn();

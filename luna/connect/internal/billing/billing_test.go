@@ -93,10 +93,10 @@ func TestBillingFailsClosedWhenEnabledWithoutKey(t *testing.T) {
 	t.Cleanup(func() { config.C.Stripe = prev })
 	config.C.Stripe.Enabled = true
 	config.C.Stripe.SecretKey = ""
-	if _, err := StartCardCheck("cus_x", "acct", "backups", "https://x/ok", "https://x/back"); !errors.Is(err, ErrNotConfigured) {
+	if _, err := StartCardCheck("cus_x", "acct", "luna_1", "backups", "https://x/ok", "https://x/back"); !errors.Is(err, ErrNotConfigured) {
 		t.Fatalf("card check: %v", err)
 	}
-	if _, err := StartBackupCheckout("cus_x", "acct", "backups", "https://x/ok", "https://x/back"); !errors.Is(err, ErrNotConfigured) {
+	if _, err := StartBackupCheckout("cus_x", "acct", "luna_1", "backups", "https://x/ok", "https://x/back"); !errors.Is(err, ErrNotConfigured) {
 		t.Fatalf("backup checkout: %v", err)
 	}
 	if err := GrantCredit("cus_x", 100, CreditPaid, "card check", ""); !errors.Is(err, ErrNotConfigured) {

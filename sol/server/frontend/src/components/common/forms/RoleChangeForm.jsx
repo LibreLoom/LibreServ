@@ -3,7 +3,6 @@ import { useAuth } from "../../../hooks/useAuth";
 import { Shield } from "lucide-react";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 export default function RoleChangeForm({ user, onSuccess, onCancel }) {
@@ -56,27 +55,25 @@ export default function RoleChangeForm({ user, onSuccess, onCancel }) {
         </p>
       </div>
 
-      <ShakeTarget shake={error}>
-        <div>
-          <label
-            htmlFor="role"
-            className="text-secondary font-sans text-sm text-left translate-x-5 motion-safe:transition-all mb-1 block"
-          >
-            New role
-          </label>
-          <Dropdown
-            value={role}
-            onChange={setRole}
-            fullWidth
-            disabled={loading}
-            bg="primary"
-            options={[
-              { value: "user", label: "User" },
-              { value: "admin", label: "Admin" },
-            ]}
-          />
-        </div>
-      </ShakeTarget>
+      <div>
+        <label
+          htmlFor="role"
+          className="text-secondary font-sans text-sm text-left translate-x-5 motion-safe:transition-all mb-1 block"
+        >
+          New role
+        </label>
+        <Dropdown
+          value={role}
+          onChange={setRole}
+          fullWidth
+          disabled={loading}
+          bg="primary"
+          options={[
+            { value: "user", label: "User" },
+            { value: "admin", label: "Admin" },
+          ]}
+        />
+      </div>
 
       {error && (
         <div className="bg-accent/10 border border-accent/50 rounded-pill px-4 py-2 text-sm text-center">

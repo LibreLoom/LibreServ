@@ -194,24 +194,30 @@ async fn save_source(
             Err(message) => return Err(json_error(StatusCode::BAD_REQUEST, message)),
         };
 
+    let defaults = crate::system::updates::default_settings();
+    // An empty key list means "keep the built-in key". Compare what would be
+    // in effect with the defaults, and store no key text when they agree, so a
+    // later change of the compiled-in default still applies to this Luna and a
+    // channel-only save never turns the built-in key into a "custom" one.
+    let effective_keys = if keys.is_empty() {
+        defaults.keys.clone()
+    } else {
+        keys.clone()
+    };
     let stored = UpdateSettings {
         feed_url: settings.feed_url.trim().trim_end_matches('/').to_string(),
         channel: settings.channel.trim().to_string(),
-        keys,
-    };
-    let defaults = crate::system::updates::default_settings();
-    // An empty key list means "keep the built-in key", so compare the
-    // effective keys against the defaults when deciding to store nothing.
-    let effective_keys = if stored.keys.is_empty() {
-        defaults.keys.clone()
-    } else {
-        stored.keys.clone()
+        keys: if effective_keys == defaults.keys {
+            Vec::new()
+        } else {
+            keys
+        },
     };
     // Saving exactly the defaults stores nothing, so a future change of the
     // compiled-in default still applies to this Luna.
     let to_store = if stored.feed_url == defaults.feed_url
         && stored.channel == defaults.channel
-        && effective_keys == defaults.keys
+        && stored.keys.is_empty()
     {
         UpdateSettings::default()
     } else {
@@ -270,6 +276,7 @@ fn map_err(err: UpdateError, failed: &'static str) -> (StatusCode, Json<Value>) 
         | UpdateError::Replayed
         | UpdateError::FutureDated
         | UpdateError::MissingPart => json_error(StatusCode::BAD_REQUEST, err.to_string()),
+        UpdateError::NoSpace(reason) => json_error(StatusCode::INSUFFICIENT_STORAGE, reason),
         UpdateError::Unreachable => json_error(StatusCode::BAD_GATEWAY, err.to_string()),
         UpdateError::NoFeed => json_error(StatusCode::NOT_FOUND, err.to_string()),
         UpdateError::Other(reason) => {
@@ -578,6 +585,9 @@ mod tests {
     #[tokio::test]
     async fn source_put_channel_only_keeps_the_feed_and_keys() {
         let (router, token, state) = app();
+        // The test updater trusts its own signer key, not the built-in one, so
+        // record what it has before the channel-only save.
+        let before = state.updates.settings();
         let response = router
             .oneshot(put(&token, r#"{"channel":"beta"}"#))
             .await
@@ -586,6 +596,66 @@ mod tests {
         let got = state.updates.settings();
         assert_eq!(got.feed_url, "http://feeds.test");
         assert_eq!(got.channel, "beta");
+        assert_eq!(got.keys, before.keys, "the trusted keys must be unchanged");
+        assert!(!state.updates.using_default_keys());
+    }
+
+    #[tokio::test]
+    async fn channel_only_save_keeps_the_built_in_key_as_default() {
+        // A source that still trusts the compiled-in release key: changing only
+        // the channel must not store that key as a custom one (which would make
+        // System check warn and freeze future default-key changes).
+        let (_unused, token, mut state) = app();
+        let defaults = crate::system::updates::default_settings();
+        let feed = FEED_JSON
+            .replace(
+                "ARCH",
+                match std::env::consts::ARCH {
+                    "x86_64" => "amd64",
+                    "aarch64" => "arm64",
+                    o => o,
+                },
+            )
+            .into_bytes();
+        let signer = luna_feed::sign::TestSigner::from_seed(b"api-updates");
+        let sig = signer.sign(&feed);
+        let mut map = HashMap::new();
+        map.insert(format!("{}/luna/beta.json", defaults.feed_url), (200, feed));
+        map.insert(
+            format!("{}/luna/beta.json.pq", defaults.feed_url),
+            (200, sig),
+        );
+        state.updates = Arc::new(UpdateService::with_keys(
+            Box::new(MapHttp(map)),
+            Box::new(NoopInstall),
+            defaults.feed_url.clone(),
+            defaults.channel.clone(),
+            defaults.keys.clone(),
+        ));
+        assert!(state.updates.using_default_keys());
+
+        let router = axum::Router::new()
+            .merge(super::router())
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                crate::auth::guard,
+            ))
+            .with_state(state.clone());
+        let response = router
+            .oneshot(put(&token, r#"{"channel":"beta"}"#))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            state.updates.using_default_keys(),
+            "saving a channel must not turn the built-in key into a custom one"
+        );
+        let stored = crate::system::updates::load_settings(&state.db.lock().unwrap()).unwrap();
+        assert_eq!(stored.channel, "beta");
+        assert!(
+            stored.keys.is_empty(),
+            "the built-in key needs no stored copy"
+        );
     }
 
     #[tokio::test]

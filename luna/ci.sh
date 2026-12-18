@@ -98,10 +98,17 @@ lane_check() {
 	_rc=0
 	if [ "$SCOPE" = all ]; then
 		set -- --workspace
+		# Only the full workspace run records the response contract. A scoped
+		# run must not rewrite lunad-responses.json in the checkout: the cut
+		# gates run scoped, and a written fixture would leave the tree dirty
+		# while the release tool works. The recorder treats an empty value as
+		# set, so unset it when the caller's environment has it.
+		export LUNA_CONTRACT_RECORD=1
 	else
 		set -- -p lunad -p luna-core -p luna-feed
+		unset LUNA_CONTRACT_RECORD
 	fi
-	LUNA_CONTRACT_RECORD=1 cargo test "$@" >"$ROOT/target/ci-cargo-test.log" 2>&1 || _rc=$?
+	cargo test "$@" >"$ROOT/target/ci-cargo-test.log" 2>&1 || _rc=$?
 	cat "$ROOT/target/ci-cargo-test.log"
 	_run=$(grep -o 'test result: .* [1-9][0-9][0-9][0-9]* passed.*finished in [0-9.]*s' "$ROOT/target/ci-cargo-test.log" | sed 's/.*finished in //' | head -1)
 	echo "$(date +%FT%T) cargo-test: lunad tests ran ${_run:-?} of the step's $(($(date +%s) - _t))s" >>"$ROOT/target/ci-lane-times.log"

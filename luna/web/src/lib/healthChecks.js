@@ -11,6 +11,7 @@ export const CHECK_LABELS = {
   update_signing: "Update safety check",
   update_source: "Update source",
   os_update_tools: "System updates",
+  os_update_record: "Installed system version",
   network: "Network",
   connect: "Luna Connect",
   remote_access: "Remote access",

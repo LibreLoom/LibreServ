@@ -4,7 +4,8 @@ import { ChevronDown, Plus } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import { cn } from "@libreloom/ui/lib/utils.js";
-import { createKindsFor, groupedCreateKinds } from "../../lib/createKinds.js";
+import { createKindsFor } from "../../lib/createKinds.js";
+import { createUseCounts, orderCreateKinds } from "../../lib/createUsage.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
@@ -12,9 +13,9 @@ import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
 /**
  * One New button that opens a growing list of create kinds.
  *
- * A single kind (folder-only pickers) skips the menu and goes straight to
- * that action. Adding office types later is a catalog change, not more
- * toolbar buttons.
+ * The list puts what this device creates most in the last week first, then
+ * the rest alphabetically. A single kind (folder-only pickers) skips the menu
+ * and goes straight to that action.
  *
  * @param {{
  *   onPick: (kind: import("../../lib/createKinds.js").CreateKind) => void,
@@ -25,22 +26,18 @@ import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
  */
 export default function NewItemMenu({ onPick, ids, allowPrivate = false, surface = "secondary" }) {
   const kinds = useMemo(() => createKindsFor(ids, allowPrivate), [ids, allowPrivate]);
-  const groups = useMemo(() => groupedCreateKinds(kinds), [kinds]);
-  const showGroupLabels = groups.length > 1;
   const single = kinds.length === 1 ? kinds[0] : null;
   const [open, setOpen] = useState(false);
+  const [counts, setCounts] = useState(() => createUseCounts());
 
   const options = useMemo(
     () =>
-      groups.flatMap((group) =>
-        group.items.map((kind) => ({
-          value: kind.id,
-          label: kind.label,
-          icon: kind.icon,
-          group: showGroupLabels ? group.label : undefined,
-        })),
-      ),
-    [groups, showGroupLabels],
+      orderCreateKinds(kinds, counts).map((kind) => ({
+        value: kind.id,
+        label: kind.label,
+        icon: kind.icon,
+      })),
+    [kinds, counts],
   );
 
   function pickKind(kind) {
@@ -54,6 +51,8 @@ export default function NewItemMenu({ onPick, ids, allowPrivate = false, surface
       return;
     }
     haptic("light");
+    // Read the week's counts again so a creation since the last open counts.
+    if (!open) setCounts(createUseCounts());
     setOpen((o) => !o);
   }
 

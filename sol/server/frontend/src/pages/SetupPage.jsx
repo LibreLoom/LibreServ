@@ -170,16 +170,22 @@ LogoMark.propTypes = { size: PropTypes.number };
 function SetupCodeStep({ onCodeVerified }) {
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
+  // Only a proven wrong code (local length check or the invalid-code server
+  // branch) may shake; 429 and network failures display without shaking.
+  const [shakeError, setShakeError] = useState("");
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = useCallback(async () => {
     const trimmed = code.replace(/[^A-Z0-9]/gi, "").toUpperCase().slice(0, 6);
     if (trimmed.length !== 6) {
-      setError("Please enter a 6-character setup code.");
+      const msg = "Please enter a 6-character setup code.";
+      setError(msg);
+      setShakeError(msg);
       return;
     }
     setLoading(true);
     setError("");
+    setShakeError("");
     try {
       const res = await api("/setup/validate-code", {
         method: "POST",
@@ -191,11 +197,13 @@ function SetupCodeStep({ onCodeVerified }) {
           ? "Too many attempts. Please wait a minute and try again."
           : "Invalid setup code. Check the code on your device card.";
         setError(msg);
+        setShakeError(res.status === 429 ? "" : msg);
         return;
       }
       onCodeVerified(trimmed);
     } catch {
       setError("Could not reach the server. Make sure you are on the same network.");
+      setShakeError("");
     } finally {
       setLoading(false);
     }
@@ -219,7 +227,7 @@ function SetupCodeStep({ onCodeVerified }) {
         </p>
 
         <div className="w-full mb-6">
-          <ShakeTarget shake={error}>
+          <ShakeTarget shake={shakeError}>
             <input
               className={cn(WIZARD_INPUT_CLASS, "text-center text-2xl tracking-[0.3em]")}
               placeholder="______"
@@ -227,6 +235,7 @@ function SetupCodeStep({ onCodeVerified }) {
               onChange={(e) => {
                 setCode(e.target.value.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 6));
                 setError("");
+                setShakeError("");
               }}
               onKeyDown={handleKeyDown}
               autoComplete="off"
@@ -660,9 +669,12 @@ function AccountStep({ onSuccess, onError }) {
   const emailShake =
     fieldError && /email/i.test(fieldError) ? fieldError : null;
   const passwordShake = breachMessage ||
-    (fieldError && (!usernameShake && !emailShake || /password/i.test(fieldError))
-      ? fieldError
-      : null);
+    (fieldError && /password/i.test(fieldError) ? fieldError : null);
+  // Confirm has no proven submit branch: submit is disabled until the fields
+  // match (isValid requires confirmOk), so fieldError is only ever a server
+  // message routed to username/email/password above, never to confirm. The
+  // local mismatch text below stays visible without shaking confirm.
+  const confirmShake = null;
 
   return (
     <>
@@ -761,8 +773,8 @@ function AccountStep({ onSuccess, onError }) {
 
           {/* Confirm password */}
           <div className="animate-in fade-in slide-in-from-bottom-2 duration-300 delay-250">
-            <ShakeTarget shake={passwordShake}>
-              <FormField id="confirm_password" label="Confirm password" hint={confirmOk && pw ? "Passwords match" : undefined} shake={passwordShake} loading={submitting}>
+            <ShakeTarget shake={confirmShake}>
+              <FormField id="confirm_password" label="Confirm password" hint={confirmOk && pw ? "Passwords match" : undefined} shake={confirmShake} loading={submitting}>
               <div className="relative">
                 <input
                   id="confirm_password"

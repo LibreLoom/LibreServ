@@ -5,8 +5,8 @@ import { useState } from "react";
  */
 
 const DEFAULT_GUIDES = [
-  { deviceToken: "7K4M-2Q9X-R8N3-6T5W-1PZH" },
-  { deviceToken: "9C2D-7F4H-3J8K-5M6N-1PQR" },
+  { deviceToken: "" },
+  { deviceToken: "" },
 ];
 
 const panelH2 = "mb-[0.12in] font-mono text-[16pt] leading-none";
@@ -17,7 +17,7 @@ const fieldBox = "block border-[0.75pt] border-ink px-[0.06in] py-[0.055in] text
 
 /** @param {string} value */
 function formatDeviceToken(value) {
-  const raw = value.toUpperCase().replace(/[^0-9A-Z]/g, "").slice(0, 20);
+  const raw = value.toUpperCase().replace(/[IL]/g, "1").replace(/O/g, "0").replace(/[^0-9A-Z]/g, "").slice(0, 20);
   return raw.match(/.{1,4}/g)?.join("-") ?? "";
 }
 
@@ -147,10 +147,6 @@ function TroubleshootingPanel() {
           <li>Make sure Luna is on and waiting to pair, then try again.</li>
           <li>Still refused? Contact support.</li>
         </ul>
-      </div>
-      <div className="mt-[0.1in] border-[0.75pt] border-ink p-[0.09in]">
-        <p className="eyebrow mb-[0.04in]">Still stuck?</p>
-        <p>Support link and QR code will go here.</p>
       </div>
     </section>
   );

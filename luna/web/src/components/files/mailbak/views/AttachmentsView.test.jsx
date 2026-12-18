@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import * as api from "../api.js";
@@ -61,6 +61,50 @@ describe("AttachmentsView", () => {
     expect(screen.getByText("PDF")).toBeInTheDocument();
   });
 
+  it("keeps the tiles on screen while a new type loads", async () => {
+    renderView();
+    expect(await screen.findByText("quote-v2.pdf")).toBeInTheDocument();
+
+    /** @type {(answer: any) => void} */
+    let answer = () => {};
+    vi.mocked(api.attachments).mockImplementationOnce(
+      () => new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("radio", { name: "PDFs" }));
+    await waitFor(() =>
+      expect(api.attachments).toHaveBeenCalledWith(
+        FILE,
+        expect.objectContaining({ kind: "pdf", offset: 0 }),
+      ),
+    );
+
+    // The tiles already on screen stay put while the new type loads, instead
+    // of the grid dropping to a spinner and repainting.
+    expect(screen.getByText("quote-v2.pdf")).toBeInTheDocument();
+    expect(screen.getByText("layout.png")).toBeInTheDocument();
+
+    answer({
+      total: 1,
+      items: [
+        {
+          id: 55,
+          name: "quote-v2.pdf",
+          mime: "application/pdf",
+          size: 217088,
+          message_id: 981,
+          from_name: "Maria Chen",
+          date: 1764229000,
+          has_thumb: false,
+        },
+      ],
+    });
+    await waitFor(() => expect(screen.queryByText("layout.png")).toBeNull());
+    expect(screen.getByText("quote-v2.pdf")).toBeInTheDocument();
+  });
+
   it("shows the empty state when the mailbox has no attachments", async () => {
     vi.mocked(api.attachments).mockResolvedValueOnce({ total: 0, items: [] });
     renderView();
@@ -98,29 +142,29 @@ describe("AttachmentsView", () => {
     expect(await screen.findByText("No attachments match")).toBeInTheDocument();
   });
 
-  it("opens the selected attachment from the selection bar", async () => {
-    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+  it("downloads the selected attachment from the selection bar", async () => {
     renderView();
     fireEvent.click(await screen.findByRole("button", { name: /quote-v2\.pdf/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Open" }));
-    expect(open).toHaveBeenCalledWith(
-      "/api/v1/mailbak/attachment?id=55",
-      "_blank",
-      "noopener,noreferrer",
-    );
-    open.mockRestore();
+    const download = screen.getByRole("link", { name: "Download" });
+    expect(download).toHaveAttribute("href", "/api/v1/mailbak/attachment?id=55");
+    expect(download).toHaveAttribute("download", "quote-v2.pdf");
+    expect(screen.queryByRole("button", { name: "Open" })).not.toBeInTheDocument();
   });
 
-  it("opens a tile in a new tab on double click", async () => {
-    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+  it("downloads a tile on double click", async () => {
+    /** @type {HTMLAnchorElement | undefined} */
+    let downloaded;
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+      /** @this {HTMLAnchorElement} */ function () {
+        downloaded = this;
+      },
+    );
     renderView();
     const tile = await screen.findByRole("button", { name: /quote-v2\.pdf/ });
     fireEvent.doubleClick(tile);
-    expect(open).toHaveBeenCalledWith(
-      "/api/v1/mailbak/attachment?id=55",
-      "_blank",
-      "noopener,noreferrer",
-    );
-    open.mockRestore();
+    expect(click).toHaveBeenCalled();
+    expect(downloaded?.download).toBe("quote-v2.pdf");
+    expect(downloaded?.href).toContain("/api/v1/mailbak/attachment?id=55");
+    click.mockRestore();
   });
 });

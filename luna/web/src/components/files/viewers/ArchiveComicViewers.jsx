@@ -9,6 +9,8 @@ import {
   readZipEntry,
 } from "../../../lib/archiveReader.js";
 import { BytesLoader } from "./bytesLoader.jsx";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const ARCHIVE_PAGE_SIZE = 100;
 const ARCHIVE_PREVIEW_LIMIT = 500;
@@ -74,8 +76,8 @@ function ArchiveList({ bytes, path }) {
       {count > ARCHIVE_PAGE_SIZE && (
         <nav aria-label="Archive pages" className="flex items-center justify-end gap-2">
           <span className="text-sm" role="status">{start + 1}–{end} of {count}</span>
-          <Button variant="outline" size="sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</Button>
-          <Button variant="outline" size="sm" disabled={end === count} onClick={() => setPage(page + 1)}>Next</Button>
+          <Button variant="outline" size="sm" disabled={page === 0} onClick={() => setPage(page - 1)}><ChevronLeft size={ICON_SIZE.sm} aria-hidden="true" /> Previous</Button>
+          <Button variant="outline" size="sm" disabled={end === count} onClick={() => setPage(page + 1)}>Next <ChevronRight size={ICON_SIZE.sm} aria-hidden="true" /></Button>
         </nav>
       )}
       <div key={page} className="rounded-large-element surface-primary border-2 border-secondary/20 max-h-[65vh] overflow-auto">
@@ -203,6 +205,7 @@ function ComicPager({ bytes }) {
           disabled={index <= 0}
           onClick={() => setIndex((i) => Math.max(0, i - 1))}
         >
+          <ChevronLeft size={ICON_SIZE.sm} aria-hidden="true" />
           Previous
         </Button>
         <p className="text-sm text-primary" role="status">
@@ -214,6 +217,7 @@ function ComicPager({ bytes }) {
           onClick={() => setIndex((i) => Math.min(pages.length - 1, i + 1))}
         >
           Next
+          <ChevronRight size={ICON_SIZE.sm} aria-hidden="true" />
         </Button>
       </div>
       {shown && (

@@ -5,9 +5,28 @@
         <item name="android:windowBackground">@color/luna_page</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="colorPrimary">@color/luna_ink</item>
+        <item name="colorOutline">@color/luna_ink</item>
+        <item name="materialButtonStyle">@style/Widget.Luna.Button</item>
         <item name="colorOnPrimary">@color/luna_page</item>
         <item name="colorSurface">@color/luna_page</item>
         <item name="colorOnSurface">@color/luna_ink</item>
         <item name="android:textColor">@color/luna_ink</item>
+    </style>
+
+    <!-- Luna buttons, matching the web Button (shared/ui/components/ui/Button.jsx):
+         the solid pill is the default action; the outline pill (2dp ink border,
+         like luna_card) is the secondary. No labeled button is a ghost: a bare
+         text tap target has no border and reads as not-a-button. Colours come
+         from the theme roles (colorPrimary/colorOnPrimary/colorOutline =
+         luna_ink/luna_page), so night mode inverts them like the web tokens. -->
+    <style name="Widget.Luna.Button" parent="Widget.Material3.Button">
+        <item name="cornerRadius">999dp</item>
+        <item name="android:textAllCaps">false</item>
+    </style>
+
+    <style name="Widget.Luna.Button.Outline" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="cornerRadius">999dp</item>
+        <item name="strokeWidth">2dp</item>
+        <item name="android:textAllCaps">false</item>
     </style>
 </resources>

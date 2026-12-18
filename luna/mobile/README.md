@@ -43,8 +43,9 @@ When and where media saves (Wi-Fi, charging, drive, folder) is in Settings.
 
 Contacts is its own feature with its own tab, folder, switches and worker.
 It saves one `contacts.vcf` with photos, plus a small `contacts.json` sidecar,
-to a private folder (by default `Phone/Contacts`). A six-hourly check skips the
-export when the phone's contact timestamps have not changed.
+to the folder you choose on Luna. Setup opens the folder picker directly and
+never creates a folder you did not pick. A six-hourly check skips the export
+when the phone's contact timestamps have not changed.
 
 **Restore** finds `contacts.vcf` on Luna, reads the sidecar, and merges the
 copy back into the phone: people already there are matched by phone number or

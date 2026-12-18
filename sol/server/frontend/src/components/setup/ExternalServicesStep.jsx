@@ -4,7 +4,6 @@ import PropTypes from "prop-types";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const CONNECT_URL = "https://connect.serv.libreloom.org/onboarding";
@@ -186,28 +185,26 @@ export default function ExternalServicesStep({ onActivate, onSkip }) {
       )}
 
       <div className="w-full max-w-sm space-y-3">
-        <ShakeTarget shake={error}>
-          <input
-            type="text"
-            value={connectKey}
-            onChange={(e) => setConnectKey(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                handleActivate();
-              }
-            }}
-            placeholder="Paste your Connect key here..."
-            autoFocus
-            disabled={activating}
-            className={cn(
-              "w-full px-4 py-3 rounded-pill font-mono text-sm",
-              "surface-primary border-2 border-accent/30",
-              "focus:border-accent focus:outline-none",
-              "motion-safe:transition-colors",
-            )}
-          />
-        </ShakeTarget>
+        <input
+          type="text"
+          value={connectKey}
+          onChange={(e) => setConnectKey(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              handleActivate();
+            }
+          }}
+          placeholder="Paste your Connect key here..."
+          autoFocus
+          disabled={activating}
+          className={cn(
+            "w-full px-4 py-3 rounded-pill font-mono text-sm",
+            "surface-primary border-2 border-accent/30",
+            "focus:border-accent focus:outline-none",
+            "motion-safe:transition-colors",
+          )}
+        />
         {error && (
           <p className="text-xs text-error">{error}</p>
         )}

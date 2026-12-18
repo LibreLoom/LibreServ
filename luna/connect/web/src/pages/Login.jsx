@@ -1,17 +1,16 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
-import { useTheme } from "../context/ThemeContext.jsx";
+import { ThemeToggle } from "../components/ThemeToggle.jsx";
 import { Button } from "../components/ui/button.jsx";
 import ShakeTarget from "../components/ui/shake-target.jsx";
 import { Input } from "../components/ui/input.jsx";
 import { Label } from "../components/ui/label.jsx";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../components/ui/card.jsx";
-import { Sun, Moon } from "lucide-react";
+import { InlineError } from "../components/ui/inline-error.jsx";
 
 export default function Login() {
   const { login } = useAuth();
-  const { toggle } = useTheme();
   const navigate = useNavigate();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -39,46 +38,64 @@ export default function Login() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background px-4">
-      <button
-        type="button"
-        onClick={toggle}
-        className="absolute top-4 right-4 rounded-pill p-2 text-muted-foreground hover:bg-accent transition-colors"
-        aria-label="Toggle dark mode"
-      >
-        <Sun className="h-5 w-5 dark:hidden" />
-        <Moon className="h-5 w-5 hidden dark:block" />
-      </button>
+    <div className="relative flex min-h-screen items-center justify-center bg-background px-4 py-10">
+      <ThemeToggle className="absolute right-4 top-4" />
       <Card className="w-full max-w-md animate-pop-in">
         <CardHeader className="text-center">
           <CardTitle className="text-3xl">Luna Connect</CardTitle>
-          <CardDescription>Open your Luna from your phone or computer from anywhere. You can also keep a cloud backup of your files here.</CardDescription>
+          <CardDescription>
+            Open your Luna from your phone or computer from anywhere. You can also keep a cloud backup of your files here.
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
               <Label htmlFor="email">Email</Label>
-              <Input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" autoFocus />
+              <Input
+                id="email"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                autoComplete="email"
+                autoFocus
+              />
             </div>
             <ShakeTarget shake={error} loading={loading}>
               <div>
                 <Label htmlFor="password" error={error} shake={error} loading={loading}>
                   Password
                 </Label>
-                <Input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Enter your password" />
+                <Input
+                  id="password"
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Enter your password"
+                  autoComplete="current-password"
+                />
               </div>
             </ShakeTarget>
-            {error && <p className="text-sm text-error">{error}</p>}
+            {error ? <InlineError>{error}</InlineError> : null}
             <Button type="submit" className="w-full" loading={loading}>Sign in</Button>
           </form>
-          <p className="mt-4 text-sm text-muted-foreground text-center space-y-1">
+          <p className="mt-4 text-center text-sm text-muted-foreground">
+            <Link to="/reset-password" className="text-foreground underline-offset-4 hover:underline">
+              Forgot your password?
+            </Link>
+          </p>
+          <p className="mt-4 space-y-1 text-center text-sm text-muted-foreground">
             <span className="block">
               New here?{" "}
-              <Link to="/onboarding" className="font-mono text-foreground underline-offset-4 hover:underline">Set up Luna</Link>
+              <Link to="/onboarding" className="text-foreground underline-offset-4 hover:underline">
+                Set up Luna
+              </Link>
             </span>
             <span className="block">
               Installing on your own computer?{" "}
-              <Link to="/diyonboarding" className="font-mono text-foreground underline-offset-4 hover:underline">Bring your own device</Link>
+              <Link to="/diyonboarding" className="text-foreground underline-offset-4 hover:underline">
+                Set up a Luna I installed myself
+              </Link>
             </span>
           </p>
         </CardContent>

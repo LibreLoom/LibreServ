@@ -1,13 +1,15 @@
+import { useId } from "react";
 import PropTypes from "prop-types";
 import { ImagePlus, Trash2 } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const bareInput =
   "w-full bg-transparent text-primary outline-none no-focus-outline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 const fieldClass =
-  "w-full rounded-pill border-2 border-secondary/30 surface-primary px-4 py-1.5 text-sm outline-none no-focus-outline focus:border-accent focus-visible:border-accent";
+  "w-full rounded-pill border-2 border-secondary/30 surface-primary px-5 py-1.5 text-sm outline-none no-focus-outline focus:border-accent focus-visible:border-accent";
 
 /**
  * Turns a YouTube or Vimeo link into a privacy-friendly embed address.
@@ -87,6 +89,8 @@ export default function LayoutBlockCard({
   const url = block.config?.url || "";
   const embed = type === "video" ? videoEmbedUrl(url) : null;
   const badVideo = type === "video" && url.trim() !== "" && !embed;
+  const imageAltId = useId();
+  const videoUrlId = useId();
 
   return (
     <div className="space-y-3" data-layout-block={type}>
@@ -144,23 +148,29 @@ export default function LayoutBlockCard({
               ) : null}
             </div>
           ) : null}
-          <label className="block space-y-1">
-            <span className="text-sm text-primary">Describe the picture</span>
+          <div>
+            <FieldLabel htmlFor={imageAltId} surface="secondary">
+              Describe the picture
+            </FieldLabel>
             <input
+              id={imageAltId}
               className={fieldClass}
               value={block.imageAlt || ""}
               onChange={(e) => onPatch({ imageAlt: e.target.value })}
               disabled={!canWrite}
             />
-          </label>
+          </div>
         </div>
       ) : null}
 
       {type === "video" ? (
         <div className="space-y-1">
-          <label className="block space-y-1">
-            <span className="text-sm text-primary">Video link</span>
+          <div>
+            <FieldLabel htmlFor={videoUrlId} surface="secondary">
+              Video link
+            </FieldLabel>
             <input
+              id={videoUrlId}
               className={fieldClass}
               type="url"
               value={url}
@@ -168,7 +178,7 @@ export default function LayoutBlockCard({
               aria-invalid={badVideo || undefined}
               disabled={!canWrite}
             />
-          </label>
+          </div>
           <p className="text-sm text-primary">Paste a YouTube or Vimeo link.</p>
           {badVideo ? (
             <p role="alert" className="text-sm text-primary">

@@ -1,19 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import CopyButton from "@libreloom/ui/components/ui/CopyButton.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
+import { copyWithFeedback } from "@libreloom/ui/utils/clipboard.js";
 import { entropyToPhrase, newEntropy } from "@libreloom/ui/lib/cloud/backupCrypto.js";
 import { shakeElement } from "@libreloom/ui/utils/shake.js";
 import { apiErrorMessage } from "../../lib/api";
 import { WordBox } from "./PhraseWordsInput.jsx";
+import { ArrowLeft, Check, Download, Printer, Save } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const SAVE_FAILED = "Could not save your recovery phrase. Try again.";
 
-/** "words 3, 7 and 11" from 0-based positions. */
+/** "words 3, 7 and 11" (or "word 7") from 0-based positions. */
 function positionsSentence(positions) {
   const nums = positions.map((p) => p + 1);
+  if (nums.length === 1) return `word ${nums[0]}`;
   return `words ${nums.slice(0, -1).join(", ")} and ${nums[nums.length - 1]}`;
 }
 
@@ -90,12 +95,10 @@ export default function PhraseWriteDown({
   }
 
   async function copyWords() {
-    try {
-      await navigator.clipboard.writeText(words.join(" "));
-      setCopied(true);
-    } catch {
-      setError("Could not copy. Select the phrase and copy it by hand.");
-    }
+    const ok = await copyWithFeedback(words.join(" "), setCopied, {
+      onError: () => setError("Could not copy. Select the phrase and copy it by hand."),
+    });
+    if (ok) setError("");
   }
 
   function printWords() {
@@ -134,11 +137,15 @@ export default function PhraseWriteDown({
     event.preventDefault();
     if (working) return;
     setError("");
-    const wrong = positions.findIndex((pos, i) => answers[i] !== words[pos]);
-    if (wrong !== -1) {
-      setError(`Word ${positions[wrong] + 1} doesn't match. Check what you wrote down.`);
+    const wrong = positions
+      .map((pos, i) => (answers[i] !== words[pos] ? i : -1))
+      .filter((i) => i !== -1);
+    if (wrong.length > 0) {
+      const sentence = positionsSentence(wrong.map((i) => positions[i]));
+      const capitalized = sentence.charAt(0).toUpperCase() + sentence.slice(1);
+      setError(`${capitalized} ${wrong.length === 1 ? "doesn't" : "don't"} match. Check what you wrote down.`);
       shakeElement(formRef.current);
-      boxes.current[wrong]?.focus();
+      boxes.current[wrong[0]]?.focus();
       return;
     }
     setSaving(true);
@@ -147,7 +154,6 @@ export default function PhraseWriteDown({
       setSaved(true);
     } catch (err) {
       setError(apiErrorMessage(err, SAVE_FAILED));
-      shakeElement(formRef.current);
     } finally {
       setSaving(false);
     }
@@ -186,15 +192,16 @@ export default function PhraseWriteDown({
         {error && <InlineError surface={surface}>{error}</InlineError>}
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="outline" surface={surface} size="sm" onClick={printWords}>
+            <Printer size={ICON_SIZE.sm} aria-hidden="true" />
             Print
           </Button>
           <Button variant="outline" surface={surface} size="sm" onClick={downloadWords}>
+            <Download size={ICON_SIZE.sm} aria-hidden="true" />
             Download
           </Button>
-          <Button variant="outline" surface={surface} size="sm" onClick={copyWords}>
-            {copied ? "Copied" : "Copy"}
-          </Button>
+          <CopyButton variant="outline" surface={surface} size="sm" copied={copied} onClick={copyWords} />
           <Button variant="primary" surface={surface} size="sm" onClick={() => goTo("confirm")}>
+            <Check size={ICON_SIZE.sm} aria-hidden="true" />
             I wrote it down
           </Button>
         </div>
@@ -233,9 +240,11 @@ export default function PhraseWriteDown({
       {shownError && <InlineError surface={surface}>{shownError}</InlineError>}
       <div className="flex flex-wrap justify-end gap-2">
         <Button variant="outline" surface={surface} size="sm" disabled={working} onClick={() => goTo("show")}>
+          <ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" />
           Back to the phrase
         </Button>
         <Button type="submit" variant="primary" surface={surface} size="sm" loading={working} disabled={working}>
+          <Save size={ICON_SIZE.sm} aria-hidden="true" />
           {saveLabel}
         </Button>
       </div>

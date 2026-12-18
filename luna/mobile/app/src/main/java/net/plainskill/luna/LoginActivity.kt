@@ -5,13 +5,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
-import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import com.google.android.material.button.MaterialButton
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import java.net.URLEncoder
@@ -29,8 +29,8 @@ class LoginActivity : AppCompatActivity() {
     private lateinit var baseUrl: EditText
     private lateinit var token: EditText
     private lateinit var status: TextView
-    private lateinit var signIn: Button
-    private lateinit var scanQr: Button
+    private lateinit var signIn: MaterialButton
+    private lateinit var scanQr: MaterialButton
 
     private val cameraPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -66,8 +66,8 @@ class LoginActivity : AppCompatActivity() {
         baseUrl = findViewById(R.id.baseUrl)
         token = findViewById(R.id.accessToken)
         status = findViewById(R.id.loginStatus)
-        signIn = findViewById(R.id.signInButton)
-        scanQr = findViewById(R.id.scanQrButton)
+        signIn = findViewById<MaterialButton>(R.id.signInButton)
+        scanQr = findViewById<MaterialButton>(R.id.scanQrButton)
 
         // Prefill only a previously saved address — never a hardcoded default.
         if (baseUrl.text.isNullOrBlank()) {

@@ -28,18 +28,21 @@ func storageFixture(t *testing.T, name string, quota int64) (http.Handler, Deps,
 	_ = registerAccount(t, acctH, name+"@s.co")
 	var acctID string
 	_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = ?`, name+"@s.co").Scan(&acctID)
-	_, _ = d.DB.Exec(`UPDATE accounts SET has_card = 1, billing_status = 'active', backup_quota_bytes = ? WHERE id = ?`, quota, acctID)
 	tok := security.AuthToken()
 	uid := security.DeviceToken()
 	sealed, err := security.SealString(tok)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = d.DB.Exec(`INSERT INTO devices (id, account_id, code_hash, state, auth_token_hash, auth_token_sealed, name, subdomain, local_port, created_at)
+	_, err = d.DB.Exec(`INSERT INTO devices (id, account_id, device_token_hash, state, auth_token_hash, auth_token_sealed, name, subdomain, local_port, created_at)
 VALUES (?, ?, ?, 'bound', ?, ?, 'Luna', ?, 8090, ?)`, "dev_"+name, acctID, security.HashToken(uid), security.HashToken(tok), sealed, name, time.Now().Unix())
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Bill the entry the device uses: billing belongs to the Luna, so the
+	// entry must exist (and be the one the device resolves to) before the
+	// storage routes can see a card.
+	updateTestEntryBilling(t, d, acctID, "has_card = 1, billing_status = 'active', backup_quota_bytes = ?", quota)
 
 	return storageRouter(d), d, tok
 }
@@ -79,7 +82,7 @@ func addStorageDevice(t *testing.T, d Deps, name, tok string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = d.DB.Exec(`INSERT INTO devices (id, account_id, code_hash, state, auth_token_hash, auth_token_sealed, name, subdomain, local_port, created_at)
+	_, err = d.DB.Exec(`INSERT INTO devices (id, account_id, device_token_hash, state, auth_token_hash, auth_token_sealed, name, subdomain, local_port, created_at)
 VALUES (?, ?, ?, 'bound', ?, ?, 'Second Luna', ?, 8091, ?)`, "dev_"+name+"-2", acctID, security.HashToken(uid), security.HashToken(tok2), sealed, name+"-2", time.Now().Unix())
 	if err != nil {
 		t.Fatal(err)
@@ -594,7 +597,8 @@ func TestStorageUsageAndQuota(t *testing.T) {
 
 func TestStorageRequiresPaidAccount(t *testing.T) {
 	h, d, tok := storageFixture(t, "unpaid", 0)
-	_, _ = d.DB.Exec(`UPDATE accounts SET has_card = 0, billing_status = 'none'`)
+	_, _ = d.DB.Exec(`UPDATE lunas SET has_card = 0, billing_status = 'none'`)
+	_ = tok
 	rec := storageDo(t, h, http.MethodPut, "/records/cfg/a.bin", tok, "luna1", []byte("x"), nil)
 	if rec.Code != http.StatusPaymentRequired {
 		t.Fatalf("unpaid write %d %s", rec.Code, rec.Body.String())

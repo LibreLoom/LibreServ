@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, Shield, Trash2, User } from "lucide-react";
+import { KeyRound, Save, Shield, Trash2, User, X } from "lucide-react";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -16,6 +16,7 @@ import { apiErrorMessage, deleteJson, getJson, patchJson } from "../../../lib/ap
 import { DISPLAY_NAME_MAX, USERNAME_POLICY_HINT, isValidUsername } from "../../../lib/usernamePolicy";
 import { checkPasswordBreach } from "../../../lib/passwordCheck.js";
 import FormInput from "../../common/forms/FormInput";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const ROLE_OPTIONS = [
   { value: "user", label: "Member" },
@@ -155,6 +156,7 @@ function EditUserBody({ target, onClose }) {
             onChange={(e) => setName(e.target.value)}
             placeholder="Their name"
             error={nameError}
+            shakeEnabled={false}
             hint="Shown around Luna, like on shared folders."
             surface="primary"
             required
@@ -167,6 +169,7 @@ function EditUserBody({ target, onClose }) {
             onChange={(e) => setUsername(e.target.value)}
             autoComplete="off"
             error={usernameError}
+            shakeEnabled={false}
             hint={
               usernameClean !== target.username
                 ? `They'll sign in as "${usernameClean}" from now on.`
@@ -219,6 +222,7 @@ function EditUserBody({ target, onClose }) {
             autoComplete="new-password"
             surface="primary"
             error={passwordProblem}
+            shakeEnabled={false}
           />
           {password ? <PasswordStrengthChecklist password={password} surface="primary" /> : null}
           {password ? (
@@ -242,6 +246,7 @@ function EditUserBody({ target, onClose }) {
               setConfirmRemove(true);
             }}
           >
+            <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
             Remove {displayLabel}
           </Button>
         </section>
@@ -273,6 +278,7 @@ function EditUserBody({ target, onClose }) {
 
       <div className="mt-5 flex justify-end gap-2">
         <Button variant="outline" surface="secondary" onClick={onClose} disabled={save.isPending}>
+          <X size={ICON_SIZE.sm} aria-hidden="true" />
           Cancel
         </Button>
         <Button
@@ -283,6 +289,7 @@ function EditUserBody({ target, onClose }) {
           loading={save.isPending}
           disabled={invalid || !dirty}
         >
+          <Save size={ICON_SIZE.sm} aria-hidden="true" />
           Save changes
         </Button>
       </div>

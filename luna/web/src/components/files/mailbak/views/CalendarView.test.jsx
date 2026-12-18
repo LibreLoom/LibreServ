@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import CalendarView from "./CalendarView.jsx";
@@ -190,7 +190,15 @@ describe("CalendarView", () => {
     renderView();
 
     fireEvent.click(await screen.findByRole("radio", { name: "Agenda" }));
-    fireEvent.click(screen.getByText("Rail tickets"));
+
+    // Agenda is the selector's other page: it slides in as its own page while
+    // the month grid leaves, inert, so only the agenda page holds the row.
+    const agenda = document.querySelector('[data-slide-page="agenda"]');
+    await waitFor(() => expect(agenda).toHaveTextContent("Rail tickets"));
+    const leaving = document.querySelector('[data-slide-page="month"]');
+    if (leaving) expect(leaving).toHaveAttribute("inert");
+
+    fireEvent.click(within(/** @type {HTMLElement} */ (agenda)).getByText("Rail tickets"));
 
     expect(screen.getByRole("heading", { name: "Rail tickets" })).toBeInTheDocument();
     expect(screen.getByText("From an invite in Rail Co")).toBeInTheDocument();

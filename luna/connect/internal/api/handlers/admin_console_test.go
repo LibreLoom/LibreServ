@@ -19,8 +19,8 @@ func TestAdminStatsAndDevices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, email_verified, created_at)
-VALUES ('acct_1', 'a@b.co', 'x', 0, 'none', 1, ?)`, time.Now().Unix())
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
+VALUES ('acct_1', 'a@b.co', 'x', 1, ?)`, time.Now().Unix())
 
 	rec := httptest.NewRecorder()
 	h.Accounts(rec, httptest.NewRequest(http.MethodGet, "/admin/accounts", nil))
@@ -40,7 +40,7 @@ VALUES ('acct_1', 'a@b.co', 'x', 0, 'none', 1, ?)`, time.Now().Unix())
 	}
 
 	rec2 := httptest.NewRecorder()
-	h.DeviceCodes(rec2, httptest.NewRequest(http.MethodGet, "/admin/device-codes", nil))
+	h.DeviceTokens(rec2, httptest.NewRequest(http.MethodGet, "/admin/device-tokens", nil))
 	if rec2.Code != 200 {
 		t.Fatalf("tokens %d %s", rec2.Code, rec2.Body.String())
 	}
@@ -56,7 +56,7 @@ VALUES ('acct_1', 'a@b.co', 'x', 0, 'none', 1, ?)`, time.Now().Unix())
 	if strings.Contains(rec2.Body.String(), token) {
 		t.Fatalf("list leaked the full device token: %v", row)
 	}
-	for _, leaked := range []string{"code", "device_token", "device_uid", "verification_code", "code_sealed", "device_code_prefix"} {
+	for _, leaked := range []string{"code", "device_token", "device_uid", "verification_code", "device_token_sealed", "device_code_prefix"} {
 		if _, has := row[leaked]; has {
 			t.Fatalf("list row has %q: %v", leaked, row)
 		}
@@ -64,12 +64,12 @@ VALUES ('acct_1', 'a@b.co', 'x', 0, 'none', 1, ?)`, time.Now().Unix())
 	if row["can_reveal"] != true {
 		t.Fatalf("a minted token should be revealable: %v", row)
 	}
-	if row["hint"] != security.TokenHint(token) {
-		t.Fatalf("hint %v want %v", row["hint"], security.TokenHint(token))
+	if row["device_token_hint"] != security.TokenHint(token) {
+		t.Fatalf("hint %v want %v", row["device_token_hint"], security.TokenHint(token))
 	}
 }
 
-func TestDeviceCodesPaginationAndSearch(t *testing.T) {
+func TestDeviceTokensPaginationAndSearch(t *testing.T) {
 	d := testDeps(t)
 	h := AdminConsoleHandler{Deps: d}
 
@@ -81,8 +81,8 @@ func TestDeviceCodesPaginationAndSearch(t *testing.T) {
 	id5, _, _ := insertDeviceIdentity(d.DB, "official", "order-epsilon")
 
 	now := time.Now().Unix()
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, email_verified, created_at)
-VALUES ('acct_search', 'tester@example.com', 'x', 0, 'none', 1, ?)`, now)
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
+VALUES ('acct_search', 'tester@example.com', 'x', 1, ?)`, now)
 
 	// Bind id3 and id4 to acct_search, set subdomain for id3
 	_, _ = d.DB.Exec(`UPDATE devices SET state = 'bound', account_id = 'acct_search', subdomain = 'myluna' WHERE id = ?`, id3)
@@ -91,7 +91,7 @@ VALUES ('acct_search', 'tester@example.com', 'x', 0, 'none', 1, ?)`, now)
 
 	// Test 1: Pagination (limit=2, offset=0)
 	rec := httptest.NewRecorder()
-	h.DeviceCodes(rec, httptest.NewRequest(http.MethodGet, "/admin/device-codes?limit=2&offset=0", nil))
+	h.DeviceTokens(rec, httptest.NewRequest(http.MethodGet, "/admin/device-tokens?limit=2&offset=0", nil))
 	if rec.Code != 200 {
 		t.Fatalf("status %d", rec.Code)
 	}
@@ -108,7 +108,7 @@ VALUES ('acct_search', 'tester@example.com', 'x', 0, 'none', 1, ?)`, now)
 
 	// Test 2: Search by the hint (last four characters of the token).
 	rec = httptest.NewRecorder()
-	h.DeviceCodes(rec, httptest.NewRequest(http.MethodGet, "/admin/device-codes?q="+tok1[16:], nil))
+	h.DeviceTokens(rec, httptest.NewRequest(http.MethodGet, "/admin/device-tokens?q="+tok1[16:], nil))
 	var searchRes map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &searchRes)
 	stList := searchRes["tokens"].([]any)
@@ -116,9 +116,28 @@ VALUES ('acct_search', 'tester@example.com', 'x', 0, 'none', 1, ?)`, now)
 		t.Fatalf("expected to find id1 for the hint search, got %v", searchRes)
 	}
 
+	// Test 2b: Search by the hidden order reference ("order-beta").
+	rec = httptest.NewRecorder()
+	h.DeviceTokens(rec, httptest.NewRequest(http.MethodGet, "/admin/device-tokens?q=order-beta", nil))
+	var refRes map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &refRes)
+	refList := refRes["tokens"].([]any)
+	if len(refList) != 1 || refList[0].(map[string]any)["id"] != id2 {
+		t.Fatalf("expected to find id2 for the order reference search, got %v", refRes)
+	}
+
+	// Test 2c: Search by kind ("official").
+	rec = httptest.NewRecorder()
+	h.DeviceTokens(rec, httptest.NewRequest(http.MethodGet, "/admin/device-tokens?q=official", nil))
+	var kindRes map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &kindRes)
+	if kindList := kindRes["tokens"].([]any); len(kindList) != 5 {
+		t.Fatalf("expected 5 official identities, got %d", len(kindList))
+	}
+
 	// Test 3: Search by subdomain ("myluna")
 	rec = httptest.NewRecorder()
-	h.DeviceCodes(rec, httptest.NewRequest(http.MethodGet, "/admin/device-codes?q=myluna", nil))
+	h.DeviceTokens(rec, httptest.NewRequest(http.MethodGet, "/admin/device-tokens?q=myluna", nil))
 	var subRes map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &subRes)
 	subList := subRes["tokens"].([]any)
@@ -128,7 +147,7 @@ VALUES ('acct_search', 'tester@example.com', 'x', 0, 'none', 1, ?)`, now)
 
 	// Test 4: Search by account email ("tester@example.com")
 	rec = httptest.NewRecorder()
-	h.DeviceCodes(rec, httptest.NewRequest(http.MethodGet, "/admin/device-codes?q=tester@example.com", nil))
+	h.DeviceTokens(rec, httptest.NewRequest(http.MethodGet, "/admin/device-tokens?q=tester@example.com", nil))
 	var emailRes map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &emailRes)
 	emailList := emailRes["tokens"].([]any)
@@ -138,7 +157,7 @@ VALUES ('acct_search', 'tester@example.com', 'x', 0, 'none', 1, ?)`, now)
 
 	// Test 5: Status filter - unbound
 	rec = httptest.NewRecorder()
-	h.DeviceCodes(rec, httptest.NewRequest(http.MethodGet, "/admin/device-codes?status=unbound", nil))
+	h.DeviceTokens(rec, httptest.NewRequest(http.MethodGet, "/admin/device-tokens?status=unbound", nil))
 	var unbRes map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &unbRes)
 	unbList := unbRes["tokens"].([]any)
@@ -151,7 +170,7 @@ VALUES ('acct_search', 'tester@example.com', 'x', 0, 'none', 1, ?)`, now)
 
 	// Test 6: Status filter - bound
 	rec = httptest.NewRecorder()
-	h.DeviceCodes(rec, httptest.NewRequest(http.MethodGet, "/admin/device-codes?status=bound", nil))
+	h.DeviceTokens(rec, httptest.NewRequest(http.MethodGet, "/admin/device-tokens?status=bound", nil))
 	var bndRes map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &bndRes)
 	bndList := bndRes["tokens"].([]any)
@@ -161,7 +180,7 @@ VALUES ('acct_search', 'tester@example.com', 'x', 0, 'none', 1, ?)`, now)
 
 	// Test 7: Status filter - revoked
 	rec = httptest.NewRecorder()
-	h.DeviceCodes(rec, httptest.NewRequest(http.MethodGet, "/admin/device-codes?status=revoked", nil))
+	h.DeviceTokens(rec, httptest.NewRequest(http.MethodGet, "/admin/device-tokens?status=revoked", nil))
 	var revRes map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &revRes)
 	revList := revRes["tokens"].([]any)
@@ -189,8 +208,8 @@ VALUES (?, ?, ?, 'Staff', 0, 1, ?, ?)`, id, email, hash, now, now); err != nil {
 
 func revealDeviceTokenRequest(h AdminConsoleHandler, adminID, deviceID, password string) *httptest.ResponseRecorder {
 	body, _ := json.Marshal(map[string]string{"password": password})
-	req := httptest.NewRequest(http.MethodPost, "/admin/device-codes/"+deviceID+"/reveal", strings.NewReader(string(body)))
-	req = withChiParam(req, "codeID", deviceID)
+	req := httptest.NewRequest(http.MethodPost, "/admin/device-tokens/"+deviceID+"/reveal", strings.NewReader(string(body)))
+	req = withChiParam(req, "tokenID", deviceID)
 	req = req.WithContext(WithAdminID(req.Context(), adminID))
 	rec := httptest.NewRecorder()
 	h.RevealDeviceToken(rec, req)
@@ -270,7 +289,7 @@ func TestRevealDeviceTokenRefusesEmptyPasswordAndLegacyRows(t *testing.T) {
 	}
 
 	now := time.Now().Unix()
-	if _, err := d.DB.Exec(`INSERT INTO devices (id, code_hash, code_hint, kind, local_port, created_at)
+	if _, err := d.DB.Exec(`INSERT INTO devices (id, device_token_hash, device_token_hint, kind, local_port, created_at)
 VALUES ('dev_legacy', 'hash-legacy', '…ABCD', 'official', 8090, ?)`, now); err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +299,7 @@ VALUES ('dev_legacy', 'hash-legacy', '…ABCD', 'official', 8090, ?)`, now); err
 	}
 
 	rec = httptest.NewRecorder()
-	h.DeviceCodes(rec, httptest.NewRequest(http.MethodGet, "/admin/device-codes", nil))
+	h.DeviceTokens(rec, httptest.NewRequest(http.MethodGet, "/admin/device-tokens", nil))
 	var list map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &list)
 	for _, raw := range list["tokens"].([]any) {
@@ -300,10 +319,10 @@ func TestAccountsPaginationAndSearch(t *testing.T) {
 	h := AdminConsoleHandler{Deps: d}
 
 	now := time.Now().Unix()
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, email_verified, created_at)
-VALUES ('acct_p1', 'alpha@domain.com', 'x', 0, 'none', 1, ?),
-       ('acct_p2', 'beta@domain.com', 'x', 0, 'none', 1, ?),
-       ('acct_p3', 'gamma@domain.com', 'x', 0, 'none', 1, ?)`, now, now+1, now+2)
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
+VALUES ('acct_p1', 'alpha@domain.com', 'x', 1, ?),
+       ('acct_p2', 'beta@domain.com', 'x', 1, ?),
+       ('acct_p3', 'gamma@domain.com', 'x', 1, ?)`, now, now+1, now+2)
 
 	// Link a device to acct_p2 with subdomain 'box2'
 	devID, _, _ := insertDeviceIdentity(d.DB, "official", "order-acc")
