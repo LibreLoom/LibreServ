@@ -83,10 +83,15 @@ WRAP
 fi
 
 if [ ! -x "$TOOLS/bin/luna-clip" ]; then
+  case "$(uname -m)" in
+    x86_64) ort_rid=linux-x64 ;;
+    aarch64) ort_rid=linux-arm64 ;;
+    *) echo "luna-clip requires ONNX Runtime for x86-64 or ARM64 Linux" >&2; exit 1 ;;
+  esac
   echo "==> luna-clip (ONNX Runtime $ORT_VERSION)"
   curl -fsSL -o "$WORK/ort.nupkg" "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/$ORT_VERSION"
   unzip -o -j -q "$WORK/ort.nupkg" "build/native/include/*" -d "$TOOLS/ort/include"
-  unzip -o -j -q "$WORK/ort.nupkg" "runtimes/linux-x64/native/libonnxruntime.so" -d "$TOOLS/ort/lib"
+  unzip -o -j -q "$WORK/ort.nupkg" "runtimes/$ort_rid/native/libonnxruntime.so" -d "$TOOLS/ort/lib"
   ln -sf libonnxruntime.so "$TOOLS/ort/lib/libonnxruntime.so.1"
   g++ -O2 -std=c++17 -Wall -Werror -I"$TOOLS/ort/include" "$ROOT/os/clip/luna-clip.cpp" \
     -Wl,-rpath,'$ORIGIN/../ort/lib' -L"$TOOLS/ort/lib" -l:libonnxruntime.so -o "$TOOLS/bin/luna-clip"
