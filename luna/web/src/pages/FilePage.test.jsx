@@ -1102,6 +1102,43 @@ describe("FilePage", () => {
     await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/files/d2"));
   });
 
+  it("opens images and videos in PhotoLightbox and returns to the same folder on Back or Close", async () => {
+    stubFilesApi({
+      Trips: [
+        { name: "beach.jpg", kind: "file", size: 1200, modified: 1700000000, hidden: false },
+        { name: "clip.mp4", kind: "file", size: 5400, modified: 1700000100, hidden: false },
+        { name: "notes.txt", kind: "file", size: 10, modified: 0, hidden: false },
+      ],
+    });
+    renderFilesWithHistory(["/files/d1", "/files/d1?path=Trips"]);
+    fireEvent.click(await screen.findByRole("link", { name: "beach.jpg" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "beach.jpg" });
+    expect(dialog).toHaveAttribute("data-slot", "photo-lightbox");
+    expect(screen.getByTestId("location")).toHaveTextContent("/files/d1?path=Trips&file=beach.jpg");
+
+    // Stepping to the next media file updates ?file= in place.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Next" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("location")).toHaveTextContent("/files/d1?path=Trips&file=clip.mp4");
+    });
+
+    // Browser Back closes the photo viewer and lands back in the same folder.
+    fireEvent.click(screen.getByTestId("back"));
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/files/d1?path=Trips"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    // Reopen and close with X: stays in the same folder, and a subsequent Back leaves it.
+    fireEvent.click(await screen.findByRole("link", { name: "clip.mp4" }));
+    const reopened = await screen.findByRole("dialog", { name: "clip.mp4" });
+    fireEvent.click(within(reopened).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByTestId("location")).toHaveTextContent("/files/d1?path=Trips");
+
+    fireEvent.click(screen.getByTestId("back"));
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/files/d1"));
+  });
+
   it("shows a failing-drive notice above the file list while browsing still works", async () => {
     stubFilesApi({
       __health: {
