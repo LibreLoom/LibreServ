@@ -15,6 +15,26 @@ Factory reset keeps the Luna's Connect link: the rolling credential, the device 
 - `crates/lunad` — the daemon (axum + tokio + SQLite)
 - `web/` — React 19 + Vite frontend, embedded into `lunad`
 
+## Local dev server
+
+From `luna/` on ARM64 or x86-64 Linux with apt or dnf:
+
+```sh
+make install
+make dev
+```
+
+Open <http://localhost:3001>. The installer uses sudo if host packages are
+missing, prepares native Node and Rust toolchains as needed, and builds lunad
+and the web app. It also installs the search models, native helpers, EuroOffice,
+and draw.io. Luna keeps the installed toolchains and editor assets in
+`luna/dev/` by default. Pass the same `DATA_DIR` to both commands to use a
+different directory. For example, if port 8090 is busy, use `make dev PORT=8091`.
+
+For testing drives and cloud flows, use the mock drive and mock Connect helpers
+below. The local server starts with its own data directory and uses the local
+Connect mock address by default.
+
 ## Build
 ```sh
 make web        # build frontend into crates/lunad/web/dist
