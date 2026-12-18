@@ -286,11 +286,14 @@ export default function SettingsPage() {
               ref={scrollRef}
               className={
                 firstMobilePaint.current
-                  ? "absolute inset-0 overflow-y-auto surface-primary px-4 pt-6 settings-scroll-clearance"
-                  : "m-page-enter absolute inset-0 overflow-y-auto surface-primary px-4 pt-6 settings-scroll-clearance"
+                  ? "absolute inset-0 overflow-y-auto surface-primary px-4 settings-scroll-clearance"
+                  : "m-page-enter absolute inset-0 overflow-y-auto surface-primary px-4 settings-scroll-clearance"
               }
             >
-              <div ref={categoryRef}>
+              {/* Top padding lives in the content, not the scroller: padding on
+                  the scroller pins the sticky title 24px down and leaves a gap
+                  where cards scroll into view above it. */}
+              <div ref={categoryRef} className="pt-6">
                 <SettingsContent
                   category={activeCategory}
                   leading={(
