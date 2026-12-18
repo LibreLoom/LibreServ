@@ -48,7 +48,7 @@ func (d NotesDraft) Hint() string {
 }
 
 // isBotAuthor reports whether a commit author is one of the repository's bots
-// (docs-bot, lock-bot, atlas-bot and the like).
+// (docs-bot, lock-bot and the like).
 func isBotAuthor(name string) bool {
 	n := strings.ToLower(strings.TrimSpace(name))
 	return strings.HasSuffix(n, "-bot") || strings.HasSuffix(n, "[bot]") || n == "atlas"

@@ -9,7 +9,7 @@ process docs. Product code lives in `sol/` and `luna/` — this area is the glue
 infra/
 ├── ci-source/      # ./ci runner source (Go). Binaries gitignored;
 │                   # the root ./ci launcher rebuilds when sources change.
-├── agents/         # automation bots: atlas-bot, docs-bot, lock-bot
+├── agents/         # automation bots: docs-bot, lock-bot
 │   ├── common/     # shared machinery: loop.sh, forgejo.sh (BOT_NAME-
 │   │               # parameterized), log_dsh_events.mjs, dsh-home/,
 │   │               # git-sync.sh — edit here, not per-bot

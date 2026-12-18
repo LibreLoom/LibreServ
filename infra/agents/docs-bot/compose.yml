@@ -1,6 +1,6 @@
-# Sibling of atlas-bot. Uses the already-built atlas toolchain image.
-# Look up the live image if this tag is missing:
-#   docker inspect atlas-bot --format '{{.Config.Image}}'
+# Uses the shared local bot toolchain image; keep this image available while
+# docs-bot and lock-bot run. Inspect it with:
+#   docker image inspect localhost/atlas-bot:latest
 # First `docker compose up` is from a host checkout of this file.
 # After that the container force-pulls LibreServ into /data/LibreServ each run.
 # command is a 1-element list so compose does not shell-split on `;`.

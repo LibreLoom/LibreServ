@@ -3,9 +3,9 @@
 # Always authenticate as the calling bot — never the Actions token (that
 # posts as forgejo-actions).
 #
-# Requires BOT_NAME (e.g. "atlas-bot"). Reads the token from the per-bot
-# env var derived from it: atlas-bot -> ATLAS_BOT_TOKEN, docs-bot ->
-# DOCS_BOT_TOKEN, lock-bot -> LOCK_BOT_TOKEN.
+# Requires BOT_NAME (e.g. "docs-bot"). Reads the token from the per-bot
+# env var derived from it: docs-bot -> DOCS_BOT_TOKEN, lock-bot ->
+# LOCK_BOT_TOKEN.
 set -euo pipefail
 FORGEJO_URL="${FORGEJO_URL:-https://gt.plainskill.net}"
 

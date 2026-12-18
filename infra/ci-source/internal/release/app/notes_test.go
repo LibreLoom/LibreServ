@@ -26,7 +26,7 @@ func TestDraftNotesFiltersBotsPathsAndLength(t *testing.T) {
 	commitAs(t, w, "Test", "luna/b.txt", "feat(luna): faster uploads")
 	commitAs(t, w, "docs-bot", "luna/c.txt", "docs: regenerate")
 	commitAs(t, w, "lock-bot", "luna/d.txt", "chore(deps): lock")
-	commitAs(t, w, "atlas-bot", "luna/e.txt", "chore: atlas")
+	commitAs(t, w, "docs-bot", "luna/e.txt", "docs: update")
 	commitAs(t, w, "Test", "sol/x.txt", "feat(sol): not luna")
 	d, err := w.app.NotesDraft(ctx, "luna")
 	must(t, err)

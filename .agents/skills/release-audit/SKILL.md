@@ -142,8 +142,8 @@ signature checks.
 
 ### 2e. Automated commits
 
-List commits in the range by bots and agents: `lock-bot`, `docs-bot`, Atlas
-(`atlas-bot`) and any commit with an agent `Co-Authored-By` trailer
+List commits in the range by bots and agents: `lock-bot`, `docs-bot` and any
+commit with an agent `Co-Authored-By` trailer
 (`git log BASE..HEAD --format='%H %an <%ae> %s' ` plus
 `git log BASE..HEAD --grep='Co-Authored-By' -i --format='%H %s'`). Check that
 each touches only what its job allows (lock-bot: lockfiles and manifests;

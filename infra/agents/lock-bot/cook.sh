@@ -262,7 +262,7 @@ if grep -q 'dsh-memory-guard' "${DSH_HOME}/profiles/headless/cordis.patch.yml" 2
   if [ ! -d "${GUARD_SRC}" ]; then
     echo "cook.sh: FATAL dsh-memory-guard is required by cordis.patch.yml but missing from the image" >&2
     echo "cook.sh:   expected at ${GUARD_SRC}" >&2
-    echo "cook.sh:   rebuild with /stack/compose/atlas-bot/build.sh" >&2
+    echo "cook.sh:   rebuild the shared bot toolchain image (localhost/atlas-bot:latest)" >&2
     exit 2
   fi
   mkdir -p "$(dirname "${GUARD_LINK}")"
@@ -286,7 +286,7 @@ Job 2: forensic review then patch/minor bumps if clean. Major or new dep: skip o
 Do not mix pins and version bumps; prefer pins first. Wrapper will split PRs.
 Write the summary to ${LOCK_RESULT}. Empty file = failed job.
 Do not merge. Do not post pull-request reviews. Do not stop containers.
-Do not take atlas-bot or ai-gateway down."
+Do not take other services or ai-gateway down."
 
 echo "==> dsh start $(date -u +%H:%M:%SZ) job=${JOBID}"
 : > "${DSH_LOG}"
