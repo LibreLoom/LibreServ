@@ -1490,7 +1490,9 @@ export default function PhotosPage() {
     // W9 (luna/perf): ends in LightboxMedia once the preview, then the full photo, decode.
     perfStart("W9", { fromInput: true });
     perfStart("W9:full", { fromInput: true });
-    setLightbox({ key: photoSelectionKey(photo) });
+    // Low priority: let the tile's press release paint before the viewer's
+    // mount takes the main thread, or the tile stays pushed in longer.
+    startTransition(() => setLightbox({ key: photoSelectionKey(photo) }));
   }, []);
 
   // The viewer keeps the list it opened with. A background refresh can insert

@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Download, Image as ImageIcon, Lock, LockOpen, X } from "lucide-react";
@@ -133,7 +133,10 @@ function PublicShareSession() {
     setSelectMode(selection.selectMode);
   }, [selection.selectMode]);
   useEffect(() => () => resetSelectMode(), []);
-  const openAlbumPhoto = useCallback((photo) => setLightbox({ key: photoSelectionKey(photo) }), []);
+  const openAlbumPhoto = useCallback((photo) => {
+    // Low priority: let the tile's press release paint before the viewer mounts.
+    startTransition(() => setLightbox({ key: photoSelectionKey(photo) }));
+  }, []);
 
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = album;
   const loadMore = useCallback(() => {
