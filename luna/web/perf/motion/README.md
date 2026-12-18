@@ -119,12 +119,12 @@ the record of who proved what.
 | 11 | Files shell and drive menus | `luna/web/src/pages/FilesPage.jsx`, `App.jsx`, `components/files/{DriveFileExplorer,DriveMenu,NewItemMenu,UploadFilesPanel,ProtectSheet,FileRow,SlowLoadNotice,CreateNameModal,FolderPickerModal,InspectModal}.jsx` | m-late, m-layer, m-fade, m-menu, m-indicator, m-press | |
 | 12 | File browser | `luna/web/src/components/files/FileBrowser.jsx` | m-late, m-late-down, m-layer, m-collapse-x, m-fade, m-skeleton | js:file-browser-reveal |
 | 13 | Search overlay | `luna/web/src/components/files/{FileSearch,FileSearchRow,FileSearchStatus,FileSearchButton}.jsx` | m-dialog, m-scrim, m-resize-y, m-skeleton, m-fade | |
-| 14 | Viewer and fullscreen editor | `luna/web/src/components/files/{FileViewer,FullscreenEditorFrame,ImagePreviewPanel,DocumentLoadingScreen,EditorLoadingScreen}.jsx`, `editorLoadingContext.js`, `editorWarm.js` | m-layer, m-fade, m-press, m-spin | |
+| 14 | Viewer and fullscreen editor | `luna/web/src/components/files/{FileViewer,FullscreenEditorFrame,DocumentLoadingScreen,EditorLoadingScreen}.jsx`, `editorLoadingContext.js`, `editorWarm.js` | m-layer, m-fade, m-press, m-spin | |
 | 15 | File operations dock | `luna/web/src/components/files/fileOps/*`, `src/lib/fileOps/motion.js` | m-position-y | js:file-ops |
 | 16 | Photos timeline | `luna/web/src/pages/PhotosPage.jsx`, `components/photos/{PhotoTimeline,PhotoThumb,PhotoIndexStatus,PhotosFilterSheet,DayJumpModal}.jsx` | m-expand, m-skeleton, m-check, m-press-row, m-late | js:timeline-scroll |
-| 17 | Photo lightbox | `luna/web/src/components/photos/{PhotoLightbox,LightboxMedia,PhotoInfoPanel}.jsx` | m-layer, m-fade, m-resize-x, m-panel-in | js:lightbox-zoom, js:lightbox-media-grow |
+| 17 | Photo lightbox | `luna/web/src/components/photos/{PhotoLightbox,LightboxMedia,PhotoInfoPanel}.jsx` | m-resize-x, m-panel-in | |
 | 18 | Photos toolbar and selection | `luna/web/src/components/photos/{PhotosToolbar,SelectionActionBar,AddToAlbumModal}.jsx` | m-slide, m-flex-resize, m-swap-in, m-swap-out, m-swap-in-back, m-swap-out-back, m-press-row | js:selection-bar |
-| 19 | Maps | `luna/web/src/components/photos/{PlacesMap,GeozoneMap,MapAreaDraw,MapAreaFields}.jsx` | | js:places-map, js:map-area-draw |
+| 19 | Maps | `luna/web/src/components/photos/{PlacesMap,PlacesMapShell,GeozoneMap,GeozoneMapFrame,MapPlaceholder,MapAreaDraw,MapAreaFields,MapZoomControl}.jsx` | | js:places-map, js:map-area-draw |
 | 20 | Forms builder and responses | `luna/web/src/components/files/forms/{FormBuilder,FormResponses,ResponseSummaries,ResponsesToolbar,FormResponseBadge}.jsx` | m-indicator, m-press, m-fade, m-late | js:form-reorder, js:form-responses |
 | 21 | Forms responder and inputs | `luna/web/src/components/files/forms/{FormResponder,ResponderBlocks,FormBehaviorSettings}.jsx`, `forms/inputs/*` | m-tick, m-check, m-expand, m-slide, m-fade, m-press | js:form-responder |
 | 22 | SQLite and data views | `luna/web/src/components/files/forms/sqlite/*`, `src/components/files/SqliteFileEditor.jsx` | m-resize-x, m-resize-y, m-handoff, m-fade | |
