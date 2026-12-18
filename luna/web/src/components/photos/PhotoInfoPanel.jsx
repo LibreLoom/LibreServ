@@ -23,6 +23,7 @@ import { cn } from "@libreloom/ui/lib/utils.js";
 import { fmtSize, folderHref } from "../../lib/paths.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { M3_TIME } from "@libreloom/ui/motion/index.js";
+import MapZoomControl from "./MapZoomControl.jsx";
 
 /** Same layer as other dialogs stacked over PhotoLightbox (its z-[80]). */
 const PANEL_Z_CLASS = "z-[90]";
@@ -86,8 +87,41 @@ function SpecChip({ children }) {
 
 SpecChip.propTypes = { children: PropTypes.node.isRequired };
 
+/**
+ * Resolve Simplex Mono CSS custom properties to concrete color strings for
+ * Leaflet's canvas renderer (Canvas 2D does not parse `var(--...)` tokens).
+ */
+function readMapColors() {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return { primary: "Canvas", secondary: "CanvasText", accent: "GrayText" };
+  }
+  const style = window.getComputedStyle(document.documentElement);
+  return {
+    primary: style.getPropertyValue("--color-primary").trim() || "Canvas",
+    secondary: style.getPropertyValue("--color-secondary").trim() || "CanvasText",
+    accent: style.getPropertyValue("--color-accent").trim() || "GrayText",
+  };
+}
+
+function useMapColors() {
+  const [colors, setColors] = useState(readMapColors);
+  useEffect(() => {
+    if (typeof MutationObserver === "undefined") return undefined;
+    const sync = () => setColors(readMapColors());
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "style"],
+    });
+    return () => observer.disconnect();
+  }, []);
+  return colors;
+}
+
 /** Mini map showing where the photo was taken, with other located photos dimmed. */
 function PhotoLocationMap({ lat, lon, photos = [], onSelectPhoto }) {
+  const colors = useMapColors();
   const others = photos.filter(
     (p) =>
       Number.isFinite(p.lat) &&
@@ -99,8 +133,9 @@ function PhotoLocationMap({ lat, lon, photos = [], onSelectPhoto }) {
       <MapContainer
         center={[lat, lon]}
         zoom={13}
-        className="h-full w-full"
+        className="luna-map h-full w-full"
         scrollWheelZoom
+        zoomControl={false}
         attributionControl={false}
         // Circles on one canvas: a next-photo re-renders this map, and
         // updating 20 SVG paths per move costs a frame; canvas just redraws.
@@ -109,7 +144,10 @@ function PhotoLocationMap({ lat, lon, photos = [], onSelectPhoto }) {
         <TileLayer
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
           attribution="&copy; OpenStreetMap contributors"
+          referrerPolicy="strict-origin-when-cross-origin"
+          {.../** @type {any} */ ({ fadeAnimation: false })}
         />
+        <MapZoomControl />
         {others.slice(0, 300).map((p) => (
           <CircleMarker
             key={p.path || `${p.lat},${p.lon}`}
@@ -126,21 +164,30 @@ function PhotoLocationMap({ lat, lon, photos = [], onSelectPhoto }) {
                 : undefined
             }
             pathOptions={{
-              color: "var(--color-secondary)",
-              fillColor: "var(--color-secondary)",
-              fillOpacity: 0.45,
-              weight: 1,
+              color: colors.primary,
+              fillColor: colors.accent,
+              fillOpacity: 0.85,
+              weight: 1.5,
             }}
           />
         ))}
         <CircleMarker
           center={[lat, lon]}
-          radius={8}
+          radius={9}
           pathOptions={{
-            color: "var(--color-secondary)",
-            fillColor: "var(--color-accent)",
-            fillOpacity: 0.9,
-            weight: 2,
+            color: colors.secondary,
+            fillColor: colors.primary,
+            fillOpacity: 1,
+            weight: 1.5,
+          }}
+        />
+        <CircleMarker
+          center={[lat, lon]}
+          radius={5}
+          pathOptions={{
+            stroke: false,
+            fillColor: colors.secondary,
+            fillOpacity: 1,
           }}
         />
       </MapContainer>

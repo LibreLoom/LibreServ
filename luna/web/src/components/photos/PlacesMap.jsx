@@ -23,6 +23,7 @@ import {
   M3_TIME,
 } from "@libreloom/ui/motion/index.js";
 import MapAreaDraw, { bboxToBounds } from "./MapAreaDraw.jsx";
+import MapZoomControl from "./MapZoomControl.jsx";
 import { usePlacesIndex } from "./usePlacesIndex.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
@@ -564,8 +565,9 @@ export default function PlacesMap({
       <MapContainer
         center={center}
         zoom={markers.length ? 4 : 2}
-        className="places-map min-h-0 h-full w-full flex-1 [&_.leaflet-control-attribution]:text-[10px]"
+        className="luna-map places-map min-h-0 h-full w-full flex-1 [&_.leaflet-control-attribution]:text-[10px]"
         scrollWheelZoom
+        zoomControl={false}
       >
         <TileLayer
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
@@ -578,6 +580,7 @@ export default function PlacesMap({
           // has nothing to announce, so the tiles just paint.
           {.../** @type {any} */ ({ fadeAnimation: false })}
         />
+        <MapZoomControl />
         <InvalidateOnResize />
         <FitBounds points={markers} />
         <EscapeDismiss onCancel={handleCancelDraw} />
