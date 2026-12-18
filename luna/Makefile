@@ -90,7 +90,11 @@ build-daemon: ensure-web-dist
 	$(MAKE) compile-daemon
 
 compile-daemon:
-	@if command -v rustup >/dev/null && [ -z "$${RUSTUP_TOOLCHAIN:-}" ]; then \
+	@if [ -n "$${RUSTUP_TOOLCHAIN:-}" ] && command -v rustup >/dev/null; then \
+	  rustup run "$$RUSTUP_TOOLCHAIN" cargo build -p lunad; \
+	elif [ -x "$(DATA_DIR)/toolchain/rust/bin/cargo" ]; then \
+	  cargo build -p lunad; \
+	elif command -v rustup >/dev/null; then \
 	  rustup run "$(LUNA_RUST_TOOLCHAIN)" cargo --version >/dev/null 2>&1 || \
 	    rustup toolchain install "$(LUNA_RUST_TOOLCHAIN)" --profile minimal || exit $$?; \
 	  rustup run "$(LUNA_RUST_TOOLCHAIN)" cargo build -p lunad; \
@@ -175,7 +179,7 @@ iso:
 	./os/build-iso.sh
 
 clean:
-	bash "$(ROOT)/scripts/clean-dev.sh"
+	CLEAN_DRY_RUN="$(or $(CLEAN_DRY_RUN),0)" bash "$(ROOT)/scripts/clean-dev.sh"
 
 
 # Watch lunad: cargo-watch rebuild+restart on Rust save. Needs a one-time web dist.

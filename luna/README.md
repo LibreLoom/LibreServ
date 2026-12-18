@@ -34,7 +34,8 @@ different directory. For example, if port 8090 is busy, use `make dev PORT=8091`
 T3 Code runs `make install` when it creates a worktree and `make clean` when
 the worktree settles. You can also run `make clean` yourself to remove local
 build outputs, dependency caches, and the toolchains and packs installed under
-`luna/dev/`. It keeps Luna's databases, settings, and mock data.
+`luna/dev/`. It keeps Luna's databases, settings, and mock data. Use `make clean CLEAN_DRY_RUN=1` to
+list the paths it would remove.
 
 For testing drives and cloud flows, use the mock drive and mock Connect helpers
 below. The local server starts with its own data directory and uses the local

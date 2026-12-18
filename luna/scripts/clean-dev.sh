@@ -2,9 +2,35 @@
 # Remove worktree-local generated files. Keep application and mock data.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+unset CDPATH
+cd -P -- "$(dirname "$0")/.."
+shopt -s nullglob
 
-rm -rf -- \
+dry_run="${CLEAN_DRY_RUN:-0}"
+case "$dry_run" in
+  0|1) ;;
+  *) echo "CLEAN_DRY_RUN must be 0 or 1." >&2; exit 2 ;;
+esac
+
+remove_outputs() {
+  local path parent
+  for path in "$@"; do
+    [[ -e "$path" || -L "$path" ]] || continue
+    parent="$(dirname -- "$path")"
+    # Remove an output symlink itself, but never traverse a symlink to reach it.
+    if [[ "$(cd -P -- "$parent" && pwd -P)" != "$(cd -L -- "$parent" && pwd -L)" ]]; then
+      printf 'Skipping %s (parent path contains a symlink)\n' "$path" >&2
+      continue
+    fi
+    if [[ "$dry_run" == 1 ]]; then
+      printf '%s\n' "$path"
+    else
+      rm -rf -- "$path"
+    fi
+  done
+}
+
+remove_outputs \
   crates/lunad/web/dist \
   web/dist web/dist-perf web/.vite web/.eslintcache \
   web/coverage web/test-results web/playwright-report \
@@ -16,16 +42,20 @@ rm -rf -- \
   mobile/.gradle mobile/.kotlin mobile/build mobile/app/build \
   os/dist os/work perf/results .cache .build-tmp
 
-if [[ ! -L ../shared && ! -L ../shared/ui ]]; then
-  rm -rf -- ../shared/ui/node_modules ../shared/ui/.vite ../shared/ui/.cache
-fi
+remove_outputs ../shared/ui/node_modules ../shared/ui/.vite ../shared/ui/.cache
 
-# The dev directory can point at external storage. Only clean a local copy.
 if [[ ! -L dev ]]; then
-  rm -rf -- dev/toolchain dev/tools dev/models dev/eurooffice dev/drawio \
+  remove_outputs dev/toolchain dev/tools dev/models dev/eurooffice dev/drawio \
     dev/.eurooffice.publish.lock dev/.eurooffice.stage.*
 fi
 
-find . \( -type d -o -type l \) \( -path ./dev -o -name target -o -name node_modules -o -name __pycache__ \
-  -o -name dummy-non-existing-folder \) \
-  -prune ! -path ./dev -exec rm -rf -- {} +
+if [[ "$dry_run" == 1 ]]; then
+  action=(-print)
+else
+  action=(-exec rm -rf -- '{}' +)
+fi
+
+find . -xdev \( -type d -o -type l \) \
+  \( -path ./dev -o -name target -o -name node_modules -o -name __pycache__ \
+     -o -name dummy-non-existing-folder \) \
+  -prune ! -path ./dev "${action[@]}"
