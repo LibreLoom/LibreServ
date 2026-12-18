@@ -616,7 +616,12 @@ function PhotoTimeline({
   }, []);
 
   return (
-    <div ref={root} className={`relative space-y-8 ${COL_VARS[columns] || COL_VARS[6]}`} data-slot="photo-timeline">
+    <div
+      ref={root}
+      className={`relative space-y-8 ${COL_VARS[columns] || COL_VARS[6]}`}
+      data-slot="photo-timeline"
+      data-photo-select-mode={selectMode ? "true" : "false"}
+    >
       {shownGroups.map((group) => (
         <DaySection
           key={group.key}

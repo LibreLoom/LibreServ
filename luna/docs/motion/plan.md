@@ -71,8 +71,8 @@ These are deliberate, not oversights:
   shared theme-fade default keeps 250ms legacy easing; Luna overrides it to
   the effects-slow spring over its slow 1.5s palette melt, so the colour
   change follows the motion system without turning into a snap.
-- `m-press-photo`'s hold-deepening is a house extension; Expressive has a fixed
-  press give.
+- `m-press-photo`'s hold-deepening is a house extension used only in select
+  mode; Expressive has a fixed press give.
 - Press ratios (5% button, 3% card, 1% row) are ours; Expressive leaves the
   squish amount to each component.
 
@@ -161,9 +161,11 @@ mirrors `--m3-easing-collapse`. Keep them in step.
 - `m-press`, `m-press-row`, `m-press-card`: the Expressive pressed give, a
   spatial spring that shrinks in place and squishes. A button gives 5%, a card
   3%, a full-width row 1%.
-- `m-press-photo`: a house extension of the Expressive press for a large tile.
-  It keeps shrinking as it is held, so the depth is the length of the hold,
-  capped at 90%; the release springs back.
+- `m-press-photo`: a house extension of the Expressive press for a large tile
+  in select mode, marked by `data-photo-select-mode="true"` on its grid. It
+  keeps shrinking as it is held, so the depth is the length of the hold,
+  capped at 90%; the release springs back. Outside select mode the tile uses
+  `m-press`.
 - `m-indicator`, `m-indicator-fit`, `m-segment-item`, `m-switch-thumb`:
   direct manipulation. `m-indicator` slides a fixed share of a segmented
   control's track; `m-indicator-fit` moves and resizes the same pill when the

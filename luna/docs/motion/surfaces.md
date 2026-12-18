@@ -93,7 +93,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Detail chrome | Enter a date, place, album or filter | `m-late` |
 | Timeline day | Collapse / expand | `m-expand` |
 | Timeline results | First page arrives | `m-late` on the results wrapper |
-| Photo tile | Press and hold | `m-press-photo`, deeper with hold time, 90% cap |
+| Photo tile | Press and hold in select mode | `m-press-photo`, deeper with hold time, 90% cap; `m-press` otherwise |
 | Segmented control (`SegmentedControl.jsx`) | Press a segment | `m-segment` + `m-segment-item` swell the item and pill 6% while held |
 | Toggle (`Toggle.jsx`) | Press the switch | `m-switch-thumb` grows 18% while held |
 | Thumbnail image | Load | `m-fade` on the image |

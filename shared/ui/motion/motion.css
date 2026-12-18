@@ -179,15 +179,17 @@
     scale: 0.97;
   }
 
-  /* A large photo tile sinks for as long as it is held. The press-in is one
-     long eased transition to the cap, so its depth is the length of the hold:
-     a tap barely gives, a long press reaches 90% and stays there.
-     The release is the ordinary short press transition, so letting go springs
-     the tile back from wherever the hold had reached. */
-  .m-press-photo {
+  /* A large photo tile sinks for as long as it is held only in select mode,
+     where holding is a selection gesture. The press-in is one long eased
+     transition to the cap, so its depth is the length of the hold: a tap
+     barely gives, a long press reaches 90% and stays there. The release is
+     the ordinary short press transition, so letting go springs the tile back
+     from wherever the hold had reached. Outside select mode the tile keeps
+     the ordinary m-press give. */
+  [data-photo-select-mode="true"] .m-press-photo {
     transition: scale var(--m3-duration-press) var(--m3-spring-spatial-fast);
   }
-  .m-press-photo:active {
+  [data-photo-select-mode="true"] .m-press-photo:active {
     scale: 0.9;
     transition: scale var(--m3-duration-spatial-default) var(--m3-spring-spatial-default);
   }
