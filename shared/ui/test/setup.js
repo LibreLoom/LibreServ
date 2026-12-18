@@ -1,6 +1,15 @@
 import "@testing-library/jest-dom";
+// @ts-expect-error -- this package has no @types/node; vitest runs setup files in Node, where this exists
+import { webcrypto } from "node:crypto";
 import { installAsyncDefaults } from "./waitFor.js";
 import { installContrastCheck } from "./contrast.js";
+
+// jsdom has no crypto.subtle, and the cloud backup code does its AES-GCM, SHA-256 and HMAC through
+// WebCrypto so browsers run them on hardware. Node's WebCrypto is the same API, so the tests below
+// exercise the real path instead of a substitute.
+if (!globalThis.crypto?.subtle) {
+  Object.defineProperty(globalThis, "crypto", { configurable: true, value: webcrypto });
+}
 
 // How long async assertions may wait (testing-library and vi.waitFor): see waitFor.js.
 installAsyncDefaults();

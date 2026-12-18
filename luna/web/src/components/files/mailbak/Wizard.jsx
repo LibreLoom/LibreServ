@@ -19,6 +19,8 @@ import FoldersStep from "./steps/FoldersStep.jsx";
 import ScheduleStep from "./steps/ScheduleStep.jsx";
 import SignInStep from "./steps/SignInStep.jsx";
 import TestStep from "./steps/TestStep.jsx";
+import { ArrowLeft, ArrowRight } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const STEPS = ["account", "signin", "test", "folders", "schedule", "start"];
 
@@ -271,11 +273,13 @@ export default function Wizard({ file, canWrite, onDone }) {
           <div className="flex flex-wrap justify-end gap-2">
             {stepIndex > 0 && (
               <Button variant="outline" onClick={goBack} disabled={saving}>
+                <ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" />
                 Back
               </Button>
             )}
             <Button onClick={goNext} loading={saving} disabled={!canContinue}>
               {step === "start" ? "Start backup" : "Continue"}
+              <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" />
             </Button>
           </div>
         </div>

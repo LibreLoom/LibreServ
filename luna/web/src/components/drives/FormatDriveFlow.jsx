@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, CheckCircle2, Circle, Link2Off, Loader2, Lock, PauseCircle, Trash2, Users } from "lucide-react";
+import { Check, CheckCircle2, Circle, Eraser, Eye, FolderOpen, Link2Off, Loader2, Lock, PauseCircle, RefreshCw, Trash2, Users, X } from "lucide-react";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
@@ -10,6 +10,7 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { getJson, postJson } from "../../lib/api.js";
 import { clockSkew, needsFreshPreview, phaseLabel, secondsUntil, startErrorMessage } from "../../lib/driveFormat.js";
 import FormatPreview from "./FormatPreview.jsx";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const API = "/api/v1/drive-format";
 
@@ -184,25 +185,27 @@ function FormatDriveSession({ device, password, open = true, onDone, onCancel })
           ) : preview.isPending ? (
             <p role="status">Looking at the drive…</p>
           ) : preview.isError ? (
-            <>
+            <div className="m-late space-y-4">
               <InlineError>{startErrorMessage(preview.error, "Luna couldn't look at this drive. Make sure it's plugged in and try again.")}</InlineError>
               <div className="flex gap-3">
-                <Button onClick={lookAgain}>Try again</Button>
-                <Button variant="outline" onClick={close}>Close</Button>
+                <Button onClick={lookAgain}><RefreshCw size={ICON_SIZE.sm} aria-hidden="true" /> Try again</Button>
+                <Button variant="outline" onClick={close}><X size={ICON_SIZE.sm} aria-hidden="true" /> Close</Button>
               </div>
-            </>
+            </div>
           ) : (
-            <LookStep
-              preview={preview.data}
-              password={password}
-              starting={starting}
-              error={startError}
-              ready={ready}
-              active={open}
-              onErase={start}
-              onLookAgain={lookAgain}
-              onCancel={close}
-            />
+            <div className="m-late space-y-4">
+              <LookStep
+                preview={preview.data}
+                password={password}
+                starting={starting}
+                error={startError}
+                ready={ready}
+                active={open}
+                onErase={start}
+                onLookAgain={lookAgain}
+                onCancel={close}
+              />
+            </div>
           )}
         </div>
       )}
@@ -281,13 +284,14 @@ function FormatActions({ active, readyAt, expiresAt, skew, cantProtect, starting
       {error && <InlineError>{error.message}</InlineError>}
       <div className="flex flex-wrap gap-3">
         {expired || error?.fresh ? (
-          <Button onClick={onLookAgain} disabled={starting}>Look at the drive again</Button>
+          <Button onClick={onLookAgain} disabled={starting}><Eye size={ICON_SIZE.sm} aria-hidden="true" /> Look at the drive again</Button>
         ) : (
           <Button variant="danger" disabled={!canErase} loading={starting} onClick={onErase}>
+            <Eraser size={ICON_SIZE.sm} aria-hidden="true" />
             {waiting ? `Erase drive (${seconds})` : "Erase drive"}
           </Button>
         )}
-        <Button variant="outline" onClick={onCancel}>Cancel</Button>
+        <Button variant="outline" onClick={onCancel}><X size={ICON_SIZE.sm} aria-hidden="true" /> Cancel</Button>
       </div>
     </>
   );
@@ -311,8 +315,8 @@ function RunStep({ status, lost, unreachable, label, onLookAgain, onOpen, onClos
           Luna lost track of this erase, probably because it restarted. Look at the drive again to see where it stands.
         </p>
         <div className="flex gap-3">
-          <Button onClick={onLookAgain}>Look at the drive again</Button>
-          <Button variant="outline" onClick={onClose}>Close</Button>
+          <Button onClick={onLookAgain}><Eye size={ICON_SIZE.sm} aria-hidden="true" /> Look at the drive again</Button>
+          <Button variant="outline" onClick={onClose}><X size={ICON_SIZE.sm} aria-hidden="true" /> Close</Button>
         </div>
       </>
     );
@@ -326,8 +330,8 @@ function RunStep({ status, lost, unreachable, label, onLookAgain, onOpen, onClos
           {label ? <><InlinePill>{label}</InlinePill> is</> : "The drive is"} ready to use.
         </p>
         <div className="flex gap-3">
-          <Button onClick={onOpen}>Open drive</Button>
-          <Button variant="outline" onClick={onClose}>Close</Button>
+          <Button onClick={onOpen}><FolderOpen size={ICON_SIZE.sm} aria-hidden="true" /> Open drive</Button>
+          <Button variant="outline" onClick={onClose}><X size={ICON_SIZE.sm} aria-hidden="true" /> Close</Button>
         </div>
       </>
     );
@@ -344,8 +348,8 @@ function RunStep({ status, lost, unreachable, label, onLookAgain, onOpen, onClos
         </p>
         <p className="text-sm">To try again, look at the drive again first.</p>
         <div className="flex gap-3">
-          <Button onClick={onLookAgain}>Look at the drive again</Button>
-          <Button variant="outline" onClick={onClose}>Close</Button>
+          <Button onClick={onLookAgain}><Eye size={ICON_SIZE.sm} aria-hidden="true" /> Look at the drive again</Button>
+          <Button variant="outline" onClick={onClose}><X size={ICON_SIZE.sm} aria-hidden="true" /> Close</Button>
         </div>
       </>
     );
@@ -374,7 +378,7 @@ function RunStep({ status, lost, unreachable, label, onLookAgain, onOpen, onClos
       <p className="text-sm">
         Don&apos;t unplug the drive. You can close this window: Luna keeps going, and Files shows where it is.
       </p>
-      <Button variant="outline" onClick={onClose}>Close</Button>
+      <Button variant="outline" onClick={onClose}><X size={ICON_SIZE.sm} aria-hidden="true" /> Close</Button>
     </>
   );
 }

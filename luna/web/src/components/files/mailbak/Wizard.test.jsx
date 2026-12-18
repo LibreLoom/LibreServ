@@ -88,7 +88,7 @@ describe("Wizard", () => {
   it("fades in as late content instead of snapping on", () => {
     renderWizard();
 
-    const card = screen.getByText("Which email account?").closest("[data-slot='card-clip']");
+    const card = screen.getByText("Which email account?").closest("[data-slot='card']");
     expect(card).toHaveClass("m-late");
   });
 

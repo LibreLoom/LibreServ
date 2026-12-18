@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import PropTypes from "prop-types";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, RefreshCw } from "lucide-react";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import Card from "@libreloom/ui/components/cards/Card.jsx";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import CheckMore from "../common/CheckMore.jsx";
@@ -16,6 +17,7 @@ import {
   displayLabel,
   statusRank,
 } from "../../lib/healthChecks.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const LOAD_ERRORS = {
   reach: "Make sure this device can still reach Luna, then select Re-run checks.",
@@ -70,11 +72,8 @@ function outcomeOf(result) {
 // ─── Summary: the verdict first, then one pill per area ──────────────────────
 function Summary({ verdict, title, detail, categories, busy }) {
   return (
-    <div
-      className={cn(
-        "rounded-large-element border p-5 m-state",
-        VERDICT_TONE[verdict],
-      )}
+    <Card
+      className={cn("border m-state", VERDICT_TONE[verdict])}
       aria-live="polite"
     >
       <div className="flex items-center gap-4">
@@ -105,7 +104,7 @@ function Summary({ verdict, title, detail, categories, busy }) {
           </li>
         ))}
       </ul>
-    </div>
+    </Card>
   );
 }
 
@@ -122,8 +121,10 @@ Summary.propTypes = {
 // ─── A check that failed or warned: its message and the fix one step in ─────
 function IssueRow({ name, check }) {
   return (
-    <li
-      className="flex items-start gap-3.5 p-4 rounded-large-element border border-primary/15 m-late"
+    <Card
+      as="li"
+      padding={false}
+      className="flex items-start gap-3.5 p-4 border border-primary/15 m-late"
     >
       <CheckStatusIcon status={check.status} />
       <div className="flex-1 min-w-0 pt-0.5">
@@ -136,7 +137,7 @@ function IssueRow({ name, check }) {
         )}
         {check.more && <CheckMore text={check.more} />}
       </div>
-    </li>
+    </Card>
   );
 }
 
@@ -359,6 +360,7 @@ export default function PreflightStep({ onPass, advancing = false }) {
             disabled={advancing}
             className="py-3.5 font-mono m-late"
           >
+            <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Re-run checks
           </Button>
         )}

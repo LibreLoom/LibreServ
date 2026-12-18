@@ -37,7 +37,10 @@ run: build
 # (Backgrounded jobs get stdin=/dev/null, hence the explicit <&0 and the -p
 # guard so a headless `make dev </dev/null` doesn't self-kill instantly.)
 # Dev lunad's PATH gets the dev tools (make dev-tools) so the System check passes.
-DEV_ENV = PATH="$(DATA_DIR)/tools/bin:$$PATH" LUNA_CLIP_BIN="$(DATA_DIR)/tools/bin/luna-clip" LUNA_DATA_DIR="$(DATA_DIR)"
+# Dev builds default to the local Connect mock so a mock device token never polls
+# production. Override LUNA_CONNECT_URL to point at another Connect host.
+LUNA_CONNECT_URL ?= http://127.0.0.1:18765
+DEV_ENV = PATH="$(DATA_DIR)/tools/bin:$$PATH" LUNA_CLIP_BIN="$(DATA_DIR)/tools/bin/luna-clip" LUNA_DATA_DIR="$(DATA_DIR)" LUNA_CONNECT_URL="$(LUNA_CONNECT_URL)"
 
 dev: build-daemon
 	@echo "==> luna dev — daemon http://localhost:$(PORT) + UI http://localhost:3001"

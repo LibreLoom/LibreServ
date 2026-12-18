@@ -204,7 +204,7 @@ describe('cloudPrivate', () => {
 	it('readTreeWith reads the private tree and files through the private keys', async () => {
 		const snap = verifySnapshot(snapBytes, [signingPublic], lunaId, PRIVATE_SNAPSHOT_DOMAIN);
 		const unwrap = privateUnwrap(scopeSecret, lunaId, p.scope);
-		const tree = readTreeWith(packBytes(p.tree_pack_id), snap, unwrap, openPrivateTreeBytes(scopeSecret, lunaId, p.scope));
+		const tree = await readTreeWith(packBytes(p.tree_pack_id), snap, unwrap, openPrivateTreeBytes(scopeSecret, lunaId, p.scope));
 		expect(tree.map((e) => e.path).sort()).toEqual(['b.bin', 'docs/a.txt']);
 
 		const readPack = makePackReaderWith(async (idHex) => packBytes(idHex), unwrap);
@@ -216,12 +216,12 @@ describe('cloudPrivate', () => {
 		await readPack.dispose();
 	});
 
-	it('readTreeWith throws CHANGED for a flipped tree pack byte', () => {
+	it('readTreeWith throws CHANGED for a flipped tree pack byte', async () => {
 		const snap = verifySnapshot(snapBytes, [signingPublic], lunaId, PRIVATE_SNAPSHOT_DOMAIN);
 		const unwrap = privateUnwrap(scopeSecret, lunaId, p.scope);
-		expect(() =>
+		await expect(
 			readTreeWith(flipByte(packBytes(p.tree_pack_id), 60), snap, unwrap, openPrivateTreeBytes(scopeSecret, lunaId, p.scope)),
-		).toThrow(CHANGED);
+		).rejects.toThrow(CHANGED);
 	});
 
 	it('signPrivateOpen signs the fixture challenge the way the Rust side does', () => {

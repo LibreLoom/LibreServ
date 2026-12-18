@@ -8,12 +8,13 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../co
 import { PaginationControls } from "../components/ui/pagination.jsx";
 import ConfirmDialog from "../components/ui/confirm-dialog.jsx";
 import { InlineError } from "../components/ui/inline-error.jsx";
+import { PageHeader } from "../components/ui/page-header.jsx";
 import DeviceTokenReveal from "../components/DeviceTokenReveal.jsx";
 import TokenReveal from "../components/TokenReveal.jsx";
 import { ActionTooltipGroup, Tooltip } from "../components/ui/Tooltip.jsx";
 import { normalizeDeviceToken } from "../lib/devicePairing.js";
 import { adminApi } from "../context/AdminAuthContext.jsx";
-import { Ban, Search, Trash2, Unplug, X } from "lucide-react";
+import { Ban, ChevronDown, ChevronUp, Search, Trash2, Unplug, X } from "lucide-react";
 
 function downloadTokensFile(tokens) {
   const body = `${tokens.map(normalizeDeviceToken).join("\n")}\n`;
@@ -46,6 +47,15 @@ function kindLabel(kind) {
 
 function rowLabel(row) {
   return row.device_hostname || row.order_ref || row.device_token_hint || row.id;
+}
+
+function DetailField({ label, mono = false, children }) {
+  return (
+    <div className="min-w-0 space-y-1">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className={mono ? "font-mono text-sm break-all" : "text-sm"}>{children}</dd>
+    </div>
+  );
 }
 
 export default function AdminTokensPage() {
@@ -139,6 +149,7 @@ export default function AdminTokensPage() {
     setRowError("");
     try {
       await adminApi(path, { method });
+      if (action === "purge" && expandedRow === row.id) setExpandedRow(null);
       setConfirm(null);
       await loadTokens();
     } catch (err) {
@@ -182,10 +193,10 @@ export default function AdminTokensPage() {
 
   return (
     <AdminLayout>
-      <h2 className="font-mono text-2xl mb-2">Device tokens</h2>
-      <p className="text-muted-foreground mb-8">
-        Each Luna has one device token. Create them here for factory USB sticks, retail boxes, or support.
-      </p>
+      <PageHeader
+        title="Device tokens"
+        description="Each Luna has one device token. Create them here for factory USB sticks, retail boxes, or support."
+      />
 
       <Card className="mb-6">
         <CardHeader>
@@ -345,7 +356,7 @@ export default function AdminTokensPage() {
               </Button>
             </div>
 
-            <form onSubmit={handleSearchSubmit} className="flex items-center gap-2 max-w-sm w-full sm:w-auto" role="search">
+            <form onSubmit={handleSearchSubmit} className="flex w-full max-w-sm items-center gap-2 sm:w-auto" role="search">
               <div className="relative flex-1 sm:w-72">
                 <Input
                   type="text"
@@ -385,131 +396,129 @@ export default function AdminTokensPage() {
             <>
               {rowError ? <InlineError>{rowError}</InlineError> : null}
               <div className="overflow-x-auto rounded-large-element border border-border">
-                <table className="w-full min-w-[60rem] text-sm">
-                  <thead className="bg-card border-b border-border">
+                <table className="w-full text-sm">
+                  <thead className="border-b border-border bg-muted">
                     <tr className="text-left font-mono text-xs text-muted-foreground">
-                      <th className="px-3 py-2">Order reference</th>
-                      <th className="px-3 py-2">Device token</th>
-                      <th className="px-3 py-2 whitespace-nowrap">Kind</th>
-                      <th className="px-3 py-2 whitespace-nowrap">Status</th>
-                      <th className="px-3 py-2">Account</th>
-                      <th className="px-3 py-2">Address</th>
-                      <th className="px-3 py-2 whitespace-nowrap">Created</th>
-                      <th className="px-3 py-2">
+                      <th className="px-4 py-3">Luna</th>
+                      <th className="px-4 py-3 whitespace-nowrap">Status</th>
+                      <th className="px-4 py-3 text-right">
                         <span className="sr-only">Actions</span>
                       </th>
                     </tr>
                   </thead>
                   <tbody>
-                    {rows.map((r) => (
-                      <Fragment key={r.id}>
-                        <tr className="border-b border-border align-middle">
-                          <td className="px-3 py-2">
-                            {r.order_ref ? (
-                              <span className="font-mono break-all">{r.order_ref}</span>
-                            ) : (
-                              <span className="text-muted-foreground">Not set</span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2 whitespace-nowrap">
-                            <div className="flex flex-wrap items-center gap-2">
-                              {r.device_token_hint ? (
-                                <span className="text-xs text-muted-foreground">Device token hint</span>
-                              ) : null}
-                              <span className={r.device_token_hint ? "font-mono text-sm" : "text-muted-foreground"}>
-                                {r.device_token_hint || "Not set"}
-                              </span>
-                              {r.can_reveal !== false ? (
+                    {rows.map((r) => {
+                      const open = expandedRow === r.id;
+                      return (
+                        <Fragment key={r.id}>
+                          <tr className="border-b border-border align-middle last:border-b-0">
+                            <td className="min-w-0 px-4 py-3">
+                              <span className="font-mono break-all">{rowLabel(r)}</span>
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-3">
+                              <DeviceTokenStatusBadge status={r.status} />
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="flex flex-wrap items-center justify-end gap-1">
                                 <Button
                                   type="button"
                                   size="sm"
-                                  variant="ghost"
-                                  aria-expanded={expandedRow === r.id}
-                                  onClick={() => setExpandedRow(expandedRow === r.id ? null : r.id)}
+                                  variant="outline"
+                                  aria-expanded={open}
+                                  aria-label={`${open ? "Hide details for" : "Details for"} ${rowLabel(r)}`}
+                                  onClick={() => setExpandedRow(open ? null : r.id)}
                                 >
-                                  {expandedRow === r.id ? "Hide token" : "Show token"}
+                                  {open ? (
+                                    <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                                  ) : (
+                                    <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                                  )}
+                                  {open ? "Hide details" : "Details"}
                                 </Button>
-                              ) : null}
-                            </div>
-                          </td>
-                          <td className="px-3 py-2 whitespace-nowrap">
-                            <Badge variant="outline">{kindLabel(r.kind)}</Badge>
-                          </td>
-                          <td className="px-3 py-2 whitespace-nowrap">
-                            <DeviceTokenStatusBadge status={r.status} />
-                          </td>
-                          <td className="px-3 py-2 max-w-[14rem]">
-                            {r.account_email ? (
-                              <span className="font-mono break-all">{r.account_email}</span>
-                            ) : (
-                              <span className="text-muted-foreground">Not set</span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2 max-w-[14rem]">
-                            {r.device_hostname ? (
-                              <span className="font-mono break-all">{r.device_hostname}</span>
-                            ) : (
-                              <span className="text-muted-foreground">Not set</span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2 whitespace-nowrap">{formatWhen(r.created_at)}</td>
-                          <td className="px-3 py-2 whitespace-nowrap">
-                            <div className="flex items-center justify-end gap-1">
-                              <ActionTooltipGroup>
-                                {r.can_revoke && (
-                                  <Tooltip content="Revoke">
+                                <ActionTooltipGroup>
+                                  {r.can_revoke && (
+                                    <Tooltip content="Revoke">
+                                      <Button
+                                        size="icon-sm"
+                                        variant="ghost"
+                                        loading={revokeBusy === r.id}
+                                        onClick={() => revoke(r)}
+                                        aria-label={`Revoke ${rowLabel(r)}`}
+                                      >
+                                        <Ban className="h-4 w-4" aria-hidden="true" />
+                                      </Button>
+                                    </Tooltip>
+                                  )}
+                                  {r.status === "bound" && (
+                                    <Tooltip content="Disconnect">
+                                      <Button
+                                        size="icon-sm"
+                                        variant="ghost"
+                                        loading={unlinkBusy === r.id}
+                                        onClick={() => unlink(r)}
+                                        aria-label={`Disconnect ${rowLabel(r)}`}
+                                      >
+                                        <Unplug className="h-4 w-4" aria-hidden="true" />
+                                      </Button>
+                                    </Tooltip>
+                                  )}
+                                  <Tooltip content="Purge">
                                     <Button
                                       size="icon-sm"
-                                      variant="ghost"
-                                      loading={revokeBusy === r.id}
-                                      onClick={() => revoke(r)}
-                                      aria-label={`Revoke ${rowLabel(r)}`}
+                                      variant="destructive"
+                                      loading={purgeBusy === r.id}
+                                      onClick={() => purge(r)}
+                                      aria-label={`Purge ${rowLabel(r)}`}
                                     >
-                                      <Ban className="h-4 w-4" aria-hidden="true" />
+                                      <Trash2 className="h-4 w-4" aria-hidden="true" />
                                     </Button>
                                   </Tooltip>
-                                )}
-                                {r.status === "bound" && (
-                                  <Tooltip content="Disconnect">
-                                    <Button
-                                      size="icon-sm"
-                                      variant="ghost"
-                                      loading={unlinkBusy === r.id}
-                                      onClick={() => unlink(r)}
-                                      aria-label={`Disconnect ${rowLabel(r)}`}
-                                    >
-                                      <Unplug className="h-4 w-4" aria-hidden="true" />
-                                    </Button>
-                                  </Tooltip>
-                                )}
-                                <Tooltip content="Purge">
-                                  <Button
-                                    size="icon-sm"
-                                    variant="destructive"
-                                    loading={purgeBusy === r.id}
-                                    onClick={() => purge(r)}
-                                    aria-label={`Purge ${rowLabel(r)}`}
-                                  >
-                                    <Trash2 className="h-4 w-4" aria-hidden="true" />
-                                  </Button>
-                                </Tooltip>
-                              </ActionTooltipGroup>
-                            </div>
-                          </td>
-                        </tr>
-                        {expandedRow === r.id ? (
-                          <tr className="border-b border-border bg-muted/30">
-                            <td colSpan={8} className="px-3 py-3">
-                              <DeviceTokenReveal
-                                deviceId={r.id}
-                                hint={r.device_token_hint}
-                                canReveal={r.can_reveal !== false}
-                              />
+                                </ActionTooltipGroup>
+                              </div>
                             </td>
                           </tr>
-                        ) : null}
-                      </Fragment>
-                    ))}
+                          {open ? (
+                            <tr className="border-b border-border bg-muted last:border-b-0">
+                              <td colSpan={3} className="px-4 py-4">
+                                <dl
+                                  className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
+                                  data-testid={`device-token-details-${r.id}`}
+                                >
+                                  <DetailField label="Order reference" mono={Boolean(r.order_ref)}>
+                                    {r.order_ref || <span className="text-muted-foreground">Not set</span>}
+                                  </DetailField>
+                                  <DetailField label="Account" mono={Boolean(r.account_email)}>
+                                    {r.account_email || <span className="text-muted-foreground">Not set</span>}
+                                  </DetailField>
+                                  <DetailField label="Address" mono={Boolean(r.device_hostname)}>
+                                    {r.device_hostname || <span className="text-muted-foreground">Not set</span>}
+                                  </DetailField>
+                                  <DetailField label="Kind">
+                                    <Badge variant="outline">{kindLabel(r.kind)}</Badge>
+                                  </DetailField>
+                                  <DetailField label="Status">
+                                    <DeviceTokenStatusBadge status={r.status} />
+                                  </DetailField>
+                                  <DetailField label="Created" mono>
+                                    {formatWhen(r.created_at)}
+                                  </DetailField>
+                                  <DetailField label="Device token">
+                                    <DeviceTokenReveal
+                                      dialog
+                                      showLabel={false}
+                                      deviceId={r.id}
+                                      hint={r.device_token_hint || ""}
+                                      canReveal={r.can_reveal !== false}
+                                      context={r.order_ref || ""}
+                                    />
+                                  </DetailField>
+                                </dl>
+                              </td>
+                            </tr>
+                          ) : null}
+                        </Fragment>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

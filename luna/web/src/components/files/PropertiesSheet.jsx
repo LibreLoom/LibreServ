@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Archive,
   BookOpen,
+  Box,
   CalendarPlus,
   Clock,
   Contact,
@@ -8,7 +10,6 @@ import {
   Eye,
   EyeOff,
   File as FileIcon,
-  Box,
   FileArchive,
   FileAudio,
   FileQuestion,
@@ -18,15 +19,17 @@ import {
   Folder,
   FolderTree,
   HardDrive,
-  Archive,
   Image,
+  Images,
   Info,
   Link2,
   Mail,
   Map,
   NotebookPen,
-  Images,
   Pencil,
+  RefreshCw,
+  Search,
+  SearchX,
   Shapes,
   Table,
   Trash2,
@@ -204,51 +207,117 @@ DetailRow.propTypes = {
 };
 
 /**
- * Keeps a folder, and everything inside it, out of the Photos gallery. Luna
- * stores this as a hidden `.nomedia` file in the folder, so it survives a move
- * to another drive.
+ * @typedef {{
+ *   excluded?: boolean,
+ *   inherited?: boolean,
+ *   photos_excluded?: boolean,
+ *   photos_inherited?: boolean,
+ *   all_excluded?: boolean,
+ *   all_inherited?: boolean,
+ * }} FolderExclusionState
  */
-function PhotosExcludeRow({ driveId, path }) {
+
+/**
+ * Keeps a folder, and everything inside it, out of the Photos gallery or out
+ * of every index (Search and Photos). Luna stores these as hidden `.nomedia`
+ * and `.noindex` files in the folder, so they survive a move to another drive.
+ */
+function FolderExclusionRows({ driveId, path }) {
   const queryClient = useQueryClient();
   const { addToast } = useToast();
-  const key = ["photos-excluded", driveId, path];
+  const key = ["folder-exclusions", driveId, path];
   const state = useQuery({
     queryKey: key,
     queryFn: () =>
-      /** @type {Promise<{ excluded?: boolean, inherited?: boolean }>} */ (
+      /** @type {Promise<FolderExclusionState>} */ (
         getJson(`/api/v1/drives/${driveId}/files/photos-excluded?path=${encodeURIComponent(path)}`)
       ),
   });
   const change = useMutation({
-    /** @param {boolean} excluded */
-    mutationFn: (excluded) =>
-      putJson(`/api/v1/drives/${driveId}/files/photos-excluded`, { path, excluded }),
-    onSuccess: (_data, excluded) => {
-      queryClient.setQueryData(key, (/** @type {object | undefined} */ old) => ({ ...old, excluded }));
-      // The gallery rescans in the background; refresh what it shows.
-      queryClient.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith("photos") && q.queryKey[0] !== "photos-excluded" });
-      addToast({ type: "success", message: excluded ? "Excluded from Photos" : "Included in Photos" });
+    /** @param {{ excluded: boolean, scope: "photos" | "all" }} vars */
+    mutationFn: ({ excluded, scope }) =>
+      putJson(`/api/v1/drives/${driveId}/files/photos-excluded`, { path, excluded, scope }),
+    onSuccess: (data, { excluded, scope }) => {
+      /** @type {FolderExclusionState & { ok?: boolean }} */
+      const result = data || {};
+      queryClient.setQueryData(key, (/** @type {FolderExclusionState | undefined} */ old) => {
+        const photosExcluded = result.photos_excluded ?? (scope === "photos" ? excluded : Boolean(old?.photos_excluded));
+        const photosInherited = result.photos_inherited ?? Boolean(old?.photos_inherited);
+        const allExcluded = result.all_excluded ?? (scope === "all" ? excluded : Boolean(old?.all_excluded));
+        const allInherited = result.all_inherited ?? Boolean(old?.all_inherited);
+        const out = photosExcluded || allExcluded;
+        return {
+          ...old,
+          excluded: out,
+          inherited: photosInherited && !out,
+          photos_excluded: photosExcluded,
+          photos_inherited: photosInherited,
+          all_excluded: allExcluded,
+          all_inherited: allInherited,
+        };
+      });
+      // The gallery rescans in the background and search filters by the marker;
+      // refresh both so the new state shows at once.
+      queryClient.invalidateQueries({
+        predicate: (q) => {
+          const k = String(q.queryKey[0]);
+          if (k === key[0]) return false;
+          return k.startsWith("photos") || (scope === "all" && k === "search");
+        },
+      });
+      let message;
+      if (scope === "all") {
+        const stillOutOfPhotos = !excluded && Boolean(result.photos_excluded || result.photos_inherited);
+        if (excluded) message = "Excluded from Search and Photos";
+        else if (stillOutOfPhotos) message = "Included in Search";
+        else message = "Included in Search and Photos";
+      } else {
+        message = excluded ? "Excluded from Photos" : "Included in Photos";
+      }
+      addToast({ type: "success", message });
     },
   });
   if (state.isError || state.isLoading) return null;
-  const excluded = Boolean(state.data?.excluded);
-  const inherited = Boolean(state.data?.inherited);
+  const data = /** @type {FolderExclusionState} */ (state.data || {});
+  const photosOwn = Boolean(data.photos_excluded);
+  const photosInherited = Boolean(data.photos_inherited);
+  const allOwn = Boolean(data.all_excluded);
+  const allInherited = Boolean(data.all_inherited);
+  const photosOut = photosOwn || allOwn || photosInherited || allInherited;
+  const allOut = allOwn || allInherited;
+  const pending = change.isPending;
+  let photosDescription = "Includes subfolders.";
+  if (allInherited) photosDescription = "A folder above is excluded from Search and Photos.";
+  else if (photosInherited) photosDescription = "A folder above is already excluded.";
+  else if (allOwn) photosDescription = "Also excluded from Search and Photos.";
   return (
-    <Section title="Photos">
-      <Toggle
-        surface="primary"
-        checked={excluded}
-        onChange={(next) => change.mutate(next)}
-        disabled={change.isPending}
-        iconOn={EyeOff}
-        iconOff={Images}
-        label="Exclude contents from Photos"
-        description={
-          inherited
-            ? "A folder above is already excluded."
-            : "Includes subfolders."
-        }
-      />
+    <Section title="Search and Photos">
+      <div className="space-y-3">
+        <Toggle
+          surface="primary"
+          checked={photosOut}
+          onChange={(next) => change.mutate({ excluded: next, scope: "photos" })}
+          disabled={pending || photosInherited || allInherited || allOwn}
+          iconOn={EyeOff}
+          iconOff={Images}
+          label="Exclude contents from Photos"
+          description={photosDescription}
+        />
+        <Toggle
+          surface="primary"
+          checked={allOut}
+          onChange={(next) => change.mutate({ excluded: next, scope: "all" })}
+          disabled={pending || allInherited}
+          iconOn={SearchX}
+          iconOff={Search}
+          label="Exclude contents from Search and Photos"
+          description={
+            allInherited
+              ? "A folder above is excluded from Search and Photos."
+              : "Includes subfolders. Luna won't index anything inside."
+          }
+        />
+      </div>
       {change.isError ? (
         <PageNotice variant="error" className="mt-2">
           {apiErrorMessage(change.error, "Luna couldn't change this folder. Try again.")}
@@ -258,7 +327,7 @@ function PhotosExcludeRow({ driveId, path }) {
   );
 }
 
-PhotosExcludeRow.propTypes = {
+FolderExclusionRows.propTypes = {
   driveId: PropTypes.string.isRequired,
   path: PropTypes.string.isRequired,
 };
@@ -427,6 +496,7 @@ function FilePropertiesSheet({
             {apiErrorMessage(stat.error, "Couldn't load the details. Try again.")}
           </PageNotice>
           <Button variant="outline" surface="secondary" size="sm" onClick={() => stat.refetch()}>
+            <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Try again
           </Button>
         </>
@@ -593,7 +663,7 @@ function FilePropertiesSheet({
           </Section>
 
           {kind === "dir" && data?.writable && !inTrash && source.kind !== "share" ? (
-            <PhotosExcludeRow driveId={driveId} path={path} />
+            <FolderExclusionRows driveId={driveId} path={path} />
           ) : null}
 
           {canDownload ? (

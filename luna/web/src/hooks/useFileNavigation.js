@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { canViewerOpen } from "../lib/officeConvert.js";
-import { viewerNeedsSession } from "../lib/fileKinds.js";
+import { isLightboxMedia, viewerNeedsSession } from "../lib/fileKinds.js";
 import { isTrashPath, joinPath, parentPath, pathBasename } from "../lib/paths.js";
 import { pathContains } from "../lib/shareTree.js";
 
@@ -78,11 +78,25 @@ export default function useFileNavigation({ defaultFile = null, singleFile = fal
       params.delete("select");
       params.delete("open");
       params.delete("message");
-      // This only changes the query string on the same page. A push would
-      // make browser Back close the viewer first, needing a second press to
-      // leave the folder, so opening a file replaces the current entry.
-      setSearchParams(params, { replace: true });
+      const media = isLightboxMedia(pathBasename(next));
+      if (media && !viewerPath) {
+        // Opening the photo viewer from a folder pushes one history entry so
+        // browser Back closes the viewer and returns to this same folder.
+        setSearchParams(params, { replace: false, state: { lunaFileLightbox: true } });
+      } else if (media) {
+        // Moving between photos inside the viewer replaces the entry while
+        // keeping its push marker so one Back still returns to the folder.
+        setSearchParams(params, { replace: true, state: location.state });
+      } else {
+        // Non-media viewers replace the current entry so one Back leaves the
+        // folder instead of closing the editor first.
+        setSearchParams(params, { replace: true });
+      }
     } else {
+      if (location.state?.lunaFileLightbox) {
+        navigate(-1);
+        return;
+      }
       params.delete("file");
       params.delete("open");
       params.delete("message");
@@ -92,7 +106,7 @@ export default function useFileNavigation({ defaultFile = null, singleFile = fal
         { replace: true },
       );
     }
-  }, [singleFile, searchParams, setSearchParams, navigate, location.pathname, location.key, path]);
+  }, [singleFile, searchParams, setSearchParams, navigate, location.pathname, location.key, location.state, path, viewerPath]);
 
   const onPathChange = useCallback((next) => {
     const params = new URLSearchParams(searchParams);

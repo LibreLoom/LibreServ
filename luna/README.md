@@ -65,8 +65,12 @@ make mock-connect
 
 Run `lunad` against the mock server:
 ```sh
-LUNA_CONNECT_URL=http://127.0.0.1:18765 make dev-daemon
+make dev-daemon
 ```
+
+The dev targets (`make dev`, `make dev-daemon`, `make daemon-dev`) default
+`LUNA_CONNECT_URL` to `http://127.0.0.1:18765`. Set it explicitly only when you
+meant to point dev Luna at another Connect server.
 
 ### CLI Control & Inspection
 

@@ -1,7 +1,7 @@
 import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Download, FolderInput, HardDrive, Lock, Pencil, RotateCcw, Shield, Trash2 } from "lucide-react";
+import { ArrowRight, Check, Copy, Download, FolderInput, HardDrive, Lock, Pencil, RotateCcw, Shield, Trash2, X } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import PropTypes from "prop-types";
 import FileBrowser from "./FileBrowser.jsx";
@@ -55,6 +55,7 @@ import { parseCreateName } from "../../lib/createName.js";
 import { recordCreateUse } from "../../lib/createUsage.js";
 import { renameExtensionWarning } from "../../lib/renameExtension.js";
 import { blankOfficeStub } from "../../lib/officeStubs.js";
+import { isLightboxMedia, openableKind } from "../../lib/fileKinds.js";
 import {
   fileHref as defaultFileHref,
   folderHref as defaultFolderHref,
@@ -309,6 +310,35 @@ export default function DriveFileExplorer({
     });
   }
 
+  const viewerIsMedia = viewerPath != null && isLightboxMedia(pathBasename(viewerPath));
+  const viewerFolder = viewerPath != null ? (parentPath(viewerPath) ?? "") : path;
+  const viewerListing = useQuery({
+    queryKey: fileListKey(source, driveId, viewerFolder),
+    queryFn: ({ signal }) => /** @type {Promise<import("./FileBrowser.jsx").FileEntry[]>} */ (source.listDir(driveId, viewerFolder, signal)),
+    enabled: viewerIsMedia && Boolean(driveId) && !source.isFile,
+  });
+  const viewerMediaItems = useMemo(() => {
+    if (!viewerIsMedia || !Array.isArray(viewerListing.data)) return [];
+    const viewerInTrash = isTrashPath(viewerFolder);
+    /** @type {Array<{ path: string, name: string, kind: "image"|"video", size?: number, modified?: number }>} */
+    const items = [];
+    for (const entry of viewerListing.data) {
+      if (!entry || entry.kind === "dir") continue;
+      const displayName = viewerInTrash ? trashDisplayName(entry.name) : entry.name;
+      const kind = openableKind(displayName);
+      if (kind !== "image" && kind !== "video") continue;
+      items.push({
+        path: joinPath(viewerFolder, entry.name),
+        name: displayName,
+        kind,
+        size: entry.size,
+        modified: entry.modified,
+      });
+    }
+    items.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+    return items;
+  }, [viewerIsMedia, viewerListing.data, viewerFolder]);
+
   // One item moves to Trash with a toast and (on failure) an error in its modal.
   // More than one goes to the file task card, which carries on past failures.
   const removeMutation = useMutation({
@@ -321,6 +351,17 @@ export default function DriveFileExplorer({
     onSuccess: (_d, paths) => {
       addToast({ type: "success", message: "Moved to Trash." });
       invalidate(paths);
+      if (viewerPath && paths.includes(viewerPath)) {
+        const deleted = new Set(paths);
+        const curIdx = viewerMediaItems.findIndex((item) => item.path === viewerPath);
+        const remaining = viewerMediaItems.filter((item) => !deleted.has(item.path));
+        if (remaining.length > 0 && curIdx >= 0) {
+          const next = remaining[Math.min(curIdx, remaining.length - 1)];
+          setViewerPath(next.path);
+        } else {
+          setViewerPath(null);
+        }
+      }
     },
     onError: (err) => {
       haptic("error");
@@ -892,7 +933,7 @@ export default function DriveFileExplorer({
         description="Open items shared with you from Shared instead."
         action={(
           <Button size="sm" variant="primary" asChild>
-            <Link to="/shared">Open Shared</Link>
+            <Link to="/shared">Open Shared <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /></Link>
           </Button>
         )}
       />
@@ -1117,14 +1158,19 @@ export default function DriveFileExplorer({
         path={viewerPath || ""}
         name={viewerPath === "" && source.isFile ? driveLabel : undefined}
         initialMessageId={initialMessageId}
+        mediaItems={viewerMediaItems}
         canWrite={!inTrash && (guest
           ? (guestCaps & CAP.EDIT) !== 0
           : isAdmin || (capsForPath(viewerPath || "") & CAP.EDIT) !== 0)}
         onShare={!guest && !inTrash && viewerPath && (isAdmin || canSeeLinks(capsForPath(viewerPath)))
-          ? () => setAccessTarget({ path: viewerPath })
+          ? (targetPath) => setAccessTarget({ path: targetPath || viewerPath })
+          : undefined}
+        onTrash={!guest && !inTrash && canEditRows
+          ? (targetPath) => setDeletePaths([targetPath])
           : undefined}
         onClose={() => setViewerPath(null)}
         onSaved={() => viewerPath && invalidate([viewerPath])}
+        onNavigateMedia={(next) => setViewerPath(next)}
         onOpenPath={(next) => {
           invalidate([next]);
           setViewerPath(next);
@@ -1191,6 +1237,7 @@ export default function DriveFileExplorer({
       <ModalCard
         open={deletePaths != null}
         title="Move to trash?"
+        overlayClassName={NESTED_OVERLAY_CLASS}
         onClose={() => {
           setActionError(null);
           setDeletePaths(null);
@@ -1222,9 +1269,10 @@ export default function DriveFileExplorer({
                     .catch(() => {});
                 }}
               >
+                <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                 Move to trash
               </Button>
-              <Button variant="outline" onClick={close}>Keep it</Button>
+              <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Keep it</Button>
             </div>
           </>
         )}
@@ -1280,9 +1328,10 @@ export default function DriveFileExplorer({
                   startRestore(close);
                 }}
               >
+                <RotateCcw size={ICON_SIZE.sm} aria-hidden="true" />
                 Restore
               </Button>
-              <Button variant="outline" onClick={close}>Not now</Button>
+              <Button variant="outline" onClick={close}><X size={ICON_SIZE.sm} aria-hidden="true" /> Not now</Button>
             </div>
           </>
         )}
@@ -1326,9 +1375,10 @@ export default function DriveFileExplorer({
                   close();
                 }}
               >
+                <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                 Delete permanently
               </Button>
-              <Button variant="outline" onClick={close}>Keep in trash</Button>
+              <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Keep in trash</Button>
             </div>
           </>
         )}
@@ -1356,9 +1406,10 @@ export default function DriveFileExplorer({
                   close();
                 }}
               >
+                <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                 Empty trash
               </Button>
-              <Button variant="outline" onClick={close}>Keep it all</Button>
+              <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Keep it all</Button>
             </div>
           </>
         )}

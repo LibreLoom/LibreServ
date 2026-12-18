@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Cloud, HardDrive, Shield } from "lucide-react";
+import { Cloud, CloudUpload, HardDrive, Play, Shield, Trash2 } from "lucide-react";
 import PathTrail from "@libreloom/ui/components/common/PathTrail.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
@@ -17,7 +17,7 @@ import PausedByLockNote from "../protect/PausedByLockNote.jsx";
 import { deleteJson, getDrives, getJson, postJson, apiErrorMessage } from "../../lib/api";
 import { getPhraseStatus, PHRASE_QUERY_KEY } from "../../lib/cloudPhrase";
 import { formatRecentAgo } from "../../lib/recentItems.js";
-import { backupWaitingReason, PAUSED_FROM_DRIVE_HINT } from "../../lib/backupRows.js";
+import { backupIsRunning, backupWaitingReason, PAUSED_FROM_DRIVE_HINT } from "../../lib/backupRows.js";
 import { useAnimatedHeight } from "@libreloom/ui/hooks/useAnimatedHeight.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
@@ -35,16 +35,20 @@ function trimSlashes(value) {
 }
 
 /** Headline for a backup that is working: when it last finished, or that it hasn't yet. */
-function backupHeadline(backup, cloud = false) {
-  // A late or failed backup says so here; the notice under it gives the age ("Last backed up 2 days ago.").
+function backupHeadline(backup) {
   if (backup.state === "in_progress") return "First backup in progress";
+  // A copy in flight says so instead of looking like nothing has ever run.
+  if (backup.running && backup.state !== "failing") {
+    return backup.last_ok_at ? "Backing up" : "First backup in progress";
+  }
+  // A late or failed backup says so here; the notice under it gives the age ("Last backed up 2 days ago.").
   if (backup.state === "stale") return "Out of date";
   if (backup.state === "failing") return "Last backup failed";
   if (backup.last_ok_at) {
     const ago = formatRecentAgo(backup.last_ok_at * 1000);
     return `Backed up ${ago === "Just now" ? "just now" : ago}`;
   }
-  if (!cloud && !backup.first_done && !backup.last_error) return "First backup in progress";
+  if (backup.first_done === false && !backup.last_error) return "First backup in progress";
   return "Not backed up yet";
 }
 
@@ -487,7 +491,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                 {matchingBackups.map((b) => (
                   <div
                     key={b.id}
-                    className="rounded-large-element surface-secondary p-4 space-y-3"
+                    className="m-late rounded-large-element surface-secondary p-4 space-y-3"
                   >
                     {b.status === "active" && b.covered_by ? (
                       <>
@@ -534,6 +538,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                           loading={resumeBackup.isPending && resumeBackup.variables === b.id}
                           onClick={() => resumeBackup.mutate(b.id)}
                         >
+                          <Play size={ICON_SIZE.sm} aria-hidden="true" />
                           Resume
                         </Button>
                       )}
@@ -542,10 +547,12 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                           size="sm"
                           variant="outline"
                           surface="secondary"
-                          loading={isRunning(b.id, false) || b.running}
+                          loading={isRunning(b.id, false)}
+                          disabled={isRunning(b.id, false) || backupIsRunning(b)}
                           onClick={() => runBackup.mutate({ id: b.id, allowMassDelete: false })}
                         >
-                          Back up now
+                          <CloudUpload size={ICON_SIZE.sm} aria-hidden="true" />
+                          {backupIsRunning(b) ? "Backing up" : "Back up now"}
                         </Button>
                       )}
                       {b.source_missing === true && b.can_delete && (
@@ -554,10 +561,12 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                             size="sm"
                             variant="accent"
                             surface="secondary"
-                            loading={isRunning(b.id, true) || b.running}
+                            loading={isRunning(b.id, true)}
+                            disabled={isRunning(b.id, true) || backupIsRunning(b)}
                             onClick={() => runBackup.mutate({ id: b.id, allowMassDelete: true })}
                           >
-                            Back up anyway
+                            <CloudUpload size={ICON_SIZE.sm} aria-hidden="true" />
+                            {backupIsRunning(b) ? "Backing up" : "Back up anyway"}
                           </Button>
                           <InfoHint
                             label="What Back up anyway does"
@@ -572,6 +581,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                           surface="secondary"
                           onClick={() => setDeleting(b)}
                         >
+                          <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                           Delete backup
                         </Button>
                       )}
@@ -579,7 +589,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                   </div>
                 ))}
                 {strayDriveCovers.map((c) => (
-                  <div key={c.target_drive} className="rounded-large-element surface-secondary p-4 space-y-3">
+                  <div key={c.target_drive} className="m-late rounded-large-element surface-secondary p-4 space-y-3">
                     <LayeredPill actionLabel={driveList.find((d) => d.id === c.target_drive)?.label || "Another drive"}>
                       Included in a bigger backup
                     </LayeredPill>
@@ -605,6 +615,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                       disabled={!targetDrive}
                       onClick={() => createBackup.mutate()}
                     >
+                      <CloudUpload size={ICON_SIZE.sm} aria-hidden="true" />
                       {hasBackups ? "Add another drive" : "Back up"}
                     </Button>
                   </div>
@@ -654,7 +665,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
               </DestinationHeader>
 
               {cloudBackup && (
-                <div className="rounded-large-element surface-secondary p-4 space-y-3">
+                <div className="m-late rounded-large-element surface-secondary p-4 space-y-3">
                   {cloudBackup.status === "active" && cloudBackup.covered_by ? (
                     <>
                       <LayeredPill actionLabel="Luna Connect">Included in a bigger backup</LayeredPill>
@@ -663,7 +674,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                   ) : cloudBackup.status === "active" ? (
                     <>
                       <LayeredPill actionLabel="Luna Connect">
-                        {cloudWaiting ? "Waiting" : backupHeadline(cloudBackup, true)}
+                        {cloudWaiting ? "Waiting" : backupHeadline(cloudBackup)}
                       </LayeredPill>
                       {cloudWaiting && <p className="text-sm break-words">{cloudWaiting}</p>}
                       {!cloudWaiting && (
@@ -702,11 +713,12 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                         size="sm"
                         variant="outline"
                         surface="secondary"
-                        loading={runCloud.isPending || cloudBackup.running}
-                        disabled={runCloud.isPending || cloudBackup.running}
+                        loading={runCloud.isPending}
+                        disabled={runCloud.isPending || backupIsRunning(cloudBackup)}
                         onClick={() => runCloud.mutate({ id: cloudBackup.id })}
                       >
-                        Back up now
+                        <CloudUpload size={ICON_SIZE.sm} aria-hidden="true" />
+                        {backupIsRunning(cloudBackup) ? "Backing up" : "Back up now"}
                       </Button>
                     )}
                     {cloudBackup.old_phrase_copies && (
@@ -716,6 +728,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                         surface="secondary"
                         onClick={() => setConfirmingOldCopies(true)}
                       >
+                        <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                         Remove now
                       </Button>
                     )}
@@ -726,6 +739,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                         surface="secondary"
                         onClick={() => setDeletingCloud(cloudBackup)}
                       >
+                        <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                         Delete cloud backup
                       </Button>
                     )}
@@ -749,6 +763,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                   disabled={createCloud.isPending || !cloudReady}
                   onClick={() => (noPhrase ? setSettingUpPhrase(true) : createCloud.mutate())}
                 >
+                  <CloudUpload size={ICON_SIZE.sm} aria-hidden="true" />
                   Back up to the cloud
                 </Button>
               )}

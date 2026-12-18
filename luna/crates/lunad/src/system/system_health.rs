@@ -312,7 +312,7 @@ pub fn run_core(
 pub fn run_preflight(data_dir: &Path, conn: &Connection, probes: &Probes) -> PreflightResponse {
     let mut checks = Checks::default();
     add_core_checks(&mut checks, data_dir, conn, probes.clock, true);
-    add_update_checks(&mut checks, probes);
+    add_update_checks(&mut checks, data_dir, probes);
     add_network_checks(&mut checks, probes);
     add_feature_checks(&mut checks, data_dir, probes);
     add_drive_tool_checks(&mut checks, probes);
@@ -501,7 +501,7 @@ fn add_clock_check(checks: &mut Checks, clock: ClockReading, build_unix: i64) {
     }
 }
 
-fn add_update_checks(checks: &mut Checks, probes: &Probes) {
+fn add_update_checks(checks: &mut Checks, data_dir: &Path, probes: &Probes) {
     if probes.usable_update_keys > 0 {
         checks.add(
             "update_signing",
@@ -534,7 +534,23 @@ fn add_update_checks(checks: &mut Checks, probes: &Probes) {
     }
 
     if probes.on_luna_os {
-        let missing = probes.missing(&["grub-editenv", "findfs"]);
+        // Every program the OS updater runs. Missing one must be visible here,
+        // not only when an Admin taps Install update and it fails halfway.
+        let missing = probes.missing(&[
+            "findfs",
+            "blkid",
+            "lsblk",
+            "findmnt",
+            "grub-editenv",
+            "mount",
+            "umount",
+            "fsck.fat",
+            "e2fsck",
+            "tune2fs",
+            "e2label",
+            "blockdev",
+            "reboot",
+        ]);
         if missing.is_empty() {
             checks.add(
                 "os_update_tools",
@@ -552,9 +568,35 @@ fn add_update_checks(checks: &mut Checks, probes: &Probes) {
                     "Luna can't install updates to its operating system.",
                     Some(json!({ "missing": missing })),
                 )
-                .more("The operating system is the software Luna runs on, and a tool Luna needs to update it is missing. Updates that only change the Luna app still install.");
+                .more("The operating system is the software Luna runs on, and a tool Luna needs to update it is missing. Install Luna again from a USB stick, or ask support.");
+        }
+
+        // The daemon only offers an OS image when it can compare the feed's
+        // image with the one this box runs. A lost record silently leaves the
+        // box reporting "up to date" forever, so it gets its own row.
+        if !os_image_hash_recorded(data_dir) {
+            checks
+                .add(
+                    "os_update_record",
+                    "system",
+                    WARNING,
+                    "Luna can't confirm which system software it is running, so system updates may not install.",
+                    None,
+                )
+                .more("The record that matches the installed system is missing or damaged on Luna's data disk. Install Luna again from a USB stick to restore it.");
         }
     }
+}
+
+/// True when the data disk holds a well-formed `os-image.sha256` for the
+/// system Luna is running.
+fn os_image_hash_recorded(data_dir: &Path) -> bool {
+    std::fs::read_to_string(data_dir.join("os-image.sha256"))
+        .map(|raw| {
+            let hash = raw.trim();
+            hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .unwrap_or(false)
 }
 
 fn add_network_checks(checks: &mut Checks, probes: &Probes) {
@@ -629,9 +671,11 @@ fn add_network_checks(checks: &mut Checks, probes: &Probes) {
         );
     }
 
-    let Some(hostname) = connect.hostname.as_deref().filter(|h| !h.is_empty()) else {
+    let addresses = crate::net::addresses::access_addresses(connect, &[], false);
+    let Some(remote) = addresses.remote else {
         return;
     };
+    let hostname = remote.host.as_str();
     if let Some(err) = &connect.tunnel_error {
         checks
             .add(
@@ -1968,6 +2012,14 @@ mod tests {
         "fstrim",
         "grub-editenv",
         "findfs",
+        "lsblk",
+        "findmnt",
+        "fsck.fat",
+        "e2fsck",
+        "tune2fs",
+        "e2label",
+        "blockdev",
+        "reboot",
         "pdftotext",
         "pdftoppm",
         "tesseract",
@@ -2032,6 +2084,13 @@ mod tests {
     fn setup() -> (tempfile::TempDir, Connection) {
         let dir = tempfile::tempdir().unwrap();
         let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        // A factory install records the image hash; most checks assume a box
+        // that is up to date. Tests that need it missing remove the file.
+        std::fs::write(
+            dir.path().join("os-image.sha256"),
+            format!("{}\n", "a".repeat(64)),
+        )
+        .unwrap();
         (dir, conn)
     }
 
@@ -2324,6 +2383,24 @@ mod tests {
         probes.on_luna_os = false;
         let resp = run_preflight(dir.path(), &conn, &probes);
         assert!(!resp.checks.contains_key("os_update_tools"));
+        assert!(!resp.checks.contains_key("os_update_record"));
+    }
+
+    #[test]
+    fn a_missing_or_malformed_os_image_hash_is_a_warning() {
+        let (dir, conn) = setup();
+        let probes = healthy_probes(fake_bin(dir.path(), ALL_PROGRAMS));
+        let resp = run_preflight(dir.path(), &conn, &probes);
+        assert!(
+            !resp.checks.contains_key("os_update_record"),
+            "a recorded hash is not a row of its own"
+        );
+        std::fs::write(dir.path().join("os-image.sha256"), "not a hash\n").unwrap();
+        let resp = run_preflight(dir.path(), &conn, &probes);
+        let check = &resp.checks["os_update_record"];
+        assert_eq!(check.status, WARNING);
+        assert!(check.message.contains("may not install"));
+        assert!(check.more.is_some());
     }
 
     #[test]

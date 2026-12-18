@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Globe2, History, Plus, Shield, Smartphone, Trash2, User, UserRound } from "lucide-react";
+import { Check, Globe2, History, KeyRound, LogOut, Pencil, Plus, QrCode, Save, Shield, Smartphone, Trash2, User, UserRound, X } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
@@ -18,7 +17,9 @@ import PairingQrModal from "../PairingQrModal.jsx";
 import FormInput from "../../common/forms/FormInput";
 import { getJson, postJson, deleteJson, patchJson, apiErrorMessage } from "../../../lib/api";
 import { meetsPasswordPolicy, passwordPolicyError } from "@libreloom/ui/lib/passwordPolicy.js";
+import useNavigationIntent from "../../../hooks/useNavigationIntent.js";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import { useAnimatedHeight } from "@libreloom/ui/hooks/useAnimatedHeight.jsx";
 import useStrandedErrorToast from "../../../hooks/useStrandedErrorToast";
@@ -175,12 +176,12 @@ function CreateTokenModal({ open, busy, error, onClose, onSubmit, onClearError }
         }}
       >
         <ShakeTarget shake={error} loading={busy}>
-          <label className="block text-primary text-sm" htmlFor="token-name">
-            <span className="block translate-x-5">Name this app so you can recognize it later</span>
-          </label>
+          <FieldLabel htmlFor="token-name" surface="secondary">
+            Name this app so you can recognize it later
+          </FieldLabel>
           <input
             id="token-name"
-            className="mt-2 w-full rounded-pill surface-primary border-2 border-secondary/30 px-4 py-2 text-sm outline-none focus:border-accent"
+            className="w-full rounded-pill surface-primary border-2 border-secondary/30 px-5 py-2 text-sm outline-none focus:border-accent"
             placeholder="Kitchen Mac, photo backup, script"
             value={name}
             maxLength={100}
@@ -202,9 +203,11 @@ function CreateTokenModal({ open, busy, error, onClose, onSubmit, onClearError }
         {error && <PageNotice variant="error">{error}</PageNotice>}
         <div className="flex gap-3">
           <Button variant="primary" type="submit" fullWidth loading={busy} disabled={!name.trim()}>
+            <KeyRound size={ICON_SIZE.sm} aria-hidden="true" />
             Create access token
           </Button>
           <Button variant="outline" type="button" onClick={onClose} disabled={busy}>
+            <X size={ICON_SIZE.sm} aria-hidden="true" />
             Cancel
           </Button>
         </div>
@@ -233,9 +236,11 @@ function ProfileCard() {
   const { addToast } = useToast();
   const [name, setName] = useState(user?.display_name || "");
   const [nameError, setNameError] = useState(null);
+  const [nameOpen, setNameOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [passwordError, setPasswordError] = useState(null);
+  const [passwordOpen, setPasswordOpen] = useState(false);
   // Asked when the new password is first entered, not when Change password is pressed.
   const breach = usePasswordBreachCheck(checkPasswordBreach);
 
@@ -250,6 +255,8 @@ function ProfileCard() {
     onSuccess: async () => {
       addToast({ type: "success", message: "Name saved." });
       setNameError(null);
+      setName(nameClean);
+      setNameOpen(false);
       await refresh?.();
     },
     onError: (err) => setNameError(apiErrorMessage(err, "Couldn't save your name. Try again.")),
@@ -276,6 +283,44 @@ function ProfileCard() {
   });
 
   const isAdmin = user?.role === "admin";
+
+  function openName() {
+    setName(user?.display_name || "");
+    setNameError(null);
+    saveName.reset();
+    setNameOpen(true);
+  }
+
+  function closeName() {
+    if (saveName.isPending) return;
+    setNameOpen(false);
+    setName(user?.display_name || "");
+    setNameError(null);
+  }
+
+  function openPassword() {
+    setCurrentPassword("");
+    setNewPassword("");
+    setPasswordError(null);
+    changePassword.reset();
+    setPasswordOpen(true);
+  }
+
+  function closePassword() {
+    if (changePassword.isPending) return;
+    setPasswordOpen(false);
+    setCurrentPassword("");
+    setNewPassword("");
+    setPasswordError(null);
+  }
+
+  /** Runs the breach check the person's machine can do, then saves. */
+  async function submitPassword() {
+    if (changePassword.isPending || breach.checkingFor(newPassword)) return;
+    if (!currentPassword || !newPassword || passwordProblem) return;
+    if ((await breach.run(newPassword)) === "breached") return;
+    changePassword.mutate();
+  }
 
   return (
     <SettingsCard icon={UserRound} title="You" index={-1}>
@@ -309,61 +354,91 @@ function ProfileCard() {
         </div>
       )}
 
-      <div className="mt-4 rounded-large-element surface-primary p-4">
-        <p className="font-mono text-sm">Your name</p>
-        <p className="text-sm mt-1">
-          The name other people see when you share or get shared with.
-        </p>
-        <div className="mt-2 sm:flex">
-          <div className="flex-1 min-w-0">
-            <FormInput
-              label="Name"
-              name="profile-name"
-              surface="primary"
-              value={name}
-              onChange={(e) => {
-                setName(e.target.value);
-                setNameError(null);
-              }}
-              autoComplete="name"
-              placeholder="Your name"
-              error={nameError}
-              shakeEnabled={false}
-              required
-            />
-          </div>
-          {/* Stretch across the input's height, centered on the pill:
-              mt-5.5 clears the 24px label row (20px line + FormInput's
-              mb-1) minus the input's 2px top border; mb-3.5 mirrors
-              FormInput's mb-4 minus the bottom border. The borderless
-              button ends up 4px taller so it reads the same size as the
-              outlined input pill. */}
-          <Button
-            variant="secondary"
-            surface="primary"
-            className="shrink-0 sm:ml-2 sm:mt-5.5 sm:mb-3.5"
-            loading={saveName.isPending}
-            disabled={!nameClean || !nameDirty}
-            onClick={() => saveName.mutate()}
+      {/* The card only reports who you are signed in as. Changing either value
+          happens in its own dialog, so the card stays a display and a stray
+          keystroke cannot alter the account. */}
+      {user && (
+        <div className="mt-4 border-t border-primary/10">
+          <SettingsRow
+            label="Your name"
+            description="The name other people see when you share or get shared with."
+            className="px-0"
+            stack
           >
-            Save name
-          </Button>
+            <div className="flex justify-end">
+              <Button variant="outline" size="sm" onClick={openName}>
+                <Pencil size={ICON_SIZE.sm} aria-hidden="true" />
+                Change name
+              </Button>
+            </div>
+          </SettingsRow>
+          <SettingsRow
+            label="Password"
+            description="Changing your password signs you out in every browser and app, including this one. Each app then needs a new access token."
+            className="px-0"
+            stack
+            hideDivider
+          >
+            <div className="flex justify-end">
+              <Button variant="outline" size="sm" onClick={openPassword}>
+                <KeyRound size={ICON_SIZE.sm} aria-hidden="true" />
+                Change password
+              </Button>
+            </div>
+          </SettingsRow>
         </div>
-      </div>
+      )}
 
-      <div className="mt-3 rounded-large-element surface-primary p-4">
-        <p className="font-mono text-sm">Password</p>
-        <p className="text-sm mt-1">
-          Changing your password signs you out in every browser and app,
-          including this one. Each app then needs a new access token.
-        </p>
-        <div className="mt-2 sm:grid sm:grid-cols-2 sm:gap-x-3">
+      <ModalCard open={nameOpen} title="Change your name" onClose={closeName}>
+        <form
+          className="space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (nameClean && nameDirty && !saveName.isPending) saveName.mutate();
+          }}
+        >
+          <p className="text-sm text-primary">
+            Other people see this name when you share or get shared with.
+          </p>
+          <FormInput
+            label="Name"
+            name="profile-name"
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              setNameError(null);
+            }}
+            autoComplete="name"
+            placeholder="Your name"
+            error={nameError}
+            shakeEnabled={false}
+            required
+          />
+          <div className="flex justify-end">
+            <Button type="submit" loading={saveName.isPending} disabled={!nameClean || !nameDirty}>
+              <Save size={ICON_SIZE.sm} aria-hidden="true" />
+              Save name
+            </Button>
+          </div>
+        </form>
+      </ModalCard>
+
+      <ModalCard open={passwordOpen} title="Change your password" onClose={closePassword}>
+        <form
+          className="space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            submitPassword();
+          }}
+        >
+          <p className="text-sm text-primary">
+            You sign out everywhere, including here, then sign back in with the new password.
+          </p>
           <FormInput
             label="Current password"
             name="profile-current-password"
             type="password"
             icon="password"
-            surface="primary"
             value={currentPassword}
             onChange={(e) => {
               setCurrentPassword(e.target.value);
@@ -379,7 +454,6 @@ function ProfileCard() {
             name="profile-new-password"
             type="password"
             icon="password"
-            surface="primary"
             value={newPassword}
             onChange={(e) => {
               setNewPassword(e.target.value);
@@ -390,23 +464,19 @@ function ProfileCard() {
             placeholder="Pick a new password"
             error={breach.breachMessageFor(newPassword) || null}
           />
-        </div>
-        {newPassword ? (
-          <PasswordStrengthChecklist password={newPassword} surface="primary" />
-        ) : null}
-        <Button
-          variant="secondary"
-          surface="primary"
-          loading={changePassword.isPending || breach.checkingFor(newPassword)}
-          disabled={!currentPassword || !newPassword || Boolean(passwordProblem)}
-          onClick={async () => {
-            if ((await breach.run(newPassword)) === "breached") return;
-            changePassword.mutate();
-          }}
-        >
-          Change password
-        </Button>
-      </div>
+          {newPassword ? <PasswordStrengthChecklist password={newPassword} /> : null}
+          <div className="flex justify-end">
+            <Button
+              type="submit"
+              loading={changePassword.isPending || breach.checkingFor(newPassword)}
+              disabled={!currentPassword || !newPassword || Boolean(passwordProblem)}
+            >
+              <KeyRound size={ICON_SIZE.sm} aria-hidden="true" />
+              Change password
+            </Button>
+          </div>
+        </form>
+      </ModalCard>
     </SettingsCard>
   );
 }
@@ -425,14 +495,13 @@ export default function AccessCategory() {
   const [nowUnix] = useState(() => Math.floor(Date.now() / 1000));
 
   // The dashboard's "Create an access token" button asks for the window straight away, once.
-  const location = useLocation();
-  const openedFor = useRef("");
+  const { pending: openCreateToken, consume: consumeOpenCreateToken } = useNavigationIntent("openCreateToken");
   useEffect(() => {
-    if (!location.state?.openCreateToken || openedFor.current === location.key) return;
-    openedFor.current = location.key;
+    if (!openCreateToken) return;
+    consumeOpenCreateToken();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- opens the window the dashboard asked for
     setCreating(true);
-  }, [location.state, location.key]);
+  }, [openCreateToken, consumeOpenCreateToken]);
 
   const tokens = useQuery({
     queryKey: ["device-tokens"],
@@ -516,6 +585,7 @@ export default function AccessCategory() {
             loading={signOutBrowsers.isPending}
             onClick={() => signOutBrowsers.mutate()}
           >
+            <LogOut size={ICON_SIZE.sm} aria-hidden="true" />
             Sign out of Luna in every browser
           </Button>
         </SettingsRow>
@@ -530,6 +600,7 @@ export default function AccessCategory() {
             loading={signOutApps.isPending}
             onClick={() => signOutApps.mutate()}
           >
+            <LogOut size={ICON_SIZE.sm} aria-hidden="true" />
             Sign out all apps
           </Button>
         </SettingsRow>
@@ -561,6 +632,7 @@ export default function AccessCategory() {
                 surface="primary"
                 onClick={() => setShowQr(true)}
               >
+                <QrCode size={ICON_SIZE.sm} aria-hidden="true" />
                 Show as QR code
               </Button>
               <Button
@@ -571,6 +643,7 @@ export default function AccessCategory() {
                   setNewToken(null);
                 }}
               >
+                <Check size={ICON_SIZE.sm} aria-hidden="true" />
                 Done
               </Button>
             </div>

@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, Ellipsis, Mail, Paperclip, Users } from "lucide-react";
+import { ChevronLeft, Ellipsis, Mail, Merge, Paperclip, RefreshCw, Users, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
@@ -70,6 +70,7 @@ function ErrorNotice({ error, fallback, onRetry }) {
     <PageNotice variant="error">
       <p>{apiErrorMessage(error, fallback)}</p>
       <Button variant="outline" surface="primary" size="sm" onClick={() => onRetry?.()}>
+        <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
         Retry
       </Button>
     </PageNotice>
@@ -392,6 +393,7 @@ function PersonDetail({ file, personKey, canWrite, goTo, people, onSelectPerson 
               size="sm"
               onClick={closeMerge}
             >
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Cancel
             </Button>
             <Button
@@ -404,6 +406,7 @@ function PersonDetail({ file, personKey, canWrite, goTo, people, onSelectPerson 
                 if (candidate) merge.mutate([person.key, candidate]);
               }}
             >
+              <Merge size={ICON_SIZE.sm} aria-hidden="true" />
               Merge
             </Button>
           </div>

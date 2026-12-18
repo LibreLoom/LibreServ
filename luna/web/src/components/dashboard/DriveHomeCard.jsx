@@ -1,7 +1,7 @@
 import { memo } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { HardDrive } from "lucide-react";
+import { ArrowRight, Folder, HardDrive } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -92,7 +92,7 @@ function DriveHomeCard({
   const seeAllButton =
     showSeeAllShared && !isAdmin ? (
       <Button size="sm" variant="outline" surface="primary" asChild>
-        <Link to="/shared">See all shared items</Link>
+        <Link to="/shared">See all shared items <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /></Link>
       </Button>
     ) : null;
 
@@ -152,7 +152,7 @@ function DriveHomeCard({
             <div className="flex flex-wrap gap-2">
               {shortcuts.map((path) => (
                 <Button key={path} size="sm" variant="outline" surface="primary" asChild>
-                  <Link to={folderHref(drive.id, path)}>{shortcutLabel(path)}</Link>
+                  <Link to={folderHref(drive.id, path)}><Folder size={ICON_SIZE.sm} aria-hidden="true" />{shortcutLabel(path)}</Link>
                 </Button>
               ))}
             </div>

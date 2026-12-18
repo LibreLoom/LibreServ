@@ -200,7 +200,7 @@ func (h CloudReadHandler) GetPack(w http.ResponseWriter, r *http.Request) {
 		JSONError(w, http.StatusNotFound, "That Luna has no cloud backups on this account.")
 		return
 	}
-	writePack(h.Deps, w, readScope{AccountID: accountID, LunaID: lunaID}, chi.URLParam(r, "id"), "", r.Header.Get(privateTokenHeader))
+	writePack(h.Deps, w, readScope{AccountID: accountID, LunaID: lunaID}, chi.URLParam(r, "id"), "", r, true)
 }
 
 // loadRecords reads every record of one kind for the scope's Luna, in name
@@ -402,8 +402,9 @@ func keepWithPrefix(recs []storedRecord, prefix string) []storedRecord {
 // stops early. Every refusal gets the same answer, so a caller cannot tell a pack that is missing
 // from one it may not see. A pack in a private scope needs a session token for that scope: the
 // account owner gets a 403 without one, and a share link gets the same 404 as any other refusal.
-// linkID is the share link, or "" for the account owner.
-func writePack(d Deps, w http.ResponseWriter, s readScope, packID, linkID, token string) int64 {
+// linkID is the share link, or "" for the account owner. cache lets a pack the owner asked for be
+// kept by the browser: a share link's own Cache-Control stands, because a link can be withdrawn.
+func writePack(d Deps, w http.ResponseWriter, s readScope, packID, linkID string, r *http.Request, cache bool) int64 {
 	notFound := func() {
 		JSONError(w, http.StatusNotFound, "That backup file is not in cloud storage.")
 	}
@@ -412,11 +413,13 @@ func writePack(d Deps, w http.ResponseWriter, s readScope, packID, linkID, token
 		return 0
 	}
 	var packScope string
-	if err := d.DB.QueryRow(`SELECT scope FROM storage_packs WHERE account_id = ? AND luna_id = ? AND id = ?`,
-		s.AccountID, s.LunaID, packID).Scan(&packScope); err != nil {
+	var packSize int64
+	if err := d.DB.QueryRow(`SELECT scope, size FROM storage_packs WHERE account_id = ? AND luna_id = ? AND id = ?`,
+		s.AccountID, s.LunaID, packID).Scan(&packScope, &packSize); err != nil {
 		notFound()
 		return 0
 	}
+	token := r.Header.Get(privateTokenHeader)
 	_, isPrivate, err := loadScopeRecord(d, s, packScope)
 	if err != nil {
 		slog.Error("cloud backup: could not check a pack's private scope",
@@ -451,7 +454,24 @@ func writePack(d Deps, w http.ResponseWriter, s readScope, packID, linkID, token
 		return 0
 	}
 	defer rc.Close()
+	// A pack's id is the SHA-256 of its bytes, so it never changes. Letting the browser keep it makes
+	// a second look at the same backup free, and saves Backblaze the transfer.
+	etag := `"` + packID + `"`
 	w.Header().Set("Content-Type", "application/octet-stream")
+	// Older rows may not have recorded a size; without one the response stays chunked rather than
+	// claiming zero bytes and truncating the pack.
+	if packSize > 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(packSize, 10))
+	}
+	w.Header().Set("ETag", etag)
+	if cache {
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	}
+	if seen := r.Header.Get("If-None-Match"); seen != "" && strings.Contains(seen, etag) {
+		w.Header().Del("Content-Length")
+		w.WriteHeader(http.StatusNotModified)
+		return 0
+	}
 	n, _ := io.Copy(w, rc)
 	if n > 0 {
 		recordEgressForIdentity(d.DB, s.AccountID, s.LunaID, n)

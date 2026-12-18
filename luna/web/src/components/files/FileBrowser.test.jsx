@@ -1689,9 +1689,8 @@ describe("FileBrowser inline states", () => {
     const { container } = renderBrowser({ multiSelect: false });
     expect(await screen.findByText("alpha.txt")).toBeInTheDocument();
     const header = /** @type {HTMLElement} */ (container.querySelector('[data-slot="file-browser-column-header"]'));
-    // The animated Card path: a card-clip wraps the card surface. The plain
-    // noHeightAnim card has no clip, and its height snaps on every folder
-    // change, delete, upload, and filter — this wrapper is what glides.
+    // The animated Card path: a card-clip wraps the card surface so a folder
+    // change springs the listing height instead of snapping.
     const clip = /** @type {HTMLElement | null} */ (header.closest('[data-slot="card-clip"]'));
     expect(clip).toBeTruthy();
     expect(clip).toHaveClass("overflow-hidden");

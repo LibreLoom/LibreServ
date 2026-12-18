@@ -10,6 +10,8 @@ import { postJson, apiErrorMessage } from "../../lib/api";
 import { capsHint, joinShareCaps } from "../../lib/access.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
+import { Plus, X } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
  * Give one Luna user access to a subject — the member counterpart of
@@ -111,9 +113,11 @@ export default function AddPersonModal({
                 })
               }
             >
+              <Plus size={ICON_SIZE.sm} aria-hidden="true" />
               Add
             </Button>
             <Button variant="outline" onClick={close} disabled={mutation.isPending}>
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Cancel
             </Button>
           </div>

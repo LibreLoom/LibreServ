@@ -1,7 +1,7 @@
 /* eslint-disable react-refresh/only-export-components -- map exports bbox helpers used by PhotosFilterSheet and tests */
 import { useEffect, useMemo, useState } from "react";
 import PropTypes from "prop-types";
-import { Crop, Hand, RotateCcw } from "lucide-react";
+import { Crop, Hand, RotateCcw, X } from "lucide-react";
 import {
   MapContainer,
   TileLayer,
@@ -15,6 +15,8 @@ import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.j
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import MapAreaDraw, { bboxToBounds, boundsToBbox } from "./MapAreaDraw.jsx";
 import MapAreaFields from "./MapAreaFields.jsx";
+import MapZoomControl from "./MapZoomControl.jsx";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 export { bboxToBounds, boundsToBbox };
 
@@ -111,17 +113,20 @@ export default function GeozoneMap({
         <MapContainer
           center={[20, 0]}
           zoom={2}
-          className="h-full w-full"
+          className="luna-map h-full w-full"
           scrollWheelZoom
+          zoomControl={false}
           attributionControl={false}
         >
           <TileLayer
             url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
             attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+            referrerPolicy="strict-origin-when-cross-origin"
             // No tile fade-in: Leaflet's fade rewrites opacity on every loading
             // tile each frame for 200ms, which restyles this map while you drag.
             {.../** @type {any} */ ({ fadeAnimation: false })}
           />
+          <MapZoomControl />
           {!value && <FitPlaces points={points} />}
           {value && <FitBbox bbox={value} />}
           {points.slice(0, 200).map((p) => (
@@ -185,6 +190,7 @@ export default function GeozoneMap({
               setMode("draw");
             }}
           >
+            <X size={ICON_SIZE.sm} aria-hidden="true" />
             Clear area
           </Button>
         </div>

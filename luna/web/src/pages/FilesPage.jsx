@@ -2,7 +2,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FolderOpen, HardDrive, Lock, PlugZap, Shield, Trash2, Unplug } from "lucide-react";
+import { ArrowRight, Check, Eject, FolderOpen, HardDrive, Lock, PlugZap, RefreshCw, Shield, Trash2, Unplug, X } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Page from "@libreloom/ui/components/ui/Page.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
@@ -26,6 +26,7 @@ import UnlockPrompt from "../components/drives/UnlockPrompt.jsx";
 import DriveCard from "../components/drives/DriveCard.jsx";
 import DriveStorageBar from "../components/drives/DriveStorageBar.jsx";
 import useCanProtect from "../hooks/useCanProtect";
+import useNavigationIntent from "../hooks/useNavigationIntent.js";
 import FileSearchButton from "../components/files/FileSearchButton.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { InfoHint, TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
@@ -47,6 +48,7 @@ import { ROOT_TERM_HINT } from "../lib/rootTerm.js";
 import { KIND_ALBUM, canSeeLinks, capsHint, capsLabel, sharedItemAction, sharedItemHref } from "../lib/access.js";
 import { memberAccessRoots } from "../lib/shareTree.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 
 /** @param {number} n @param {string} one @param {string} many */
 function pluralCount(n, one, many) {
@@ -429,9 +431,8 @@ function AdoptedCard({ drive, showHealth, onEject, onRemove, onShare, onProtect,
   useEffect(() => {
     if (!targeted || scrolledFor.current === location.key || !cardRef.current) return;
     scrolledFor.current = location.key;
-    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     cardRef.current.scrollIntoView?.({
-      behavior: reduceMotion ? "auto" : "smooth",
+      behavior: motionIsInstant() ? "auto" : "smooth",
       block: "start",
     });
   }, [targeted, location.key]);
@@ -591,9 +592,8 @@ export default function FilesPage() {
     if (location.hash !== "#unrecognized-drives" || waitingCount === 0) return;
     if (scrolledFor.current === location.key || !unrecognizedRef.current) return;
     scrolledFor.current = location.key;
-    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     unrecognizedRef.current.scrollIntoView({
-      behavior: reduceMotion ? "auto" : "smooth",
+      behavior: motionIsInstant() ? "auto" : "smooth",
       block: "start",
     });
   }, [location.hash, location.key, waitingCount]);
@@ -639,15 +639,15 @@ export default function FilesPage() {
     inspectDrive(drive);
   }, [resetInspect, resetAdopt, inspectDrive]);
   // The dashboard's single-drive "Add drive" button asks for the window straight away, once.
-  const openedFor = useRef("");
+  const { pending: openAddDrive, consume: consumeOpenAddDrive } = useNavigationIntent("openAddDrive");
   useEffect(() => {
-    if (!location.state?.openAddDrive || openedFor.current === location.key) return;
+    if (!openAddDrive) return;
     const ready = unknownDrives.filter((d) => !d.formatting && d.size_bytes);
     if (unknownDrives.length !== 1 || ready.length !== 1) return;
-    openedFor.current = location.key;
+    consumeOpenAddDrive();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- opens the window the dashboard asked for
     openDetectedDrive(ready[0]);
-  }, [location.state, location.key, unknownDrives, openDetectedDrive]);
+  }, [openAddDrive, consumeOpenAddDrive, unknownDrives, openDetectedDrive]);
   const showDetectedProgress = useCallback((drive) => {
     setEraseDevice({ name: drive.name, model: drive.model, label: drive.model || "", format_id: drive.format_id });
   }, []);
@@ -735,7 +735,7 @@ export default function FilesPage() {
                 <div className="flex items-center gap-2">
                   {!locked && (
                   <Button size="sm" variant="primary" asChild>
-                    <Link to={sharedItemHref(grant)}>{sharedItemAction(grant)}</Link>
+                    <Link to={sharedItemHref(grant)}>{sharedItemAction(grant)} <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /></Link>
                   </Button>
                   )}
                   {!locked && canSeeLinks(grant.caps) && (
@@ -757,6 +757,7 @@ export default function FilesPage() {
             description={apiErrorMessage(access.error, "Try again in a moment.")}
             action={
               <Button size="sm" variant="primary" loading={access.isFetching} onClick={() => access.refetch()}>
+                <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                 Try again
               </Button>
             }
@@ -813,6 +814,7 @@ export default function FilesPage() {
             {apiErrorMessage(drives.error, "Try again in a moment.")}
           </p>
           <Button size="sm" variant="primary" className="mt-3" loading={drives.isFetching} onClick={() => drives.refetch()}>
+            <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Try again
           </Button>
         </Card>
@@ -896,9 +898,10 @@ export default function FilesPage() {
                     .catch(() => {});
                 }}
               >
+                <Eject size={ICON_SIZE.sm} aria-hidden="true" />
                 Eject safely
               </Button>
-              <Button variant="outline" onClick={close}>Cancel</Button>
+              <Button variant="outline" onClick={close}><X size={ICON_SIZE.sm} aria-hidden="true" /> Cancel</Button>
             </div>
           </>
         )}
@@ -945,9 +948,10 @@ export default function FilesPage() {
                     .catch(() => {});
                 }}
               >
+                <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                 Remove
               </Button>
-              <Button variant="outline" onClick={close}>Keep it</Button>
+              <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Keep it</Button>
             </div>
           </>
         )}

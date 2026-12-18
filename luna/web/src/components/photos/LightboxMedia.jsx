@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { Download, ImageOff, VideoOff } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { needsPhotoPreview } from "../../lib/fileKinds.js";
 import { perfCancel, perfEnd, perfPending } from "../../lib/perf.js";
@@ -9,14 +10,16 @@ import { isLunadThumb, stageThumbSrcSet } from "./thumbSrc.js";
 
 /** @typedef {import("./PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
-function prefersReducedMotion() {
-  return motionIsInstant();
-}
-
 /** Fallback grow origin when there is no thumbnail to measure against. */
 const EMPTY_STAGE_SCALE = 0.9;
-/** Thumbnail layer cap so the grow always has room to read. */
-const THUMB_STAGE_CAP = "max-h-[45%] max-w-[45%]";
+/** Thumbnail layer cap so the grow always has room to read (stage-relative). */
+const THUMB_STAGE_CAP = "max-h-[45cqh] max-w-[45cqw]";
+/** Centerline offset so the 4.5px stroke sits flush against the thumbnail edge. */
+const RING_GAP_PX = 2;
+/** Inner SVG padding so the 4.5px stroke never touches the viewport edge. */
+const RING_PAD_PX = 3;
+/** Matches --radius-large-element (24px) + RING_GAP_PX for flush concentric corners. */
+const RING_RADIUS_PX = 24 + RING_GAP_PX;
 
 /**
  * Photo/video stage for PhotoLightbox. While the full media downloads, the
@@ -43,7 +46,8 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
   const [phase, setPhase] = useState("loading");
   const [failed, setFailed] = useState(false);
   const [thumbFallback, setThumbFallback] = useState(false);
-  const [reduced] = useState(() => prefersReducedMotion());
+  const [reduced] = useState(() => motionIsInstant());
+  const [thumbSize, setThumbSize] = useState({ w: 0, h: 0 });
   const scaleFrom = useRef(1);
   const thumbRef = useRef(/** @type {HTMLImageElement|null} */ (null));
   const mediaRef = useRef(/** @type {HTMLElement|null} */ (null));
@@ -82,6 +86,24 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
     };
   }, [phase]);
 
+  // Measure the thumbnail's rendered box so the SVG ring draws in an explicit
+  // pixel viewBox with inner padding — strokes at 0..100% get clipped along
+  // the straight edges by GPU compositor layers even with overflow: visible.
+  useLayoutEffect(() => {
+    const el = thumbRef.current;
+    if (!el) return undefined;
+    const measure = () => {
+      const w = Math.round(el.offsetWidth);
+      const h = Math.round(el.offsetHeight);
+      setThumbSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [photo.thumb]);
+
   /**
    * End a W9 timing once `el` has decoded (luna/perf).
    * @param {string[]} ids
@@ -117,6 +139,8 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
   }
 
   const isVideo = photo.kind === "video";
+  const isLoading = !failed && (lite || phase === "loading");
+
   // The thumb swap exists for transcoded previews (HEIC, TIFF, RAW) that 404 until the backend
   // preview lands. For anything else a failed load is a real failure — a
   // stretched thumbnail standing in for the photo reads as a broken render
@@ -130,36 +154,116 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
       ? {
           opacity: 1,
           transform: `scale(${scaleFrom.current})`,
-          transition:
-            "opacity var(--m3-duration-short4) var(--m3-easing-standard)",
         }
-      : {
-          opacity: phase === "loading" ? 0 : 1,
-          transition: reduced
-            ? "none"
-            : "transform var(--m3-duration-long1) var(--m3-easing-emphasized-decelerate), opacity var(--m3-duration-short4) var(--m3-easing-standard)",
-        };
+      : { opacity: phase === "loading" ? 0 : 1 };
+  const mediaMotionClass = reduced
+    ? ""
+    : phase === "primed"
+      ? "m-fade"
+      : "m-media-grow";
+
+  const thumbHidden = !lite && (phase === "grown" || failed);
+  const loadingLabel = isVideo ? "Loading video" : "Loading photo";
+  const ringInset = RING_GAP_PX + RING_PAD_PX;
+  const hasMeasuredThumb = thumbSize.w > 0 && thumbSize.h > 0;
+  const ringRectW = thumbSize.w + RING_GAP_PX * 2;
+  const ringRectH = thumbSize.h + RING_GAP_PX * 2;
+  const ringSvgW = thumbSize.w + ringInset * 2;
+  const ringSvgH = thumbSize.h + ringInset * 2;
 
   return (
-    <div className="relative flex h-full w-full items-center justify-center">
+    <div
+      className="relative flex h-full w-full items-center justify-center"
+      style={{ containerType: "size" }}
+    >
       {photo.thumb ? (
-        <img
-          ref={thumbRef}
-          src={photo.thumb}
-          // The grid's size of it, already in the browser cache.
-          srcSet={isLunadThumb(photo.thumb) ? stageThumbSrcSet(photo.thumb) : undefined}
-          alt=""
-          aria-hidden="true"
-          draggable={false}
-          className={`${THUMB_STAGE_CAP} rounded-large-element object-contain`}
-          onLoad={(e) => endOnDecode(["W9"], e.currentTarget)}
-          style={{
-            opacity: !lite && (phase === "grown" || failed) ? 0 : 1,
-            transition: reduced || lite
-              ? "none"
-              : "opacity var(--m3-duration-medium1) var(--m3-easing-standard) var(--m3-duration-short3)",
-          }}
-        />
+        <div
+          className={`relative inline-flex items-center justify-center${lite ? "" : " m-fade"}`}
+          style={{ opacity: thumbHidden ? 0 : 1 }}
+        >
+          <img
+            ref={thumbRef}
+            src={photo.thumb}
+            // The grid's size of it, already in the browser cache.
+            srcSet={isLunadThumb(photo.thumb) ? stageThumbSrcSet(photo.thumb) : undefined}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+            onLoad={(e) => {
+              const el = e.currentTarget;
+              const w = Math.round(el.offsetWidth);
+              const h = Math.round(el.offsetHeight);
+              setThumbSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+              endOnDecode(["W9"], el);
+            }}
+            className={`${THUMB_STAGE_CAP} block rounded-large-element object-contain${lite ? "" : " m-fade"}`}
+            style={{
+              opacity: thumbHidden ? 0 : 1,
+            }}
+          />
+          {!failed && (
+            <svg
+              aria-hidden="true"
+              data-slot="lightbox-thumb-ring"
+              viewBox={hasMeasuredThumb ? `0 0 ${ringSvgW} ${ringSvgH}` : undefined}
+              className={`pointer-events-none absolute -inset-[5px] h-[calc(100%+10px)] w-[calc(100%+10px)]${lite ? "" : " m-fade"}`}
+              style={{ opacity: isLoading ? 1 : 0 }}
+            >
+              {hasMeasuredThumb ? (
+                <>
+                  <rect
+                    x={RING_PAD_PX}
+                    y={RING_PAD_PX}
+                    width={ringRectW}
+                    height={ringRectH}
+                    rx={RING_RADIUS_PX}
+                    ry={RING_RADIUS_PX}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="3.5"
+                    strokeOpacity="0.18"
+                  />
+                  <rect
+                    x={RING_PAD_PX}
+                    y={RING_PAD_PX}
+                    width={ringRectW}
+                    height={ringRectH}
+                    rx={RING_RADIUS_PX}
+                    ry={RING_RADIUS_PX}
+                    pathLength="100"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="4.5"
+                    strokeLinecap="round"
+                    className={isLoading ? "m-thumb-ring" : undefined}
+                  />
+                </>
+              ) : (
+                <rect
+                  x={RING_PAD_PX}
+                  y={RING_PAD_PX}
+                  width="100%"
+                  height="100%"
+                  rx={RING_RADIUS_PX}
+                  ry={RING_RADIUS_PX}
+                  pathLength="100"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="4.5"
+                  strokeLinecap="round"
+                  className={isLoading ? "m-thumb-ring" : undefined}
+                />
+              )}
+            </svg>
+          )}
+          {isLoading ? (
+            <span className="sr-only" role="status">
+              {loadingLabel}
+            </span>
+          ) : null}
+        </div>
+      ) : isLoading ? (
+        <Spinner size="lg" label={loadingLabel} />
       ) : null}
       {lite ? null : failed ? (
         <div
@@ -196,7 +300,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           controls
           autoPlay={autoPlay}
           preload={autoPlay || timed ? "auto" : "metadata"}
-          className="absolute inset-0 m-auto max-h-full max-w-full rounded-large-element"
+          className={`absolute inset-0 m-auto max-h-full max-w-full rounded-large-element ${mediaMotionClass}`}
           style={mediaStyle}
           src={src}
           data-slot="lightbox-media"
@@ -214,7 +318,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           alt={photo.name}
           data-slot="lightbox-media"
           draggable={false}
-          className="absolute inset-0 m-auto max-h-full max-w-full object-contain"
+          className={`absolute inset-0 m-auto max-h-full max-w-full object-contain ${mediaMotionClass}`}
           style={mediaStyle}
           onLoad={handleReady}
           onError={() => {

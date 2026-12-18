@@ -153,6 +153,15 @@ export function needsALook(b, now = Date.now()) {
 }
 
 /**
+ * True while a backup is copying right now: a run is in flight, or its first
+ * upload is in progress. One test for every screen that describes that state.
+ * @param {any} b
+ */
+export function backupIsRunning(b) {
+  return b.state === "in_progress" || b.running === true;
+}
+
+/**
  * Status pill for one backup row. One vocabulary for every screen that shows a backup.
  * @param {any} b
  * @returns {{ label: string, variant: "success"|"warning"|"error"|"default", hint?: string }}
@@ -173,6 +182,11 @@ export function backupStatus(b, now = Date.now()) {
     return { label: "Backup paused", variant: "warning" };
   }
   if (b.state === "failing") return { label: "Last copy failed", variant: "error" };
+  if (backupIsRunning(b) && !b.check_problem) {
+    return b.last_ok_at
+      ? { label: "Backing up", variant: "default" }
+      : { label: "First backup in progress", variant: "default" };
+  }
   if (b.state === "stale") return { label: lastBackedUpLine(b.last_ok_at, now), variant: "warning" };
   if (b.kind === "cloud" && b.check_problem) return { label: "Check failed", variant: "warning" };
   if (!b.last_ok_at) return { label: "No copy yet", variant: "default" };
@@ -208,6 +222,7 @@ export function lastBackedUpLine(lastOkAt, now = Date.now()) {
 
 /** @param {any} b @param {number} [now] */
 export function lastCopyLine(b, now = Date.now()) {
+  if (!b.last_ok_at && backupIsRunning(b)) return "Backing up…";
   return lastBackedUpLine(b.last_ok_at, now);
 }
 
@@ -241,7 +256,9 @@ export function backupHeadline(rows) {
     const waiting = rows.filter((b) => b.status === "active" && !b.covered_by && backupWaitingReason(b)).length;
     if (waiting === 1) return "1 backup is waiting";
     if (waiting > 1) return `${waiting} backups are waiting`;
-    const uploading = rows.filter((b) => b.status === "active" && !b.covered_by && b.state === "in_progress").length;
+    const uploading = rows.filter(
+      (b) => b.status === "active" && !b.covered_by && !b.last_ok_at && backupIsRunning(b),
+    ).length;
     if (uploading === 1) return "First backup in progress";
     if (uploading > 1) return `${uploading} first backups in progress`;
     const noCopy = rows.filter((b) => b.status === "active" && !b.covered_by && !b.last_ok_at).length;

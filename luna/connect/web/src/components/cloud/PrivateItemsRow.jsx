@@ -1,5 +1,4 @@
 import { Lock } from "lucide-react";
-import { Chip } from "./Chip.jsx";
 import { BackupRow } from "./BackupRow.jsx";
 
 /**
@@ -11,7 +10,7 @@ import { BackupRow } from "./BackupRow.jsx";
 export function PrivateItemsRow({ backups, onOpen }) {
   const opened = backups.length > 0;
   return (
-    <section aria-label="Private backups" className="rounded-large-element border border-dashed border-border p-4 space-y-3">
+    <section aria-label="Private backups" className="space-y-3 rounded-large-element border border-dashed border-border p-4">
       <div className="flex items-start gap-3">
         <span className="flex size-10 shrink-0 items-center justify-center rounded-pill bg-secondary" aria-hidden="true">
           <Lock className="size-4" />
@@ -22,11 +21,6 @@ export function PrivateItemsRow({ backups, onOpen }) {
             {opened ? "Opened with your recovery phrase." : "Only the owner's recovery phrase opens private backups."}
           </p>
         </div>
-        {opened ? (
-          <div className="ml-auto flex shrink-0 items-center gap-2">
-            <Chip>Opened</Chip>
-          </div>
-        ) : null}
       </div>
       {backups.map((backup) => (
         <BackupRow key={backup.protectionId} backup={backup} onOpen={onOpen} />

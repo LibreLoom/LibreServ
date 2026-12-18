@@ -2,6 +2,8 @@ import PropTypes from "prop-types";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { videoEmbedUrl } from "./LayoutBlockCard.jsx";
 import { formattedBlocks } from "./formattedText.js";
+import { ArrowLeft, ArrowRight, Send } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /** Paragraphs and bullet lists for a formatted text block. */
 function FormattedText({ text }) {
@@ -147,6 +149,7 @@ export function PageNav({
     <div className="flex flex-wrap items-center justify-between gap-2">
       {canBack ? (
         <Button type="button" variant="ghost" surface="primary" size="lg" onClick={() => onBack?.()}>
+          <ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" />
           Back
         </Button>
       ) : (
@@ -162,10 +165,12 @@ export function PageNav({
           onClick={() => onSubmit?.()}
         >
           {submitText || "Submit"}
+          <Send size={ICON_SIZE.sm} aria-hidden="true" />
         </Button>
       ) : (
         <Button type="button" variant="secondary" surface="primary" size="lg" onClick={() => onNext?.()}>
           Next
+          <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" />
         </Button>
       )}
     </div>

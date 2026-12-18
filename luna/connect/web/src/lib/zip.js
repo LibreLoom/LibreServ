@@ -1,6 +1,7 @@
 /**
- * Store-only ZIP writer (no compression, no ZIP64), built in browser memory.
- * File data stays in Blob parts; only one file is read into memory at a time.
+ * Store-only ZIP writer (no compression, no ZIP64). `ZipWriter` takes one file at a time and
+ * `finish()` returns the whole archive as one Blob, so a download can hand over each decrypted file
+ * as it arrives instead of holding the backup in memory. `buildZip` is the simple all-at-once form.
  */
 
 /** 4 GiB minus 1: the zip format's own limit without ZIP64. */
@@ -81,12 +82,100 @@ function dosTimeDate(mtime) {
 }
 
 /**
+ * Adds one file at a time and finishes with one Blob, so a download can hand over each decrypted
+ * file as it arrives instead of holding the whole backup in memory first.
+ */
+export class ZipWriter {
+  constructor() {
+    /** @type {BlobPart[]} */
+    this.parts = [];
+    /** @type {Uint8Array[]} */
+    this.central = [];
+    this.offset = 0;
+    this.count = 0;
+  }
+
+  /**
+   * Append one file. `parts` are the file's bytes in order, already decrypted.
+   * @param {{ path: string, parts: Uint8Array[], mtime: number, size?: number, crc?: number }} file
+   */
+  add({ path, parts, mtime, size, crc }) {
+    const name = encoder.encode(path);
+    const length = size ?? parts.reduce((sum, part) => sum + part.byteLength, 0);
+    let checksum = crc ?? 0;
+    if (crc === undefined) for (const part of parts) checksum = crc32(part, checksum);
+    const { time, date } = dosTimeDate(mtime);
+
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, LOCAL_SIG, true);
+    local.setUint16(4, VERSION, true);
+    local.setUint16(6, UTF8_FLAG, true);
+    local.setUint16(8, 0, true);
+    local.setUint16(10, time, true);
+    local.setUint16(12, date, true);
+    local.setUint32(14, checksum, true);
+    local.setUint32(18, length, true);
+    local.setUint32(22, length, true);
+    local.setUint16(26, name.length, true);
+    local.setUint16(28, 0, true);
+
+    this.parts.push(
+      new Uint8Array(local.buffer),
+      /** @type {BlobPart} */ (/** @type {unknown} */ (name)),
+      .../** @type {BlobPart[]} */ (/** @type {unknown} */ (parts)),
+    );
+
+    const entry = new DataView(new ArrayBuffer(46));
+    entry.setUint32(0, CENTRAL_SIG, true);
+    entry.setUint16(4, VERSION, true);
+    entry.setUint16(6, VERSION, true);
+    entry.setUint16(8, UTF8_FLAG, true);
+    entry.setUint16(10, 0, true);
+    entry.setUint16(12, time, true);
+    entry.setUint16(14, date, true);
+    entry.setUint32(16, checksum, true);
+    entry.setUint32(20, length, true);
+    entry.setUint32(24, length, true);
+    entry.setUint16(28, name.length, true);
+    entry.setUint16(30, 0, true);
+    entry.setUint16(32, 0, true);
+    entry.setUint16(34, 0, true);
+    entry.setUint16(36, 0, true);
+    entry.setUint32(38, 0, true);
+    entry.setUint32(42, this.offset, true);
+    this.central.push(new Uint8Array(/** @type {ArrayBuffer} */ (entry.buffer)), name);
+
+    this.offset += 30 + name.byteLength + length;
+    this.count += 1;
+  }
+
+  /** @returns {Blob} a Blob of type application/zip */
+  finish() {
+    const centralSize = this.central.reduce((sum, part) => sum + part.byteLength, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, END_SIG, true);
+    end.setUint16(4, 0, true);
+    end.setUint16(6, 0, true);
+    end.setUint16(8, this.count, true);
+    end.setUint16(10, this.count, true);
+    end.setUint32(12, centralSize, true);
+    end.setUint32(16, this.offset, true);
+    end.setUint16(20, 0, true);
+    const parts = /** @type {BlobPart[]} */ (
+      /** @type {unknown} */ ([...this.parts, ...this.central, new Uint8Array(end.buffer)])
+    );
+    return new Blob(parts, { type: "application/zip" });
+  }
+}
+
+/**
  * Build the zip.
  *
  * @param {Array<{ path: string, data: Uint8Array | Blob, mtime: number }>} files
+ * @param {(doneFiles: number, totalFiles: number) => void} [onProgress]
  * @returns {Promise<Blob>} a Blob of type application/zip
  */
-export async function buildZip(files) {
+export async function buildZip(files, onProgress) {
   checkZipFits(
     files.map((file) => {
       const data = /** @type {{ size?: number, byteLength: number }} */ (/** @type {unknown} */ (file.data));
@@ -97,70 +186,16 @@ export async function buildZip(files) {
     }),
   );
 
-  /** @type {BlobPart[]} */
-  const parts = [];
-  /** @type {Uint8Array<ArrayBuffer>[]} */
-  const central = [];
-  let offset = 0;
+  const zip = new ZipWriter();
+  let doneFiles = 0;
+  onProgress?.(doneFiles, files.length);
 
   for (const file of files) {
-    const name = encoder.encode(file.path);
     const bytes = file.data instanceof Uint8Array ? file.data : new Uint8Array(await file.data.arrayBuffer());
-    const size = bytes.byteLength;
-    const crc = crc32(bytes);
-    const { time, date } = dosTimeDate(file.mtime);
-
-    const local = new DataView(new ArrayBuffer(30));
-    local.setUint32(0, LOCAL_SIG, true);
-    local.setUint16(4, VERSION, true);
-    local.setUint16(6, UTF8_FLAG, true);
-    local.setUint16(8, 0, true);
-    local.setUint16(10, time, true);
-    local.setUint16(12, date, true);
-    local.setUint32(14, crc, true);
-    local.setUint32(18, size, true);
-    local.setUint32(22, size, true);
-    local.setUint16(26, name.length, true);
-    local.setUint16(28, 0, true);
-
-    const header = new Uint8Array(local.buffer);
-    parts.push(header, name, /** @type {BlobPart} */ (file.data));
-
-    const entry = new DataView(new ArrayBuffer(46));
-    entry.setUint32(0, CENTRAL_SIG, true);
-    entry.setUint16(4, VERSION, true);
-    entry.setUint16(6, VERSION, true);
-    entry.setUint16(8, UTF8_FLAG, true);
-    entry.setUint16(10, 0, true);
-    entry.setUint16(12, time, true);
-    entry.setUint16(14, date, true);
-    entry.setUint32(16, crc, true);
-    entry.setUint32(20, size, true);
-    entry.setUint32(24, size, true);
-    entry.setUint16(28, name.length, true);
-    entry.setUint16(30, 0, true);
-    entry.setUint16(32, 0, true);
-    entry.setUint16(34, 0, true);
-    entry.setUint16(36, 0, true);
-    entry.setUint32(38, 0, true);
-    entry.setUint32(42, offset, true);
-    central.push(new Uint8Array(/** @type {ArrayBuffer} */ (entry.buffer)), name);
-
-    offset += header.byteLength + name.byteLength + size;
+    zip.add({ path: file.path, parts: [bytes], mtime: file.mtime });
+    doneFiles += 1;
+    onProgress?.(doneFiles, files.length);
   }
 
-  const centralSize = central.reduce((sum, part) => sum + part.byteLength, 0);
-  const end = new DataView(new ArrayBuffer(22));
-  end.setUint32(0, END_SIG, true);
-  end.setUint16(4, 0, true);
-  end.setUint16(6, 0, true);
-  end.setUint16(8, files.length, true);
-  end.setUint16(10, files.length, true);
-  end.setUint32(12, centralSize, true);
-  end.setUint32(16, offset, true);
-  end.setUint16(20, 0, true);
-
-  return new Blob([...parts, ...central, new Uint8Array(end.buffer)], {
-    type: "application/zip",
-  });
+  return zip.finish();
 }

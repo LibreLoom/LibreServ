@@ -20,6 +20,7 @@ const navButtonBaseClasses = cn(
   "px-3",
   "py-1.5",
   "rounded-pill",
+  "cursor-pointer",
   "hover:bg-primary",
   "hover:text-secondary",
   "aria-[current=page]:bg-primary",
@@ -32,9 +33,25 @@ const navButtonBaseClasses = cn(
   "focus-visible:ring-accent",
 );
 
-const navButtonClasses = cn(navButtonBaseClasses, TRANSITION.base);
+const navButtonClasses = cn(navButtonBaseClasses, TRANSITION.base, "m-press");
 
-const menuItemClasses = cn("flex", "items-center", "gap-2", "px-3", "py-2", "rounded-pill", TRANSITION.base);
+const menuItemClasses = cn(
+  "m-press-row",
+  "flex",
+  "items-center",
+  "gap-2",
+  "px-3",
+  "py-2",
+  "rounded-pill",
+  "cursor-pointer",
+  "hover:bg-primary",
+  "hover:text-secondary",
+  "focus-visible:bg-primary",
+  "focus-visible:text-secondary",
+  "focus-visible:ring-3",
+  "focus-visible:ring-accent",
+  TRANSITION.base,
+);
 
 // Mobile menu items: hover states must flip instantly — no TRANSITION classes.
 // (Menu open/close animation lives on the dialog itself, not these items.)
@@ -44,6 +61,7 @@ const mobileMenuItemClasses = cn(
   "px-5",
   "py-3.5",
   "text-base",
+  "m-press-row",
   navButtonBaseClasses,
 );
 
@@ -524,7 +542,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
             >
               <button
                 type="button"
-                className={cn("m-morph font-semibold", "text-sm", "inline-block", "min-w-[6ch]", "max-w-[18ch]", "truncate", "text-right", (user?.display_name || user?.username) ? "opacity-100 translate-y-0" : "opacity-0 translate-y-1", "translate-y-[-0.5px]")}
+                className={cn("m-morph font-semibold", "text-sm", "inline-block", "min-w-[6ch]", "max-w-[18ch]", "truncate", "text-right", "cursor-pointer", (user?.display_name || user?.username) ? "opacity-100 translate-y-0" : "opacity-0 translate-y-1", "translate-y-[-0.5px]")}
                 aria-label="User menu"
                 aria-haspopup="menu"
                 aria-expanded={isUserMenuOpen}
@@ -546,7 +564,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
               <button
                 ref={userTriggerRef}
                 type="button"
-                className={cn("h-8", "w-8", "rounded-full", "surface-primary", "flex", "items-center", "justify-center", TRANSITION.base, "focus-visible:ring-3", "focus-visible:ring-accent")}
+                className={cn("h-8", "w-8", "rounded-full", "surface-primary", "flex", "items-center", "justify-center", "cursor-pointer", TRANSITION.base, "focus-visible:ring-3", "focus-visible:ring-accent")}
                 aria-label="User menu"
                 aria-haspopup="menu"
                 aria-expanded={isUserMenuOpen}
@@ -591,7 +609,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
                           haptic("selection");
                           setIsUserMenuOpen(false);
                         }}
-                        className={cn(menuItemClasses, "hover:bg-primary", "hover:text-secondary")}
+                        className={menuItemClasses}
                       >
                         <item.icon size={ICON_SIZE.md} aria-hidden="true" />
                         <span className="text-sm font-semibold">{item.label}</span>
@@ -605,7 +623,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
                       setIsUserMenuOpen(false);
                       await logout();
                     }}
-                    className={cn(menuItemClasses, "hover:bg-primary", "hover:text-secondary", "text-left")}
+                    className={cn(menuItemClasses, "text-left")}
                   >
                     <X size={ICON_SIZE.md} aria-hidden="true" />
                     <span className="text-sm font-semibold">Sign out</span>

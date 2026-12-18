@@ -1,6 +1,6 @@
 import { memo, useCallback, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Cloud } from "lucide-react";
+import { Check, ChevronRight, Cloud, CloudUpload, RefreshCw, Trash2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -13,8 +13,9 @@ import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage, deleteJson, getJson, postJson } from "../../../lib/api";
-import { backupWaitingReason, connectLinkGone, LINK_AGAIN_REASON, withConnectLinkReason } from "../../../lib/backupRows.js";
+import { backupIsRunning, backupWaitingReason, connectLinkGone, LINK_AGAIN_REASON, withConnectLinkReason } from "../../../lib/backupRows.js";
 import { connectState } from "../../../lib/connectState.js";
+import { DEVICE_TOKEN_HREF, DEVICE_TOKEN_STATE } from "../../../lib/deviceTokenLink.js";
 import { formatBytes } from "../../../lib/formatBytes.js";
 import { useOptionalAuth } from "../../../context/AuthContext";
 import useConnectActive from "../../../hooks/useConnectActive";
@@ -23,7 +24,6 @@ import BackupStatusNotice from "../../common/BackupStatusNotice.jsx";
 import RecoveryPhraseCard from "../../cloud/RecoveryPhraseCard.jsx";
 
 const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
-const DEVICE_TOKEN_HREF = "/settings?focus=device-token#about";
 
 /**
  * One cloud backup, memoized: a row only redraws when its own data, its own
@@ -56,6 +56,7 @@ function CloudBackupRowBase({ backup, needsPayment, onRun, onCheck, onDelete, pe
   const running = pending === "run";
   const checking = pending === "check";
   const busy = running || checking;
+  const backingUp = backupIsRunning(backup);
   return (
     <BackupItem
       backup={item}
@@ -87,11 +88,12 @@ function CloudBackupRowBase({ backup, needsPayment, onRun, onCheck, onDelete, pe
           size="sm"
           variant="outline"
           surface="primary"
-          loading={running || backup.running}
-          disabled={busy || backup.running}
+          loading={running}
+          disabled={busy || backingUp}
           onClick={() => onRun(backup)}
         >
-          Back up now
+          <CloudUpload size={ICON_SIZE.sm} aria-hidden="true" />
+          {backingUp ? "Backing up" : "Back up now"}
         </Button>
       )}
       {active && (
@@ -100,14 +102,16 @@ function CloudBackupRowBase({ backup, needsPayment, onRun, onCheck, onDelete, pe
           variant="outline"
           surface="primary"
           loading={checking}
-          disabled={busy || backup.running}
+          disabled={busy || backingUp}
           onClick={() => onCheck(backup)}
         >
+          <Check size={ICON_SIZE.sm} aria-hidden="true" />
           Check
         </Button>
       )}
       {backup.can_delete && (
         <Button size="sm" variant="danger" surface="primary" onClick={() => onDelete(backup)}>
+          <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
           Delete
         </Button>
       )}
@@ -294,7 +298,7 @@ export default function CloudBackupCategory() {
               {isAdmin && state !== "pairing" && (
                 <Button variant="outline" surface="secondary" size="sm" asChild>
                   {state === "unbound" && !tokenSet ? (
-                    <Link to={DEVICE_TOKEN_HREF}>
+                    <Link to={DEVICE_TOKEN_HREF} state={DEVICE_TOKEN_STATE}>
                       <span>Open Device token</span>
                       <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
                     </Link>
@@ -312,7 +316,7 @@ export default function CloudBackupCategory() {
           ) : cloudQuery.isError ? (
             <PageNotice variant="error">
               <p>Luna couldn't load your cloud backups.</p>
-              <Button variant="outline" surface="primary" size="sm" onClick={() => cloudQuery.refetch()}>Try again</Button>
+              <Button variant="outline" surface="primary" size="sm" onClick={() => cloudQuery.refetch()}><RefreshCw size={ICON_SIZE.sm} aria-hidden="true" /> Try again</Button>
             </PageNotice>
           ) : backups.length === 0 ? (
             <div className="m-late space-y-3">
@@ -326,7 +330,7 @@ export default function CloudBackupCategory() {
               </p>
             </div>
           ) : (
-            <div ref={listRef} className="space-y-3">
+            <div ref={listRef} className="m-late space-y-3">
               {needsPayment && (
                 <p className="text-primary text-sm">
                   Add a payment card for this Luna at Luna Connect: <InlinePill>connect.luna.libreloom.org</InlinePill>. Backups wait until then.

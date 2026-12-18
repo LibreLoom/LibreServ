@@ -17,7 +17,7 @@ import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.j
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { usePresence } from "@libreloom/ui/motion/usePresence.js";
-import { M3_TIME } from "@libreloom/ui/motion/index.js";
+import { M3_TIME, PRESENCE_SLACK_MS } from "@libreloom/ui/motion/index.js";
 import PhotoIndexStatus from "./PhotoIndexStatus.jsx";
 
 function useIsDesktop() {
@@ -240,7 +240,8 @@ function PhotosToolbar({
 
   useEffect(() => {
     if (!rescanLeaving) return undefined;
-    const t = setTimeout(() => setRescanLeaving(null), 240);
+    // One full m-swap-out (fast spatial) plus a frame of slack.
+    const t = setTimeout(() => setRescanLeaving(null), M3_TIME.swap + PRESENCE_SLACK_MS);
     return () => clearTimeout(t);
   }, [rescanLeaving]);
 
@@ -262,6 +263,52 @@ function PhotosToolbar({
   const { present: chipPresent } = usePresence(chipOpen, { exit: M3_TIME.page });
   const lastIndexStatus = useRef(indexStatus);
   if (chipOpen) lastIndexStatus.current = indexStatus;
+
+  // Select <-> Cancel swaps the button's label, so its natural width changes
+  // by a few pixels. Measuring that width at click time with useSmoothResize
+  // would force a synchronous layout of the whole photo grid, so instead the
+  // two label widths are watched offscreen with ResizeObserver and the label
+  // wrapper glides between those cached pixel widths with m-flex-resize.
+  const selectSizerRef = useRef(/** @type {HTMLSpanElement|null} */ (null));
+  const cancelSizerRef = useRef(/** @type {HTMLSpanElement|null} */ (null));
+  const [selectLabelWidths, setSelectLabelWidths] = useState(
+    /** @type {{ select: number, cancel: number }} */ ({ select: 0, cancel: 0 }),
+  );
+  useEffect(() => {
+    if (typeof ResizeObserver !== "function") return undefined;
+    const selectEl = selectSizerRef.current;
+    const cancelEl = cancelSizerRef.current;
+    if (!selectEl || !cancelEl) return undefined;
+    const observer = new ResizeObserver((entries) => {
+      /** @type {number|null} */
+      let selectWidth = null;
+      /** @type {number|null} */
+      let cancelWidth = null;
+      for (const entry of entries) {
+        const width = entry.contentRect?.width;
+        if (typeof width !== "number") continue;
+        if (entry.target === selectEl) selectWidth = width;
+        else if (entry.target === cancelEl) cancelWidth = width;
+      }
+      setSelectLabelWidths((prev) => {
+        const next = {
+          select: selectWidth ?? prev.select,
+          cancel: cancelWidth ?? prev.cancel,
+        };
+        if (
+          Math.abs(next.select - prev.select) < 0.01 &&
+          Math.abs(next.cancel - prev.cancel) < 0.01
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    });
+    observer.observe(selectEl);
+    observer.observe(cancelEl);
+    return () => observer.disconnect();
+  }, []);
+
   const indexSlot = (
     <div
       data-slot="photos-index-slot"
@@ -283,6 +330,7 @@ function PhotosToolbar({
       ) : null}
     </div>
   );
+  const selectLabelWidth = selectMode ? selectLabelWidths.cancel : selectLabelWidths.select;
   const selectButton = (
     <div
       data-slot="photos-select-wrapper"
@@ -297,24 +345,48 @@ function PhotosToolbar({
     >
       {/* overflow-x-clip only: a y-clip would cut the focus ring; px-1 gives
           the ring room so it isn't clipped on the sides either. */}
-      <div className="min-w-0 overflow-x-clip px-1">
+      <div className="relative min-w-0 overflow-x-clip px-1">
+        {/* Invisible sizers carry the button's exact label typography so
+            ResizeObserver can cache both natural widths without a forced
+            layout on the click. */}
+        <span
+          ref={selectSizerRef}
+          data-slot="photos-select-sizer"
+          aria-hidden="true"
+          className="pointer-events-none invisible absolute left-0 top-0 text-xs font-medium whitespace-nowrap"
+        >
+          Select
+        </span>
+        <span
+          ref={cancelSizerRef}
+          data-slot="photos-select-sizer"
+          aria-hidden="true"
+          className="pointer-events-none invisible absolute left-0 top-0 text-xs font-medium whitespace-nowrap"
+        >
+          Cancel
+        </span>
         <Button
           type="button"
           size="sm"
           variant={selectMode ? "primary" : "ghost"}
           className="shrink-0 whitespace-nowrap"
           tabIndex={hasSelect ? 0 : -1}
-          // The label swaps Select <-> Cancel at the moment select mode
-          // changes. Measuring the natural width to glide between them costs
-          // a forced layout of the whole photo grid (~20ms) inside the entry;
-          // the swap is instant instead.
+          // The label wrapper glides between the cached label widths with
+          // m-flex-resize. Keep the generic hook off: it would measure the
+          // live button and force a layout of the whole photo grid.
           smoothResize={false}
           onClick={() => {
             haptic("selection");
             onSelectModeChange?.(!selectMode);
           }}
         >
-          {selectMode ? "Cancel" : "Select"}
+          <span
+            data-slot="photos-select-label"
+            className="m-flex-resize inline-flex shrink-0 min-w-0 items-center justify-center whitespace-nowrap"
+            style={selectLabelWidth > 0 ? { width: `${selectLabelWidth}px` } : undefined}
+          >
+            {selectMode ? "Cancel" : "Select"}
+          </span>
         </Button>
       </div>
     </div>

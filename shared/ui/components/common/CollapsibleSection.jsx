@@ -4,6 +4,7 @@ import { useState, useId } from "react";
 import { cn } from "../../lib/utils";
 import { ICON_SIZE } from "../../lib/ui-tokens";
 import { haptic } from "../../utils/haptics.js";
+import { useSpringExpand } from "../../hooks/useSpringExpand.js";
 
 /**
  * @param {{
@@ -31,6 +32,7 @@ export default function CollapsibleSection({
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const contentId = useId();
+  const { outerRef, innerRef } = useSpringExpand(open);
   const sizeClass = size === "xs" ? "text-xs" : size === "md" ? "text-base" : "text-sm";
 
   // The pill's tint and text invert when it sits on the page surface.
@@ -74,17 +76,19 @@ export default function CollapsibleSection({
         <span>{title}</span>
       </button>
       <div
+        ref={outerRef}
         id={contentId}
+        data-slot="collapsible-panel"
         aria-hidden={!open}
         inert={!open}
-        className="m-expand"
         data-open={open ? "true" : "false"}
+        className={cn("m-fade overflow-clip", !open && "opacity-0")}
       >
-        {/* `overflow: clip`, not `hidden`: the recipe clips the panel, and a
-            scroll container here would be a second scroller inside every
+        {/* `overflow: clip`, not `hidden`: the clip hides the collapsed panel,
+            and a scroll container here would be a second scroller inside every
             page's scroller (and could be scrolled by focus, shifting the
             content permanently). */}
-        <div className="min-h-0 overflow-clip">
+        <div ref={innerRef} className="min-h-0 overflow-clip">
           <div className={pill ? "px-3 pb-2" : "pt-2 pl-6"}>
             {children}
           </div>

@@ -6,6 +6,10 @@ import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import FormInput from "../common/forms/FormInput.jsx";
 import { apiErrorMessage, postJson } from "../../lib/api.js";
 
+import { LockOpen } from "lucide-react";
+
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+
 /**
  * A small password prompt that opens a locked drive.
  *
@@ -78,7 +82,7 @@ export default function UnlockPrompt({ driveId, deviceName, onUnlocked, beforeSe
         className="mb-0"
       />
       <div>
-        <Button type="submit" variant={surface === "primary" ? "secondary" : "primary"} surface={surface} loading={unlock.isPending} disabled={!password}>{buttonLabel}</Button>
+        <Button type="submit" variant={surface === "primary" ? "secondary" : "primary"} surface={surface} loading={unlock.isPending} disabled={!password}><LockOpen size={ICON_SIZE.sm} aria-hidden="true" /> {buttonLabel}</Button>
       </div>
     </form>
   );

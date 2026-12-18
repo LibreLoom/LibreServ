@@ -3,7 +3,7 @@
 // and an untrusted certificate can be trusted from here.
 import { useCallback, useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { Check, X } from "lucide-react";
+import { Check, LogIn, RefreshCw, ShieldCheck, Wifi, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
@@ -121,7 +121,7 @@ export default function TestStep({ value, onChange, ctx }) {
   // The wizard tests as soon as the step opens; Settings asks first, unless
   // the Account card's Test connection opened this as a test-only view.
   useEffect(() => {
-    if (ctx.mode === "wizard" || ctx.autoTest === true) perform();
+    if (ctx.mode === "wizard" || ctx.autoTest === true) perform(undefined, undefined);
   }, [ctx.mode, ctx.autoTest, perform]);
 
   const fingerprint = failure?.fingerprint || null;
@@ -180,6 +180,7 @@ export default function TestStep({ value, onChange, ctx }) {
               surface="secondary"
               onClick={useSignedInAccount}
             >
+              <LogIn size={ICON_SIZE.sm} aria-hidden="true" />
               Use the signed-in account
             </Button>
           )}
@@ -193,16 +194,19 @@ export default function TestStep({ value, onChange, ctx }) {
               surface="secondary"
               onClick={() => run(fingerprint)}
             >
+              <ShieldCheck size={ICON_SIZE.sm} aria-hidden="true" />
               Trust this certificate
             </Button>
           )}
         {failure && (
           <Button variant="outline" size="sm" surface="secondary" onClick={() => run()}>
+            <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Try again
           </Button>
         )}
         {ctx.mode === "settings" && !failure && !running && (
           <Button variant="outline" size="sm" surface="secondary" onClick={() => run()}>
+            <Wifi size={ICON_SIZE.sm} aria-hidden="true" />
             Test connection
           </Button>
         )}

@@ -802,6 +802,7 @@ fn pre_setup_surface_lists_only_what_setup_calls() {
         (Method::GET, "/api/v1/auth/status"),
         (Method::GET, "/api/v1/auth/me"),
         (Method::GET, "/api/v1/network/status"),
+        (Method::GET, "/api/v1/network/addresses"),
         (Method::GET, "/api/v1/connect/status"),
         (Method::PUT, "/api/v1/connect/device-token"),
     ];
@@ -843,6 +844,7 @@ async fn before_the_first_account_setup_routes_still_answer() {
         (Method::GET, "/api/v1/auth/status"),
         (Method::GET, "/api/v1/auth/me"),
         (Method::GET, "/api/v1/network/status"),
+        (Method::GET, "/api/v1/network/addresses"),
         (Method::GET, "/api/v1/connect/status"),
     ] {
         // /auth/status reads the caller's address, so give it a LAN client.

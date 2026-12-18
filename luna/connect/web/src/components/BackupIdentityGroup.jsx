@@ -1,9 +1,12 @@
 import { useEffect, useId, useState } from "react";
-import { AlertCircle, ChevronDown, Trash2 } from "lucide-react";
+import { ChevronDown, Trash2 } from "lucide-react";
 import { Badge } from "./ui/badge.jsx";
 import { Button } from "./ui/button.jsx";
 import { Card } from "./ui/card.jsx";
+import { InlineError } from "./ui/inline-error.jsx";
+import { InlineNotice } from "./ui/inline-notice.jsx";
 import { Input } from "./ui/input.jsx";
+import { ProgressBar } from "./ui/progress.jsx";
 import { cn } from "../lib/utils.js";
 import { formatSize, formatWhen } from "../lib/cloudTree.js";
 
@@ -106,7 +109,7 @@ export function BackupIdentityGroup({ luna, forceOpen = false, onDelete, childre
 
   return (
     <Card
-      className="animate-fade-in-up overflow-hidden bg-muted p-0 shadow-none"
+      className="overflow-hidden bg-muted p-0"
       data-testid={`backup-group-${luna.luna_id}`}
     >
       <button
@@ -114,7 +117,7 @@ export function BackupIdentityGroup({ luna, forceOpen = false, onDelete, childre
         aria-expanded={open}
         aria-controls={bodyId}
         onClick={toggle}
-        className="flex w-full flex-wrap items-center justify-between gap-3 px-6 py-4 text-left motion-safe:transition-colors hover:bg-border active:scale-[0.99]"
+        className="m-state m-press-row flex w-full flex-wrap items-center justify-between gap-3 px-6 py-4 text-left hover:bg-border active:scale-[0.99]"
       >
         <span className="min-w-0 space-y-1">
           <span className="flex flex-wrap items-center gap-2">
@@ -150,9 +153,9 @@ export function BackupIdentityGroup({ luna, forceOpen = false, onDelete, childre
               <span className="font-mono text-sm">{formatWhen(unlinkedAt)}</span>
             </p>
           ) : null}
-          <p className="rounded-large-element border border-warning/30 bg-warning/20 px-4 py-3 text-sm leading-relaxed text-foreground">
+          <InlineNotice tone="warning">
             These files are from {name}, which is no longer linked. Copies stay while payment is on.
-          </p>
+          </InlineNotice>
         </div>
       ) : null}
       {open ? (
@@ -199,12 +202,8 @@ export function BackupIdentityGroup({ luna, forceOpen = false, onDelete, childre
                       aria-describedby={warningId}
                     />
                   </div>
-                  {deleteError ? (
-                    <p className="flex items-start gap-2 text-sm leading-relaxed" role="alert">
-                      <AlertCircle className="mt-0.5 size-4 shrink-0 text-error" aria-hidden="true" />
-                      <span>{deleteError}</span>
-                    </p>
-                  ) : null}
+                  {deleting ? <ProgressBar label="Deleting backups" /> : null}
+                  {deleteError ? <InlineError>{deleteError}</InlineError> : null}
                   <div className="flex flex-col gap-2 sm:flex-row">
                     <Button type="submit" variant="destructive" loading={deleting} disabled={!password}>
                       Delete backups

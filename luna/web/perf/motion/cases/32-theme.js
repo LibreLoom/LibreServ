@@ -1,20 +1,21 @@
 // Group 32 - Motion system and global.
 //
 // The theme change is the one global animation. `ThemeContext` writes a new
-// palette into `--primary`/`--secondary`/`--accent` on `html` in one frame and
-// fades a single full-viewport veil (the old page colour) over it for 250ms;
-// `motion.css` owns the duration and easing. There is no `m-` recipe on `html`:
-// the animation is the JS path `js:theme-transition` (coverage.json).
+// palette into `--primary`/`--secondary`/`--accent` on `html`, and Luna's root
+// transition fades those variables over the slow 1.5s effects-slow spring;
+// `motion.css` owns the shared timing tokens. There is no `m-` recipe on
+// `html`: the animation is the JS path `js:theme-transition` (coverage.json).
 //
-// Three directions, because they take different code paths:
-//   - the Color scheme control (`setTheme`), light to dark and back: the fade;
+// Three directions:
+//   - the Color scheme control (`setTheme`), light to dark and back: the same
+//     direct root palette fade;
 //   - a palette chip (`setColors`), which is the click group 08 measured as
 //     failing in 08/slide-theme-colors-open and 08/slide-custom-theme-close:
-//     the palette swaps at once and the chip's own fold is the motion.
+//     the palette melts through the root variables on the slow effects-slow
+//     spring, while the chip's width spring and tick run on fast spatial.
 //
-// The window is 600ms: the 250ms fade, the swap frame before it, and the tail.
-// These cases used a 1900ms window before this group's fix, because the fade
-// was 1.5s (see reports/32-theme.md for the same click at both windows).
+// The window is 600ms: catches the start of the slow palette fade and the
+// tail of the click's own motion.
 //
 // First paint and reduced motion are not cases here: the harness fails a case
 // that measures no animation (budgets.json min_animations), and both of those

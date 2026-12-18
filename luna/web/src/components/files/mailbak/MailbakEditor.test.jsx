@@ -32,10 +32,6 @@ vi.mock("./Wizard.jsx", () => ({
   default: () => <div data-testid="wizard-screen">Wizard screen</div>,
 }));
 
-vi.mock("./ReconnectView.jsx", () => ({
-  default: () => <div data-testid="reconnect-screen">Reconnect screen</div>,
-}));
-
 vi.mock("./MailbakShell.jsx", () => ({
   default: ({ status, settingsOpen, onSettingsOpenChange, searchInputRef }) => (
     <div data-testid="shell-screen">
@@ -121,11 +117,28 @@ describe("MailbakEditor", () => {
     expect(screen.queryByTestId("shell-screen")).toBeNull();
   });
 
-  it("shows the sign-in card when the backup lost its credential", () => {
+  it("keeps the shell open when the backup lost its credential", () => {
     mockStatus({ state: "reconnect" });
     renderEditor();
 
-    expect(screen.getByTestId("reconnect-screen")).toBeInTheDocument();
+    expect(screen.getByTestId("shell-screen")).toBeInTheDocument();
+    expect(screen.getByText("state:reconnect")).toBeInTheDocument();
+  });
+
+  it("keeps Save and Settings but disables Sync now after a lost sign-in", async () => {
+    mockStatus({ state: "reconnect" });
+    renderEditor();
+
+    await waitFor(() => expect(lastMenuItems()).not.toBeNull());
+    const items = lastMenuItems();
+    expect(items.map((item) => item.label)).toEqual(["Settings", "Sync now"]);
+    expect(items.find((item) => item.value === "sync")).toMatchObject({
+      disabled: true,
+      note: "Sign in first",
+    });
+
+    await waitFor(() => expect(mocks.onRegisterSave).toHaveBeenCalled());
+    expect(typeof mocks.onRegisterSave.mock.calls.at(-1)[0]).toBe("function");
   });
 
   it("shows the shell once the backup is ready", () => {

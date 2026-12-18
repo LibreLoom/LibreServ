@@ -394,28 +394,47 @@ function newItem(kind) {
 post("/api/v1/drives/:id/files/create", newItem("file"));
 post("/api/v1/drives/:id/files/mkdir", newItem("dir"));
 
-// Folders kept out of Photos. lunad stores a hidden `.nomedia` file in the folder; the fake keeps a set.
-const excludedSet = (world) => (world.photosExcluded ??= new Set());
+// Folders kept out of Photos (`.nomedia`) or out of every index (`.noindex`).
+// lunad stores a hidden marker file in the folder; the fake keeps two sets.
+const photosExcludedSet = (world) => (world.photosExcluded ??= new Set());
+const allExcludedSet = (world) => (world.allIndexExcluded ??= new Set());
 const excludedKey = (driveId, path) => `${driveId}:${path}`;
 function needFolder(world, driveId, path) {
   needDrive(world, driveId);
   const node = fsOf(world, driveId).nodes[path];
   if (!node) throw notFound();
-  if (node.kind !== "dir") throw fail(400, "Only folders can be excluded from Photos.");
+  if (node.kind !== "dir") throw fail(400, "Only folders can be excluded.");
+}
+function ancestorHas(set, driveId, rel) {
+  for (let up = parentOf(rel); ; up = parentOf(up)) {
+    if (set.has(excludedKey(driveId, up))) return true;
+    if (!up) break;
+  }
+  return false;
+}
+function exclusionState(world, driveId, rel) {
+  const photosSet = photosExcludedSet(world);
+  const allSet = allExcludedSet(world);
+  const key = excludedKey(driveId, rel);
+  const photosExcluded = photosSet.has(key);
+  const allExcluded = allSet.has(key);
+  const photosInherited = ancestorHas(photosSet, driveId, rel) || ancestorHas(allSet, driveId, rel);
+  const allInherited = ancestorHas(allSet, driveId, rel);
+  return {
+    excluded: photosExcluded || allExcluded,
+    inherited: photosInherited && !(photosExcluded || allExcluded),
+    photos_excluded: photosExcluded,
+    photos_inherited: photosInherited,
+    all_excluded: allExcluded,
+    all_inherited: allInherited,
+  };
 }
 
 get("/api/v1/drives/:id/files/photos-excluded", ({ world, user, params, query }) => {
   const rel = requestPath(query.path);
   checkInspect(world, user, params.id, rel);
   needFolder(world, params.id, rel);
-  const set = excludedSet(world);
-  const excluded = set.has(excludedKey(params.id, rel));
-  let inherited = false;
-  for (let up = parentOf(rel); ; up = parentOf(up)) {
-    if (set.has(excludedKey(params.id, up))) inherited = true;
-    if (!up) break;
-  }
-  return { excluded, inherited: inherited && !excluded };
+  return exclusionState(world, params.id, rel);
 });
 
 put("/api/v1/drives/:id/files/photos-excluded", ({ world, user, params, body }) => {
@@ -423,10 +442,23 @@ put("/api/v1/drives/:id/files/photos-excluded", ({ world, user, params, body }) 
   checkAccess(world, user, params.id, rel, CAP_EDIT);
   needFolder(world, params.id, rel);
   needWritable(world, params.id);
-  const set = excludedSet(world);
-  if (body.excluded) set.add(excludedKey(params.id, rel));
-  else set.delete(excludedKey(params.id, rel));
-  return { ok: true, excluded: Boolean(body.excluded) };
+  let allIndex;
+  if (body.scope == null || body.scope === "photos") allIndex = false;
+  else if (body.scope === "all") allIndex = true;
+  else throw fail(400, "Choose Photos, or every index.");
+  const set = allIndex ? allExcludedSet(world) : photosExcludedSet(world);
+  const key = excludedKey(params.id, rel);
+  if (body.excluded) set.add(key);
+  else set.delete(key);
+  const state = exclusionState(world, params.id, rel);
+  return {
+    ok: true,
+    excluded: Boolean(body.excluded),
+    photos_excluded: state.photos_excluded,
+    photos_inherited: state.photos_inherited,
+    all_excluded: state.all_excluded,
+    all_inherited: state.all_inherited,
+  };
 });
 
 post("/api/v1/drives/:id/files/rename", ({ world, user, params, body }) => {

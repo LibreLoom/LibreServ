@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { AdminLayout } from "../components/AdminLayout.jsx";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card.jsx";
 import { InlineError } from "../components/ui/inline-error.jsx";
+import { PageHeader } from "../components/ui/page-header.jsx";
+import { ProgressBar } from "../components/ui/progress.jsx";
 import { adminApi } from "../context/AdminAuthContext.jsx";
 
 function formatBytes(n) {
@@ -34,13 +36,16 @@ export default function AdminDashboardPage() {
 
   return (
     <AdminLayout>
-      <h2 className="font-mono text-2xl mb-6">Dashboard</h2>
+      <PageHeader title="Dashboard" />
       {loading ? (
-        <p className="font-mono text-sm text-muted-foreground animate-pulse">Loading dashboard…</p>
+        <div className="space-y-3 rounded-large-element border border-border bg-card p-6" role="status">
+          <p className="font-mono text-sm text-muted-foreground">Loading dashboard…</p>
+          <ProgressBar label="Loading dashboard" />
+        </div>
       ) : error ? (
         <InlineError>{error}</InlineError>
       ) : (
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid gap-4 md:grid-cols-2">
           <Card>
             <CardHeader>
               <CardTitle className="text-sm text-muted-foreground">Accounts</CardTitle>
@@ -55,7 +60,7 @@ export default function AdminDashboardPage() {
             </CardHeader>
             <CardContent>
               <p className="font-mono text-2xl">{stats.devices}</p>
-              <p className="font-mono text-xs text-muted-foreground mt-1">
+              <p className="mt-1 font-mono text-xs text-muted-foreground">
                 {stats.tokens_unclaimed} unused · {boundCount} bound
                 {stats.tokens_revoked > 0 ? ` · ${stats.tokens_revoked} revoked` : ""}
               </p>
@@ -75,7 +80,9 @@ export default function AdminDashboardPage() {
             </CardHeader>
             <CardContent>
               <p className="font-mono text-2xl">${Number(stats.estimated_month || 0).toFixed(2)}</p>
-              <p className="font-mono text-xs text-muted-foreground mt-1">Estimate: $8 per TB, $3 minimum per Luna, plus extra downloads</p>
+              <p className="mt-1 font-mono text-xs text-muted-foreground">
+                Estimate: $8 per TB, $3 minimum per Luna, plus extra downloads
+              </p>
             </CardContent>
           </Card>
         </div>

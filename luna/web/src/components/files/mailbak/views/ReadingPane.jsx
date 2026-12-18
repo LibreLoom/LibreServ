@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Download, FileText, Filter, Mail, Trash2 } from "lucide-react";
+import { Download, FileText, Filter, Mail, RefreshCw, Trash2 } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
@@ -159,6 +159,7 @@ export default function ReadingPane({ file, id = null, canWrite = false, onOpenP
         <div className="flex flex-wrap items-center gap-3">
           <span>{apiErrorMessage(q.error, "Couldn't load the message.")}</span>
           <Button size="sm" variant="outline" surface="primary" onClick={() => q.refetch()}>
+            <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Retry
           </Button>
         </div>
@@ -288,7 +289,7 @@ export default function ReadingPane({ file, id = null, canWrite = false, onOpenP
               </Button>
             ) : null}
             <Button asChild variant="outline" size="sm">
-              <a href={rawUrl(file, message.id)}>Export .eml</a>
+              <a href={rawUrl(file, message.id)}><Download size={ICON_SIZE.sm} aria-hidden="true" /> Export .eml</a>
             </Button>
             {canWrite ? (
               <Button

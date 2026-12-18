@@ -72,6 +72,11 @@ describe("ScheduleStep", () => {
     await waitFor(() => expect(mocks.syncNow).toHaveBeenCalledWith(file));
   });
 
+  it("disables Sync until the backup signs in again", () => {
+    renderStep({ ctx: { mode: "settings", needsSignIn: true } });
+    expect(screen.getByRole("button", { name: "Sync" })).toBeDisabled();
+  });
+
   it("hides the sync button from people with Read", () => {
     renderStep({ ctx: { mode: "settings", canWrite: false } });
     expect(screen.queryByRole("button", { name: "Sync" })).toBeNull();

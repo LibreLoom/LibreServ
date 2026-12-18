@@ -8,6 +8,7 @@ import {
   RotateCcw,
   Check,
   Lightbulb,
+  Sparkles,
   Vibrate,
 } from "lucide-react";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
@@ -17,13 +18,17 @@ import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.j
 import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import { useSmoothResize } from "@libreloom/ui/hooks/useSmoothResize.js";
 import { useTheme } from "@libreloom/ui/hooks/useTheme.jsx";
+import { M3_SPRING } from "@libreloom/ui/motion/index.js";
 import {
   useHapticsEnabled,
   setHapticsEnabled,
   haptic,
 } from "@libreloom/ui/utils/haptics.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+import { setMotionEnabled } from "@libreloom/ui/lib/motionPreference.js";
+import { useMotionEnabled } from "@libreloom/ui/hooks/useMotionPreference.js";
 import {
   restoreDismissedTips,
   setTipsEnabled,
@@ -116,8 +121,16 @@ const PaletteChip = memo(function PaletteChip({
   onSelect,
   ariaLabel,
 }) {
+  const chipRef = useRef(/** @type {HTMLButtonElement | null} */ (null));
+  // The check's room grows and shrinks on the Expressive fast spatial spring,
+  // so the pill and every chip beside it glide with a live overshoot instead
+  // of a tweened layout template. Width is measured content; the spring is
+  // visual only and leaves the element at its target size.
+  useSmoothResize(chipRef, { x: true, spring: M3_SPRING.spatialFast });
+
   return (
     <button
+      ref={chipRef}
       type="button"
       onClick={() => {
         haptic("selection");
@@ -126,7 +139,7 @@ const PaletteChip = memo(function PaletteChip({
       aria-label={ariaLabel}
       aria-pressed={selected}
       className={cn(
-        "inline-flex items-center rounded-pill border-2 py-1.5 pl-2 pr-3 text-sm",
+        "inline-flex items-center overflow-hidden rounded-pill border-2 py-1 pl-2 pr-3 text-sm",
         "gap-2 m-state m-press",
         "no-focus-outline focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2",
         selected
@@ -134,26 +147,38 @@ const PaletteChip = memo(function PaletteChip({
           : "border-primary/10 hover:border-primary/30",
       )}
     >
-      <span className="flex -space-x-2" aria-hidden="true">
+      <span className="flex shrink-0 -space-x-2" aria-hidden="true">
         {dots.map((color, i) => (
           <span
             key={i}
             data-palette-dot=""
             className="h-5 w-5 rounded-full border border-secondary/30 m-state"
             // The dots carry literal hex, not the palette variables, so
-            // index.css morphs them on the same slow theme timing instead
-            // of snapping while the page fades around them (a flip
-            // reorders them).
+            // index.css morphs them on the same effects spring instead of
+            // snapping while the page changes around them (a flip reorders
+            // them).
             style={{ backgroundColor: color }}
           />
         ))}
       </span>
-      <span>{label}</span>
-      {/* The check grows the pill's width instead of popping in, so it fits
-          snugly and the pills beside it glide aside. */}
-      <SlideCollapse show={selected} gap="0.5rem">
-        <Check size={ICON_SIZE.xs} aria-hidden="true" className="block" />
-      </SlideCollapse>
+      <span className="whitespace-nowrap">{label}</span>
+      {/* The check's room is collapsed with the grid's gap cancelled by the
+          negative margin, so a selected chip grows by exactly the check and
+          its gap. The tick scales and fades on the shared check recipe. */}
+      <span
+        className={cn(
+          "m-check flex h-3 shrink-0 items-center justify-center",
+          selected ? "w-3" : "-ml-2 w-0 overflow-hidden",
+        )}
+        data-checked={selected ? "true" : "false"}
+        aria-hidden="true"
+      >
+        <Check
+          size={ICON_SIZE.xs}
+          aria-hidden="true"
+          className="block shrink-0"
+        />
+      </span>
     </button>
   );
 });
@@ -195,8 +220,10 @@ function ColorSwatch({ label, value, onChange, onTextChange = onChange, onSettle
         onBlur={onSettled}
         aria-label={`Choose ${label} color`}
         // The browser paints a square swatch inside the input; round the swatch itself.
+        // The ring stays visible when the chosen color matches the panel behind it
+        // (for example the Text color on a page-colored panel).
         className={cn(
-          "h-14 w-14 shrink-0 cursor-pointer appearance-none overflow-hidden rounded-full border-2 border-secondary/20 bg-transparent p-0",
+          "h-14 w-14 shrink-0 cursor-pointer appearance-none overflow-hidden rounded-full border-2 border-secondary/50 bg-transparent p-0",
           "[&::-webkit-color-swatch-wrapper]:p-0",
           "[&::-webkit-color-swatch]:rounded-full [&::-webkit-color-swatch]:border-0",
           "[&::-moz-color-swatch]:rounded-full [&::-moz-color-swatch]:border-0",
@@ -459,6 +486,25 @@ const ColorsCard = memo(function ColorsCard() {
   );
 });
 
+/** Animations. Live and persistent; its own subscriber for the same reason. */
+const AnimationsCard = memo(function AnimationsCard() {
+  const motionEnabled = useMotionEnabled();
+  return (
+    <SettingsCard icon={Sparkles} title="Animations" padding={false} index={2}>
+      <div className="px-4 py-4">
+        <Toggle
+          checked={motionEnabled}
+          onChange={setMotionEnabled}
+          label="Animations"
+          description="Move and fade when menus, pages, and panels change. Turn this off to keep Luna still."
+          iconOn={Check}
+          iconOff={Sparkles}
+        />
+      </div>
+    </SettingsCard>
+  );
+});
+
 /**
  * Vibration. Its own store subscription: flipping it must not rebuild the
  * palette and the theme controls (it used to re-render this whole category).
@@ -466,7 +512,7 @@ const ColorsCard = memo(function ColorsCard() {
 const HapticsCard = memo(function HapticsCard() {
   const hapticsEnabled = useHapticsEnabled();
   return (
-    <SettingsCard icon={Vibrate} title="Haptics" padding={false} index={2}>
+    <SettingsCard icon={Vibrate} title="Haptics" padding={false} index={3}>
       <div className="px-4 py-4">
         <Toggle
           checked={hapticsEnabled}
@@ -485,7 +531,7 @@ const HapticsCard = memo(function HapticsCard() {
 const TipsCard = memo(function TipsCard() {
   const tips = useTipState();
   return (
-    <SettingsCard icon={Lightbulb} title="Tips" padding={false} index={3}>
+    <SettingsCard icon={Lightbulb} title="Tips" padding={false} index={4}>
       <div className="px-4 py-4 space-y-4">
         <Toggle
           checked={tips.enabled}
@@ -516,6 +562,7 @@ export default function AppearanceCategory() {
     <div className="space-y-4" data-slot="appearance-category">
       <ThemeCard />
       <ColorsCard />
+      <AnimationsCard />
       <HapticsCard />
       <TipsCard />
     </div>

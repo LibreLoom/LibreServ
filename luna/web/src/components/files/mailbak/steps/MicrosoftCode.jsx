@@ -101,6 +101,7 @@ export default function MicrosoftCode({ file, onValid }) {
         <div className="flex flex-col items-start gap-3">
           <InlineError surface="secondary">{error}</InlineError>
           <Button variant="outline" size="sm" surface="secondary" onClick={startOver}>
+            <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Try again
           </Button>
         </div>
@@ -144,6 +145,7 @@ export default function MicrosoftCode({ file, onValid }) {
         <div className="flex flex-wrap items-center gap-3">
           <p className="text-sm">This code expired.</p>
           <Button variant="outline" size="sm" surface="secondary" onClick={startOver}>
+            <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Get a new code
           </Button>
         </div>
@@ -155,6 +157,7 @@ export default function MicrosoftCode({ file, onValid }) {
             Microsoft did not approve the sign-in. Go back and try a new code.
           </InlineError>
           <Button variant="outline" size="sm" surface="secondary" onClick={startOver}>
+            <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Get a new code
           </Button>
         </div>

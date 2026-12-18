@@ -1,5 +1,5 @@
 import PropTypes from "prop-types";
-import { ArrowDown, ArrowUp } from "lucide-react";
+import { ArrowDown, ArrowUp, Check } from "lucide-react";
 import AnimatedCheckbox from "@libreloom/ui/components/ui/AnimatedCheckbox.jsx";
 import Toggle from "@libreloom/ui/components/common/Toggle.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -81,6 +81,7 @@ export function RankingInput({ question, value, onChange, disabled = false, id }
             disabled={disabled}
             onClick={() => onChange([...order])}
           >
+            <Check size={ICON_SIZE.sm} aria-hidden="true" />
             Keep this order
           </Button>
         </div>

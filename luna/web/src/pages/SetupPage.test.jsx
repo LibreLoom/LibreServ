@@ -58,6 +58,21 @@ function stubFetch({
         ...connect,
       });
     }
+    if (u.includes("/api/v1/network/addresses")) {
+      const net = /** @type {Record<string, any>} */ (network);
+      const conn = /** @type {Record<string, any>} */ (connect);
+      const ipv4 = (net.ipv4 || []).filter(Boolean);
+      const active = Boolean(conn.connect_active ?? connectActive);
+      const remote = active && !conn.connect_error ? (conn.hostname || conn.domain || "") : "";
+      const lanBlocked = Boolean(active && !conn.lan_override);
+      return jsonResponse({
+        remote: remote ? { host: remote, url: `https://${remote}` } : null,
+        local: !lanBlocked && ipv4.length > 0
+          ? [{ host: "luna.local", url: "http://luna.local" }, ...ipv4.map((ip) => ({ host: ip, url: `http://${ip}` }))]
+          : [],
+        lan_blocked: lanBlocked,
+      });
+    }
     if (u.includes("/api/v1/setup/preflight")) return jsonResponse(healthyPreflight());
     if (u.includes("/api/v1/setup/fetch-mag") && method === "POST") {
       return jsonResponse({ ok: false, source: "none", attempts: 0 });
@@ -171,6 +186,17 @@ describe("SetupPage", () => {
     expect(screen.queryByText("http://169.254.42.42")).toBeNull();
     expect(screen.queryByText(/Luna Setup/i)).toBeNull();
     expect(screen.getByRole("button", { name: /Begin setup/i })).toBeTruthy();
+  });
+
+  it("renders the wizard on the shared secondary Card without a height glide", async () => {
+    vi.stubGlobal("fetch", stubFetch());
+    renderSetup();
+    await screen.findByRole("heading", { name: "Welcome." });
+    const card = document.querySelector('[data-slot="setup-page"] [data-slot="card"][data-surface="secondary"]');
+    expect(card).toBeTruthy();
+    expect(card.className).toContain("max-w-md");
+    // Static Card: no animated-height clip wrapper that lags behind content.
+    expect(document.querySelector('[data-slot="setup-page"] [data-slot="card-clip"]')).toBeNull();
   });
 
   it("lands on Welcome when the saved setup read never answers, instead of holding the loading card", async () => {

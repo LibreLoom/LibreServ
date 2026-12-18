@@ -5,6 +5,10 @@ import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { applyMask } from "../../../../lib/formAnswerShape.js";
 
+import { Eye, EyeOff } from "lucide-react";
+
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+
 const inputClass =
   "w-full rounded-pill border-2 border-secondary/30 surface-primary px-4 py-2 text-base outline-none no-focus-outline focus:border-accent focus-visible:border-accent";
 
@@ -86,6 +90,9 @@ export function TextAnswer({ question, value, onChange, disabled, error, id, lab
                 aria-pressed={shown}
                 onClick={() => setShown((s) => !s)}
               >
+                {shown
+                  ? <EyeOff size={ICON_SIZE.sm} aria-hidden="true" />
+                  : <Eye size={ICON_SIZE.sm} aria-hidden="true" />}
                 {shown ? "Hide" : "Show"}
               </Button>
             </div>

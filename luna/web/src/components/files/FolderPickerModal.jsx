@@ -18,6 +18,8 @@ import { capsOnPath, memberWritableRoots, pathContains, pathKey } from "../../li
 import { useOptionalAuth } from "../../context/AuthContext.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
+import { Check, X } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const EMPTY_LIST = [];
 const UPLOAD_ONLY = (
@@ -307,9 +309,11 @@ export default function FolderPickerModal({
                 || (rooted && (!root || !canWriteAt(picked)))}
               onClick={() => onConfirm({ driveId: drive.id, path: picked }, close)}
             >
+              <Check size={ICON_SIZE.sm} aria-hidden="true" />
               {confirmLabel}
             </Button>
             <Button variant="outline" surface="secondary" onClick={close}>
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Cancel
             </Button>
           </div>

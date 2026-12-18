@@ -45,6 +45,7 @@ import IconCircle from "@libreloom/ui/components/ui/IconCircle.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import usePageTitle from "../hooks/usePageTitle.js";
 
 /* ======================================================================
@@ -111,14 +112,6 @@ const fallbackQuips = [
 const SAFE_QUIPS =
   Array.isArray(quips) && quips.length > 0 ? quips : fallbackQuips;
 
-function prefersReducedMotion() {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
-}
-
 /* ======================================================================
    Tonight's moon — the "0" in 404
    ====================================================================== */
@@ -132,7 +125,7 @@ const SWEEP_MS = 2400;
  */
 function useSettlingMoon() {
   const target = useMemo(() => moonPhase(new Date()), []);
-  const reduced = useMemo(() => prefersReducedMotion(), []);
+  const reduced = useMemo(() => motionIsInstant(), []);
   const [phase, setPhase] = useState(reduced ? target : 0);
   const [settled, setSettled] = useState(reduced);
 

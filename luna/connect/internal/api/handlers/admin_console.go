@@ -455,10 +455,10 @@ WHERE 1=1`
 
 	if q != "" {
 		like := "%" + q + "%"
-		filter := ` AND (d.device_token_hint LIKE ? OR d.order_ref LIKE ? OR a.email LIKE ? OR d.id LIKE ? OR d.subdomain LIKE ?)`
+		filter := ` AND (d.device_token_hint LIKE ? OR d.order_ref LIKE ? OR a.email LIKE ? OR d.id LIKE ? OR d.subdomain LIKE ? OR d.kind LIKE ?)`
 		query += filter
 		countQuery += filter
-		args = append(args, like, like, like, like, like)
+		args = append(args, like, like, like, like, like, like)
 	}
 	query += ` ORDER BY d.created_at DESC`
 	var total int

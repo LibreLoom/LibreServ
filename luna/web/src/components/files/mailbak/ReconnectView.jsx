@@ -12,6 +12,8 @@ import { apiErrorMessage } from "../../../lib/api.js";
 import { checkAddress, setCredentials, setupTest } from "./api.js";
 import { invalidateAll } from "./queries.js";
 import SignInStep from "./steps/SignInStep.jsx";
+import { Plug, ShieldCheck } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
  * The credential body for PUT /setup/credentials. Microsoft's token was saved
@@ -149,12 +151,14 @@ export default function ReconnectView({ file, canWrite, status }) {
                     onClick={() => connect(trustOffer.fingerprint)}
                     loading={saving}
                   >
+                    <ShieldCheck size={ICON_SIZE.sm} aria-hidden="true" />
                     Trust this certificate
                   </Button>
                 </div>
               ) : null}
               <div className="flex justify-end">
                 <Button onClick={() => connect()} loading={saving} disabled={!valid}>
+                  <Plug size={ICON_SIZE.sm} aria-hidden="true" />
                   Connect
                 </Button>
               </div>

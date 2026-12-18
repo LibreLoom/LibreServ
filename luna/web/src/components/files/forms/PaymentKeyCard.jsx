@@ -1,10 +1,11 @@
 import { useState } from "react";
 import PropTypes from "prop-types";
-import { CreditCard } from "lucide-react";
+import { CreditCard, ExternalLink, Save, Trash2 } from "lucide-react";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 export const STRIPE_KEY_GUIDE_URL = "https://docs.stripe.com/keys/restricted-api-keys";
 
@@ -87,10 +88,12 @@ export default function PaymentKeyCard({ status, canWrite, saving = false, error
               />
               <div className="flex flex-wrap gap-2">
                 <Button type="submit" size="sm" loading={saving} disabled={!trimmed}>
+                  <Save size={ICON_SIZE.sm} aria-hidden="true" />
                   {saved ? "Replace" : "Save key"}
                 </Button>
                 {saved && (
                   <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => onRemove()}>
+                    <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                     Remove
                   </Button>
                 )}
@@ -113,11 +116,13 @@ export default function PaymentKeyCard({ status, canWrite, saving = false, error
         <div className="flex flex-wrap gap-2">
           <Button asChild size="sm" variant="outline" surface="secondary">
             <a href={STRIPE_KEY_GUIDE_URL} target="_blank" rel="noopener noreferrer">
+              <ExternalLink size={ICON_SIZE.sm} aria-hidden="true" />
               Stripe key guide
             </a>
           </Button>
           <Button asChild size="sm" variant="outline" surface="secondary">
             <a href={ASK_CHATGPT_URL} target="_blank" rel="noopener noreferrer">
+              <ExternalLink size={ICON_SIZE.sm} aria-hidden="true" />
               Ask ChatGPT
             </a>
           </Button>

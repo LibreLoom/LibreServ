@@ -120,7 +120,7 @@ export default function SegmentedControl({
       data-layout={fit ? "fit" : "equal"}
       className={cn(
         // isolate: the buttons' z-10 stays inside the control, so a loading overlay above it can cover it.
-        "relative isolate rounded-pill p-[3px]",
+        "m-segment relative isolate rounded-pill p-[3px]",
         fit ? "inline-flex" : "inline-grid",
         trackClass,
         className
@@ -162,7 +162,7 @@ export default function SegmentedControl({
             onChange(optValue);
           }}
           className={cn(
-            "m-state m-press-row relative z-10 flex items-center justify-center gap-1.5 py-1.5 rounded-pill",
+            "m-state m-segment-item relative z-10 flex items-center justify-center gap-1.5 py-1.5 rounded-pill",
             fit ? "shrink-0 px-3" : "px-2 sm:px-3 min-w-0",
             "text-xs font-medium",
             disabled

@@ -1,4 +1,4 @@
-import { Folder } from "lucide-react";
+import { Folder, RefreshCw } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
@@ -36,6 +36,7 @@ export default function FolderPane({ file, folder = "", onPick, className = "" }
           <div className="flex flex-wrap items-center gap-2">
             <span>{apiErrorMessage(q.error, "Couldn't load the folders.")}</span>
             <Button size="sm" variant="outline" surface="primary" onClick={() => q.refetch()}>
+              <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
               Retry
             </Button>
           </div>

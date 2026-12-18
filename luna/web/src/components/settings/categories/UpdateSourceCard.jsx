@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Rss, SlidersHorizontal } from "lucide-react";
+import { AlertTriangle, RotateCcw, Rss, Save, SlidersHorizontal, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
@@ -18,21 +19,21 @@ const DEFAULT_FEED_PLACEHOLDER =
   "https://gt.plainskill.net/LibreLoom/LibreServ/raw/branch/feeds";
 
 const INPUT_CLASS =
-  "w-full min-w-0 rounded-pill surface-primary px-4 py-2 font-mono";
+  "w-full min-w-0 rounded-pill surface-primary px-5 py-2 font-mono";
 
 /** Keys shown in the form: stored override, else the key Luna is actually using. */
 function signingKeysForDisplay(source) {
   const s = source || {};
   const stored = s.keys || [];
-  if (stored.length > 0) return stored;
+  if (stored.length > 0) return stored.map((file) => String(file).trim());
   const effective = s.effective_keys || [];
-  if (effective.length > 0) return effective;
-  return s.defaults?.keys || [];
+  if (effective.length > 0) return effective.map((file) => String(file).trim());
+  return (s.defaults?.keys || []).map((file) => String(file).trim());
 }
 
 /** Keys sent on save — empty means “keep Luna’s built-in release key”. */
 function signingKeysForSave(keyFiles, source) {
-  const defaults = source?.defaults?.keys || [];
+  const defaults = (source?.defaults?.keys || []).map((file) => String(file).trim());
   const trimmed = keyFiles.map((file) => file.trim()).filter((file) => file.length > 0);
   if (trimmed.length === 0) return [];
   if (trimmed.join("\n\n") === defaults.join("\n\n")) return [];
@@ -215,7 +216,9 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
 
   const restoreDefaults = () => {
     setFeedUrl(defaults.feed_url || "");
-    setKeysText((defaults.keys || []).join("\n"));
+    // Two key files are separated by a blank line, the same way the textarea
+    // splits them on save; a single newline would merge them into one key.
+    setKeysText((defaults.keys || []).map((file) => String(file).trim()).join("\n\n"));
     setSaveError(null);
   };
 
@@ -256,14 +259,14 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
             your files or backups.
           </p>
 
-          <div className="space-y-1">
-            <label className="block text-sm text-primary pl-5" htmlFor="us-feed-url">
+          <div>
+            <FieldLabel htmlFor="us-feed-url" surface="secondary">
               Feed address{" "}
               <InfoHint
                 label="What the feed address is"
                 content="The web address of the folder that holds Luna's update lists. Luna adds luna/ and your channel (stable or beta) to find the right list."
               />
-            </label>
+            </FieldLabel>
             <ShakeTarget shake={feedShake}>
               <input
                 id="us-feed-url"
@@ -276,14 +279,14 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
             </ShakeTarget>
           </div>
 
-          <div className="space-y-1">
-            <label className="block text-sm text-primary pl-5" htmlFor="us-keys">
+          <div>
+            <FieldLabel htmlFor="us-keys" surface="secondary">
               Signing keys{" "}
               <InfoHint
                 label="What signing keys do"
                 content="Luna installs an update only if its signature matches one of these public keys. This proves that the update comes from the project and did not change on the way."
               />
-            </label>
+            </FieldLabel>
             <ShakeTarget shake={keysShake}>
               <textarea
                 id="us-keys"
@@ -291,10 +294,10 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
                 onChange={(e) => setKeysText(e.target.value)}
                 rows={6}
                 placeholder={(defaults.keys || []).join("\n\n") || "Luna's built-in release key"}
-                className="w-full min-w-0 rounded-large-element surface-primary px-4 py-2 font-mono text-sm"
+                className="w-full min-w-0 rounded-large-element surface-primary px-5 py-2 font-mono text-sm"
               />
             </ShakeTarget>
-            <p className="text-primary text-sm">
+            <p className="mt-2 text-primary text-sm">
               Paste the whole contents of keys/luna-feed.pub. Put a blank line between two
               key files.{" "}
               <TermHint content="A Luna signing key is a small JSON file holding an ML-DSA-65 and an SLH-DSA public key. It is safe to share.">
@@ -316,7 +319,12 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
               disabled={!dirty}
               className="flex-1"
             >
-              {save.isPending ? null : "Save changes"}
+              {save.isPending ? null : (
+                <>
+                  <Save size={ICON_SIZE.sm} aria-hidden="true" />
+                  Save changes
+                </>
+              )}
             </Button>
             <Button
               type="button"
@@ -325,6 +333,7 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
               onClick={restoreDefaults}
               disabled={save.isPending}
             >
+              <RotateCcw size={ICON_SIZE.sm} aria-hidden="true" />
               Use defaults
             </Button>
             <Button
@@ -334,6 +343,7 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
               onClick={close}
               disabled={save.isPending}
             >
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Cancel
             </Button>
           </div>

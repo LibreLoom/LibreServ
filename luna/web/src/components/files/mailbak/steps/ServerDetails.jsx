@@ -7,7 +7,7 @@ import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import { HelpLink } from "./AppPasswordForm.jsx";
 
 const INPUT_CLASS =
-  "w-full rounded-pill border border-transparent surface-primary px-4 py-2 outline-none focus:border-accent";
+  "w-full rounded-pill border border-transparent surface-primary px-5 py-2 outline-none focus:border-accent";
 const SECURITY_OPTIONS = [{ value: "tls", label: "SSL/TLS" }];
 
 /**

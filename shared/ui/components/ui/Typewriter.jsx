@@ -3,10 +3,6 @@ import PropTypes from "prop-types";
 import { cn } from "../../lib/utils.js";
 import { motionIsInstant } from "../../lib/motionPreference.js";
 
-function prefersReducedMotion() {
-  return motionIsInstant();
-}
-
 /** @param {string} a @param {string} b */
 function commonPrefix(a, b) {
   let i = 0;
@@ -26,7 +22,7 @@ function commonPrefix(a, b) {
  * @returns {{ shown: string, typing: boolean }}
  */
 export function useTypewriter(text, { speed = 24, enabled = true, onDone } = {}) {
-  const instant = !enabled || prefersReducedMotion();
+  const instant = !enabled || motionIsInstant();
   const [shown, setShown] = useState(instant ? text : "");
   const shownLen = useRef(instant ? text.length : 0);
   const previous = useRef(instant ? text : "");
@@ -34,7 +30,7 @@ export function useTypewriter(text, { speed = 24, enabled = true, onDone } = {})
   done.current = onDone;
 
   useEffect(() => {
-    if (!enabled || prefersReducedMotion()) {
+    if (!enabled || motionIsInstant()) {
       previous.current = text;
       shownLen.current = text.length;
       setShown(text);
@@ -82,7 +78,7 @@ export function useTypewriterCycle(
       setText("");
       return undefined;
     }
-    if (prefersReducedMotion()) {
+    if (motionIsInstant()) {
       setText(list[0]);
       return undefined;
     }

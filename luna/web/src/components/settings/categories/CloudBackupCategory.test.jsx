@@ -179,7 +179,7 @@ describe("CloudBackupCategory", () => {
     const fetchMock = stubApi({ connected: false, state: "unbound" });
     renderCard();
     expect(await screen.findByText(/Pair this Luna with its device token/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Open Device token/ })).toHaveAttribute("href", "/settings?focus=device-token#about");
+    expect(screen.getByRole("link", { name: /Open Device token/ })).toHaveAttribute("href", "/settings#about");
     expect(screen.getByText("Recovery phrase")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Back up now" })).toBeNull();
     const asked = fetchMock.mock.calls.map(([url]) => String(url));
@@ -312,6 +312,20 @@ describe("CloudBackupCategory", () => {
     expect(await screen.findByText(/Luna tries again every 6 hours/)).toBeInTheDocument();
     // The status pill and the notice line both say when the last copy finished.
     expect(screen.getAllByText("Not backed up yet.").length).toBeGreaterThan(0);
+  });
+
+  it("says First backup in progress and labels the button Backing up while a run is in flight", async () => {
+    stubApi({
+      connected: true,
+      backups: [{ ...sampleBackup, last_ok_at: 0, state: "ok", first_done: false, running: true }],
+    });
+    renderCard();
+    expect(await screen.findByText("First backup in progress")).toBeInTheDocument();
+    expect(screen.getByText("Backing up…")).toBeInTheDocument();
+    expect(screen.queryByText("Not backed up yet.")).not.toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Backing up" });
+    expect(button).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Back up now" })).not.toBeInTheDocument();
   });
 
   it("runs a backup through the new run route", async () => {

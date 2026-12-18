@@ -20,11 +20,22 @@ function renderPage() {
   );
 }
 
-function answer(status) {
-  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(status), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  })));
+function answer(status, addresses = null) {
+  const remoteHost = status.connect_active && !status.connect_error
+    ? (status.hostname || status.domain || "")
+    : "";
+  const computed = addresses ?? {
+    remote: remoteHost ? { host: remoteHost, url: `https://${remoteHost}` } : null,
+    local: [],
+    lan_blocked: Boolean(status.connect_active && !status.lan_override),
+  };
+  vi.stubGlobal("fetch", vi.fn(async (path) => {
+    const body = String(path).includes("/network/addresses") ? computed : status;
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }));
 }
 
 function fail() {
@@ -64,7 +75,7 @@ describe("RemoteCategory", () => {
     expect(screen.getAllByText("Device token").length).toBeGreaterThan(0);
     expect(screen.getByRole("link", { name: /Open Device token/i })).toHaveAttribute(
       "href",
-      "/settings?focus=device-token#about",
+      "/settings#about",
     );
     expect(screen.queryByRole("link", { name: /Open Luna Connect/i })).not.toBeInTheDocument();
   });
@@ -144,13 +155,28 @@ describe("RemoteCategory", () => {
     expect(screen.getByText("Luna Connect no longer accepts this Luna's connection.")).toBeInTheDocument();
   });
 
+  it("draws a settings path in a Connect error with PathTrail", async () => {
+    answer({
+      paired: false,
+      connect_active: false,
+      device_token_set: false,
+      connect_error:
+        "This Luna's device token is not valid. Enter the device token from the quick-start guide in Settings -> About -> Advanced -> Device token.",
+    });
+    const { container } = renderPage();
+
+    expect(await screen.findByText(/This Luna's device token is not valid/)).toBeInTheDocument();
+    expect(container.querySelector('[data-slot="path-trail"]')).toBeInTheDocument();
+    expect(container.textContent).not.toContain("->");
+  });
+
   it("shows Connect errors without sending Members to an Admin-only settings page", async () => {
     mockRole = "member";
     answer({ paired: false, connect_active: false, connect_error: "Luna Connect needs attention." });
     renderPage();
 
     expect(await screen.findByText("Luna Connect needs attention.")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /Change the device token/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Change device token/i })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Open Luna Connect/i })).toBeInTheDocument();
   });
 
@@ -159,7 +185,24 @@ describe("RemoteCategory", () => {
     renderPage();
 
     expect(await screen.findByText("Luna Connect needs attention.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Open Device token/i })).toHaveAttribute("href", "/settings?focus=device-token#about");
+    expect(screen.getByRole("link", { name: /Open Device token/i })).toHaveAttribute("href", "/settings#about");
+  });
+
+  it("offers to change the device token when a saved token hits a Connect error", async () => {
+    answer({
+      paired: false,
+      connect_active: false,
+      device_token_set: true,
+      connect_error: "Luna Connect needs attention.",
+    });
+    renderPage();
+
+    expect(await screen.findByText("Luna Connect needs attention.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Change device token/i })).toHaveAttribute(
+      "href",
+      "/settings#about",
+    );
+    expect(screen.queryByRole("link", { name: /Open Device token/i })).not.toBeInTheDocument();
   });
 
   it("sends a revoked Luna to the Luna Connect website even when Connect also sends an error", async () => {

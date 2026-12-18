@@ -177,6 +177,22 @@ describe("SettingsView", () => {
     ).toBeDisabled();
   });
 
+  it("offers to sign in again after a lost credential", async () => {
+    renderSettings({
+      status: {
+        ...STATUS,
+        state: "reconnect",
+        problem: { code: "needs_reconnect", message: "This backup needs to sign in again." },
+      },
+    });
+
+    expect(await screen.findByText("Needs sign-in")).toBeInTheDocument();
+    const signIn = screen.getByRole("button", { name: "Sign in again" });
+    expect(screen.getByRole("button", { name: "Sync" })).toBeDisabled();
+    fireEvent.click(signIn);
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+
   it("saves a new app password from the sign-in dialog", async () => {
     renderSettings();
     await screen.findByText("maria@chenfamily.example");

@@ -1,4 +1,5 @@
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
+import PathText from "@libreloom/ui/components/common/PathText.jsx";
 import { lastCopyLine } from "../../lib/backupRows.js";
 
 /**
@@ -18,7 +19,11 @@ export default function BackupStatusNotice({ state, lastError, lastOkAt, staleTe
   if (state !== "failing" && state !== "stale") return null;
   return (
     <PageNotice variant="warning" surface={surface}>
-      {(lastError || staleText) && <p>{lastError || staleText}</p>}
+      {(lastError || staleText) && (
+        <p>
+          <PathText text={lastError || staleText} />
+        </p>
+      )}
       <p>{lastCopyLine({ last_ok_at: lastOkAt })}</p>
     </PageNotice>
   );

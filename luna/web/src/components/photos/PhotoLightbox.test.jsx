@@ -405,7 +405,7 @@ describe("PhotoLightbox swipe navigation", () => {
       swipe(stage(), 700, 100);
       expect(onIndexChange).toHaveBeenLastCalledWith(1);
       act(() => { vi.advanceTimersByTime(120); });
-      flick(stage(), 800, 100);
+      flick(stage(), 700, 300);
       act(() => { vi.advanceTimersByTime(1500); });
 
       expect(onIndexChange).toHaveBeenLastCalledWith(2);
@@ -805,5 +805,131 @@ describe("PhotoLightbox focus", () => {
     expect(root).not.toHaveAttribute("inert");
     expect(opener).toHaveFocus();
     root.remove();
+  });
+});
+
+describe("PhotoLightbox slideshow", () => {
+  function renderControlledLightbox(extraProps = {}) {
+    const onIndexChange = vi.fn();
+    function Harness() {
+      const [index, setIndex] = useState(0);
+      const [slideshow, setSlideshow] = useState(false);
+      return (
+        <MemoryRouter>
+          <ShortcutsProvider>
+            <PhotoLightbox
+              photos={photos}
+              index={index}
+              onClose={vi.fn()}
+              onIndexChange={(next) => {
+                onIndexChange(next);
+                setIndex(next);
+              }}
+              slideshow={slideshow}
+              onSlideshowChange={setSlideshow}
+              {...extraProps}
+            />
+          </ShortcutsProvider>
+        </MemoryRouter>
+      );
+    }
+    return { ...render(<Harness />), onIndexChange };
+  }
+
+  it("opens a duration menu, enters fullscreen, hides chrome, and advances on the chosen interval", () => {
+    vi.useFakeTimers();
+    const requestFullscreen = vi.fn(() => Promise.resolve());
+    const exitFullscreen = vi.fn(() => Promise.resolve());
+    const origReq = document.documentElement.requestFullscreen;
+    const origExit = document.exitFullscreen;
+    const origFsEl = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+    let fsEl = null;
+    document.documentElement.requestFullscreen = vi.fn(() => {
+      fsEl = document.documentElement;
+      return requestFullscreen();
+    });
+    document.exitFullscreen = vi.fn(() => {
+      fsEl = null;
+      return exitFullscreen();
+    });
+    Object.defineProperty(document, "fullscreenElement", {
+      configurable: true,
+      get: () => fsEl,
+    });
+
+    try {
+      const { onIndexChange } = renderControlledLightbox();
+      const dialog = screen.getByRole("dialog", { name: "one.jpg" });
+
+      // Clicking Start slideshow opens the duration menu without starting yet.
+      fireEvent.click(screen.getByRole("button", { name: "Start slideshow" }));
+      const menu = screen.getByRole("menu", { name: "Time per photo" });
+      expect(menu).toBeInTheDocument();
+      expect(dialog).not.toHaveAttribute("data-slideshow");
+
+      // Picking 6 seconds starts slideshow, enters fullscreen, and hides chrome.
+      fireEvent.click(screen.getByRole("menuitem", { name: "6 seconds" }));
+      expect(requestFullscreen).toHaveBeenCalledTimes(1);
+      expect(dialog).toHaveAttribute("data-slideshow", "true");
+      expect(dialog).toHaveAttribute("data-chrome-hidden", "true");
+
+      // Does not advance at the old 4s default, advances at 6s.
+      act(() => { vi.advanceTimersByTime(4500); });
+      expect(onIndexChange).not.toHaveBeenCalled();
+      act(() => { vi.advanceTimersByTime(1500); });
+      expect(onIndexChange).toHaveBeenCalledWith(1);
+
+      // Moving the mouse wakes the chrome; staying still hides it again.
+      fireEvent.mouseMove(dialog, { clientX: 200, clientY: 200 });
+      expect(dialog).not.toHaveAttribute("data-chrome-hidden");
+      act(() => { vi.advanceTimersByTime(2500); });
+      expect(dialog).toHaveAttribute("data-chrome-hidden", "true");
+
+      // Moving the mouse and clicking Stop slideshow exits fullscreen and restores chrome.
+      fireEvent.mouseMove(dialog, { clientX: 240, clientY: 220 });
+      fireEvent.click(screen.getByRole("button", { name: "Stop slideshow" }));
+      expect(exitFullscreen).toHaveBeenCalledTimes(1);
+      expect(dialog).not.toHaveAttribute("data-slideshow");
+      expect(dialog).not.toHaveAttribute("data-chrome-hidden");
+    } finally {
+      document.documentElement.requestFullscreen = origReq;
+      document.exitFullscreen = origExit;
+      if (origFsEl) Object.defineProperty(document, "fullscreenElement", origFsEl);
+      else delete /** @type {any} */ (document).fullscreenElement;
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops the slideshow when browser fullscreen is exited", () => {
+    const origReq = document.documentElement.requestFullscreen;
+    const origFsEl = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+    let fsEl = null;
+    document.documentElement.requestFullscreen = vi.fn(() => {
+      fsEl = document.documentElement;
+      return Promise.resolve();
+    });
+    Object.defineProperty(document, "fullscreenElement", {
+      configurable: true,
+      get: () => fsEl,
+    });
+
+    try {
+      renderControlledLightbox();
+      const dialog = screen.getByRole("dialog", { name: "one.jpg" });
+
+      fireEvent.click(screen.getByRole("button", { name: "Start slideshow" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "4 seconds" }));
+      expect(dialog).toHaveAttribute("data-slideshow", "true");
+      expect(dialog).toHaveAttribute("data-chrome-hidden", "true");
+
+      fsEl = null;
+      fireEvent(document, new Event("fullscreenchange"));
+      expect(dialog).not.toHaveAttribute("data-slideshow");
+      expect(dialog).not.toHaveAttribute("data-chrome-hidden");
+    } finally {
+      document.documentElement.requestFullscreen = origReq;
+      if (origFsEl) Object.defineProperty(document, "fullscreenElement", origFsEl);
+      else delete /** @type {any} */ (document).fullscreenElement;
+    }
   });
 });

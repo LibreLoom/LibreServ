@@ -17,6 +17,7 @@ import PhotosPage, {
 } from "./PhotosPage";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import { ShortcutsProvider } from "@libreloom/ui/context/ShortcutsContext.jsx";
+import Toaster from "@libreloom/ui/components/common/Toaster.jsx";
 
 const STATUS_OK = { scanning: false, pending: 0, busy: false };
 
@@ -45,100 +46,110 @@ function stubPhotosFetch({
   ],
   status = STATUS_OK,
 } = {}) {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url) => {
-      const u = String(url);
-      if (u.includes("/auth/me") || u.endsWith("/auth/status")) {
-        return new Response(
-          JSON.stringify({
-            id: "1",
-            username: role === "admin" ? "max" : "jamie",
-            role,
-            has_admin: true,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
-      }
-      if (u.includes("/setup")) {
-        return new Response(
-          JSON.stringify({ name: "Luna", setup_completed: true }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
-      }
-      if (u.endsWith("/drives")) {
-        return new Response(JSON.stringify(drives ?? []), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (u.includes("/photos/status")) {
-        return new Response(JSON.stringify(status), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (u.includes("/photos/places")) {
-        return new Response(JSON.stringify(places), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (u.includes("/members") || u.includes("/invites")) {
-        return new Response("[]", {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (u.includes("/photos/albums")) {
-        if (albumsHold) await albumsHold;
-        return new Response(JSON.stringify(albums), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (u.includes("/photos")) {
-        if (photosHold) await photosHold;
-        const items =
-          photosItems !== undefined
-            ? photosItems
-            : [
-                {
-                  drive_id: "a",
-                  path: "one.jpg",
-                  name: "one.jpg",
-                  taken_at: 1_700_000_000,
-                  thumb: "/t1",
-                  kind: "image",
-                },
-                {
-                  drive_id: "b",
-                  path: "two.jpg",
-                  name: "two.jpg",
-                  taken_at: 1_700_000_100,
-                  thumb: "/t2",
-                  kind: "image",
-                },
-              ];
-        return new Response(
-          JSON.stringify({
-            items: items || [],
-            next_offset: (items || []).length,
-            has_more: false,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
-      }
-      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
-    }),
-  );
+  const fetchMock = vi.fn(async (url, _init) => {
+    const u = String(url);
+    if (u.includes("/auth/me") || u.endsWith("/auth/status")) {
+      return new Response(
+        JSON.stringify({
+          id: "1",
+          username: role === "admin" ? "max" : "jamie",
+          role,
+          has_admin: true,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (u.includes("/setup")) {
+      return new Response(
+        JSON.stringify({ name: "Luna", setup_completed: true }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (u.endsWith("/drives")) {
+      return new Response(JSON.stringify(drives ?? []), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (u.includes("/photos/status")) {
+      return new Response(JSON.stringify(status), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (u.includes("/photos/places")) {
+      return new Response(JSON.stringify(places), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (u.includes("/members") || u.includes("/invites")) {
+      return new Response("[]", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (u.includes("/photos/albums")) {
+      if (albumsHold) await albumsHold;
+      return new Response(JSON.stringify(albums), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (u.includes("/photos/favorites")) {
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (u.includes("/photos")) {
+      if (photosHold) await photosHold;
+      const items =
+        photosItems !== undefined
+          ? photosItems
+          : [
+              {
+                drive_id: "a",
+                path: "one.jpg",
+                name: "one.jpg",
+                taken_at: 1_700_000_000,
+                thumb: "/t1",
+                kind: "image",
+              },
+              {
+                drive_id: "b",
+                path: "two.jpg",
+                name: "two.jpg",
+                taken_at: 1_700_000_100,
+                thumb: "/t2",
+                kind: "image",
+              },
+            ];
+      return new Response(
+        JSON.stringify({
+          items: items || [],
+          next_offset: (items || []).length,
+          has_more: false,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
 }
 
-function renderPhotos({ withShortcuts = false, client: providedClient = null } = {}) {
+function renderPhotos({
+  withShortcuts = false,
+  withToaster = false,
+  client: providedClient = null,
+} = {}) {
   const client =
     providedClient || new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <ToastProvider>
+    {withToaster && <Toaster />}
     <QueryClientProvider client={client}>
       <FileOpsProvider>
       <MemoryRouter>
@@ -613,7 +624,7 @@ describe("PhotosPage", () => {
     // already appears from photoQuery.isLoading — wait for progress text.
     expect(await screen.findByText(/Found 4 photos on Family/i)).toBeInTheDocument();
     expect(screen.queryByText(/Previews stay on your drive/i)).not.toBeInTheDocument();
-    const card = screen.getByText(/Looking through your drives/i).closest("[data-slot=card-clip]");
+    const card = screen.getByText(/Looking through your drives/i).closest("[data-slot=card]");
     expect(card?.className).not.toMatch(/m-late/);
   });
 
@@ -641,7 +652,7 @@ describe("PhotosPage", () => {
     expect(await screen.findByText(/No places yet/i)).toBeInTheDocument();
     const empty = document.querySelector("[data-slot=empty-state]");
     expect(empty).toBeTruthy();
-    const clip = empty?.closest("[data-slot=card-clip]") || empty?.closest("[data-slot=card]");
+    const clip = empty?.closest("[data-slot=card-clip]") ?? empty;
     // The empty state arrives after the places request, so it takes the shared
     // late-content fade, never a per-cell cascade.
     expect(clip?.className).toMatch(/\bm-late\b/);
@@ -998,6 +1009,164 @@ describe("PhotosPage", () => {
     expect(fetchMock.mock.calls.every(([url]) => !/favorites=1(?:&|$)/.test(String(url)))).toBe(
       true,
     );
+  });
+
+  it("adds selected photos to Favorites from the selection bar", async () => {
+    const fetchMock = stubPhotosFetch();
+    renderPhotos({ withToaster: true });
+    fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
+    fireEvent.contextMenu(screen.getByLabelText("two.jpg"));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Favorite" }));
+
+    await waitFor(() => {
+      const puts = fetchMock.mock.calls.filter(
+        ([url, init]) =>
+          String(url).includes("/photos/favorites") && init?.method === "PUT",
+      );
+      expect(puts).toHaveLength(2);
+      expect(puts.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+        { drive_id: "a", path: "one.jpg" },
+        { drive_id: "b", path: "two.jpg" },
+      ]);
+    });
+    expect(await screen.findByText("Added 2 photos to Favorites.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("toolbar", { name: "Actions for selected photos" }),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("unfavorites all selected photos when every one is already a favorite", async () => {
+    const fetchMock = stubPhotosFetch({
+      photosItems: [
+        {
+          drive_id: "a",
+          path: "fav-one.jpg",
+          name: "fav-one.jpg",
+          taken_at: 1_700_000_000,
+          thumb: "/t1",
+          kind: "image",
+          favorited: true,
+        },
+        {
+          drive_id: "b",
+          path: "fav-two.jpg",
+          name: "fav-two.jpg",
+          taken_at: 1_700_000_100,
+          thumb: "/t2",
+          kind: "image",
+          favorited: true,
+        },
+      ],
+    });
+    renderPhotos({ withToaster: true });
+    fireEvent.contextMenu(await screen.findByLabelText("fav-one.jpg, favorite"));
+    fireEvent.contextMenu(screen.getByLabelText("fav-two.jpg, favorite"));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Unfavorite" }));
+
+    await waitFor(() => {
+      const deletes = fetchMock.mock.calls.filter(
+        ([url, init]) =>
+          String(url).includes("/photos/favorites") && init?.method === "DELETE",
+      );
+      expect(deletes).toHaveLength(2);
+      expect(deletes.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+        { drive_id: "a", path: "fav-one.jpg" },
+        { drive_id: "b", path: "fav-two.jpg" },
+      ]);
+    });
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) =>
+          String(url).includes("/photos/favorites") && init?.method === "PUT",
+      ),
+    ).toBe(false);
+    expect(await screen.findByText("Removed 2 photos from Favorites.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("toolbar", { name: "Actions for selected photos" }),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("shows a singular toast when unfavoriting one photo", async () => {
+    const fetchMock = stubPhotosFetch({
+      photosItems: [
+        {
+          drive_id: "a",
+          path: "fav.jpg",
+          name: "fav.jpg",
+          taken_at: 1_700_000_000,
+          thumb: "/tf",
+          kind: "image",
+          favorited: true,
+        },
+      ],
+    });
+    renderPhotos({ withToaster: true });
+    fireEvent.contextMenu(await screen.findByLabelText("fav.jpg, favorite"));
+    fireEvent.click(await screen.findByRole("button", { name: "Unfavorite" }));
+    expect(await screen.findByText("Removed from Favorites.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(
+          ([url, init]) =>
+            String(url).includes("/photos/favorites") && init?.method === "DELETE",
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it("only favorites the missing photos in a mixed selection", async () => {
+    const fetchMock = stubPhotosFetch({
+      photosItems: [
+        {
+          drive_id: "a",
+          path: "fav.jpg",
+          name: "fav.jpg",
+          taken_at: 1_700_000_000,
+          thumb: "/tf",
+          kind: "image",
+          favorited: true,
+        },
+        {
+          drive_id: "b",
+          path: "plain.jpg",
+          name: "plain.jpg",
+          taken_at: 1_700_000_100,
+          thumb: "/tp",
+          kind: "image",
+          favorited: false,
+        },
+      ],
+    });
+    renderPhotos({ withToaster: true });
+    fireEvent.contextMenu(await screen.findByLabelText("fav.jpg, favorite"));
+    fireEvent.contextMenu(screen.getByLabelText("plain.jpg"));
+
+    expect(screen.queryByRole("button", { name: "Unfavorite" })).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Favorite" }));
+
+    await waitFor(() => {
+      const puts = fetchMock.mock.calls.filter(
+        ([url, init]) =>
+          String(url).includes("/photos/favorites") && init?.method === "PUT",
+      );
+      expect(puts).toHaveLength(1);
+      expect(JSON.parse(String(puts[0][1].body))).toEqual({
+        drive_id: "b",
+        path: "plain.jpg",
+      });
+    });
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) =>
+          String(url).includes("/photos/favorites") && init?.method === "DELETE",
+      ),
+    ).toBe(false);
   });
 
   it("explains an empty Favorites list", async () => {

@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import PropTypes from "prop-types";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, TriangleAlert } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Crop, TriangleAlert } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { EDGES, nudgeBbox, parseAreaFields, toDraft } from "../../lib/mapAreaFields.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /** @typedef {import("../../lib/mapAreaFields.js").Bbox} Bbox */
 
@@ -60,8 +62,10 @@ export default function MapAreaFields({ value = null, onChange, idPrefix = "map-
       <p>Latitude runs north (+) to south (−). Longitude runs east (+) to west (−).</p>
       <div className="grid grid-cols-2 gap-3">
         {EDGES.map((edge) => (
-          <label key={edge.key} className="block" htmlFor={`${idPrefix}-${edge.key}`}>
-            <span className="block translate-x-5">{edge.label}</span>
+          <div key={edge.key}>
+            <FieldLabel htmlFor={`${idPrefix}-${edge.key}`} surface="primary">
+              {edge.label}
+            </FieldLabel>
             <input
               id={`${idPrefix}-${edge.key}`}
               type="number"
@@ -78,9 +82,9 @@ export default function MapAreaFields({ value = null, onChange, idPrefix = "map-
                 }
               }}
               aria-invalid={error ? true : undefined}
-              className="mt-1 w-full rounded-large-element surface-primary border-2 border-secondary/30 px-3 py-2 text-sm font-mono focus:border-accent focus:outline-none no-focus-outline"
+              className="w-full rounded-large-element surface-primary border-2 border-secondary/30 px-5 py-2 text-sm font-mono focus:border-accent focus:outline-none no-focus-outline"
             />
-          </label>
+          </div>
         ))}
       </div>
       {error ? (
@@ -91,6 +95,7 @@ export default function MapAreaFields({ value = null, onChange, idPrefix = "map-
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Button type="button" size="sm" variant="secondary" surface="primary" onClick={apply}>
+          <Crop size={ICON_SIZE.sm} aria-hidden="true" />
           Set area
         </Button>
         {value ? (

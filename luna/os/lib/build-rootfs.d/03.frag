@@ -57,7 +57,23 @@ for _esp in $(blkid -t PARTLABEL=LUNAESP -o device 2>/dev/null); do
     [ -n "$_root_disk" ] || continue
     [ "$(lsblk -ndo PKNAME "$_esp" 2>/dev/null)" = "$_root_disk" ] || continue
     _m="$(mktemp -d /tmp/luna-esp.XXXXXX 2>/dev/null)" || continue
-    if timeout 2 mount -o rw "$_esp" "$_m" 2>/dev/null; then
+    # A cut-power update can leave the FAT dirty, and the kernel then refuses
+    # the write mount that confirms the boot. Repair it once and retry, still
+    # bounded so a broken ESP never holds the boot forever.
+    _mounted=0
+    _try=0
+    while [ "$_try" -lt 3 ]; do
+        if timeout 5 mount -o rw "$_esp" "$_m" 2>/dev/null; then
+            _mounted=1
+            break
+        fi
+        if [ "$_try" -eq 0 ] && command -v fsck.fat >/dev/null 2>&1; then
+            fsck.fat -a "$_esp" >/dev/null 2>&1 || true
+        fi
+        _try=$((_try + 1))
+        sleep 1
+    done
+    if [ "$_mounted" = 1 ]; then
         if [ "$(grub-editenv "$_m/grub/grubenv" list 2>/dev/null | sed -n 's/^luna_boot_ok=//p')" = 0 ]; then
             _pending=1
         fi
@@ -71,7 +87,13 @@ for _esp in $(blkid -t PARTLABEL=LUNAESP -o device 2>/dev/null); do
             fi
             grub-editenv "$_m/grub/grubenv" set luna_tries=3 2>/dev/null || true
         fi
+        # The marker below tells lunad the boot is confirmed; the GRUB write
+        # must reach the card first, or a power cut would arm a rollback the
+        # box never actually confirmed.
+        sync
         umount "$_m" 2>/dev/null || true
+    else
+        logger -t luna-boot-ok "Could not open the boot partition to confirm this boot." 2>/dev/null || true
     fi
     rmdir "$_m" 2>/dev/null || true
     break
@@ -101,7 +123,10 @@ start() {
     eend $?
 }
 depend() {
-    need luna
+    # `after`, not `need`: the script's own health wait decides whether the
+    # daemon is usable, and it must still run (and reboot to the previous
+    # system) when lunad refuses to start at all.
+    after luna
     keyword -timeout -noparallel
 }
 INIT

@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { AnimatePresence, motion as Motion, useIsPresent, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion as Motion, useIsPresent } from "motion/react";
 import { M3_SPRING_CURVE, M3_TIME } from "@libreloom/ui/motion/index.js";
+import { useMotionInstant } from "@libreloom/ui/hooks/useMotionPreference.js";
+import "../../lib/motionRuntime.js";
 
 // Pages move like a carousel, the way their selector reads: going to a page
 // further along pushes the old one out to the left and the new one follows in
 // from the right.
 //
-// The page uses the switch spring: the exact curve and 240ms the segmented
-// indicator and the switch thumb use, so the page and the control that moved
-// it travel and land with one physics. The pages stay opaque and simply push
+// The page uses the switch spring: the exact curve and 350ms the segmented
+// indicator and the switch thumb use (Expressive fast spatial), so the page
+// and the control that moved it travel and land with one physics. The pages
+// stay opaque and simply push
 // each other: a fade on top of a full-width move only muddies the edge.
 //
 // `transform` itself is animated, not Motion's `x` shorthand: Motion hands a
@@ -92,7 +95,7 @@ export default function SlidePages({
   onPageChange,
   onSettled,
 }) {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useMotionInstant();
   const [shown, setShown] = useState({ key: pageKey, position, dir: 1, revision: 0 });
   if (shown.key !== pageKey) {
     setShown({ key: pageKey, position, dir: slideDirection(shown.position, position), revision: shown.revision + 1 });

@@ -11,6 +11,8 @@ import { cn } from "@libreloom/ui/lib/utils.js";
 import { apiErrorMessage } from "../../../../lib/api.js";
 import { useSyncNow } from "../queries.js";
 import InsetRow from "../InsetRow.jsx";
+import { RefreshCw } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 // The pill's shell says "Every", so each label finishes that sentence.
 const SCHEDULE_OPTIONS = [
@@ -28,6 +30,7 @@ const SCHEDULE_OPTIONS = [
  *     file: { driveId: string, path: string },
  *     canWrite: boolean,
  *     mode: "wizard" | "settings",
+ *     needsSignIn?: boolean,
  *     onValid?: (ok: boolean) => void,
  *   },
  * }} props
@@ -116,8 +119,11 @@ export default function ScheduleStep({ value, onChange, ctx }) {
                   size="sm"
                   surface="primary"
                   loading={sync.isPending}
+                  disabled={Boolean(ctx.needsSignIn)}
+                  tooltip={ctx.needsSignIn ? "Sign in again to sync" : undefined}
                   onClick={() => sync.mutate()}
                 >
+                  <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                   Sync
                 </Button>
               )}
@@ -144,6 +150,7 @@ ScheduleStep.propTypes = {
     file: PropTypes.shape({ driveId: PropTypes.string, path: PropTypes.string }).isRequired,
     canWrite: PropTypes.bool,
     mode: PropTypes.oneOf(["wizard", "settings"]),
+    needsSignIn: PropTypes.bool,
     onValid: PropTypes.func,
   }).isRequired,
 };

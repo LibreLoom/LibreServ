@@ -4,7 +4,7 @@
 // that sender; the frame's Save removes them and frees the space.
 import { useState } from "react";
 import PropTypes from "prop-types";
-import { Link as LinkIcon, Newspaper, Trash2 } from "lucide-react";
+import { Link as LinkIcon, Newspaper, RefreshCw, Trash2 } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
@@ -251,6 +251,7 @@ export default function SubscriptionsView({ file, canWrite = false, goTo }) {
               {apiErrorMessage(query.error, "Couldn't load the subscriptions.")}
             </p>
             <Button variant="outline" size="sm" surface="primary" onClick={() => query.refetch()}>
+              <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
               Retry
             </Button>
           </div>

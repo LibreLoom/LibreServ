@@ -1,5 +1,6 @@
 import PropTypes from "prop-types";
 import { motion as Motion } from "motion/react";
+import { FORM_PROGRESS } from "./formMotion.js";
 
 /**
  * Presentational summaries for the question kinds `summarizeAnswers` returns
@@ -20,6 +21,41 @@ function plural(n, one, many) {
 }
 
 /**
+ * One horizontal share bar: a label, a bar sized by share, and the count with
+ * its percentage. Shared by the choice bars (FormResponses) and the rating
+ * distribution so both move on the same progress timing.
+ *
+ * @param {{ label: string, count: number, share: number, title?: string }} props
+ */
+export function SummaryBarRow({ label, count, share, title }) {
+  return (
+    <div className="flex items-center gap-2 text-sm">
+      <span className="w-32 shrink-0 truncate text-primary" title={title}>{label}</span>
+      {/* scaleX, not width: a width animation re-lays out the card on every
+          frame of the grow. */}
+      <div className="h-2 min-w-0 flex-1 overflow-hidden rounded-pill bg-primary/10 p-px">
+        <Motion.div
+          className="h-full w-full origin-left rounded-pill surface-primary"
+          initial={{ scaleX: 0 }}
+          animate={{ scaleX: share }}
+          transition={FORM_PROGRESS}
+        />
+      </div>
+      <span className="w-20 shrink-0 text-right font-mono text-xs font-normal text-primary">
+        {formatCount(count)} · {Math.round(share * 100)}%
+      </span>
+    </div>
+  );
+}
+
+SummaryBarRow.propTypes = {
+  label: PropTypes.string.isRequired,
+  count: PropTypes.number.isRequired,
+  share: PropTypes.number.isRequired,
+  title: PropTypes.string,
+};
+
+/**
  * Average as a large number, then one bar per value.
  * @param {{ summary: { average: number | null, answered: number, distribution: Array<{ value: number, count: number }> } }} props
  */
@@ -38,22 +74,12 @@ export function RatingSummary({ summary }) {
         {rows.map(({ value, count }) => {
           const share = answered ? count / answered : 0;
           return (
-            <div key={value} className="flex items-center gap-2 text-sm">
-              <span className="w-32 shrink-0 truncate text-primary">{String(value)}</span>
-              {/* scaleX, not width: a width animation re-lays out the row on
-                  every frame of the 300ms grow. */}
-              <div className="h-2 min-w-0 flex-1 overflow-hidden rounded-pill bg-primary/10 p-px">
-                <Motion.div
-                  className="h-full w-full origin-left rounded-pill surface-primary"
-                  initial={{ scaleX: 0 }}
-                  animate={{ scaleX: share }}
-                  transition={{ duration: 0.3, ease: [0.2, 0, 0, 1] }}
-                />
-              </div>
-              <span className="w-20 shrink-0 text-right font-mono text-xs font-normal text-primary">
-                {formatCount(count)} · {Math.round(share * 100)}%
-              </span>
-            </div>
+            <SummaryBarRow
+              key={value}
+              label={String(value)}
+              count={count}
+              share={share}
+            />
           );
         })}
       </div>

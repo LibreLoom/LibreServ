@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Image as ImageIcon } from "lucide-react";
+import { EyeOff, Image as ImageIcon } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
@@ -133,6 +133,7 @@ export default function MessageBody({ html, text }) {
               surface="primary"
               onClick={() => setLoadedFor(null)}
             >
+              <EyeOff size={ICON_SIZE.sm} aria-hidden="true" />
               Hide images
             </Button>
           ) : (

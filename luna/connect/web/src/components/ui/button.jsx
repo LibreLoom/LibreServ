@@ -4,7 +4,7 @@ import { Loader2 } from "lucide-react";
 import { cn } from "../../lib/utils.js";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap font-mono transition-all active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+  "m-state m-press inline-flex items-center justify-center gap-2 whitespace-nowrap font-mono active:scale-95 disabled:opacity-50 disabled:pointer-events-none",
   {
     variants: {
       variant: {
@@ -33,21 +33,33 @@ const buttonVariants = cva(
 /** @param {any} props */
 export function Button({ className = "", variant, size, asChild = false, loading = false, disabled = false, children, ...props }) {
   const Comp = asChild ? Slot : "button";
-  // Icon buttons have no room for the word "Loading...", so they spin the
-  // icon's slot instead and keep their aria-label as the name.
-  const iconOnly = size === "icon" || size === "icon-sm";
+  // Keep the label width and overlay the spinner while loading, so the button
+  // does not jump when its state changes.
+  const classes = cn(buttonVariants({ variant, size, className }), !asChild && loading && "relative");
+
+  if (asChild) {
+    return (
+      <Comp className={classes} disabled={loading || disabled} aria-busy={loading || undefined} {...props}>
+        {loading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : children}
+      </Comp>
+    );
+  }
+
   return (
     <Comp
-      className={cn(buttonVariants({ variant, size, className }))}
+      className={classes}
       disabled={loading || disabled}
       aria-busy={loading || undefined}
       {...props}
     >
+      <span className={cn("inline-flex items-center justify-center gap-2", loading && "opacity-0")}>
+        {children}
+      </span>
       {loading ? (
-        iconOnly ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : "Loading..."
-      ) : (
-        children
-      )}
+        <span className="pointer-events-none absolute inset-0 flex items-center justify-center" aria-hidden="true">
+          <Loader2 className="h-4 w-4 animate-spin" />
+        </span>
+      ) : null}
     </Comp>
   );
 }

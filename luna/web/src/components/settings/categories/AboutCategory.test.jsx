@@ -51,6 +51,19 @@ function stubFetch(sourceBody) {
         headers: { "Content-Type": "application/json" },
       });
     }
+    if (path.startsWith("/api/v1/network/addresses")) {
+      return new Response(
+        JSON.stringify({
+          remote: null,
+          local: [
+            { host: "luna.local", url: "http://luna.local" },
+            { host: "192.168.1.20", url: "http://192.168.1.20" },
+          ],
+          lan_blocked: false,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
     if (path.startsWith("/api/v1/network/status")) {
       return new Response(
         JSON.stringify({

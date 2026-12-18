@@ -1,7 +1,7 @@
 import { Fragment, lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Search, X } from "lucide-react";
+import { Check, RefreshCw, Search, Trash2, X } from "lucide-react";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
@@ -35,6 +35,9 @@ import { useAuth } from "../../context/AuthContext.jsx";
 import { useFileOps } from "../../context/FileOpsContext.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { lockBodyScroll } from "@libreloom/ui/utils/bodyScrollLock.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import { M3_EXIT, PRESENCE_SLACK_MS } from "@libreloom/ui/motion/index.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
  * Within a group, matches that aren't by name sit under a small heading
@@ -67,8 +70,8 @@ function usualTextSize() {
   return usualTextSizeSeen;
 }
 
-/** Panel exit + backdrop fade (`--m3-duration-surface-exit`), with a frame to spare. */
-const OVERLAY_EXIT_MS = 170;
+/** Dialog exit (default spatial spring) plus a frame of slack before unmount. */
+const OVERLAY_EXIT_MS = M3_EXIT.dialog + PRESENCE_SLACK_MS;
 
 const KIND_OPTIONS = [
   { value: "all", label: "All" },
@@ -109,12 +112,6 @@ function sameHit(a, b) {
     return false;
   }
   return true;
-}
-
-function prefersReducedMotion() {
-  return typeof window !== "undefined"
-    && typeof window.matchMedia === "function"
-    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 /**
@@ -371,7 +368,7 @@ export default function FileSearch({ initialRequest }) {
 
     exitTimerRef.current = setTimeout(() => {
       finishClose();
-    }, prefersReducedMotion() ? 0 : OVERLAY_EXIT_MS);
+    }, motionIsInstant() ? 0 : OVERLAY_EXIT_MS);
   }, [finishClose, present]);
 
   // Stable for the memoized result rows: typing re-renders the panel, not
@@ -683,6 +680,7 @@ export default function FileSearch({ initialRequest }) {
                   <span className="flex flex-wrap items-center justify-between gap-2">
                     {apiErrorMessage(search.error, "Luna couldn't search right now.")}
                     <Button variant="outline" surface="primary" size="sm" onClick={() => search.retry()}>
+                      <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                       Try again
                     </Button>
                   </span>
@@ -829,9 +827,11 @@ export default function FileSearch({ initialRequest }) {
                     .catch(() => {});
                 }}
               >
+                <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                 Move to trash
               </Button>
               <Button variant="outline" onClick={close}>
+                <Check size={ICON_SIZE.sm} aria-hidden="true" />
                 Keep it
               </Button>
             </div>

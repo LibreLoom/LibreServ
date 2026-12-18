@@ -6,12 +6,25 @@ import HeaderCard from "@libreloom/ui/components/cards/HeaderCard.jsx";
 describe("Card", () => {
   it("fades in quickly only when it is late content", () => {
     const { container } = render(<Card late>body</Card>);
-    expect(container.querySelector("[data-slot=card-clip]").className).toMatch(/\bm-late\b/);
+    expect(container.querySelector("[data-slot=card]").className).toMatch(/\bm-late\b/);
   });
 
-  it("puts layout className on the overflow clip and does not double-radius the fill", () => {
+  it("resizes with its content immediately by default", () => {
     const { container } = render(
       <Card className="mt-10 mb-4">body</Card>,
+    );
+    expect(container.querySelector("[data-slot=card-clip]")).toBeNull();
+    const card = container.querySelector("[data-slot=card]");
+    expect(card.className).toMatch(/mt-10/);
+    expect(card.className).toMatch(/mb-4/);
+    expect(card.className).toMatch(/rounded-large-element/);
+    expect(card.className).toMatch(/surface-secondary/);
+    expect(card.className).not.toMatch(/m-late/);
+  });
+
+  it("puts layout className on the overflow clip when height animation is opted in", () => {
+    const { container } = render(
+      <Card noHeightAnim={false} className="mt-10 mb-4">body</Card>,
     );
     const clip = container.querySelector("[data-slot=card-clip]");
     const fill = container.querySelector("[data-slot=card]");

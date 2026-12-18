@@ -22,6 +22,8 @@ import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { fmtSize, folderHref } from "../../lib/paths.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import { M3_TIME } from "@libreloom/ui/motion/index.js";
+import MapZoomControl from "./MapZoomControl.jsx";
 
 /** Same layer as other dialogs stacked over PhotoLightbox (its z-[80]). */
 const PANEL_Z_CLASS = "z-[90]";
@@ -29,7 +31,7 @@ const PANEL_Z_CLASS = "z-[90]";
  *  lays out its container and starts tile requests synchronously in a mount
  *  effect, so the map waits for the glide to finish instead of starting on its
  *  first frame. The placeholder holds the same box, so nothing jumps. */
-const MAP_MOUNT_DELAY_MS = 320;
+const MAP_MOUNT_DELAY_MS = M3_TIME.resize;
 
 function useIsDesktop() {
   const read = () =>
@@ -85,8 +87,41 @@ function SpecChip({ children }) {
 
 SpecChip.propTypes = { children: PropTypes.node.isRequired };
 
+/**
+ * Resolve Simplex Mono CSS custom properties to concrete color strings for
+ * Leaflet's canvas renderer (Canvas 2D does not parse `var(--...)` tokens).
+ */
+function readMapColors() {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return { primary: "Canvas", secondary: "CanvasText", accent: "GrayText" };
+  }
+  const style = window.getComputedStyle(document.documentElement);
+  return {
+    primary: style.getPropertyValue("--color-primary").trim() || "Canvas",
+    secondary: style.getPropertyValue("--color-secondary").trim() || "CanvasText",
+    accent: style.getPropertyValue("--color-accent").trim() || "GrayText",
+  };
+}
+
+function useMapColors() {
+  const [colors, setColors] = useState(readMapColors);
+  useEffect(() => {
+    if (typeof MutationObserver === "undefined") return undefined;
+    const sync = () => setColors(readMapColors());
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "style"],
+    });
+    return () => observer.disconnect();
+  }, []);
+  return colors;
+}
+
 /** Mini map showing where the photo was taken, with other located photos dimmed. */
 function PhotoLocationMap({ lat, lon, photos = [], onSelectPhoto }) {
+  const colors = useMapColors();
   const others = photos.filter(
     (p) =>
       Number.isFinite(p.lat) &&
@@ -98,8 +133,9 @@ function PhotoLocationMap({ lat, lon, photos = [], onSelectPhoto }) {
       <MapContainer
         center={[lat, lon]}
         zoom={13}
-        className="h-full w-full"
+        className="luna-map h-full w-full"
         scrollWheelZoom
+        zoomControl={false}
         attributionControl={false}
         // Circles on one canvas: a next-photo re-renders this map, and
         // updating 20 SVG paths per move costs a frame; canvas just redraws.
@@ -108,7 +144,10 @@ function PhotoLocationMap({ lat, lon, photos = [], onSelectPhoto }) {
         <TileLayer
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
           attribution="&copy; OpenStreetMap contributors"
+          referrerPolicy="strict-origin-when-cross-origin"
+          {.../** @type {any} */ ({ fadeAnimation: false })}
         />
+        <MapZoomControl />
         {others.slice(0, 300).map((p) => (
           <CircleMarker
             key={p.path || `${p.lat},${p.lon}`}
@@ -125,21 +164,30 @@ function PhotoLocationMap({ lat, lon, photos = [], onSelectPhoto }) {
                 : undefined
             }
             pathOptions={{
-              color: "var(--color-secondary)",
-              fillColor: "var(--color-secondary)",
-              fillOpacity: 0.45,
-              weight: 1,
+              color: colors.primary,
+              fillColor: colors.accent,
+              fillOpacity: 0.85,
+              weight: 1.5,
             }}
           />
         ))}
         <CircleMarker
           center={[lat, lon]}
-          radius={8}
+          radius={9}
           pathOptions={{
-            color: "var(--color-secondary)",
-            fillColor: "var(--color-accent)",
-            fillOpacity: 0.9,
-            weight: 2,
+            color: colors.secondary,
+            fillColor: colors.primary,
+            fillOpacity: 1,
+            weight: 1.5,
+          }}
+        />
+        <CircleMarker
+          center={[lat, lon]}
+          radius={5}
+          pathOptions={{
+            stroke: false,
+            fillColor: colors.secondary,
+            fillOpacity: 1,
           }}
         />
       </MapContainer>
@@ -154,7 +202,7 @@ PhotoLocationMap.propTypes = {
   onSelectPhoto: PropTypes.func,
 };
 
-function PhotoInfoBodyView({ photo, photos, onSelectPhoto, showMap = true }) {
+function PhotoInfoBodyView({ photo, photos, onSelectPhoto, showMap = true, showOpenFolder = true }) {
   const hasCoords = Number.isFinite(photo.lat) && Number.isFinite(photo.lon);
   const folder = (photo.path || "").split("/").slice(0, -1).join("/");
   const camera = [photo.camera_make, photo.camera_model].filter(Boolean).join(" ");
@@ -277,13 +325,17 @@ function PhotoInfoBodyView({ photo, photos, onSelectPhoto, showMap = true }) {
                 Folder
               </dt>
               <dd className="min-w-0">
-                <Link
-                  to={folderHref(photo.drive_id, folder)}
-                  className="block truncate"
-                  onClick={() => haptic("selection")}
-                >
+                {showOpenFolder ? (
+                  <Link
+                    to={folderHref(photo.drive_id, folder)}
+                    className="block truncate"
+                    onClick={() => haptic("selection")}
+                  >
+                    <InlinePill className="truncate">{folder || "/"}</InlinePill>
+                  </Link>
+                ) : (
                   <InlinePill className="truncate">{folder || "/"}</InlinePill>
-                </Link>
+                )}
               </dd>
             </>
           )}
@@ -298,6 +350,7 @@ PhotoInfoBodyView.propTypes = {
   photos: PropTypes.arrayOf(PropTypes.object),
   onSelectPhoto: PropTypes.func,
   showMap: PropTypes.bool,
+  showOpenFolder: PropTypes.bool,
 };
 
 /** Memoized body: with the panel closed, PhotoInfoPanel hands it the last photo
@@ -315,9 +368,10 @@ const PhotoInfoBody = memo(PhotoInfoBodyView);
  *   onClose: () => void,
  *   photos?: object[],
  *   onSelectPhoto?: (photo: object) => void,
+ *   showOpenFolder?: boolean,
  * }} props
  */
-export default function PhotoInfoPanel({ photo, open, onClose, photos, onSelectPhoto }) {
+export default function PhotoInfoPanel({ photo, open, onClose, photos, onSelectPhoto, showOpenFolder = true }) {
   const isDesktop = useIsDesktop();
   // The map is the expensive part of this panel. Mount it after the width
   // glide (never on the glide's first frame) and keep it mounted afterwards:
@@ -343,7 +397,12 @@ export default function PhotoInfoPanel({ photo, open, onClose, photos, onSelectP
         size="md"
         overlayClassName={PANEL_Z_CLASS}
       >
-        <PhotoInfoBody photo={photo} photos={photos} onSelectPhoto={onSelectPhoto} />
+        <PhotoInfoBody
+          photo={photo}
+          photos={photos}
+          onSelectPhoto={onSelectPhoto}
+          showOpenFolder={showOpenFolder}
+        />
       </ModalCard>
     );
   }
@@ -402,6 +461,7 @@ export default function PhotoInfoPanel({ photo, open, onClose, photos, onSelectP
           photos={shownPhotos}
           onSelectPhoto={onSelectPhoto}
           showMap={mapReady}
+          showOpenFolder={showOpenFolder}
         />
         </div>
       </div>
@@ -415,4 +475,5 @@ PhotoInfoPanel.propTypes = {
   onClose: PropTypes.func.isRequired,
   photos: PropTypes.arrayOf(PropTypes.object),
   onSelectPhoto: PropTypes.func,
+  showOpenFolder: PropTypes.bool,
 };

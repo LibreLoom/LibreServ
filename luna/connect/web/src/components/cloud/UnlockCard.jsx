@@ -3,6 +3,8 @@ import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import { Button } from "../ui/button.jsx";
 import { Lock } from "lucide-react";
 import { Label } from "../ui/label.jsx";
+import { ProgressBar } from "../ui/progress.jsx";
+import { Textarea } from "../ui/textarea.jsx";
 import { InlineError } from "../ui/inline-error.jsx";
 import { CONNECT_HOST, PHISHING_LINE } from "../../lib/connectHost.js";
 
@@ -32,24 +34,24 @@ export function UnlockCard({ title = "Your backups are locked", description, onU
   const [phishingBefore, phishingAfter] = PHISHING_LINE.split(CONNECT_HOST);
 
   return (
-    <div data-testid={testId} className="rounded-large-element bg-secondary text-secondary-foreground p-5 space-y-4">
+    <div data-testid={testId} className="space-y-4 rounded-large-element bg-secondary p-5 text-secondary-foreground">
       <div className="flex items-start gap-3">
         <span className="flex size-10 shrink-0 items-center justify-center rounded-pill bg-card" aria-hidden="true">
           <Lock className="size-4" />
         </span>
         <div className="space-y-1">
           <h4 className="font-mono text-lg">{title}</h4>
-          <p className="text-sm text-muted-foreground leading-relaxed">
+          <p className="text-sm leading-relaxed text-muted-foreground">
             {description || "Your backups are encrypted on Luna. One recovery phrase opens every backup you can access."}
           </p>
-          <p className="text-sm text-muted-foreground leading-relaxed">
+          <p className="text-sm leading-relaxed text-muted-foreground">
             The phrase stays in this browser. It is never sent to Luna Connect.
           </p>
         </div>
       </div>
       <div className="space-y-2">
         <Label htmlFor={fieldId}>Recovery phrase</Label>
-        <textarea
+        <Textarea
           id={fieldId}
           rows={3}
           value={words}
@@ -58,14 +60,16 @@ export function UnlockCard({ title = "Your backups are locked", description, onU
           autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}
-          className="flex w-full resize-none rounded-large-element border border-transparent bg-card px-4 py-3 text-sm text-foreground outline-none transition-colors focus-visible:border-ring"
+          className="border-transparent bg-card text-foreground"
+          disabled={busy}
         />
       </div>
-      <p className="text-sm text-muted-foreground leading-relaxed">
+      <p className="text-sm leading-relaxed text-muted-foreground">
         {phishingBefore}
         <InlinePill>{CONNECT_HOST}</InlinePill>
         {phishingAfter}
       </p>
+      {busy ? <ProgressBar label="Unlocking backups" /> : null}
       {error ? <InlineError>{error}</InlineError> : null}
       <Button variant="default" loading={busy} disabled={!words.trim()} onClick={submit}>
         Unlock backups

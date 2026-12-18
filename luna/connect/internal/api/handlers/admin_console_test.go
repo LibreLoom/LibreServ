@@ -116,6 +116,25 @@ VALUES ('acct_search', 'tester@example.com', 'x', 1, ?)`, now)
 		t.Fatalf("expected to find id1 for the hint search, got %v", searchRes)
 	}
 
+	// Test 2b: Search by the hidden order reference ("order-beta").
+	rec = httptest.NewRecorder()
+	h.DeviceTokens(rec, httptest.NewRequest(http.MethodGet, "/admin/device-tokens?q=order-beta", nil))
+	var refRes map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &refRes)
+	refList := refRes["tokens"].([]any)
+	if len(refList) != 1 || refList[0].(map[string]any)["id"] != id2 {
+		t.Fatalf("expected to find id2 for the order reference search, got %v", refRes)
+	}
+
+	// Test 2c: Search by kind ("official").
+	rec = httptest.NewRecorder()
+	h.DeviceTokens(rec, httptest.NewRequest(http.MethodGet, "/admin/device-tokens?q=official", nil))
+	var kindRes map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &kindRes)
+	if kindList := kindRes["tokens"].([]any); len(kindList) != 5 {
+		t.Fatalf("expected 5 official identities, got %d", len(kindList))
+	}
+
 	// Test 3: Search by subdomain ("myluna")
 	rec = httptest.NewRecorder()
 	h.DeviceTokens(rec, httptest.NewRequest(http.MethodGet, "/admin/device-tokens?q=myluna", nil))

@@ -4,8 +4,12 @@ import userEvent from "@testing-library/user-event";
 import PhraseReplaceFlow from "./PhraseReplaceFlow.jsx";
 import { entropyToPhrase, newEntropy } from "@libreloom/ui/lib/cloud/backupCrypto.js";
 
-const MAY_HAVE_IT =
-  "Your old phrase stops working right away. Luna then moves your cloud backups to the new phrase in the background, which can take days. Until it finishes, someone who already used your old phrase could still open files that haven't changed.";
+const MAY_HAVE_IT_FACTS = [
+  "New files stop opening with the old phrase.",
+  "Backups move to the new phrase over the next few days.",
+  "Unchanged files still open with the old phrase.",
+  "Connect also needs your sign-in or a share link.",
+];
 
 function setup(props = {}) {
   const onProve = props.onProve || vi.fn(async () => true);
@@ -63,16 +67,16 @@ describe("PhraseReplaceFlow, change", () => {
     expect(screen.getByText("Someone may have it", { selector: "button *, button" })).toBeInTheDocument();
   });
 
-  it("shows the 'may have it' text and the Connect note, with no interim private-history lines", async () => {
+  it("shows the 'may have it' facts and the Connect line, with no private-history lines", async () => {
     const user = userEvent.setup();
     setup();
     await pasteOldPhrase(user);
     await screen.findByText("Could someone else have your phrase?");
-    expect(screen.getByText(MAY_HAVE_IT)).toBeInTheDocument();
-    expect(screen.getByText(/old phrase alone does not open backups on Connect/)).toBeInTheDocument();
-    expect(screen.queryByText(/stay with your old phrase for 30 days/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/back up again from the start/)).not.toBeInTheDocument();
-    expect(screen.queryByText("Older versions of your private items can't be kept.")).not.toBeInTheDocument();
+    for (const fact of MAY_HAVE_IT_FACTS) {
+      expect(screen.getByText(fact)).toBeInTheDocument();
+    }
+    expect(screen.getByText("Your new phrase takes over.")).toBeInTheDocument();
+    expect(screen.getByText("Nothing uploads again.")).toBeInTheDocument();
     expect(screen.queryByText(/private items/)).not.toBeInTheDocument();
   });
 
@@ -135,7 +139,7 @@ describe("PhraseReplaceFlow, change", () => {
     await user.click(await screen.findByRole("button", { name: /No, it's only mine/ }));
     await user.click(screen.getByRole("button", { name: "I wrote it down" }));
     await user.click(screen.getByRole("button", { name: "Save recovery phrase" }));
-    expect(await screen.findByText(/doesn't match. Check what you wrote down./)).toBeInTheDocument();
+    expect(await screen.findByText(/don't match. Check what you wrote down./)).toBeInTheDocument();
     expect(onSave).not.toHaveBeenCalled();
   });
 
@@ -256,14 +260,17 @@ describe("PhraseReplaceFlow, lost", () => {
     expect(onProve).not.toHaveBeenCalled();
   });
 
-  it("asks the question with lost wording and the lost private lines", async () => {
+  it("asks the question with lost wording and the lost private facts", async () => {
     const user = userEvent.setup();
     lost();
     await toQuestion(user);
     expect(screen.getByRole("button", { name: /No, it's just lost/ })).toBeInTheDocument();
-    expect(screen.getByText(/Luna keeps your older private items for 30 days/)).toBeInTheDocument();
-    expect(screen.getByText("Luna removes your older private items at its next cloud backup, usually within 6 hours.")).toBeInTheDocument();
-    expect(screen.getByText(MAY_HAVE_IT)).toBeInTheDocument();
+    expect(screen.getByText("Shared backups stay open.")).toBeInTheDocument();
+    expect(screen.getByText("Older private items kept 30 days, then removed.")).toBeInTheDocument();
+    expect(screen.getByText("Older private items removed at the next cloud backup.")).toBeInTheDocument();
+    for (const fact of MAY_HAVE_IT_FACTS) {
+      expect(screen.getByText(fact)).toBeInTheDocument();
+    }
   });
 
   it.each(["No, it's just lost", "Someone may have it"])("never offers the delete step in the lost flow (%s)", async (label) => {

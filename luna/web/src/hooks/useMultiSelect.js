@@ -14,9 +14,10 @@ export function photoSelectionKey(item) {
 /**
  * Multi-select for photo grids: toggle, range (shift), select-all-in-view, clear.
  *
+ * @template T
  * @param {{
- *   items?: object[],
- *   keyOf?: (item: object) => string,
+ *   items?: T[],
+ *   keyOf?: (item: T) => string,
  * }} [opts]
  */
 export default function useMultiSelect({ items = [], keyOf = photoSelectionKey } = {}) {

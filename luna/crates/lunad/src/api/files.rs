@@ -1608,7 +1608,29 @@ fn photos_folder_root(
     Ok(std::path::PathBuf::from(drive.mount_point))
 }
 
-/// Whether this folder, or one above it, is kept out of the Photos gallery.
+/// The folder's own Photos-only marker (`.nomedia`) and all-index marker
+/// (`.noindex`), and whether a folder above carries either one.
+struct FolderExclusions {
+    photos_excluded: bool,
+    photos_inherited: bool,
+    all_excluded: bool,
+    all_inherited: bool,
+}
+
+fn folder_exclusions(root: &std::path::Path, rel: &str) -> FolderExclusions {
+    let own = root.join(crate::private::disk_rel(root, rel));
+    FolderExclusions {
+        photos_excluded: crate::photos::folder_photos_excluded(&own),
+        photos_inherited: crate::photos::rel_dir_excluded(root, parent_of(rel)),
+        all_excluded: crate::photos::folder_index_excluded(&own),
+        all_inherited: crate::photos::rel_dir_index_excluded(root, parent_of(rel)),
+    }
+}
+
+/// Whether this folder, or one above it, is kept out of the Photos gallery
+/// and/or out of every index. `excluded` and `inherited` keep their original
+/// Photos meaning; the per-marker fields let the Properties sheet show both
+/// switches truthfully.
 async fn photos_excluded_get(
     State(state): State<AppState>,
     Extension(user): Extension<crate::auth::CurrentUser>,
@@ -1619,13 +1641,16 @@ async fn photos_excluded_get(
         let rel = request_path(&query.path.unwrap_or_default())?;
         check_inspect(&state, &user, &id, &rel)?;
         let root = photos_folder_root(&state, &id, &rel)?;
-        let (dir, inherited) = (
-            crate::photos::folder_excluded(&root.join(crate::private::disk_rel(&root, &rel))),
-            crate::photos::rel_dir_excluded(&root, parent_of(&rel)),
-        );
-        Ok(Json(
-            json!({ "excluded": dir, "inherited": inherited && !dir }),
-        ))
+        let ex = folder_exclusions(&root, &rel);
+        let photos = ex.photos_excluded || ex.all_excluded;
+        Ok(Json(json!({
+            "excluded": photos,
+            "inherited": ex.photos_inherited && !photos,
+            "photos_excluded": ex.photos_excluded,
+            "photos_inherited": ex.photos_inherited,
+            "all_excluded": ex.all_excluded,
+            "all_inherited": ex.all_inherited,
+        })))
     })
     .await
 }
@@ -1651,7 +1676,7 @@ async fn photos_excluded_put(
     };
     check_access(&state, &user, &id, &rel, crate::access::CAP_EDIT)?;
     let (st, did, drel, excluded) = (state.clone(), id.clone(), rel.clone(), body.excluded);
-    let _ = blocking(move || {
+    let ex = blocking(move || {
         let root = photos_folder_root(&st, &did, &drel)?;
         let change = if all_index {
             crate::photos::set_folder_index_excluded(&root, &drel, excluded)
@@ -1664,12 +1689,19 @@ async fn photos_excluded_put(
                 "Luna couldn't change this folder. Check that the drive isn't full or read-only.",
             )
         })?;
-        Ok(Json(json!({ "ok": true })))
+        Ok(folder_exclusions(&root, &drel))
     })
     .await?;
     // Mark or unmark takes effect once the gallery looks at the drive again.
     state.photos.rescan(&id);
-    Ok(Json(json!({ "ok": true, "excluded": body.excluded })))
+    Ok(Json(json!({
+        "ok": true,
+        "excluded": body.excluded,
+        "photos_excluded": ex.photos_excluded,
+        "photos_inherited": ex.photos_inherited,
+        "all_excluded": ex.all_excluded,
+        "all_inherited": ex.all_inherited,
+    })))
 }
 
 async fn mkdir_entry(

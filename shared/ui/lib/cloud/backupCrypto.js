@@ -8,7 +8,7 @@ import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
+import { bytesToHex, concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { ml_kem768 } from '@noble/post-quantum/ml-kem.js';
 import { entropyToMnemonic, mnemonicToEntropy } from '@scure/bip39';
@@ -18,6 +18,10 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 
 /** Fixed HKDF salt for deriving keys from a recovery phrase. */
 const DERIVE_SALT = utf8ToBytes('luna-backup-v1');
+/** Nonce length for AES-256-GCM, the size WebCrypto takes everywhere. */
+const GCM_NONCE_LEN = 12;
+/** Shown when the platform has no WebCrypto, which every browser on a secure page has. */
+export const NO_WEBCRYPTO = "This browser can't open cloud backups. Update it, then try again.";
 /** Prefix for the bytes a signature covers, so a signature for one purpose never passes for another. */
 const SIG_PREFIX = utf8ToBytes('luna-sig-v2\0');
 /** HKDF label that turns a 32-byte signing seed into the ML-DSA seed beside the Ed25519 key. */
@@ -274,6 +278,119 @@ export function open(secret, aad, sealed) {
 	} catch {
 		throw new Error('This sealed copy could not be opened. It was changed, or it was sealed to a different key.');
 	}
+}
+
+/**
+ * The platform's WebCrypto. Every browser has it on a secure page (HTTPS, or localhost), and it is
+ * the only way to reach AES-GCM and SHA-256 on hardware: the JavaScript ciphers this module uses
+ * for small values run at a few tens of MiB/s, while WebCrypto runs at hundreds.
+ */
+function subtleCrypto() {
+	const subtle = globalThis.crypto?.subtle;
+	if (!subtle) throw new Error(NO_WEBCRYPTO);
+	return subtle;
+}
+
+/**
+ * WebCrypto takes a view on an ArrayBuffer, while `Bytes` is typed as possibly shared. Nothing here
+ * is ever backed by shared memory, so this is a type assertion and no work at all.
+ * @param {Bytes} bytes
+ * @returns {BufferSource}
+ */
+function bufferSource(bytes) {
+	return /** @type {BufferSource} */ (/** @type {unknown} */ (bytes));
+}
+
+/**
+ * Encrypt with AES-256-GCM and a random nonce. Layout: nonce (12) | ciphertext and tag.
+ * This is the bulk cipher: a pack body or index, never a key. The key is random per pack and
+ * seals only that pack, so a random 96-bit nonce stays far inside GCM's single-key message bound.
+ * @param {Bytes} key 32 bytes
+ * @param {Bytes} aad
+ * @param {Bytes} msg
+ * @returns {Promise<Bytes>}
+ */
+export async function aesSeal(key, aad, msg) {
+	return aesSealWith(key, randomBytes(GCM_NONCE_LEN), aad, msg);
+}
+
+/**
+ * `aesSeal` with the nonce supplied by the caller. Test-only, like `sealWith`.
+ * @param {Bytes} key
+ * @param {Bytes} nonce 12 bytes
+ * @param {Bytes} aad
+ * @param {Bytes} msg
+ * @returns {Promise<Bytes>}
+ */
+export async function aesSealWith(key, nonce, aad, msg) {
+	const subtle = subtleCrypto();
+	const cryptoKey = await subtle.importKey('raw', bufferSource(key), 'AES-GCM', false, ['encrypt']);
+	const sealed = new Uint8Array(
+		await subtle.encrypt(
+			{ name: 'AES-GCM', iv: bufferSource(nonce), additionalData: bufferSource(aad) },
+			cryptoKey,
+			bufferSource(msg),
+		),
+	);
+	return cat(nonce, sealed);
+}
+
+/**
+ * Decrypt the output of `aesSeal`.
+ * @param {Bytes} key
+ * @param {Bytes} aad
+ * @param {Bytes} sealed nonce (12) | ciphertext and tag
+ * @returns {Promise<Bytes>}
+ */
+export async function aesOpen(key, aad, sealed) {
+	if (sealed.length < GCM_NONCE_LEN + TAG_LEN) {
+		throw new Error('This encrypted data is too short to be valid.');
+	}
+	const subtle = subtleCrypto();
+	const cryptoKey = await subtle.importKey('raw', bufferSource(key), 'AES-GCM', false, ['decrypt']);
+	try {
+		const plain = await subtle.decrypt(
+			{
+				name: 'AES-GCM',
+				iv: bufferSource(sealed.subarray(0, GCM_NONCE_LEN)),
+				additionalData: bufferSource(aad),
+			},
+			cryptoKey,
+			bufferSource(sealed.subarray(GCM_NONCE_LEN)),
+		);
+		return new Uint8Array(plain);
+	} catch {
+		throw new Error('This encrypted data could not be opened. It was changed, or the key is wrong.');
+	}
+}
+
+/**
+ * SHA-256 as lowercase hex, on hardware. Same bytes as `packId`, fast enough for a whole pack.
+ * @param {Bytes} bytes
+ * @returns {Promise<string>}
+ */
+export async function sha256Hex(bytes) {
+	const digest = await subtleCrypto().digest('SHA-256', bufferSource(bytes));
+	return bytesToHex(new Uint8Array(digest));
+}
+
+/**
+ * HMAC-SHA256 as lowercase hex, on hardware. Same bytes as `chunkId`, fast enough per chunk.
+ * @param {Bytes} key 32 bytes
+ * @param {Bytes} bytes
+ * @returns {Promise<string>}
+ */
+export async function hmacSha256Hex(key, bytes) {
+	const subtle = subtleCrypto();
+	const cryptoKey = await subtle.importKey(
+		'raw',
+		bufferSource(key),
+		{ name: 'HMAC', hash: 'SHA-256' },
+		false,
+		['sign'],
+	);
+	const mac = await subtle.sign('HMAC', cryptoKey, bufferSource(bytes));
+	return bytesToHex(new Uint8Array(mac));
 }
 
 /**

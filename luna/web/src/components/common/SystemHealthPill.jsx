@@ -10,6 +10,8 @@ import { SYSTEM_DISK_CHECKS, SYSTEM_DISK_HINT, pillChecks } from "../../lib/need
 import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import CheckStatusIcon from "./CheckStatusIcon.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+import { usePresence } from "@libreloom/ui/motion/usePresence.js";
+import { M3_EXIT } from "@libreloom/ui/motion/index.js";
 
 /**
  * SystemHealthPill — the dashboard header's health pill: every warning (a
@@ -20,7 +22,6 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 export default function SystemHealthPill() {
   const { data } = useSystemHealthCheck();
   const [isOpen, setIsOpen] = useState(false);
-  const [isClosing, setIsClosing] = useState(false);
   const [position, setPosition] = useState(
     /** @type {{ top: number, left: number, room: number, origin: string }} */ (
       { top: 0, left: 0, room: 0, origin: "top center" }
@@ -29,18 +30,12 @@ export default function SystemHealthPill() {
   const containerRef = useRef(null);
   const buttonRef = useRef(null);
   const portalRef = useRef(null);
-  const exitTimer = useRef(/** @type {ReturnType<typeof setTimeout>|null} */ (null));
 
   const issues = useMemo(() => pillChecks(data), [data]);
-  if (isOpen && !issues.length) {
-    setIsOpen(false);
-    setIsClosing(false);
-  }
-  const present = isOpen && issues.length > 0;
-  const resetTimer = useCallback(() => {
-    if (exitTimer.current !== null) clearTimeout(exitTimer.current);
-    exitTimer.current = null;
-  }, []);
+  if (isOpen && !issues.length) setIsOpen(false);
+  const open = isOpen && issues.length > 0;
+  const menu = usePresence(open, { exit: M3_EXIT.menu });
+  const present = menu.present;
 
   const updatePosition = useCallback(() => {
     if (buttonRef.current) {
@@ -78,20 +73,8 @@ export default function SystemHealthPill() {
   }, []);
 
   const close = useCallback(() => {
-    if (exitTimer.current !== null) return;
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-      setIsOpen(false);
-      setIsClosing(false);
-      return;
-    }
-    setIsClosing(true);
-    exitTimer.current = setTimeout(() => {
-      exitTimer.current = null;
-      setIsOpen(false);
-      setIsClosing(false);
-    }, 160);
+    setIsOpen(false);
   }, []);
-  useEffect(() => present ? resetTimer : undefined, [present, resetTimer]);
 
   useEffect(() => {
     if (!present) return;
@@ -137,12 +120,8 @@ export default function SystemHealthPill() {
 
   const handleToggle = () => {
     haptic("light");
-    if (present && !isClosing) close();
-    else {
-      resetTimer();
-      setIsOpen(true);
-      setIsClosing(false);
-    }
+    if (open) close();
+    else setIsOpen(true);
   };
 
   const count = issues.length;
@@ -172,7 +151,7 @@ export default function SystemHealthPill() {
           "no-focus-outline focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2",
           "rounded-pill",
         )}
-        aria-expanded={present && !isClosing}
+        aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={`${countText}. Click to view details.`}
       >
@@ -182,7 +161,7 @@ export default function SystemHealthPill() {
           <ChevronDown
             size={ICON_SIZE.xs}
             className="m-chevron"
-            data-open={isOpen && !isClosing ? "true" : "false"}
+            data-open={open ? "true" : "false"}
             aria-hidden="true"
           />
         </Pill>
@@ -195,8 +174,8 @@ export default function SystemHealthPill() {
             data-slot="system-health-dropdown"
             role="dialog"
             aria-label="System health problems"
-            inert={isClosing || undefined}
-            data-state={isClosing ? "closed" : "open"}
+            inert={menu.state === "closed" || undefined}
+            data-state={menu.state}
             style={/** @type {any} */ ({
               position: "absolute",
               top: position.top,

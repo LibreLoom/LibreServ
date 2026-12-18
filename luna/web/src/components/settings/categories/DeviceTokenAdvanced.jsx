@@ -1,21 +1,26 @@
 import { useEffect, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
-import { TriangleAlert } from "lucide-react";
+import { Check, Eye, RefreshCw, Save, Trash2, TriangleAlert, X } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import PropTypes from "prop-types";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import CopyButton from "@libreloom/ui/components/ui/CopyButton.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
+import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import { copyWithFeedback } from "@libreloom/ui/utils/clipboard.js";
 import { apiErrorMessage, deleteJson, getJson, postJson, putJson } from "../../../lib/api";
 import { connectState, isConnectBound } from "../../../lib/connectState.js";
+import { DEVICE_TOKEN_FOCUS } from "../../../lib/deviceTokenLink.js";
 import { formatDeviceToken, isValidDeviceToken, normalizeDeviceToken } from "../../../lib/deviceIdentity.js";
 import { useOptionalAuth } from "../../../context/AuthContext";
+import useNavigationIntent from "../../../hooks/useNavigationIntent.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
 
@@ -64,17 +69,27 @@ export default function DeviceTokenAdvanced({ className = "" }) {
   const [revealError, setRevealError] = useState(null);
   const [copied, setCopied] = useState(false);
   const revealAttempt = useRef(0);
-  const location = useLocation();
-  const focusToken = new URLSearchParams(location.search).get("focus") === "device-token";
+  const { pending, value: focusValue, consume: consumeFocusIntent, locationKey } = useNavigationIntent("focus");
+  const focusToken = pending && focusValue === DEVICE_TOKEN_FOCUS;
+  const [focusRequest, setFocusRequest] = useState(focusToken ? 1 : 0);
+  const seenFocusKey = useRef(focusToken ? locationKey : "");
+  if (focusToken && seenFocusKey.current !== locationKey) {
+    seenFocusKey.current = locationKey;
+    setFocusRequest((count) => count + 1);
+  }
   const sectionRef = useRef(/** @type {HTMLDivElement | null} */ (null));
 
   useEffect(() => {
-    if (!focusToken) return undefined;
+    if (focusToken) consumeFocusIntent();
+  }, [focusToken, consumeFocusIntent]);
+
+  useEffect(() => {
+    if (!focusRequest) return undefined;
     const frame = requestAnimationFrame(() => {
       sectionRef.current?.scrollIntoView?.({ block: "center" });
     });
     return () => cancelAnimationFrame(frame);
-  }, [focusToken]);
+  }, [focusRequest]);
 
   const status = useQuery({
     queryKey: ["connect-status"],
@@ -153,13 +168,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
   }
 
   async function copyRevealedToken() {
-    try {
-      await navigator.clipboard.writeText(revealedToken);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      /* clipboard may be blocked; the token is still on screen */
-    }
+    await copyWithFeedback(revealedToken, setCopied);
   }
 
   const tokenSet = Boolean(status.data?.device_token_set);
@@ -182,7 +191,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
         className={className}
       >
         <span data-settings-label className="sr-only" aria-hidden="true">Device token</span>
-        <CollapsibleSection key={focusToken ? "focused" : "collapsed"} title="Device token" mono pill defaultOpen={focusToken}>
+        <CollapsibleSection key={focusRequest} title="Device token" mono pill defaultOpen={focusRequest > 0}>
           {status.isPending ? (
             <p className="text-primary text-sm mb-3" role="status">
               Checking the device token…
@@ -196,11 +205,12 @@ export default function DeviceTokenAdvanced({ className = "" }) {
                 size="sm"
                 onClick={() => status.refetch()}
               >
+                <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                 Try again
               </Button>
             </PageNotice>
           ) : (
-            <>
+            <div className="m-late">
               {state === "revoked" ? (
                 <PageNotice variant="error" className="mb-3">
                   Reconnect this Luna on the{" "}
@@ -222,6 +232,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
                     <InlinePill>{tokenSet ? "Set" : "Not set"}</InlinePill>
                     {isAdmin && tokenSet ? (
                       <Button variant="outline" surface="primary" size="sm" onClick={openReveal}>
+                        <Eye size={ICON_SIZE.sm} aria-hidden="true" />
                         Show token
                       </Button>
                     ) : null}
@@ -237,6 +248,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
                           setOpen(true);
                         }}
                       >
+                        <Save size={ICON_SIZE.sm} aria-hidden="true" />
                         {tokenSet ? "Replace token" : "Set token"}
                       </Button>
                     ) : null}
@@ -251,13 +263,14 @@ export default function DeviceTokenAdvanced({ className = "" }) {
                           setRemoveOpen(true);
                         }}
                       >
+                        <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                         Remove token
                       </Button>
                     ) : null}
                   </div>
                 </PillRow>
               </div>
-            </>
+            </div>
           )}
         </CollapsibleSection>
       </div>
@@ -302,17 +315,17 @@ export default function DeviceTokenAdvanced({ className = "" }) {
               Changing the device token disconnects this Luna from Luna Connect. Your backups stay there; disconnect this Luna on the website before pairing the new token.
             </PageNotice>
           ) : null}
-          <div className="space-y-1">
-            <label className="block text-sm text-primary pl-5" htmlFor="device-token-input">
+          <div>
+            <FieldLabel htmlFor="device-token-input" surface="secondary">
               Device token
-            </label>
+            </FieldLabel>
             <input
               id="device-token-input"
               type="text"
               autoComplete="off"
               autoCapitalize="characters"
               spellCheck={false}
-              className="w-full rounded-pill surface-primary px-4 py-2 font-mono"
+              className="w-full rounded-pill surface-primary px-5 py-2 font-mono"
               value={tokenInput}
               onChange={(e) => {
                 setTokenInput(e.target.value.toUpperCase());
@@ -322,7 +335,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
               aria-invalid={tokenInvalid}
             />
             {tokenInvalid ? (
-              <InlineError>A device token has 20 letters and numbers.</InlineError>
+              <InlineError className="mt-2">A device token has 20 letters and numbers.</InlineError>
             ) : null}
           </div>
           {error ? <PageNotice variant="error">{error}</PageNotice> : null}
@@ -334,9 +347,11 @@ export default function DeviceTokenAdvanced({ className = "" }) {
               disabled={!isValidDeviceToken(tokenInput)}
               onClick={() => saveToken.mutate()}
             >
+              <Save size={ICON_SIZE.sm} aria-hidden="true" />
               Save token
             </Button>
             <Button variant="outline" onClick={() => setOpen(false)} disabled={saveToken.isPending}>
+              <X size={ICON_SIZE.sm} aria-hidden="true" />
               Cancel
             </Button>
           </div>
@@ -350,14 +365,19 @@ export default function DeviceTokenAdvanced({ className = "" }) {
             <p className="text-center">
               <InlinePill>{revealedToken}</InlinePill>
             </p>
-            <p className="text-sm text-secondary">
+            <p className="text-sm text-primary">
               Keep it private. It is proof of ownership when pairing this Luna or setting up its first Admin from another network.
             </p>
             <div className="flex gap-2">
-              <Button variant="outline" className="flex-1" onClick={copyRevealedToken}>
-                {copied ? "Copied" : "Copy token"}
-              </Button>
+              <CopyButton
+                variant="outline"
+                className="flex-1"
+                copied={copied}
+                label="Copy token"
+                onClick={copyRevealedToken}
+              />
               <Button variant="primary" className="flex-1" onClick={closeReveal}>
+                <Check size={ICON_SIZE.sm} aria-hidden="true" />
                 Done
               </Button>
             </div>
@@ -373,16 +393,16 @@ export default function DeviceTokenAdvanced({ className = "" }) {
             <p className="text-sm text-primary">
               Enter your Luna password to see the device token.
             </p>
-            <div className="space-y-1">
-              <label className="block text-sm text-primary pl-5" htmlFor="device-token-password">
+            <div>
+              <FieldLabel htmlFor="device-token-password" surface="secondary">
                 Your Luna password
-              </label>
+              </FieldLabel>
               <input
                 id="device-token-password"
                 type="password"
                 autoComplete="current-password"
                 autoFocus
-                className="w-full rounded-pill surface-primary px-4 py-2"
+                className="w-full rounded-pill surface-primary px-5 py-2"
                 value={revealPassword}
                 onChange={(event) => {
                   setRevealPassword(event.target.value);
@@ -399,9 +419,11 @@ export default function DeviceTokenAdvanced({ className = "" }) {
                 loading={revealToken.isPending}
                 disabled={!revealPassword}
               >
+                <Eye size={ICON_SIZE.sm} aria-hidden="true" />
                 Show token
               </Button>
               <Button type="button" variant="outline" onClick={closeReveal} disabled={revealToken.isPending}>
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
                 Cancel
               </Button>
             </div>

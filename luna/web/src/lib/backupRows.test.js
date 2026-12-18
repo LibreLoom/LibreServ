@@ -132,6 +132,17 @@ describe("needsALook", () => {
     expect(backupStatus(checkFailed, NOW)).toEqual({ label: "Check failed", variant: "warning" });
   });
 
+  it("says First backup in progress or Backing up whenever a run is in flight", () => {
+    const first = cloud({ state: "ok", running: true, first_done: false, last_ok_at: 0 });
+    expect(backupStatus(first, NOW)).toEqual({ label: "First backup in progress", variant: "default" });
+    expect(lastCopyLine(first, NOW)).toBe("Backing up…");
+    expect(backupHeadline([first])).toBe("First backup in progress");
+
+    const later = cloud({ state: "ok", running: true, first_done: true, last_ok_at: NOW / 1000 - 300 });
+    expect(backupStatus(later, NOW)).toEqual({ label: "Backing up", variant: "default" });
+    expect(lastCopyLine(later, NOW)).toBe("Last backed up 5 min ago.");
+  });
+
   it("flags a cloud row with a check problem", () => {
     expect(needsALook(cloud({ check_problem: "The copy could not be read." }))).toBe(true);
     expect(needsALook(cloud({ check_problem: "The copy could not be read.", status: "stopped" }))).toBe(false);

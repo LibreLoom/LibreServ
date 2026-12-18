@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import PropTypes from "prop-types";
 import { cn } from "../../lib/utils.js";
+import { M3_TIME, PRESENCE_SLACK_MS } from "../../motion/index.js";
 
-/** Matches the m-fade exit in the motion recipes. */
-const EXIT_MS = 260;
+/** Matches the m-fade exit (effects-default) plus a frame of slack. */
+const EXIT_MS = M3_TIME.feedback + PRESENCE_SLACK_MS;
 
 // Track tint: the colour of the text that sits on the surface, so it reads there.
 const TRACK = { primary: "bg-secondary/10", secondary: "bg-primary/10" };

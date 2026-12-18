@@ -10,7 +10,7 @@ const CARD_PAD_X = 40;
 const ROW_GAP = 12;
 /** How long the title and `data-header-item` elements take to slide to their new place. */
 const SHIFT_MS = M3_TIME.page;
-const SHIFT_EASING = M3_EASING.emphasizedDecelerate;
+const SHIFT_EASING = M3_EASING.spatialDefault;
 
 /** Extra room required before collapsing a split back to one pill (anti-flicker). */
 const UNSPLIT_SLACK = 24;

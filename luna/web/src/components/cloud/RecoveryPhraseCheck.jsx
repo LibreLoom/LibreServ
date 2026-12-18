@@ -7,6 +7,8 @@ import { phraseToEntropy } from "@libreloom/ui/lib/cloud/backupCrypto.js";
 import { shakeElement } from "@libreloom/ui/utils/shake.js";
 import { blankWords, dropPhraseKeys, WORD_SET } from "../../lib/cloudPhrase";
 import PhraseWordsInput from "./PhraseWordsInput.jsx";
+import { Check, CircleHelp } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const REFUSED = "That isn't the recovery phrase for your account. Check each word against what you wrote down.";
 
@@ -147,10 +149,12 @@ export default function RecoveryPhraseCheck({
         <div className="flex flex-wrap items-center justify-end gap-2">
           {refused && onLost && (
             <Button type="button" variant="ghost" surface="secondary" size="sm" onClick={onLost}>
+              <CircleHelp size={ICON_SIZE.sm} aria-hidden="true" />
               Lost your phrase?
             </Button>
           )}
           <Button type="submit" variant="primary" size="sm" loading={checking} disabled={checking}>
+            <Check size={ICON_SIZE.sm} aria-hidden="true" />
             {submitLabel}
           </Button>
         </div>

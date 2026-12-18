@@ -37,15 +37,16 @@ func TestDraftNotesFiltersBotsPathsAndLength(t *testing.T) {
 		t.Fatalf("legacy base: %+v", d)
 	}
 
-	// No tag at all: cap the length and say it is only a start.
+	// No tag at all: keep all changes (up to maxDraftHistory) so the UI can fold
+	// and expand them, and still warn that this is only a start.
 	git(t, w.repo, "tag", "-d", "luna-v0.0.39")
 	for i := 0; i < 40; i++ {
 		commitAs(t, w, "Test", fmt.Sprintf("luna/many%d.txt", i), fmt.Sprintf("fix(luna): change %d", i))
 	}
 	d, err = w.app.NotesDraft(ctx, "luna")
 	must(t, err)
-	if n := strings.Count(d.Text, "\n"); n > maxDraftLines+1 || d.Omitted == 0 || !strings.Contains(d.Text, "more changes") {
-		t.Fatalf("not capped: %d lines, omitted %d", n, d.Omitted)
+	if n := strings.Count(d.Text, "\n"); n < 40 || strings.Contains(d.Text, "more changes") {
+		t.Fatalf("expected all changes without truncation, got %d lines: %q", n, d.Text)
 	}
 	if !d.FirstRelease || d.Since != "" || !strings.Contains(d.Hint(), "Write the real notes") {
 		t.Fatalf("hint: %+v", d)

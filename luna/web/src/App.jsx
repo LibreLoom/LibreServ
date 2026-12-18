@@ -20,6 +20,8 @@ import useFaviconColor from "./hooks/useFaviconColor.js";
 import { perfEndAfterPaint, perfStart } from "./lib/perf.js";
 import lazyWithPreload from "./lib/lazyWithPreload.js";
 import { whenIdleAndStill } from "./lib/whenStill.js";
+import { RefreshCw } from "lucide-react";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 // One chunk per page: the first paint downloads only the page being opened.
 // usePreloadPages fetches the rest once the app is idle, and a preloaded page
@@ -113,6 +115,7 @@ class RouteErrorBoundary extends Component {
           <h1 className="font-mono text-2xl font-normal text-primary mb-3">Luna could not finish loading.</h1>
           <p className="text-sm text-primary mb-8">Reload Luna and try again.</p>
           <Button variant="primary" onClick={() => window.location.reload()} className="px-9 py-4 font-mono">
+            <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Reload Luna
           </Button>
         </div>

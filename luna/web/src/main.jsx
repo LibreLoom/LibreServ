@@ -3,9 +3,13 @@ import { createRoot } from "react-dom/client";
 import App from "./App.jsx";
 import { initPerf } from "./lib/perf.js";
 import { startShareEarly } from "./lib/shareEarly.js";
+import { initMotionPreference } from "@libreloom/ui/lib/motionPreference.js";
 import "./index.css";
 
 async function start() {
+  // Apply the saved animations setting before the first render so nothing
+  // animates on a reload.
+  initMotionPreference();
   // Journey timing for luna/perf (devtools and the perf spec only; no UI).
   initPerf();
   // A guest's share link: ask for its meta and listing now (W15). In dev the

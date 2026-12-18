@@ -1,0 +1,154 @@
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { motionIsInstant } from "../lib/motionPreference.js";
+import {
+  M3_SPRING,
+  cancelSpringAnimation,
+  currentSpringSnapshot,
+  startSpringAnimation,
+} from "../motion/index.js";
+
+/**
+ * useSpringExpand — measured height for a disclosure that opens and closes
+ * with the real M3 Expressive spring.
+ *
+ * CSS grid-row folds (`0fr` -> `1fr`) clamp at the content's max-content
+ * height, so their overshoot curve never actually overshoots. This hook owns
+ * an explicit pixel height on the clip, observes the inner content, and runs
+ * the default spatial spring (about 1.5% overshoot) through Web Animations.
+ * A height hitting zero cannot go negative, so a collapsing panel reflects
+ * its arrival velocity into a spring rebound before settling closed.
+ * An interrupted toggle continues from the current height and velocity.
+ *
+ * First paint is still: mount pins the initial open/closed height without an
+ * animation. Callers provide `overflow-clip` on the outer element and the
+ * inner wrapper must hold all of the content so its natural height can be
+ * measured while the outer sits collapsed.
+ *
+ * @param {boolean} open
+ * @param {{ spring?: { dampingRatio: number, stiffness: number, settleMs?: number } }} [options]
+ * @returns {{ outerRef: React.RefObject<any>, innerRef: React.RefObject<any> }}
+ */
+export function useSpringExpand(open, options = {}) {
+  const { spring = M3_SPRING.spatialDefault } = options;
+  const outerRef = useRef(/** @type {any} */ (null));
+  const innerRef = useRef(/** @type {any} */ (null));
+  const controllerRef = useRef(/** @type {any} */ (null));
+  const playRafRef = useRef(/** @type {number | null} */ (null));
+  /** Last target height in px (the inline height the element settles at). */
+  const heightRef = useRef(/** @type {number | null} */ (null));
+  const openRef = useRef(open);
+  openRef.current = open;
+  const firstRef = useRef(true);
+
+  const stop = useCallback(() => {
+    if (playRafRef.current != null) {
+      cancelAnimationFrame(playRafRef.current);
+      playRafRef.current = null;
+    }
+    cancelSpringAnimation(controllerRef.current);
+    controllerRef.current = null;
+  }, []);
+
+  const animateTo = useCallback(
+    (/** @type {number} */ target) => {
+      const outer = outerRef.current;
+      if (!outer) return;
+      const snapshot = currentSpringSnapshot(controllerRef.current);
+      const inlineHeight = outer.style.height
+        ? parseFloat(outer.style.height)
+        : Number.NaN;
+      const previous =
+        heightRef.current
+        ?? (Number.isFinite(inlineHeight)
+          ? inlineHeight
+          : (innerRef.current?.offsetHeight ?? 0));
+      stop();
+      const state = snapshot?.height;
+      const from = state ? state.value : previous;
+      const velocity = state ? state.velocity : 0;
+      const to = Math.max(0, target);
+      outer.style.height = `${to}px`;
+      heightRef.current = to;
+      const moving = Math.abs(from - to) > 0.5 || Math.abs(velocity) > 1;
+      if (!moving || motionIsInstant()) return;
+
+      const controller = startSpringAnimation(
+        outer,
+        { height: { from, to, velocity } },
+        spring,
+        // A little more rise on the rebound than the expansion overshoot so
+        // the return has its own expressive bounce before settling closed.
+        { minValue: 0, bounce: 2 },
+      );
+      if (!controller) return;
+      controllerRef.current = controller;
+      const { animation } = controller;
+      const done = () => {
+        if (controllerRef.current !== controller) return;
+        controllerRef.current = null;
+      };
+      animation.onfinish = done;
+      animation.oncancel = done;
+      // Hold the first frame until the next paint so a heavy commit does not
+      // show the spring already partway to the target.
+      animation.pause();
+      playRafRef.current = requestAnimationFrame(() => {
+        playRafRef.current = null;
+        if (controllerRef.current === controller) animation.play();
+      });
+    },
+    [spring, stop],
+  );
+
+  useLayoutEffect(() => {
+    const outer = outerRef.current;
+    const inner = innerRef.current;
+    if (!outer || !inner) return;
+    if (firstRef.current) {
+      firstRef.current = false;
+      if (open) {
+        // Leave an initially open panel at its natural height with no layout
+        // read; the first resize or toggle captures it as needed.
+        heightRef.current = null;
+        outer.style.height = "";
+      } else {
+        outer.style.height = "0px";
+        heightRef.current = 0;
+      }
+      return;
+    }
+    animateTo(open ? inner.offsetHeight : 0);
+  }, [open, animateTo]);
+
+  // Keep an open panel tracking content changes (async results, rows added).
+  useEffect(() => {
+    const inner = innerRef.current;
+    if (!inner || typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver((entries) => {
+      if (!openRef.current) return;
+      const entry = entries[0];
+      const measured =
+        entry?.borderBoxSize?.[0]?.blockSize ?? inner.offsetHeight;
+      const target = Math.ceil(measured);
+      if (
+        heightRef.current != null
+        && Math.abs(heightRef.current - target) < 0.5
+      ) {
+        return;
+      }
+      animateTo(target);
+    });
+    observer.observe(inner, { box: "border-box" });
+    return () => observer.disconnect();
+  }, [animateTo]);
+
+  useEffect(
+    () => () => {
+      stop();
+      heightRef.current = null;
+    },
+    [stop],
+  );
+
+  return { outerRef, innerRef };
+}

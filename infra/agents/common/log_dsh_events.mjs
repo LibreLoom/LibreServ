@@ -124,7 +124,12 @@ function collectLogs(dir, acc) {
   }
 }
 
-function newestSession(roots) {
+function sessionRoots(home) {
+  if (home) return [path.join(home, "sessions")];
+  return [...new Set([`${BOT_HOME}/sessions`, "/opt/dsh/sessions"])];
+}
+
+function newestSession(roots, minMtimeMs = 0) {
   const files = [];
   for (const root of roots) collectLogs(root, files);
   let best = null;
@@ -132,6 +137,7 @@ function newestSession(roots) {
   for (const f of files) {
     try {
       const m = fs.statSync(f).mtimeMs;
+      if (minMtimeMs > 0 && m < minMtimeMs) continue;
       if (m >= bestM) {
         best = f;
         bestM = m;
@@ -277,13 +283,18 @@ function seenFor(file) {
 }
 
 if (process.argv.slice(2)[0] === "--last-text") {
-  const home = process.argv.slice(2)[1] || `${BOT_HOME}`;
-  const roots = [...new Set([
-    path.join(home, "sessions"),
-    `${BOT_HOME}/sessions`,
-    "/opt/dsh/sessions",
-  ])];
-  const newest = newestSession(roots);
+  const args = process.argv.slice(3);
+  let home = "";
+  let sinceSec = 0;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--since" && i + 1 < args.length) {
+      sinceSec = Number(args[++i]) || 0;
+    } else if (!home) {
+      home = args[i];
+    }
+  }
+  const roots = sessionRoots(home);
+  const newest = newestSession(roots, sinceSec > 0 ? sinceSec * 1000 : 0);
   if (!newest) process.exit(1);
   let raw = "";
   try {
@@ -311,18 +322,14 @@ if (process.argv.slice(2)[0] === "--once") {
   process.exit(0);
 }
 
-const home = process.argv.slice(2)[0] || `${BOT_HOME}`;
+const home = process.argv.slice(2)[0] || "";
 const logfile = process.argv.slice(2)[1];
 if (!logfile) {
   process.stderr.write("log_dsh_events.mjs <DSH_HOME> <logfile>\n");
   process.exit(2);
 }
 
-const roots = [...new Set([
-  path.join(home, "sessions"),
-  `${BOT_HOME}/sessions`,
-  "/opt/dsh/sessions",
-])];
+const roots = sessionRoots(home);
 
 const logf = fs.openSync(logfile, "a");
 emitLine("==> dsh logger start\n", logf);

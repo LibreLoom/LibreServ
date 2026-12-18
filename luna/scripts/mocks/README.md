@@ -54,8 +54,11 @@ again so the local credential is not stale.
 Start lunad against the mock:
 
 ```bash
-LUNA_CONNECT_URL=http://127.0.0.1:18765 make daemon-dev
+make daemon-dev
 ```
+
+Dev targets default `LUNA_CONNECT_URL` to this mock; set it yourself only when
+you intend to point dev Luna at another Connect server.
 
 ## Storage contract
 

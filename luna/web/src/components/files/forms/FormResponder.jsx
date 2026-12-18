@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { useSearchParams } from "react-router-dom";
 import { AnimatePresence, MotionConfig, motion as Motion } from "motion/react";
-import { ArrowLeft, CheckCircle2, Send, Upload, X } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Pencil, RotateCcw, Send, Upload, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
@@ -43,6 +43,11 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { shakeElement } from "@libreloom/ui/utils/shake.js";
+import {
+  FORM_RESIZE,
+  FORM_SPRING,
+  FORM_STAGE,
+} from "./formMotion.js";
 
 const COOKIE_MAX_AGE = 60 * 60 * 24 * 365; // a year
 
@@ -547,7 +552,7 @@ function responsePreview(entry, questions) {
  */
 export default function FormResponder(props) {
   return (
-    <MotionConfig reducedMotion="user" transition={SPRING}>
+    <MotionConfig reducedMotion="user" transition={FORM_SPRING}>
       <Responder {...props} />
     </MotionConfig>
   );
@@ -1340,7 +1345,7 @@ function Responder({
               )}
 
               {shown.length > 0 && pages.length === 1 && (
-                <Motion.div layout="position" layoutDependency={layoutRevision} transition={SPRING} className="flex justify-end">
+                <Motion.div layout="position" layoutDependency={layoutRevision} transition={FORM_SPRING} className="flex justify-end">
                   <Button
                     variant="secondary"
                     surface="primary"
@@ -1367,18 +1372,14 @@ function Responder({
                 <div className="flex flex-wrap items-center gap-2">
                   <span role="status" aria-live="polite">
                     {draftSaved > 0 && (
-                      <Motion.span
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        transition={SPRING}
-                        className="inline-flex rounded-pill surface-secondary px-3 py-1 text-xs text-primary"
-                      >
+                      <span className="m-late inline-flex rounded-pill surface-secondary px-3 py-1 text-xs text-primary">
                         Draft saved on this device
-                      </Motion.span>
+                      </span>
                     )}
                   </span>
                   {draftRestored && (
                     <Button type="button" variant="ghost" surface="primary" onClick={startOver}>
+                      <RotateCcw size={ICON_SIZE.sm} aria-hidden="true" />
                       Start over
                     </Button>
                   )}
@@ -1408,8 +1409,8 @@ function LayoutItem({ question, token, layoutRevision, className = "" }) {
       id={`q-${question.id}`}
       initial={{ opacity: 0, height: 0, y: -8 }}
       animate={{ opacity: 1, height: "auto", y: 0 }}
-      exit={{ opacity: 0, height: 0, transition: { duration: 0.15, ease: EXIT_EASE } }}
-      transition={SPRING}
+      exit={{ opacity: 0, height: 0 }}
+      transition={FORM_RESIZE}
       className={cn("overflow-hidden", className)}
     >
       <div className="rounded-large-element surface-secondary p-5">
@@ -1473,8 +1474,8 @@ const ResponseQuestion = memo(/**
       id={`q-${question.id}`}
       initial={{ opacity: 0, height: 0, y: -8 }}
       animate={{ opacity: 1, height: "auto", y: 0 }}
-      exit={{ opacity: 0, height: 0, transition: { duration: 0.15, ease: EXIT_EASE } }}
-      transition={SPRING}
+      exit={{ opacity: 0, height: 0 }}
+      transition={FORM_RESIZE}
       className={cn("overflow-hidden", className)}
     >
       <div className="rounded-large-element surface-secondary p-5 space-y-3">
@@ -1524,13 +1525,6 @@ const ResponseQuestion = memo(/**
 });
 
 
-/** @type {import("motion/react").Transition} */
-/** @type {[number, number, number, number]} */
-const ENTER_EASE = [0.05, 0.7, 0.1, 1];
-/** @type {[number, number, number, number]} */
-const EXIT_EASE = [0.3, 0, 0.8, 0.15];
-const SPRING = { duration: 0.25, ease: ENTER_EASE };
-
 /** Screens cross-fade and rise when the stage changes. */
 function StageMotion({ children, className = "flex min-h-0 flex-1 flex-col" }) {
   return (
@@ -1538,7 +1532,7 @@ function StageMotion({ children, className = "flex min-h-0 flex-1 flex-col" }) {
       initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -8 }}
-      transition={SPRING}
+      transition={FORM_STAGE}
       className={className}
     >
       {children}
@@ -1583,7 +1577,7 @@ function DoneScreen({
         <Motion.div
           initial={{ scale: 0.4, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
-          transition={SPRING}
+          transition={FORM_SPRING}
         >
           {/* Hero mark for the done screen, sized per page (above the shared ICON_SIZE scale). */}
           <CheckCircle2 size={64} className="mx-auto text-success" aria-hidden="true" />
@@ -1600,11 +1594,13 @@ function DoneScreen({
         <div className="flex flex-wrap items-center justify-center gap-2">
           {canEdit && (
             <Button variant="secondary" surface="primary" size="lg" onClick={onEdit}>
+              <Pencil size={ICON_SIZE.sm} aria-hidden="true" />
               {editCount === 1 ? "Change my answers" : "Change a response"}
             </Button>
           )}
           {canRespondAgain && (
             <Button variant="ghost" surface="primary" size="lg" onClick={onRespondAgain}>
+              <Send size={ICON_SIZE.sm} aria-hidden="true" />
               {refillText || "Send another response"}
             </Button>
           )}
@@ -1674,15 +1670,11 @@ function ResponsePicker({ responses, questions, onPick, onBack }) {
         <div className="w-full max-w-xl space-y-4">
           <h1 className="font-mono text-xl text-secondary">Which response do you want to change?</h1>
           <div className="space-y-2">
-            {responses.map((entry, i) => (
-              <Motion.button
+            {responses.map((entry) => (
+              <button
                 key={entry.id}
                 type="button"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: Math.min(i * 0.04, 0.3) }}
-                whileTap={{ scale: 0.98 }}
-                className="flex w-full flex-col gap-1 rounded-large-element surface-secondary p-4 text-left m-state focus-visible:ring-2 focus-visible:ring-accent no-focus-outline"
+                className="flex w-full flex-col gap-1 rounded-large-element surface-secondary p-4 text-left m-state m-press-row focus-visible:ring-2 focus-visible:ring-accent no-focus-outline"
                 onClick={() => {
                   haptic("selection");
                   onPick(entry);
@@ -1692,7 +1684,7 @@ function ResponsePicker({ responses, questions, onPick, onBack }) {
                 <span className="truncate text-sm text-primary">
                   {responsePreview(entry, inputs)}
                 </span>
-              </Motion.button>
+              </button>
             ))}
           </div>
           <div className="flex items-center gap-2">
@@ -1765,13 +1757,12 @@ ChoiceMark.propTypes = {
  */
 function ChoicePill({ multi = false, checked, onClick, children }) {
   return (
-    <Motion.button
+    <button
       type="button"
       role={multi ? "checkbox" : "radio"}
       aria-checked={checked}
-      whileTap={{ scale: 0.98 }}
       className={cn(
-        "flex w-full items-center gap-3 rounded-pill border-2 px-4 py-3 text-left text-base m-state",
+        "flex w-full items-center gap-3 rounded-pill border-2 px-4 py-3 text-left text-base m-state m-press-row",
         "focus-visible:ring-2 focus-visible:ring-accent no-focus-outline",
         "surface-primary",
         checked ? "border-accent" : "border-secondary/30 hover:border-secondary",
@@ -1783,7 +1774,7 @@ function ChoicePill({ multi = false, checked, onClick, children }) {
     >
       <ChoiceMark multi={multi} checked={checked} />
       <span className="min-w-0 flex-1">{children}</span>
-    </Motion.button>
+    </button>
   );
 }
 
@@ -1957,7 +1948,7 @@ function QuestionField({
                     initial={{ opacity: 0, height: 0 }}
                     animate={{ opacity: 1, height: "auto" }}
                     exit={{ opacity: 0, height: 0 }}
-                    transition={SPRING}
+                    transition={FORM_RESIZE}
                     className="overflow-hidden"
                   >
                     <input
@@ -2006,7 +1997,7 @@ function QuestionField({
                 initial={{ opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: "auto" }}
                 exit={{ opacity: 0, height: 0 }}
-                transition={SPRING}
+                transition={FORM_RESIZE}
                 className="overflow-hidden"
               >
                 <input

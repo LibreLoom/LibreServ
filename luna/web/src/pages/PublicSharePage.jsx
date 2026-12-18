@@ -1,7 +1,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Image as ImageIcon, Lock } from "lucide-react";
+import { Check, Download, Image as ImageIcon, Lock, LockOpen, X } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Page from "@libreloom/ui/components/ui/Page.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -29,6 +29,7 @@ import useMultiSelect, { photoSelectionKey } from "../hooks/useMultiSelect.js";
 import { resetSelectMode, setSelectMode } from "../components/photos/selectModeStore.js";
 import usePageTitle from "../hooks/usePageTitle.js";
 import lazyWithPreload from "../lib/lazyWithPreload.js";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const FormResponder = lazyWithPreload(() => import("../components/files/forms/FormResponder.jsx"));
 
@@ -397,6 +398,9 @@ function PublicShareSession() {
                       size="sm"
                       onClick={() => (selection.selectMode ? selection.exit() : selection.enter())}
                     >
+                      {selection.selectMode
+                        ? <X size={ICON_SIZE.sm} aria-hidden="true" />
+                        : <Check size={ICON_SIZE.sm} aria-hidden="true" />}
                       {selection.selectMode ? "Cancel" : "Select"}
                     </Button>
                     {selection.selectMode && selection.selectedCount > 0 && (
@@ -529,7 +533,7 @@ function PublicShareSession() {
                   autoComplete="off"
                 />
               </ShakeTarget>
-              <Button type="submit" variant="primary" fullWidth>Open</Button>
+              <Button type="submit" variant="primary" fullWidth><LockOpen size={ICON_SIZE.sm} aria-hidden="true" /> Open</Button>
             </form>
           </Card>
         )}

@@ -433,6 +433,14 @@
       "size": "number"
     }
   ],
+  "GET /api/v1/drives/{id}/files/photos-excluded": {
+    "all_excluded": "boolean",
+    "all_inherited": "boolean",
+    "excluded": "boolean",
+    "inherited": "boolean",
+    "photos_excluded": "boolean",
+    "photos_inherited": "boolean"
+  },
   "GET /api/v1/drives/{id}/files/resolve": {
     "drive_id": "string",
     "kind": "string",
@@ -932,9 +940,21 @@
         "more?": "string",
         "status": "string"
       },
-      "os_update_tools?": {
+      "os_update_record?": {
         "category": "string",
         "message": "string",
+        "more": "string",
+        "status": "string"
+      },
+      "os_update_tools?": {
+        "category": "string",
+        "details": {
+          "missing": [
+            "string"
+          ]
+        },
+        "message": "string",
+        "more": "string",
         "status": "string"
       },
       "photo_search": {
@@ -1553,6 +1573,14 @@
   "PUT /api/v1/connect/device-token": {
     "message": "string",
     "ok": "boolean"
+  },
+  "PUT /api/v1/drives/{id}/files/photos-excluded": {
+    "all_excluded": "boolean",
+    "all_inherited": "boolean",
+    "excluded": "boolean",
+    "ok": "boolean",
+    "photos_excluded": "boolean",
+    "photos_inherited": "boolean"
   },
   "PUT /api/v1/forms/payment-key": {
     "mode": "string",

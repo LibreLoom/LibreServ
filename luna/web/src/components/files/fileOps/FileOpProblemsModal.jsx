@@ -1,7 +1,9 @@
 import PropTypes from "prop-types";
 import { AnimatePresence, motion as Motion } from "motion/react";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
+import { Copy, RefreshCw, SkipForward, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { useFileOps, useFileOpsState } from "../../../context/FileOpsContext.jsx";
 import { labels, problemsTitle } from "../../../lib/fileOps/copy.js";
 import { EXIT, ROW_EXIT, ROW_HIDDEN, ROW_SHOWN, SPRING } from "../../../lib/fileOps/motion.js";
@@ -62,6 +64,7 @@ export default function FileOpProblemsModal({ opId, open, onClose }) {
               transition={SPRING}
             >
               <Button variant="outline" size="sm" surface="secondary" onClick={() => ops.decideAll(op.id, "replace")}>
+                <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                 {labels.replaceAll}
               </Button>
             </Motion.span>
@@ -75,6 +78,7 @@ export default function FileOpProblemsModal({ opId, open, onClose }) {
               transition={SPRING}
             >
               <Button variant="outline" size="sm" surface="secondary" onClick={() => ops.decideAll(op.id, "keep_both")}>
+                <Copy size={ICON_SIZE.sm} aria-hidden="true" />
                 {labels.keepBothAll}
               </Button>
             </Motion.span>
@@ -88,6 +92,7 @@ export default function FileOpProblemsModal({ opId, open, onClose }) {
               transition={SPRING}
             >
               <Button variant="outline" size="sm" surface="secondary" onClick={() => ops.decideAll(op.id, "skip")}>
+                <SkipForward size={ICON_SIZE.sm} aria-hidden="true" />
                 {labels.skipAll}
               </Button>
             </Motion.span>
@@ -101,6 +106,7 @@ export default function FileOpProblemsModal({ opId, open, onClose }) {
               transition={SPRING}
             >
               <Button variant="outline" size="sm" surface="secondary" onClick={() => ops.retry(op.id)}>
+                <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
                 {labels.tryAllAgain}
               </Button>
             </Motion.span>
@@ -114,6 +120,7 @@ export default function FileOpProblemsModal({ opId, open, onClose }) {
               transition={SPRING}
             >
               <Button variant="outline" size="sm" surface="secondary" onClick={() => ops.clearFailed(op.id)}>
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
                 {labels.clearFailed}
               </Button>
             </Motion.span>

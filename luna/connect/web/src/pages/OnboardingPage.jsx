@@ -64,6 +64,7 @@ const OFFICIAL_STEPS = [
   { id: "code", label: "Token" },
   { id: "domain", label: "Name" },
   { id: "backup", label: "Backup" },
+  { id: "link", label: "Link" },
   { id: "done", label: "Done" },
 ];
 
@@ -73,6 +74,7 @@ const DIY_STEPS = [
   { id: "diy-code", label: "Token" },
   { id: "domain", label: "Name" },
   { id: "backup", label: "Backup" },
+  { id: "link", label: "Link" },
   { id: "done", label: "Done" },
 ];
 
@@ -169,7 +171,6 @@ function emailOk(email) {
 
 const STRENGTH_LABEL = ["", "Weak", "Fair", "Good", "Strong"];
 const STRENGTH_COLOR = ["", "bg-error", "bg-warning", "bg-warning", "bg-success"];
-const STRENGTH_TEXT = ["", "text-error", "text-warning", "text-warning", "text-success"];
 
 /** @param {{ score: number }} props */
 function PasswordStrengthBar({ score }) {
@@ -195,10 +196,14 @@ function ReqChip({ ok, label }) {
     <span
       className={cn(
         "inline-flex items-center gap-1 font-mono text-xs motion-safe:transition-colors motion-safe:duration-200",
-        ok ? "text-success" : "text-muted-foreground",
+        ok ? "text-foreground" : "text-muted-foreground",
       )}
     >
-      {ok ? <Check className="w-3 h-3" aria-hidden="true" /> : <X className="w-3 h-3" aria-hidden="true" />}
+      {ok ? (
+        <Check className="h-3 w-3 text-success" aria-hidden="true" />
+      ) : (
+        <X className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+      )}
       {label}
     </span>
   );
@@ -212,11 +217,9 @@ function PasswordRequirements({ password }) {
   return (
     <div className="mt-1" aria-live="polite">
       <PasswordStrengthBar score={strength.score} />
-      <div className="flex items-center justify-between mt-1.5">
-        <p className={cn("text-xs font-mono", STRENGTH_TEXT[strength.score])}>
-          {STRENGTH_LABEL[strength.score]}
-        </p>
-        <p className={cn("text-xs font-mono", strength.ok ? "text-success" : "text-muted-foreground")}>
+      <div className="mt-1.5 flex items-center justify-between">
+        <p className="font-mono text-xs text-foreground">{STRENGTH_LABEL[strength.score]}</p>
+        <p className={cn("font-mono text-xs", strength.ok ? "text-foreground" : "text-muted-foreground")}>
           {strength.ok ? "✓ Acceptable" : "Not strong enough yet"}
         </p>
       </div>
@@ -239,7 +242,8 @@ function progressIndex(stepId, path) {
   const steps = path === "diy" ? DIY_STEPS : OFFICIAL_STEPS;
   const firstStep = path === "diy" ? "account" : "welcome";
   // Each rendered step maps to exactly one bar step. Verify sits inside
-  // Account, and plug-in is still finishing Backup, so Done never lights early.
+  // Account, and all three plug-in states share the Link step, so Done never
+  // lights early.
   const mapped = {
     welcome: "welcome",
     account: "account",
@@ -250,7 +254,7 @@ function progressIndex(stepId, path) {
     bind: path === "diy" ? "diy-code" : "code",
     domain: "domain",
     backup: "backup",
-    "plug-in": "backup",
+    "plug-in": "link",
     done: "done",
   }[stepId] || firstStep;
   const idx = steps.findIndex((s) => s.id === mapped);
@@ -310,6 +314,23 @@ function ErrorBanner({ error }) {
   return (
     <InlineError className="mb-8 animate-fade-in-up">{error}</InlineError>
   );
+}
+
+/**
+ * Fades content in once after first paint, then drops the animation class.
+ * Leaving the class on the element lets any later animation shutdown (such as
+ * a password manager toggling animations on a focused field) replay the fade.
+ * @param {{ animate?: boolean, children?: import("react").ReactNode }} props
+ */
+function FadeIn({ animate = true, children }) {
+  const [entering, setEntering] = useState(animate);
+  useEffect(() => {
+    if (!animate) return undefined;
+    setEntering(true);
+    const timer = setTimeout(() => setEntering(false), 250);
+    return () => clearTimeout(timer);
+  }, [animate]);
+  return <div className={cn(entering && "animate-fade-in")}>{children}</div>;
 }
 
 /** @param {{ icon: import("react").ElementType, title: string, className?: string, children?: import("react").ReactNode }} props */
@@ -1236,10 +1257,7 @@ export default function OnboardingPage() {
       </div>
       <form onSubmit={handleAuth} className="w-full text-left">
         <ShakeTarget shake={error} loading={loading}>
-          <div
-            key={`${isLoginMode ? "login" : "register"}-${authSubStep}`}
-            className={cn(fadeContent && "animate-fade-in")}
-          >
+          <FadeIn key={`${isLoginMode ? "login" : "register"}-${authSubStep}`} animate={fadeContent}>
             <label htmlFor={currentAuthField.id} className="block font-mono text-xl text-card-foreground mb-5 leading-snug">
               {currentAuthField.question}
             </label>
@@ -1260,7 +1278,7 @@ export default function OnboardingPage() {
             {currentAuthField.showPasswordRequirements && (
               <PasswordRequirements password={currentAuthField.value} />
             )}
-          </div>
+          </FadeIn>
         </ShakeTarget>
         <Button
           type="submit"
@@ -1556,7 +1574,7 @@ export default function OnboardingPage() {
                 aria-invalid={Boolean(tokenShake && !isValidDeviceToken(deviceToken))}
               />
               {!diyGenerated ? (
-                <p className="mt-2 text-xs text-muted-foreground leading-relaxed">
+                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
                   Use the 20 characters from the card.
                   <InfoHint
                     className="ml-1"
@@ -1665,7 +1683,7 @@ export default function OnboardingPage() {
               maxLength={32}
               autoFocus
             />
-            <p className="text-sm font-mono text-foreground">
+            <p className="mt-2 break-all rounded-large-element border border-border bg-muted px-3 py-2 font-mono text-sm text-foreground">
               {name.trim() ? `${name.trim().toLowerCase()}.${PUBLIC_ZONE}` : `kitchen.${PUBLIC_ZONE}`}
             </p>
           </div>
@@ -1682,7 +1700,7 @@ export default function OnboardingPage() {
   };
 
   const renderBackup = () => (
-    <StepShell icon={HardDrive} title="Optional cloud backup">
+    <StepShell icon={HardDrive} title="Optional cloud backup" className="max-w-md">
       {cancelledPayment ? (
         <InlineError className="mb-6">
           That payment was not finished. Try again, or use a different card on Stripe&apos;s payment page.
@@ -1701,7 +1719,7 @@ export default function OnboardingPage() {
         onDone={async (_kind, extra) => {
           if (extra?.entry_id) setEntryId(extra.entry_id);
           if (extra?.device_id) setDeviceId(extra.device_id);
-          await goToFinish();
+          await goToFinish(undefined);
         }}
         onError={(err) => setError(err.message)}
       >
@@ -1726,7 +1744,7 @@ export default function OnboardingPage() {
           } catch {
             /* still allow finishing */
           }
-          await goToFinish();
+          await goToFinish(undefined);
         }}
       >
         Skip for now
@@ -1942,10 +1960,7 @@ export default function OnboardingPage() {
         >
           <div ref={innerRef} className="px-6 sm:px-12 py-12">
             <ErrorBanner error={error} />
-            <div
-              key={step}
-              className={cn(fadeContent && "animate-fade-in")}
-            >
+            <FadeIn key={step} animate={fadeContent}>
               {authReady ? (
                 body
               ) : (
@@ -1956,7 +1971,7 @@ export default function OnboardingPage() {
                   </div>
                 </StepShell>
               )}
-            </div>
+            </FadeIn>
           </div>
         </div>
       </div>

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation, useParams } from "react-router-dom";
 import DriveMenu, { DRIVE_MENU_OPEN_MS } from "./DriveMenu.jsx";
+import { M3_EXIT, PRESENCE_SLACK_MS } from "@libreloom/ui/motion/index.js";
 import { LUNA_DRIVE_MIME, LUNA_PATHS_MIME, SPRING_LOAD_MS } from "../../lib/dnd.js";
 
 const DRIVES = [
@@ -154,7 +155,7 @@ describe("DriveMenu", () => {
       expect(screen.getByTestId("location").textContent).toBe("/files/d2");
       // The menu closes after spring-loading.
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(300);
+        await vi.advanceTimersByTimeAsync(M3_EXIT.menu + PRESENCE_SLACK_MS);
       });
       expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     } finally {
