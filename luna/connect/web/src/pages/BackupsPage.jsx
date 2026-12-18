@@ -437,7 +437,7 @@ function GroupedBackups({ groups, focusLunaId, reloadLunas, onNotice, paired, on
     <div className="space-y-4">
       {shareCard}
       <UnlockCard
-        description="Type your recovery phrase. It opens the backups you have access to, and your own private backups."
+        description="Your recovery phrase opens the backups you have access to, and your own private backups."
         onUnlock={unlock}
       />
     </div>

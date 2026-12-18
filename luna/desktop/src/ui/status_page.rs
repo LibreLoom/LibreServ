@@ -45,7 +45,6 @@ impl StatusPage {
         let empty = adw::StatusPage::builder()
             .icon_name("object-select-symbolic")
             .title("Everything is up to date.")
-            .description("Nothing is waiting to copy right now.")
             .build();
         empty.set_vexpand(true);
 
@@ -252,8 +251,7 @@ impl StatusPage {
                                 empty.set_icon_name(Some("dialog-warning-symbolic"));
                             } else {
                                 empty.set_title("Everything is up to date.");
-                                empty
-                                    .set_description(Some("Nothing is waiting to copy right now."));
+                                empty.set_description(None);
                                 empty.set_icon_name(Some("object-select-symbolic"));
                             }
                         }

@@ -449,7 +449,7 @@ impl ConnectService {
     /// Closed while bound to Luna Connect, unless root opted in with the
     /// override file.
     pub fn lan_allowed(&self) -> bool {
-        !super::addresses::lan_blocked(self.is_connect_active(), self.lan_override())
+        !crate::net::addresses::lan_blocked(self.is_connect_active(), self.lan_override())
     }
 
     pub fn wan_ip(&self) -> Option<std::net::IpAddr> {

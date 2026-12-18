@@ -1,7 +1,8 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { describe, expect, it, vi, afterEach } from "vitest";
 import { render, screen, act, fireEvent, waitFor, within } from "@testing-library/react";
 import FileViewer from "./FileViewer.jsx";
 import { FileSourceProvider } from "../../lib/fileSource.jsx";
+import { __resetBodyScrollLockForTests } from "../../utils/bodyScrollLock.js";
 
 vi.mock("@libreloom/ui/context/ToastContext.jsx", () => ({
   ToastProvider: ({ children }) => children,
@@ -88,188 +89,104 @@ async function cmReplace(text) {
 async function waitForExitAnimation() {
   await waitFor(() => {
     expect(document.querySelector('[data-slot="file-viewer-overlay"]')).toBeNull();
-    expect(document.querySelector('[data-slot="file-viewer-fullview"]')).toBeNull();
+    expect(document.querySelector('[data-slot="photo-lightbox"]')).toBeNull();
   });
 }
 
-/** @type {typeof Image | undefined} */
-let OriginalImage;
-
-function mockImageLoader(behavior = "load") {
-  OriginalImage = globalThis.Image;
-  // @ts-expect-error test mock
-  globalThis.Image = vi.fn(/** @this {any} */ function MockImage() {
-    /** @type {(() => void) | null} */
-    this.onload = null;
-    /** @type {(() => void) | null} */
-    this.onerror = null;
-    let _src = "";
-    Object.defineProperty(this, "src", {
-      get: () => _src,
-      set: (value) => {
-        _src = value;
-        queueMicrotask(() => {
-          if (behavior === "load") this.onload?.();
-          else this.onerror?.();
-        });
-      },
-    });
-  });
-}
-
-describe("FileViewer image preview", () => {
-  beforeEach(() => {
-    mockImageLoader("load");
-  });
-
+describe("FileViewer photo and video lightbox", () => {
   afterEach(() => {
-    if (OriginalImage) globalThis.Image = OriginalImage;
+    __resetBodyScrollLockForTests();
     vi.restoreAllMocks();
   });
 
-  it("shows loading spinner then the photo after preload completes", async () => {
+  it("opens images directly in PhotoLightbox without an Open folder action", () => {
     render(
       <FileViewer
         open
         driveId="drive-1"
-        path="/Photos/vacation.jpg"
+        path="Photos/vacation.jpg"
         onClose={() => {}}
       />,
     );
 
-    expect(screen.getByRole("status", { name: "Loading" })).toBeInTheDocument();
-    expect(screen.getByText("Loading...")).toBeInTheDocument();
-    expect(screen.queryByRole("img")).not.toBeInTheDocument();
-
-    await act(async () => {
-      await Promise.resolve();
-    });
-
+    const dialog = screen.getByRole("dialog", { name: "vacation.jpg" });
+    expect(dialog).toHaveAttribute("data-slot", "photo-lightbox");
     const img = screen.getByRole("img", { name: "vacation.jpg" });
-    expect(img).toBeInTheDocument();
-    expect(img).toHaveAttribute("src", "/api/v1/drives/drive-1/files/content?path=%2FPhotos%2Fvacation.jpg");
-    expect(screen.queryByRole("status", { name: "Loading" })).not.toBeInTheDocument();
+    expect(img).toHaveAttribute("src", "/api/v1/drives/drive-1/files/content?path=Photos%2Fvacation.jpg");
+    expect(screen.queryByRole("link", { name: /Open folder/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Download/i })).toHaveAttribute(
+      "href",
+      "/api/v1/drives/drive-1/files/content?path=Photos%2Fvacation.jpg&download=1",
+    );
   });
 
-  it("toggles full view and back via the exit button", async () => {
+  it("opens videos directly in PhotoLightbox", () => {
     render(
       <FileViewer
         open
         driveId="drive-1"
-        path="/Photos/vacation.jpg"
+        path="Videos/clip.mp4"
         onClose={() => {}}
       />,
     );
 
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    const expand = screen.getByRole("button", { name: "Full view" });
-    fireEvent.click(expand);
-
-    const exitBtn = screen.getByRole("button", { name: "Exit full view" });
-    expect(exitBtn).toBeInTheDocument();
-    expect(document.querySelector('[data-slot="file-viewer-fullview"]')).toHaveClass("m-layer");
-    expect(document.querySelector('[data-slot="file-viewer-fullview"]')).toHaveAttribute("data-state", "open");
-    expect(screen.queryByRole("button", { name: "Normal size" })).not.toBeInTheDocument();
-
-    fireEvent.click(exitBtn);
-    // Exit animation keeps the overlay mounted until it finishes.
-    expect(document.querySelector('[data-slot="file-viewer-fullview"]')).toHaveAttribute("data-state", "closed");
-    expect(screen.getByRole("button", { name: "Exit full view" })).toBeInTheDocument();
-
-    await waitForExitAnimation();
-    expect(screen.queryByRole("button", { name: "Exit full view" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Full view" })).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: "clip.mp4" });
+    expect(dialog).toHaveAttribute("data-slot", "photo-lightbox");
+    const video = document.querySelector('video[src="/api/v1/drives/drive-1/files/content?path=Videos%2Fclip.mp4"]');
+    expect(video).toBeInTheDocument();
   });
 
-  it("returns from full view to normal view on Escape without closing modal", async () => {
+  it("navigates across folder media items inside PhotoLightbox", () => {
+    const onNavigateMedia = vi.fn();
+    render(
+      <FileViewer
+        open
+        driveId="drive-1"
+        path="Trip/one.jpg"
+        mediaItems={[
+          { path: "Trip/one.jpg", name: "one.jpg", kind: "image", size: 1200, modified: 1700000000 },
+          { path: "Trip/two.mp4", name: "two.mp4", kind: "video", size: 4800, modified: 1700000100 },
+        ]}
+        onNavigateMedia={onNavigateMedia}
+        onClose={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(onNavigateMedia).toHaveBeenCalledWith("Trip/two.mp4");
+  });
+
+  it("closes PhotoLightbox on Escape and Close button", async () => {
     const onClose = vi.fn();
     render(
       <FileViewer
         open
         driveId="drive-1"
-        path="/Photos/vacation.jpg"
+        path="Photos/vacation.jpg"
         onClose={onClose}
       />,
     );
-
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Full view" }));
-    expect(screen.getByRole("button", { name: "Exit full view" })).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(document.querySelector('[data-slot="file-viewer-fullview"]')).toHaveAttribute("data-state", "closed");
-
-    await waitForExitAnimation();
-    expect(screen.queryByRole("button", { name: "Exit full view" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Full view" })).toBeInTheDocument();
-    expect(onClose).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
   });
 
-  it("manages focus when entering and exiting full view", async () => {
+  it("shows the lightbox error notice when an image fails to load", () => {
     render(
       <FileViewer
         open
         driveId="drive-1"
-        path="/Photos/vacation.jpg"
+        path="Photos/broken.jpg"
         onClose={() => {}}
       />,
     );
 
-    await act(async () => {
-      await Promise.resolve();
-    });
+    const img = screen.getByRole("img", { name: "broken.jpg" });
+    fireEvent.error(img);
 
-    const fullViewBtn = screen.getByRole("button", { name: "Full view" });
-    fireEvent.click(fullViewBtn);
-
-    const exitBtn = screen.getByRole("button", { name: "Exit full view" });
-    expect(document.activeElement).toBe(exitBtn);
-
-    fireEvent.click(exitBtn);
-    await waitForExitAnimation();
-    expect(document.activeElement).toBe(fullViewBtn);
-  });
-
-  it("keeps the existing photo on screen while a route close fades out full view", async () => {
-    const onClose = vi.fn();
-    const { rerender } = render(<FileViewer open driveId="drive-1" path="/Photos/vacation.jpg" onClose={onClose} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Full view" }));
-    rerender(<FileViewer open={false} driveId="drive-2" path="" onClose={onClose} />);
-
-    const cinema = document.querySelector('[data-slot="file-viewer-fullview"]');
-    expect(cinema).toHaveAttribute("data-state", "closed");
-    expect(cinema?.querySelector("img")).toHaveAttribute(
-      "src", "/api/v1/drives/drive-1/files/content?path=%2FPhotos%2Fvacation.jpg",
-    );
-    await waitForExitAnimation();
-    expect(document.querySelector('[data-slot="file-viewer-fullview"]')).toBeNull();
-  });
-
-  it("closes the modal when Escape is pressed in normal view", async () => {
-    const onClose = vi.fn();
-    render(
-      <FileViewer
-        open
-        driveId="drive-1"
-        path="/Photos/vacation.jpg"
-        onClose={onClose}
-      />,
-    );
-
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    fireEvent.keyDown(document, { key: "Escape" });
-    await waitFor(() => {
-      expect(onClose).toHaveBeenCalled();
-    });
+    expect(screen.getByRole("alert")).toHaveTextContent(/This photo could not open here/i);
   });
 
   it("stays closed when the parent clears the URL later", async () => {
@@ -300,49 +217,6 @@ describe("FileViewer image preview", () => {
       await new Promise((resolve) => setTimeout(resolve, 60));
     });
     expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull();
-  });
-
-  it("supports full view for videos", async () => {
-    render(
-      <FileViewer
-        open
-        driveId="drive-1"
-        path="/Videos/clip.mp4"
-        onClose={() => {}}
-      />,
-    );
-
-    const fullViewBtn = screen.getByRole("button", { name: "Full view" });
-    fireEvent.click(fullViewBtn);
-
-    expect(screen.getByRole("button", { name: "Exit full view" })).toBeInTheDocument();
-    // Video in full view
-    const video = document.querySelector('video[src="/api/v1/drives/drive-1/files/content?path=%2FVideos%2Fclip.mp4"]');
-    expect(video).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Exit full view" }));
-    await waitForExitAnimation();
-    expect(screen.queryByRole("button", { name: "Exit full view" })).not.toBeInTheDocument();
-  });
-
-  it("shows an error message when the photo fails to load", async () => {
-    mockImageLoader("error");
-
-    render(
-      <FileViewer
-        open
-        driveId="drive-1"
-        path="/Photos/broken.jpg"
-        onClose={() => {}}
-      />,
-    );
-
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(screen.getByText(/Luna couldn't show this photo/i)).toBeInTheDocument();
-    expect(screen.queryByRole("img")).not.toBeInTheDocument();
   });
 });
 

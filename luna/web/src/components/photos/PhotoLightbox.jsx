@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
+import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { ActionTooltipGroup, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import LightboxMedia from "./LightboxMedia.jsx";
@@ -74,6 +75,19 @@ const DOUBLE_TAP_MS = 350;
 const DOUBLE_TAP_DIST_PX = 64;
 /** Diminishing-returns pull (px) when panning or pinching past an edge. */
 const ZOOM_OVERSCROLL_DIM_PX = 80;
+/** Slideshow interval options (ms per photo) offered by the start menu. */
+const SLIDESHOW_DURATIONS = [
+  { value: "2000", label: "2 seconds", group: "Time per photo" },
+  { value: "4000", label: "4 seconds", group: "Time per photo" },
+  { value: "6000", label: "6 seconds", group: "Time per photo" },
+  { value: "10000", label: "10 seconds", group: "Time per photo" },
+  { value: "15000", label: "15 seconds", group: "Time per photo" },
+];
+const DEFAULT_SLIDESHOW_MS = 4000;
+/** How long the mouse stays still before slideshow chrome fades out. */
+const SLIDESHOW_IDLE_MS = 2500;
+/** Pointer movement (px) required to wake hidden slideshow chrome. */
+const SLIDESHOW_WAKE_PX = 4;
 
 /** Diminishing-returns drag past a bound — soft, not stiff. */
 function rubberBand(dx, dim) {
@@ -191,6 +205,7 @@ export function resolveDownloadSrc(photo, opts = {}) {
  *   slideshow?: boolean,
  *   onSlideshowChange?: (on: boolean) => void,
  *   favoriting?: boolean,
+ *   showOpenFolder?: boolean,
  * }} props
  */
 export default function PhotoLightbox({
@@ -212,6 +227,7 @@ export default function PhotoLightbox({
   slideshow = false,
   onSlideshowChange,
   favoriting,
+  showOpenFolder = true,
 }) {
   const resolvedIndex = useMemo(() => {
     if (photoKey) {
@@ -225,6 +241,11 @@ export default function PhotoLightbox({
   const photo = photos[index];
   const [isClosing, setIsClosing] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
+  const detailsShowing = useRef(infoOpen);
+  detailsShowing.current = infoOpen;
+  const [slideshowMenuOpen, setSlideshowMenuOpen] = useState(false);
+  const [slideshowDurationMs, setSlideshowDurationMs] = useState(DEFAULT_SLIDESHOW_MS);
+  const [chromeVisible, setChromeVisible] = useState(true);
   // Carousel layout anchor: the index the panes render around. It lags the
   // `index` prop while a spring settle plays so the outgoing photo keeps its
   // pane. During drags/settles the track transform is written straight to the
@@ -238,6 +259,14 @@ export default function PhotoLightbox({
   const exitTimerRef = useRef(/** @type {ReturnType<typeof setTimeout> | null} */ (null));
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const onSlideshowChangeRef = useRef(onSlideshowChange);
+  onSlideshowChangeRef.current = onSlideshowChange;
+  const slideshowRef = useRef(slideshow);
+  slideshowRef.current = slideshow;
+  const enteredFullscreenRef = useRef(false);
+  const idleTimerRef = useRef(/** @type {ReturnType<typeof setTimeout> | null} */ (null));
+  const pointerInChromeRef = useRef(false);
+  const lastPointerRef = useRef(/** @type {{ x: number, y: number } | null} */ (null));
   const stageRef = useRef(/** @type {HTMLDivElement|null} */ (null));
   const dialogRef = useRef(/** @type {HTMLDivElement|null} */ (null));
   const closeButtonRef = useRef(/** @type {HTMLButtonElement|null} */ (null));
@@ -495,10 +524,93 @@ export default function PhotoLightbox({
   const firstPane = Math.max(0, Math.min(covFirst, reach?.first ?? covFirst));
   const lastPane = Math.min(photos.length - 1, Math.max(covLast, reach?.last ?? covLast));
 
+  const clearIdleTimer = useCallback(() => {
+    if (idleTimerRef.current != null) {
+      clearTimeout(idleTimerRef.current);
+      idleTimerRef.current = null;
+    }
+  }, []);
+
+  const exitSlideshowFullscreen = useCallback(() => {
+    if (!enteredFullscreenRef.current) return;
+    enteredFullscreenRef.current = false;
+    if (document.fullscreenElement && typeof document.exitFullscreen === "function") {
+      Promise.resolve(document.exitFullscreen()).catch(() => {});
+    }
+  }, []);
+
+  const stopSlideshow = useCallback(() => {
+    clearIdleTimer();
+    pointerInChromeRef.current = false;
+    setSlideshowMenuOpen(false);
+    setChromeVisible(true);
+    exitSlideshowFullscreen();
+    if (slideshowRef.current) {
+      onSlideshowChangeRef.current?.(false);
+    }
+  }, [clearIdleTimer, exitSlideshowFullscreen]);
+
+  const stopSlideshowRef = useRef(stopSlideshow);
+  stopSlideshowRef.current = stopSlideshow;
+
+  const startSlideshow = useCallback((durationValue) => {
+    const ms = Number(durationValue);
+    setSlideshowDurationMs(Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_SLIDESHOW_MS);
+    setSlideshowMenuOpen(false);
+    setInfoOpen(false);
+    pointerInChromeRef.current = false;
+    clearIdleTimer();
+    setChromeVisible(false);
+    onSlideshowChangeRef.current?.(true);
+    const fsRoot = document.documentElement;
+    if (fsRoot && typeof fsRoot.requestFullscreen === "function" && !document.fullscreenElement) {
+      enteredFullscreenRef.current = true;
+      Promise.resolve(fsRoot.requestFullscreen()).catch(() => {
+        enteredFullscreenRef.current = false;
+      });
+    }
+  }, [clearIdleTimer]);
+
+  const scheduleIdleHide = useCallback(() => {
+    clearIdleTimer();
+    if (!slideshowRef.current || pointerInChromeRef.current || detailsShowing.current) return;
+    idleTimerRef.current = setTimeout(() => {
+      idleTimerRef.current = null;
+      if (!slideshowRef.current || pointerInChromeRef.current || detailsShowing.current) return;
+      setChromeVisible(false);
+    }, SLIDESHOW_IDLE_MS);
+  }, [clearIdleTimer]);
+
+  const handleMouseMove = useCallback((e) => {
+    const x = e.clientX;
+    const y = e.clientY;
+    const last = lastPointerRef.current;
+    if (!slideshowRef.current || isClosingRef.current) {
+      lastPointerRef.current = { x, y };
+      return;
+    }
+    if (last && Math.hypot(x - last.x, y - last.y) < SLIDESHOW_WAKE_PX) return;
+    lastPointerRef.current = { x, y };
+    setChromeVisible(true);
+    scheduleIdleHide();
+  }, [scheduleIdleHide]);
+
+  const handleChromeMouseEnter = useCallback(() => {
+    pointerInChromeRef.current = true;
+    clearIdleTimer();
+  }, [clearIdleTimer]);
+
+  const handleChromeMouseLeave = useCallback(() => {
+    pointerInChromeRef.current = false;
+    if (slideshowRef.current) scheduleIdleHide();
+  }, [scheduleIdleHide]);
+
   const requestClose = useCallback((feedback = true) => {
     if (isClosingRef.current) return;
     if (feedback) haptic("light");
     isClosingRef.current = true;
+    clearIdleTimer();
+    exitSlideshowFullscreen();
     stopSettling();
     stopZoomSettling();
     gestureRef.current = null;
@@ -512,7 +624,7 @@ export default function PhotoLightbox({
       exitTimerRef.current = null;
       onCloseRef.current?.();
     }, delay);
-  }, [stopSettling, stopZoomSettling]);
+  }, [clearIdleTimer, exitSlideshowFullscreen, stopSettling, stopZoomSettling]);
 
   const previousOpen = useRef(open);
   useLayoutEffect(() => {
@@ -538,9 +650,38 @@ export default function PhotoLightbox({
       clearTimeout(exitTimerRef.current);
       exitTimerRef.current = null;
     }
+    clearIdleTimer();
+    exitSlideshowFullscreen();
     stopSettling();
     stopZoomSettling();
-  }, [stopSettling, stopZoomSettling]);
+  }, [clearIdleTimer, exitSlideshowFullscreen, stopSettling, stopZoomSettling]);
+
+  // Exiting browser fullscreen (for example with Escape) ends the slideshow
+  // and brings back the normal viewer controls.
+  useEffect(() => {
+    function onFullscreenChange() {
+      if (!document.fullscreenElement && enteredFullscreenRef.current) {
+        enteredFullscreenRef.current = false;
+        if (slideshowRef.current) {
+          clearIdleTimer();
+          pointerInChromeRef.current = false;
+          setChromeVisible(true);
+          onSlideshowChangeRef.current?.(false);
+        }
+      }
+    }
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
+  }, [clearIdleTimer]);
+
+  // Leaving slideshow mode (from the button, Escape, or parent prop) clears
+  // any idle timer and exits fullscreen if we entered it.
+  useEffect(() => {
+    if (slideshow) return;
+    clearIdleTimer();
+    pointerInChromeRef.current = false;
+    exitSlideshowFullscreen();
+  }, [slideshow, clearIdleTimer, exitSlideshowFullscreen]);
 
   // Before the first paint: the page must never scroll under a lightbox
   // already on screen.
@@ -560,7 +701,7 @@ export default function PhotoLightbox({
           return;
         }
         onIndexChangeRef.current?.(index >= photos.length - 1 ? 0 : index + 1);
-      }, 4000);
+      }, slideshowDurationMs);
     }
     schedule();
     document.addEventListener("visibilitychange", schedule);
@@ -568,7 +709,7 @@ export default function PhotoLightbox({
       clearTimeout(tick);
       document.removeEventListener("visibilitychange", schedule);
     };
-  }, [slideshow, isClosing, index, photos.length]);
+  }, [slideshow, slideshowDurationMs, isClosing, index, photos.length]);
 
   /** Width of one pane + gap — the distance of a full slide step. */
   const slideStep = useCallback(() => {
@@ -722,8 +863,6 @@ export default function PhotoLightbox({
   );
 
   const viewing = Boolean(photo);
-  const detailsShowing = useRef(infoOpen);
-  detailsShowing.current = infoOpen;
   useEffect(() => {
     if (!viewing) return undefined;
     function onKey(e) {
@@ -731,6 +870,9 @@ export default function PhotoLightbox({
       if (detailsShowing.current) {
         haptic("light");
         setInfoOpen(false);
+      } else if (slideshowRef.current) {
+        haptic("light");
+        stopSlideshowRef.current();
       } else {
         requestClose();
       }
@@ -1304,12 +1446,14 @@ export default function PhotoLightbox({
 
   const dl = resolveDownloadSrc(photo, { downloadSrc });
   const folder = (photo.path || "").split("/").slice(0, -1).join("/");
+  const hideChrome = slideshow && !chromeVisible && !infoOpen;
 
   return createPortal(
     <div
       ref={dialogRef}
       role="dialog"
       aria-modal="true"
+      onMouseMove={handleMouseMove}
       onClickCapture={(e) => {
         if (!isClosingRef.current) return;
         e.preventDefault();
@@ -1318,34 +1462,80 @@ export default function PhotoLightbox({
       aria-label={photo.name}
       data-slot="photo-lightbox"
       data-mode={mode}
-      className={`m-layer fixed inset-0 ${LIGHTBOX_Z_CLASS} flex flex-col overscroll-none surface-primary`}
+      data-slideshow={slideshow ? "true" : undefined}
+      data-chrome-hidden={hideChrome ? "true" : undefined}
+      className={`m-layer fixed inset-0 ${LIGHTBOX_Z_CLASS} flex flex-col overscroll-none surface-primary${hideChrome ? " cursor-none" : ""}`}
       data-state={isClosing ? "closed" : "open"}
     >
-      <div className="flex items-center justify-between gap-3 px-4 py-3">
+      <div
+        data-slot="photo-lightbox-header"
+        onMouseEnter={handleChromeMouseEnter}
+        onMouseLeave={handleChromeMouseLeave}
+        aria-hidden={hideChrome || undefined}
+        inert={hideChrome || undefined}
+        className={
+          slideshow
+            ? `absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-3 px-4 py-3 surface-primary m-fade ${hideChrome ? "opacity-0 pointer-events-none" : "opacity-100"}`
+            : "flex items-center justify-between gap-3 px-4 py-3"
+        }
+      >
         <div className="min-w-0">
           <p className="font-mono text-sm truncate">{photo.name}</p>
         </div>
         <ActionTooltipGroup className="flex items-center gap-1 shrink-0">
           {!guest && onSlideshowChange && (
-            <Tooltip
-              content={slideshow ? "Stop slideshow" : "Start slideshow"}
-              popupClassName="z-[100]"
-            >
-              <Button
-                variant="ghost"
-                surface="primary"
-                size="icon"
-                className="rounded-full"
-                aria-label={slideshow ? "Stop slideshow" : "Start slideshow"}
-                aria-pressed={slideshow}
-                onClick={() => {
-                  haptic("light");
-                  onSlideshowChange(!slideshow);
-                }}
+            slideshow ? (
+              <Tooltip
+                content="Stop slideshow"
+                popupClassName="z-[100]"
               >
-                <Play size={18} fill={slideshow ? "currentColor" : "none"} />
-              </Button>
-            </Tooltip>
+                <Button
+                  variant="ghost"
+                  surface="primary"
+                  size="icon"
+                  className="rounded-full"
+                  aria-label="Stop slideshow"
+                  aria-pressed={true}
+                  onClick={() => {
+                    haptic("light");
+                    stopSlideshow();
+                  }}
+                >
+                  <Play size={18} fill="currentColor" />
+                </Button>
+              </Tooltip>
+            ) : (
+              <Dropdown
+                menu
+                align="end"
+                menuLabel="Time per photo"
+                options={SLIDESHOW_DURATIONS}
+                value={String(slideshowDurationMs)}
+                onChange={startSlideshow}
+                open={slideshowMenuOpen}
+                onOpenChange={setSlideshowMenuOpen}
+                renderTrigger={({ open: menuOpen, toggle, onKeyDown }) => (
+                  <Tooltip
+                    content={menuOpen ? "" : "Start slideshow"}
+                    popupClassName="z-[100]"
+                  >
+                    <Button
+                      variant="ghost"
+                      surface="primary"
+                      size="icon"
+                      className="rounded-full"
+                      aria-label="Start slideshow"
+                      aria-haspopup="menu"
+                      aria-expanded={menuOpen}
+                      onClick={toggle}
+                      onKeyDown={onKeyDown}
+                    >
+                      <Play size={18} fill="none" />
+                    </Button>
+                  </Tooltip>
+                )}
+              />
+            )
           )}
           <Tooltip content="Photo details" popupClassName="z-[100]">
             <Button
@@ -1380,11 +1570,11 @@ export default function PhotoLightbox({
       </div>
 
       <div className="flex min-h-0 flex-1">
-        <div className="flex min-h-0 flex-1 flex-col">
+        <div className="relative flex min-h-0 flex-1 flex-col">
           <div
             ref={stageRef}
             data-slot="photo-lightbox-stage"
-            className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-2 touch-none"
+            className={`relative flex min-h-0 flex-1 items-center justify-center overflow-hidden touch-none${slideshow ? "" : " px-2"}`}
             onTouchStart={onTouchStart}
             onTouchMove={onTouchMove}
             onTouchEnd={(e) => endGesture(e, false)}
@@ -1407,13 +1597,21 @@ export default function PhotoLightbox({
             }}
           >
             {index > 0 && (
-              <Tooltip content="Previous photo" popupClassName="z-[100]" className="absolute left-2 z-10">
+              <Tooltip
+                content="Previous photo"
+                popupClassName="z-[100]"
+                className={`absolute left-2 z-10 m-fade${hideChrome ? " opacity-0 pointer-events-none" : " opacity-100"}`}
+              >
                 <Button
                   variant="ghost"
                   surface="primary"
                   size="icon"
                   className="rounded-full shrink-0"
                   aria-label="Previous"
+                  aria-hidden={hideChrome || undefined}
+                  tabIndex={hideChrome ? -1 : undefined}
+                  onMouseEnter={handleChromeMouseEnter}
+                  onMouseLeave={handleChromeMouseLeave}
                   onClick={() => {
                     const next = pendingRef.current - 1;
                     if (next < 0) {
@@ -1470,13 +1668,21 @@ export default function PhotoLightbox({
               })}
             </div>
             {index < photos.length - 1 && (
-              <Tooltip content="Next photo" popupClassName="z-[100]" className="absolute right-2 z-10">
+              <Tooltip
+                content="Next photo"
+                popupClassName="z-[100]"
+                className={`absolute right-2 z-10 m-fade${hideChrome ? " opacity-0 pointer-events-none" : " opacity-100"}`}
+              >
                 <Button
                   variant="ghost"
                   surface="primary"
                   size="icon"
                   className="rounded-full shrink-0"
                   aria-label="Next"
+                  aria-hidden={hideChrome || undefined}
+                  tabIndex={hideChrome ? -1 : undefined}
+                  onMouseEnter={handleChromeMouseEnter}
+                  onMouseLeave={handleChromeMouseLeave}
                   onClick={() => {
                     const next = pendingRef.current + 1;
                     if (next > photos.length - 1) {
@@ -1495,10 +1701,21 @@ export default function PhotoLightbox({
 
           <div
             data-slot="photo-lightbox-actions"
-            className="flex flex-wrap items-center justify-center gap-2 px-4 py-4"
+            aria-hidden={hideChrome || undefined}
+            inert={hideChrome || undefined}
+            className={
+              slideshow
+                ? `absolute inset-x-0 bottom-0 z-20 flex flex-wrap items-center justify-center gap-2 px-4 py-4 m-fade pointer-events-none ${hideChrome ? "opacity-0" : "opacity-100"}`
+                : "flex flex-wrap items-center justify-center gap-2 px-4 py-4"
+            }
           >
-            <ActionTooltipGroup className="flex flex-wrap items-center gap-2 rounded-pill surface-secondary px-2 py-2">
-              {!guest && (
+            <div
+              onMouseEnter={handleChromeMouseEnter}
+              onMouseLeave={handleChromeMouseLeave}
+              className={slideshow && !hideChrome ? "pointer-events-auto" : undefined}
+            >
+              <ActionTooltipGroup className="flex flex-wrap items-center gap-2 rounded-pill surface-secondary px-2 py-2">
+              {!guest && onFavorite && (
                 <Tooltip
                   content={photo.favorited ? "Remove from favorites" : "Favorite"}
                   popupClassName="z-[100]"
@@ -1509,7 +1726,7 @@ export default function PhotoLightbox({
                     loading={favoriting}
                     onClick={() => {
                       haptic("selection");
-                      onFavorite?.(photo);
+                      onFavorite(photo);
                     }}
                     aria-label={photo.favorited ? "Remove from favorites" : "Favorite"}
                   >
@@ -1517,14 +1734,14 @@ export default function PhotoLightbox({
                   </Button>
                 </Tooltip>
               )}
-              {!guest && (
+              {!guest && onAlbum && (
                 <Tooltip content="Add to album" popupClassName="z-[100]">
                   <Button
                     variant="ghost"
                     size="sm"
                     onClick={() => {
                       haptic("light");
-                      onAlbum?.(photo);
+                      onAlbum(photo);
                     }}
                     aria-label="Add to album"
                   >
@@ -1546,14 +1763,14 @@ export default function PhotoLightbox({
                   Set as cover
                 </Button>
               )}
-              {!guest && (
+              {!guest && onShare && (
                 <Tooltip content="Share" popupClassName="z-[100]">
                   <Button
                     variant="ghost"
                     size="sm"
                     onClick={() => {
                       haptic("light");
-                      onShare?.(photo);
+                      onShare(photo);
                     }}
                     aria-label="Share"
                   >
@@ -1569,7 +1786,7 @@ export default function PhotoLightbox({
                   </a>
                 </Button>
               </Tooltip>
-              {!guest && photo.drive_id && (
+              {!guest && showOpenFolder && photo.drive_id && (
                 <Tooltip content="Open folder" popupClassName="z-[100]">
                   <Button variant="ghost" size="sm" asChild>
                     <Link to={folderHref(photo.drive_id, folder)} onClick={() => haptic("selection")}>
@@ -1579,14 +1796,14 @@ export default function PhotoLightbox({
                   </Button>
                 </Tooltip>
               )}
-              {!guest && (
+              {!guest && onTrash && (
                 <Tooltip content="Move to trash" popupClassName="z-[100]">
                   <Button
                     variant="ghost"
                     size="sm"
                     onClick={() => {
                       haptic("warning");
-                      onTrash?.(photo);
+                      onTrash(photo);
                     }}
                     aria-label="Move to trash"
                   >
@@ -1595,6 +1812,7 @@ export default function PhotoLightbox({
                 </Tooltip>
               )}
             </ActionTooltipGroup>
+            </div>
           </div>
         </div>
         <Suspense fallback={null}>
@@ -1604,6 +1822,7 @@ export default function PhotoLightbox({
             onClose={closeInfo}
             photos={photos}
             onSelectPhoto={selectFromPanel}
+            showOpenFolder={showOpenFolder}
           />
         </Suspense>
       </div>
@@ -1631,12 +1850,14 @@ PhotoLightbox.propTypes = {
   slideshow: PropTypes.bool,
   onSlideshowChange: PropTypes.func,
   favoriting: PropTypes.bool,
+  showOpenFolder: PropTypes.bool,
 };
 
 PhotoLightbox.defaultProps = {
   favoriting: false,
   mode: "owner",
   open: true,
+  showOpenFolder: true,
   slideshow: false,
   srcFor: resolveDisplaySrc,
 };
