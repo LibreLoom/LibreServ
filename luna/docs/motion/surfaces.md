@@ -38,7 +38,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Tooltips | Open/close | `m-tooltip` |
 | Dialogs (`ModalCard.jsx`, `ConfirmModal`) | Open/close | `m-dialog` + `m-scrim` + `usePresence` |
 | Dropdowns and popovers | Open/close | `m-menu` + `usePresence` |
-| Fullscreen viewer, lightbox, cinema | Open/close | `m-layer` |
+| Fullscreen viewer | Open/close | `m-layer` |
 | Loading progress | Indeterminate and determinate | `m-progress-bar-*`, `m-progress-fill` |
 | Theme change | Preset, custom palette, light, dark or system switch | root palette variables and palette dots, slow 1.5s melt on the effects-slow spring |
 | Elevation | Any surface that used a shadow | a border or a ring; box shadows are banned |
@@ -71,7 +71,6 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Upload drop chip | Enter / leave | `m-late` / `m-fade` with a timed unmount |
 | File search results | Each result | `m-late` |
 | File viewer panes | Open/close | `m-layer`, `m-late` |
-| Image preview | Load | `m-late` |
 | Slow-load notice | After 8s | `m-late` |
 | Properties sheet | Late sections | `m-late`, modal height glide |
 | Folder picker | Body resolves | `m-late`, `m-expand` |
@@ -104,7 +103,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Index status | Background work | `m-late`, busy spinner |
 | Album grid | Sort | `useFlipList`; first load `m-late` |
 | Info panel | Open / close | `m-resize-x`, `m-panel-in` |
-| Lightbox | Open / close, page | `m-layer`, direct-manipulation swipe |
+| Lightbox | Open / close, page, zoom settle, full media swap | Instant; the photo tracks the finger while dragging and pinching, then snaps on release |
 | Selection action bar | Select mode | WAAPI M3 Expressive spatial + effects springs |
 | Places map | Pinned still on first paint | No entrance by design |
 | Places map draw control | Enter draw, area drawn | M3 keyframes (fast spatial + fast effects) on the content; pill width on `useSmoothResize` fast spatial |
@@ -157,6 +156,9 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 - Responsive reflow caused by a window resize.
 - Virtualized file rows during sort and filter: recycling rows must not
   animate individually; the container explains the change.
+- Photo lightbox open, close, paging, zoom settle and the full-media swap:
+  instant by design, including a swipe on release; only the drag or pinch
+  follows the finger while it is moving.
 
 ## Verification
 

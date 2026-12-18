@@ -63,9 +63,10 @@ These are deliberate, not oversights:
   non-overshooting `--m3-easing-collapse` curve when closed (`data-open="false"`
   or `data-state="closed"`), while expansion keeps the spatial default
   conversion. CSS `m-resize-*` transitions still use the spatial default
-  conversion. The lightbox swipe is its own exact JavaScript damped-harmonic
-  oscillator, using Expressive fast spatial (damping 0.6, stiffness 800) so
-  the release visibly overshoots and settles physically.
+  conversion. The photo lightbox has no motion: it opens, closes, pages,
+  settles zoom and swaps in full media instantly, and a swipe snaps on release
+  instead of springing. The photo still tracks the finger while dragging and
+  pinching.
 - Progress bars keep the legacy curves; they are data, not springs. The
   shared theme-fade default keeps 250ms legacy easing; Luna overrides it to
   the effects-slow spring over its slow 1.5s palette melt, so the colour
@@ -86,7 +87,7 @@ These are deliberate, not oversights:
 | Expand or collapse, insert or remove, reorder, filter results | `useSpringExpand`, `m-expand`, `m-late`, `useFlipList` |
 | Late content: async cards, results, notices, errors, save status | `m-late` |
 | Toggle, segmented control, checkbox, progress, spinner | `m-indicator`, `m-switch-thumb`, `m-check`, `m-progress-fill` |
-| Drag, swipe, reorder, lightbox paging | direct manipulation spring in CSS, or a Web Animation |
+| Drag, swipe, reorder | direct manipulation spring in CSS, or a Web Animation (the photo lightbox tracks the finger and snaps on release) |
 | Press | `m-press`, `m-press-row`, `m-press-card`, `m-press-photo` (Expressive pressed give) |
 | Hover, focus, selection colour | `m-state` |
 
