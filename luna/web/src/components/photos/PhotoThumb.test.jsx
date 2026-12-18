@@ -39,11 +39,9 @@ describe("PhotoThumb focus", () => {
 });
 
 describe("PhotoThumb press", () => {
-  it("keeps the ordinary press, gains the select-mode hold press, and fades the image in", () => {
+  it("sinks deeper the longer it is held, and fades the image in", () => {
     const { button } = renderThumb({ thumb: "blob:test" });
-    // Ordinary press outside select mode; m-press-photo only applies when an
-    // ancestor marks select mode (data-photo-select-mode="true").
-    expect(button.className).toMatch(/\bm-press\b/);
+    // Hold-responsive press recipe: keyframed to a 90% cap, then springs back.
     expect(button.className).toMatch(/\bm-press-photo\b/);
     expect(button.querySelector("img")?.className).toMatch(/m-fade/);
   });

@@ -443,10 +443,7 @@ function PublicShareSession() {
                   }
                 />
               ) : (
-                <div
-                  className="m-late grid grid-cols-3 gap-1 sm:grid-cols-4 md:grid-cols-5"
-                  data-photo-select-mode={selection.selectMode ? "true" : "false"}
-                >
+                <div className="m-late grid grid-cols-3 gap-1 sm:grid-cols-4 md:grid-cols-5">
                   {albumItems.map((photo) => (
                     <PhotoThumb
                       key={photoSelectionKey(photo) || `${photo.drive_id}/${photo.path}`}

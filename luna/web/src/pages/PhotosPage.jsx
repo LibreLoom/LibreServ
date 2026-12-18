@@ -2385,10 +2385,7 @@ export default function PhotosPage() {
                   Select group
                 </Button>
               </div>
-              <div
-                className="grid grid-cols-3 gap-1 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6"
-                data-photo-select-mode={selection.selectMode ? "true" : "false"}
-              >
+              <div className="grid grid-cols-3 gap-1 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
                 {(group.items || []).map((photo) => (
                   <PhotoThumb
                     key={photoSelectionKey(photo)}

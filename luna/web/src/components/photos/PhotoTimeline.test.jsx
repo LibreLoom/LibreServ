@@ -96,18 +96,6 @@ describe("PhotoTimeline thumbnails", () => {
     }
   });
 
-  it("marks select mode on the timeline for the photo press recipe", () => {
-    const photos = [
-      { name: "p1.jpg", path: "p1.jpg", drive_id: "d1", taken_at: 1_700_000_000 },
-    ];
-    const { container, rerender } = render(<PhotoTimeline photos={photos} />);
-    const timeline = container.querySelector('[data-slot="photo-timeline"]');
-    expect(timeline).toHaveAttribute("data-photo-select-mode", "false");
-
-    rerender(<PhotoTimeline photos={photos} selectMode selectedKeys={new Set()} />);
-    expect(timeline).toHaveAttribute("data-photo-select-mode", "true");
-  });
-
   it("offers Select day when selectMode and onSelectDay are set", () => {
     const onSelectDay = vi.fn();
     const photos = [
