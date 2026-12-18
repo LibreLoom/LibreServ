@@ -388,7 +388,6 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
     {
       id: "confirm_password",
       question: "Confirm your password",
-      hint: "Type the same password again.",
       name: "confirm_password",
       type: "password",
       placeholder: "Re-enter your password",

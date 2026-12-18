@@ -531,15 +531,9 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
 
   const description = needsReconnect
     ? "Luna has not reconnected yet. Pair it again when Luna is ready."
-    : state === "pairing"
-      ? "Luna is waiting to finish pairing."
-      : state === "revoked"
-        ? "Reconnect this Luna to use remote access and cloud backup again."
-        : state === "bound"
-          ? "This Luna is connected to your account."
-          : state === "unbound"
-            ? "This Luna is not paired to your account."
-            : "Luna Connect could not read this Luna's status.";
+    : state === "bound"
+      ? "This Luna is connected to your account."
+      : null;
 
   // One panel at a time. Its trigger stays mounted, disabled in place.
   const panelOpen = recoverOpen || reopenOpen || confirmDisconnect || confirmCancelPairing
@@ -635,7 +629,7 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
               <DeviceStatusRow online={!needsReconnect && Boolean(luna.online)} status={state} needsReconnect={needsReconnect} />
             ) : null}
           </div>
-          <CardDescription>{description}</CardDescription>
+          {description ? <CardDescription>{description}</CardDescription> : null}
         </CardHeader>
         <CardContent className="space-y-4">
           {error && (

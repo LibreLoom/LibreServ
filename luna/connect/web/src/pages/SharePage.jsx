@@ -81,7 +81,7 @@ export default function SharePage() {
         </p>
         <UnlockCard
           testId="share-unlock"
-          description="Type your recovery phrase. It opens the backups you have access to, and your own private backups."
+          description="Your recovery phrase opens the backups you have access to, and your own private backups."
           onUnlock={onUnlock}
         />
       </div>
