@@ -89,14 +89,14 @@ export default function CardButton({
   const tile = layout === "tile";
   const variantClasses =
     (active && activeVariants[variant]) || variants[variant] || variants.default;
-  const alignClass = tile ? "items-center" : alignments[align] || alignments.center;
+  const alignClass = tile ? "" : alignments[align] || alignments.center;
   const ringClass = variant === "nav" ? "" : "hover:ring-2 hover:ring-solid";
   // It still gets a scale-only transition so the press-down stays smooth.
   const transitionClass =
     "m-state m-press-card";
 
   const classes = cn(
-    "group/cardbutton flex gap-2 cursor-pointer",
+    "group/cardbutton flex items-center gap-2 cursor-pointer",
     layouts[tile ? "tile" : "row"],
     transitionClass,
     ringClass,
