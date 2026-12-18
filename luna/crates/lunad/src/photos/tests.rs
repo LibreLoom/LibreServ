@@ -1482,7 +1482,7 @@ fn a_marked_folder_and_its_subfolders_stay_out_of_the_gallery() {
 }
 
 #[test]
-fn an_all_index_marker_keeps_a_folder_out_of_search_and_photos() {
+fn a_search_marker_keeps_a_folder_out_of_search_and_visible_in_photos() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let img = image::RgbImage::from_pixel(4, 4, image::Rgb([1, 2, 3]));
@@ -1494,25 +1494,21 @@ fn an_all_index_marker_keeps_a_folder_out_of_search_and_photos() {
     set_folder_index_excluded(root, "Trips", true).unwrap();
     assert!(root.join("Trips").join(NO_INDEX_MARKER).exists());
     assert!(folder_index_excluded(&root.join("Trips")));
-    assert!(
-        folder_excluded(&root.join("Trips")),
-        "every index includes Photos"
-    );
+    assert!(!folder_excluded(&root.join("Trips")));
     assert!(rel_dir_index_excluded(root, "Trips/Spain"));
-    for part in [IndexPart::Search, IndexPart::Ocr, IndexPart::Photos] {
+    for part in [IndexPart::Search, IndexPart::Ocr] {
         assert!(
             excluded_from(root, "Trips/Spain/beach.jpg", part),
             "{part:?}"
         );
     }
-    assert!(rel_excluded(root, "Trips/beach.jpg"));
+    assert!(!rel_excluded(root, "Trips/Spain/beach.jpg"));
     assert!(!excluded_from(root, "Scans/receipt.jpg", IndexPart::Search));
     assert!(!excluded_from(root, "Scans/receipt.jpg", IndexPart::Photos));
-    // A live-indexed photo in a marked folder is refused too.
     assert!(
         index_one_meta("d1", root, "Trips/beach.jpg")
             .unwrap()
-            .is_none()
+            .is_some()
     );
 
     // The gallery-only marker leaves search and OCR alone.

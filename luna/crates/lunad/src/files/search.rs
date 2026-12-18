@@ -155,6 +155,9 @@ pub fn search_all_with(
                     let mut found = exact_pass(&conn, &drive.id, terms, kind, ROW_BUDGET)?;
                     // Mail names live in the backup file, not the index.
                     mail_pass(&conn, &drive.id, &drive.mount, terms, kind, &mut found);
+                    found
+                        .out
+                        .retain(|candidate| !excluded_from_search(&drive.mount, &candidate.hit));
                     Ok::<_, anyhow::Error>((drive, conn, found))
                 })
             })
@@ -177,10 +180,6 @@ pub fn search_all_with(
         .iter_mut()
         .flat_map(|(_, _, found)| std::mem::take(&mut found.out))
         .collect();
-    // A folder marked `.noindex`, or a backup whose owner turned its search
-    // switch off, must not surface through the name index either. Content,
-    // meaning and Photos already ask the same helper.
-    names.retain(|candidate| !excluded_from_search(drives, &candidate.hit));
     sort_candidates(&mut names);
     for candidate in &mut names {
         mark_mail_kind(&mut candidate.hit);
@@ -239,6 +238,9 @@ pub fn search_all_with(
                     if let Some(q) = photo_q {
                         photo_pass(&conn, &drive.id, q, kind, &mut found);
                     }
+                    found
+                        .out
+                        .retain(|candidate| !excluded_from_search(&drive.mount, &candidate.hit));
                     found
                 })
             })
@@ -374,18 +376,15 @@ impl Found {
     }
 }
 
-/// Is this hit's path outside every index, through a `.noindex` marker on an
+/// Is this hit's path excluded from Search, through a `.noindex` marker on an
 /// ancestor folder or an email backup's own search switch?
-fn excluded_from_search(drives: &[DriveRef], hit: &SearchHit) -> bool {
-    let Some(drive) = drives.iter().find(|drive| drive.id == hit.drive_id) else {
-        return true;
-    };
+fn excluded_from_search(mount: &std::path::Path, hit: &SearchHit) -> bool {
     let path = if hit.parent.is_empty() {
         hit.name.clone()
     } else {
         format!("{}/{}", hit.parent, hit.name)
     };
-    crate::photos::excluded_from(&drive.mount, &path, crate::photos::IndexPart::Search)
+    crate::photos::excluded_from(mount, &path, crate::photos::IndexPart::Search)
 }
 
 fn photo_pass(
@@ -1440,6 +1439,12 @@ mod tests {
         let (seen, got) = search(true);
         assert_eq!(seen, ["holiday 1.pdf", "holiday 2.pdf"]);
         assert_eq!(got, ["holiday 1.pdf", "holiday 2.pdf"]);
+
+        // The marker also filters the close match when the name pass falls through.
+        std::fs::write(dir.path().join(crate::photos::NO_INDEX_MARKER), b"").unwrap();
+        let (seen, got) = search(false);
+        assert!(seen.is_empty());
+        assert!(got.is_empty());
     }
 
     #[test]

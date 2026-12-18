@@ -385,7 +385,7 @@ The existing indexers grew a branch rather than a second pipeline:
   seconds for a sync's batches to settle and then refreshes that file's rows.
 
 Exclusion has two forms. A `.nomedia` folder marker keeps a folder out of
-Photos; `.noindex` keeps it out of every index. Inside a backup the switches in
+Photos; `.noindex` keeps it out of Search. Inside a backup the switches in
 its own Settings do the same job: "Search this backup from anywhere", "Read
 text in attachments" and "Show attachment photos in Photos" are checked through
 `photos::excluded_from`, which reads the file's meta and caches the answer
