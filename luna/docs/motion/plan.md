@@ -63,8 +63,9 @@ These are deliberate, not oversights:
   non-overshooting `--m3-easing-collapse` curve when closed (`data-open="false"`
   or `data-state="closed"`), while expansion keeps the spatial default
   conversion. CSS `m-resize-*` transitions still use the spatial default
-  conversion. The lightbox drag is its own JavaScript spring, using Expressive
-  default spatial (damping 0.8, stiffness 380).
+  conversion. The lightbox swipe is its own exact JavaScript damped-harmonic
+  oscillator, using Expressive fast spatial (damping 0.6, stiffness 800) so
+  the release visibly overshoots and settles physically.
 - Progress bars keep the legacy curves; they are data, not springs. The
   shared theme-fade default keeps 250ms legacy easing; Luna overrides it to
   the effects-slow spring over its slow 1.5s palette melt, so the colour

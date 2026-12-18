@@ -29,7 +29,7 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import useDialogFocus from "@libreloom/ui/hooks/useDialogFocus.js";
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
-import { M3_SPRING, M3_TIME } from "@libreloom/ui/motion/index.js";
+import { M3_SPRING, M3_TIME, springStateAt } from "@libreloom/ui/motion/index.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const PhotoInfoPanel = lazy(() => import("./PhotoInfoPanel.jsx"));
@@ -41,19 +41,24 @@ const FULLSCREEN_EXIT_MS = M3_TIME.feedback;
 /** Breathing room between panes so neighbors peek in like a carousel. */
 const PANE_GAP_PX = 12;
 /**
- * M3 Expressive default spatial spring for settles (px/s², px/s): damping
- * ratio 0.8, stiffness 380. It overshoots very slightly and settles; release
- * velocity carries in.
+ * M3 Expressive fast spatial spring for direct manipulation (damping ratio
+ * 0.6, stiffness 800). It visibly overshoots and settles; release velocity
+ * carries straight into the oscillator.
  */
-const SPRING_STIFFNESS = M3_SPRING.spatialDefault.stiffness;
-const SPRING_DAMPING = 2 * M3_SPRING.spatialDefault.dampingRatio * Math.sqrt(SPRING_STIFFNESS);
+const SWIPE_SPRING = M3_SPRING.spatialFast;
+const ZOOM_SPRING = M3_SPRING.spatialDefault;
 const SETTLE_EPS_PX = 0.5;
 const SETTLE_EPS_VEL = 15; // px/s
 const SETTLE_TIMEOUT_MS = 1200;
-/** Momentum projection (ms) — a swipe commits where the fling would land. */
-const FLING_PROJECT_MS = 160;
+/** Exponential drag time constant (ms): a released fling with velocity v
+ *  travels v * tau under linear friction before stopping. */
+const FLING_DRAG_MS = 160;
 /** Release velocity (px/ms) that commits a flick even from a short drag. */
 const FLICK_VEL_PX_MS = 0.35;
+/** Time constant (ms) for smoothing touch samples, independent of event rate. */
+const VELOCITY_SMOOTHING_MS = 45;
+/** A held finger loses its velocity under this e-fold time (ms) before lift. */
+const VELOCITY_HOLD_MS = 80;
 /** Velocity push (pane-widths/s) each button/keyboard commit adds — rapid
  *  clicks accumulate momentum, so "click fast" really does go faster. */
 const NAV_IMPULSE_STEPS_S = 1.6;
@@ -278,7 +283,7 @@ export default function PhotoLightbox({
   // (React attaches touch listeners passively — preventDefault won't reach it)
   // is swallowed instead of firing a second navigation under the fingertip.
   const suppressClickUntil = useRef(0);
-  const settleRef = useRef(/** @type {{dest:number,x:number,v:number,raf:(number|null),timer:(ReturnType<typeof setTimeout>|null)}|null} */ (null));
+  const settleRef = useRef(/** @type {{dest:number,fromOffset:number,velocity:number,startT:number,raf:(number|null),timer:(ReturnType<typeof setTimeout>|null)}|null} */ (null));
   const stopSettling = useCallback(() => {
     const settle = settleRef.current;
     if (!settle) return;
@@ -371,8 +376,8 @@ export default function PhotoLightbox({
 
   /**
    * Spring the zoom to a resting target (snap-back after a pinch/pan past
-   * the bounds, double-tap toggle). Critically damped, like the track
-   * spring — no overshoot; reduced motion jumps straight there.
+   * the bounds, double-tap toggle) without overshoot; reduced motion jumps
+   * straight there.
    * @param {ZoomState} target
    */
   const settleZoomTo = useCallback(
@@ -398,36 +403,35 @@ export default function PhotoLightbox({
       }
       const s = {
         target,
-        scale: from.scale, x: from.x, y: from.y,
-        vScale: 0, vx: 0, vy: 0,
+        startT: performance.now(),
+        scaleOffset: from.scale - target.scale,
+        xOffset: from.x - target.x,
+        yOffset: from.y - target.y,
         raf: /** @type {number|null} */ (0),
         timer: /** @type {ReturnType<typeof setTimeout>|null} */ (null),
       };
       s.timer = setTimeout(done, SETTLE_TIMEOUT_MS);
-      let last = performance.now();
       const step = (/** @type {number} */ now) => {
         if (zoomSettleRef.current !== s) return;
-        const dt = Math.min((now - last) / 1000, 0.05);
-        last = now;
-        /** @type {(key: "scale"|"x"|"y", velKey: "vScale"|"vx"|"vy") => number} */
-        const springAxis = (key, velKey) => {
-          const prev = s[key] - target[key];
-          const a = -SPRING_STIFFNESS * prev - SPRING_DAMPING * s[velKey];
-          s[velKey] += a * dt;
-          s[key] += s[velKey] * dt;
-          if (prev !== 0 && Math.sign(s[key] - target[key]) !== Math.sign(prev)) {
-            s[key] = target[key];
-            s[velKey] = 0;
-          }
-          return Math.abs(s[key] - target[key]);
-        };
-        const errScale = springAxis("scale", "vScale");
-        const errX = springAxis("x", "vx");
-        const errY = springAxis("y", "vy");
-        writeZoom({ scale: s.scale, x: s.x, y: s.y });
+        const elapsed = Math.max(0, (now - s.startT) / 1000);
+        /** @param {number} offset */
+        const axis = (offset) => springStateAt(
+          ZOOM_SPRING,
+          { from: offset, to: 0, velocity: 0 },
+          elapsed,
+        );
+        const scale = axis(s.scaleOffset);
+        const x = axis(s.xOffset);
+        const y = axis(s.yOffset);
+        writeZoom({
+          scale: target.scale + scale.value,
+          x: target.x + x.value,
+          y: target.y + y.value,
+        });
         if (
-          errScale < 0.001 && errX < SETTLE_EPS_PX && errY < SETTLE_EPS_PX &&
-          Math.abs(s.vScale) < 0.01 && Math.abs(s.vx) < SETTLE_EPS_VEL && Math.abs(s.vy) < SETTLE_EPS_VEL
+          Math.abs(scale.value) < 0.001 && Math.abs(x.value) < SETTLE_EPS_PX &&
+          Math.abs(y.value) < SETTLE_EPS_PX && Math.abs(scale.velocity) < 0.01 &&
+          Math.abs(x.velocity) < SETTLE_EPS_VEL && Math.abs(y.velocity) < SETTLE_EPS_VEL
         ) {
           done();
           return;
@@ -769,52 +773,48 @@ export default function PhotoLightbox({
   }, [paneX, writeTrack]);
 
   /**
-   * Critically-damped spring from the track's live position to `dest`'s pane.
-   * The fling's velocity (px/ms) feeds straight in — the photo keeps the
-   * momentum your finger gave it, then lands dead-center with no overshoot.
-   * The target is re-evaluated per frame so a shifting pane window re-aims the
-   * spring instead of jumping.
+   * Spring the track from its live position to `dest`'s pane using the exact
+   * damped-harmonic-oscillator solution (physics, not per-frame Euler). The
+   * fling's velocity (px/ms) carries in, overshoot is preserved, and the
+   * target is re-evaluated per frame so a shifting pane window never teleports
+   * the photo.
    */
   const settleTo = useCallback(
     (dest, velocity = 0) => {
       stopSettling();
       const el = trackElRef.current;
+      const offset = readTrack() - paneX(dest);
       const s = {
         dest,
-        x: readTrack(),
-        v: velocity * 1000, // px/s
+        /** Displacement from the destination pane at release (px). */
+        fromOffset: offset,
+        /** Initial spring velocity (px/s). */
+        velocity: velocity * 1000,
+        startT: performance.now(),
         raf: /** @type {number|null} */ (0),
         timer: /** @type {ReturnType<typeof setTimeout>|null} */ (null),
       };
       if (
         !el ||
         motionIsInstant() ||
-        (Math.abs(s.x - paneX(dest)) < SETTLE_EPS_PX && Math.abs(s.v) < SETTLE_EPS_VEL)
+        (Math.abs(s.fromOffset) < SETTLE_EPS_PX && Math.abs(s.velocity) < SETTLE_EPS_VEL)
       ) {
         writeTrack(paneX(dest));
-        settleRef.current = { dest, x: paneX(dest), v: 0, raf: null, timer: null };
+        settleRef.current = { dest, fromOffset: 0, velocity: 0, startT: 0, raf: null, timer: null };
         finishSettle();
         return;
       }
       s.timer = setTimeout(finishSettle, SETTLE_TIMEOUT_MS);
-      let last = performance.now();
       const tick = (now) => {
         if (settleRef.current !== s) return;
-        const dt = Math.min((now - last) / 1000, 0.05);
-        last = now;
-        const target = paneX(s.dest);
-        const prev = s.x - target;
-        const a = -SPRING_STIFFNESS * prev - SPRING_DAMPING * s.v;
-        s.v += a * dt;
-        s.x += s.v * dt;
-        // Hard no-overshoot guard: pin the moment the spring crosses target.
-        if (prev !== 0 && Math.sign(s.x - target) !== Math.sign(prev)) {
-          writeTrack(target);
-          finishSettle();
-          return;
-        }
-        writeTrack(s.x);
-        if (Math.abs(s.x - target) < SETTLE_EPS_PX && Math.abs(s.v) < SETTLE_EPS_VEL) {
+        const elapsed = Math.max(0, (now - s.startT) / 1000);
+        const state = springStateAt(
+          SWIPE_SPRING,
+          { from: s.fromOffset, to: 0, velocity: s.velocity },
+          elapsed,
+        );
+        writeTrack(paneX(s.dest) + state.value);
+        if (Math.abs(state.value) < SETTLE_EPS_PX && Math.abs(state.velocity) < SETTLE_EPS_VEL) {
           finishSettle();
           return;
         }
@@ -824,6 +824,33 @@ export default function PhotoLightbox({
       s.raf = requestAnimationFrame(tick);
     },
     [finishSettle, readTrack, paneX, stopSettling, writeTrack],
+  );
+
+  /**
+   * Re-aim an in-flight track spring without losing its current position or
+   * velocity. The oscillator is restarted from the live state relative to the
+   * new destination.
+   */
+  const retargetSettle = useCallback(
+    (s, dest, velocity = 0, boost = false) => {
+      const now = performance.now();
+      const elapsed = Math.max(0, (now - s.startT) / 1000);
+      const state = springStateAt(
+        SWIPE_SPRING,
+        { from: s.fromOffset, to: 0, velocity: s.velocity },
+        elapsed,
+      );
+      const x = paneX(s.dest) + state.value;
+      let v = velocity ? velocity * 1000 : state.velocity;
+      if (boost) v += Math.sign(paneX(dest) - x) * slideStep() * NAV_IMPULSE_STEPS_S;
+      s.dest = dest;
+      s.fromOffset = x - paneX(dest);
+      s.velocity = v;
+      s.startT = now;
+      if (s.timer != null) clearTimeout(s.timer);
+      s.timer = setTimeout(finishSettle, SETTLE_TIMEOUT_MS);
+    },
+    [finishSettle, paneX, slideStep],
   );
 
   /**
@@ -846,12 +873,7 @@ export default function PhotoLightbox({
       }
       const s = settleRef.current;
       if (s) {
-        s.dest = dest;
-        if (vel) s.v = vel * 1000;
-        if (boost) s.v += Math.sign(paneX(dest) - s.x) * slideStep() * NAV_IMPULSE_STEPS_S;
-        // Keep the watchdog honest — the settle stays alive while retargeted.
-        if (s.timer != null) clearTimeout(s.timer);
-        s.timer = setTimeout(finishSettle, SETTLE_TIMEOUT_MS);
+        retargetSettle(s, dest, vel, boost);
         return;
       }
       const impulse = boost
@@ -859,7 +881,7 @@ export default function PhotoLightbox({
         : 0;
       settleTo(dest, (impulse / 1000) + vel);
     },
-    [settleTo, setPending, paneX, slideStep, readTrack, finishSettle, resetZoom],
+    [settleTo, retargetSettle, setPending, paneX, slideStep, readTrack, resetZoom],
   );
 
   const viewing = Boolean(photo);
@@ -960,9 +982,7 @@ export default function PhotoLightbox({
         // In flight — re-aim the running spring instead of queueing or
         // dropping the navigation. Momentum carries through the retarget, and
         // the watchdog resets so a long chain can't snap mid-glide.
-        s.dest = dest;
-        if (s.timer != null) clearTimeout(s.timer);
-        s.timer = setTimeout(finishSettle, SETTLE_TIMEOUT_MS);
+        retargetSettle(s, dest);
         return;
       }
       const layout = fromLayout ?? live.current.layoutIndex;
@@ -970,7 +990,7 @@ export default function PhotoLightbox({
       if (Math.abs(dest - layout) === 1) settleTo(dest, 0);
       else setLayoutIndex(dest);
     },
-    [settleTo, setPending, finishSettle, stopSettling],
+    [settleTo, retargetSettle, setPending, stopSettling],
   );
   syncTrackRef.current = syncTrack;
 
@@ -990,7 +1010,6 @@ export default function PhotoLightbox({
     const df = prev.first - firstPane;
     if (df !== 0) {
       const dpx = df * slideStep();
-      if (settleRef.current) settleRef.current.x -= dpx;
       if (gestureRef.current) gestureRef.current.grab -= dpx;
       writeTrack(readTrack() - dpx);
       return;
@@ -1049,8 +1068,8 @@ export default function PhotoLightbox({
       const oldTx = readTrack();
       const tx = oldTx * scale;
       if (settleRef.current) {
-        settleRef.current.x = tx;
-        settleRef.current.v *= scale;
+        settleRef.current.fromOffset *= scale;
+        settleRef.current.velocity *= scale;
       }
       if (gestureRef.current) gestureRef.current.grab += tx - oldTx;
       writeTrack(tx);
@@ -1308,7 +1327,9 @@ export default function PhotoLightbox({
     const now = performance.now();
     const dt = now - g.lastT;
     if (dt > 0) {
-      g.vel = 0.7 * g.vel + 0.3 * ((t.clientX - g.lastX) / dt);
+      const sample = (t.clientX - g.lastX) / dt;
+      const alpha = 1 - Math.exp(-dt / VELOCITY_SMOOTHING_MS);
+      g.vel += alpha * (sample - g.vel);
       g.lastX = t.clientX;
       g.lastT = now;
     }
@@ -1416,17 +1437,20 @@ export default function PhotoLightbox({
       tapMoved <= AXIS_LOCK_PX &&
       performance.now() - g.t0 <= DOUBLE_TAP_MS;
     if (isTap && handleTap(touch?.clientX ?? g.x0, touch?.clientY ?? g.y0, e.target)) return;
+    // A finger held still before lifting has no throw left; velocity decays
+    // with time under friction instead of keeping the last move sample.
+    const releaseVel = g.vel * Math.exp(-Math.max(0, performance.now() - g.lastT) / VELOCITY_HOLD_MS);
     if (g.axis !== "h") {
       // Vertical grabs just release at the nearest pane.
       dest = Math.round(curFloat);
     } else {
-      // Land on the nearest pane to where the momentum carries — a hard fling
-      // can skip a pane — and a deliberate flick always advances even from a
-      // short drag.
-      dest = Math.round(first - (tx + g.vel * FLING_PROJECT_MS) / step);
+      // Under linear drag, a fling with velocity v coasts v * tau px before
+      // stopping. Snap to the nearest pane to that endpoint; a deliberate
+      // flick always advances even from a short drag.
+      dest = Math.round(first - (tx + releaseVel * FLING_DRAG_MS) / step);
       const nearest = Math.round(curFloat);
-      flicking = Math.abs(g.vel) > FLICK_VEL_PX_MS;
-      if (flicking && dest === nearest) dest = nearest + (g.vel < 0 ? 1 : -1);
+      flicking = Math.abs(releaseVel) > FLICK_VEL_PX_MS;
+      if (flicking && dest === nearest) dest = nearest + (releaseVel < 0 ? 1 : -1);
       // A real swipe suppresses the synthetic click that follows touchend —
       // otherwise lifting over a chevron fires a second navigation.
       if (Math.abs(dx) > AXIS_LOCK_PX) suppressClickUntil.current = performance.now() + 350;
@@ -1435,7 +1459,7 @@ export default function PhotoLightbox({
     dest = Math.max(0, Math.min(len - 1, dest));
     if (dest !== live.current.layoutIndex) haptic("selection");
     else if (wanted < 0 || wanted > len - 1) haptic("rigid");
-    commitTo(dest, g.axis === "h" ? g.vel : 0);
+    commitTo(dest, g.axis === "h" ? releaseVel : 0);
   }
 
   // Focus lands on Close, Tab stays in the lightbox, the Photos page behind it is
