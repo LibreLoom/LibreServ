@@ -1608,29 +1608,28 @@ fn photos_folder_root(
     Ok(std::path::PathBuf::from(drive.mount_point))
 }
 
-/// The folder's own Photos-only marker (`.nomedia`) and all-index marker
-/// (`.noindex`), and whether a folder above carries either one.
+/// The folder's own Photos (`.nomedia`) and Search (`.noindex`) markers,
+/// and whether a folder above carries either one.
 struct FolderExclusions {
     photos_excluded: bool,
     photos_inherited: bool,
-    all_excluded: bool,
-    all_inherited: bool,
+    search_excluded: bool,
+    search_inherited: bool,
 }
 
 fn folder_exclusions(root: &std::path::Path, rel: &str) -> FolderExclusions {
     let own = root.join(crate::private::disk_rel(root, rel));
     FolderExclusions {
-        photos_excluded: crate::photos::folder_photos_excluded(&own),
+        photos_excluded: crate::photos::folder_excluded(&own),
         photos_inherited: crate::photos::rel_dir_excluded(root, parent_of(rel)),
-        all_excluded: crate::photos::folder_index_excluded(&own),
-        all_inherited: crate::photos::rel_dir_index_excluded(root, parent_of(rel)),
+        search_excluded: crate::photos::folder_index_excluded(&own),
+        search_inherited: crate::photos::rel_dir_index_excluded(root, parent_of(rel)),
     }
 }
 
 /// Whether this folder, or one above it, is kept out of the Photos gallery
-/// and/or out of every index. `excluded` and `inherited` keep their original
-/// Photos meaning; the per-marker fields let the Properties sheet show both
-/// switches truthfully.
+/// or Search. The wire fields `all_excluded` and `all_inherited` report
+/// the Search marker.
 async fn photos_excluded_get(
     State(state): State<AppState>,
     Extension(user): Extension<crate::auth::CurrentUser>,
@@ -1642,21 +1641,20 @@ async fn photos_excluded_get(
         check_inspect(&state, &user, &id, &rel)?;
         let root = photos_folder_root(&state, &id, &rel)?;
         let ex = folder_exclusions(&root, &rel);
-        let photos = ex.photos_excluded || ex.all_excluded;
+        let photos = ex.photos_excluded;
         Ok(Json(json!({
             "excluded": photos,
             "inherited": ex.photos_inherited && !photos,
             "photos_excluded": ex.photos_excluded,
             "photos_inherited": ex.photos_inherited,
-            "all_excluded": ex.all_excluded,
-            "all_inherited": ex.all_inherited,
+            "all_excluded": ex.search_excluded,
+            "all_inherited": ex.search_inherited,
         })))
     })
     .await
 }
 
-/// Keep a folder, and everything under it, out of Photos or out of every
-/// index (or bring it back).
+/// Change a folder's Photos or Search exclusion, including subfolders.
 async fn photos_excluded_put(
     State(state): State<AppState>,
     Extension(user): Extension<crate::auth::CurrentUser>,
@@ -1664,13 +1662,13 @@ async fn photos_excluded_put(
     Json(body): Json<PhotosExcludedBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let rel = request_path(&body.path)?;
-    let all_index = match body.scope.as_deref() {
+    let search = match body.scope.as_deref() {
         None | Some("photos") => false,
-        Some("all") => true,
+        Some("search" | "all") => true,
         Some(_) => {
             return Err(json_error(
                 StatusCode::BAD_REQUEST,
-                "Choose Photos, or every index.",
+                "Choose Photos or Search.",
             ));
         }
     };
@@ -1678,7 +1676,7 @@ async fn photos_excluded_put(
     let (st, did, drel, excluded) = (state.clone(), id.clone(), rel.clone(), body.excluded);
     let ex = blocking(move || {
         let root = photos_folder_root(&st, &did, &drel)?;
-        let change = if all_index {
+        let change = if search {
             crate::photos::set_folder_index_excluded(&root, &drel, excluded)
         } else {
             crate::photos::set_folder_excluded(&root, &drel, excluded)
@@ -1692,15 +1690,16 @@ async fn photos_excluded_put(
         Ok(folder_exclusions(&root, &drel))
     })
     .await?;
-    // Mark or unmark takes effect once the gallery looks at the drive again.
-    state.photos.rescan(&id);
+    if !search {
+        state.photos.rescan(&id);
+    }
     Ok(Json(json!({
         "ok": true,
         "excluded": body.excluded,
         "photos_excluded": ex.photos_excluded,
         "photos_inherited": ex.photos_inherited,
-        "all_excluded": ex.all_excluded,
-        "all_inherited": ex.all_inherited,
+        "all_excluded": ex.search_excluded,
+        "all_inherited": ex.search_inherited,
     })))
 }
 

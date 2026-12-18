@@ -394,7 +394,7 @@ function newItem(kind) {
 post("/api/v1/drives/:id/files/create", newItem("file"));
 post("/api/v1/drives/:id/files/mkdir", newItem("dir"));
 
-// Folders kept out of Photos (`.nomedia`) or out of every index (`.noindex`).
+// Folders kept out of Photos (`.nomedia`) or out of Search (`.noindex`).
 // lunad stores a hidden marker file in the folder; the fake keeps two sets.
 const photosExcludedSet = (world) => (world.photosExcluded ??= new Set());
 const allExcludedSet = (world) => (world.allIndexExcluded ??= new Set());
@@ -418,11 +418,11 @@ function exclusionState(world, driveId, rel) {
   const key = excludedKey(driveId, rel);
   const photosExcluded = photosSet.has(key);
   const allExcluded = allSet.has(key);
-  const photosInherited = ancestorHas(photosSet, driveId, rel) || ancestorHas(allSet, driveId, rel);
+  const photosInherited = ancestorHas(photosSet, driveId, rel);
   const allInherited = ancestorHas(allSet, driveId, rel);
   return {
-    excluded: photosExcluded || allExcluded,
-    inherited: photosInherited && !(photosExcluded || allExcluded),
+    excluded: photosExcluded,
+    inherited: photosInherited && !photosExcluded,
     photos_excluded: photosExcluded,
     photos_inherited: photosInherited,
     all_excluded: allExcluded,
@@ -442,11 +442,11 @@ put("/api/v1/drives/:id/files/photos-excluded", ({ world, user, params, body }) 
   checkAccess(world, user, params.id, rel, CAP_EDIT);
   needFolder(world, params.id, rel);
   needWritable(world, params.id);
-  let allIndex;
-  if (body.scope == null || body.scope === "photos") allIndex = false;
-  else if (body.scope === "all") allIndex = true;
-  else throw fail(400, "Choose Photos, or every index.");
-  const set = allIndex ? allExcludedSet(world) : photosExcludedSet(world);
+  let search;
+  if (body.scope == null || body.scope === "photos") search = false;
+  else if (body.scope === "search" || body.scope === "all") search = true;
+  else throw fail(400, "Choose Photos or Search.");
+  const set = search ? allExcludedSet(world) : photosExcludedSet(world);
   const key = excludedKey(params.id, rel);
   if (body.excluded) set.add(key);
   else set.delete(key);
