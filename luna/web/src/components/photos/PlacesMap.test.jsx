@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -201,12 +202,15 @@ describe("PlacesMap", () => {
     });
     try {
       render(
-        <PlacesMap
-          places={[{ key: "home", label: "Home", count: 2, lat: 37.7, lon: -122.4 }]}
-          onSelect={vi.fn()}
-        />,
+        <StrictMode>
+          <PlacesMap
+            places={[{ key: "home", label: "Home", count: 2, lat: 37.7, lon: -122.4 }]}
+            onSelect={vi.fn()}
+          />
+        </StrictMode>,
       );
-      // First paint is still: the pencil button stays put until a change.
+      // First paint is still, even when StrictMode replays the layout effect:
+      // the pencil button stays put until a change.
       expect(animate).not.toHaveBeenCalled();
 
       await user.click(screen.getByRole("button", { name: "Draw a custom area" }));

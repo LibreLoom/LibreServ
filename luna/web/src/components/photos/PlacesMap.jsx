@@ -364,7 +364,7 @@ export default function PlacesMap({
   useLayoutEffect(() => {
     const previous = pillPrevState.current;
     pillPrevState.current = pillState;
-    if (!previous) return;
+    if (!previous || previous === pillState) return;
     const el = drawCtlRef.current?.firstElementChild;
     if (!(el instanceof HTMLElement) || motionIsInstant()) return;
     if (typeof el.animate !== "function") return;
