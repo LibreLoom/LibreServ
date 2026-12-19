@@ -41,9 +41,13 @@ const FULLSCREEN_EXIT_MS = M3_TIME.feedback;
 /** Breathing room between panes so neighbors peek in like a carousel. */
 const PANE_GAP_PX = 12;
 /**
- * M3 Expressive default spatial spring for settles (px/s², px/s): damping
- * ratio 0.8, stiffness 380. It overshoots very slightly and settles; release
- * velocity carries in.
+ * M3 Expressive fast spatial spring for carousel settles (damping ratio 0.6,
+ * stiffness 800): visibly overshoots its destination and settles.
+ */
+const SWIPE_SPRING = M3_SPRING.spatialFast;
+/**
+ * M3 Expressive default spatial spring for zoom settles (px/s², px/s):
+ * damping ratio 0.8, stiffness 380. The zoom path stays no-overshoot.
  */
 const SPRING_STIFFNESS = M3_SPRING.spatialDefault.stiffness;
 const SPRING_DAMPING = 2 * M3_SPRING.spatialDefault.dampingRatio * Math.sqrt(SPRING_STIFFNESS);
@@ -377,7 +381,7 @@ export default function PhotoLightbox({
   // (React attaches touch listeners passively — preventDefault won't reach it)
   // is swallowed instead of firing a second navigation under the fingertip.
   const suppressClickUntil = useRef(0);
-  const settleRef = useRef(/** @type {{dest:number,x:number,v:number,raf:(number|null),timer:(ReturnType<typeof setTimeout>|null)}|null} */ (null));
+  const settleRef = useRef(/** @type {{dest:number,fromOffset:number,velocity:number,startT:number,raf:(number|null),timer:(ReturnType<typeof setTimeout>|null)}|null} */ (null));
   const stopSettling = useCallback(() => {
     const settle = settleRef.current;
     if (!settle) return;
@@ -860,52 +864,47 @@ export default function PhotoLightbox({
   }, [paneX, writeTrack]);
 
   /**
-   * Critically-damped spring from the track's live position to `dest`'s pane.
-   * The fling's velocity (px/ms) feeds straight in — the photo keeps the
-   * momentum your finger gave it, then lands dead-center with no overshoot.
-   * The target is re-evaluated per frame so a shifting pane window re-aims the
-   * spring instead of jumping.
+   * Spring the track from its live position to `dest`'s pane using the exact
+   * damped-harmonic-oscillator solution. The fling's velocity (px/ms) carries
+   * in, the M3E fast spatial spring overshoots and settles, and the target is
+   * re-evaluated per frame so a shifting pane window never teleports the photo.
    */
   const settleTo = useCallback(
     (dest, velocity = 0) => {
       stopSettling();
       const el = trackElRef.current;
+      const offset = readTrack() - paneX(dest);
       const s = {
         dest,
-        x: readTrack(),
-        v: velocity * 1000, // px/s
+        /** Displacement from the destination pane at release (px). */
+        fromOffset: offset,
+        /** Initial spring velocity (px/s). */
+        velocity: velocity * 1000,
+        startT: performance.now(),
         raf: /** @type {number|null} */ (0),
         timer: /** @type {ReturnType<typeof setTimeout>|null} */ (null),
       };
       if (
         !el ||
         motionIsInstant() ||
-        (Math.abs(s.x - paneX(dest)) < SETTLE_EPS_PX && Math.abs(s.v) < SETTLE_EPS_VEL)
+        (Math.abs(s.fromOffset) < SETTLE_EPS_PX && Math.abs(s.velocity) < SETTLE_EPS_VEL)
       ) {
         writeTrack(paneX(dest));
-        settleRef.current = { dest, x: paneX(dest), v: 0, raf: null, timer: null };
+        settleRef.current = { dest, fromOffset: 0, velocity: 0, startT: 0, raf: null, timer: null };
         finishSettle();
         return;
       }
       s.timer = setTimeout(finishSettle, SETTLE_TIMEOUT_MS);
-      let last = performance.now();
       const tick = (now) => {
         if (settleRef.current !== s) return;
-        const dt = Math.min((now - last) / 1000, 0.05);
-        last = now;
-        const target = paneX(s.dest);
-        const prev = s.x - target;
-        const a = -SPRING_STIFFNESS * prev - SPRING_DAMPING * s.v;
-        s.v += a * dt;
-        s.x += s.v * dt;
-        // Hard no-overshoot guard: pin the moment the spring crosses target.
-        if (prev !== 0 && Math.sign(s.x - target) !== Math.sign(prev)) {
-          writeTrack(target);
-          finishSettle();
-          return;
-        }
-        writeTrack(s.x);
-        if (Math.abs(s.x - target) < SETTLE_EPS_PX && Math.abs(s.v) < SETTLE_EPS_VEL) {
+        const elapsed = Math.max(0, (now - s.startT) / 1000);
+        const state = springStateAt(
+          SWIPE_SPRING,
+          { from: s.fromOffset, to: 0, velocity: s.velocity },
+          elapsed,
+        );
+        writeTrack(paneX(s.dest) + state.value);
+        if (Math.abs(state.value) < SETTLE_EPS_PX && Math.abs(state.velocity) < SETTLE_EPS_VEL) {
           finishSettle();
           return;
         }
@@ -915,6 +914,33 @@ export default function PhotoLightbox({
       s.raf = requestAnimationFrame(tick);
     },
     [finishSettle, readTrack, paneX, stopSettling, writeTrack],
+  );
+
+  /**
+   * Re-aim an in-flight track spring without losing its current position or
+   * velocity. The oscillator restarts from the live state relative to the new
+   * destination.
+   */
+  const retargetSettle = useCallback(
+    (s, dest, velocity = 0, boost = false) => {
+      const now = performance.now();
+      const elapsed = Math.max(0, (now - s.startT) / 1000);
+      const state = springStateAt(
+        SWIPE_SPRING,
+        { from: s.fromOffset, to: 0, velocity: s.velocity },
+        elapsed,
+      );
+      const x = paneX(s.dest) + state.value;
+      let v = velocity ? velocity * 1000 : state.velocity;
+      if (boost) v += Math.sign(paneX(dest) - x) * slideStep() * NAV_IMPULSE_STEPS_S;
+      s.dest = dest;
+      s.fromOffset = x - paneX(dest);
+      s.velocity = v;
+      s.startT = now;
+      if (s.timer != null) clearTimeout(s.timer);
+      s.timer = setTimeout(finishSettle, SETTLE_TIMEOUT_MS);
+    },
+    [finishSettle, paneX, slideStep],
   );
 
   /**
@@ -937,12 +963,7 @@ export default function PhotoLightbox({
       }
       const s = settleRef.current;
       if (s) {
-        s.dest = dest;
-        if (vel) s.v = vel * 1000;
-        if (boost) s.v += Math.sign(paneX(dest) - s.x) * slideStep() * NAV_IMPULSE_STEPS_S;
-        // Keep the watchdog honest — the settle stays alive while retargeted.
-        if (s.timer != null) clearTimeout(s.timer);
-        s.timer = setTimeout(finishSettle, SETTLE_TIMEOUT_MS);
+        retargetSettle(s, dest, vel, boost);
         return;
       }
       const impulse = boost
@@ -950,7 +971,7 @@ export default function PhotoLightbox({
         : 0;
       settleTo(dest, (impulse / 1000) + vel);
     },
-    [settleTo, setPending, paneX, slideStep, readTrack, finishSettle, resetZoom],
+    [settleTo, retargetSettle, setPending, paneX, slideStep, readTrack, resetZoom],
   );
 
   const viewing = Boolean(photo);
@@ -1050,9 +1071,7 @@ export default function PhotoLightbox({
         // In flight — re-aim the running spring instead of queueing or
         // dropping the navigation. Momentum carries through the retarget, and
         // the watchdog resets so a long chain can't snap mid-glide.
-        s.dest = dest;
-        if (s.timer != null) clearTimeout(s.timer);
-        s.timer = setTimeout(finishSettle, SETTLE_TIMEOUT_MS);
+        retargetSettle(s, dest);
         return;
       }
       const layout = fromLayout ?? live.current.layoutIndex;
@@ -1060,7 +1079,7 @@ export default function PhotoLightbox({
       if (Math.abs(dest - layout) === 1) settleTo(dest, 0);
       else setLayoutIndex(dest);
     },
-    [settleTo, setPending, finishSettle, stopSettling],
+    [settleTo, retargetSettle, setPending, stopSettling],
   );
   syncTrackRef.current = syncTrack;
 
@@ -1080,7 +1099,6 @@ export default function PhotoLightbox({
     const df = prev.first - firstPane;
     if (df !== 0) {
       const dpx = df * slideStep();
-      if (settleRef.current) settleRef.current.x -= dpx;
       if (gestureRef.current) gestureRef.current.grab -= dpx;
       writeTrack(readTrack() - dpx);
       return;
@@ -1158,8 +1176,8 @@ export default function PhotoLightbox({
       const oldTx = readTrack();
       const tx = oldTx * scale;
       if (settleRef.current) {
-        settleRef.current.x = tx;
-        settleRef.current.v *= scale;
+        settleRef.current.fromOffset *= scale;
+        settleRef.current.velocity *= scale;
       }
       if (gestureRef.current) gestureRef.current.grab += tx - oldTx;
       writeTrack(tx);
