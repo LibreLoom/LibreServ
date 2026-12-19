@@ -5,9 +5,9 @@ import { useMotionInstant } from "@libreloom/ui/hooks/useMotionPreference.js";
 /**
  * M3 Expressive reading of the thumbnail ring, without keyframes: one
  * continuous breath per turn. The arc stretches in 42% of the cycle and
- * recoils over the rest, the ring swells slightly and the stroke weight
- * morphs sharply as it stretches, and the turn's spring kick surges through
- * the recoil. Head and tail stay between ~170 and ~595deg/s throughout.
+ * recoils over the rest, the stroke weight morphs sharply as it stretches,
+ * and the turn's spring kick surges through the recoil. Head and tail stay
+ * between ~170 and ~595deg/s throughout.
  */
 const CYCLE_MS = 1200;
 /** Share of the turn spent stretching from the short arc to the long one. */
@@ -22,8 +22,6 @@ const ROTATION_SHAPE_DEG = 4;
 /** Stroke weight at the short and long ends, relative to the base width. */
 const STROKE_SHORT_SCALE = 1.35;
 const STROKE_LONG_SCALE = 0.72;
-/** The ring swells outward this much at full stretch. */
-const SCALE_SWELL = 0.015;
 
 /**
  * Stroke geometry at `elapsedMs`: ease out to the long arc, ease back to the
@@ -66,7 +64,6 @@ function thumbRingFrame(elapsedMs, perimeter, baseStrokeWidth) {
     gap: Math.max(0, perimeter - dash),
     offset: -(turn / 360) * perimeter,
     strokeWidth: baseStrokeWidth * strokeScale,
-    scale: 1 + SCALE_SWELL * grow,
   };
 }
 
@@ -83,9 +80,6 @@ function thumbRingFrame(elapsedMs, perimeter, baseStrokeWidth) {
  *   height: number,
  *   radius: number,
  *   strokeWidth: number,
- *   layerRef?: { current: SVGGElement | null },
- *   centerX: number,
- *   centerY: number,
  * }} props
  */
 export default function ThumbRingArc({
@@ -96,9 +90,6 @@ export default function ThumbRingArc({
   height,
   radius,
   strokeWidth,
-  layerRef = null,
-  centerX,
-  centerY,
 }) {
   const ref = useRef(/** @type {SVGRectElement | null} */ (null));
   const instant = useMotionInstant();
@@ -111,7 +102,6 @@ export default function ThumbRingArc({
       arc.style.removeProperty("stroke-dasharray");
       arc.style.removeProperty("stroke-dashoffset");
       arc.style.removeProperty("stroke-width");
-      layerRef?.current?.removeAttribute("transform");
       return undefined;
     }
     if (typeof requestAnimationFrame !== "function") return undefined;
@@ -126,15 +116,11 @@ export default function ThumbRingArc({
       arc.style.strokeDasharray = `${frame.dash}px ${frame.gap}px`;
       arc.style.strokeDashoffset = `${frame.offset}px`;
       arc.style.strokeWidth = `${frame.strokeWidth}px`;
-      layerRef?.current?.setAttribute(
-        "transform",
-        `translate(${centerX} ${centerY}) scale(${frame.scale}) translate(${-centerX} ${-centerY})`,
-      );
       raf = requestAnimationFrame(paint);
     };
     paint(start);
     return () => cancelAnimationFrame(raf);
-  }, [perimeter, instant, strokeWidth, layerRef, centerX, centerY]);
+  }, [perimeter, instant, strokeWidth]);
 
   return (
     <rect
@@ -162,7 +148,4 @@ ThumbRingArc.propTypes = {
   height: PropTypes.number.isRequired,
   radius: PropTypes.number.isRequired,
   strokeWidth: PropTypes.number.isRequired,
-  layerRef: PropTypes.shape({ current: PropTypes.any }),
-  centerX: PropTypes.number.isRequired,
-  centerY: PropTypes.number.isRequired,
 };
