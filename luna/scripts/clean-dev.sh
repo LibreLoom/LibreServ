@@ -12,13 +12,18 @@ case "$dry_run" in
   *) echo "CLEAN_DRY_RUN must be 0 or 1." >&2; exit 2 ;;
 esac
 
+has_symlink_parent() {
+  local parent
+  parent="$(dirname -- "$1")"
+  [[ "$(cd -P -- "$parent" && pwd -P)" != "$(cd -L -- "$parent" && pwd -L)" ]]
+}
+
 remove_outputs() {
-  local path parent
+  local path
   for path in "$@"; do
     [[ -e "$path" || -L "$path" ]] || continue
-    parent="$(dirname -- "$path")"
     # Remove an output symlink itself, but never traverse a symlink to reach it.
-    if [[ "$(cd -P -- "$parent" && pwd -P)" != "$(cd -L -- "$parent" && pwd -L)" ]]; then
+    if has_symlink_parent "$path"; then
       printf 'Skipping %s (parent path contains a symlink)\n' "$path" >&2
       continue
     fi
@@ -30,8 +35,9 @@ remove_outputs() {
   done
 }
 
+embedded_web=crates/lunad/web
 remove_outputs \
-  crates/lunad/web/dist \
+  "$embedded_web/dist" \
   web/dist web/dist-perf web/.vite web/.eslintcache \
   web/coverage web/test-results web/playwright-report \
   quick-start/dist quick-start/.vite \
@@ -41,6 +47,18 @@ remove_outputs \
   desktop/packaging/flatpak/repo \
   mobile/.gradle mobile/.kotlin mobile/build mobile/app/build \
   os/dist os/work perf/results .cache .build-tmp
+
+# The embed parent is also generated. Use rmdir to keep any other files there.
+if [[ -d "$embedded_web" && ! -L "$embedded_web" ]] && ! has_symlink_parent "$embedded_web"; then
+  if [[ "$dry_run" == 1 ]]; then
+    if remaining="$(find "$embedded_web" -mindepth 1 -maxdepth 1 ! -name dist -print -quit)" &&
+       [[ -z "$remaining" ]]; then
+      printf '%s\n' "$embedded_web"
+    fi
+  else
+    rmdir -- "$embedded_web" 2>/dev/null || true
+  fi
+fi
 
 remove_outputs ../shared/ui/node_modules ../shared/ui/.vite ../shared/ui/.cache
 
