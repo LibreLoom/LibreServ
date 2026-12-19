@@ -6,6 +6,7 @@ import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { needsPhotoPreview } from "../../lib/fileKinds.js";
 import { perfCancel, perfEnd, perfPending } from "../../lib/perf.js";
 import { isLunadThumb, stageThumbSrcSet } from "./thumbSrc.js";
+import { fitPhotoSize, mediaNaturalSize } from "./photoFit.js";
 
 /** @typedef {import("./PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
@@ -32,15 +33,18 @@ const THUMB_STAGE_CAP = "max-h-[45%] max-w-[45%]";
  * `timed` marks the pane the person opened: it ends the W9 timing in
  * luna/perf (preview decoded, then full photo decoded). No visible effect.
  *
- * @param {{ photo: PhotosPhoto, src: string, downloadSrc?: string, autoPlay?: boolean, lite?: boolean, timed?: boolean }} props
+ * @param {{ photo: PhotosPhoto, src: string, downloadSrc?: string, autoPlay?: boolean, lite?: boolean, timed?: boolean, fromGrid?: boolean }} props
  */
-function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = false, timed = false }) {
+function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = false, timed = false, fromGrid = false }) {
   // "loading" (thumbnail only) -> "primed" (media at thumbnail scale) -> "grown".
   const [phase, setPhase] = useState("loading");
   const [failed, setFailed] = useState(false);
   const [thumbFallback, setThumbFallback] = useState(false);
   const [reduced] = useState(() => motionIsInstant());
+  const [natural, setNatural] = useState(/** @type {{ width: number, height: number }|null} */ (null));
+  const [stage, setStage] = useState({ w: 0, h: 0 });
   const scaleFrom = useRef(1);
+  const containerRef = useRef(/** @type {HTMLDivElement|null} */ (null));
   const thumbRef = useRef(/** @type {HTMLImageElement|null} */ (null));
   const mediaRef = useRef(/** @type {HTMLElement|null} */ (null));
 
@@ -53,6 +57,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
     if (seen.src !== src) {
       setFailed(false);
       setThumbFallback(false);
+      setNatural(null);
     }
   }
 
@@ -64,6 +69,28 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
       el.pause();
     }
   }, [autoPlay]);
+
+  // When the grid thumbnail is flying into the viewer, keep both the
+  // placeholder thumbnail and the full media in the same fitted box so the
+  // handoff never changes size.
+  useLayoutEffect(() => {
+    if (!fromGrid) return undefined;
+    const el = containerRef.current;
+    if (!el) return undefined;
+    const measure = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      setStage((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [fromGrid]);
 
   useEffect(() => {
     if (phase !== "primed") return undefined;
@@ -98,8 +125,16 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
     if (!thumbFallback) {
       endOnDecode(["W9", "W9:full"], mediaRef.current);
     }
+    if (fromGrid) {
+      const size = mediaNaturalSize(mediaRef.current);
+      if (size) {
+        setNatural((prev) => (
+          prev && prev.width === size.width && prev.height === size.height ? prev : size
+        ));
+      }
+    }
     if (phase !== "loading") return;
-    if (reduced) {
+    if (fromGrid || reduced) {
       setPhase("grown");
       return;
     }
@@ -130,12 +165,23 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
       : { opacity: phase === "loading" ? 0 : 1 };
   const mediaMotionClass = reduced
     ? ""
-    : phase === "primed"
+    : fromGrid
       ? "m-fade"
-      : "m-media-grow";
+      : phase === "primed"
+        ? "m-fade"
+        : "m-media-grow";
+  const intrinsic = natural || (photo.width > 0 && photo.height > 0 ? { width: photo.width, height: photo.height } : null);
+  const fit = fromGrid && intrinsic ? fitPhotoSize(stage.w, stage.h, intrinsic.width, intrinsic.height) : null;
+  const fitStyle = fit ? { width: `${fit.width}px`, height: `${fit.height}px` } : undefined;
+  const fitClass = fit ? "" : THUMB_STAGE_CAP;
 
   return (
-    <div className="relative flex h-full w-full items-center justify-center">
+    <div
+      ref={containerRef}
+      data-slot="lightbox-media-stage"
+      data-phase={phase}
+      className="relative flex h-full w-full items-center justify-center"
+    >
       {photo.thumb ? (
         <img
           ref={thumbRef}
@@ -146,8 +192,9 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           aria-hidden="true"
           draggable={false}
           onLoad={(e) => endOnDecode(["W9"], e.currentTarget)}
-          className={`${THUMB_STAGE_CAP} rounded-large-element object-contain${lite ? "" : " m-fade"}`}
+          className={`${fitClass} rounded-large-element object-contain${lite ? "" : " m-fade"}`}
           style={{
+            ...fitStyle,
             opacity: !lite && (phase === "grown" || failed) ? 0 : 1,
           }}
         />
@@ -188,7 +235,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           autoPlay={autoPlay}
           preload={autoPlay || timed ? "auto" : "metadata"}
           className={`absolute inset-0 m-auto max-h-full max-w-full rounded-large-element ${mediaMotionClass}`}
-          style={mediaStyle}
+          style={{ ...mediaStyle, ...fitStyle }}
           src={src}
           data-slot="lightbox-media"
           onLoadedData={handleReady}
@@ -206,7 +253,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           data-slot="lightbox-media"
           draggable={false}
           className={`absolute inset-0 m-auto max-h-full max-w-full object-contain ${mediaMotionClass}`}
-          style={mediaStyle}
+          style={{ ...mediaStyle, ...fitStyle }}
           onLoad={handleReady}
           onError={() => {
             if (canThumbFallback) {
@@ -238,6 +285,7 @@ LightboxMedia.propTypes = {
   autoPlay: PropTypes.bool,
   lite: PropTypes.bool,
   timed: PropTypes.bool,
+  fromGrid: PropTypes.bool,
 };
 
 LightboxMedia.defaultProps = {
@@ -245,6 +293,7 @@ LightboxMedia.defaultProps = {
   autoPlay: true,
   lite: false,
   timed: false,
+  fromGrid: false,
 };
 
 export default memo(LightboxMedia);

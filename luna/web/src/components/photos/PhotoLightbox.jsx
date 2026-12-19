@@ -19,6 +19,7 @@ import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { ActionTooltipGroup, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import LightboxMedia from "./LightboxMedia.jsx";
+import { fittedPhotoRect, photoIntrinsicSize } from "./photoFit.js";
 import { contentHref, downloadHref, folderHref } from "../../lib/paths.js";
 import { needsPhotoPreview } from "../../lib/fileKinds.js";
 import { Link } from "react-router-dom";
@@ -93,32 +94,27 @@ function measureOriginRect(el) {
 
 /**
  * The fitted photo rect inside a full-stage pane, matching the lightbox
- * media's `max-h-full max-w-full object-contain` box. Falls back to the
- * rendered media rect when the listing has no dimensions.
+ * media's `max-h-full max-w-full object-contain` box: shrink to fit, never
+ * upscale past the photo's own pixel size.
  */
-function targetPhotoRect(photo, pane) {
+function targetPhotoRect(photo, pane, originEl = null) {
   if (!pane) return null;
   const paneRect = pane.getBoundingClientRect();
   if (!(paneRect.width > 0 && paneRect.height > 0)) return null;
-  let aspect = photo?.width > 0 && photo?.height > 0 ? photo.width / photo.height : 0;
-  if (!aspect) {
-    const media = pane.querySelector('[data-slot="lightbox-media"]');
+  const media = pane.querySelector('[data-slot="lightbox-media"]');
+  let size = photoIntrinsicSize(photo, media);
+  if (!size) {
+    const originImg = originEl?.querySelector?.("img");
+    if (originImg instanceof HTMLImageElement && originImg.naturalWidth > 0 && originImg.naturalHeight > 0) {
+      size = { width: originImg.naturalWidth, height: originImg.naturalHeight };
+    }
+  }
+  if (!size) {
     const mediaRect = media?.getBoundingClientRect();
     if (mediaRect && mediaRect.width > 0 && mediaRect.height > 0) return rectFromDom(mediaRect);
-    aspect = paneRect.width / paneRect.height;
+    return rectFromDom(paneRect);
   }
-  let width = paneRect.width;
-  let height = width / aspect;
-  if (height > paneRect.height) {
-    height = paneRect.height;
-    width = height * aspect;
-  }
-  return {
-    left: paneRect.left + (paneRect.width - width) / 2,
-    top: paneRect.top + (paneRect.height - height) / 2,
-    width,
-    height,
-  };
+  return fittedPhotoRect(paneRect, size.width, size.height) || rectFromDom(paneRect);
 }
 
 function radiusOf(el, fallback) {
@@ -163,7 +159,7 @@ function closeCloneSrc(photo, srcFor, pane) {
   return photo?.thumb || (photo?.kind === "video" ? "" : srcFor?.(photo)) || "";
 }
 
-function currentPhotoRect(photo, pane) {
+function currentPhotoRect(photo, pane, originEl = null) {
   if (!pane) return null;
   const media = pane.querySelector('[data-slot="lightbox-media"]');
   if (media instanceof HTMLElement) {
@@ -177,7 +173,7 @@ function currentPhotoRect(photo, pane) {
   const thumb = pane.querySelector('img[aria-hidden="true"]');
   const thumbRect = thumb?.getBoundingClientRect();
   if (thumbRect && thumbRect.width > 0 && thumbRect.height > 0) return rectFromDom(thumbRect);
-  return targetPhotoRect(photo, pane);
+  return targetPhotoRect(photo, pane, originEl);
 }
 
 /** One damped spring on rAF, driving a 0..1 progress value. */
@@ -385,6 +381,7 @@ export default function PhotoLightbox({
   const photo = photos[index];
   const [isClosing, setIsClosing] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
+  const [fromGridKey] = useState(() => (originEl && photo ? photoSelectionKey(photo) : null));
   // Carousel layout anchor: the index the panes render around. It lags the
   // `index` prop while a spring settle plays so the outgoing photo keeps its
   // pane. During drags/settles the track transform is written straight to the
@@ -496,7 +493,7 @@ export default function PhotoLightbox({
     if (!origin || !pane || !layer || !currentPhoto || motionIsInstant()) return false;
     const originRect = measureOriginRect(origin);
     if (!originRect) return false;
-    const targetRect = targetPhotoRect(currentPhoto, pane);
+    let targetRect = targetPhotoRect(currentPhoto, pane, origin);
     if (!targetRect) return false;
     const src = currentPhoto.thumb || srcForRef.current?.(currentPhoto) || "";
     if (!src) return false;
@@ -520,6 +517,10 @@ export default function PhotoLightbox({
     anim = runFlySpring({
       spring: FLY_OPEN_SPRING,
       onUpdate: (t) => {
+        // The full media can decode mid-flight and reveal its real intrinsic
+        // size; keep the target locked to the final layout, not an estimate.
+        const measured = targetPhotoRect(currentPhoto, pane, origin);
+        if (measured) targetRect = measured;
         const tt = Math.min(FLY_OPEN_MAX, Math.max(0, t));
         setCloneRect(clone, lerpRect(originRect, targetRect, tt), lerp(originRadius, targetRadius, clamp01(t)));
         if (bgRef.current) bgRef.current.style.opacity = String(clamp01(t * 1.6));
@@ -564,7 +565,7 @@ export default function PhotoLightbox({
       }
     }
     if (!fromRect) {
-      fromRect = currentPhotoRect(currentPhoto, pane);
+      fromRect = currentPhotoRect(currentPhoto, pane, origin);
       const media = pane.querySelector('[data-slot="lightbox-media"]');
       fromRadius = radiusOf(media, FLY_TARGET_RADIUS_PX);
     }
@@ -1791,6 +1792,7 @@ export default function PhotoLightbox({
                 // their thumbnail — the full-res fetch waits until the destination
                 // holds still, so a 10-click sprint never loads 10 photos.
                 const lite = Math.abs(paneIndex - primePane) > 1;
+                const gridFlight = Boolean(fromGridKey) && isCurrent && photoSelectionKey(p) === fromGridKey;
                 return (
                   <div
                     key={`${paneIndex}:${photoSelectionKey(p)}`}
@@ -1810,6 +1812,7 @@ export default function PhotoLightbox({
                       autoPlay={isCurrent ? !slideshow : false}
                       lite={lite}
                       timed={isCurrent}
+                      fromGrid={gridFlight}
                     />
                   </div>
                 );
