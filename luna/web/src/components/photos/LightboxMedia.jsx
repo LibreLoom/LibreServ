@@ -25,6 +25,8 @@ const RING_STROKE_PX = 4;
 const RING_TRACK_STROKE_PX = 2;
 /** Matches --radius-large-element (24px) plus the gap from the thumbnail. */
 const RING_RADIUS_PX = 24 + RING_GAP_PX;
+/** Long edge of the stand-in while a carousel thumbnail is still loading (2x). */
+const THUMB_PLACEHOLDER_PX = 320;
 
 /**
  * Photo/video stage for PhotoLightbox. While the full media downloads, the
@@ -55,9 +57,28 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
   const [reduced] = useState(() => motionIsInstant());
   const [loaderKey, setLoaderKey] = useState("");
   const [thumbSize, setThumbSize] = useState({ w: 0, h: 0 });
+  const [thumbLoaded, setThumbLoaded] = useState(false);
+  const [skeleton, setSkeleton] = useState(Boolean(photo.thumb));
+  const thumbSkeletonTimer = useRef(/** @type {ReturnType<typeof setTimeout>|null} */ (null));
   const scaleFrom = useRef(1);
   const thumbRef = useRef(/** @type {HTMLImageElement|null} */ (null));
   const mediaRef = useRef(/** @type {HTMLElement|null} */ (null));
+
+  // A new thumb replays its skeleton, and a recycled/unmounted pane drops any
+  // pending skeleton fade.
+  const [seenThumb, setSeenThumb] = useState(photo.thumb);
+  if (seenThumb !== photo.thumb) {
+    setSeenThumb(photo.thumb);
+    setThumbLoaded(false);
+    setSkeleton(Boolean(photo.thumb));
+  }
+
+  useLayoutEffect(() => () => {
+    if (thumbSkeletonTimer.current !== null) {
+      clearTimeout(thumbSkeletonTimer.current);
+      thumbSkeletonTimer.current = null;
+    }
+  }, [photo.thumb]);
 
   // A new src means new media to decode — replay the reveal and clear any
   // stale failure left by the previous source.
@@ -186,6 +207,13 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
 
   const ringInset = RING_GAP_PX + RING_PAD_PX;
   const hasMeasuredThumb = thumbSize.w > 0 && thumbSize.h > 0;
+  const thumbRatio =
+    photo.width > 0 && photo.height > 0 ? photo.width / photo.height : 4 / 3;
+  const skeletonStyle = {
+    aspectRatio:
+      photo.width > 0 && photo.height > 0 ? `${photo.width} / ${photo.height}` : "4 / 3",
+    width: `min(45cqw, calc(45cqh * ${thumbRatio}), ${Math.round(THUMB_PLACEHOLDER_PX * Math.min(1, thumbRatio))}px)`,
+  };
   const ringRectW = thumbSize.w + RING_GAP_PX * 2;
   const ringRectH = thumbSize.h + RING_GAP_PX * 2;
   const ringSvgW = thumbSize.w + ringInset * 2;
@@ -208,7 +236,17 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
       style={{ containerType: "size" }}
     >
       {photo.thumb ? (
-        <div className="relative inline-flex items-center justify-center">
+        <div className="relative inline-grid place-items-center">
+          {skeleton ? (
+            <span
+              data-slot="lightbox-thumb-skeleton"
+              aria-hidden="true"
+              className={`m-skeleton pointer-events-none block rounded-large-element bg-secondary/10 ${
+                thumbLoaded ? "absolute inset-0" : "col-start-1 row-start-1"
+              }`}
+              style={thumbLoaded ? undefined : skeletonStyle}
+            />
+          ) : null}
           <img
             ref={thumbRef}
             src={photo.thumb}
@@ -222,11 +260,28 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
               const w = Math.round(el.offsetWidth);
               const h = Math.round(el.offsetHeight);
               setThumbSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+              setThumbLoaded(true);
+              // Keep the skeleton behind the image until its fade covers it.
+              if (thumbSkeletonTimer.current !== null) {
+                clearTimeout(thumbSkeletonTimer.current);
+              }
+              thumbSkeletonTimer.current = setTimeout(() => {
+                thumbSkeletonTimer.current = null;
+                setSkeleton(false);
+              }, M3_TIME.feedback);
               endOnDecode(["W9"], el);
             }}
-            className={`${THUMB_STAGE_CAP} block rounded-large-element object-contain${lite ? "" : " m-fade"}`}
+            onError={() => {
+              if (thumbSkeletonTimer.current !== null) {
+                clearTimeout(thumbSkeletonTimer.current);
+                thumbSkeletonTimer.current = null;
+              }
+              setSkeleton(false);
+            }}
+            className={`relative col-start-1 row-start-1 ${THUMB_STAGE_CAP} block rounded-large-element object-contain${lite ? "" : " m-fade"}`}
             style={{
-              opacity: !lite && (phase === "grown" || failed) ? 0 : 1,
+              opacity:
+                !thumbLoaded || (!lite && (phase === "grown" || failed)) ? 0 : 1,
             }}
           />
           {ringMounted ? (
@@ -364,6 +419,8 @@ LightboxMedia.propTypes = {
     name: PropTypes.string,
     kind: PropTypes.string,
     thumb: PropTypes.string,
+    width: PropTypes.number,
+    height: PropTypes.number,
   }).isRequired,
   src: PropTypes.string.isRequired,
   downloadSrc: PropTypes.string,

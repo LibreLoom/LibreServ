@@ -97,6 +97,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Segmented control (`SegmentedControl.jsx`) | Press a segment | `m-segment` + `m-segment-item` swell the item and pill 6% while held |
 | Toggle (`Toggle.jsx`) | Press the switch | `m-switch-thumb` grows 18% while held |
 | Thumbnail image | Load | `m-fade` on the image; `m-skeleton` placeholder until it arrives |
+| Lightbox thumbnail | Load | `m-skeleton` placeholder while the carousel pane's thumbnail arrives; `m-fade` on the thumbnail |
 | Selection badge | Select / deselect | `m-check` with `data-checked` |
 | Toolbar | Search widens, Select appears | `m-flex-resize`, `m-slide` |
 | Rescan label | Status changes | `m-swap-in` / `m-swap-out` |

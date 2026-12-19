@@ -191,6 +191,46 @@ describe("LightboxMedia progressive reveal", () => {
   });
 });
 
+describe("LightboxMedia thumbnail skeleton", () => {
+  it("shows a skeleton while the thumbnail loads, then drops it after the fade", () => {
+    vi.useFakeTimers();
+    try {
+      const { container, thumb } = renderMedia();
+      const querySkeleton = () => container.querySelector('[data-slot="lightbox-thumb-skeleton"]');
+      const skeleton = querySkeleton();
+      expect(skeleton).not.toBeNull();
+      expect(skeleton.className).toContain("m-skeleton");
+      expect(skeleton.className).toContain("bg-secondary/10");
+      expect(skeleton).toHaveAttribute("aria-hidden", "true");
+      expect(thumb).toHaveStyle({ opacity: "0" });
+
+      fireEvent.load(thumb);
+      expect(thumb).toHaveStyle({ opacity: "1" });
+      // Stays behind the image while its fade covers it.
+      expect(querySkeleton()).not.toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(querySkeleton()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops the skeleton when the thumbnail fails to load", () => {
+    const { container, thumb } = renderMedia();
+    expect(container.querySelector('[data-slot="lightbox-thumb-skeleton"]')).not.toBeNull();
+
+    fireEvent.error(thumb);
+    expect(container.querySelector('[data-slot="lightbox-thumb-skeleton"]')).toBeNull();
+  });
+
+  it("shows no skeleton for a photo without a thumbnail", () => {
+    const { container } = renderMedia({ photo: { thumb: undefined } });
+    expect(container.querySelector('[data-slot="lightbox-thumb-skeleton"]')).toBeNull();
+  });
+});
+
 describe("LightboxMedia loading ring", () => {
   it("waits a second on the thumbnail before showing one ring", () => {
     vi.useFakeTimers();
