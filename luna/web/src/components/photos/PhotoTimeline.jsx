@@ -354,7 +354,7 @@ function drawnAfter(groups, from, photoChunk, dayChunk) {
  *   hasMore?: boolean,
  *   loadingMore?: boolean,
  *   onLoadMore?: () => void,
- *   onOpen?: (photo: PhotosPhoto) => void,
+ *   onOpen?: (photo: PhotosPhoto, originEl?: HTMLElement) => void,
  *   selectMode?: boolean,
  *   selectedKeys?: Set<string>,
  *   onToggle?: (photo: PhotosPhoto, opts?: { range?: boolean }) => void,
@@ -584,7 +584,7 @@ function PhotoTimeline({
   const dayClick = useCallback((key, label) => latest.current.onDayClick?.(key, label), []);
   const selectDay = useCallback((photos) => latest.current.onSelectDay?.(photos), []);
   const deselectDay = useCallback((photos) => latest.current.onDeselectDay?.(photos), []);
-  const open = useCallback((p) => latest.current.onOpen?.(p), []);
+  const open = useCallback((p, originEl) => latest.current.onOpen?.(p, originEl), []);
   const toggle = useCallback((p, opts) => latest.current.onToggle?.(p, opts), []);
   const longPress = useCallback((p) => latest.current.onLongPress?.(p), []);
   const dragStart = useCallback(() => {
