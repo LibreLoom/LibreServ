@@ -4,8 +4,10 @@ Status: motion is live. The still pass, the shared system, the primitives, the s
 
 Motion explains a change. It never decorates an arrival. Every animation in the
 Luna web UI comes from the shared vocabulary in
-`shared/ui/motion/motion.css`, never from a one-off keyframe or a raw duration
-in a component.
+`shared/ui/motion/motion.css`, except the JS-driven paths that keep their own
+spring or loop beside the code that samples it (the Motion-library surfaces,
+`PhotoLightbox.jsx`'s flight spring and `ThumbRingArc.jsx`'s 1200ms
+loading-ring breath). No Luna component defines a one-off keyframe.
 
 The goal is **Material 3 Expressive**, and the recipes follow its two spring
 families instead of the legacy easing set:
@@ -153,7 +155,8 @@ Components use the semantic durations; the spring tokens name the family.
 | `--m3-duration-theme` | 250ms shared; Luna keeps its 1.5s slow palette melt | Luna's root palette fade |
 
 The JS constants in `shared/ui/motion/index.js` mirror these for the places
-that time an unmount or a Web Animation. `M3_SPRING` stores the matching
+that time an unmount or a Web Animation; the JS-driven paths above keep their
+own constants beside their code. `M3_SPRING` stores the matching
 damping ratio and stiffness (plus the critically damped `resize` variant used
 for button width changes and `collapse` for closing geometry), and `spring.js`
 evaluates them into keyframes and interruption snapshots. `M3_CURVE.collapse`
@@ -222,6 +225,11 @@ mirrors `--m3-easing-collapse`. Keep them in step.
   must not overshoot.
 - `m-comet`, `m-comet-dot`: the seven-dot Luna spinner. Pause it when idle.
 - `m-skeleton`: a loading placeholder, only while loading.
+- `m-thumb-ring`: the lightbox thumbnail's loading ring. The host fades and
+  scales on effects-default/spatial-fast; `ThumbRingArc` drives the arc on rAF
+  with a 1200ms M3 Expressive breath (16% to 54% of the perimeter, 5.4px to
+  2.9px stroke, recoil with a spring-kicked rotation surge), because M3E has no
+  perimeter-spinner keyframes. Reduced motion leaves the static 24% arc.
 - `m-check`: a tick arriving. A palette chip's check uses it while
   `useSmoothResize` runs the chip's check-room width on the fast spatial
   spring, so the chip and its neighbours shift with a live overshoot.
