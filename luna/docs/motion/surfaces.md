@@ -104,6 +104,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Album grid | Sort | `useFlipList`; first load `m-late` |
 | Info panel | Open / close | `m-resize-x`, `m-panel-in` |
 | Lightbox | Open / close, page, zoom settle, full media swap | Open / close expands the clicked thumbnail into the fitted photo on a damped spring; paging and zoom settle run on the default spatial spring with release velocity, pinned at the target; the full media grows from the thumbnail footprint with `m-media-grow`; the photo tracks the finger while dragging and pinching |
+| Lightbox thumbnail loading ring | Full media still in flight after about 1s | `m-fade` enter / exit, `m-thumb-ring` arcs sweep around the thumbnail perimeter |
 | Selection action bar | Select mode | WAAPI M3 Expressive spatial + effects springs |
 | Places map | Pinned still on first paint | No entrance by design |
 | Places map draw control | Enter draw, area drawn | M3 keyframes (fast spatial + fast effects) on the content; pill width on `useSmoothResize` fast spatial |

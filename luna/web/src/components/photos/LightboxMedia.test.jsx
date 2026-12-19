@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import LightboxMedia from "./LightboxMedia.jsx";
 
 const photo = {
@@ -10,7 +10,7 @@ const photo = {
 const FULL_SRC = "/api/v1/content/beach.jpg";
 
 /**
- * @param {{ photo?: object, lite?: boolean }} [options]
+ * @param {{ photo?: object, lite?: boolean, timed?: boolean }} [options]
  */
 function renderMedia({ photo: photoOverrides, ...props } = {}) {
   const utils = render(
@@ -32,7 +32,7 @@ describe("LightboxMedia progressive reveal", () => {
     const { thumb, full } = renderMedia();
 
     expect(thumb).toHaveAttribute("src", photo.thumb);
-    expect(thumb.className).toContain("max-h-[45%]");
+    expect(thumb.className).toContain("max-h-[45cqh]");
     expect(full).toHaveStyle({ opacity: "0" });
   });
 
@@ -188,5 +188,86 @@ describe("LightboxMedia progressive reveal", () => {
 
     await waitFor(() => expect(queryByText(/could not play here/)).toBeNull());
     expect(container.querySelector("video")).not.toBeNull();
+  });
+});
+
+describe("LightboxMedia loading ring", () => {
+  it("waits a second on the thumbnail before showing the ring", () => {
+    vi.useFakeTimers();
+    try {
+      const { container } = renderMedia({ timed: true });
+      const ring = /** @type {HTMLElement|null} */ (
+        container.querySelector('[data-slot="lightbox-thumb-ring"]')
+      );
+      expect(ring).toBeTruthy();
+      expect(ring).toHaveStyle({ opacity: "0" });
+
+      act(() => {
+        vi.advanceTimersByTime(999);
+      });
+      expect(ring).toHaveStyle({ opacity: "0" });
+
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(ring).toHaveStyle({ opacity: "1" });
+      expect(ring.className).toContain("m-thumb-ring");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hides the ring when the full image arrives", () => {
+    vi.useFakeTimers();
+    try {
+      const { container, full } = renderMedia({ timed: true });
+      const ring = /** @type {HTMLElement|null} */ (
+        container.querySelector('[data-slot="lightbox-thumb-ring"]')
+      );
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(ring).toHaveStyle({ opacity: "1" });
+
+      fireEvent.load(full);
+      expect(ring).toHaveStyle({ opacity: "0" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not show the ring on lite transit panes or non-current panes", () => {
+    vi.useFakeTimers();
+    try {
+      const lite = renderMedia({ lite: true, timed: true });
+      act(() => {
+        vi.advanceTimersByTime(1500);
+      });
+      expect(lite.container.querySelector('[data-slot="lightbox-thumb-ring"]')).toBeNull();
+      lite.unmount();
+
+      const neighbor = renderMedia();
+      act(() => {
+        vi.advanceTimersByTime(1500);
+      });
+      const ring = neighbor.container.querySelector('[data-slot="lightbox-thumb-ring"]');
+      expect(ring).toHaveStyle({ opacity: "0" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("falls back to a centered spinner when the photo has no thumbnail", () => {
+    vi.useFakeTimers();
+    try {
+      const { container } = renderMedia({ photo: { thumb: undefined }, timed: true });
+      expect(container.querySelector('[data-slot="spinner"]')).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(container.querySelector('[data-slot="spinner"]')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

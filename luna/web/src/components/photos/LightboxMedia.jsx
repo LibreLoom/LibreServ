@@ -2,7 +2,10 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { Download, ImageOff, VideoOff } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import { M3_TIME } from "@libreloom/ui/motion/index.js";
+import { usePresence } from "@libreloom/ui/motion/usePresence.js";
 import { needsPhotoPreview } from "../../lib/fileKinds.js";
 import { perfCancel, perfEnd, perfPending } from "../../lib/perf.js";
 import { isLunadThumb, stageThumbSrcSet } from "./thumbSrc.js";
@@ -11,8 +14,20 @@ import { isLunadThumb, stageThumbSrcSet } from "./thumbSrc.js";
 
 /** Fallback grow origin when there is no thumbnail to measure against. */
 const EMPTY_STAGE_SCALE = 0.9;
-/** Thumbnail layer cap so the grow always has room to read. */
-const THUMB_STAGE_CAP = "max-h-[45%] max-w-[45%]";
+/** Thumbnail layer cap so the grow always has room to read (stage-relative). */
+const THUMB_STAGE_CAP = "max-h-[45cqh] max-w-[45cqw]";
+/** Wait this long on a thumbnail before showing the loading ring. */
+const THUMB_LOADER_DELAY_MS = 1000;
+/** Flush ring geometry around the thumbnail's rounded box. */
+const RING_GAP_PX = 2;
+const RING_PAD_PX = 3;
+const RING_STROKE_PX = 4;
+const RING_TRACK_STROKE_PX = 2;
+/** Matches --radius-large-element (24px) plus the gap from the thumbnail. */
+const RING_RADIUS_PX = 24 + RING_GAP_PX;
+/** Share of the perimeter each of the two sweeping arcs covers. */
+const RING_ARC_A = 0.24;
+const RING_ARC_B = 0.14;
 
 /**
  * Photo/video stage for PhotoLightbox. While the full media downloads, the
@@ -30,7 +45,8 @@ const THUMB_STAGE_CAP = "max-h-[45%] max-w-[45%]";
  * say so, since a stretched thumb beats a dead pane but is still a preview.
  *
  * `timed` marks the pane the person opened: it ends the W9 timing in
- * luna/perf (preview decoded, then full photo decoded). No visible effect.
+ * luna/perf (preview decoded, then full photo decoded) and is the only pane
+ * that shows the thumbnail loading ring.
  *
  * @param {{ photo: PhotosPhoto, src: string, downloadSrc?: string, autoPlay?: boolean, lite?: boolean, timed?: boolean, fromGrid?: boolean }} props
  */
@@ -40,6 +56,8 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
   const [failed, setFailed] = useState(false);
   const [thumbFallback, setThumbFallback] = useState(false);
   const [reduced] = useState(() => motionIsInstant());
+  const [loaderKey, setLoaderKey] = useState("");
+  const [thumbSize, setThumbSize] = useState({ w: 0, h: 0 });
   const scaleFrom = useRef(1);
   const thumbRef = useRef(/** @type {HTMLImageElement|null} */ (null));
   const mediaRef = useRef(/** @type {HTMLElement|null} */ (null));
@@ -50,6 +68,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
   if (seen.src !== src || seen.lite !== lite) {
     setSeen({ src, lite });
     setPhase("loading");
+    setLoaderKey("");
     if (seen.src !== src) {
       setFailed(false);
       setThumbFallback(false);
@@ -65,6 +84,23 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
     }
   }, [autoPlay]);
 
+  // Measure the thumbnail's rendered box so the ring's rounded rect and
+  // perimeter dashes use explicit pixel geometry.
+  useLayoutEffect(() => {
+    const el = thumbRef.current;
+    if (!el) return undefined;
+    const measure = () => {
+      const w = Math.round(el.offsetWidth);
+      const h = Math.round(el.offsetHeight);
+      setThumbSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [photo.thumb]);
+
   useEffect(() => {
     if (phase !== "primed") return undefined;
     // Let the primed frame paint before releasing the grow transition.
@@ -77,6 +113,21 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
       if (inner) cancelAnimationFrame(inner);
     };
   }, [phase]);
+
+  // Only the current pane waits on full media; after a dwell on its
+  // thumbnail, show the ring while the download is still in flight.
+  const loadingLabel = photo.kind === "video" ? "Loading video" : "Loading photo";
+  const canShowLoader = timed && !lite && !failed && phase === "loading";
+  const loadingKey = `${src}\0${photo.thumb || ""}`;
+  const showLoader = canShowLoader && loaderKey === loadingKey;
+  const { present: ringPresent } = usePresence(showLoader, { exit: M3_TIME.feedback });
+  const ringLive = showLoader || ringPresent;
+
+  useEffect(() => {
+    if (!canShowLoader) return undefined;
+    const timer = setTimeout(() => setLoaderKey(loadingKey), THUMB_LOADER_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [canShowLoader, loadingKey]);
 
   /**
    * End a W9 timing once `el` has decoded (luna/perf).
@@ -136,27 +187,124 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
         ? "m-fade"
         : "m-media-grow";
 
+  const ringInset = RING_GAP_PX + RING_PAD_PX;
+  const hasMeasuredThumb = thumbSize.w > 0 && thumbSize.h > 0;
+  const ringRectW = thumbSize.w + RING_GAP_PX * 2;
+  const ringRectH = thumbSize.h + RING_GAP_PX * 2;
+  const ringSvgW = thumbSize.w + ringInset * 2;
+  const ringSvgH = thumbSize.h + ringInset * 2;
+  const ringRadius = Math.min(RING_RADIUS_PX, ringRectW / 2, ringRectH / 2);
+  const ringPerimeter = hasMeasuredThumb
+    ? 2 * Math.max(0, ringRectW - ringRadius * 2)
+      + 2 * Math.max(0, ringRectH - ringRadius * 2)
+      + 2 * Math.PI * ringRadius
+    : 0;
+  const ringDashA = ringPerimeter * RING_ARC_A;
+  const ringDashB = ringPerimeter * RING_ARC_B;
+  const ringAnimStyle = /** @type {any} */ ({
+    "--m-thumb-ring-from": "0px",
+    "--m-thumb-ring-to": `${-ringPerimeter}px`,
+  });
+
   return (
     <div
       data-slot="lightbox-media-stage"
       data-phase={phase}
       className="relative flex h-full w-full items-center justify-center"
+      style={{ containerType: "size" }}
     >
       {photo.thumb ? (
-        <img
-          ref={thumbRef}
-          src={photo.thumb}
-          // The grid's size of it, already in the browser cache.
-          srcSet={isLunadThumb(photo.thumb) ? stageThumbSrcSet(photo.thumb) : undefined}
-          alt=""
-          aria-hidden="true"
-          draggable={false}
-          onLoad={(e) => endOnDecode(["W9"], e.currentTarget)}
-          className={`${THUMB_STAGE_CAP} rounded-large-element object-contain${lite ? "" : " m-fade"}`}
-          style={{
-            opacity: !lite && (phase === "grown" || failed) ? 0 : 1,
-          }}
-        />
+        <div className="relative inline-flex items-center justify-center">
+          <img
+            ref={thumbRef}
+            src={photo.thumb}
+            // The grid's size of it, already in the browser cache.
+            srcSet={isLunadThumb(photo.thumb) ? stageThumbSrcSet(photo.thumb) : undefined}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+            onLoad={(e) => {
+              const el = e.currentTarget;
+              const w = Math.round(el.offsetWidth);
+              const h = Math.round(el.offsetHeight);
+              setThumbSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+              endOnDecode(["W9"], el);
+            }}
+            className={`${THUMB_STAGE_CAP} block rounded-large-element object-contain${lite ? "" : " m-fade"}`}
+            style={{
+              opacity: !lite && (phase === "grown" || failed) ? 0 : 1,
+            }}
+          />
+          {!lite ? (
+            <svg
+              aria-hidden="true"
+              data-slot="lightbox-thumb-ring"
+              viewBox={hasMeasuredThumb ? `0 0 ${ringSvgW} ${ringSvgH}` : undefined}
+              className={`pointer-events-none absolute m-fade${ringLive ? " m-thumb-ring" : ""}`}
+              style={{
+                left: `${-ringInset}px`,
+                top: `${-ringInset}px`,
+                width: hasMeasuredThumb ? `${ringSvgW}px` : "0px",
+                height: hasMeasuredThumb ? `${ringSvgH}px` : "0px",
+                opacity: showLoader ? 1 : 0,
+              }}
+            >
+              {hasMeasuredThumb ? (
+                <>
+                  <rect
+                    x={RING_PAD_PX}
+                    y={RING_PAD_PX}
+                    width={ringRectW}
+                    height={ringRectH}
+                    rx={ringRadius}
+                    ry={ringRadius}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={RING_TRACK_STROKE_PX}
+                    strokeOpacity="0.18"
+                  />
+                  <rect
+                    className="thumb-ring-arc-a"
+                    x={RING_PAD_PX}
+                    y={RING_PAD_PX}
+                    width={ringRectW}
+                    height={ringRectH}
+                    rx={ringRadius}
+                    ry={ringRadius}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={RING_STROKE_PX}
+                    strokeLinecap="round"
+                    strokeDasharray={`${ringDashA} ${Math.max(0, ringPerimeter - ringDashA)}`}
+                    style={{ ...ringAnimStyle, strokeDashoffset: "0px" }}
+                  />
+                  <rect
+                    className="thumb-ring-arc-b"
+                    x={RING_PAD_PX}
+                    y={RING_PAD_PX}
+                    width={ringRectW}
+                    height={ringRectH}
+                    rx={ringRadius}
+                    ry={ringRadius}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={RING_STROKE_PX}
+                    strokeLinecap="round"
+                    strokeDasharray={`${ringDashB} ${Math.max(0, ringPerimeter - ringDashB)}`}
+                    style={{ ...ringAnimStyle, strokeDashoffset: `${-ringPerimeter / 2}px` }}
+                  />
+                </>
+              ) : null}
+            </svg>
+          ) : null}
+          {showLoader ? (
+            <span className="sr-only" role="status">
+              {loadingLabel}
+            </span>
+          ) : null}
+        </div>
+      ) : showLoader ? (
+        <Spinner size="lg" label={loadingLabel} />
       ) : null}
       {lite ? null : failed ? (
         <div

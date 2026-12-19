@@ -43,6 +43,7 @@ const MARKERS = new Set([
   "m-comet", // the dots animate
   "m-comet-center", // static shadow dot
   "m-progress-bar", // will-change only; -1/-2 animate
+  "m-thumb-ring", // the child arcs animate; the host fades with m-fade
 ]);
 
 const css = fs.readFileSync(MOTION_CSS, "utf8");

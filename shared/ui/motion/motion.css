@@ -592,6 +592,17 @@
     animation: m3-toast-ring 3000ms linear forwards;
   }
 
+  /* Two bands chasing around a photo thumbnail while its full image loads.
+     Each rect sets --m-thumb-ring-from / --m-thumb-ring-to along its measured
+     perimeter; the second band runs half a lap out of phase, so both sweep
+     with the route loading bar's curve while staying apart. */
+  .m-thumb-ring .thumb-ring-arc-a {
+    animation: m3-thumb-ring 2s cubic-bezier(0.65, 0.815, 0.735, 0.395) infinite both;
+  }
+  .m-thumb-ring .thumb-ring-arc-b {
+    animation: m3-thumb-ring 2s cubic-bezier(0.65, 0.815, 0.735, 0.395) -1s infinite both;
+  }
+
   /* ---------------------------------------------------------------------
      Page and segment changes
      Gate these on a change, never on the initial mount.
@@ -850,6 +861,15 @@
   }
 }
 
+@keyframes m3-thumb-ring {
+  from {
+    stroke-dashoffset: var(--m-thumb-ring-from, 0px);
+  }
+  to {
+    stroke-dashoffset: var(--m-thumb-ring-to, 0px);
+  }
+}
+
 
 @keyframes m3-fade-in {
   from {
@@ -1016,6 +1036,8 @@
   .m-swap-out-back,
   .m-spin,
   .m-toast-ring,
+  .m-thumb-ring .thumb-ring-arc-a,
+  .m-thumb-ring .thumb-ring-arc-b,
   .m-caret,
   .m-skeleton {
     animation: none !important;
@@ -1107,6 +1129,8 @@ html[data-motion="off"] .m-swap-in-back,
 html[data-motion="off"] .m-swap-out-back,
 html[data-motion="off"] .m-spin,
 html[data-motion="off"] .m-toast-ring,
+html[data-motion="off"] .m-thumb-ring .thumb-ring-arc-a,
+html[data-motion="off"] .m-thumb-ring .thumb-ring-arc-b,
 html[data-motion="off"] .m-caret,
 html[data-motion="off"] .m-skeleton {
   animation: none !important;
