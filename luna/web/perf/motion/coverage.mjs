@@ -43,7 +43,7 @@ const MARKERS = new Set([
   "m-comet", // the dots animate
   "m-comet-center", // static shadow dot
   "m-progress-bar", // will-change only; -1/-2 animate
-  "m-thumb-ring", // the child arc animates; the host scales and fades
+  "m-thumb-ring", // the host scales and fades; the arc is JS-driven
 ]);
 
 const css = fs.readFileSync(MOTION_CSS, "utf8");

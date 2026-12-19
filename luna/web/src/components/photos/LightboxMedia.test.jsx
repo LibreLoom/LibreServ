@@ -300,6 +300,34 @@ describe("LightboxMedia loading ring", () => {
     }
   });
 
+  it("leaves the ring still under prefers-reduced-motion", () => {
+    const original = window.matchMedia;
+    window.matchMedia = (query) => ({
+      matches: String(query).includes("prefers-reduced-motion"),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    });
+    const raf = vi.spyOn(window, "requestAnimationFrame");
+    vi.useFakeTimers();
+    try {
+      const { container } = renderMedia({ timed: true });
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(container.querySelector(".thumb-ring-arc")).toBeTruthy();
+      expect(raf).not.toHaveBeenCalled();
+    } finally {
+      raf.mockRestore();
+      vi.useRealTimers();
+      window.matchMedia = original;
+    }
+  });
+
   it("falls back to a centered spinner when the photo has no thumbnail", () => {
     vi.useFakeTimers();
     try {

@@ -8,6 +8,7 @@ import { M3_TIME } from "@libreloom/ui/motion/index.js";
 import { usePresence } from "@libreloom/ui/motion/usePresence.js";
 import { needsPhotoPreview } from "../../lib/fileKinds.js";
 import { perfCancel, perfEnd, perfPending } from "../../lib/perf.js";
+import ThumbRingArc from "./ThumbRingArc.jsx";
 import { isLunadThumb, stageThumbSrcSet } from "./thumbSrc.js";
 
 /** @typedef {import("./PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
@@ -224,7 +225,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
       + 2 * Math.max(0, ringRectH - ringRadius * 2)
       + 2 * Math.PI * ringRadius
     : 0;
-  const ringAnimStyle = /** @type {any} */ ({
+  const ringVarsStyle = /** @type {any} */ ({
     "--m-thumb-ring-length": `${ringPerimeter}px`,
   });
 
@@ -296,6 +297,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
                 top: `${-ringInset}px`,
                 width: hasMeasuredThumb ? `${ringSvgW}px` : "0px",
                 height: hasMeasuredThumb ? `${ringSvgH}px` : "0px",
+                ...ringVarsStyle,
               }}
             >
               {hasMeasuredThumb ? (
@@ -312,19 +314,14 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
                     strokeWidth={RING_TRACK_STROKE_PX}
                     strokeOpacity="0.18"
                   />
-                  <rect
-                    className="thumb-ring-arc"
+                  <ThumbRingArc
+                    perimeter={ringPerimeter}
                     x={RING_PAD_PX}
                     y={RING_PAD_PX}
                     width={ringRectW}
                     height={ringRectH}
-                    rx={ringRadius}
-                    ry={ringRadius}
-                    fill="none"
-                    stroke="currentColor"
+                    radius={ringRadius}
                     strokeWidth={RING_STROKE_PX}
-                    strokeLinecap="round"
-                    style={ringAnimStyle}
                   />
                 </>
               ) : null}

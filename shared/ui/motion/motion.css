@@ -593,11 +593,13 @@
   }
 
   /* The loading ring around a photo thumbnail in the lightbox: it pops in and
-     out with a small scale and fade, and one dark arc makes a plain linear
-     lap around the perimeter. The rect sets --m-thumb-ring-length from its
-     measured perimeter; dash and gap sum to that perimeter, so a dash offset
-     of one perimeter is exactly one lap. Only the current pane mounts it, so
-     there is never more than one ring. */
+     out with a small scale and fade while the single dark arc runs M3
+     Expressive's loading-indicator beat — a 650ms spring morph with a 90deg
+     kick on a 4666ms turn — sampled by ThumbRingArc, since M3E has no
+     perimeter-spinner keyframes. The base dash is the still frame under
+     reduced motion; JS overrides it on rAF while motion is on. The SVG sets
+     --m-thumb-ring-length from the measured perimeter. Only the current pane
+     mounts it, so there is never more than one ring. */
   .m-thumb-ring {
     opacity: 1;
     scale: 1;
@@ -619,7 +621,6 @@
     stroke-dasharray:
       calc(var(--m-thumb-ring-length, 100px) * 0.24)
       calc(var(--m-thumb-ring-length, 100px) * 0.76);
-    animation: m3-thumb-ring 1.6s linear infinite both;
   }
 
   /* ---------------------------------------------------------------------
@@ -880,16 +881,6 @@
   }
 }
 
-@keyframes m3-thumb-ring {
-  from {
-    stroke-dashoffset: 0;
-  }
-  to {
-    stroke-dashoffset: calc(var(--m-thumb-ring-length, 100px) * -1);
-  }
-}
-
-
 @keyframes m3-fade-in {
   from {
     opacity: 0;
@@ -1056,7 +1047,6 @@
   .m-swap-out-back,
   .m-spin,
   .m-toast-ring,
-  .m-thumb-ring .thumb-ring-arc,
   .m-caret,
   .m-skeleton {
     animation: none !important;
@@ -1149,7 +1139,6 @@ html[data-motion="off"] .m-swap-in-back,
 html[data-motion="off"] .m-swap-out-back,
 html[data-motion="off"] .m-spin,
 html[data-motion="off"] .m-toast-ring,
-html[data-motion="off"] .m-thumb-ring .thumb-ring-arc,
 html[data-motion="off"] .m-caret,
 html[data-motion="off"] .m-skeleton {
   animation: none !important;
