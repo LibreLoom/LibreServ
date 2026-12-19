@@ -115,6 +115,25 @@ describe("PhotoTimeline thumbnails", () => {
     expect(onSelectDay.mock.calls[0][0]).toHaveLength(2);
   });
 
+  it("reserves the Select day button's height in the day header", () => {
+    const photos = [
+      { name: "p1.jpg", path: "p1.jpg", drive_id: "d1", taken_at: 1_700_000_000 },
+    ];
+    const { rerender } = render(<PhotoTimeline photos={photos} />);
+    const header = screen.getByRole("button", { name: /Collapse/i }).parentElement;
+    expect(header?.className).toContain("min-h-12");
+    rerender(
+      <PhotoTimeline
+        photos={photos}
+        selectMode
+        onSelectDay={vi.fn()}
+        selectedKeys={new Set()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /Select day/i })).toBeInTheDocument();
+    expect(header?.className).toContain("min-h-12");
+  });
+
   it("keeps Select day available while the day is collapsed", () => {
     const onSelectDay = vi.fn();
     const photos = [

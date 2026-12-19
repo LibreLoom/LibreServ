@@ -92,7 +92,9 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
     <section
       aria-labelledby={`day-${group.key}`}
     >
-      <div className="sticky top-0 z-10 mb-3 flex flex-wrap items-center gap-2 surface-primary -mx-1 px-1 py-2">
+      {/* min-h-12 reserves the Select day button's height so mounting it in
+          select mode does not grow every header and shift the grids below. */}
+      <div className="sticky top-0 z-10 mb-3 flex min-h-12 flex-wrap items-center gap-2 surface-primary -mx-1 px-1 py-2">
         <button
           type="button"
           className="inline-flex h-7 w-7 items-center justify-center rounded-pill hover:bg-secondary hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent m-state"
