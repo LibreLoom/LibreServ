@@ -192,45 +192,49 @@ describe("LightboxMedia progressive reveal", () => {
 });
 
 describe("LightboxMedia loading ring", () => {
-  it("waits a second on the thumbnail before showing the ring", () => {
+  it("waits a second on the thumbnail before showing one ring", () => {
     vi.useFakeTimers();
     try {
       const { container } = renderMedia({ timed: true });
-      const ring = /** @type {HTMLElement|null} */ (
-        container.querySelector('[data-slot="lightbox-thumb-ring"]')
-      );
-      expect(ring).toBeTruthy();
-      expect(ring).toHaveStyle({ opacity: "0" });
+      const queryRing = () => container.querySelector('[data-slot="lightbox-thumb-ring"]');
+      expect(queryRing()).toBeNull();
 
       act(() => {
         vi.advanceTimersByTime(999);
       });
-      expect(ring).toHaveStyle({ opacity: "0" });
+      expect(queryRing()).toBeNull();
 
       act(() => {
         vi.advanceTimersByTime(1);
       });
-      expect(ring).toHaveStyle({ opacity: "1" });
+      const ring = queryRing();
+      expect(ring).toBeTruthy();
+      expect(container.querySelectorAll('[data-slot="lightbox-thumb-ring"]')).toHaveLength(1);
+      expect(ring).toHaveAttribute("data-state", "open");
       expect(ring.className).toContain("m-thumb-ring");
+      expect(ring.querySelectorAll(".thumb-ring-arc")).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("hides the ring when the full image arrives", () => {
+  it("scales the ring out when the full image arrives", () => {
     vi.useFakeTimers();
     try {
       const { container, full } = renderMedia({ timed: true });
-      const ring = /** @type {HTMLElement|null} */ (
-        container.querySelector('[data-slot="lightbox-thumb-ring"]')
-      );
+      const queryRing = () => container.querySelector('[data-slot="lightbox-thumb-ring"]');
       act(() => {
         vi.advanceTimersByTime(1000);
       });
-      expect(ring).toHaveStyle({ opacity: "1" });
+      expect(queryRing()).toHaveAttribute("data-state", "open");
 
       fireEvent.load(full);
-      expect(ring).toHaveStyle({ opacity: "0" });
+      expect(queryRing()).toHaveAttribute("data-state", "closed");
+
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(queryRing()).toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -250,8 +254,7 @@ describe("LightboxMedia loading ring", () => {
       act(() => {
         vi.advanceTimersByTime(1500);
       });
-      const ring = neighbor.container.querySelector('[data-slot="lightbox-thumb-ring"]');
-      expect(ring).toHaveStyle({ opacity: "0" });
+      expect(neighbor.container.querySelector('[data-slot="lightbox-thumb-ring"]')).toBeNull();
     } finally {
       vi.useRealTimers();
     }

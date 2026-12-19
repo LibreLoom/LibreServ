@@ -25,9 +25,8 @@ const RING_STROKE_PX = 4;
 const RING_TRACK_STROKE_PX = 2;
 /** Matches --radius-large-element (24px) plus the gap from the thumbnail. */
 const RING_RADIUS_PX = 24 + RING_GAP_PX;
-/** Share of the perimeter each of the two sweeping arcs covers. */
-const RING_ARC_A = 0.24;
-const RING_ARC_B = 0.14;
+/** Share of the perimeter the sweeping arc covers. */
+const RING_ARC = 0.24;
 
 /**
  * Photo/video stage for PhotoLightbox. While the full media downloads, the
@@ -120,8 +119,8 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
   const canShowLoader = timed && !lite && !failed && phase === "loading";
   const loadingKey = `${src}\0${photo.thumb || ""}`;
   const showLoader = canShowLoader && loaderKey === loadingKey;
-  const { present: ringPresent } = usePresence(showLoader, { exit: M3_TIME.feedback });
-  const ringLive = showLoader || ringPresent;
+  const { present: ringPresent } = usePresence(showLoader, { exit: M3_TIME.direct });
+  const ringMounted = timed && !lite && Boolean(photo.thumb) && ringPresent;
 
   useEffect(() => {
     if (!canShowLoader) return undefined;
@@ -199,8 +198,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
       + 2 * Math.max(0, ringRectH - ringRadius * 2)
       + 2 * Math.PI * ringRadius
     : 0;
-  const ringDashA = ringPerimeter * RING_ARC_A;
-  const ringDashB = ringPerimeter * RING_ARC_B;
+  const ringDash = ringPerimeter * RING_ARC;
   const ringAnimStyle = /** @type {any} */ ({
     "--m-thumb-ring-from": "0px",
     "--m-thumb-ring-to": `${-ringPerimeter}px`,
@@ -235,18 +233,18 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
               opacity: !lite && (phase === "grown" || failed) ? 0 : 1,
             }}
           />
-          {!lite ? (
+          {ringMounted ? (
             <svg
               aria-hidden="true"
               data-slot="lightbox-thumb-ring"
+              data-state={showLoader ? "open" : "closed"}
               viewBox={hasMeasuredThumb ? `0 0 ${ringSvgW} ${ringSvgH}` : undefined}
-              className={`pointer-events-none absolute m-fade${ringLive ? " m-thumb-ring" : ""}`}
+              className="m-thumb-ring pointer-events-none absolute"
               style={{
                 left: `${-ringInset}px`,
                 top: `${-ringInset}px`,
                 width: hasMeasuredThumb ? `${ringSvgW}px` : "0px",
                 height: hasMeasuredThumb ? `${ringSvgH}px` : "0px",
-                opacity: showLoader ? 1 : 0,
               }}
             >
               {hasMeasuredThumb ? (
@@ -264,7 +262,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
                     strokeOpacity="0.18"
                   />
                   <rect
-                    className="thumb-ring-arc-a"
+                    className="thumb-ring-arc"
                     x={RING_PAD_PX}
                     y={RING_PAD_PX}
                     width={ringRectW}
@@ -275,23 +273,8 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
                     stroke="currentColor"
                     strokeWidth={RING_STROKE_PX}
                     strokeLinecap="round"
-                    strokeDasharray={`${ringDashA} ${Math.max(0, ringPerimeter - ringDashA)}`}
+                    strokeDasharray={`${ringDash} ${Math.max(0, ringPerimeter - ringDash)}`}
                     style={{ ...ringAnimStyle, strokeDashoffset: "0px" }}
-                  />
-                  <rect
-                    className="thumb-ring-arc-b"
-                    x={RING_PAD_PX}
-                    y={RING_PAD_PX}
-                    width={ringRectW}
-                    height={ringRectH}
-                    rx={ringRadius}
-                    ry={ringRadius}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={RING_STROKE_PX}
-                    strokeLinecap="round"
-                    strokeDasharray={`${ringDashB} ${Math.max(0, ringPerimeter - ringDashB)}`}
-                    style={{ ...ringAnimStyle, strokeDashoffset: `${-ringPerimeter / 2}px` }}
                   />
                 </>
               ) : null}
