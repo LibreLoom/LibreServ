@@ -25,8 +25,6 @@ const RING_STROKE_PX = 4;
 const RING_TRACK_STROKE_PX = 2;
 /** Matches --radius-large-element (24px) plus the gap from the thumbnail. */
 const RING_RADIUS_PX = 24 + RING_GAP_PX;
-/** Share of the perimeter the sweeping arc covers. */
-const RING_ARC = 0.24;
 
 /**
  * Photo/video stage for PhotoLightbox. While the full media downloads, the
@@ -198,10 +196,8 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
       + 2 * Math.max(0, ringRectH - ringRadius * 2)
       + 2 * Math.PI * ringRadius
     : 0;
-  const ringDash = ringPerimeter * RING_ARC;
   const ringAnimStyle = /** @type {any} */ ({
-    "--m-thumb-ring-from": "0px",
-    "--m-thumb-ring-to": `${-ringPerimeter}px`,
+    "--m-thumb-ring-length": `${ringPerimeter}px`,
   });
 
   return (
@@ -273,8 +269,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
                     stroke="currentColor"
                     strokeWidth={RING_STROKE_PX}
                     strokeLinecap="round"
-                    strokeDasharray={`${ringDash} ${Math.max(0, ringPerimeter - ringDash)}`}
-                    style={{ ...ringAnimStyle, strokeDashoffset: "0px" }}
+                    style={ringAnimStyle}
                   />
                 </>
               ) : null}
