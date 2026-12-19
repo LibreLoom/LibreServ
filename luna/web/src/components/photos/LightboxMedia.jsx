@@ -13,6 +13,8 @@ import { isLunadThumb, stageThumbSrcSet } from "./thumbSrc.js";
 const EMPTY_STAGE_SCALE = 0.9;
 /** Thumbnail layer cap so the grow always has room to read. */
 const THUMB_STAGE_CAP = "max-h-[45%] max-w-[45%]";
+/** Wait this long on a thumbnail before showing the loading ring. */
+const THUMB_LOADER_DELAY_MS = 250;
 
 /**
  * Photo/video stage for PhotoLightbox. While the full media downloads, the
@@ -40,6 +42,8 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
   const [failed, setFailed] = useState(false);
   const [thumbFallback, setThumbFallback] = useState(false);
   const [reduced] = useState(() => motionIsInstant());
+  const [loadingKey, setLoadingKey] = useState("");
+  const [thumbBox, setThumbBox] = useState({ left: 0, top: 0, width: 0, height: 0 });
   const scaleFrom = useRef(1);
   const thumbRef = useRef(/** @type {HTMLImageElement|null} */ (null));
   const mediaRef = useRef(/** @type {HTMLElement|null} */ (null));
@@ -64,6 +68,32 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
       el.pause();
     }
   }, [autoPlay]);
+
+  // Measure the thumbnail's rendered box so the loading ring can hug its
+  // rounded corners at any aspect ratio.
+  useLayoutEffect(() => {
+    const el = thumbRef.current;
+    if (!el) return undefined;
+    const measure = () => {
+      const next = {
+        left: el.offsetLeft,
+        top: el.offsetTop,
+        width: el.offsetWidth,
+        height: el.offsetHeight,
+      };
+      setThumbBox((prev) => (
+        prev.left === next.left && prev.top === next.top &&
+        prev.width === next.width && prev.height === next.height
+          ? prev
+          : next
+      ));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [photo.thumb, lite, phase]);
 
   useEffect(() => {
     if (phase !== "primed") return undefined;
@@ -135,6 +165,15 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
       : phase === "primed"
         ? "m-fade"
         : "m-media-grow";
+  const showingThumb = timed && !failed && (lite || phase === "loading");
+  const loadingKeyNow = `${src}\0${photo.thumb || ""}`;
+  const showLoader = showingThumb && Boolean(photo.thumb) && loadingKey === loadingKeyNow;
+
+  useEffect(() => {
+    if (!showingThumb || !photo.thumb) return undefined;
+    const timer = setTimeout(() => setLoadingKey(loadingKeyNow), THUMB_LOADER_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [showingThumb, photo.thumb, loadingKeyNow]);
 
   return (
     <div
@@ -157,6 +196,47 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
             opacity: !lite && (phase === "grown" || failed) ? 0 : 1,
           }}
         />
+      ) : null}
+      {showLoader && thumbBox.width > 0 && thumbBox.height > 0 ? (
+        <svg
+          aria-hidden="true"
+          data-slot="lightbox-loading-ring"
+          viewBox={`0 0 ${thumbBox.width} ${thumbBox.height}`}
+          className="pointer-events-none absolute overflow-visible text-primary"
+          style={{
+            left: `${thumbBox.left}px`,
+            top: `${thumbBox.top}px`,
+            width: `${thumbBox.width}px`,
+            height: `${thumbBox.height}px`,
+          }}
+        >
+          <rect
+            x="0.75"
+            y="0.75"
+            width={Math.max(0, thumbBox.width - 1.5)}
+            height={Math.max(0, thumbBox.height - 1.5)}
+            rx="23.25"
+            ry="23.25"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeOpacity="0.22"
+          />
+          <rect
+            className="m-photo-loading-line"
+            x="0.75"
+            y="0.75"
+            width={Math.max(0, thumbBox.width - 1.5)}
+            height={Math.max(0, thumbBox.height - 1.5)}
+            rx="23.25"
+            ry="23.25"
+            pathLength="100"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.25"
+            strokeLinecap="round"
+          />
+        </svg>
       ) : null}
       {lite ? null : failed ? (
         <div
