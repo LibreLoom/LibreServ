@@ -438,6 +438,57 @@ describe("PhotoLightbox swipe navigation", () => {
     }
   });
 
+  it("a slow long swipe advances only one photo", () => {
+    vi.useFakeTimers();
+    try {
+      const four = [
+        ...photos,
+        { drive_id: "d1", path: "three.jpg", name: "three.jpg", kind: "image" },
+        { drive_id: "d1", path: "four.jpg", name: "four.jpg", kind: "image" },
+      ];
+      const onIndexChange = vi.fn();
+      renderLightbox({ photos: four, onIndexChange });
+      const el = stage();
+      fireEvent.touchStart(el, { changedTouches: [{ identifier: 1, clientX: 1000, clientY: 200 }] });
+      for (const x of [750, 500, 250, 0]) {
+        act(() => { vi.advanceTimersByTime(250); });
+        fireEvent.touchMove(el, { changedTouches: [{ identifier: 1, clientX: x, clientY: 200 }] });
+      }
+      fireEvent.touchEnd(el, { changedTouches: [{ identifier: 1, clientX: 0, clientY: 200 }] });
+
+      expect(onIndexChange).toHaveBeenCalledTimes(1);
+      expect(onIndexChange).toHaveBeenLastCalledWith(1);
+      act(() => { vi.advanceTimersByTime(1500); });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a really fast fling can skip more than one photo", () => {
+    vi.useFakeTimers();
+    try {
+      const four = [
+        ...photos,
+        { drive_id: "d1", path: "three.jpg", name: "three.jpg", kind: "image" },
+        { drive_id: "d1", path: "four.jpg", name: "four.jpg", kind: "image" },
+      ];
+      const onIndexChange = vi.fn();
+      renderLightbox({ photos: four, onIndexChange });
+      const el = stage();
+      fireEvent.touchStart(el, { changedTouches: [{ identifier: 1, clientX: 1000, clientY: 200 }] });
+      act(() => { vi.advanceTimersByTime(50); });
+      fireEvent.touchMove(el, { changedTouches: [{ identifier: 1, clientX: 650, clientY: 200 }] });
+      act(() => { vi.advanceTimersByTime(50); });
+      fireEvent.touchMove(el, { changedTouches: [{ identifier: 1, clientX: 300, clientY: 200 }] });
+      fireEvent.touchEnd(el, { changedTouches: [{ identifier: 1, clientX: 300, clientY: 200 }] });
+
+      expect(onIndexChange).toHaveBeenLastCalledWith(2);
+      act(() => { vi.advanceTimersByTime(1500); });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("commits at release and never re-centers the previous pane", () => {
     vi.useFakeTimers();
     try {
@@ -538,7 +589,7 @@ describe("PhotoLightbox swipe navigation", () => {
     }
   });
 
-  it("a long drag slides through multiple panes — no wall", () => {
+  it("a slow long drag crosses panes under the finger but commits only one photo", () => {
     vi.useFakeTimers();
     try {
       const four = [
@@ -564,25 +615,27 @@ describe("PhotoLightbox swipe navigation", () => {
         );
       }
       render(<Harness />);
+      const el = stage();
       const trackEl = /** @type {HTMLElement} */ (
-        stage().querySelector('[data-slot="photo-lightbox-track"]')
+        el.querySelector('[data-slot="photo-lightbox-track"]')
       );
 
-      // ~2.8 pane-widths — the window grows under the finger instead of
+      // ~2.8 pane-widths: the window grows under the finger instead of
       // dead-stopping at the first neighbor like the old mounted-edge clamp.
-      swipe(stage(), 3000, 100);
-      expect(onIndexChange).toHaveBeenLastCalledWith(3);
-      // All four panes mounted (the window grew) — but transit panes are
-      // thumbnail-only: no full-res img for the destination until it holds.
+      fireEvent.touchStart(el, { changedTouches: [{ identifier: 1, clientX: 3000, clientY: 200 }] });
+      fireEvent.touchMove(el, { changedTouches: [{ identifier: 1, clientX: 1500, clientY: 200 }] });
+      fireEvent.touchMove(el, { changedTouches: [{ identifier: 1, clientX: 100, clientY: 200 }] });
       expect(trackEl.children.length).toBe(4);
       expect(trackEl.querySelector('img[alt="four.jpg"]')).toBeNull();
 
+      // Releasing slowly commits only the adjacent photo, never skips ahead.
+      fireEvent.touchEnd(el, { changedTouches: [{ identifier: 1, clientX: 100, clientY: 200 }] });
+      expect(onIndexChange).toHaveBeenLastCalledWith(1);
+
       act(() => { vi.advanceTimersByTime(1500); });
-      // Landed and primed: the destination upgrades to full-res.
-      expect(trackEl.querySelector('img[alt="four.jpg"]')).not.toBeNull();
       const step = (trackEl.clientWidth || window.innerWidth || 1) + 12;
       expect(trackEl.style.transform).toBe(`translate3d(${-step}px, 0px, 0px)`);
-      expect(screen.getByRole("dialog", { name: "four.jpg" })).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "two.jpg" })).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }

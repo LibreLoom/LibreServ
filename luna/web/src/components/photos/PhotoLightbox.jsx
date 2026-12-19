@@ -270,6 +270,10 @@ function runRectSpring({ spring, from, target, radius, targetRadius, getTarget, 
 const FLING_PROJECT_MS = 160;
 /** Release velocity (px/ms) that commits a flick even from a short drag. */
 const FLICK_VEL_PX_MS = 0.35;
+/** Time constant (ms) for smoothing touch samples, independent of event rate. */
+const VELOCITY_SMOOTHING_MS = 45;
+/** A held finger loses its velocity under this e-fold time (ms) before lift. */
+const VELOCITY_HOLD_MS = 80;
 /** Velocity push (pane-widths/s) each button/keyboard commit adds — rapid
  *  clicks accumulate momentum, so "click fast" really does go faster. */
 const NAV_IMPULSE_STEPS_S = 1.6;
@@ -1493,6 +1497,13 @@ export default function PhotoLightbox({
     const grab = readTrack();
     const zoomed = zoomRef.current.scale > MIN_ZOOM + 0.001;
     const now = performance.now();
+    const startPane = Math.max(
+      0,
+      Math.min(
+        live.current.photosLength - 1,
+        Math.round((windowRef.current?.first ?? 0) - grab / slideStep()),
+      ),
+    );
     gestureRef.current = {
       id: t.identifier,
       x0: t.clientX,
@@ -1502,7 +1513,8 @@ export default function PhotoLightbox({
       vel: 0,
       axis: null,
       grab,
-      near: Math.round((windowRef.current?.first ?? 0) - grab / slideStep()),
+      startPane,
+      near: startPane,
       pointers: new Map(changed.map((touch) => [
         touch.identifier,
         { id: touch.identifier, x: touch.clientX, y: touch.clientY },
@@ -1576,7 +1588,9 @@ export default function PhotoLightbox({
     const now = performance.now();
     const dt = now - g.lastT;
     if (dt > 0) {
-      g.vel = 0.7 * g.vel + 0.3 * ((t.clientX - g.lastX) / dt);
+      const sample = (t.clientX - g.lastX) / dt;
+      const alpha = 1 - Math.exp(-dt / VELOCITY_SMOOTHING_MS);
+      g.vel += alpha * (sample - g.vel);
       g.lastX = t.clientX;
       g.lastT = now;
     }
@@ -1684,26 +1698,33 @@ export default function PhotoLightbox({
       tapMoved <= AXIS_LOCK_PX &&
       performance.now() - g.t0 <= DOUBLE_TAP_MS;
     if (isTap && handleTap(touch?.clientX ?? g.x0, touch?.clientY ?? g.y0, e.target)) return;
+    const now = performance.now();
+    const hold = Math.max(0, now - g.lastT);
+    const releaseVel = g.vel * Math.exp(-hold / VELOCITY_HOLD_MS);
     if (g.axis !== "h") {
       // Vertical grabs just release at the nearest pane.
       dest = Math.round(curFloat);
     } else {
-      // Land on the nearest pane to where the momentum carries — a hard fling
-      // can skip a pane — and a deliberate flick always advances even from a
-      // short drag.
-      dest = Math.round(first - (tx + g.vel * FLING_PROJECT_MS) / step);
-      const nearest = Math.round(curFloat);
-      flicking = Math.abs(g.vel) > FLICK_VEL_PX_MS;
-      if (flicking && dest === nearest) dest = nearest + (g.vel < 0 ? 1 : -1);
+      // A slow drag can cross panes under the finger, but it only settles on
+      // the adjacent photo. Anchor the dragged position to one pane from the
+      // start, then let a fast release's momentum carry it further — only a
+      // really fast fling can skip more than one photo.
+      const anchored = g.startPane + Math.max(-1, Math.min(1, curFloat - g.startPane));
+      const projected = anchored - (releaseVel * FLING_PROJECT_MS) / step;
+      dest = Math.round(projected);
+      flicking = Math.abs(releaseVel) > FLICK_VEL_PX_MS;
+      if (flicking && dest === g.startPane) {
+        dest = g.startPane + (releaseVel < 0 ? 1 : -1);
+      }
       // A real swipe suppresses the synthetic click that follows touchend —
       // otherwise lifting over a chevron fires a second navigation.
-      if (Math.abs(dx) > AXIS_LOCK_PX) suppressClickUntil.current = performance.now() + 350;
+      if (Math.abs(dx) > AXIS_LOCK_PX) suppressClickUntil.current = now + 350;
     }
     const wanted = dest;
     dest = Math.max(0, Math.min(len - 1, dest));
     if (dest !== live.current.layoutIndex) haptic("selection");
     else if (wanted < 0 || wanted > len - 1) haptic("rigid");
-    commitTo(dest, g.axis === "h" ? g.vel : 0);
+    commitTo(dest, g.axis === "h" ? releaseVel : 0);
   }
 
   // Focus lands on Close, Tab stays in the lightbox, the Photos page behind it is
