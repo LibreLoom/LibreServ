@@ -594,8 +594,8 @@
 
   /* The loading ring around a photo thumbnail in the lightbox: it pops in and
      out with a small scale and fade while the single dark arc runs a
-     continuous M3 Expressive breath — stretching and recoiling in 650ms
-     halves, the stroke easing thinner as it stretches, with the turn surging
+     continuous M3 Expressive breath — stretching quickly and recoiling
+     longer, the stroke easing thinner as it stretches, with the turn surging
      through the recoil and no keyframes, since M3E has none for a perimeter
      spinner. The base dash is the still frame under reduced motion; JS
      overrides it on rAF while motion is on. The SVG sets

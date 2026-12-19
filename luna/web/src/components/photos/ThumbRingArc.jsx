@@ -4,22 +4,22 @@ import { useMotionInstant } from "@libreloom/ui/hooks/useMotionPreference.js";
 
 /**
  * M3 Expressive reading of the thumbnail ring, without keyframes: one
- * continuous breath per turn. The arc stretches and recoils over two 650ms
- * halves, the stroke eases thinner as it stretches, and the turn surges
- * through the recoil so the head and tail both stay between ~180 and
- * ~375deg/s throughout — no stall at any point of the cycle.
+ * continuous breath per turn. The arc stretches in 42% of the cycle and
+ * recoils over the rest, the stroke weight morphs sharply as it stretches,
+ * and the turn surges through the recoil so the head and tail stay between
+ * ~155 and ~545deg/s throughout — more contrast without ever stopping.
  */
-const CYCLE_MS = 1300;
+const CYCLE_MS = 1200;
 /** Share of the turn spent stretching from the short arc to the long one. */
-const GROW_SHARE = 0.5;
+const GROW_SHARE = 0.42;
 /** Arc share of the perimeter at the short and long ends of the breath. */
-const ARC_MIN = 0.2;
-const ARC_MAX = 0.42;
+const ARC_MIN = 0.18;
+const ARC_MAX = 0.5;
 /** Extra angle the turn leads or trails the uniform rate by, in degrees. */
-const ROTATION_SURGE_DEG = 20;
+const ROTATION_SURGE_DEG = 22;
 /** Stroke weight at the short and long ends, relative to the base width. */
-const STROKE_SHORT_SCALE = 1.18;
-const STROKE_LONG_SCALE = 0.88;
+const STROKE_SHORT_SCALE = 1.3;
+const STROKE_LONG_SCALE = 0.78;
 
 /**
  * Stroke geometry at `elapsedMs`: ease out to the long arc, ease back to the
