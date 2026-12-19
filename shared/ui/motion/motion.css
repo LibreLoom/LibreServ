@@ -593,10 +593,10 @@
   }
 
   /* The loading ring around a photo thumbnail in the lightbox: it pops in and
-     out with a small scale and fade, and one arc chases the perimeter using
-     Material 3's circular advance motion: a linear 1.4s rotation with the arc
-     easing between 10 and 270 degrees over the same cycle. Only the current
-     pane mounts it, so there is never more than one ring. */
+     out with a small scale and fade, and one dark arc chases the perimeter
+     along the route loading bar's sweep. The rect sets --m-thumb-ring-from /
+     --m-thumb-ring-to from its measured perimeter. Only the current pane
+     mounts it, so there is never more than one ring. */
   .m-thumb-ring {
     opacity: 1;
     scale: 1;
@@ -614,9 +614,7 @@
     scale: 0.9;
   }
   .m-thumb-ring .thumb-ring-arc {
-    animation:
-      m3-thumb-ring-rotate 1.4s linear infinite,
-      m3-thumb-ring-sweep 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    animation: m3-thumb-ring 2s cubic-bezier(0.65, 0.815, 0.735, 0.395) infinite both;
   }
 
   /* ---------------------------------------------------------------------
@@ -877,22 +875,12 @@
   }
 }
 
-@keyframes m3-thumb-ring-rotate {
+@keyframes m3-thumb-ring {
   from {
-    stroke-dashoffset: 0;
+    stroke-dashoffset: var(--m-thumb-ring-from, 0px);
   }
   to {
-    stroke-dashoffset: calc(var(--m-thumb-ring-length, 100px) * -1);
-  }
-}
-
-@keyframes m3-thumb-ring-sweep {
-  0%,
-  100% {
-    stroke-dasharray: calc(var(--m-thumb-ring-length, 100px) * 0.028) var(--m-thumb-ring-length, 100px);
-  }
-  50% {
-    stroke-dasharray: calc(var(--m-thumb-ring-length, 100px) * 0.75) var(--m-thumb-ring-length, 100px);
+    stroke-dashoffset: var(--m-thumb-ring-to, 0px);
   }
 }
 

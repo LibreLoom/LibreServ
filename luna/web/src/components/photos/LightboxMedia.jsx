@@ -200,7 +200,8 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
     : 0;
   const ringDash = ringPerimeter * RING_ARC;
   const ringAnimStyle = /** @type {any} */ ({
-    "--m-thumb-ring-length": `${ringPerimeter}px`,
+    "--m-thumb-ring-from": "0px",
+    "--m-thumb-ring-to": `${-ringPerimeter}px`,
   });
 
   return (
