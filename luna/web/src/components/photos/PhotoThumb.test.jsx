@@ -78,6 +78,78 @@ describe("PhotoThumb loading", () => {
   });
 });
 
+describe("PhotoThumb late skeleton", () => {
+  const thumb = "/api/v1/photos/thumb?drive_id=d1&path=slow.jpg";
+
+  it("shows a skeleton after a late wait and removes it once the image loads", () => {
+    vi.useFakeTimers();
+    try {
+      const view = render(<PhotoThumb photo={{ ...photo, thumb }} />);
+      const querySkeleton = () => view.container.querySelector('[data-slot="photo-thumb-skeleton"]');
+      expect(querySkeleton()).toBeNull();
+
+      act(() => {
+        vi.advanceTimersByTime(599);
+      });
+      expect(querySkeleton()).toBeNull();
+
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      const skeleton = querySkeleton();
+      expect(skeleton).not.toBeNull();
+      expect(skeleton.className).toContain("m-skeleton");
+      expect(skeleton).toHaveAttribute("aria-hidden", "true");
+
+      const img = view.container.querySelector("img");
+      fireEvent.load(img);
+      // Stays behind the image while its fade covers it.
+      expect(querySkeleton()).not.toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(querySkeleton()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never flashes a skeleton when the thumbnail arrives quickly", () => {
+    vi.useFakeTimers();
+    try {
+      const view = render(<PhotoThumb photo={{ ...photo, thumb }} />);
+      const img = view.container.querySelector("img");
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      fireEvent.load(img);
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(view.container.querySelector('[data-slot="photo-thumb-skeleton"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops the skeleton when the thumbnail fails to load", () => {
+    vi.useFakeTimers();
+    try {
+      const view = render(<PhotoThumb photo={{ ...photo, thumb }} />);
+      act(() => {
+        vi.advanceTimersByTime(600);
+      });
+      expect(view.container.querySelector('[data-slot="photo-thumb-skeleton"]')).not.toBeNull();
+
+      const img = view.container.querySelector("img");
+      fireEvent.error(img);
+      expect(view.container.querySelector('[data-slot="photo-thumb-skeleton"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("PhotoThumb waits until it nears the screen", () => {
   const thumb = "/api/v1/photos/thumb?drive_id=d1&path=a.jpg";
 

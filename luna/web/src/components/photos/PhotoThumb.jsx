@@ -1,13 +1,16 @@
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { Check, Heart, Play } from "lucide-react";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import { M3_TIME } from "@libreloom/ui/motion/index.js";
 import PrivateBadge from "../private/PrivateBadge.jsx";
 import { gridThumbSrcSet, isLunadThumb } from "./thumbSrc.js";
 import { canWatchNearViewport, whenNearViewport } from "./nearViewport.js";
 import { getSelectMode } from "./selectModeStore.js";
 
 const LONG_PRESS_MS = 450;
+/** Wait this long on a requested thumbnail before showing its skeleton. */
+const THUMB_SKELETON_DELAY_MS = 600;
 /** Cells that fade in one after another when a grid first appears. */
 
 /**
@@ -56,6 +59,77 @@ const ThumbImage = memo(function ThumbImage({ photo, srcSet, sizes, gated }) {
   const imgRef = useRef(/** @type {HTMLImageElement|null} */ (null));
   const started = useRef(false);
   const shownThumb = useRef(photo.thumb);
+  const lateTimer = useRef(/** @type {ReturnType<typeof setTimeout>|null} */ (null));
+  const hideTimer = useRef(/** @type {ReturnType<typeof setTimeout>|null} */ (null));
+  const lateShown = useRef(false);
+  const [skeleton, setSkeleton] = useState(false);
+  const [seenThumb, setSeenThumb] = useState(photo.thumb);
+  if (seenThumb !== photo.thumb) {
+    setSeenThumb(photo.thumb);
+    setSkeleton(false);
+  }
+
+  const cancelLateTimer = useCallback(() => {
+    if (lateTimer.current !== null) {
+      clearTimeout(lateTimer.current);
+      lateTimer.current = null;
+    }
+  }, []);
+
+  // Start the skeleton countdown once a thumbnail request has actually begun.
+  const armSkeleton = useCallback(() => {
+    const img = imgRef.current;
+    if (!img || img.dataset.thumbLoaded === "1" || img.dataset.thumbError === "1") return;
+    if (lateTimer.current !== null || lateShown.current) return;
+    lateTimer.current = setTimeout(() => {
+      lateTimer.current = null;
+      const current = imgRef.current;
+      if (!current || current.dataset.thumbLoaded === "1" || current.dataset.thumbError === "1") return;
+      lateShown.current = true;
+      setSkeleton(true);
+    }, THUMB_SKELETON_DELAY_MS);
+  }, []);
+
+  // Keep the skeleton behind the fading image until the fade covers it.
+  const revealThumb = useCallback(() => {
+    cancelLateTimer();
+    if (!lateShown.current) return;
+    if (hideTimer.current !== null) clearTimeout(hideTimer.current);
+    hideTimer.current = setTimeout(() => {
+      hideTimer.current = null;
+      lateShown.current = false;
+      setSkeleton(false);
+    }, M3_TIME.feedback);
+  }, [cancelLateTimer]);
+
+  const stopSkeleton = useCallback(() => {
+    cancelLateTimer();
+    if (hideTimer.current !== null) {
+      clearTimeout(hideTimer.current);
+      hideTimer.current = null;
+    }
+    if (lateShown.current) {
+      lateShown.current = false;
+      setSkeleton(false);
+    }
+  }, [cancelLateTimer]);
+
+  // A recycled cell or unmount drops any pending skeleton work.
+  useLayoutEffect(() => () => {
+    cancelLateTimer();
+    if (hideTimer.current !== null) {
+      clearTimeout(hideTimer.current);
+      hideTimer.current = null;
+    }
+    lateShown.current = false;
+  }, [photo.thumb, cancelLateTimer]);
+
+  useLayoutEffect(() => {
+    if (gated || !photo.thumb) return undefined;
+    armSkeleton();
+    return undefined;
+  }, [gated, photo.thumb, armSkeleton]);
+
   useLayoutEffect(() => {
     const img = imgRef.current;
     if (!gated || !img || !photo.thumb) return undefined;
@@ -65,16 +139,18 @@ const ThumbImage = memo(function ThumbImage({ photo, srcSet, sizes, gated }) {
       else img.removeAttribute("srcset");
       if (img.getAttribute("src") !== photo.thumb) {
         delete img.dataset.thumbLoaded;
+        delete img.dataset.thumbError;
         img.src = photo.thumb || "";
       }
       img.removeAttribute("data-thumb-pending");
+      armSkeleton();
     };
     if (started.current) {
       show();
       return undefined;
     }
     return whenNearViewport(img, show);
-  }, [gated, photo.thumb, srcSet]);
+  }, [gated, photo.thumb, srcSet, armSkeleton]);
 
   if (!photo.thumb) {
     return (
@@ -84,32 +160,55 @@ const ThumbImage = memo(function ThumbImage({ photo, srcSet, sizes, gated }) {
     );
   }
   return (
-    <img
-      ref={(img) => {
-        imgRef.current = img;
-        if (!img) return;
-        if (shownThumb.current !== photo.thumb) {
-          delete img.dataset.thumbLoaded;
-          shownThumb.current = photo.thumb;
-        }
-        if (img.getAttribute("src") === photo.thumb && img.complete && img.naturalWidth > 0) {
-          img.dataset.thumbLoaded = "1";
-        }
-      }}
-      src={gated ? undefined : photo.thumb}
-      srcSet={gated ? undefined : srcSet}
-      sizes={srcSet ? sizes : undefined}
-      data-thumb-pending={gated ? "" : undefined}
-      alt=""
-      loading={gated ? undefined : "lazy"}
-      decoding="async"
-      onLoad={(e) => {
-        if (e.currentTarget.getAttribute("src") === photo.thumb) {
-          e.currentTarget.dataset.thumbLoaded = "1";
-        }
-      }}
-      className="m-fade h-full w-full object-cover opacity-0 data-[thumb-loaded]:opacity-100"
-    />
+    <>
+      {skeleton ? (
+        <span
+          data-slot="photo-thumb-skeleton"
+          aria-hidden="true"
+          className="m-skeleton pointer-events-none absolute inset-0 bg-primary/10"
+        />
+      ) : null}
+      <img
+        ref={(img) => {
+          imgRef.current = img;
+          if (!img) return;
+          if (shownThumb.current !== photo.thumb) {
+            delete img.dataset.thumbLoaded;
+            delete img.dataset.thumbError;
+            shownThumb.current = photo.thumb;
+            cancelLateTimer();
+            if (hideTimer.current !== null) {
+              clearTimeout(hideTimer.current);
+              hideTimer.current = null;
+            }
+            lateShown.current = false;
+          }
+          if (img.getAttribute("src") === photo.thumb && img.complete && img.naturalWidth > 0) {
+            img.dataset.thumbLoaded = "1";
+          }
+        }}
+        src={gated ? undefined : photo.thumb}
+        srcSet={gated ? undefined : srcSet}
+        sizes={srcSet ? sizes : undefined}
+        data-thumb-pending={gated ? "" : undefined}
+        alt=""
+        loading={gated ? undefined : "lazy"}
+        decoding="async"
+        onLoad={(e) => {
+          if (e.currentTarget.getAttribute("src") === photo.thumb) {
+            e.currentTarget.dataset.thumbLoaded = "1";
+            revealThumb();
+          }
+        }}
+        onError={(e) => {
+          if (e.currentTarget.getAttribute("src") === photo.thumb) {
+            e.currentTarget.dataset.thumbError = "1";
+            stopSkeleton();
+          }
+        }}
+        className="relative m-fade h-full w-full object-cover opacity-0 data-[thumb-loaded]:opacity-100"
+      />
+    </>
   );
 });
 
