@@ -122,7 +122,7 @@ the record of who proved what.
 | 14 | Viewer and fullscreen editor | `luna/web/src/components/files/{FileViewer,FullscreenEditorFrame,DocumentLoadingScreen,EditorLoadingScreen}.jsx`, `editorLoadingContext.js`, `editorWarm.js` | m-layer, m-fade, m-press, m-spin | |
 | 15 | File operations dock | `luna/web/src/components/files/fileOps/*`, `src/lib/fileOps/motion.js` | m-position-y | js:file-ops |
 | 16 | Photos timeline | `luna/web/src/pages/PhotosPage.jsx`, `components/photos/{PhotoTimeline,PhotoThumb,PhotoIndexStatus,PhotosFilterSheet,DayJumpModal}.jsx` | m-expand, m-skeleton, m-check, m-press-row, m-late | js:timeline-scroll |
-| 17 | Photo lightbox | `luna/web/src/components/photos/{PhotoLightbox,LightboxMedia,PhotoInfoPanel}.jsx` | m-resize-x, m-panel-in | |
+| 17 | Photo lightbox | `luna/web/src/components/photos/{PhotoLightbox,LightboxMedia,PhotoInfoPanel}.jsx` | m-layer, m-fade, m-media-grow, m-resize-x, m-panel-in | js:lightbox-zoom, js:lightbox-media-grow |
 | 18 | Photos toolbar and selection | `luna/web/src/components/photos/{PhotosToolbar,SelectionActionBar,AddToAlbumModal}.jsx` | m-slide, m-flex-resize, m-swap-in, m-swap-out, m-swap-in-back, m-swap-out-back, m-press-row | js:selection-bar |
 | 19 | Maps | `luna/web/src/components/photos/{PlacesMap,PlacesMapShell,GeozoneMap,GeozoneMapFrame,MapPlaceholder,MapAreaDraw,MapAreaFields,MapZoomControl}.jsx` | | js:places-map, js:map-area-draw |
 | 20 | Forms builder and responses | `luna/web/src/components/files/forms/{FormBuilder,FormResponses,ResponseSummaries,ResponsesToolbar,FormResponseBadge}.jsx` | m-indicator, m-press, m-fade, m-late | js:form-reorder, js:form-responses |

@@ -65,9 +65,10 @@ These are deliberate, not oversights:
   conversion. CSS `m-resize-*` transitions still use the spatial default
   conversion. The photo lightbox expands the clicked thumbnail into the fitted
   photo on its own damped spring when it opens, and returns it to the thumbnail
-  when it closes; paging, zoom settle and the full-media swap stay instant, and
-  a swipe snaps on release instead of springing. The photo still tracks the
-  finger while dragging and pinching.
+  when it closes; paging and zoom settle use the default spatial spring with
+  the release velocity carried in and are pinned at the target, and the full
+  media grows from the thumbnail footprint with `m-media-grow`. The photo
+  tracks the finger while dragging and pinching.
 - Progress bars keep the legacy curves; they are data, not springs. The
   shared theme-fade default keeps 250ms legacy easing; Luna overrides it to
   the effects-slow spring over its slow 1.5s palette melt, so the colour
@@ -88,7 +89,7 @@ These are deliberate, not oversights:
 | Expand or collapse, insert or remove, reorder, filter results | `useSpringExpand`, `m-expand`, `m-late`, `useFlipList` |
 | Late content: async cards, results, notices, errors, save status | `m-late` |
 | Toggle, segmented control, checkbox, progress, spinner | `m-indicator`, `m-switch-thumb`, `m-check`, `m-progress-fill` |
-| Drag, swipe, reorder | direct manipulation spring in CSS, or a Web Animation (the photo lightbox tracks the finger and snaps on release) |
+| Drag, swipe, reorder | direct manipulation spring in CSS, or a Web Animation (the photo lightbox tracks the finger and springs on release) |
 | Press | `m-press`, `m-press-row`, `m-press-card`, `m-press-photo` (Expressive pressed give) |
 | Hover, focus, selection colour | `m-state` |
 

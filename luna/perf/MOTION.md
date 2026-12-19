@@ -278,8 +278,9 @@ tables, profiles and per-run numbers.
 - **Unreachable recipes.** `m-rise` is on the dashboard greeting's username,
   which is always present because auth gates the page. `m-caret` is used by
   `Typewriter`, which nothing mounts. Both animate the same composited
-  properties as recipes that are proven. The lightbox has no zoom at all, so
-  `js:lightbox-zoom` was removed rather than claimed.
+  properties as recipes that are proven. The lightbox zoom (pinch, wheel and
+  double-click) is a direct pane transform plus a spring settle, like the
+  carousel pan; no case drives a pinch yet.
 - **Skipped surfaces**: office editors (need a real lunad with the EuroOffice
   pack), image previews (the fake serves no bytes), the whiteboard's remote
   cursor (needs a second participant), the builder's agree question (no fake
