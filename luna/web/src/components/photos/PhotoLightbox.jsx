@@ -19,7 +19,7 @@ import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { ActionTooltipGroup, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import LightboxMedia from "./LightboxMedia.jsx";
-import { fittedPhotoRect, photoIntrinsicSize } from "./photoFit.js";
+import { fitPhotoSize, fittedPhotoRect, mediaNaturalSize, photoIntrinsicSize } from "./photoFit.js";
 import { contentHref, downloadHref, folderHref } from "../../lib/paths.js";
 import { needsPhotoPreview } from "../../lib/fileKinds.js";
 import { Link } from "react-router-dom";
@@ -56,26 +56,11 @@ const SETTLE_EPS_VEL = 15; // px/s
 const SETTLE_TIMEOUT_MS = 1200;
 /** Spring that expands a grid thumbnail into the viewer's fitted photo. */
 const FLY_OPEN_SPRING = { dampingRatio: 25 / (2 * Math.sqrt(260)), stiffness: 260 };
-/** Overshoot limit for the shared-element rectangle (a little life, no gap). */
-const FLY_OPEN_MAX = 1.08;
 /** Matches --radius-large-element on the lightbox media. */
 const FLY_TARGET_RADIUS_PX = 24;
 
 function clamp01(value) {
   return Math.min(1, Math.max(0, value));
-}
-
-function lerp(a, b, t) {
-  return a + (b - a) * t;
-}
-
-function lerpRect(a, b, t) {
-  return {
-    left: lerp(a.left, b.left, t),
-    top: lerp(a.top, b.top, t),
-    width: lerp(a.width, b.width, t),
-    height: lerp(a.height, b.height, t),
-  };
 }
 
 function rectFromDom(rect) {
@@ -118,6 +103,35 @@ function targetPhotoRect(photo, pane, originEl = null) {
   return fittedPhotoRect(paneRect, size.width, size.height) || rectFromDom(paneRect);
 }
 
+/**
+ * The centered 45%-capped thumbnail placeholder rect inside the viewer pane.
+ * This is where the flight lands while the full image is still loading.
+ */
+function thumbnailStageRect(photo, pane, originEl = null) {
+  if (!pane) return null;
+  const thumb = pane.querySelector('img[aria-hidden="true"]');
+  const rect = thumb?.getBoundingClientRect();
+  if (rect && rect.width > 0 && rect.height > 0) return rectFromDom(rect);
+  const paneRect = pane.getBoundingClientRect();
+  if (!(paneRect.width > 0 && paneRect.height > 0)) return null;
+  let size = photoIntrinsicSize(photo, thumb);
+  if (!size) {
+    const originImg = originEl?.querySelector?.("img");
+    if (originImg instanceof HTMLImageElement && originImg.naturalWidth > 0 && originImg.naturalHeight > 0) {
+      size = { width: originImg.naturalWidth, height: originImg.naturalHeight };
+    }
+  }
+  if (!size) return null;
+  const fitted = fitPhotoSize(paneRect.width * 0.45, paneRect.height * 0.45, size.width, size.height);
+  if (!fitted) return null;
+  return {
+    left: paneRect.left + (paneRect.width - fitted.width) / 2,
+    top: paneRect.top + (paneRect.height - fitted.height) / 2,
+    width: fitted.width,
+    height: fitted.height,
+  };
+}
+
 function radiusOf(el, fallback) {
   if (!el || typeof window === "undefined" || typeof window.getComputedStyle !== "function") {
     return fallback;
@@ -151,21 +165,71 @@ function createFlyClone(layer, src, rect, radius) {
   return el;
 }
 
-/** One damped spring on rAF, driving a 0..1 progress value. */
-function runFlySpring({ spring, onUpdate, onDone }) {
+/**
+ * Spring a rectangle and corner radius on rAF. `getTarget` may return a new
+ * target mid-flight; the current position and velocity are sampled first so
+ * the spring changes course instead of jumping.
+ */
+function runRectSpring({ spring, from, target, radius, targetRadius, getTarget, onUpdate, onDone }) {
+  const axes = ["left", "top", "width", "height"];
   let cancelled = false;
   let raf = 0;
-  const start = performance.now();
+  let currentTarget = target;
+  let currentRadius = targetRadius;
+  let startT = performance.now();
+  const progressStart = startT;
+  const pos = { ...from };
+  const vel = { left: 0, top: 0, width: 0, height: 0 };
+  let radPos = radius;
+  let radVel = 0;
+
+  const sample = (now, targetRect, targetRad) => {
+    const elapsed = Math.max(0, (now - startT) / 1000);
+    for (const axis of axes) {
+      const state = springStateAt(
+        spring,
+        { from: pos[axis] - targetRect[axis], to: 0, velocity: vel[axis] },
+        elapsed,
+      );
+      pos[axis] = targetRect[axis] + state.value;
+      vel[axis] = state.velocity;
+    }
+    const rState = springStateAt(
+      spring,
+      { from: radPos - targetRad, to: 0, velocity: radVel },
+      elapsed,
+    );
+    radPos = targetRad + rState.value;
+    radVel = rState.velocity;
+  };
+
   const tick = (now) => {
     if (cancelled) return;
-    const elapsed = Math.max(0, (now - start) / 1000);
-    const state = springStateAt(spring, { from: 0, to: 1, velocity: 0 }, elapsed);
-    if (Math.abs(state.value - 1) < 0.0015 && Math.abs(state.velocity) < 0.02) {
-      onUpdate?.(1);
+    const next = getTarget?.();
+    if (next) {
+      sample(now, currentTarget, currentRadius);
+      currentTarget = next.rect;
+      currentRadius = next.radius;
+      startT = now;
+    }
+    sample(now, currentTarget, currentRadius);
+    const progress = springStateAt(
+      spring,
+      { from: 0, to: 1, velocity: 0 },
+      Math.max(0, (now - progressStart) / 1000),
+    );
+    onUpdate?.({ ...pos }, radPos, progress.value);
+    const rectDone = axes.every((axis) => (
+      Math.abs(pos[axis] - currentTarget[axis]) < SETTLE_EPS_PX &&
+      Math.abs(vel[axis]) < SETTLE_EPS_VEL
+    ));
+    const radiusDone = Math.abs(radPos - currentRadius) < 0.05 && Math.abs(radVel) < SETTLE_EPS_VEL;
+    const progressDone = Math.abs(progress.value - 1) < 0.0015 && Math.abs(progress.velocity) < 0.02;
+    if (rectDone && radiusDone && progressDone) {
+      onUpdate?.({ ...currentTarget }, currentRadius, 1);
       onDone?.();
       return;
     }
-    onUpdate?.(state.value);
     raf = requestAnimationFrame(tick);
   };
   raf = requestAnimationFrame(tick);
@@ -357,6 +421,7 @@ export default function PhotoLightbox({
   const [isClosing, setIsClosing] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [fromGridKey] = useState(() => (originEl && photo ? photoSelectionKey(photo) : null));
+  const [gridFlightActive, setGridFlightActive] = useState(() => Boolean(originEl && photo));
   // Carousel layout anchor: the index the panes render around. It lags the
   // `index` prop while a spring settle plays so the outgoing photo keeps its
   // pane. During drags/settles the track transform is written straight to the
@@ -468,13 +533,17 @@ export default function PhotoLightbox({
     if (!origin || !pane || !layer || !currentPhoto || motionIsInstant()) return false;
     const originRect = measureOriginRect(origin);
     if (!originRect) return false;
-    let targetRect = targetPhotoRect(currentPhoto, pane, origin);
+    const media = pane.querySelector('[data-slot="lightbox-media"]');
+    const thumbEl = pane.querySelector('img[aria-hidden="true"]');
+    let fullTargeted = Boolean(mediaNaturalSize(media));
+    let targetRect = fullTargeted
+      ? targetPhotoRect(currentPhoto, pane, origin)
+      : thumbnailStageRect(currentPhoto, pane, origin) || targetPhotoRect(currentPhoto, pane, origin);
     if (!targetRect) return false;
     const src = currentPhoto.thumb || srcForRef.current?.(currentPhoto) || "";
     if (!src) return false;
     const originRadius = radiusOf(origin, 0);
-    const media = pane.querySelector('[data-slot="lightbox-media"]');
-    const targetRadius = radiusOf(media, FLY_TARGET_RADIUS_PX);
+    const targetRadius = radiusOf(fullTargeted ? media : thumbEl, FLY_TARGET_RADIUS_PX);
 
     if (bgRef.current) bgRef.current.style.opacity = "0";
     if (headerRef.current) headerRef.current.style.opacity = "0";
@@ -487,30 +556,51 @@ export default function PhotoLightbox({
       return false;
     }
     setOriginHidden(true);
-    let anim = null;
+    const getTarget = () => {
+      if (fullTargeted) return null;
+      const mediaNow = pane.querySelector('[data-slot="lightbox-media"]');
+      if (!mediaNaturalSize(mediaNow)) return null;
+      const rect = targetPhotoRect(currentPhoto, pane, origin);
+      if (!rect) return null;
+      fullTargeted = true;
+      return { rect, radius: radiusOf(mediaNow, FLY_TARGET_RADIUS_PX) };
+    };
     let handle = null;
-    anim = runFlySpring({
+    const anim = runRectSpring({
       spring: FLY_OPEN_SPRING,
-      onUpdate: (t) => {
-        // The full media can decode mid-flight and reveal its real intrinsic
-        // size; keep the target locked to the final layout, not an estimate.
-        const measured = targetPhotoRect(currentPhoto, pane, origin);
-        if (measured) targetRect = measured;
-        const tt = Math.min(FLY_OPEN_MAX, Math.max(0, t));
-        setCloneRect(clone, lerpRect(originRect, targetRect, tt), lerp(originRadius, targetRadius, clamp01(t)));
-        if (bgRef.current) bgRef.current.style.opacity = String(clamp01(t * 1.6));
-        const chrome = clamp01((t - 0.45) / 0.45);
+      from: originRect,
+      target: targetRect,
+      radius: originRadius,
+      targetRadius,
+      getTarget,
+      onUpdate: (rect, radius, progress) => {
+        setCloneRect(clone, rect, radius);
+        if (bgRef.current) bgRef.current.style.opacity = String(clamp01(progress * 1.6));
+        const chrome = clamp01((progress - 0.45) / 0.45);
         if (headerRef.current) headerRef.current.style.opacity = String(chrome);
         if (bodyRef.current) bodyRef.current.style.opacity = String(chrome);
       },
       onDone: () => {
-        if (flyAnimRef.current === handle) flyAnimRef.current = null;
-        clone.remove();
-        if (bgRef.current) bgRef.current.style.opacity = "";
-        if (headerRef.current) headerRef.current.style.opacity = "";
-        if (bodyRef.current) bodyRef.current.style.opacity = "";
-        if (stageRef.current) stageRef.current.style.opacity = "";
-        setOriginHidden(false);
+        let waitFrames = 0;
+        const finish = () => {
+          if (flyAnimRef.current !== handle) return;
+          const stageEl = pane.querySelector('[data-slot="lightbox-media-stage"]');
+          const phase = stageEl?.getAttribute("data-phase");
+          if (fullTargeted && phase === "loading" && waitFrames < 6) {
+            waitFrames += 1;
+            requestAnimationFrame(finish);
+            return;
+          }
+          flyAnimRef.current = null;
+          clone.remove();
+          if (bgRef.current) bgRef.current.style.opacity = "";
+          if (headerRef.current) headerRef.current.style.opacity = "";
+          if (bodyRef.current) bodyRef.current.style.opacity = "";
+          if (stageRef.current) stageRef.current.style.opacity = "";
+          setOriginHidden(false);
+          setGridFlightActive(false);
+        };
+        finish();
       },
     });
     handle = { cancel: () => anim.cancel(), clone };
@@ -1721,7 +1811,7 @@ export default function PhotoLightbox({
                 // their thumbnail — the full-res fetch waits until the destination
                 // holds still, so a 10-click sprint never loads 10 photos.
                 const lite = Math.abs(paneIndex - primePane) > 1;
-                const gridFlight = Boolean(fromGridKey) && isCurrent && photoSelectionKey(p) === fromGridKey;
+                const gridFlight = gridFlightActive && isCurrent && photoSelectionKey(p) === fromGridKey;
                 return (
                   <div
                     key={`${paneIndex}:${photoSelectionKey(p)}`}
