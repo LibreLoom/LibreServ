@@ -1,62 +1,72 @@
 import { useLayoutEffect, useRef } from "react";
 import PropTypes from "prop-types";
 import { useMotionInstant } from "@libreloom/ui/hooks/useMotionPreference.js";
-import { springStateAt } from "@libreloom/ui/motion/index.js";
 
 /**
- * M3 Expressive loading-indicator timing (Compose LoadingIndicatorDefaults):
- * one morph every 650ms on a 0.6 / 200 spring, a +90deg spring kick per
- * morph, and a slow 4666ms turn underneath. A perimeter ring has no M3E
- * keyframes, so the arc samples the shared spring directly.
+ * M3 Expressive reading of the thumbnail ring, without keyframes: one
+ * continuous breath per turn. The arc stretches quickly and recoils longer,
+ * the stroke eases thinner as it stretches, and the turn surges while the
+ * arc extends then lingers while it retracts. Spread over 1800ms, the arc's
+ * head and tail stay under ~430deg/s so the motion glides instead of jumping.
  */
-const MORPH_INTERVAL_MS = 650;
-const GLOBAL_ROTATION_MS = 4666;
-const MORPH_SPRING = { dampingRatio: 0.6, stiffness: 200 };
-const ROTATION_KICK_DEG = 90;
+const CYCLE_MS = 1800;
+/** Share of the turn spent stretching from the short arc to the long one. */
+const GROW_SHARE = 0.44;
+/** Arc share of the perimeter at the short and long ends of the breath. */
+const ARC_MIN = 0.17;
+const ARC_MAX = 0.45;
+/** Extra angle the turn leads or trails the uniform rate by, in degrees. */
+const ROTATION_SURGE_DEG = 8;
+/** Stroke weight at the short and long ends, relative to the base width. */
+const STROKE_SHORT_SCALE = 1.15;
+const STROKE_LONG_SCALE = 0.9;
 
 /**
- * Arc share of the perimeter for each beat of the seven-shape loading cycle
- * (SoftBurst, Cookie9, Pentagon, Pill, Sunny, Cookie4, Oval): short bursts
- * between fuller stretches, so the arc swells and snaps like the morphing
- * indicator.
- */
-const ARC_SWEEPS = [0.12, 0.56, 0.34, 0.64, 0.2, 0.46, 0.72];
-
-/**
- * Stroke geometry at `elapsedMs`: one spring beat drives the dash length and
- * the 90deg kick, on top of the linear turn, around the measured perimeter.
+ * Stroke geometry at `elapsedMs`: ease out to the long arc, ease back to the
+ * short one, and add a smooth rotation surge at the middle of the stretch.
+ * The curve is continuous across the cycle, with zero velocity at both ends
+ * of the breath.
  *
  * @param {number} elapsedMs
  * @param {number} perimeter
+ * @param {number} baseStrokeWidth
  */
-function thumbRingFrame(elapsedMs, perimeter) {
+function thumbRingFrame(elapsedMs, perimeter, baseStrokeWidth) {
   const time = Math.max(0, elapsedMs);
-  const tick = Math.floor(time / MORPH_INTERVAL_MS);
-  const tickSeconds = (time % MORPH_INTERVAL_MS) / 1000;
-  const from = ARC_SWEEPS[tick % ARC_SWEEPS.length];
-  const to = ARC_SWEEPS[(tick + 1) % ARC_SWEEPS.length];
-  const beat = springStateAt(
-    MORPH_SPRING,
-    { from: 0, to: 1, velocity: 0 },
-    tickSeconds,
-  ).value;
-  const sweep = Math.min(0.96, Math.max(0.04, from + (to - from) * beat));
+  const u = (time % CYCLE_MS) / CYCLE_MS;
+  let grow;
+  if (u < GROW_SHARE) {
+    const x = u / GROW_SHARE;
+    grow = 0.5 - 0.5 * Math.cos(Math.PI * x);
+  } else {
+    const x = (u - GROW_SHARE) / (1 - GROW_SHARE);
+    grow = 0.5 + 0.5 * Math.cos(Math.PI * x);
+  }
+  const sweep = ARC_MIN + (ARC_MAX - ARC_MIN) * grow;
+  // Peak the surge at the middle of the stretch; the added sine is balanced
+  // so the turn still starts at 0deg and ends at 360deg.
+  const surgePeak = GROW_SHARE / 2;
   const rotationDeg =
-    ((time % GLOBAL_ROTATION_MS) / GLOBAL_ROTATION_MS) * 360 +
-    (tick + beat) * ROTATION_KICK_DEG;
+    360 * u +
+    ROTATION_SURGE_DEG *
+      (Math.sin(2 * Math.PI * (u - surgePeak)) +
+        Math.sin(2 * Math.PI * surgePeak));
   const turn = ((rotationDeg % 360) + 360) % 360;
   const dash = perimeter * sweep;
+  const strokeScale =
+    STROKE_SHORT_SCALE - (STROKE_SHORT_SCALE - STROKE_LONG_SCALE) * grow;
   return {
     dash,
     gap: Math.max(0, perimeter - dash),
     offset: -(turn / 360) * perimeter,
+    strokeWidth: baseStrokeWidth * strokeScale,
   };
 }
 
 /**
- * The single dark arc around a loading photo thumbnail. It runs the M3
- * Expressive loading-indicator beat on rAF instead of CSS keyframes; reduced
- * motion leaves the static 24% arc from `m-thumb-ring` in place.
+ * The single dark arc around a loading photo thumbnail. It runs a continuous
+ * M3 Expressive breath on rAF instead of CSS keyframes; reduced motion leaves
+ * the static 24% arc from `m-thumb-ring` in place.
  *
  * @param {{
  *   perimeter: number,
@@ -87,20 +97,26 @@ export default function ThumbRingArc({
     if (instant) {
       arc.style.removeProperty("stroke-dasharray");
       arc.style.removeProperty("stroke-dashoffset");
+      arc.style.removeProperty("stroke-width");
       return undefined;
     }
     if (typeof requestAnimationFrame !== "function") return undefined;
     const start = performance.now();
     let raf = 0;
     const paint = (/** @type {number} */ now) => {
-      const frame = thumbRingFrame(Math.max(0, now - start), perimeter);
+      const frame = thumbRingFrame(
+        Math.max(0, now - start),
+        perimeter,
+        strokeWidth,
+      );
       arc.style.strokeDasharray = `${frame.dash}px ${frame.gap}px`;
       arc.style.strokeDashoffset = `${frame.offset}px`;
+      arc.style.strokeWidth = `${frame.strokeWidth}px`;
       raf = requestAnimationFrame(paint);
     };
     paint(start);
     return () => cancelAnimationFrame(raf);
-  }, [perimeter, instant]);
+  }, [perimeter, instant, strokeWidth]);
 
   return (
     <rect
