@@ -64,6 +64,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
   const scaleFrom = useRef(1);
   const thumbRef = useRef(/** @type {HTMLImageElement|null} */ (null));
   const mediaRef = useRef(/** @type {HTMLElement|null} */ (null));
+  const ringLayerRef = useRef(/** @type {SVGGElement|null} */ (null));
 
   // A new thumb replays its skeleton, and a recycled/unmounted pane drops any
   // pending skeleton fade.
@@ -301,7 +302,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
               }}
             >
               {hasMeasuredThumb ? (
-                <>
+                <g ref={ringLayerRef}>
                   <rect
                     x={RING_PAD_PX}
                     y={RING_PAD_PX}
@@ -322,8 +323,11 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
                     height={ringRectH}
                     radius={ringRadius}
                     strokeWidth={RING_STROKE_PX}
+                    layerRef={ringLayerRef}
+                    centerX={ringSvgW / 2}
+                    centerY={ringSvgH / 2}
                   />
-                </>
+                </g>
               ) : null}
             </svg>
           ) : null}
