@@ -163,6 +163,38 @@ describe("PhotoLightbox fullscreen animations", () => {
     }
   });
 
+  it("animates out with the fullscreen exit class when opened from a grid tile", () => {
+    vi.useFakeTimers();
+    try {
+      const onClose = vi.fn();
+      const originEl = document.createElement("div");
+      originEl.getBoundingClientRect = () => ({
+        left: 10,
+        top: 10,
+        width: 100,
+        height: 100,
+        right: 110,
+        bottom: 110,
+        x: 10,
+        y: 10,
+        toJSON: () => ({}),
+      });
+      renderLightbox({ onClose, originEl });
+
+      const dialog = screen.getByRole("dialog", { name: "one.jpg" });
+      fireEvent.click(screen.getByLabelText("Close"));
+
+      expect(dialog).toHaveAttribute("data-state", "closed");
+      expect(dialog).toHaveClass("m-layer");
+      expect(onClose).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(200);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("animates out when open prop switches to false", () => {
     vi.useFakeTimers();
     try {

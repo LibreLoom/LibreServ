@@ -841,12 +841,11 @@ export default function PhotoLightbox({
     stopSettling();
     stopZoomSettling();
     gestureRef.current = null;
-    // Grid-opened photos close straight away; only the expansion is animated.
     if (originElRef.current) {
       flyAnimRef.current?.cancel();
       flyAnimRef.current = null;
-      onCloseRef.current?.();
-      return;
+      restoreFlyStyles();
+      setGridFlightActive(false);
     }
     setIsClosing(true);
     const delay = motionIsInstant() ? 0 : FULLSCREEN_EXIT_MS;
@@ -858,7 +857,7 @@ export default function PhotoLightbox({
       exitTimerRef.current = null;
       onCloseRef.current?.();
     }, delay);
-  }, [stopSettling, stopZoomSettling]);
+  }, [stopSettling, stopZoomSettling, restoreFlyStyles]);
 
   const previousOpen = useRef(open);
   useLayoutEffect(() => {
@@ -1699,7 +1698,7 @@ export default function PhotoLightbox({
       data-mode={mode}
       data-contrast-surface="primary"
       data-state={isClosing ? "closed" : "open"}
-      className={`${originEl ? "" : "m-layer "}fixed inset-0 ${LIGHTBOX_Z_CLASS} flex flex-col overscroll-none text-secondary`}
+      className={`${gridFlightActive && !isClosing ? "" : "m-layer "}fixed inset-0 ${LIGHTBOX_Z_CLASS} flex flex-col overscroll-none text-secondary`}
     >
       <div
         ref={bgRef}
