@@ -36,13 +36,15 @@ describe("LightboxMedia progressive reveal", () => {
     expect(full).toHaveStyle({ opacity: "0" });
   });
 
-  it("shows the full image at once when it loads and hides the thumbnail", async () => {
+  it("grows the full image in once it loads and fades the thumbnail out", async () => {
     const { thumb, full } = renderMedia();
 
     fireEvent.load(full);
+    // Primed: media pinned at thumbnail scale while fading in.
+    expect(full.style.transform).toMatch(/^scale\(/);
 
-    await waitFor(() => expect(full).toHaveStyle({ opacity: "1" }));
-    expect(full.style.transform).toBe("");
+    await waitFor(() => expect(full.style.transform).toBe(""));
+    expect(full).toHaveStyle({ opacity: "1" });
     expect(thumb).toHaveStyle({ opacity: "0" });
   });
 

@@ -450,6 +450,14 @@
     transition-timing-function: var(--m3-spring-effects-default);
   }
 
+  /* A photo growing from its thumbnail's footprint to the full-size view:
+     the scale takes the default spatial spring, the fade the default effects
+     spring so neither overshoots the other. */
+  .m-media-grow {
+    transition: transform var(--m3-duration-spatial-default) var(--m3-spring-spatial-default),
+      opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default);
+  }
+
   /* A transform-driven progress fill (scaleX), for a bar redrawn per tick. */
   .m-progress-scale {
     transition: transform var(--m3-duration-state) var(--m3-easing-standard);
@@ -973,6 +981,7 @@
   .m-resize-y,
   .m-resize-x,
   .m-layer,
+  .m-media-grow,
   .m-progress-scale,
   .m-collapse-x,
   .m-handoff,
@@ -1063,6 +1072,7 @@ html[data-motion="off"] .m-slide,
 html[data-motion="off"] .m-resize-y,
 html[data-motion="off"] .m-resize-x,
 html[data-motion="off"] .m-layer,
+html[data-motion="off"] .m-media-grow,
 html[data-motion="off"] .m-progress-scale,
 html[data-motion="off"] .m-collapse-x,
 html[data-motion="off"] .m-handoff,

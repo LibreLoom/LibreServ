@@ -1,20 +1,24 @@
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { Download, ImageOff, VideoOff } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { needsPhotoPreview } from "../../lib/fileKinds.js";
 import { perfCancel, perfEnd, perfPending } from "../../lib/perf.js";
 import { isLunadThumb, stageThumbSrcSet } from "./thumbSrc.js";
 
 /** @typedef {import("./PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
-/** Thumbnail layer cap while the full media loads. */
+/** Fallback grow origin when there is no thumbnail to measure against. */
+const EMPTY_STAGE_SCALE = 0.9;
+/** Thumbnail layer cap so the grow always has room to read. */
 const THUMB_STAGE_CAP = "max-h-[45%] max-w-[45%]";
 
 /**
  * Photo/video stage for PhotoLightbox. While the full media downloads, the
- * grid thumbnail shows at a small size; once the media is decoded it swaps
- * straight to the fitted full-size view with no reveal animation.
+ * grid thumbnail shows at a small size; once the media is decoded it grows
+ * from the thumbnail's footprint to the fitted full-size view, so the wait
+ * reads as one continuous motion instead of a jump.
  *
  * `lite` panes (carousel panes being swept past) render the thumbnail only,
  * so rapid navigation never downloads full media for every photo passed.
@@ -31,10 +35,13 @@ const THUMB_STAGE_CAP = "max-h-[45%] max-w-[45%]";
  * @param {{ photo: PhotosPhoto, src: string, downloadSrc?: string, autoPlay?: boolean, lite?: boolean, timed?: boolean }} props
  */
 function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = false, timed = false }) {
-  // "loading" (thumbnail only) -> "grown".
+  // "loading" (thumbnail only) -> "primed" (media at thumbnail scale) -> "grown".
   const [phase, setPhase] = useState("loading");
   const [failed, setFailed] = useState(false);
   const [thumbFallback, setThumbFallback] = useState(false);
+  const [reduced] = useState(() => motionIsInstant());
+  const scaleFrom = useRef(1);
+  const thumbRef = useRef(/** @type {HTMLImageElement|null} */ (null));
   const mediaRef = useRef(/** @type {HTMLElement|null} */ (null));
 
   // A new src means new media to decode — replay the reveal and clear any
@@ -58,6 +65,19 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
     }
   }, [autoPlay]);
 
+  useEffect(() => {
+    if (phase !== "primed") return undefined;
+    // Let the primed frame paint before releasing the grow transition.
+    let inner = 0;
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => setPhase("grown"));
+    });
+    return () => {
+      cancelAnimationFrame(outer);
+      if (inner) cancelAnimationFrame(inner);
+    };
+  }, [phase]);
+
   /**
    * End a W9 timing once `el` has decoded (luna/perf).
    * @param {string[]} ids
@@ -79,7 +99,17 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
       endOnDecode(["W9", "W9:full"], mediaRef.current);
     }
     if (phase !== "loading") return;
-    setPhase("grown");
+    if (reduced) {
+      setPhase("grown");
+      return;
+    }
+    const t = thumbRef.current?.getBoundingClientRect();
+    const m = mediaRef.current?.getBoundingClientRect();
+    scaleFrom.current =
+      t?.width && t?.height && m?.width && m?.height
+        ? Math.min(1, Math.max(t.width / m.width, t.height / m.height))
+        : EMPTY_STAGE_SCALE;
+    setPhase("primed");
   }
 
   const isVideo = photo.kind === "video";
@@ -91,12 +121,24 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
   const canThumbFallback =
     !isVideo && !thumbFallback && needsPhotoPreview(photo.name)
     && photo.thumb && photo.thumb !== src;
-  const mediaStyle = { opacity: phase === "loading" ? 0 : 1 };
+  const mediaStyle =
+    phase === "primed"
+      ? {
+          opacity: 1,
+          transform: `scale(${scaleFrom.current})`,
+        }
+      : { opacity: phase === "loading" ? 0 : 1 };
+  const mediaMotionClass = reduced
+    ? ""
+    : phase === "primed"
+      ? "m-fade"
+      : "m-media-grow";
 
   return (
     <div className="relative flex h-full w-full items-center justify-center">
       {photo.thumb ? (
         <img
+          ref={thumbRef}
           src={photo.thumb}
           // The grid's size of it, already in the browser cache.
           srcSet={isLunadThumb(photo.thumb) ? stageThumbSrcSet(photo.thumb) : undefined}
@@ -104,7 +146,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           aria-hidden="true"
           draggable={false}
           onLoad={(e) => endOnDecode(["W9"], e.currentTarget)}
-          className={`${THUMB_STAGE_CAP} rounded-large-element object-contain`}
+          className={`${THUMB_STAGE_CAP} rounded-large-element object-contain${lite ? "" : " m-fade"}`}
           style={{
             opacity: !lite && (phase === "grown" || failed) ? 0 : 1,
           }}
@@ -114,7 +156,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
         <div
           role="alert"
           data-slot="lightbox-media-error"
-          className="absolute inset-0 m-auto flex h-fit w-fit max-w-[min(22rem,85%)] flex-col items-center gap-3 rounded-large-element surface-secondary px-8 py-6 text-center"
+          className="absolute inset-0 m-auto flex h-fit w-fit max-w-[min(22rem,85%)] flex-col items-center gap-3 rounded-large-element surface-secondary px-8 py-6 text-center m-late"
         >
           {isVideo ? (
             <VideoOff size={28} aria-hidden="true" />
@@ -145,7 +187,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           controls
           autoPlay={autoPlay}
           preload={autoPlay || timed ? "auto" : "metadata"}
-          className="absolute inset-0 m-auto max-h-full max-w-full rounded-large-element"
+          className={`absolute inset-0 m-auto max-h-full max-w-full rounded-large-element ${mediaMotionClass}`}
           style={mediaStyle}
           src={src}
           data-slot="lightbox-media"
@@ -163,7 +205,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           alt={photo.name}
           data-slot="lightbox-media"
           draggable={false}
-          className="absolute inset-0 m-auto max-h-full max-w-full object-contain"
+          className={`absolute inset-0 m-auto max-h-full max-w-full object-contain ${mediaMotionClass}`}
           style={mediaStyle}
           onLoad={handleReady}
           onError={() => {
@@ -177,7 +219,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
         />
       )}
       {!lite && thumbFallback && !failed ? (
-        <p className="absolute inset-x-0 bottom-4 mx-auto w-fit max-w-[85%] rounded-pill surface-secondary px-4 py-2 text-center text-xs">
+        <p className="absolute inset-x-0 bottom-4 mx-auto w-fit max-w-[85%] rounded-pill surface-secondary px-4 py-2 text-center text-xs m-late">
           The full-size photo could not load. This is a small preview.
         </p>
       ) : null}

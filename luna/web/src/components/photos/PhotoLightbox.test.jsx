@@ -108,60 +108,126 @@ describe("PhotoLightbox layout", () => {
   });
 });
 
-describe("PhotoLightbox open and close", () => {
-  it("opens without a fullscreen enter animation", () => {
+describe("PhotoLightbox fullscreen animations", () => {
+  it("applies the unified fullscreen enter animation on open", () => {
     renderLightbox();
     const dialog = screen.getByRole("dialog", { name: "one.jpg" });
-    expect(dialog).not.toHaveClass("m-layer");
+    expect(dialog).toHaveClass("m-layer");
+      expect(dialog).toHaveAttribute("data-state", "open");
   });
 
-  it("invokes onClose immediately on Close click", () => {
-    const onClose = vi.fn();
-    renderLightbox({ onClose });
+  it("animates out with fullscreen exit class and invokes onClose after the exit on Close click", () => {
+    vi.useFakeTimers();
+    try {
+      const onClose = vi.fn();
+      renderLightbox({ onClose });
 
-    fireEvent.click(screen.getByLabelText("Close"));
+      const dialog = screen.getByRole("dialog", { name: "one.jpg" });
+      expect(dialog).toHaveClass("m-layer");
+      expect(dialog).toHaveAttribute("data-state", "open");
 
-    expect(onClose).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByLabelText("Close"));
+
+      expect(dialog).toHaveAttribute("data-state", "closed");
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Scroll lock must remain held while exit animation is playing
+      expect(document.documentElement.hasAttribute("data-scroll-lock")).toBe(true);
+
+      vi.advanceTimersByTime(200);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("invokes onClose immediately on Escape", () => {
-    const onClose = vi.fn();
-    renderLightbox({ onClose });
+  it("animates out with fullscreen exit class and invokes onClose after the exit on Escape", () => {
+    vi.useFakeTimers();
+    try {
+      const onClose = vi.fn();
+      renderLightbox({ onClose });
 
-    fireEvent.keyDown(window, { key: "Escape" });
+      const dialog = screen.getByRole("dialog", { name: "one.jpg" });
+      expect(dialog).toHaveClass("m-layer");
+      expect(dialog).toHaveAttribute("data-state", "open");
 
-    expect(onClose).toHaveBeenCalledTimes(1);
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      expect(dialog).toHaveAttribute("data-state", "closed");
+      expect(onClose).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(200);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("invokes onClose immediately when open prop switches to false", () => {
-    const onClose = vi.fn();
-    const { rerender } = render(
-      <MemoryRouter>
-        <PhotoLightbox
-          photos={photos}
-          index={0}
-          open={true}
-          onClose={onClose}
-          onIndexChange={vi.fn()}
-        />
-      </MemoryRouter>,
-    );
+  it("animates out when open prop switches to false", () => {
+    vi.useFakeTimers();
+    try {
+      const onClose = vi.fn();
+      const { rerender } = render(
+        <MemoryRouter>
+          <PhotoLightbox
+            photos={photos}
+            index={0}
+            open={true}
+            onClose={onClose}
+            onIndexChange={vi.fn()}
+          />
+        </MemoryRouter>,
+      );
 
-    expect(onClose).not.toHaveBeenCalled();
+      const dialog = screen.getByRole("dialog", { name: "one.jpg" });
+      expect(dialog).toHaveClass("m-layer");
+      expect(dialog).toHaveAttribute("data-state", "open");
 
-    rerender(
-      <MemoryRouter>
-        <PhotoLightbox
-          photos={photos}
-          index={0}
-          open={false}
-          onClose={onClose}
-          onIndexChange={vi.fn()}
-        />
-      </MemoryRouter>,
-    );
+      rerender(
+        <MemoryRouter>
+          <PhotoLightbox
+            photos={photos}
+            index={0}
+            open={false}
+            onClose={onClose}
+            onIndexChange={vi.fn()}
+          />
+        </MemoryRouter>,
+      );
 
-    expect(onClose).toHaveBeenCalledTimes(1);
+      expect(dialog).toHaveAttribute("data-state", "closed");
+      expect(onClose).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(200);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the lightbox open if it reopens before the exit finishes", () => {
+    vi.useFakeTimers();
+    try {
+      const onClose = vi.fn();
+      const onIndexChange = vi.fn();
+      const view = (open, index) => (
+        <MemoryRouter>
+          <ShortcutsProvider>
+            <PhotoLightbox photos={photos} index={index} open={open} onClose={onClose} onIndexChange={onIndexChange} />
+          </ShortcutsProvider>
+        </MemoryRouter>
+      );
+      const { rerender } = render(view(true, 0));
+      rerender(view(false, 0));
+      expect(screen.getByRole("dialog")).toHaveAttribute("data-state", "closed");
+      rerender(view(true, 1));
+      act(() => { vi.advanceTimersByTime(200); });
+
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.getByRole("dialog", { name: "two.jpg" })).toHaveAttribute("data-state", "open");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -170,7 +236,7 @@ describe("PhotoLightbox swipe navigation", () => {
     return document.querySelector('[data-slot="photo-lightbox-stage"]');
   }
 
-  it("ignores another finger lifting and snaps a cancelled swipe without navigating", () => {
+  it("ignores another finger lifting and settles a cancelled swipe without navigating", () => {
     const onIndexChange = vi.fn();
     renderLightbox({ onIndexChange });
     const el = stage();
@@ -307,7 +373,7 @@ describe("PhotoLightbox swipe navigation", () => {
     }
   });
 
-  it("advances once per swipe — chained swipes stack", () => {
+  it("advances once per swipe — chained mid-spring swipes stack", () => {
     vi.useFakeTimers();
     try {
       const four = [
@@ -334,8 +400,8 @@ describe("PhotoLightbox swipe navigation", () => {
       }
       render(<Harness />);
 
-      // First swipe commits to 1; a second swipe must chain onto the pending
-      // destination — not fall back to the stale anchor.
+      // First swipe commits to 1; a second swipe mid-spring must chain onto
+      // the pending destination — not fall back to the stale anchor.
       swipe(stage(), 700, 100);
       expect(onIndexChange).toHaveBeenLastCalledWith(1);
       act(() => { vi.advanceTimersByTime(120); });
@@ -394,7 +460,7 @@ describe("PhotoLightbox swipe navigation", () => {
       expect(trackEl.querySelector('img[alt="four.jpg"]')).toBeNull();
 
       act(() => { vi.advanceTimersByTime(1500); });
-      // Landed: the destination upgrades to full-res.
+      // Landed and primed: the destination upgrades to full-res.
       expect(trackEl.querySelector('img[alt="four.jpg"]')).not.toBeNull();
       const step = (trackEl.clientWidth || window.innerWidth || 1) + 12;
       expect(trackEl.style.transform).toBe(`translateX(${-step}px)`);
@@ -459,7 +525,7 @@ describe("PhotoLightbox swipe navigation", () => {
     }
   });
 
-  it("rapid Next clicks chain — each click advances immediately", () => {
+  it("rapid Next clicks chain — each click advances without waiting for the spring", () => {
     vi.useFakeTimers();
     try {
       const four = [
@@ -489,7 +555,7 @@ describe("PhotoLightbox swipe navigation", () => {
       const next = () => screen.getByRole("button", { name: "Next" });
       fireEvent.click(next());
       expect(onIndexChange).toHaveBeenLastCalledWith(1);
-      // Second click lands immediately after the first — it must advance, not queue.
+      // Second click lands mid-spring — it must retarget, not queue.
       act(() => { vi.advanceTimersByTime(60); });
       fireEvent.click(next());
       expect(onIndexChange).toHaveBeenLastCalledWith(2);
@@ -504,7 +570,7 @@ describe("PhotoLightbox swipe navigation", () => {
     }
   });
 
-  it("snaps the track and re-anchors on the new photo when index changes", () => {
+  it("springs the track and re-anchors on the new photo when index changes", () => {
     vi.useFakeTimers();
     try {
       const { rerender } = render(
@@ -522,11 +588,12 @@ describe("PhotoLightbox swipe navigation", () => {
         </MemoryRouter>,
       );
 
+      // Spring in flight: rAF writes a live px offset toward the next pane.
       act(() => { vi.advanceTimersByTime(80); });
       expect(trackEl.style.transform).toMatch(/-\d+(\.\d+)?px/);
 
       act(() => { vi.advanceTimersByTime(1500); });
-      // Re-anchored so pane 1 sits centered — one full slide step back.
+      // Settled: re-anchored so pane 1 sits centered — one full slide step back.
       const step = (trackEl.clientWidth || window.innerWidth || 1) + 12;
       expect(trackEl.style.transform).toBe(`translateX(${-step}px)`);
     } finally {
@@ -571,14 +638,14 @@ describe("PhotoLightbox pinch zoom", () => {
     expect(onIndexChange).not.toHaveBeenCalled();
   });
 
-  it("pinching in past fit resists, then snaps back to fit on release", () => {
+  it("pinching in past fit resists, then springs back to fit on release", () => {
     vi.useFakeTimers();
     try {
       renderLightbox();
       const el = stage();
       fireEvent.touchStart(el, { changedTouches: [touch(1, 200, 300), touch(2, 400, 300)] });
       fireEvent.touchMove(el, { changedTouches: [touch(1, 225, 300), touch(2, 325, 300)] });
-      // Half the opening distance: soft scale below 1, not yet snapped back.
+      // Half the opening distance: soft scale below 1, not yet sprung back.
       expect(currentPane().style.transform).toContain("scale(0.825)");
       fireEvent.touchEnd(el, { changedTouches: [touch(1, 225, 300), touch(2, 325, 300)] });
       act(() => { vi.advanceTimersByTime(1500); });
@@ -588,7 +655,7 @@ describe("PhotoLightbox pinch zoom", () => {
     }
   });
 
-  it("pinching far out snaps to the maximum zoom on release", () => {
+  it("pinching far out settles at the maximum zoom on release", () => {
     vi.useFakeTimers();
     try {
       renderLightbox();
