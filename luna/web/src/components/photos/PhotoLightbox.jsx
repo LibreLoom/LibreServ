@@ -405,6 +405,21 @@ export default function PhotoLightbox({
   const cloneLayerRef = useRef(/** @type {HTMLDivElement|null} */ (null));
   const flyAnimRef = useRef(/** @type {{ cancel: () => void, clone: HTMLElement|null }|null} */ (null));
   const openFlightPlayedRef = useRef(false);
+  const hiddenOriginRef = useRef(/** @type {{ el: HTMLElement, visibility: string }|null} */ (null));
+
+  const setOriginHidden = useCallback((hidden) => {
+    if (hidden) {
+      const origin = originElRef.current;
+      if (origin && !hiddenOriginRef.current) {
+        hiddenOriginRef.current = { el: origin, visibility: origin.style.visibility };
+        origin.style.visibility = "hidden";
+      }
+      return;
+    }
+    const saved = hiddenOriginRef.current;
+    hiddenOriginRef.current = null;
+    if (saved?.el?.isConnected) saved.el.style.visibility = saved.visibility;
+  }, []);
 
   const restoreFlyStyles = useCallback(() => {
     if (bgRef.current) bgRef.current.style.opacity = "";
@@ -412,7 +427,8 @@ export default function PhotoLightbox({
     if (bodyRef.current) bodyRef.current.style.opacity = "";
     if (stageRef.current) stageRef.current.style.opacity = "";
     cloneLayerRef.current?.replaceChildren();
-  }, []);
+    setOriginHidden(false);
+  }, [setOriginHidden]);
 
   // --- Pinch zoom -----------------------------------------------------------
   // Zoom state lives in a ref and is written straight to the current pane's
@@ -463,6 +479,7 @@ export default function PhotoLightbox({
       restoreFlyStyles();
       return false;
     }
+    setOriginHidden(true);
     let anim = null;
     let handle = null;
     anim = runFlySpring({
@@ -482,12 +499,13 @@ export default function PhotoLightbox({
         if (headerRef.current) headerRef.current.style.opacity = "";
         if (bodyRef.current) bodyRef.current.style.opacity = "";
         if (stageRef.current) stageRef.current.style.opacity = "";
+        setOriginHidden(false);
       },
     });
     handle = { cancel: () => anim.cancel(), clone };
     flyAnimRef.current = handle;
     return true;
-  }, [currentPaneEl, restoreFlyStyles]);
+  }, [currentPaneEl, restoreFlyStyles, setOriginHidden]);
 
   /** Shrink the current photo back into its grid thumbnail, then close. */
   const playCloseFlight = useCallback(() => {
@@ -530,6 +548,7 @@ export default function PhotoLightbox({
     if (stageRef.current) stageRef.current.style.opacity = "0";
     const clone = createFlyClone(layer, src, fromRect, fromRadius);
     if (!clone) return false;
+    setOriginHidden(true);
     let anim = null;
     let handle = null;
     anim = runFlySpring({
@@ -545,13 +564,14 @@ export default function PhotoLightbox({
       onDone: () => {
         if (flyAnimRef.current === handle) flyAnimRef.current = null;
         clone.remove();
+        setOriginHidden(false);
         onCloseRef.current?.();
       },
     });
     handle = { cancel: () => anim.cancel(), clone };
     flyAnimRef.current = handle;
     return true;
-  }, [currentPaneEl]);
+  }, [currentPaneEl, setOriginHidden]);
 
   /**
    * The fitted media's rect inside the unzoomed pane, so pan/zoom bounds
