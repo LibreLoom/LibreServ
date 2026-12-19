@@ -935,7 +935,10 @@ export default function PhotoLightbox({
     const el = trackElRef.current;
     if (!el) return;
     trackXRef.current = txPx;
-    el.style.transform = `translateX(${txPx}px)`;
+    // 3D keeps the strip on its own composited layer: a 2D transform repaints
+    // every pane each spring frame, and the repaint can leave a stale 1px
+    // thumbnail-edge sliver behind when the overshoot settles.
+    el.style.transform = `translate3d(${txPx}px, 0px, 0px)`;
   }, []);
 
   // Every track write comes through writeTrack, including spring frames.

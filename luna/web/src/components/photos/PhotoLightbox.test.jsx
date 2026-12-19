@@ -393,12 +393,12 @@ describe("PhotoLightbox swipe navigation", () => {
       swipe(stage(), 700, 100);
       // Emit happens synchronously at touchend — the DOM shows the release
       // position (px), and the pane window has not shifted yet.
-      expect(domAtEmit).toMatch(/^translateX\(-?\d+(\.\d+)?px\)$/);
+      expect(domAtEmit).toMatch(/^translate3d\(-?\d+(\.\d+)?px, 0px, 0px\)$/);
       expect(firstPaneAtEmit).toContain("one.jpg");
 
       act(() => { vi.advanceTimersByTime(1500); });
       // Landed on pane 2: window re-anchored to [1,2,3], so -step centers it.
-      expect(trackEl.style.transform).toBe(`translateX(${-step}px)`);
+      expect(trackEl.style.transform).toBe(`translate3d(${-step}px, 0px, 0px)`);
       expect(trackEl.querySelector("img")?.getAttribute("src")).toContain("two.jpg");
     } finally {
       vi.useRealTimers();
@@ -445,7 +445,7 @@ describe("PhotoLightbox swipe navigation", () => {
         stage().querySelector('[data-slot="photo-lightbox-track"]')
       );
       const step = (trackEl.clientWidth || window.innerWidth || 1) + 12;
-      expect(trackEl.style.transform).toBe(`translateX(${-step}px)`);
+      expect(trackEl.style.transform).toBe(`translate3d(${-step}px, 0px, 0px)`);
       expect(screen.getByRole("dialog", { name: "three.jpg" })).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
@@ -495,7 +495,7 @@ describe("PhotoLightbox swipe navigation", () => {
       // Landed and primed: the destination upgrades to full-res.
       expect(trackEl.querySelector('img[alt="four.jpg"]')).not.toBeNull();
       const step = (trackEl.clientWidth || window.innerWidth || 1) + 12;
-      expect(trackEl.style.transform).toBe(`translateX(${-step}px)`);
+      expect(trackEl.style.transform).toBe(`translate3d(${-step}px, 0px, 0px)`);
       expect(screen.getByRole("dialog", { name: "four.jpg" })).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
@@ -545,12 +545,12 @@ describe("PhotoLightbox swipe navigation", () => {
       swipe(stage(), 100, 900);
       expect(transforms.length).toBeGreaterThan(0);
       for (const t of transforms) {
-        expect(t).toMatch(/^translateX\(-?\d+(\.\d+)?px\)$/);
+        expect(t).toMatch(/^translate3d\(-?\d+(\.\d+)?px, 0px, 0px\)$/);
         expect(t).not.toContain("calc");
       }
       act(() => { vi.advanceTimersByTime(1500); });
       // Landed on pane 1: window [0,2], translate = -step centers it.
-      expect(trackEl.style.transform).toBe(`translateX(${-step}px)`);
+      expect(trackEl.style.transform).toBe(`translate3d(${-step}px, 0px, 0px)`);
       expect(screen.getByRole("dialog", { name: "two.jpg" })).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
@@ -627,7 +627,7 @@ describe("PhotoLightbox swipe navigation", () => {
       act(() => { vi.advanceTimersByTime(1500); });
       // Settled: re-anchored so pane 1 sits centered — one full slide step back.
       const step = (trackEl.clientWidth || window.innerWidth || 1) + 12;
-      expect(trackEl.style.transform).toBe(`translateX(${-step}px)`);
+      expect(trackEl.style.transform).toBe(`translate3d(${-step}px, 0px, 0px)`);
     } finally {
       vi.useRealTimers();
     }
