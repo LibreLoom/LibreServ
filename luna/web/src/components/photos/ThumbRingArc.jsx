@@ -6,17 +6,17 @@ import { useMotionInstant } from "@libreloom/ui/hooks/useMotionPreference.js";
  * M3 Expressive reading of the thumbnail ring, without keyframes: one
  * continuous breath per turn. The arc stretches quickly and recoils longer,
  * the stroke eases thinner as it stretches, and the turn surges while the
- * arc extends then lingers while it retracts. Spread over 1600ms, the arc's
- * head and tail stay under ~530deg/s so the motion glides instead of jumping.
+ * arc recoils so the leading edge keeps moving instead of stalling. Over
+ * 1500ms the arc's head and tail stay between ~120 and ~400deg/s.
  */
-const CYCLE_MS = 1600;
+const CYCLE_MS = 1500;
 /** Share of the turn spent stretching from the short arc to the long one. */
-const GROW_SHARE = 0.42;
+const GROW_SHARE = 0.45;
 /** Arc share of the perimeter at the short and long ends of the breath. */
-const ARC_MIN = 0.16;
-const ARC_MAX = 0.47;
+const ARC_MIN = 0.18;
+const ARC_MAX = 0.46;
 /** Extra angle the turn leads or trails the uniform rate by, in degrees. */
-const ROTATION_SURGE_DEG = 9;
+const ROTATION_SURGE_DEG = 18;
 /** Stroke weight at the short and long ends, relative to the base width. */
 const STROKE_SHORT_SCALE = 1.18;
 const STROKE_LONG_SCALE = 0.88;
@@ -43,9 +43,10 @@ function thumbRingFrame(elapsedMs, perimeter, baseStrokeWidth) {
     grow = 0.5 + 0.5 * Math.cos(Math.PI * x);
   }
   const sweep = ARC_MIN + (ARC_MAX - ARC_MIN) * grow;
-  // Peak the surge at the middle of the stretch; the added sine is balanced
-  // so the turn still starts at 0deg and ends at 360deg.
-  const surgePeak = GROW_SHARE / 2;
+  // Peak the surge in the middle of the recoil so the turn keeps the leading
+  // edge moving while the arc shrinks. The added sine is balanced so the turn
+  // still starts at 0deg and ends at 360deg.
+  const surgePeak = GROW_SHARE + (1 - GROW_SHARE) / 2;
   const rotationDeg =
     360 * u +
     ROTATION_SURGE_DEG *
