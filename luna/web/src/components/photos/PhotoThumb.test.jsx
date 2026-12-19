@@ -19,7 +19,7 @@ describe("PhotoThumb focus", () => {
     const { button, onOpen } = renderThumb();
     button.focus();
     fireEvent.click(button, { detail: 1 });
-    expect(onOpen).toHaveBeenCalledWith(photo);
+    expect(onOpen).toHaveBeenCalledWith(photo, button);
     expect(document.activeElement).not.toBe(button);
   });
 
@@ -27,7 +27,7 @@ describe("PhotoThumb focus", () => {
     const { button, onOpen } = renderThumb();
     button.focus();
     fireEvent.click(button, { detail: 0 });
-    expect(onOpen).toHaveBeenCalledWith(photo);
+    expect(onOpen).toHaveBeenCalledWith(photo, button);
     expect(document.activeElement).toBe(button);
   });
 
@@ -268,7 +268,7 @@ describe("PhotoThumb long press", () => {
     expect(onLongPress).toHaveBeenCalledTimes(1);
 
     fireEvent.click(button, { detail: 1 });
-    expect(onOpen).toHaveBeenCalledWith(photo);
+    expect(onOpen).toHaveBeenCalledWith(photo, button);
   });
 });
 

@@ -505,7 +505,7 @@ export default function PhotosPage() {
   // in the detail chrome and album-name prefill.
   const [viewLabel, setViewLabel] = useState(/** @type {string|null} */ (null));
   const [onThisDayDismissed, setOnThisDayDismissed] = useState(readOnThisDayDismissed);
-  const [lightbox, setLightbox] = useState(/** @type {{ key: string }|null} */ (null));
+  const [lightbox, setLightbox] = useState(/** @type {{ key: string, originEl?: HTMLElement|null }|null} */ (null));
   const [slideshow, setSlideshow] = useState(false);
   const [sharePhoto, setSharePhoto] = useState(null);
   const [trashPhoto, setTrashPhoto] = useState(null);
@@ -1486,13 +1486,13 @@ export default function PhotosPage() {
     }
   }
 
-  const openPhoto = useCallback((photo) => {
+  const openPhoto = useCallback((photo, originEl = null) => {
     // W9 (luna/perf): ends in LightboxMedia once the preview, then the full photo, decode.
     perfStart("W9", { fromInput: true });
     perfStart("W9:full", { fromInput: true });
     // Low priority: let the tile's press release paint before the viewer's
     // mount takes the main thread, or the tile stays pushed in longer.
-    startTransition(() => setLightbox({ key: photoSelectionKey(photo) }));
+    startTransition(() => setLightbox({ key: photoSelectionKey(photo), originEl }));
   }, []);
 
   // The viewer keeps the list it opened with. A background refresh can insert
@@ -2455,6 +2455,7 @@ export default function PhotosPage() {
         <PhotoLightbox
           photos={lightboxPhotos}
           index={Math.max(0, lightboxIndex)}
+          originEl={lightbox.originEl || null}
           onClose={() => {
             // A pushed `?p=` entry pops — Forward can reopen the photo.
             if (window.history.state?.lunaPhotosDetail) {
@@ -2468,7 +2469,11 @@ export default function PhotosPage() {
             const next = lightboxPhotos[i];
             // Low priority: the page behind re-renders after the slide's first
             // frames instead of competing with them.
-            if (next) startTransition(() => setLightbox({ key: photoSelectionKey(next) }));
+            if (next) {
+              startTransition(() => setLightbox((prev) => (
+                prev ? { ...prev, key: photoSelectionKey(next) } : { key: photoSelectionKey(next) }
+              )));
+            }
           }}
           onFavorite={(p) => favorite.mutate(p)}
           onShare={setSharePhoto}

@@ -68,7 +68,7 @@ function PublicShareSession() {
   const [loading, setLoading] = useState(true);
   const [uploadError, setUploadError] = useState("");
   const [batchDone, setBatchDone] = useState(false);
-  const [lightbox, setLightbox] = useState(/** @type {{ key: string }|null} */ (null));
+  const [lightbox, setLightbox] = useState(/** @type {{ key: string, originEl?: HTMLElement|null }|null} */ (null));
   const [passwordRetry, setPasswordRetry] = useState(0);
   const sentinel = useRef(null);
 
@@ -133,9 +133,9 @@ function PublicShareSession() {
     setSelectMode(selection.selectMode);
   }, [selection.selectMode]);
   useEffect(() => () => resetSelectMode(), []);
-  const openAlbumPhoto = useCallback((photo) => {
+  const openAlbumPhoto = useCallback((photo, originEl = null) => {
     // Low priority: let the tile's press release paint before the viewer mounts.
-    startTransition(() => setLightbox({ key: photoSelectionKey(photo) }));
+    startTransition(() => setLightbox({ key: photoSelectionKey(photo), originEl }));
   }, []);
 
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = album;
@@ -470,6 +470,7 @@ function PublicShareSession() {
               mode="guest"
               photos={albumItems}
               index={lightboxIndex}
+              originEl={lightbox.originEl || null}
               contentSrc={resolveDisplaySrc(lightboxPhoto, {
                 contentSrc: albumContentSrc(lightboxPhoto),
               })}
@@ -480,7 +481,11 @@ function PublicShareSession() {
               onClose={() => setLightbox(null)}
               onIndexChange={(i) => {
                 const next = albumItems[i];
-                if (next) setLightbox({ key: photoSelectionKey(next) });
+                if (next) {
+                  setLightbox((prev) => (
+                    prev ? { ...prev, key: photoSelectionKey(next) } : { key: photoSelectionKey(next) }
+                  ));
+                }
               }}
             />
           )}

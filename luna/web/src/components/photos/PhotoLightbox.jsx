@@ -28,6 +28,8 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import useDialogFocus from "@libreloom/ui/hooks/useDialogFocus.js";
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import { springStateAt } from "@libreloom/ui/motion/index.js";
 
 const PhotoInfoPanel = lazy(() => import("./PhotoInfoPanel.jsx"));
 
@@ -35,6 +37,162 @@ const PhotoInfoPanel = lazy(() => import("./PhotoInfoPanel.jsx"));
 
 /** Breathing room between panes so neighbors peek in like a carousel. */
 const PANE_GAP_PX = 12;
+/** Spring that expands a grid thumbnail into the viewer's fitted photo. */
+const FLY_OPEN_SPRING = { dampingRatio: 25 / (2 * Math.sqrt(260)), stiffness: 260 };
+/** Spring that returns the photo to its thumbnail when closing. */
+const FLY_CLOSE_SPRING = { dampingRatio: 32 / (2 * Math.sqrt(300)), stiffness: 300 };
+/** Overshoot limits for the shared-element rectangle (a little life, no gap). */
+const FLY_OPEN_MAX = 1.08;
+const FLY_CLOSE_MAX = 1.04;
+/** Matches --radius-large-element on the lightbox media. */
+const FLY_TARGET_RADIUS_PX = 24;
+
+function clamp01(value) {
+  return Math.min(1, Math.max(0, value));
+}
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function lerpRect(a, b, t) {
+  return {
+    left: lerp(a.left, b.left, t),
+    top: lerp(a.top, b.top, t),
+    width: lerp(a.width, b.width, t),
+    height: lerp(a.height, b.height, t),
+  };
+}
+
+function rectFromDom(rect) {
+  return {
+    left: rect.left,
+    top: rect.top,
+    width: rect.width,
+    height: rect.height,
+  };
+}
+
+function measureOriginRect(el) {
+  if (!el || !el.isConnected || typeof el.getBoundingClientRect !== "function") return null;
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0 ? rectFromDom(rect) : null;
+}
+
+/**
+ * The fitted photo rect inside a full-stage pane, matching the lightbox
+ * media's `max-h-full max-w-full object-contain` box. Falls back to the
+ * rendered media rect when the listing has no dimensions.
+ */
+function targetPhotoRect(photo, pane) {
+  if (!pane) return null;
+  const paneRect = pane.getBoundingClientRect();
+  if (!(paneRect.width > 0 && paneRect.height > 0)) return null;
+  let aspect = photo?.width > 0 && photo?.height > 0 ? photo.width / photo.height : 0;
+  if (!aspect) {
+    const media = pane.querySelector('[data-slot="lightbox-media"]');
+    const mediaRect = media?.getBoundingClientRect();
+    if (mediaRect && mediaRect.width > 0 && mediaRect.height > 0) return rectFromDom(mediaRect);
+    aspect = paneRect.width / paneRect.height;
+  }
+  let width = paneRect.width;
+  let height = width / aspect;
+  if (height > paneRect.height) {
+    height = paneRect.height;
+    width = height * aspect;
+  }
+  return {
+    left: paneRect.left + (paneRect.width - width) / 2,
+    top: paneRect.top + (paneRect.height - height) / 2,
+    width,
+    height,
+  };
+}
+
+function radiusOf(el, fallback) {
+  if (!el || typeof window === "undefined" || typeof window.getComputedStyle !== "function") {
+    return fallback;
+  }
+  const parsed = parseFloat(window.getComputedStyle(el).borderTopLeftRadius);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function setCloneRect(el, rect, radius) {
+  el.style.left = `${rect.left}px`;
+  el.style.top = `${rect.top}px`;
+  el.style.width = `${rect.width}px`;
+  el.style.height = `${rect.height}px`;
+  el.style.borderRadius = `${radius}px`;
+}
+
+function createFlyClone(layer, src, rect, radius) {
+  if (!layer || !src) return null;
+  const el = document.createElement("div");
+  el.dataset.slot = "photo-lightbox-fly-clone";
+  el.className = "pointer-events-none fixed overflow-hidden surface-secondary";
+  el.style.zIndex = "200";
+  const img = document.createElement("img");
+  img.src = src;
+  img.alt = "";
+  img.draggable = false;
+  img.className = "block h-full w-full object-cover";
+  el.append(img);
+  setCloneRect(el, rect, radius);
+  layer.append(el);
+  return el;
+}
+
+function closeCloneSrc(photo, srcFor, pane) {
+  const media = pane?.querySelector('[data-slot="lightbox-media"]');
+  if (media instanceof HTMLImageElement && media.complete && media.naturalWidth > 0) {
+    const current = media.currentSrc || media.src;
+    if (current) return current;
+  }
+  return photo?.thumb || (photo?.kind === "video" ? "" : srcFor?.(photo)) || "";
+}
+
+function currentPhotoRect(photo, pane) {
+  if (!pane) return null;
+  const media = pane.querySelector('[data-slot="lightbox-media"]');
+  if (media instanceof HTMLElement) {
+    const rect = media.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      if (media instanceof HTMLVideoElement || (media instanceof HTMLImageElement && media.complete && media.naturalWidth > 0)) {
+        return rectFromDom(rect);
+      }
+    }
+  }
+  const thumb = pane.querySelector('img[aria-hidden="true"]');
+  const thumbRect = thumb?.getBoundingClientRect();
+  if (thumbRect && thumbRect.width > 0 && thumbRect.height > 0) return rectFromDom(thumbRect);
+  return targetPhotoRect(photo, pane);
+}
+
+/** One damped spring on rAF, driving a 0..1 progress value. */
+function runFlySpring({ spring, onUpdate, onDone }) {
+  let cancelled = false;
+  let raf = 0;
+  const start = performance.now();
+  const tick = (now) => {
+    if (cancelled) return;
+    const elapsed = Math.max(0, (now - start) / 1000);
+    const state = springStateAt(spring, { from: 0, to: 1, velocity: 0 }, elapsed);
+    if (Math.abs(state.value - 1) < 0.0015 && Math.abs(state.velocity) < 0.02) {
+      onUpdate?.(1);
+      onDone?.();
+      return;
+    }
+    onUpdate?.(state.value);
+    raf = requestAnimationFrame(tick);
+  };
+  raf = requestAnimationFrame(tick);
+  return {
+    cancel() {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+    },
+  };
+}
 /** Momentum projection (ms) — a swipe commits where the fling would land. */
 const FLING_PROJECT_MS = 160;
 /** Release velocity (px/ms) that commits a flick even from a short drag. */
@@ -175,6 +333,7 @@ export function resolveDownloadSrc(photo, opts = {}) {
  *   onSlideshowChange?: (on: boolean) => void,
  *   favoriting?: boolean,
  *   showOpenFolder?: boolean,
+ *   originEl?: HTMLElement|null,
  * }} props
  */
 export default function PhotoLightbox({
@@ -197,6 +356,7 @@ export default function PhotoLightbox({
   onSlideshowChange,
   favoriting,
   showOpenFolder = true,
+  originEl = null,
 }) {
   const resolvedIndex = useMemo(() => {
     if (photoKey) {
@@ -231,6 +391,28 @@ export default function PhotoLightbox({
   // (React attaches touch listeners passively — preventDefault won't reach it)
   // is swallowed instead of firing a second navigation under the fingertip.
   const suppressClickUntil = useRef(0);
+  // The grid tile that opened the viewer, and the shared-element clone that
+  // expands from it into the viewport (and back on close).
+  const originElRef = useRef(/** @type {HTMLElement|null} */ (originEl));
+  originElRef.current = originEl;
+  const photoRef = useRef(photo);
+  photoRef.current = photo;
+  const srcForRef = useRef(srcFor);
+  srcForRef.current = srcFor;
+  const bgRef = useRef(/** @type {HTMLDivElement|null} */ (null));
+  const headerRef = useRef(/** @type {HTMLDivElement|null} */ (null));
+  const bodyRef = useRef(/** @type {HTMLDivElement|null} */ (null));
+  const cloneLayerRef = useRef(/** @type {HTMLDivElement|null} */ (null));
+  const flyAnimRef = useRef(/** @type {{ cancel: () => void, clone: HTMLElement|null }|null} */ (null));
+  const openFlightPlayedRef = useRef(false);
+
+  const restoreFlyStyles = useCallback(() => {
+    if (bgRef.current) bgRef.current.style.opacity = "";
+    if (headerRef.current) headerRef.current.style.opacity = "";
+    if (bodyRef.current) bodyRef.current.style.opacity = "";
+    if (stageRef.current) stageRef.current.style.opacity = "";
+    cloneLayerRef.current?.replaceChildren();
+  }, []);
 
   // --- Pinch zoom -----------------------------------------------------------
   // Zoom state lives in a ref and is written straight to the current pane's
@@ -252,6 +434,123 @@ export default function PhotoLightbox({
       w: pane?.clientWidth || stage?.clientWidth || window.innerWidth || 1,
       h: pane?.clientHeight || stage?.clientHeight || window.innerHeight || 1,
     };
+  }, [currentPaneEl]);
+
+  /** Expand the clicked grid thumbnail into the viewer's fitted photo. */
+  const playOpenFlight = useCallback(() => {
+    const origin = originElRef.current;
+    const pane = currentPaneEl();
+    const layer = cloneLayerRef.current;
+    const currentPhoto = photoRef.current;
+    if (!origin || !pane || !layer || !currentPhoto || motionIsInstant()) return false;
+    const originRect = measureOriginRect(origin);
+    if (!originRect) return false;
+    const targetRect = targetPhotoRect(currentPhoto, pane);
+    if (!targetRect) return false;
+    const src = currentPhoto.thumb || srcForRef.current?.(currentPhoto) || "";
+    if (!src) return false;
+    const originRadius = radiusOf(origin, 0);
+    const media = pane.querySelector('[data-slot="lightbox-media"]');
+    const targetRadius = radiusOf(media, FLY_TARGET_RADIUS_PX);
+
+    if (bgRef.current) bgRef.current.style.opacity = "0";
+    if (headerRef.current) headerRef.current.style.opacity = "0";
+    if (bodyRef.current) bodyRef.current.style.opacity = "0";
+    if (stageRef.current) stageRef.current.style.opacity = "0";
+
+    const clone = createFlyClone(layer, src, originRect, originRadius);
+    if (!clone) {
+      restoreFlyStyles();
+      return false;
+    }
+    let anim = null;
+    let handle = null;
+    anim = runFlySpring({
+      spring: FLY_OPEN_SPRING,
+      onUpdate: (t) => {
+        const tt = Math.min(FLY_OPEN_MAX, Math.max(0, t));
+        setCloneRect(clone, lerpRect(originRect, targetRect, tt), lerp(originRadius, targetRadius, clamp01(t)));
+        if (bgRef.current) bgRef.current.style.opacity = String(clamp01(t * 1.6));
+        const chrome = clamp01((t - 0.45) / 0.45);
+        if (headerRef.current) headerRef.current.style.opacity = String(chrome);
+        if (bodyRef.current) bodyRef.current.style.opacity = String(chrome);
+      },
+      onDone: () => {
+        if (flyAnimRef.current === handle) flyAnimRef.current = null;
+        clone.remove();
+        if (bgRef.current) bgRef.current.style.opacity = "";
+        if (headerRef.current) headerRef.current.style.opacity = "";
+        if (bodyRef.current) bodyRef.current.style.opacity = "";
+        if (stageRef.current) stageRef.current.style.opacity = "";
+      },
+    });
+    handle = { cancel: () => anim.cancel(), clone };
+    flyAnimRef.current = handle;
+    return true;
+  }, [currentPaneEl, restoreFlyStyles]);
+
+  /** Shrink the current photo back into its grid thumbnail, then close. */
+  const playCloseFlight = useCallback(() => {
+    const origin = originElRef.current;
+    const pane = currentPaneEl();
+    const layer = cloneLayerRef.current;
+    const currentPhoto = photoRef.current;
+    if (!origin || !pane || !layer || !currentPhoto || motionIsInstant()) return false;
+    const originRect = measureOriginRect(origin);
+    if (!originRect) return false;
+
+    const running = flyAnimRef.current;
+    let fromRect = null;
+    let fromRadius = FLY_TARGET_RADIUS_PX;
+    if (running?.clone) {
+      const rect = running.clone.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        fromRect = rectFromDom(rect);
+        const parsed = parseFloat(running.clone.style.borderRadius);
+        if (Number.isFinite(parsed)) fromRadius = parsed;
+      }
+    }
+    if (!fromRect) {
+      fromRect = currentPhotoRect(currentPhoto, pane);
+      const media = pane.querySelector('[data-slot="lightbox-media"]');
+      fromRadius = radiusOf(media, FLY_TARGET_RADIUS_PX);
+    }
+    if (!fromRect) return false;
+    const src = closeCloneSrc(currentPhoto, srcForRef.current, pane);
+    if (!src) return false;
+    const originRadius = radiusOf(origin, 0);
+    const bgStart = parseFloat(bgRef.current?.style.opacity || "1");
+    const chromeStart = parseFloat(headerRef.current?.style.opacity || "1");
+    const bgFrom = Number.isFinite(bgStart) ? bgStart : 1;
+    const chromeFrom = Number.isFinite(chromeStart) ? chromeStart : 1;
+
+    running?.cancel();
+    flyAnimRef.current = null;
+    running?.clone?.remove();
+    if (stageRef.current) stageRef.current.style.opacity = "0";
+    const clone = createFlyClone(layer, src, fromRect, fromRadius);
+    if (!clone) return false;
+    let anim = null;
+    let handle = null;
+    anim = runFlySpring({
+      spring: FLY_CLOSE_SPRING,
+      onUpdate: (t) => {
+        const tt = Math.min(FLY_CLOSE_MAX, Math.max(0, t));
+        setCloneRect(clone, lerpRect(fromRect, originRect, tt), lerp(fromRadius, originRadius, clamp01(t)));
+        if (bgRef.current) bgRef.current.style.opacity = String(bgFrom * (1 - clamp01(t * 1.35)));
+        const chrome = chromeFrom * (1 - clamp01(t * 2.2));
+        if (headerRef.current) headerRef.current.style.opacity = String(chrome);
+        if (bodyRef.current) bodyRef.current.style.opacity = String(chrome);
+      },
+      onDone: () => {
+        if (flyAnimRef.current === handle) flyAnimRef.current = null;
+        clone.remove();
+        onCloseRef.current?.();
+      },
+    });
+    handle = { cancel: () => anim.cancel(), clone };
+    flyAnimRef.current = handle;
+    return true;
   }, [currentPaneEl]);
 
   /**
@@ -396,8 +695,9 @@ export default function PhotoLightbox({
     if (feedback) haptic("light");
     isClosingRef.current = true;
     gestureRef.current = null;
+    if (playCloseFlight()) return;
     onCloseRef.current?.();
-  }, []);
+  }, [playCloseFlight]);
 
   const previousOpen = useRef(open);
   useLayoutEffect(() => {
@@ -640,6 +940,25 @@ export default function PhotoLightbox({
       return;
     }
   }, [firstPane, lastPane, layout, paneX, writeTrack, readTrack, slideStep]);
+
+  // Opening from a grid tile: expand the thumbnail into the fitted photo
+  // before the viewer chrome appears. Cleanup cancels a dev StrictMode replay
+  // or an unmount and restores the chrome so a second setup starts clean.
+  useLayoutEffect(() => {
+    if (!open) {
+      openFlightPlayedRef.current = false;
+      return undefined;
+    }
+    if (openFlightPlayedRef.current) return undefined;
+    openFlightPlayedRef.current = true;
+    playOpenFlight();
+    return () => {
+      flyAnimRef.current?.cancel();
+      flyAnimRef.current = null;
+      restoreFlyStyles();
+      openFlightPlayedRef.current = false;
+    };
+  }, [open, playOpenFlight, restoreFlyStyles]);
 
   // A zoom belongs to one photo: navigating (swipe, keys, slideshow, the
   // details panel, a parent-driven jump) always lands back at fit.
@@ -1092,9 +1411,16 @@ export default function PhotoLightbox({
       aria-label={photo.name}
       data-slot="photo-lightbox"
       data-mode={mode}
-      className={`fixed inset-0 ${LIGHTBOX_Z_CLASS} flex flex-col overscroll-none surface-primary`}
+      data-contrast-surface="primary"
+      className={`fixed inset-0 ${LIGHTBOX_Z_CLASS} flex flex-col overscroll-none text-secondary`}
     >
-      <div className="flex items-center justify-between gap-3 px-4 py-3">
+      <div
+        ref={bgRef}
+        data-slot="photo-lightbox-bg"
+        aria-hidden="true"
+        className="absolute inset-0 z-0 surface-primary"
+      />
+      <div ref={headerRef} className="relative z-10 flex items-center justify-between gap-3 px-4 py-3">
         <div className="min-w-0">
           <p className="font-mono text-sm truncate">{photo.name}</p>
         </div>
@@ -1152,7 +1478,7 @@ export default function PhotoLightbox({
         </ActionTooltipGroup>
       </div>
 
-      <div className="flex min-h-0 flex-1">
+      <div ref={bodyRef} className="relative z-10 flex min-h-0 flex-1">
         <div className="flex min-h-0 flex-1 flex-col">
           <div
             ref={stageRef}
@@ -1381,6 +1707,12 @@ export default function PhotoLightbox({
           />
         </Suspense>
       </div>
+      <div
+        ref={cloneLayerRef}
+        data-slot="photo-lightbox-clone-layer"
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-[200]"
+      />
     </div>,
     document.body,
   );
@@ -1406,6 +1738,7 @@ PhotoLightbox.propTypes = {
   onSlideshowChange: PropTypes.func,
   favoriting: PropTypes.bool,
   showOpenFolder: PropTypes.bool,
+  originEl: PropTypes.shape({ getBoundingClientRect: PropTypes.func }),
 };
 
 PhotoLightbox.defaultProps = {
@@ -1414,4 +1747,5 @@ PhotoLightbox.defaultProps = {
   open: true,
   slideshow: false,
   srcFor: resolveDisplaySrc,
+  originEl: null,
 };

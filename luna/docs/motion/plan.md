@@ -63,10 +63,11 @@ These are deliberate, not oversights:
   non-overshooting `--m3-easing-collapse` curve when closed (`data-open="false"`
   or `data-state="closed"`), while expansion keeps the spatial default
   conversion. CSS `m-resize-*` transitions still use the spatial default
-  conversion. The photo lightbox has no motion: it opens, closes, pages,
-  settles zoom and swaps in full media instantly, and a swipe snaps on release
-  instead of springing. The photo still tracks the finger while dragging and
-  pinching.
+  conversion. The photo lightbox expands the clicked thumbnail into the fitted
+  photo on its own damped spring when it opens, and returns it to the thumbnail
+  when it closes; paging, zoom settle and the full-media swap stay instant, and
+  a swipe snaps on release instead of springing. The photo still tracks the
+  finger while dragging and pinching.
 - Progress bars keep the legacy curves; they are data, not springs. The
   shared theme-fade default keeps 250ms legacy easing; Luna overrides it to
   the effects-slow spring over its slow 1.5s palette melt, so the colour

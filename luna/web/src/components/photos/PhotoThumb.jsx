@@ -118,7 +118,7 @@ const ThumbImage = memo(function ThumbImage({ photo, srcSet, sizes, gated }) {
  *
  * @param {{
  *   photo: PhotosPhoto,
- *   onOpen?: (photo: PhotosPhoto) => void,
+ *   onOpen?: (photo: PhotosPhoto, originEl?: HTMLElement) => void,
  *   onToggle?: (photo: PhotosPhoto, opts?: { range?: boolean }) => void,
  *   onLongPress?: (photo: PhotosPhoto) => void,
  *   onDragSelectStart?: (photo: PhotosPhoto) => void,
@@ -212,7 +212,7 @@ function PhotoThumb({
     // then paints the keyboard focus ring on it. Only a keyboard open
     // should leave focus here.
     if (e.detail > 0) e.currentTarget.blur();
-    onOpen?.(photo);
+    onOpen?.(photo, e.currentTarget);
   }
 
   // A photo sinks deeper the longer it is held, capped at 90% (m-press-photo).
