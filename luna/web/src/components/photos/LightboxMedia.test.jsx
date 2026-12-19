@@ -32,7 +32,7 @@ describe("LightboxMedia progressive reveal", () => {
     const { thumb, full } = renderMedia();
 
     expect(thumb).toHaveAttribute("src", photo.thumb);
-    expect(thumb.className).toContain("max-h-[45cqh]");
+    expect(thumb.className).toContain("max-h-[45%]");
     expect(full).toHaveStyle({ opacity: "0" });
   });
 

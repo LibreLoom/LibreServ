@@ -592,13 +592,6 @@
     animation: m3-toast-ring 3000ms linear forwards;
   }
 
-  /* One dark section traveling around a photo thumbnail while it loads.
-     The rect sets its own dash lengths and --m-thumb-ring-length so the
-     section never repeats when the thumbnail is large. */
-  .m-thumb-ring {
-    animation: m3-thumb-ring 1.4s linear infinite;
-  }
-
   /* ---------------------------------------------------------------------
      Page and segment changes
      Gate these on a change, never on the initial mount.
@@ -827,15 +820,6 @@
   }
 }
 
-@keyframes m3-thumb-ring {
-  from {
-    stroke-dashoffset: 0;
-  }
-  to {
-    stroke-dashoffset: calc(var(--m-thumb-ring-length, 100px) * -1);
-  }
-}
-
 @keyframes m3-caret {
   0%,
   50% {
@@ -1032,7 +1016,6 @@
   .m-swap-out-back,
   .m-spin,
   .m-toast-ring,
-  .m-thumb-ring,
   .m-caret,
   .m-skeleton {
     animation: none !important;
@@ -1124,7 +1107,6 @@ html[data-motion="off"] .m-swap-in-back,
 html[data-motion="off"] .m-swap-out-back,
 html[data-motion="off"] .m-spin,
 html[data-motion="off"] .m-toast-ring,
-html[data-motion="off"] .m-thumb-ring,
 html[data-motion="off"] .m-caret,
 html[data-motion="off"] .m-skeleton {
   animation: none !important;
