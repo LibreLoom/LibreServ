@@ -108,6 +108,92 @@ describe("PhotoLightbox layout", () => {
   });
 });
 
+describe("PhotoLightbox filename motion", () => {
+  function stage() {
+    return /** @type {HTMLElement} */ (document.querySelector('[data-slot="photo-lightbox-stage"]'));
+  }
+
+  function labels() {
+    return /** @type {HTMLElement[]} */ (Array.from(
+      document.querySelectorAll('[data-slot="photo-lightbox-filename"] [data-filename-pane]'),
+    ));
+  }
+
+  function labelFor(name) {
+    return labels().find((el) => el.textContent === name);
+  }
+
+  it("slides and crossfades each filename in lockstep with the carousel drag", () => {
+    renderLightbox();
+    const el = stage();
+    const trackEl = /** @type {HTMLElement} */ (el.querySelector('[data-slot="photo-lightbox-track"]'));
+    const step = (trackEl.clientWidth || window.innerWidth || 1) + 12;
+    const one = labelFor("one.jpg");
+    const two = labelFor("two.jpg");
+
+    expect(one.style.opacity).toBe("1");
+    expect(two.style.opacity).toBe("0");
+    expect(two.getAttribute("aria-hidden")).toBe("true");
+
+    // A quarter of a pane step: both filenames move a quarter of their own
+    // low-amplitude travel and share the same progress as the photo.
+    fireEvent.touchStart(el, { changedTouches: [{ identifier: 1, clientX: 500, clientY: 200 }] });
+    fireEvent.touchMove(el, {
+      changedTouches: [{ identifier: 1, clientX: 500 - step / 4, clientY: 200 }],
+    });
+
+    expect(one.style.transform).toBe("translate3d(-3px, 0px, 0px)");
+    expect(one.style.opacity).toBe("0.75");
+    expect(two.style.transform).toBe("translate3d(9px, 0px, 0px)");
+    expect(two.style.opacity).toBe("0.25");
+  });
+
+  it("settles the filename on the destination with the photo", () => {
+    vi.useFakeTimers();
+    try {
+      function Harness() {
+        const [idx, setIdx] = useState(0);
+        return (
+          <MemoryRouter>
+            <ShortcutsProvider>
+              <PhotoLightbox
+                photos={photos}
+                index={idx}
+                onClose={vi.fn()}
+                onIndexChange={setIdx}
+              />
+            </ShortcutsProvider>
+          </MemoryRouter>
+        );
+      }
+      render(<Harness />);
+      const el = stage();
+      const one = labelFor("one.jpg");
+      const two = labelFor("two.jpg");
+
+      fireEvent.touchStart(el, { changedTouches: [{ identifier: 1, clientX: 700, clientY: 200 }] });
+      fireEvent.touchMove(el, { changedTouches: [{ identifier: 1, clientX: 100, clientY: 200 }] });
+      fireEvent.touchEnd(el, { changedTouches: [{ identifier: 1, clientX: 100, clientY: 200 }] });
+
+      act(() => { vi.advanceTimersByTime(80); });
+      const oneMid = parseFloat(one.style.opacity);
+      const twoMid = parseFloat(two.style.opacity);
+      expect(oneMid).toBeGreaterThan(0);
+      expect(oneMid).toBeLessThan(1);
+      expect(twoMid).toBeGreaterThan(0);
+      expect(twoMid).toBeLessThan(1);
+
+      act(() => { vi.advanceTimersByTime(1500); });
+      expect(two.style.opacity).toBe("1");
+      expect(two.style.transform).toBe("translate3d(0px, 0px, 0px)");
+      expect(one.style.opacity).toBe("0");
+      expect(two.getAttribute("aria-hidden")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("PhotoLightbox fullscreen animations", () => {
   it("applies the unified fullscreen enter animation on open", () => {
     renderLightbox();

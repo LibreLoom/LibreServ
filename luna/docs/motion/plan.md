@@ -68,7 +68,9 @@ These are deliberate, not oversights:
   when it closes; paging and zoom settle use the default spatial spring with
   the release velocity carried in and are pinned at the target, and the full
   media grows from the thumbnail footprint with `m-media-grow`. The photo
-  tracks the finger while dragging and pinching.
+  tracks the finger while dragging and pinching; the filename follows the same
+  live carousel progress at low amplitude (a 12px slide and crossfade), so it
+  stays readable at low frame rates.
 - Progress bars keep the legacy curves; they are data, not springs. The
   shared theme-fade default keeps 250ms legacy easing; Luna overrides it to
   the effects-slow spring over its slow 1.5s palette melt, so the colour

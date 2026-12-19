@@ -41,6 +41,12 @@ const FULLSCREEN_EXIT_MS = M3_TIME.feedback;
 /** Breathing room between panes so neighbors peek in like a carousel. */
 const PANE_GAP_PX = 12;
 /**
+ * How far (px) a filename slides as one photo replaces the next. The photo
+ * travels a full pane step; the filename follows the same live progress at a
+ * small scale so its motion stays readable even at low frame rates.
+ */
+const FILENAME_TRAVEL_PX = 12;
+/**
  * M3 Expressive fast spatial spring for carousel settles (damping ratio 0.6,
  * stiffness 800): visibly overshoots its destination and settles.
  */
@@ -484,6 +490,7 @@ export default function PhotoLightbox({
   srcForRef.current = srcFor;
   const bgRef = useRef(/** @type {HTMLDivElement|null} */ (null));
   const headerRef = useRef(/** @type {HTMLDivElement|null} */ (null));
+  const filenameViewportRef = useRef(/** @type {HTMLDivElement|null} */ (null));
   const bodyRef = useRef(/** @type {HTMLDivElement|null} */ (null));
   const cloneLayerRef = useRef(/** @type {HTMLDivElement|null} */ (null));
   const flyAnimRef = useRef(/** @type {{ cancel: () => void, clone: HTMLElement|null }|null} */ (null));
@@ -930,6 +937,24 @@ export default function PhotoLightbox({
     [slideStep],
   );
 
+  /** Mirror the carousel's live position onto the filename labels. */
+  const writeFilenames = useCallback((txPx) => {
+    const viewport = filenameViewportRef.current;
+    if (!viewport) return;
+    const first = windowRef.current?.first ?? 0;
+    const center = first - txPx / slideStep();
+    for (const el of Array.from(viewport.children)) {
+      if (!(el instanceof HTMLElement)) continue;
+      const paneIndex = Number(el.dataset.filenamePane);
+      if (!Number.isFinite(paneIndex)) continue;
+      const delta = paneIndex - center;
+      const opacity = Math.max(0, 1 - Math.abs(delta));
+      const offset = Math.max(-1, Math.min(1, delta)) * FILENAME_TRAVEL_PX;
+      el.style.opacity = String(Math.round(opacity * 1000) / 1000);
+      el.style.transform = `translate3d(${Math.round(offset * 100) / 100}px, 0px, 0px)`;
+    }
+  }, [slideStep]);
+
   /** Write the track transform straight to the DOM — no React render. */
   const writeTrack = useCallback((txPx) => {
     const el = trackElRef.current;
@@ -939,7 +964,8 @@ export default function PhotoLightbox({
     // every pane each spring frame, and the repaint can leave a stale 1px
     // thumbnail-edge sliver behind when the overshoot settles.
     el.style.transform = `translate3d(${txPx}px, 0px, 0px)`;
-  }, []);
+    writeFilenames(txPx);
+  }, [writeFilenames]);
 
   // Every track write comes through writeTrack, including spring frames.
   const readTrack = useCallback(() => trackXRef.current, []);
@@ -1215,7 +1241,10 @@ export default function PhotoLightbox({
       writeTrack(readTrack() - dpx);
       return;
     }
-  }, [firstPane, lastPane, layout, paneX, writeTrack, readTrack, slideStep]);
+    // A pane joined or left the window while the track stayed put — give the
+    // new filename label its live opacity/offset before paint.
+    writeFilenames(readTrack());
+  }, [firstPane, lastPane, layout, paneX, writeTrack, writeFilenames, readTrack, slideStep]);
 
   // Opening from a grid tile: expand the thumbnail into the fitted photo
   // before the viewer chrome appears. Cleanup cancels a dev StrictMode replay
@@ -1710,8 +1739,24 @@ export default function PhotoLightbox({
         className="absolute inset-0 z-0 surface-primary"
       />
       <div ref={headerRef} className="relative z-10 flex items-center justify-between gap-3 px-4 py-3">
-        <div className="min-w-0">
-          <p className="font-mono text-sm truncate">{photo.name}</p>
+        <div
+          ref={filenameViewportRef}
+          data-slot="photo-lightbox-filename"
+          className="grid min-w-0 flex-1 grid-cols-1 overflow-hidden"
+        >
+          {photos.slice(firstPane, lastPane + 1).map((p, paneI) => {
+            const paneIndex = firstPane + paneI;
+            return (
+              <p
+                key={`${paneIndex}:${photoSelectionKey(p)}`}
+                data-filename-pane={paneIndex}
+                aria-hidden={paneIndex !== index || undefined}
+                className="col-start-1 row-start-1 min-w-0 font-mono text-sm truncate"
+              >
+                {p.name}
+              </p>
+            );
+          })}
         </div>
         <ActionTooltipGroup className="flex items-center gap-1 shrink-0">
           {!guest && onSlideshowChange && (
