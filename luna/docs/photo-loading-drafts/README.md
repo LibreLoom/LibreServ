@@ -16,3 +16,4 @@ resolves before the dwell so no indicator appears.
 | C. Soft sheen | A low-opacity light band sweeps across a slightly dimmed thumbnail. |
 | D. Bottom dots | Three small dots breathe in a pill near the bottom edge. |
 | E. Perimeter line | One continuous rounded border around the photo, with a small gap traveling around the edge. |
+| F. Perimeter spinner | A faint full border with one dark section traveling around the photo like a spinner. |

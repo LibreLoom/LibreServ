@@ -254,6 +254,35 @@
     animation: trace 1.6s linear infinite;
   }
 
+  /* F: perimeter spinner */
+  .opt-f .loader {
+    position: absolute;
+    inset: 0;
+    border-radius: 24px;
+  }
+  .opt-f .loader svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+    overflow: visible;
+    filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.35));
+  }
+  .opt-f .loader rect {
+    fill: none;
+    stroke: var(--text);
+    stroke-linecap: round;
+    pathLength: 100;
+  }
+  .opt-f .loader .track {
+    stroke-width: 1.5;
+    opacity: 0.22;
+  }
+  .opt-f .loader .section {
+    stroke-width: 2.25;
+    stroke-dasharray: 18 82;
+    animation: trace 1.4s linear infinite;
+  }
+
   /* D: bottom dots */
   .opt-d .loader {
     position: absolute;
@@ -292,12 +321,14 @@
     .opt-a .loader::before,
     .opt-b .loader rect,
     .opt-e .loader rect,
+    .opt-f .loader .section,
     .opt-c .loader::after,
     .opt-d .loader span {
       animation: none !important;
     }
     .opt-b .loader rect { stroke-dasharray: 100 0; opacity: 0.5; }
     .opt-e .loader rect { stroke-dasharray: 88 12; opacity: 0.5; }
+    .opt-f .loader .section { stroke-dasharray: 18 82; opacity: 0.5; }
     .opt-d .loader span { opacity: 0.55; }
   }
 
@@ -398,6 +429,22 @@
         <h2>E. Perimeter line</h2>
         <p>One continuous rounded border around the photo, with a small gap traveling around the edge.</p>
         <span class="tag">continuous frame</span>
+      </div>
+    </button>
+    <button class="option" type="button" data-option="f" aria-pressed="false">
+      <div class="preview opt-f is-loading">
+        <img alt="">
+        <div class="loader" aria-hidden="true">
+          <svg viewBox="0 0 400 300" preserveAspectRatio="none">
+            <rect class="track" x="1" y="1" width="398" height="298" rx="24" ry="24"></rect>
+            <rect class="section" x="1" y="1" width="398" height="298" rx="24" ry="24"></rect>
+          </svg>
+        </div>
+      </div>
+      <div>
+        <h2>F. Perimeter spinner</h2>
+        <p>A faint full border with one dark section traveling around the photo like a spinner.</p>
+        <span class="tag">one dark section</span>
       </div>
     </button>
   </section>
