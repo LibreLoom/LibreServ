@@ -15,3 +15,4 @@ resolves before the dwell so no indicator appears.
 | B. Edge trace | A short stroke travels around the thumbnail's rounded edge. |
 | C. Soft sheen | A low-opacity light band sweeps across a slightly dimmed thumbnail. |
 | D. Bottom dots | Three small dots breathe in a pill near the bottom edge. |
+| E. Perimeter line | One continuous rounded border around the photo, with a small gap traveling around the edge. |

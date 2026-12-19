@@ -231,6 +231,29 @@
     animation: sheen 1.6s ease-in-out infinite;
   }
 
+  /* E: single perimeter line */
+  .opt-e .loader {
+    position: absolute;
+    inset: 0;
+    border-radius: 24px;
+  }
+  .opt-e .loader svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+    overflow: visible;
+    filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.35));
+  }
+  .opt-e .loader rect {
+    fill: none;
+    stroke: var(--text);
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    pathLength: 100;
+    stroke-dasharray: 88 12;
+    animation: trace 1.6s linear infinite;
+  }
+
   /* D: bottom dots */
   .opt-d .loader {
     position: absolute;
@@ -268,11 +291,13 @@
   @media (prefers-reduced-motion: reduce) {
     .opt-a .loader::before,
     .opt-b .loader rect,
+    .opt-e .loader rect,
     .opt-c .loader::after,
     .opt-d .loader span {
       animation: none !important;
     }
     .opt-b .loader rect { stroke-dasharray: 100 0; opacity: 0.5; }
+    .opt-e .loader rect { stroke-dasharray: 88 12; opacity: 0.5; }
     .opt-d .loader span { opacity: 0.55; }
   }
 
@@ -358,6 +383,21 @@
         <h2>D. Bottom dots</h2>
         <p>Three small dots breathe in a pill near the bottom edge. Soft, but obviously alive.</p>
         <span class="tag">friendliest</span>
+      </div>
+    </button>
+    <button class="option" type="button" data-option="e" aria-pressed="false">
+      <div class="preview opt-e is-loading">
+        <img alt="">
+        <div class="loader" aria-hidden="true">
+          <svg viewBox="0 0 400 300" preserveAspectRatio="none">
+            <rect x="1" y="1" width="398" height="298" rx="24" ry="24"></rect>
+          </svg>
+        </div>
+      </div>
+      <div>
+        <h2>E. Perimeter line</h2>
+        <p>One continuous rounded border around the photo, with a small gap traveling around the edge.</p>
+        <span class="tag">continuous frame</span>
       </div>
     </button>
   </section>
