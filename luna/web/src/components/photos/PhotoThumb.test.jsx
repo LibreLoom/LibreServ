@@ -78,24 +78,14 @@ describe("PhotoThumb loading", () => {
   });
 });
 
-describe("PhotoThumb late skeleton", () => {
+describe("PhotoThumb skeleton", () => {
   const thumb = "/api/v1/photos/thumb?drive_id=d1&path=slow.jpg";
 
-  it("shows a skeleton after a late wait and removes it once the image loads", () => {
+  it("shows the skeleton immediately and removes it once the image loads", () => {
     vi.useFakeTimers();
     try {
       const view = render(<PhotoThumb photo={{ ...photo, thumb }} />);
       const querySkeleton = () => view.container.querySelector('[data-slot="photo-thumb-skeleton"]');
-      expect(querySkeleton()).toBeNull();
-
-      act(() => {
-        vi.advanceTimersByTime(599);
-      });
-      expect(querySkeleton()).toBeNull();
-
-      act(() => {
-        vi.advanceTimersByTime(1);
-      });
       const skeleton = querySkeleton();
       expect(skeleton).not.toBeNull();
       expect(skeleton.className).toContain("m-skeleton");
@@ -114,39 +104,19 @@ describe("PhotoThumb late skeleton", () => {
     }
   });
 
-  it("never flashes a skeleton when the thumbnail arrives quickly", () => {
-    vi.useFakeTimers();
-    try {
-      const view = render(<PhotoThumb photo={{ ...photo, thumb }} />);
-      const img = view.container.querySelector("img");
-      act(() => {
-        vi.advanceTimersByTime(300);
-      });
-      fireEvent.load(img);
-      act(() => {
-        vi.advanceTimersByTime(1000);
-      });
-      expect(view.container.querySelector('[data-slot="photo-thumb-skeleton"]')).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
+  it("drops the skeleton when the thumbnail fails to load", () => {
+    const view = render(<PhotoThumb photo={{ ...photo, thumb }} />);
+    expect(view.container.querySelector('[data-slot="photo-thumb-skeleton"]')).not.toBeNull();
+
+    const img = view.container.querySelector("img");
+    fireEvent.error(img);
+    expect(view.container.querySelector('[data-slot="photo-thumb-skeleton"]')).toBeNull();
   });
 
-  it("drops the skeleton when the thumbnail fails to load", () => {
-    vi.useFakeTimers();
-    try {
-      const view = render(<PhotoThumb photo={{ ...photo, thumb }} />);
-      act(() => {
-        vi.advanceTimersByTime(600);
-      });
-      expect(view.container.querySelector('[data-slot="photo-thumb-skeleton"]')).not.toBeNull();
-
-      const img = view.container.querySelector("img");
-      fireEvent.error(img);
-      expect(view.container.querySelector('[data-slot="photo-thumb-skeleton"]')).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
+  it("shows no skeleton for a photo without a thumbnail", () => {
+    const view = render(<PhotoThumb photo={photo} />);
+    expect(view.container.querySelector('[data-slot="photo-thumb-skeleton"]')).toBeNull();
+    expect(view.getByText("Photo")).toBeInTheDocument();
   });
 });
 
