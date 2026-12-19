@@ -178,52 +178,72 @@ function runRectSpring({ spring, from, target, radius, targetRadius, getTarget, 
   let currentRadius = targetRadius;
   let startT = performance.now();
   const progressStart = startT;
-  const pos = { ...from };
-  const vel = { left: 0, top: 0, width: 0, height: 0 };
-  let radPos = radius;
-  let radVel = 0;
+  /** Initial displacement from the current target, per axis. */
+  const offsets = {
+    left: from.left - target.left,
+    top: from.top - target.top,
+    width: from.width - target.width,
+    height: from.height - target.height,
+  };
+  const velocities = { left: 0, top: 0, width: 0, height: 0 };
+  let radOffset = radius - targetRadius;
+  let radVelocity = 0;
 
-  const sample = (now, targetRect, targetRad) => {
+  /** Sample the spring at `now`, returning the live rect/radius/velocity. */
+  const sample = (now) => {
     const elapsed = Math.max(0, (now - startT) / 1000);
+    const pos = /** @type {{ left:number, top:number, width:number, height:number }} */ ({});
+    const vel = /** @type {{ left:number, top:number, width:number, height:number }} */ ({});
     for (const axis of axes) {
       const state = springStateAt(
         spring,
-        { from: pos[axis] - targetRect[axis], to: 0, velocity: vel[axis] },
+        { from: offsets[axis], to: 0, velocity: velocities[axis] },
         elapsed,
       );
-      pos[axis] = targetRect[axis] + state.value;
+      pos[axis] = currentTarget[axis] + state.value;
       vel[axis] = state.velocity;
     }
     const rState = springStateAt(
       spring,
-      { from: radPos - targetRad, to: 0, velocity: radVel },
+      { from: radOffset, to: 0, velocity: radVelocity },
       elapsed,
     );
-    radPos = targetRad + rState.value;
-    radVel = rState.velocity;
+    return {
+      pos,
+      vel,
+      radPos: currentRadius + rState.value,
+      radVel: rState.velocity,
+      elapsed,
+    };
   };
 
   const tick = (now) => {
     if (cancelled) return;
     const next = getTarget?.();
     if (next) {
-      sample(now, currentTarget, currentRadius);
+      const live = sample(now);
+      for (const axis of axes) {
+        offsets[axis] = live.pos[axis] - next.rect[axis];
+        velocities[axis] = live.vel[axis];
+      }
+      radOffset = live.radPos - next.radius;
+      radVelocity = live.radVel;
       currentTarget = next.rect;
       currentRadius = next.radius;
       startT = now;
     }
-    sample(now, currentTarget, currentRadius);
+    const live = sample(now);
     const progress = springStateAt(
       spring,
       { from: 0, to: 1, velocity: 0 },
       Math.max(0, (now - progressStart) / 1000),
     );
-    onUpdate?.({ ...pos }, radPos, progress.value);
+    onUpdate?.(live.pos, live.radPos, progress.value);
     const rectDone = axes.every((axis) => (
-      Math.abs(pos[axis] - currentTarget[axis]) < SETTLE_EPS_PX &&
-      Math.abs(vel[axis]) < SETTLE_EPS_VEL
+      Math.abs(live.pos[axis] - currentTarget[axis]) < SETTLE_EPS_PX &&
+      Math.abs(live.vel[axis]) < SETTLE_EPS_VEL
     ));
-    const radiusDone = Math.abs(radPos - currentRadius) < 0.05 && Math.abs(radVel) < SETTLE_EPS_VEL;
+    const radiusDone = Math.abs(live.radPos - currentRadius) < 0.05 && Math.abs(live.radVel) < SETTLE_EPS_VEL;
     const progressDone = Math.abs(progress.value - 1) < 0.0015 && Math.abs(progress.velocity) < 0.02;
     if (rectDone && radiusDone && progressDone) {
       onUpdate?.({ ...currentTarget }, currentRadius, 1);
