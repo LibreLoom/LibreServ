@@ -108,27 +108,6 @@
   --m3-easing-theme: cubic-bezier(0.215, 0.61, 0.355, 1);
 }
 
-/* The thumbnail loading ring's three M3 indeterminate progress tracks. They
-   are registered as numbers so each keyframe interpolates independently:
-   rotation and step are degrees, sweep is a fraction of the perimeter. */
-@property --m-thumb-ring-rotation {
-  syntax: "<number>";
-  inherits: false;
-  initial-value: 0;
-}
-
-@property --m-thumb-ring-step {
-  syntax: "<number>";
-  inherits: false;
-  initial-value: 0;
-}
-
-@property --m-thumb-ring-sweep {
-  syntax: "<number>";
-  inherits: false;
-  initial-value: 0.1;
-}
-
 
 @layer components {
   /* ---------------------------------------------------------------------
@@ -614,16 +593,11 @@
   }
 
   /* The loading ring around a photo thumbnail in the lightbox: it pops in and
-     out with a small scale and fade, and one dark arc chases the perimeter
-     using Material 3 Expressive's three indeterminate circular-progress
-     tracks over a 6000ms cycle:
-       - rotation: 1080deg linear;
-       - step: 90deg over 300ms every 1500ms;
-       - sweep: 0.10 -> 0.87 linearly, then back to 0.10 on the standard curve.
-     The rect sets --m-thumb-ring-length from its measured perimeter. The arc
-     turns by moving its dash offset and sweeps by keeping dash + gap equal to
-     one perimeter, so a dash offset of one perimeter is exactly one lap. Only
-     the current pane mounts it, so there is never more than one ring. */
+     out with a small scale and fade, and one dark arc makes a plain linear
+     lap around the perimeter. The rect sets --m-thumb-ring-length from its
+     measured perimeter; dash and gap sum to that perimeter, so a dash offset
+     of one perimeter is exactly one lap. Only the current pane mounts it, so
+     there is never more than one ring. */
   .m-thumb-ring {
     opacity: 1;
     scale: 1;
@@ -641,20 +615,11 @@
     scale: 0.9;
   }
   .m-thumb-ring .thumb-ring-arc {
-    --m-thumb-ring-rotation: 0;
-    --m-thumb-ring-step: 0;
-    --m-thumb-ring-sweep: 0.1;
-    stroke-dashoffset: calc(
-      ((var(--m-thumb-ring-rotation) + var(--m-thumb-ring-step)) / 360) *
-        var(--m-thumb-ring-length, 100px) * -1
-    );
+    stroke-dashoffset: 0;
     stroke-dasharray:
-      calc(var(--m-thumb-ring-sweep) * var(--m-thumb-ring-length, 100px))
-      calc((1 - var(--m-thumb-ring-sweep)) * var(--m-thumb-ring-length, 100px));
-    animation:
-      m3-thumb-ring-rotate 6000ms linear infinite both,
-      m3-thumb-ring-step 6000ms linear infinite both,
-      m3-thumb-ring-sweep 6000ms linear infinite both;
+      calc(var(--m-thumb-ring-length, 100px) * 0.24)
+      calc(var(--m-thumb-ring-length, 100px) * 0.76);
+    animation: m3-thumb-ring 1.6s linear infinite both;
   }
 
   /* ---------------------------------------------------------------------
@@ -915,55 +880,12 @@
   }
 }
 
-@keyframes m3-thumb-ring-rotate {
+@keyframes m3-thumb-ring {
   from {
-    --m-thumb-ring-rotation: 0;
+    stroke-dashoffset: 0;
   }
   to {
-    --m-thumb-ring-rotation: 1080;
-  }
-}
-
-@keyframes m3-thumb-ring-step {
-  0% {
-    --m-thumb-ring-step: 0;
-  }
-  5% {
-    --m-thumb-ring-step: 90;
-  }
-  25% {
-    --m-thumb-ring-step: 90;
-  }
-  30% {
-    --m-thumb-ring-step: 180;
-  }
-  50% {
-    --m-thumb-ring-step: 180;
-  }
-  55% {
-    --m-thumb-ring-step: 270;
-  }
-  75% {
-    --m-thumb-ring-step: 270;
-  }
-  80% {
-    --m-thumb-ring-step: 360;
-  }
-  100% {
-    --m-thumb-ring-step: 360;
-  }
-}
-
-@keyframes m3-thumb-ring-sweep {
-  0% {
-    --m-thumb-ring-sweep: 0.1;
-  }
-  50% {
-    --m-thumb-ring-sweep: 0.87;
-    animation-timing-function: cubic-bezier(0.2, 0, 0, 1);
-  }
-  100% {
-    --m-thumb-ring-sweep: 0.1;
+    stroke-dashoffset: calc(var(--m-thumb-ring-length, 100px) * -1);
   }
 }
 
