@@ -8,6 +8,7 @@ import PhotoThumb from "./PhotoThumb.jsx";
 import { whenNearIdle } from "./nearViewport.js";
 import { photoSelectionKey } from "../../hooks/useMultiSelect.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import { useSpringExpand } from "@libreloom/ui/hooks/useSpringExpand.js";
 
 /** @typedef {import("./PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
@@ -88,6 +89,7 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
   const showDaySelect = Boolean(selectMode && hasSelectDay);
   const allSelected = showDaySelect && group.items.length > 0
     && group.items.every(({ photo }) => selectedKeys?.has(photoSelectionKey(photo)));
+  const { outerRef, innerRef } = useSpringExpand(!isCollapsed);
   return (
     <section
       aria-labelledby={`day-${group.key}`}
@@ -159,34 +161,37 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
         )}
       </div>
       <div
+        ref={outerRef}
         id={`day-grid-${group.key}`}
         aria-hidden={isCollapsed}
         inert={isCollapsed}
-        className="m-expand mt-3"
+        className={`m-fade mt-3 overflow-clip ${isCollapsed ? "opacity-0" : ""}`}
         data-open={isCollapsed ? "false" : "true"}
       >
-        <div
-          data-thumb-group
-          className="photo-day-grid min-h-0 overflow-clip p-1 -m-1"
-          style={/** @type {any} */ ({ "--day-photos": group.items.length })}
-        >
-          <div className={`grid gap-1 ${gridClass}`}>
-            {group.items.map(({ photo }) => {
-              const key = photoSelectionKey(photo);
-              return (
-                <PhotoThumb
-                  key={key || `${photo.drive_id}/${photo.path}`}
-                  photo={photo}
-                  sizes={thumbSizes}
-                  selected={!!selectedKeys?.has(key)}
-                  onOpen={onOpen}
-                  onToggle={hasToggle ? onToggle : undefined}
-                  onLongPress={hasLongPress ? onLongPress : undefined}
-                  onDragSelectStart={hasToggle ? onDragStart : undefined}
-                  onDragSelectEnter={hasToggle ? onDragEnter : undefined}
-                />
-              );
-            })}
+        <div ref={innerRef} className="min-h-0 overflow-clip">
+          <div
+            data-thumb-group
+            className="photo-day-grid min-h-0 overflow-clip p-1 -m-1"
+            style={/** @type {any} */ ({ "--day-photos": group.items.length })}
+          >
+            <div className={`grid gap-1 ${gridClass}`}>
+              {group.items.map(({ photo }) => {
+                const key = photoSelectionKey(photo);
+                return (
+                  <PhotoThumb
+                    key={key || `${photo.drive_id}/${photo.path}`}
+                    photo={photo}
+                    sizes={thumbSizes}
+                    selected={!!selectedKeys?.has(key)}
+                    onOpen={onOpen}
+                    onToggle={hasToggle ? onToggle : undefined}
+                    onLongPress={hasLongPress ? onLongPress : undefined}
+                    onDragSelectStart={hasToggle ? onDragStart : undefined}
+                    onDragSelectEnter={hasToggle ? onDragEnter : undefined}
+                  />
+                );
+              })}
+            </div>
           </div>
         </div>
       </div>
