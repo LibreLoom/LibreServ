@@ -94,7 +94,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Timeline day | Collapse / expand | `m-expand` |
 | Timeline results | First page arrives | `m-late` on the results wrapper |
 | Photo tile | Press and hold | `m-press-photo`, deeper with hold time, 90% cap |
-| Segmented control (`SegmentedControl.jsx`) | Press a segment | `m-segment` + `m-segment-item` swell the item and pill 6% while held |
+| Segmented control (`SegmentedControl.jsx`) | Press a segment | `m-segment` + `m-indicator` swell the pill 6% while held; labels stay still |
 | Toggle (`Toggle.jsx`) | Press the switch | `m-switch-thumb` grows 18% while held |
 | Thumbnail image | Load | `m-fade` on the image; `m-skeleton` placeholder until it arrives |
 | Lightbox thumbnail | Load | `m-skeleton` placeholder while the carousel pane's thumbnail arrives; `m-fade` on the thumbnail |

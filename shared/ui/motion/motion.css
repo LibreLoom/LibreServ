@@ -212,16 +212,12 @@
       scale var(--m3-duration-switch) var(--m3-spring-spatial-fast);
   }
 
-  /* A segmented control's pressed segment swells while the hand is on it,
-     and the pill behind the selection swells with it; the fast spatial
-     spring settles both back when the tap lands. */
+  /* A segmented control's pill swells while the hand is on the control; the
+     fast spatial spring settles it back when the tap lands. The labels stay
+     still, so the text never moves under the pointer; their colours fade over
+     the pill's travel. */
   .m-segment-item {
-    transition: scale var(--m3-duration-press) var(--m3-spring-spatial-fast),
-      color var(--m3-duration-switch) var(--m3-spring-effects-fast);
-  }
-  .m-segment-item:active,
-  .m-segment:has(.m-segment-item:active) .m-segment-item[aria-checked="true"] {
-    scale: 1.06;
+    transition: color var(--m3-duration-switch) var(--m3-spring-effects-fast);
   }
   .m-segment:has(.m-segment-item:active) .m-indicator,
   .m-segment:has(.m-segment-item:active) .m-indicator-fit {
