@@ -190,7 +190,8 @@ mirrors `--m3-easing-collapse`. Keep them in step.
   grid row and chevron rotation to `--m3-easing-collapse` so closing does not
   overshoot. Grid folds clamp at max-content too.
 - `useSpringExpand`: measured-height disclosure for card panels
-  (`CollapsibleSection`, Needs you rows). It owns the clip's pixel height:
+  (`CollapsibleSection`, Needs you rows) and PhotoTimeline day sections. It
+  owns the clip's pixel height:
   opening runs the underdamped default spatial spring (slight overshoot), and
   closing or shrinking runs the critically damped collapse spring with no
   rebound.
