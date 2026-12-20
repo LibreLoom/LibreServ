@@ -11,7 +11,12 @@ import {
   favoriteReturnTransform,
 } from "../../motion/favoriteFlight.js";
 
-/** Must match the phases documented for FavoriteHeart. */
+/** @typedef {"rest"|"saving"|"removing"|"saved"|"removed"|"save-rejected"|"remove-rejected"} FavoritePhase */
+
+/**
+ * Must match the phases documented for FavoriteHeart.
+ * @type {FavoritePhase[]}
+ */
 export const FAVORITE_HEART_PHASES = [
   "rest",
   "saving",
@@ -59,7 +64,7 @@ function isResultPhase(phase) {
  *
  * @param {{
  *   favorited?: boolean,
- *   phase?: "rest"|"saving"|"removing"|"saved"|"removed"|"save-rejected"|"remove-rejected",
+ *   phase?: FavoritePhase,
  *   size?: number,
  *   className?: string,
  *   onSlowChange?: (slow: boolean) => void,
