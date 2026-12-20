@@ -1565,6 +1565,7 @@ fn a_marked_folder_and_its_subfolders_stay_out_of_the_gallery() {
 fn a_search_marker_keeps_a_folder_out_of_search_and_visible_in_photos() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
+    adopt(root, "d1");
     let img = image::RgbImage::from_pixel(4, 4, image::Rgb([1, 2, 3]));
     std::fs::create_dir_all(root.join("Trips/Spain")).unwrap();
     std::fs::create_dir_all(root.join("Scans")).unwrap();
