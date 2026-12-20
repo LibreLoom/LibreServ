@@ -283,7 +283,7 @@ export default function Wizard({ file, canWrite, onDone }) {
             </div>
           </div>
 
-          <StepTransition step={step} order={STEPS} className="space-y-3" oneShot>
+          <StepTransition step={step} order={STEPS} className="space-y-3">
             <h3 className="font-mono text-base">{headingFor(step, draft.signin, testFailed)}</h3>
             {body}
           </StepTransition>

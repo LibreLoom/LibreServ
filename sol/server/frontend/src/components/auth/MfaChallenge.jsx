@@ -172,7 +172,7 @@ export default function MfaChallenge({ mfaToken, methods, email, onSuccess, onBa
   // --- Selection screen ---
   if (!selected) {
     return (
-      <StepTransition step="selection" order={MFA_STEPS} oneShot>
+      <StepTransition step="selection" order={MFA_STEPS}>
         <div data-slot="auth-mfa-selection" className="space-y-4">
         <div className="flex items-center gap-3">
           <IconCircle icon={ShieldCheck} size="sm" />
@@ -258,7 +258,7 @@ export default function MfaChallenge({ mfaToken, methods, email, onSuccess, onBa
   // so they use the plain text input (EntryShell with no maxLength).
   if (selected === "recovery") {
     return (
-      <StepTransition step="recovery" order={MFA_STEPS} oneShot>
+      <StepTransition step="recovery" order={MFA_STEPS}>
         <EntryShell
           title="Recovery code"
           onBack={() => {
@@ -288,7 +288,7 @@ export default function MfaChallenge({ mfaToken, methods, email, onSuccess, onBa
     // WebAuthn flows directly from selection (no code field); show a retry.
     const Icon = meta.icon || Fingerprint;
     return (
-      <StepTransition step="webauthn" order={MFA_STEPS} oneShot>
+      <StepTransition step="webauthn" order={MFA_STEPS}>
         <div data-slot="auth-mfa-webauthn" className="space-y-4 text-primary">
         <div className="flex items-center gap-3">
           <IconCircle icon={Icon} size="sm" />
@@ -326,7 +326,7 @@ export default function MfaChallenge({ mfaToken, methods, email, onSuccess, onBa
       ? "Check your email for the code we just sent."
       : METHOD_META[selected]?.hint || "Enter the code to continue.";
   return (
-    <StepTransition step="entry" order={MFA_STEPS} oneShot>
+    <StepTransition step="entry" order={MFA_STEPS}>
       <EntryShell
         title={meta.label}
         hint={entryHint}

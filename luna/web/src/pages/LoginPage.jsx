@@ -149,7 +149,7 @@ export default function LoginPage() {
               Luna
             </span>
             <div className="bg-accent p-px rounded-pill mt-6 mb-4"></div>
-            <StepTransition step="form" order={LOGIN_STEPS} oneShot>
+            <StepTransition step="form" order={LOGIN_STEPS}>
               <span className="text-primary font-mono text-xl font-normal block text-center">
                 Sign in to continue.
               </span>

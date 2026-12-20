@@ -110,28 +110,6 @@ describe("Wizard", () => {
     await waitFor(() => expect(nextButton()).toBeEnabled());
   });
 
-  it("drops the step slide once it lands so a click inside cannot replay it", async () => {
-    mocks.checkAddress.mockResolvedValue(CHECK);
-    renderWizard();
-
-    fireEvent.change(screen.getByLabelText("Email address"), {
-      target: { value: "maria@chenfamily.example" },
-    });
-    await screen.findByText("Fastmail found");
-    await waitFor(() => expect(nextButton()).toBeEnabled());
-    fireEvent.click(nextButton());
-
-    await screen.findByText("Step 2 of 6: Sign in");
-    const slide = document.querySelector('[data-slot="one-shot-slide"]');
-    expect(slide).toBeTruthy();
-    expect(slide).toHaveAttribute("data-animating", "true");
-    expect(slide.className).toMatch(/m-axis-x/);
-    await waitFor(() => {
-      expect(slide).toHaveAttribute("data-animating", "false");
-      expect(slide.className).not.toMatch(/m-axis-x/);
-    });
-  });
-
   it("keeps the test folders in one draft and starts the backup", async () => {
     mocks.checkAddress.mockResolvedValue(CHECK);
     mocks.setupTest.mockResolvedValue(TEST);
