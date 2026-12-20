@@ -325,7 +325,14 @@ impl SearchIndexer {
         if !self.shared.mounts.lock().unwrap().contains_key(drive_id) {
             return false;
         }
-        if let Some(p) = self.shared.progress.lock().unwrap().get_mut(drive_id) {
+        {
+            let mut progress = self.shared.progress.lock().unwrap();
+            let p = progress.entry(drive_id.to_string()).or_insert(Progress {
+                state: DriveScan::Queued,
+                dirs: 0,
+                failures: 0,
+                retry_at: None,
+            });
             p.state = DriveScan::Queued;
             p.retry_at = None;
         }
