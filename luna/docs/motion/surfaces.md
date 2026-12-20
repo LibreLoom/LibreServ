@@ -127,7 +127,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Cloud backup states | Connected / loading / empty / list | `m-late` per branch, `useFlipList` rows |
 | Access token ready panel | Created / dismissed | `m-late` |
 | Users private-folder cards | Query resolves | `Card late` |
-| System checks / storage / licenses | Loading to result | `m-skeleton`, `m-late` |
+| System checks / storage / licenses | Loading to result, results already cached on mount | `m-skeleton`, `m-late`, measured height glide (`useAnimatedHeight`) |
 | System updates | Status, action block, error | `m-late` |
 | Preflight steps | Results, issues, actions | `m-late` |
 | Setup card | Step change, loader | `m-axis-x`, `m-fade`; the shared static `Card` sizes with its content in real time |
