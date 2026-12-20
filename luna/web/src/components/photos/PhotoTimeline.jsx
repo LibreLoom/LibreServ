@@ -175,7 +175,7 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
         className="mt-3 overflow-clip [contain:layout_paint]"
         data-open={isCollapsed ? "false" : "true"}
       >
-        <div ref={innerRef} className="min-h-0 overflow-clip">
+        <div ref={innerRef} className="flow-root min-h-0">
           <div
             data-thumb-group
             className="photo-day-grid min-h-0 overflow-clip p-1 -m-1"

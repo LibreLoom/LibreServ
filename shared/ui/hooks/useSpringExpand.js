@@ -7,6 +7,12 @@ import {
   startSpringAnimation,
 } from "../motion/index.js";
 
+/** Fractional height of the measured content, falling back to offsetHeight where rects are unavailable (jsdom). */
+function contentHeight(/** @type {HTMLElement | null} */ el) {
+  if (!el) return 0;
+  return el.getBoundingClientRect?.().height || el.offsetHeight || 0;
+}
+
 /**
  * useSpringExpand — measured height for a disclosure that opens and closes
  * with the real M3 Expressive spring.
@@ -76,7 +82,7 @@ export function useSpringExpand(open, options = {}) {
         heightRef.current
         ?? (Number.isFinite(inlineHeight)
           ? inlineHeight
-          : (innerRef.current?.offsetHeight ?? 0));
+          : contentHeight(innerRef.current));
       stop();
       const state = snapshot?.height;
       const from = state ? state.value : previous;
@@ -146,7 +152,7 @@ export function useSpringExpand(open, options = {}) {
       }
       return;
     }
-    animateTo(open ? inner.offsetHeight : 0);
+    animateTo(open ? contentHeight(inner) : 0);
   }, [open, animateTo]);
 
   // Keep an open panel tracking content changes (async results, rows added).
@@ -158,7 +164,7 @@ export function useSpringExpand(open, options = {}) {
       if (!openRef.current) return;
       const entry = entries[0];
       const measured =
-        entry?.borderBoxSize?.[0]?.blockSize ?? inner.offsetHeight;
+        entry?.borderBoxSize?.[0]?.blockSize ?? contentHeight(inner);
       const target = Math.ceil(measured);
       if (heightRef.current == null) {
         // An initially open panel is already at its natural height. Remember
