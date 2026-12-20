@@ -159,6 +159,49 @@ describe("PhotoLightbox filename motion", () => {
     expect(two.style.opacity).toBe("0.25");
   });
 
+  it("does not reveal the next filename during the settle overshoot", () => {
+    vi.useFakeTimers();
+    try {
+      const three = [
+        ...photos,
+        { drive_id: "d1", path: "three.jpg", name: "three.jpg", kind: "image" },
+      ];
+      function Harness() {
+        const [idx, setIdx] = useState(0);
+        return (
+          <MemoryRouter>
+            <ShortcutsProvider>
+              <PhotoLightbox
+                photos={three}
+                index={idx}
+                onClose={vi.fn()}
+                onIndexChange={setIdx}
+              />
+            </ShortcutsProvider>
+          </MemoryRouter>
+        );
+      }
+      render(<Harness />);
+      const el = stage();
+      fireEvent.touchStart(el, { changedTouches: [{ identifier: 1, clientX: 700, clientY: 200 }] });
+      fireEvent.touchMove(el, { changedTouches: [{ identifier: 1, clientX: 100, clientY: 200 }] });
+      fireEvent.touchEnd(el, { changedTouches: [{ identifier: 1, clientX: 100, clientY: 200 }] });
+
+      let maxThirdOpacity = 0;
+      for (let elapsed = 0; elapsed < 400; elapsed += 10) {
+        act(() => { vi.advanceTimersByTime(10); });
+        const third = labelFor("three.jpg");
+        if (third) maxThirdOpacity = Math.max(maxThirdOpacity, parseFloat(third.style.opacity || "0"));
+      }
+      expect(maxThirdOpacity).toBe(0);
+
+      act(() => { vi.advanceTimersByTime(1500); });
+      expect(labelFor("two.jpg")?.style.opacity).toBe("1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("settles the filename on the destination with the photo", () => {
     vi.useFakeTimers();
     try {

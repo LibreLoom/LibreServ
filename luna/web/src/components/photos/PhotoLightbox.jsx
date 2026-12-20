@@ -946,12 +946,24 @@ export default function PhotoLightbox({
     if (!viewport) return;
     const first = windowRef.current?.first ?? 0;
     const center = first - txPx / slideStep();
+    // A settle spring overshoots its destination, which would otherwise fade
+    // in the photo after it. Keep the label's crossfade between where the
+    // settle started and where it ends, while the offset still follows the
+    // live overshoot for the subtle filename travel.
+    let fadeCenter = center;
+    const settle = settleRef.current;
+    if (settle) {
+      const dest = Math.max(0, Math.min(settle.dest, live.current.photosLength - 1));
+      const start = dest - settle.fromOffset / slideStep();
+      fadeCenter = Math.max(Math.min(start, dest), Math.min(Math.max(start, dest), center));
+    }
     for (const el of Array.from(viewport.children)) {
       if (!(el instanceof HTMLElement)) continue;
       const paneIndex = Number(el.dataset.filenamePane);
       if (!Number.isFinite(paneIndex)) continue;
       const delta = paneIndex - center;
-      const opacity = Math.max(0, 1 - Math.abs(delta));
+      const fadeDelta = paneIndex - fadeCenter;
+      const opacity = Math.max(0, 1 - Math.abs(fadeDelta));
       const offset = Math.max(-1, Math.min(1, delta)) * FILENAME_TRAVEL_PX;
       el.style.opacity = String(Math.round(opacity * 1000) / 1000);
       el.style.transform = `translate3d(${Math.round(offset * 100) / 100}px, 0px, 0px)`;
