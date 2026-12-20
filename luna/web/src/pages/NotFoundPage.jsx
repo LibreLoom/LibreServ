@@ -20,6 +20,7 @@ import {
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 
 import { notfound as quips } from "../lib/greetings.jsx";
+import { useLoreEnabled } from "@libreloom/ui/hooks/useLorePreference.js";
 import { useAuth } from "../context/AuthContext";
 import Navbar from "../components/ui/Navbar";
 import { getDrives, getJson } from "../lib/api";
@@ -350,6 +351,7 @@ export default function NotFoundPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const { user, loading } = useAuth();
+  const loreEnabled = useLoreEnabled();
 
   const pathname = normalizePathname(location.pathname);
   const attemptedPath = `${pathname}${location.search ?? ""}${location.hash ?? ""}`;
@@ -433,7 +435,7 @@ export default function NotFoundPage() {
           )}
 
           <Card icon={Compass} title="Where to next" noHeightAnim={false}>
-            <p className="mb-4 text-sm text-primary">{quip}</p>
+            {loreEnabled && <p className="mb-4 text-sm text-primary">{quip}</p>}
             <div className="flex flex-col gap-2">
               {signedOut ? (
                 <CardButton

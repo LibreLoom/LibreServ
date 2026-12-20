@@ -11,6 +11,7 @@ import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
+import { useLoreEnabled } from "@libreloom/ui/hooks/useLorePreference.js";
 import { dashboard as greetingMessages } from "../lib/greetings.jsx";
 import SystemHealthPill from "../components/common/SystemHealthPill.jsx";
 import SoftwareUpdatePill from "../components/common/SoftwareUpdatePill.jsx";
@@ -74,7 +75,8 @@ export default function DashboardPage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { addToast } = useToast();
-  const greeting = useMemo(() => getGreeting(), []);
+  const loreEnabled = useLoreEnabled();
+  const greeting = useMemo(() => (loreEnabled ? getGreeting() : "Welcome back, "), [loreEnabled]);
   usePageTitle("Dashboard");
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";

@@ -5,6 +5,7 @@ import { ArrowLeft, ChevronDown, Ghost, Home } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 import { notfound as quips } from "../assets/greetings";
+import { useLoreEnabled } from "@libreloom/ui/hooks/useLorePreference.js";
 
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import HeaderCard from "@libreloom/ui/components/cards/HeaderCard.jsx";
@@ -44,6 +45,7 @@ const SAFE_QUIPS =
 export default function NotFoundPage({ includeMain = true }) {
   const location = useLocation();
   const navigate = useNavigate();
+  const loreEnabled = useLoreEnabled();
   const [isInvestigationOpen, setIsInvestigationOpen] = useState(false);
 
   // Region labeling should not rely on HeaderCard IDs (HeaderCard duplicates IDs across breakpoints).
@@ -143,9 +145,11 @@ export default function NotFoundPage({ includeMain = true }) {
                   <p className="font-mono text-sm font-normal text-primary">
                     Error 404
                   </p>
-                  <p id={detailsId} className="mt-3 text-primary max-w-prose">
-                    {quip}
-                  </p>
+                  {loreEnabled && (
+                    <p id={detailsId} className="mt-3 text-primary max-w-prose">
+                      {quip}
+                    </p>
+                  )}
                 </div>
 
                 <div>

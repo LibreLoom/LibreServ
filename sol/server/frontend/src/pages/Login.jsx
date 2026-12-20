@@ -4,6 +4,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import PropTypes from "prop-types";
 import { useAuth } from "../hooks/useAuth";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
+import { useLoreEnabled } from "@libreloom/ui/hooks/useLorePreference.js";
 import { login as loginQuips } from "../assets/greetings";
 import api from "../lib/api";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
@@ -108,6 +109,7 @@ export default function Login({ embedded = false, returnTo = "/", onLoginSuccess
   const [mfa, setMfa] = useState(null);
   
   const { login, me } = useAuth();
+  const loreEnabled = useLoreEnabled();
   const loginQuip = useMemo(() => getLoginQuip(), []);
   const { smtpConfigured } = useSettingsStatus();
 
@@ -265,7 +267,7 @@ export default function Login({ embedded = false, returnTo = "/", onLoginSuccess
                     <span className="text-primary font-mono text-xl font-normal block text-center">
                       Hey there! Log in to continue.
                     </span>
-                    <p className="text-sm text-center mt-2">{loginQuip}</p>
+                    {loreEnabled && <p className="text-sm text-center mt-2">{loginQuip}</p>}
                   </>
                 )
               )}

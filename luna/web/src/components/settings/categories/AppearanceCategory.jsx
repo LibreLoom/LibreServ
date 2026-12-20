@@ -11,6 +11,7 @@ import {
   Lightbulb,
   Sparkles,
   Vibrate,
+  BookOpen,
 } from "lucide-react";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import SlideCollapse from "@libreloom/ui/components/common/SlideCollapse.jsx";
@@ -30,6 +31,8 @@ import {
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { setMotionEnabled } from "@libreloom/ui/lib/motionPreference.js";
 import { useMotionEnabled } from "@libreloom/ui/hooks/useMotionPreference.js";
+import { setLoreEnabled } from "@libreloom/ui/lib/lorePreference.js";
+import { useLoreEnabled } from "@libreloom/ui/hooks/useLorePreference.js";
 import {
   restoreDismissedTips,
   setTipsEnabled,
@@ -577,6 +580,25 @@ const TipsCard = memo(function TipsCard() {
   );
 });
 
+/** Lore messages preference. Its own subscriber, for the same reason. */
+const LoreCard = memo(function LoreCard() {
+  const loreEnabled = useLoreEnabled();
+  return (
+    <SettingsCard icon={BookOpen} title="Lore" padding={false} index={6}>
+      <div className="px-4 py-4">
+        <Toggle
+          checked={loreEnabled}
+          onChange={setLoreEnabled}
+          label="Show lore"
+          description="Show playful messages about pigeons and snacks on Home, sign in, and other screens."
+          iconOn={Check}
+          iconOff={BookOpen}
+        />
+      </div>
+    </SettingsCard>
+  );
+});
+
 export default function AppearanceCategory() {
   return (
     <div className="space-y-4" data-slot="appearance-category">
@@ -586,6 +608,7 @@ export default function AppearanceCategory() {
       <AnimationsCard />
       <HapticsCard />
       <TipsCard />
+      <LoreCard />
     </div>
   );
 }

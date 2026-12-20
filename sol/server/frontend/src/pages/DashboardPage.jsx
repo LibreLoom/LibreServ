@@ -8,6 +8,7 @@ import StressIndexCard from "../components/dashboard/StressIndexCard";
 import CriticalIssues from "../components/common/CriticalIssues";
 
 import { dashboard as greetingMessages } from "../assets/greetings";
+import { useLoreEnabled } from "@libreloom/ui/hooks/useLorePreference.js";
 import { useUser } from "../hooks/useUser";
 import { useUptime } from "../hooks/useUptime";
 import { useMonitoring } from "../hooks/useMonitoring";
@@ -88,7 +89,8 @@ function UptimeTicker({ uptimeSeconds }) {
 }
 
 export default function Dashboard() {
-  const greeting = useMemo(() => getGreeting(), []);
+  const loreEnabled = useLoreEnabled();
+  const greeting = useMemo(() => (loreEnabled ? getGreeting() : "Welcome back, "), [loreEnabled]);
   const { data: user } = useUser();
   const { data: uptimeSeconds } = useUptime();
   const { data: resources } = useMonitoring();

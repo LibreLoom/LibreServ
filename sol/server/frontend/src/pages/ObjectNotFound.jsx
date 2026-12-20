@@ -4,6 +4,7 @@ import { ArrowLeft, Home, SearchX } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 import { objectnotfound as quips } from "../assets/greetings";
+import { useLoreEnabled } from "@libreloom/ui/hooks/useLorePreference.js";
 
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import HeaderCard from "@libreloom/ui/components/cards/HeaderCard.jsx";
@@ -56,6 +57,7 @@ export default function ObjectNotFound({
   includeMain = true,
 }) {
   const navigate = useNavigate();
+  const loreEnabled = useLoreEnabled();
   const regionTitleId = useId();
   const detailsId = useId();
 
@@ -118,9 +120,11 @@ export default function ObjectNotFound({
                   <p className="font-mono text-sm font-normal text-primary">
                     Error 404
                   </p>
-                  <p id={detailsId} className="mt-3 text-primary max-w-prose">
-                    {quip}
-                  </p>
+                  {loreEnabled && (
+                    <p id={detailsId} className="mt-3 text-primary max-w-prose">
+                      {quip}
+                    </p>
+                  )}
                 </div>
 
                 <div>

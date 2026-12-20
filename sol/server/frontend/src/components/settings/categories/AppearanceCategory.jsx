@@ -1,12 +1,14 @@
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { useState, useRef } from "react";
-import { Palette, Moon, Sun, Monitor, RotateCcw, Check, Vibrate } from "lucide-react";
+import { Palette, Moon, Sun, Monitor, RotateCcw, Check, Vibrate, BookOpen } from "lucide-react";
 import Toggle from "@libreloom/ui/components/common/Toggle.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { useHapticsEnabled, setHapticsEnabled, haptic } from "@libreloom/ui/utils/haptics.js";
+import { setLoreEnabled } from "@libreloom/ui/lib/lorePreference.js";
+import { useLoreEnabled } from "@libreloom/ui/hooks/useLorePreference.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const THEME_OPTIONS = [
@@ -230,6 +232,7 @@ export default function AppearanceCategory({
 }) {
   const [showCustomColors, setShowCustomColors] = useState(isCustomTheme);
   const hapticsEnabled = useHapticsEnabled();
+  const loreEnabled = useLoreEnabled();
 
   const darkMode = resolvedTheme === "dark";
 
@@ -406,6 +409,19 @@ export default function AppearanceCategory({
             description="Feel a short buzz when you press buttons and flip switches. Only works on phones and other devices that can vibrate."
             iconOn={Check}
             iconOff={Vibrate}
+          />
+        </div>
+      </SettingsCard>
+
+      <SettingsCard icon={BookOpen} title="Lore" padding={false} index={3}>
+        <div className="px-4 py-4">
+          <Toggle
+            checked={loreEnabled}
+            onChange={setLoreEnabled}
+            label="Show lore"
+            description="Show playful messages about pigeons and snacks on Home, sign in, and other screens."
+            iconOn={Check}
+            iconOff={BookOpen}
           />
         </div>
       </SettingsCard>

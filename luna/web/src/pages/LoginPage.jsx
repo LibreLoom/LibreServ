@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
+import { useLoreEnabled } from "@libreloom/ui/hooks/useLorePreference.js";
 import { login as loginQuips } from "../lib/greetings.jsx";
 import { perfCancel, perfStart } from "../lib/perf.js";
 import { prefetchDashboard } from "../lib/dashboardData.js";
@@ -38,6 +39,7 @@ export default function LoginPage() {
   const [fieldErrors, setFieldErrors] = useState(/** @type {{ username?: string, password?: string }} */ ({}));
 
   const { login, hasAdmin, loading: authLoading, sessionEnded } = useAuth();
+  const loreEnabled = useLoreEnabled();
   const loginQuip = useMemo(() => getLoginQuip(), []);
 
   useEffect(() => {
@@ -153,7 +155,7 @@ export default function LoginPage() {
               <span className="text-primary font-mono text-xl font-normal block text-center">
                 Sign in to continue.
               </span>
-              <p className="text-primary text-sm text-center mt-2">{loginQuip}</p>
+              {loreEnabled && <p className="text-primary text-sm text-center mt-2">{loginQuip}</p>}
               <form
                 noValidate
                 onSubmit={handleSubmit}
