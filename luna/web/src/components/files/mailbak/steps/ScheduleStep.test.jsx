@@ -52,7 +52,7 @@ describe("ScheduleStep", () => {
     const { onChange, onValid } = renderStep();
 
     expect(screen.getByText(/The first backup of a large mailbox can take hours\./)).toBeTruthy();
-    fireEvent.click(screen.getByRole("radio", { name: "day" }));
+    fireEvent.click(screen.getByRole("radio", { name: "1 day" }));
 
     expect(onChange).toHaveBeenCalledWith({ schedule: "1d" });
     await waitFor(() => expect(onValid).toHaveBeenCalledWith(true));
