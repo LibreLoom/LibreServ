@@ -1976,14 +1976,20 @@ export default function PhotoLightbox({
           >
             <ActionTooltipGroup className="flex flex-wrap items-center gap-2 rounded-pill surface-secondary px-2 py-2">
               {!guest && onFavorite && (
-                <Tooltip content={favoriteLabel} popupClassName="z-[100]">
+                // The favorite is a contrasting porthole the size of the pill:
+                // its surface matches the page, so the heart stays legible when
+                // it jumps out of the button on the same foreground color.
+                <Tooltip content={favoriteLabel} popupClassName="z-[100]" className="-my-2 -ml-2">
                   <Button
-                    variant="ghost"
-                    size="sm"
+                    variant="primary"
+                    surface="secondary"
+                    size="icon"
+                    smoothResize={false}
                     haptic="selection"
                     onClick={favoriteAction.toggle}
                     aria-label={favoriteLabel}
                     aria-busy={favoriteAction.pending || undefined}
+                    className="size-11 shrink-0 rounded-full p-0 hover:bg-primary hover:text-secondary hover:ring-0"
                   >
                     <FavoriteHeart
                       favorited={Boolean(photo.favorited)}

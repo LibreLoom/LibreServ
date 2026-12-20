@@ -240,19 +240,20 @@ mirrors `--m3-easing-collapse`. Keep them in step.
 - `m-favorite`, `m-favorite-*`: the backend-verified favorite heart
   (`FavoriteHeart` with `useFavoriteVerification`). `data-phase` is `rest`,
   `saving` / `removing` (waiting for the backend), `saved` / `removed`
-  (confirmed) or `save-rejected` / `remove-rejected`. Two nested springs
-  expand it in stages: `m-favorite-glyph` grows quickly on fast spatial to a
-  medium lift, then `m-favorite-swell` carries it on slow spatial to a tilted
-  hold near 2x. While pending, `m-favorite-beat` sways around that expanded
-  pose on a slow loop, so a slow backend keeps the heart visibly unsettled
-  instead of resetting on a timer. Confirmation retracts both springs while
-  the beat lands a squashing, rebounding resettle (650ms slow spatial) and
-  keeps the filled heart; removal does the same smaller and empties it;
-  rejection deflates a failed save or snaps back a failed removal. Reduced
-  motion jumps straight to the static held tilt while pending and skips the
-  loop and bounce. The hook takes any `onToggle(next)` returning a Promise and
-  stays pending until that Promise settles, so a different backend check only
-  has to resolve its own Promise.
+  (confirmed) or `save-rejected` / `remove-rejected`; `data-jump` is `none`,
+  `out` or `back`. `m3-favorite-jump` carries the heart out of its button
+  frame along four keyframes (rest, medium lift, large jump, fully expanded
+  tilt at 2.3x) on slow spatial (650ms), accelerating out, cruising, then
+  settling at the far frame. `fill: both` parks it there when the jump ends,
+  so a slow backend simply extends the time it hangs outside the button.
+  Once the result phase arrives, `FavoriteHeart` waits only for that outbound
+  jump to land, then `data-jump="back"` plays `m3-favorite-return`, the same
+  points retraced in reverse. `FavoriteHeart` keeps the small amount of
+  sequencing JS beside the recipe (animationend plus a 690ms fallback) and
+  skips the jump entirely when motion is instant. The lightbox button is a
+  contrasting porthole on the page surface, so the jumping heart keeps
+  currentColor contrast outside the action pill. The hook takes any
+  `onToggle(next)` returning a Promise and stays pending until it settles.
 
 ## Presence and list motion
 

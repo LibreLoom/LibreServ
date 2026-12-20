@@ -752,19 +752,17 @@
 
   /* ---------------------------------------------------------------------
      Verified favorite
-     A heart that expands, hangs there while the backend checks, then
-     resettles. data-phase is one of:
-       rest | saving | removing | saved | removed | save-rejected | remove-rejected
-     The caller sets --m-favorite-size to the icon's pixel size.
+     The heart jumps out of its button frame along a four-point path:
+     rest -> medium lift -> large jump -> fully expanded tilt. data-jump
+     plays that path forward (out, holding the final frame with fill both)
+     and retraces the same points in reverse (back) once the backend has
+     answered. A slow backend simply keeps it parked on the last frame.
+     data-phase stays the semantic verification phase (saving, saved, ...)
+     for the heart's fill and the component's state.
 
-     Two nested springs expand in stages: the outer glyph grows quickly to a
-     medium lift, then the inner swell carries it to a tilted, nearly 2x hold
-     (the pending beat sways it around that pose so it never looks settled).
-     A confirmation retracts both springs while the beat lands a squashing
-     bounce that resettles; removal does the same smaller and empties the
-     heart; rejections deflate or snap back to the confirmed state. Reduced
-     motion jumps straight to the held tilt while pending and skips the loop
-     and bounce, so the held pose still reads as "waiting".
+     Caller sets --m-favorite-size to the icon's pixel size. The heart sits
+     in a contrasting circle (see PhotoLightbox) whose surface matches the
+     page it jumps onto, so it stays legible beyond the button.
      --------------------------------------------------------------------- */
   .m-favorite {
     position: relative;
@@ -781,66 +779,15 @@
     display: block;
   }
 
-  .m-favorite-glyph {
-    position: relative;
+  .m-favorite-flight {
     display: inline-flex;
-    transition: translate var(--m3-duration-spatial-fast) var(--m3-spring-spatial-fast),
-      rotate var(--m3-duration-spatial-fast) var(--m3-spring-spatial-fast),
-      scale var(--m3-duration-spatial-fast) var(--m3-spring-spatial-fast);
+    transform-origin: 50% 55%;
   }
-  .m-favorite-swell {
-    display: inline-flex;
-    transition: translate var(--m3-duration-spatial-slow) var(--m3-spring-spatial-slow),
-      rotate var(--m3-duration-spatial-slow) var(--m3-spring-spatial-slow),
-      scale var(--m3-duration-spatial-slow) var(--m3-spring-spatial-slow);
+  .m-favorite[data-jump="out"] .m-favorite-flight {
+    animation: m3-favorite-jump var(--m3-duration-spatial-slow) linear both;
   }
-
-  .m-favorite[data-phase="saving"] .m-favorite-glyph {
-    translate: 0 calc(var(--m-favorite-size, 18px) * -0.06);
-    rotate: -6deg;
-    scale: 1.38;
-  }
-  .m-favorite[data-phase="saving"] .m-favorite-swell {
-    rotate: -5deg;
-    scale: 1.3;
-  }
-  .m-favorite[data-phase="removing"] .m-favorite-glyph {
-    translate: 0 calc(var(--m-favorite-size, 18px) * -0.05);
-    rotate: 6deg;
-    scale: 1.32;
-  }
-  .m-favorite[data-phase="removing"] .m-favorite-swell {
-    rotate: 5deg;
-    scale: 1.25;
-  }
-
-  .m-favorite-beat {
-    display: inline-flex;
-    transform-origin: 50% 56%;
-  }
-  .m-favorite[data-phase="saving"] .m-favorite-beat {
-    animation: m3-favorite-float calc(var(--m3-duration-spatial-slow) * 1.7)
-      var(--m3-easing-standard) infinite;
-  }
-  .m-favorite[data-phase="removing"] .m-favorite-beat {
-    animation: m3-favorite-tug calc(var(--m3-duration-spatial-slow) * 1.7)
-      var(--m3-easing-standard) infinite;
-  }
-  .m-favorite[data-phase="saved"] .m-favorite-beat {
-    animation: m3-favorite-resettle var(--m3-duration-spatial-slow)
-      var(--m3-spring-spatial-slow) both;
-  }
-  .m-favorite[data-phase="removed"] .m-favorite-beat {
-    animation: m3-favorite-release var(--m3-duration-spatial-slow)
-      var(--m3-spring-spatial-slow) both;
-  }
-  .m-favorite[data-phase="save-rejected"] .m-favorite-beat {
-    animation: m3-favorite-deflate var(--m3-duration-spatial-default)
-      var(--m3-spring-spatial-default) both;
-  }
-  .m-favorite[data-phase="remove-rejected"] .m-favorite-beat {
-    animation: m3-favorite-snap-back var(--m3-duration-spatial-default)
-      var(--m3-spring-spatial-fast) both;
+  .m-favorite[data-jump="back"] .m-favorite-flight {
+    animation: m3-favorite-return var(--m3-duration-spatial-slow) linear both;
   }
 
 }
@@ -1074,106 +1021,54 @@
   animation-play-state: paused;
 }
 
-/* Verified favorite: the pending loop keeps the expanded heart floating;
-   the result keyframes land the squash and rebound of the resettle. */
-@keyframes m3-favorite-float {
-  0%,
-  100% {
-    transform: rotate(-3deg) scale(1.07);
-  }
-  28% {
-    transform: rotate(4deg) scale(1.16);
-  }
-  52% {
-    transform: rotate(-2deg) scale(1.09);
-  }
-  78% {
-    transform: rotate(4deg) scale(1.14);
-  }
-}
-
-@keyframes m3-favorite-tug {
-  0%,
-  100% {
-    transform: rotate(-4deg) scale(1.05);
-  }
-  30% {
-    transform: rotate(3deg) scale(1.12);
-  }
-  55% {
-    transform: rotate(-2deg) scale(1.06);
-  }
-  80% {
-    transform: rotate(3deg) scale(1.11);
-  }
-}
-
-@keyframes m3-favorite-resettle {
+/* Verified favorite: one smooth outbound path (accelerate, cruise, settle)
+   and the same points retraced in reverse on the way home. Offsets pair up
+   (34% <-> 66%, 68% <-> 32%) so the heart comes back along the exact path. */
+@keyframes m3-favorite-jump {
   0% {
-    transform: rotate(4deg) scale(1.1);
+    transform: translate(0, 0) scale(1) rotate(0deg);
+    animation-timing-function: var(--m3-easing-emphasized-accelerate);
   }
-  20% {
-    transform: rotate(-5deg) scale(0.82);
+  34% {
+    transform: translate(calc(var(--m-favorite-size, 18px) * -0.06),
+        calc(var(--m-favorite-size, 18px) * -0.45))
+      scale(1.36) rotate(4deg);
+    animation-timing-function: linear;
   }
-  44% {
-    transform: rotate(3deg) scale(1.13);
+  68% {
+    transform: translate(calc(var(--m-favorite-size, 18px) * -0.24),
+        calc(var(--m-favorite-size, 18px) * -1.05))
+      scale(1.85) rotate(12deg);
+    animation-timing-function: var(--m3-easing-standard-decelerate);
+  }
+  100% {
+    transform: translate(calc(var(--m-favorite-size, 18px) * -0.42),
+        calc(var(--m-favorite-size, 18px) * -1.85))
+      scale(2.3) rotate(20deg);
+  }
+}
+
+@keyframes m3-favorite-return {
+  0% {
+    transform: translate(calc(var(--m-favorite-size, 18px) * -0.42),
+        calc(var(--m-favorite-size, 18px) * -1.85))
+      scale(2.3) rotate(20deg);
+    animation-timing-function: var(--m3-easing-emphasized-accelerate);
+  }
+  32% {
+    transform: translate(calc(var(--m-favorite-size, 18px) * -0.24),
+        calc(var(--m-favorite-size, 18px) * -1.05))
+      scale(1.85) rotate(12deg);
+    animation-timing-function: linear;
   }
   66% {
-    transform: rotate(-2deg) scale(0.94);
-  }
-  84% {
-    transform: rotate(1deg) scale(1.04);
-  }
-  100% {
-    transform: none;
-  }
-}
-
-@keyframes m3-favorite-release {
-  0% {
-    transform: rotate(-4deg) scale(1.06);
-  }
-  28% {
-    transform: rotate(3deg) scale(0.82);
-  }
-  56% {
-    transform: rotate(-2deg) scale(1.05);
-  }
-  80% {
-    transform: rotate(1deg) scale(0.97);
+    transform: translate(calc(var(--m-favorite-size, 18px) * -0.06),
+        calc(var(--m-favorite-size, 18px) * -0.45))
+      scale(1.36) rotate(4deg);
+    animation-timing-function: var(--m3-easing-standard-decelerate);
   }
   100% {
-    transform: none;
-  }
-}
-
-@keyframes m3-favorite-deflate {
-  0% {
-    transform: rotate(-3deg) scale(1.08);
-  }
-  34% {
-    transform: rotate(4deg) scale(0.82);
-  }
-  64% {
-    transform: rotate(-2deg) scale(0.96);
-  }
-  100% {
-    transform: none;
-  }
-}
-
-@keyframes m3-favorite-snap-back {
-  0% {
-    transform: rotate(5deg) scale(0.86);
-  }
-  34% {
-    transform: rotate(-4deg) scale(1.14);
-  }
-  62% {
-    transform: rotate(2deg) scale(0.94);
-  }
-  100% {
-    transform: none;
+    transform: translate(0, 0) scale(1) rotate(0deg);
   }
 }
 
@@ -1218,9 +1113,7 @@
   .m-thumb-ring,
   .m-progress-fill,
   .m-tick,
-  .m-check,
-  .m-favorite-glyph,
-  .m-favorite-swell {
+  .m-check {
     transition-duration: 1ms !important;
     transition-delay: 0ms !important;
   }
@@ -1244,7 +1137,7 @@
   .m-toast-ring,
   .m-caret,
   .m-skeleton,
-  .m-favorite-beat {
+  .m-favorite-flight {
     animation: none !important;
   }
 
@@ -1313,9 +1206,7 @@ html[data-motion="off"] .m-loading-bar,
 html[data-motion="off"] .m-thumb-ring,
 html[data-motion="off"] .m-progress-fill,
 html[data-motion="off"] .m-tick,
-html[data-motion="off"] .m-check,
-html[data-motion="off"] .m-favorite-glyph,
-html[data-motion="off"] .m-favorite-swell {
+html[data-motion="off"] .m-check {
   transition-duration: 1ms !important;
   transition-delay: 0ms !important;
 }
@@ -1339,7 +1230,7 @@ html[data-motion="off"] .m-spin,
 html[data-motion="off"] .m-toast-ring,
 html[data-motion="off"] .m-caret,
 html[data-motion="off"] .m-skeleton,
-html[data-motion="off"] .m-favorite-beat {
+html[data-motion="off"] .m-favorite-flight {
   animation: none !important;
 }
 
