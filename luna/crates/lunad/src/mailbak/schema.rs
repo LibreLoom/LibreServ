@@ -46,7 +46,7 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 --       folders_selected (json array of names), schedule ("15m","1h","6h","1d","manual"),
 --       paused ("0"/"1"), index_search ("0"/"1"), index_ocr, index_photos,
 --       cert_fingerprint, last_sync_at (unix s), last_error_code, last_error_text,
---       embed_model (for the meaning index), created_at
+--       embed_model (for the meaning index), created_at, setup_progress (wizard step JSON)
 
 CREATE TABLE folders (
   id INTEGER PRIMARY KEY,

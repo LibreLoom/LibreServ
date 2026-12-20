@@ -581,6 +581,13 @@ impl Store {
         Ok(())
     }
 
+    /// Delete one `meta` value, when it is there.
+    pub fn remove_meta(&mut self, key: &str) -> Result<(), MailbakError> {
+        self.conn
+            .execute("DELETE FROM meta WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
     /// Write several `meta` values in one transaction, for setup and for a
     /// credential replacement that must land whole.
     pub fn set_meta_many(&mut self, values: &[(&str, String)]) -> Result<(), MailbakError> {

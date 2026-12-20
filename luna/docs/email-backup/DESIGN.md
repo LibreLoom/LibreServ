@@ -70,11 +70,13 @@ transaction. Writers commit in short transactions of at most 200 messages
 `meta` holds: `file_id`, `address`, `provider`, `signin`, `host`, `port`,
 `security`, `username`, `folders_selected`, `schedule`, `paused`,
 `index_search`, `index_ocr`, `index_photos`, `cert_fingerprint`, `last_sync_at`,
-`last_error_code`, `last_error_text`, `created_at`, and `people_merges` (the
+`last_error_code`, `last_error_text`, `created_at`, `people_merges` (the
 address-to-person merge map, which the plan's schema did not anticipate but the
-merge action needs). Mail is compressed with zstd level 3. The file never holds
-a password or token. The mail itself is not separately encrypted; it relies on
-the drive's permissions and whatever encryption the drive provides.
+merge action needs), and `setup_progress` (the wizard's current step and
+non-secret draft, cleared by finish) while setup is unfinished. Mail is
+compressed with zstd level 3. The file never holds a password or token. The
+mail itself is not separately encrypted; it relies on the drive's permissions
+and whatever encryption the drive provides.
 
 ## Identity, credentials and state
 
@@ -272,6 +274,17 @@ poll saved, clears the problem, and also accepts host, port, username,
 security and a fingerprint because Settings' "Edit server details" saves
 through it.
 
+`GET/PUT /setup/progress` saves the wizard's `current_step` and non-secret
+`step_data` (account, check answer, folders, schedule, test answer, server
+details and pin) in `meta.setup_progress` after each step move, with the same
+granularity as Luna's own setup wizard. Finish clears it. A typed password is
+sent apart from the draft and saved in the 0600 credential store when the
+wizard moves past sign-in, so the file never holds it. The saved password is
+used by test and finish only while the draft's address, sign-in method,
+username, server, port, security and pin still match; a progress save that
+changes them without a new password removes the saved credential. Microsoft's
+device code is not stored in progress either.
+
 Microsoft's device-code sign-in (`mailbak/auth/microsoft.rs`) talks to
 `login.microsoftonline.com/consumers` with the scope
 `offline_access https://outlook.office.com/IMAP.AccessAsUser.All`. The device
@@ -295,7 +308,7 @@ a read, because that open is what creates the schema.
 | Group | Routes |
 |---|---|
 | Status and settings | `GET /status`, `GET/PUT /settings`, `GET /folders`, `POST /sync`, `POST /stop` |
-| Setup | `POST /setup/check-address`, `POST /setup/test`, `POST /setup/microsoft/start`, `POST /setup/microsoft/poll`, `PUT /setup/finish`, `PUT /setup/credentials` |
+| Setup | `GET/PUT /setup/progress`, `POST /setup/check-address`, `POST /setup/test`, `POST /setup/microsoft/start`, `POST /setup/microsoft/poll`, `PUT /setup/finish`, `PUT /setup/credentials` |
 | Mail | `GET /conversations`, `GET /message`, `GET /message/raw`, `GET /attachment`, `GET /attachment/thumb`, `POST /attachment/save` |
 | Views | `GET /people`, `GET /people/detail`, `POST /people/merge`, `GET /attachments`, `GET /subscriptions`, `GET /events`, `GET /storage`, `GET /left` |
 | Deletes | `GET/POST /deletes`, `POST /deletes/remove`, `POST /deletes/commit`, `POST /compact` |
@@ -437,10 +450,12 @@ phone menu its "Settings" and "Sync now" items through the frame's optional
 The wizard keeps one flat draft, so every step's patch lands at the top level,
 and its step components are the same ones Settings shows as cards: account,
 sign-in (app password with the provider's help link and warning, Microsoft
-code, or server details), test, folders, schedule, search and Photos. Start
-sends the whole draft to `/setup/finish`; the server's scheduler starts the
-first sync. Reconnect reuses the sign-in components and sends the credential
-form.
+code, or server details), test, folders, schedule, search and Photos. Moving
+between steps saves the draft and target step through `/setup/progress`
+(password sent separately, never in the draft); the editor holds its loading
+screen until the saved progress is read and resumes at that step. Start sends
+the whole draft to `/setup/finish`; the server's scheduler starts the first
+sync. Reconnect reuses the sign-in components and sends the credential form.
 
 The shell has a search strip with a short debounce, the sync pill, the desktop
 tabs and the phone bottom bar plus More sheet. Its views are Mail (folder pane,

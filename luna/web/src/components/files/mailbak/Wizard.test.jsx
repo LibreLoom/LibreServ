@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   checkAddress: vi.fn(),
   setupTest: vi.fn(),
   setupFinish: vi.fn(),
+  saveSetupProgress: vi.fn(),
   folders: vi.fn(),
   microsoftStart: vi.fn(),
   microsoftPoll: vi.fn(),
@@ -17,6 +18,7 @@ vi.mock("./api.js", () => ({
   checkAddress: mocks.checkAddress,
   setupTest: mocks.setupTest,
   setupFinish: mocks.setupFinish,
+  saveSetupProgress: mocks.saveSetupProgress,
   folders: mocks.folders,
   microsoftStart: mocks.microsoftStart,
   microsoftPoll: mocks.microsoftPoll,
@@ -65,6 +67,7 @@ function nextButton() {
 
 beforeEach(() => {
   for (const mock of Object.values(mocks)) mock.mockReset();
+  mocks.saveSetupProgress.mockResolvedValue({ ok: true });
   mocks.folders.mockResolvedValue([]);
   mocks.microsoftStart.mockResolvedValue({
     user_code: "K7QP-M2XD",
@@ -270,5 +273,90 @@ describe("Wizard", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByText("Step 2 of 6: Sign in")).toBeTruthy();
+  });
+
+  it("resumes at the saved step with its draft", async () => {
+    renderWizard({
+      initialProgress: {
+        current_step: "folders",
+        step_data: {
+          address: "maria@chenfamily.example",
+          provider: "fastmail",
+          signin: "app_password",
+          check: CHECK,
+          test: TEST,
+          folders: ["Inbox"],
+          schedule: "6h",
+          index_photos: false,
+        },
+      },
+    });
+
+    expect(await screen.findByText("Step 4 of 6: Folders")).toBeTruthy();
+    expect(screen.getByText("Inbox")).toBeTruthy();
+    expect(screen.getByText("Archive")).toBeTruthy();
+    expect(mocks.checkAddress).not.toHaveBeenCalled();
+    expect(mocks.saveSetupProgress).not.toHaveBeenCalled();
+  });
+
+  it("saves progress on each step with the password outside the draft", async () => {
+    mocks.checkAddress.mockResolvedValue(CHECK);
+    mocks.setupTest.mockResolvedValue(TEST);
+    renderWizard();
+
+    fireEvent.change(screen.getByLabelText("Email address"), {
+      target: { value: "maria@chenfamily.example" },
+    });
+    await screen.findByText("Fastmail found");
+    await waitFor(() => expect(nextButton()).toBeEnabled());
+    fireEvent.click(nextButton());
+
+    await screen.findByText("Step 2 of 6: Sign in");
+    await waitFor(() => expect(mocks.saveSetupProgress).toHaveBeenCalledTimes(1));
+    const [fileArg, firstBody] = mocks.saveSetupProgress.mock.calls[0];
+    expect(fileArg).toEqual(FILE);
+    expect(firstBody.current_step).toBe("signin");
+    expect(firstBody.step_data).toMatchObject({
+      address: "maria@chenfamily.example",
+      provider: "fastmail",
+      signin: "app_password",
+    });
+    expect(firstBody.step_data).not.toHaveProperty("password");
+    expect(firstBody).not.toHaveProperty("password");
+
+    fireEvent.change(screen.getByLabelText("App password"), {
+      target: { value: "app-pass" },
+    });
+    await waitFor(() => expect(nextButton()).toBeEnabled());
+    fireEvent.click(nextButton());
+
+    await screen.findByText("Step 3 of 6: Test");
+    await waitFor(() => expect(mocks.saveSetupProgress).toHaveBeenCalledTimes(2));
+    const secondBody = mocks.saveSetupProgress.mock.calls[1][1];
+    expect(secondBody.current_step).toBe("test");
+    expect(secondBody.step_data).not.toHaveProperty("password");
+    expect(secondBody.password).toBe("app-pass");
+  });
+
+  it("stays on the step and says when progress could not be saved", async () => {
+    mocks.checkAddress.mockResolvedValue(CHECK);
+    mocks.saveSetupProgress.mockRejectedValue(
+      Object.assign(new Error("Setup progress is too large to save."), {
+        status: 400,
+      }),
+    );
+    renderWizard();
+
+    fireEvent.change(screen.getByLabelText("Email address"), {
+      target: { value: "maria@chenfamily.example" },
+    });
+    await screen.findByText("Fastmail found");
+    await waitFor(() => expect(nextButton()).toBeEnabled());
+    fireEvent.click(nextButton());
+
+    expect(
+      await screen.findByText("Setup progress is too large to save."),
+    ).toBeTruthy();
+    expect(screen.getByText("Step 1 of 6: Email address")).toBeTruthy();
   });
 });

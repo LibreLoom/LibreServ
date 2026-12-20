@@ -59,6 +59,24 @@ export function checkAddress(file, address) {
 }
 
 /**
+ * The setup wizard's saved step and non-secret draft.
+ * @param {MailbakFile} file
+ */
+export function getSetupProgress(file) {
+  return getJson(url("/setup/progress", file));
+}
+
+/**
+ * Save the setup wizard's step and draft. A typed password travels beside
+ * the draft so Luna stores it in the credential store, never the file.
+ * @param {MailbakFile} file
+ * @param {{ current_step: string, step_data: Record<string, any>, password?: string }} body
+ */
+export function saveSetupProgress(file, body) {
+  return putJson(url("/setup/progress", file), body || {});
+}
+
+/**
  * Try the server and sign-in without saving anything.
  * @param {MailbakFile} file
  * @param {Record<string, any>} draft

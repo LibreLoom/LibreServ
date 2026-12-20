@@ -6,6 +6,8 @@
 // cases.js because they answer file bytes, so they need no gap here.
 const MAILBAK_ROUTES = [
   "GET /api/v1/mailbak/status",
+  "GET /api/v1/mailbak/setup/progress",
+  "PUT /api/v1/mailbak/setup/progress",
   "POST /api/v1/mailbak/setup/check-address",
   "POST /api/v1/mailbak/setup/test",
   "POST /api/v1/mailbak/setup/microsoft/start",

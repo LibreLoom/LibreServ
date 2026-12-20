@@ -195,6 +195,14 @@ export const CASES = {
   // Email backup. The three byte routes are skipped; everything else is a new route
   // recorded in known-gaps.js until a full luna run writes the fixture.
   "GET /api/v1/mailbak/status": mailbak("status"),
+  "GET /api/v1/mailbak/setup/progress": mailbak("setup/progress"),
+  "PUT /api/v1/mailbak/setup/progress": {
+    ...mailbak("setup/progress"),
+    body: () => ({
+      current_step: "signin",
+      step_data: { address: "maria@chenfamily.example", provider: "fastmail", signin: "app_password" },
+    }),
+  },
   "POST /api/v1/mailbak/setup/check-address": {
     ...mailbak("setup/check-address"),
     body: () => ({ address: "maria@chenfamily.example" }),

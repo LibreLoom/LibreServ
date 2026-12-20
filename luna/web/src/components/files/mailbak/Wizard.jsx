@@ -13,8 +13,8 @@ import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { apiErrorMessage } from "../../../lib/api.js";
-import { setupFinish } from "./api.js";
-import { invalidateAll } from "./queries.js";
+import { saveSetupProgress, setupFinish } from "./api.js";
+import { invalidateAll, setupProgressKey } from "./queries.js";
 import InsetRow from "./InsetRow.jsx";
 import AccountStep from "./steps/AccountStep.jsx";
 import FoldersStep from "./steps/FoldersStep.jsx";
@@ -67,6 +67,25 @@ const INITIAL = {
   trust_fingerprint: undefined,
 };
 
+/**
+ * The step and draft saved in the backup file. A password never comes back
+ * from the file, so a resumed later step relies on Luna's saved credential
+ * and the sign-in step asks for the password again when edited.
+ * @param {{ current_step?: string, step_data?: Record<string, any> } | null} [progress]
+ */
+function progressState(progress) {
+  const index = STEPS.indexOf(progress?.current_step);
+  const data =
+    progress?.step_data && typeof progress.step_data === "object"
+      ? progress.step_data
+      : {};
+  const { password: _password, ...saved } = data;
+  return {
+    index: index >= 0 ? index : 0,
+    draft: { ...INITIAL, ...saved },
+  };
+}
+
 /** The one-line heading above each step. */
 function headingFor(step, signin, testFailed) {
   if (step === "account") return "Which email account?";
@@ -103,13 +122,18 @@ function finishBody(draft) {
  * @param {{
  *   file: { driveId: string, path: string },
  *   canWrite: boolean,
+ *   initialProgress?: { current_step?: string, step_data?: Record<string, any> } | null,
  *   onDone?: () => void,
  * }} props
  */
-export default function Wizard({ file, canWrite, onDone }) {
+export default function Wizard({ file, canWrite, initialProgress, onDone }) {
   const queryClient = useQueryClient();
-  const [stepIndex, setStepIndex] = useState(0);
-  const [draft, setDraft] = useState(INITIAL);
+  const [stepIndex, setStepIndex] = useState(
+    () => progressState(initialProgress).index,
+  );
+  const [draft, setDraft] = useState(
+    () => progressState(initialProgress).draft,
+  );
   const [validByStep, setValidByStep] = useState({});
   const [testFailed, setTestFailed] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -119,7 +143,15 @@ export default function Wizard({ file, canWrite, onDone }) {
   const step = STEPS[stepIndex];
 
   const patch = useCallback((slice) => {
-    setDraft((current) => ({ ...current, ...slice }));
+    setDraft((current) => {
+      const next = { ...current, ...slice };
+      const serverChanged =
+        ("address" in slice && slice.address !== current.address) ||
+        ("provider" in slice && slice.provider !== current.provider) ||
+        ("signin" in slice && slice.signin !== current.signin);
+      if (serverChanged) next.password = "";
+      return next;
+    });
   }, []);
 
   // Each step reports whether Continue may go on. The test step's answer also
@@ -147,14 +179,35 @@ export default function Wizard({ file, canWrite, onDone }) {
     setStepIndex(index);
   };
 
-  const goBack = () => {
+  /** Save the step being moved to, with its non-secret draft. */
+  const saveProgress = async (nextStep) => {
+    const { password, ...stepData } = draft;
+    const body = { current_step: nextStep, step_data: stepData };
+    if (password && draft.signin !== "microsoft") body.password = password;
+    try {
+      const saved = await saveSetupProgress(file, body);
+      if (saved && typeof saved === "object" && typeof saved.current_step === "string") {
+        queryClient.setQueryData(setupProgressKey(file), saved);
+      }
+      return true;
+    } catch (err) {
+      setError(apiErrorMessage(err, "Could not save setup progress."));
+      return false;
+    }
+  };
+
+  const goBack = async () => {
+    if (saving) return;
     // The test is the one step whose Back asks for a fresh sign-in rather than
     // a retry of itself.
-    if (step === "test") {
-      moveTo(STEPS.indexOf("signin"));
-      return;
-    }
-    if (stepIndex > 0) moveTo(stepIndex - 1);
+    const targetIndex =
+      step === "test" ? STEPS.indexOf("signin") : stepIndex - 1;
+    if (targetIndex < 0) return;
+    setSaving(true);
+    setError(null);
+    const saved = await saveProgress(STEPS[targetIndex]);
+    setSaving(false);
+    if (saved) moveTo(targetIndex);
   };
 
   const finish = async () => {
@@ -171,12 +224,18 @@ export default function Wizard({ file, canWrite, onDone }) {
     }
   };
 
-  const goNext = () => {
+  const goNext = async () => {
+    if (saving) return;
     if (step === "start") {
-      finish();
+      await finish();
       return;
     }
-    moveTo(stepIndex + 1);
+    const targetIndex = stepIndex + 1;
+    setSaving(true);
+    setError(null);
+    const saved = await saveProgress(STEPS[targetIndex]);
+    setSaving(false);
+    if (saved) moveTo(targetIndex);
   };
 
   const ctx = {
@@ -355,5 +414,9 @@ function searchNote(draft) {
 Wizard.propTypes = {
   file: PropTypes.shape({ driveId: PropTypes.string, path: PropTypes.string }).isRequired,
   canWrite: PropTypes.bool,
+  initialProgress: PropTypes.shape({
+    current_step: PropTypes.string,
+    step_data: PropTypes.object,
+  }),
   onDone: PropTypes.func,
 };

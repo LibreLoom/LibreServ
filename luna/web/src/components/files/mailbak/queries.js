@@ -119,6 +119,28 @@ export function useStatus(file) {
 }
 
 /**
+ * The cache key the setup wizard's saved progress lives under.
+ * @param {MailbakFile} file
+ */
+export function setupProgressKey(file) {
+  return key(file, "setup-progress");
+}
+
+/**
+ * The setup wizard's saved step and draft. The editor asks while the backup
+ * is still in setup and the person can write it; otherwise it stays idle.
+ * @param {MailbakFile} file
+ * @param {boolean} [enabled]
+ */
+export function useSetupProgress(file, enabled = true) {
+  return useQuery({
+    queryKey: setupProgressKey(file),
+    queryFn: () => api.getSetupProgress(file),
+    enabled,
+  });
+}
+
+/**
  * Every folder on the account, selected or not.
  * @param {MailbakFile} file
  */
