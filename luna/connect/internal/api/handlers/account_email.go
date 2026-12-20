@@ -210,6 +210,11 @@ func maskEmail(email string) string {
 // address confirmed. A step-up token must be opened in the same browser session
 // that asked for it, and then opens backup actions there for StepUpTTL.
 func (h AccountHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
+	// Per-network cap on link attempts, stored like the other public limits.
+	if !allowGuess(h.DB, "email-confirm:"+ClientIP(r), 60, authAttemptWindow) {
+		JSONError(w, http.StatusTooManyRequests, "Too many tries from this network. Wait a few minutes, then try again.")
+		return
+	}
 	var req struct {
 		Token string `json:"token"`
 	}
