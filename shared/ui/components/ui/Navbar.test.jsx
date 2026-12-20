@@ -75,6 +75,50 @@ describe("Navbar mobile FAB vs fullscreen editor", () => {
     expect(fab).toBeInTheDocument();
   });
 
+  it("hides the menu button while an ancestor is inert, even in the headerbar strip", async () => {
+    window.localStorage.setItem(
+      "lunaHamburgerPosition",
+      JSON.stringify({ x: 20, y: 20 }),
+    );
+    const root = document.createElement("div");
+    root.id = "root";
+    document.body.append(root);
+
+    try {
+      render(
+        <MemoryRouter>
+          <Navbar
+            brand="Test"
+            items={[{ to: "/", icon: Home, label: "Home", end: true }]}
+            user={{ username: "admin", role: "admin" }}
+            onLogout={() => {}}
+            storageKey="lunaHamburgerPosition"
+            editorKey="lunaEditor"
+          />
+        </MemoryRouter>,
+        { container: root },
+      );
+
+      expect(await screen.findByLabelText("Toggle menu")).toBeInTheDocument();
+
+      await act(async () => {
+        root.setAttribute("inert", "");
+      });
+      await waitFor(() =>
+        expect(screen.queryByLabelText("Toggle menu")).not.toBeInTheDocument(),
+      );
+
+      await act(async () => {
+        root.removeAttribute("inert");
+      });
+      await waitFor(() =>
+        expect(screen.queryByLabelText("Toggle menu")).toBeInTheDocument(),
+      );
+    } finally {
+      root.remove();
+    }
+  });
+
   it("clamps drags to the headerbar strip while the editor is open", async () => {
     window.localStorage.setItem(
       "lunaHamburgerPosition",
