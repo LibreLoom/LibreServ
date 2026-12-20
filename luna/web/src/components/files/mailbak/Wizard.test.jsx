@@ -91,8 +91,8 @@ describe("Wizard", () => {
   it("fades in as late content instead of snapping on", () => {
     renderWizard();
 
-    const card = screen.getByText("Which email account?").closest("[data-slot='card']");
-    expect(card).toHaveClass("m-late");
+    const clip = screen.getByText("Which email account?").closest("[data-slot='card-clip']");
+    expect(clip).toHaveClass("m-late");
   });
 
   it("starts on the address step and waits for a provider answer", async () => {
