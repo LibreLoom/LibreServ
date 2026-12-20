@@ -128,7 +128,7 @@ export default function Dashboard() {
       title={greetingTitle}
       titleId="dashboard-title"
       padded={false}
-      headerClassName="px-8 mb-10"
+      headerClassName="px-8 mb-8"
       headerCardClassName="group"
       rightContent={<CriticalIssues />}
     >

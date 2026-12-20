@@ -255,7 +255,7 @@ export default function DashboardPage() {
       title={greetingTitle}
       titleId="dashboard-title"
       padded={false}
-      headerClassName="px-8 mb-10"
+      headerClassName="px-8 mb-8"
       headerCardClassName="group"
       leftContent={<TipPill />}
       rightContent={headerPills}
