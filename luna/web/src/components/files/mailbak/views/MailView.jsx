@@ -99,6 +99,7 @@ export default function MailView({ file, canWrite = false, search = "", params =
       onSelect={setSelectedId}
       filters={listFilters}
       onFilters={mergeFilters}
+      slideBleed={isMdUp ? "0px" : "calc(var(--spacing) * 3)"}
     />
   );
 
@@ -145,7 +146,7 @@ export default function MailView({ file, canWrite = false, search = "", params =
               </Button>
               <h3 className="min-w-0 flex-1 truncate font-mono text-base">{activeFolder}</h3>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="-mx-3 min-h-0 flex-1 overflow-y-auto px-3">
               {conversationList}
             </div>
             <ModalCard

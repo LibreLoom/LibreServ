@@ -153,6 +153,7 @@ export default function MailbakShell({
       <SlidePages
         pageKey={settingsShown ? "settings" : view}
         position={settingsShown ? VIEW_ORDER.length : Math.max(0, VIEW_ORDER.indexOf(view))}
+        bleed="calc(var(--spacing) * 3)"
         className="min-h-0 flex-1 grid-rows-[minmax(0,1fr)]"
         pageClassName="flex min-h-0 flex-col"
         innerClassName="flex min-h-0 flex-1 flex-col"

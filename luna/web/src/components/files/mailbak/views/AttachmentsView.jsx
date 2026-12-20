@@ -223,7 +223,7 @@ export default function AttachmentsView({ file, canWrite: _canWrite, initialFrom
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto surface-primary">
+    <div className="-mx-3 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto surface-primary px-3">
       <div className={cn(isMdUp ? "" : "overflow-x-auto")}>
         <FilterChips
           className={cn(isMdUp ? "" : "w-max flex-nowrap")}
@@ -266,6 +266,7 @@ export default function AttachmentsView({ file, canWrite: _canWrite, initialFrom
       <SlidePages
         pageKey={kind}
         position={kindPosition}
+        bleed="calc(var(--spacing) * 3)"
         className="min-h-0"
         innerClassName="flex flex-col gap-3"
       >

@@ -1872,6 +1872,7 @@ export default function PhotosPage() {
       <SlidePages
         pageKey={pageKey}
         position={pagePosition}
+        bleed="calc(var(--spacing) * 8)"
         onPageChange={handlePageChange}
         onSettled={handlePagesSettled}
         className={mapLayout ? "min-h-0 flex-1 grid-rows-[minmax(0,1fr)]" : ""}

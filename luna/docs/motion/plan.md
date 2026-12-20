@@ -216,7 +216,10 @@ mirrors `--m3-easing-collapse`. Keep them in step.
 - `SlidePages`: a multiselector's pages, and only those. It slides the old page
   out and the new one in on the same fast spatial spring and 350ms the control
   uses, so the page and the pill move with one physics; the pages stay fully
-  opaque. A page opened from a sidebar or a list uses a fade, not this slide.
+  opaque. Its `bleed` matches the host's horizontal padding so rounded content
+  travels through the gutter and clips at the host edge, never mid-gutter;
+  slides inside a split pane or clipped scroll column pass `0px`. A page opened
+  from a sidebar or a list uses a fade, not this slide.
 - `m-progress-fill`, `m-progress-bar-1`, `m-progress-bar-2`: determinate and
   indeterminate progress, on the legacy curves because progress is data and
   must not overshoot.
