@@ -168,7 +168,11 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
         id={`day-grid-${group.key}`}
         aria-hidden={isCollapsed}
         inert={isCollapsed}
-        className={`m-fade mt-3 overflow-clip ${isCollapsed ? "opacity-0" : ""}`}
+        // No opacity transition here: it would promote the whole day grid to a
+        // compositor layer whose bounds change every frame of the height
+        // spring, re-rasterizing the photos on each frame. The clip reveals
+        // and hides the grid; contain keeps its layout and paint isolated.
+        className="mt-3 overflow-clip [contain:layout_paint]"
         data-open={isCollapsed ? "false" : "true"}
       >
         <div ref={innerRef} className="min-h-0 overflow-clip">
