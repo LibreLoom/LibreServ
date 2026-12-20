@@ -752,17 +752,11 @@
 
   /* ---------------------------------------------------------------------
      Verified favorite
-     The heart jumps out of its button frame along a four-point path:
-     rest -> medium lift -> large jump -> fully expanded tilt. data-jump
-     plays that path forward (out, holding the final frame with fill both)
-     and retraces the same points in reverse (back) once the backend has
-     answered. A slow backend simply keeps it parked on the last frame.
-     data-phase stays the semantic verification phase (saving, saved, ...)
-     for the heart's fill and the component's state.
-
-     Caller sets --m-favorite-size to the icon's pixel size. Translations
-     scale with it and stay within the action pill around an 18px icon, so
-     the heart keeps its currentColor contrast on the shared pill surface.
+     Layout shell only: FavoriteHeart drives its jump and return with
+     Web Animations sampled from the M3E spatial springs in
+     favoriteFlight.js (the heart's four-point spline, overshoot, hold,
+     velocity squash-and-stretch and landing rebound live there). data-jump
+     records none | out | back for the component and its tests.
      --------------------------------------------------------------------- */
   .m-favorite {
     position: relative;
@@ -782,12 +776,6 @@
   .m-favorite-flight {
     display: inline-flex;
     transform-origin: 50% 55%;
-  }
-  .m-favorite[data-jump="out"] .m-favorite-flight {
-    animation: m3-favorite-jump var(--m3-duration-spatial-slow) linear both;
-  }
-  .m-favorite[data-jump="back"] .m-favorite-flight {
-    animation: m3-favorite-return var(--m3-duration-spatial-slow) linear both;
   }
 
 }
@@ -1021,57 +1009,6 @@
   animation-play-state: paused;
 }
 
-/* Verified favorite: one smooth outbound path (accelerate, cruise, settle)
-   and the same points retraced in reverse on the way home. Offsets pair up
-   (34% <-> 66%, 68% <-> 32%) so the heart comes back along the exact path. */
-@keyframes m3-favorite-jump {
-  0% {
-    transform: translate(0, 0) scale(1) rotate(0deg);
-    animation-timing-function: var(--m3-easing-emphasized-accelerate);
-  }
-  34% {
-    transform: translate(calc(var(--m-favorite-size, 18px) * -0.06),
-        calc(var(--m-favorite-size, 18px) * -0.08))
-      scale(1.36) rotate(3deg);
-    animation-timing-function: linear;
-  }
-  68% {
-    transform: translate(calc(var(--m-favorite-size, 18px) * -0.11),
-        calc(var(--m-favorite-size, 18px) * -0.16))
-      scale(1.7) rotate(8deg);
-    animation-timing-function: var(--m3-easing-standard-decelerate);
-  }
-  100% {
-    transform: translate(calc(var(--m-favorite-size, 18px) * -0.17),
-        calc(var(--m-favorite-size, 18px) * -0.19))
-      scale(2.1) rotate(14deg);
-  }
-}
-
-@keyframes m3-favorite-return {
-  0% {
-    transform: translate(calc(var(--m-favorite-size, 18px) * -0.17),
-        calc(var(--m-favorite-size, 18px) * -0.19))
-      scale(2.1) rotate(14deg);
-    animation-timing-function: var(--m3-easing-emphasized-accelerate);
-  }
-  32% {
-    transform: translate(calc(var(--m-favorite-size, 18px) * -0.11),
-        calc(var(--m-favorite-size, 18px) * -0.16))
-      scale(1.7) rotate(8deg);
-    animation-timing-function: linear;
-  }
-  66% {
-    transform: translate(calc(var(--m-favorite-size, 18px) * -0.06),
-        calc(var(--m-favorite-size, 18px) * -0.08))
-      scale(1.36) rotate(3deg);
-    animation-timing-function: var(--m3-easing-standard-decelerate);
-  }
-  100% {
-    transform: translate(0, 0) scale(1) rotate(0deg);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .m-state,
   .m-state-slow,
@@ -1136,8 +1073,7 @@
   .m-spin,
   .m-toast-ring,
   .m-caret,
-  .m-skeleton,
-  .m-favorite-flight {
+  .m-skeleton {
     animation: none !important;
   }
 
@@ -1229,8 +1165,7 @@ html[data-motion="off"] .m-swap-out-back,
 html[data-motion="off"] .m-spin,
 html[data-motion="off"] .m-toast-ring,
 html[data-motion="off"] .m-caret,
-html[data-motion="off"] .m-skeleton,
-html[data-motion="off"] .m-favorite-flight {
+html[data-motion="off"] .m-skeleton {
   animation: none !important;
 }
 

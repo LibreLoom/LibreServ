@@ -6,8 +6,9 @@ Motion explains a change. It never decorates an arrival. Every animation in the
 Luna web UI comes from the shared vocabulary in
 `shared/ui/motion/motion.css`, except the JS-driven paths that keep their own
 spring or loop beside the code that samples it (the Motion-library surfaces,
-`PhotoLightbox.jsx`'s flight spring and `ThumbRingArc.jsx`'s 1200ms
-loading-ring breath). No Luna component defines a one-off keyframe.
+`PhotoLightbox.jsx`'s flight spring, `favoriteFlight.js`'s sampled jump
+spring and `ThumbRingArc.jsx`'s 1200ms loading-ring breath). No Luna component
+defines a one-off keyframe.
 
 The goal is **Material 3 Expressive**, and the recipes follow its two spring
 families instead of the legacy easing set:
@@ -237,23 +238,27 @@ mirrors `--m3-easing-collapse`. Keep them in step.
 - `m-check`: a tick arriving. A palette chip's check uses it while
   `useSmoothResize` runs the chip's check-room width on the fast spatial
   spring, so the chip and its neighbours shift with a live overshoot.
-- `m-favorite`, `m-favorite-*`: the backend-verified favorite heart
-  (`FavoriteHeart` with `useFavoriteVerification`). `data-phase` is `rest`,
+- `m-favorite` (`FavoriteHeart` with `useFavoriteVerification`): the
+  backend-verified favorite heart. `motion.css` holds only the layout shell;
+  `favoriteFlight.js` drives the flight through Web Animations sampled at
+  120fps from real M3E spatial springs in the 650ms slow-spatial window
+  (house damping 0.64 out, 0.58 home, from the Expressive 0.6-0.8 spatial
+  family). Four pose control points (rest, medium lift, large jump, expanded
+  tilt at 1.98x) sit on a Catmull-Rom spline, so the spring overshoots past
+  the hold and, on the way home, past rest into a landing squash before
+  rebounding. Spring velocity also applies a small vertical stretch and
+  horizontal give while the heart moves fast. `data-phase` is `rest`,
   `saving` / `removing` (waiting for the backend), `saved` / `removed`
   (confirmed) or `save-rejected` / `remove-rejected`; `data-jump` is `none`,
-  `out` or `back`. `m3-favorite-jump` carries the heart out of its button
-  frame along four keyframes (rest, medium lift, large jump, expanded tilt
-  at 2.1x) on slow spatial (650ms), accelerating out, cruising, then settling
-  at the far frame. Translations scale with the heart and stay inside the
-  shared action pill, so it keeps its currentColor contrast. `fill: both`
-  parks the heart at the far frame when the jump ends, so a slow backend
-  simply extends the time it stays out. Once the result phase arrives,
-  `FavoriteHeart` waits only for that outbound jump to land, then
-  `data-jump="back"` plays `m3-favorite-return`, the same points retraced in
-  reverse. `FavoriteHeart` keeps the small amount of sequencing JS beside the
-  recipe (animationend plus a 690ms fallback) and skips the jump entirely
-  when motion is instant. The hook takes any `onToggle(next)` returning a
-  Promise and stays pending until it settles.
+  `out` or `back`. The outbound animation fills forward and parks on its last
+  frame when the spring lands, so a slow backend simply extends the hold.
+  Once the result phase arrives, `FavoriteHeart` waits only for the outbound
+  jump to finish, then runs the same spline back with the return spring; a
+  new request mid-return resumes outward from the live return progress instead
+  of snapping to rest. Translations stay inside the shared action pill, so the
+  heart keeps its currentColor contrast. Motion being instant skips the
+  flight entirely. The hook takes any `onToggle(next)` returning a Promise and
+  stays pending until it settles.
 
 ## Presence and list motion
 
