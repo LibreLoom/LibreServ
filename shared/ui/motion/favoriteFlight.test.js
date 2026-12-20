@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   FAVORITE_JUMP_MS,
   FAVORITE_RETURN_MS,
-  favoriteJumpFrames,
+  FAVORITE_SLOW_MS,
+  favoriteHangOffset,
+  favoritePendingTransform,
   favoritePose,
-  favoriteReturnFrames,
   favoriteReturnProgress,
+  favoriteReturnStart,
+  favoriteReturnTransform,
 } from "./favoriteFlight.js";
 
 function parseTransform(transform) {
@@ -34,73 +37,108 @@ describe("favoritePose", () => {
   });
 });
 
-describe("favoriteJumpFrames", () => {
-  it("samples a 650ms spring from rest to the hold at 120fps", () => {
-    const frames = favoriteJumpFrames(18);
-    expect(FAVORITE_JUMP_MS).toBe(650);
-    expect(frames).toHaveLength(79);
-    expect(frames[0].offset).toBe(0);
-    expect(frames.at(-1).offset).toBe(1);
-    expect(frames[0].transform).toBe("translate(0px, 0px) rotate(0deg) scale(1, 1)");
-    expect(frames.at(-1).transform).toBe(
-      "translate(-3.06px, -3.42px) rotate(13deg) scale(1.98, 1.98)",
-    );
-  });
+describe("favoriteHangOffset", () => {
+  it("is zero at launch and fades into a slow non-repeating hover", () => {
+    expect(favoriteHangOffset(0)).toEqual({ x: 0, y: 0, rotate: 0, scale: 0 });
 
-  it("overshoots and settles back onto the hold, with velocity stretch on the way out", () => {
-    const frames = favoriteJumpFrames(18).map((frame) => parseTransform(frame.transform));
+    const samples = [650, 750, 850, 950].map((ms) => favoriteHangOffset(ms));
+    for (const sample of samples) {
+      expect(Math.abs(sample.x) + Math.abs(sample.y)).toBeGreaterThan(0);
+    }
+    // Each moment sits somewhere different on the float/sway/tilt paths.
+    expect(new Set(samples.map((sample) => sample.y.toFixed(4))).size).toBe(samples.length);
+  });
+});
+
+describe("favoritePendingTransform", () => {
+  it("starts at rest and springs out with overshoot and squash-and-stretch", () => {
+    expect(favoritePendingTransform(0, 18)).toBe(
+      "translate(0px, 0px) rotate(0deg) scale(1, 1)",
+    );
+
+    const frames = [];
+    for (let ms = 10; ms <= FAVORITE_SLOW_MS; ms += 10) {
+      frames.push(parseTransform(favoritePendingTransform(ms, 18)));
+    }
     const maxScale = Math.max(...frames.map((frame) => frame.scaleY));
     const maxStretch = Math.max(
       ...frames.map((frame) => Math.abs(frame.scaleY - frame.scaleX)),
     );
+    const highest = Math.min(...frames.map((frame) => frame.y));
+
+    expect(FAVORITE_JUMP_MS).toBe(650);
+    expect(FAVORITE_SLOW_MS).toBe(1000);
     expect(maxScale).toBeGreaterThan(2.02);
     expect(maxScale).toBeLessThan(2.1);
     expect(maxStretch).toBeGreaterThan(0.05);
-    // It settles back down from the overshoot onto the 1.98 hold.
-    expect(frames.at(-1).scaleX).toBe(1.98);
-    expect(frames.at(-1).scaleY).toBe(1.98);
+    // Even the overshoot stays inside the action pill around an 18px heart.
+    expect(highest).toBeGreaterThan(-4.5);
   });
 
-  it("can resume from a live progress instead of snapping to rest", () => {
-    const frames = favoriteJumpFrames(18, 0.5);
-    const first = parseTransform(frames[0].transform);
+  it("keeps moving while it hangs instead of parking at the hold", () => {
+    const at = (ms) => favoritePendingTransform(ms, 18);
+    expect(at(700)).not.toBe(at(800));
+    expect(at(800)).not.toBe(at(900));
+    expect(at(900)).not.toBe(at(1000));
+    expect(at(900)).not.toBe(favoritePendingTransform(650, 18));
+  });
+
+  it("can resume outward from a live progress", () => {
+    const first = parseTransform(favoritePendingTransform(0, 18, 0.5));
     const live = favoritePose(0.5, 18);
-    expect(first.scaleX).toBeCloseTo(live.scale, 3);
     expect(first.scaleY).toBeCloseTo(live.scale, 3);
     expect(first.x).toBeCloseTo(live.x, 2);
-    expect(first.rotate).toBeCloseTo(live.rotate, 2);
-    expect(frames.at(-1).transform).toBe(
-      "translate(-3.06px, -3.42px) rotate(13deg) scale(1.98, 1.98)",
-    );
   });
 });
 
-describe("favoriteReturnFrames", () => {
-  it("starts exactly where the jump holds and returns to rest", () => {
-    const out = favoriteJumpFrames(18);
-    const back = favoriteReturnFrames(18);
-    expect(FAVORITE_RETURN_MS).toBe(650);
-    expect(back[0].transform).toBe(out.at(-1).transform);
-    expect(back.at(-1).transform).toBe("translate(0px, 0px) rotate(0deg) scale(1, 1)");
+describe("favoriteReturnStart and favoriteReturnTransform", () => {
+  it("starts from the exact live pose and velocity without a seam", () => {
+    const elapsed = 420;
+    const pending = parseTransform(favoritePendingTransform(elapsed, 18));
+    const ret = favoriteReturnStart(elapsed, 18);
+    const start = parseTransform(favoriteReturnTransform(ret, 0, 18));
+
+    expect(start.x).toBeCloseTo(pending.x, 2);
+    expect(start.y).toBeCloseTo(pending.y, 2);
+    expect(start.rotate).toBeCloseTo(pending.rotate, 2);
+    expect(start.scaleX).toBeCloseTo(pending.scaleX, 2);
+    expect(start.scaleY).toBeCloseTo(pending.scaleY, 2);
   });
 
-  it("bounces through a landing squash before settling", () => {
-    const frames = favoriteReturnFrames(18).map((frame) => parseTransform(frame.transform));
+  it("reverses a quick result mid-flight and lands in a squash", () => {
+    const ret = favoriteReturnStart(100, 18);
+    const frames = [];
+    for (let ms = 0; ms <= ret.durationMs; ms += 5) {
+      frames.push(parseTransform(favoriteReturnTransform(ret, ms, 18)));
+    }
+    const minScale = Math.min(...frames.map((frame) => frame.scaleY));
+    const end = frames.at(-1);
+
+    expect(ret.durationMs).toBeLessThanOrEqual(FAVORITE_RETURN_MS * 2);
+    expect(minScale).toBeLessThan(0.95);
+    expect(end.x).toBeCloseTo(0, 1);
+    expect(end.y).toBeCloseTo(0, 1);
+    expect(end.scaleX).toBeCloseTo(1, 2);
+  });
+
+  it("returns a timed-out hang home with a visible landing rebound", () => {
+    const ret = favoriteReturnStart(FAVORITE_SLOW_MS, 18);
+    expect(ret.durationMs).toBe(650);
+    const frames = [];
+    for (let ms = 0; ms <= ret.durationMs; ms += 5) {
+      frames.push(parseTransform(favoriteReturnTransform(ret, ms, 18)));
+    }
     const minScale = Math.min(...frames.map((frame) => frame.scaleY));
     expect(minScale).toBeLessThan(0.92);
     expect(minScale).toBeGreaterThan(0.86);
-    const maxStretch = Math.max(
-      ...frames.map((frame) => Math.abs(frame.scaleY - frame.scaleX)),
-    );
-    expect(maxStretch).toBeGreaterThan(0.05);
+    expect(frames.at(-1).scaleY).toBeCloseTo(1, 1);
   });
 
-  it("reports live return progress for interrupted jumps", () => {
-    expect(favoriteReturnProgress(0)).toBeCloseTo(1, 5);
-    expect(favoriteReturnProgress(100)).toBeLessThan(0.5);
-    expect(favoriteReturnProgress(100)).toBeGreaterThan(0);
-    // The spring overshoots past rest into the landing squash.
-    expect(favoriteReturnProgress(200)).toBeLessThan(0);
-    expect(favoriteReturnProgress(FAVORITE_RETURN_MS)).toBeCloseTo(0, 2);
+  it("reports live return progress for interrupted returns", () => {
+    const ret = favoriteReturnStart(FAVORITE_SLOW_MS, 18);
+    expect(favoriteReturnProgress(ret, 0)).toBeCloseTo(1, 5);
+    expect(favoriteReturnProgress(ret, 100)).toBeLessThan(1);
+    expect(favoriteReturnProgress(ret, 100)).toBeGreaterThan(-0.2);
+    expect(favoriteReturnProgress(ret, ret.durationMs)).toBeCloseTo(0, 1);
   });
 });

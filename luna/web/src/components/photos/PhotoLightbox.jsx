@@ -17,6 +17,7 @@ import {
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import FavoriteHeart from "@libreloom/ui/components/ui/FavoriteHeart.jsx";
+import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { ActionTooltipGroup, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import LightboxMedia from "./LightboxMedia.jsx";
 import { fitPhotoSize, fittedPhotoRect, mediaNaturalSize, photoIntrinsicSize } from "./photoFit.js";
@@ -448,6 +449,7 @@ export default function PhotoLightbox({
   const index = Math.max(0, Math.min(resolvedIndex, Math.max(photos.length - 1, 0)));
   const photo = photos[index];
   const [isClosing, setIsClosing] = useState(false);
+  const [favoriteSlow, setFavoriteSlow] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [fromGridKey] = useState(() => (originEl && photo ? photoSelectionKey(photo) : null));
   const [gridFlightActive, setGridFlightActive] = useState(() => Boolean(originEl && photo));
@@ -1989,7 +1991,11 @@ export default function PhotoLightbox({
                       favorited={Boolean(photo.favorited)}
                       phase={favoriteAction.phase}
                       size={18}
+                      onSlowChange={setFavoriteSlow}
                     />
+                    {favoriteSlow ? (
+                      <Spinner size={12} label="Loading" className="m-favorite-spinner" />
+                    ) : null}
                   </Button>
                 </Tooltip>
               )}

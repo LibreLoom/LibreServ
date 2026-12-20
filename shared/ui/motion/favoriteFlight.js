@@ -1,21 +1,38 @@
-import { M3_SPRING_TIME, SPRING_SAMPLE_FPS, springStateAt } from "./index.js";
+import {
+  M3_SPRING_TIME,
+  springDurationMs,
+  springStateAt,
+} from "./index.js";
 
 /**
- * M3 Expressive flight path for FavoriteHeart.
+ * M3 Expressive flight model for FavoriteHeart.
  *
- * Four pose control points (rest, medium lift, large jump, expanded tilt) are
- * joined by a uniform Catmull-Rom spline and driven by real underdamped
- * spatial springs rather than linear keyframe segments. The outbound spring
- * overshoots the hold and settles onto it; the return spring runs the same
- * spline backwards with its own overshoot, landing in a squash below rest
- * before rebounding. Velocity adds a little vertical stretch (and horizontal
- * give) while the heart is moving fast.
+ * The heart jumps out through four pose control points joined by a uniform
+ * Catmull-Rom spline, driven by underdamped spatial springs rather than
+ * linear keyframe segments. On the way out the jump spring overshoots the
+ * hold and settles onto it; meanwhile a slow, almost imperceptible hover
+ * (vertical float, tilt sway, tiny scale breath, all with different periods)
+ * fades in so the heart keeps hanging in motion instead of parking still.
+ * Vertical speed adds a little squash-and-stretch.
  *
- * These are house-tuned M3E spatial springs: they keep the slow-spatial
- * 650ms settle window but drop Material's stock 0.8 damping to 0.64 on the
- * way out and 0.58 on the way home, so the favorite gesture visibly bounces.
+ * The return starts from whatever the heart is doing at that instant: it
+ * carries the jump spring's current progress and velocity into the return
+ * spring, fades the hover out, and lets the return spring overshoot past
+ * rest into a landing squash before rebounding. That makes a quick result
+ * reverse mid-flight without a seam, and a slow one return from the hang.
+ *
+ * The springs are house-tuned M3E spatial springs: they keep Material's
+ * 650ms slow-spatial settle window but use Expressive-family damping
+ * (0.64 out, 0.58 home) instead of stock 0.8, so the bounce reads.
  *
  * @typedef {{ dampingRatio: number, stiffness: number, settleMs: number }} FavoriteSpring
+ * @typedef {{ x: number, y: number, rotate: number, scale: number }} FavoritePose
+ * @typedef {{
+ *   progress: number,
+ *   velocity: number,
+ *   hover: { x: number, y: number, rotate: number, scale: number },
+ *   durationMs: number,
+ * }} FavoriteReturnState
  */
 
 /** @type {FavoriteSpring} */
@@ -34,17 +51,27 @@ export const FAVORITE_RETURN_SPRING = {
 
 export const FAVORITE_JUMP_MS = FAVORITE_JUMP_SPRING.settleMs;
 export const FAVORITE_RETURN_MS = FAVORITE_RETURN_SPRING.settleMs;
+/**
+ * How long a request may stay pending before the heart gives up the hang,
+ * returns to its seat and leaves a spinner there (about one slow-spatial
+ * beat of hanging after the jump settles).
+ */
+export const FAVORITE_SLOW_MS = 1000;
 
-/** Share of speed turned into vertical stretch; capped at 6.5%. */
-const STRETCH_GAIN = 0.008;
+/** Share of downward/upward speed turned into vertical stretch; capped at 6.5%. */
+const STRETCH_GAIN = 0.0011;
 const STRETCH_MAX = 0.065;
-/** Horizontal gives way while the heart stretches upward. */
+/** Horizontal gives way while the heart stretches along its axis. */
 const STRETCH_SIDE = 0.65;
+/** The hang fades in as the jump spring slows; all periods are prime-ish. */
+const HANG_FADE_START_MS = 180;
+const HANG_FADE_END_MS = 860;
+const TAU = Math.PI * 2;
 
 /**
  * Pose control points at path progress 0, 1/3, 2/3 and 1. X and Y are in
  * heart-size units so the path scales with the icon; scale and rotate are
- * absolute. The peak stays inside the action pill around an 18px heart.
+ * absolute. The peak keeps the currentColor heart inside the action pill.
  */
 const CONTROL_POSES = [
   { x: 0, y: 0, scale: 1, rotate: 0 },
@@ -54,10 +81,9 @@ const CONTROL_POSES = [
 ];
 
 /**
- * Uniform Catmull-Rom interpolation. The endpoints get a reflected phantom
- * point instead of a duplicated one, so progress beyond [0, 1] genuinely
- * extends the path (the spring's overshoot and landing squash) rather than
- * flattening against an eased endpoint.
+ * Uniform Catmull-Rom interpolation. Endpoints use a reflected phantom point
+ * instead of a duplicate, so progress beyond [0, 1] extends the path for the
+ * spring's overshoot and landing squash instead of flattening at the ends.
  *
  * @param {number} p0
  * @param {number} p1
@@ -98,12 +124,13 @@ function pathValue(prop, progress) {
 }
 
 /**
- * The heart's untransformed pose at a path progress. Progress in [0, 1] is
- * the four-point jump; values slightly above 1 extend the expanded hold and
- * values below 0 continue into the landings squash.
+ * The heart's base pose at a path progress. Values in [0, 1] are the jump;
+ * values above 1 extend the expanded hold and values below 0 continue into
+ * the landing squash.
  *
  * @param {number} progress
  * @param {number} [size]
+ * @returns {FavoritePose}
  */
 export function favoritePose(progress, size = 18) {
   return {
@@ -114,6 +141,67 @@ export function favoritePose(progress, size = 18) {
   };
 }
 
+/** @param {number} value */
+function clamp01(value) {
+  return Math.max(0, Math.min(1, value));
+}
+
+/** @param {number} value @param {number} edge0 @param {number} edge1 */
+function smoothstep(edge0, edge1, value) {
+  const x = clamp01((value - edge0) / (edge1 - edge0));
+  return x * x * (3 - 2 * x);
+}
+
+/** @param {number} value @param {number} min @param {number} max */
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+/**
+ * Slow hover offset around the expanded hold. It fades in while the jump
+ * spring settles and uses distinct periods for float, sway, tilt and scale
+ * so the hanging motion never visibly repeats or parks. X/Y are pixels,
+ * rotate is degrees, scale is a relative multiplier delta.
+ *
+ * @param {number} elapsedMs
+ * @param {number} [size]
+ */
+export function favoriteHangOffset(elapsedMs, size = 18) {
+  const t = Math.max(0, elapsedMs) / 1000;
+  const life = smoothstep(HANG_FADE_START_MS, HANG_FADE_END_MS, elapsedMs);
+  return {
+    x: life * size * 0.018 * Math.sin((TAU * t) / 2.7 + 0.4),
+    y: life * size * 0.055 * Math.sin((TAU * t) / 1.7),
+    rotate: life * 1.1 * Math.sin((TAU * t) / 2.2 + 1.1),
+    scale: life * 0.016 * Math.sin((TAU * t) / 1.9 + 2.3),
+  };
+}
+
+/**
+ * Pose at a moment of the pending hang. `startProgress` lets a new pending
+ * request continue from where an interrupted return currently sits.
+ *
+ * @param {number} elapsedMs
+ * @param {number} size
+ * @param {number} startProgress
+ * @returns {FavoritePose}
+ */
+function pendingPoseAt(elapsedMs, size, startProgress) {
+  const state = springStateAt(
+    FAVORITE_JUMP_SPRING,
+    { from: startProgress, to: 1 },
+    Math.max(0, elapsedMs) / 1000,
+  );
+  const pose = favoritePose(state.value, size);
+  const hover = favoriteHangOffset(elapsedMs, size);
+  return {
+    x: pose.x + hover.x,
+    y: pose.y + hover.y,
+    rotate: pose.rotate + hover.rotate,
+    scale: pose.scale * (1 + hover.scale),
+  };
+}
+
 /** @param {number} value @param {number} digits */
 function round(value, digits) {
   const factor = 10 ** digits;
@@ -121,9 +209,9 @@ function round(value, digits) {
   return Object.is(rounded, -0) ? 0 : rounded;
 }
 
-/** @param {ReturnType<typeof favoritePose>} pose @param {number} velocity */
-function toTransform(pose, velocity) {
-  const stretch = Math.min(STRETCH_MAX, Math.abs(velocity) * STRETCH_GAIN);
+/** @param {FavoritePose} pose @param {number} verticalSpeed px/s */
+function toTransform(pose, verticalSpeed) {
+  const stretch = Math.min(STRETCH_MAX, Math.abs(verticalSpeed) * STRETCH_GAIN);
   const scaleX = pose.scale * (1 - stretch * STRETCH_SIDE);
   const scaleY = pose.scale * (1 + stretch);
   return `translate(${round(pose.x, 3)}px, ${round(pose.y, 3)}px) `
@@ -131,60 +219,98 @@ function toTransform(pose, velocity) {
     + `scale(${round(scaleX, 4)}, ${round(scaleY, 4)})`;
 }
 
-/**
- * Sample a spring between two path progresses into WAAPI keyframes.
- *
- * @param {number} size
- * @param {FavoriteSpring} spring
- * @param {number} from
- * @param {number} to
- */
-function sampleFrames(size, spring, from, to) {
-  const steps = Math.max(1, Math.round((spring.settleMs * SPRING_SAMPLE_FPS) / 1000));
-  /** @type {{ offset: number, transform: string }[]} */
-  const frames = [];
-  for (let i = 0; i <= steps; i += 1) {
-    const offset = i / steps;
-    let progress = i === 0 ? from : to;
-    let velocity = 0;
-    if (i > 0 && i < steps) {
-      const state = springStateAt(spring, { from, to }, (spring.settleMs * offset) / 1000);
-      progress = state.value;
-      velocity = state.velocity;
-    }
-    frames.push({ offset, transform: toTransform(favoritePose(progress, size), velocity) });
-  }
-  return frames;
+/** @param {(elapsedMs: number) => FavoritePose} poseAt @param {number} elapsedMs */
+function verticalSpeedAt(poseAt, elapsedMs) {
+  const dt = 4;
+  const t0 = Math.max(0, elapsedMs - dt);
+  const t1 = elapsedMs + dt;
+  const before = poseAt(t0);
+  const after = poseAt(t1);
+  return (after.y - before.y) / ((t1 - t0) / 1000);
 }
 
 /**
- * Keyframes for the outward jump. `startProgress` lets an interrupted return
- * continue outward from its current pose instead of snapping to rest.
+ * Transform for the pending heart at `elapsedMs` since the launch began.
  *
+ * @param {number} elapsedMs
  * @param {number} [size]
  * @param {number} [startProgress]
  */
-export function favoriteJumpFrames(size = 18, startProgress = 0) {
-  return sampleFrames(size, FAVORITE_JUMP_SPRING, startProgress, 1);
+export function favoritePendingTransform(elapsedMs, size = 18, startProgress = 0) {
+  const poseAt = (t) => pendingPoseAt(t, size, startProgress);
+  const speed = elapsedMs > 0 ? verticalSpeedAt(poseAt, elapsedMs) : 0;
+  return toTransform(poseAt(elapsedMs), speed);
 }
 
 /**
- * Keyframes for the return: the same spline from the expanded hold back to
- * rest, with its own spring under- and overshoot.
- *
- * @param {number} [size]
- */
-export function favoriteReturnFrames(size = 18) {
-  return sampleFrames(size, FAVORITE_RETURN_SPRING, 1, 0);
-}
-
-/**
- * Path progress of the return animation at `elapsedMs`, for resuming a jump
- * when a new request starts while the heart is still on its way back.
+ * Capture the live jump state so the return can start without a seam. The
+ * return spring keeps the current progress and velocity; the hover offset
+ * is carried and faded out over the homeward trip.
  *
  * @param {number} elapsedMs
+ * @param {number} [size]
+ * @param {number} [startProgress]
+ * @returns {FavoriteReturnState}
  */
-export function favoriteReturnProgress(elapsedMs) {
-  const seconds = Math.max(0, Math.min(elapsedMs, FAVORITE_RETURN_MS)) / 1000;
-  return springStateAt(FAVORITE_RETURN_SPRING, { from: 1, to: 0 }, seconds).value;
+export function favoriteReturnStart(elapsedMs, size = 18, startProgress = 0) {
+  const seconds = Math.max(0, elapsedMs) / 1000;
+  const state = springStateAt(FAVORITE_JUMP_SPRING, { from: startProgress, to: 1 }, seconds);
+  const hover = favoriteHangOffset(elapsedMs, size);
+  return {
+    progress: state.value,
+    velocity: state.velocity,
+    hover,
+    durationMs: springDurationMs(
+      FAVORITE_RETURN_SPRING,
+      { progress: { from: state.value, to: 0, velocity: state.velocity } },
+      { baseMs: FAVORITE_RETURN_MS, maxMs: FAVORITE_RETURN_MS * 2 },
+    ),
+  };
+}
+
+/** @param {FavoriteReturnState} ret @param {number} elapsedMs @param {number} size */
+function returnPoseAt(ret, elapsedMs, size) {
+  const t = Math.max(0, elapsedMs) / 1000;
+  const state = springStateAt(
+    FAVORITE_RETURN_SPRING,
+    { from: ret.progress, to: 0, velocity: ret.velocity },
+    t,
+  );
+  const pose = favoritePose(state.value, size);
+  const decay = 1 - smoothstep(0, FAVORITE_RETURN_MS * 0.7, elapsedMs);
+  const h = ret.hover;
+  return {
+    x: pose.x + h.x * decay,
+    y: pose.y + h.y * decay,
+    rotate: pose.rotate + h.rotate * decay,
+    scale: pose.scale * (1 + h.scale * decay),
+  };
+}
+
+/**
+ * Transform for the return at `elapsedMs` after `favoriteReturnStart`.
+ *
+ * @param {FavoriteReturnState} ret
+ * @param {number} elapsedMs
+ * @param {number} [size]
+ */
+export function favoriteReturnTransform(ret, elapsedMs, size = 18) {
+  const poseAt = (t) => returnPoseAt(ret, t, size);
+  return toTransform(poseAt(elapsedMs), verticalSpeedAt(poseAt, elapsedMs));
+}
+
+/**
+ * Live path progress along the return, for resuming outward smoothly when a
+ * new request starts before the heart has landed.
+ *
+ * @param {FavoriteReturnState} ret
+ * @param {number} elapsedMs
+ */
+export function favoriteReturnProgress(ret, elapsedMs) {
+  const t = Math.max(0, Math.min(elapsedMs, ret.durationMs)) / 1000;
+  return springStateAt(
+    FAVORITE_RETURN_SPRING,
+    { from: ret.progress, to: 0, velocity: ret.velocity },
+    t,
+  ).value;
 }

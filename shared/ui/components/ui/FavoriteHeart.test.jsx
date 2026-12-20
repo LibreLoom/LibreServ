@@ -2,49 +2,49 @@ import { act, render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import FavoriteHeart, { FAVORITE_HEART_PHASES } from "./FavoriteHeart.jsx";
 import {
-  FAVORITE_JUMP_MS,
-  FAVORITE_RETURN_MS,
-  favoriteJumpFrames,
-  favoriteReturnFrames,
+  FAVORITE_SLOW_MS,
+  favoritePendingTransform,
   favoriteReturnProgress,
+  favoriteReturnStart,
 } from "../../motion/favoriteFlight.js";
 
 function heartOf(container) {
   return container.querySelector('[data-slot="favorite-heart"]');
 }
 
-function mockAnimate() {
-  const hadAnimate = Object.prototype.hasOwnProperty.call(Element.prototype, "animate");
-  const original = Element.prototype.animate;
-  /** @type {any[]} */
-  const played = [];
-  Element.prototype.animate = /** @type {any} */ (function animate(frames, options) {
-    const anim = {
-      frames,
-      options,
-      currentTime: 0,
-      playState: "running",
-      onfinish: null,
-      oncancel: null,
-      cancel: vi.fn(() => {
-        if (anim.playState === "idle") return;
-        anim.playState = "idle";
-        anim.oncancel?.();
-      }),
-      finish() {
-        if (anim.playState !== "running") return;
-        anim.playState = "finished";
-        anim.onfinish?.();
-      },
-    };
-    played.push(anim);
-    return anim;
-  });
+function flightOf(container) {
+  return container.querySelector(".m-favorite-flight");
+}
+
+function mockClock() {
+  let now = 0;
+  let nextId = 0;
+  const frames = new Map();
+  vi.stubGlobal("requestAnimationFrame", vi.fn((cb) => {
+    nextId += 1;
+    frames.set(nextId, cb);
+    return nextId;
+  }));
+  vi.stubGlobal("cancelAnimationFrame", vi.fn((handle) => {
+    frames.delete(handle);
+  }));
+  const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
   return {
-    played,
+    get now() {
+      return now;
+    },
+    /** Run `count` animation frames, each advancing the clock by `stepMs`. */
+    advance(count, stepMs = 10) {
+      for (let i = 0; i < count; i += 1) {
+        now += stepMs;
+        const due = [...frames.entries()];
+        frames.clear();
+        for (const [, cb] of due) cb(now);
+      }
+    },
     restore() {
-      if (hadAnimate) Element.prototype.animate = original;
-      else delete Element.prototype.animate;
+      nowSpy.mockRestore();
+      vi.unstubAllGlobals();
     },
   };
 }
@@ -58,9 +58,11 @@ describe("FavoriteHeart", () => {
     expect(heart).toHaveAttribute("data-phase", "rest");
     expect(heart).toHaveAttribute("data-filled", "true");
     expect(heart).toHaveAttribute("data-jump", "none");
+    expect(heart).toHaveAttribute("data-loading", "false");
     expect(heart).toHaveAttribute("aria-hidden", "true");
     expect(heart.querySelectorAll(".m-favorite-flight")).toHaveLength(1);
-    expect(heart.querySelectorAll("svg")).toHaveLength(1);
+    expect(heart.querySelectorAll("svg")).toHaveLength(2);
+    expect(heart.querySelector(".m-favorite-fill")).not.toBeNull();
   });
 
   it("shows an unfilled rest heart when no favorite is confirmed", () => {
@@ -72,14 +74,12 @@ describe("FavoriteHeart", () => {
     const view = render(<FavoriteHeart favorited={false} phase="saving" />);
     expect(heartOf(view.container)).toHaveAttribute("data-phase", "saving");
     expect(heartOf(view.container)).toHaveAttribute("data-filled", "true");
-    expect(heartOf(view.container)).toHaveAttribute("data-jump", "out");
   });
 
   it("empties optimistically while an unfavorite is still checking", () => {
     const view = render(<FavoriteHeart favorited phase="removing" />);
     expect(heartOf(view.container)).toHaveAttribute("data-phase", "removing");
     expect(heartOf(view.container)).toHaveAttribute("data-filled", "false");
-    expect(heartOf(view.container)).toHaveAttribute("data-jump", "out");
   });
 
   it("keeps the confirmed value for rejection phases", () => {
@@ -100,114 +100,215 @@ describe("FavoriteHeart", () => {
 });
 
 describe("FavoriteHeart M3E flight", () => {
-  it("waits for the spring jump to land before returning when the backend answered early", () => {
-    const mock = mockAnimate();
+  it("hangs in continuous motion while pending, then reverses from the live pose", () => {
+    const clock = mockClock();
     try {
       const view = render(<FavoriteHeart favorited={false} phase="saving" />);
       const heart = heartOf(view.container);
+      const flight = flightOf(view.container);
 
       expect(heart).toHaveAttribute("data-jump", "out");
-      expect(mock.played).toHaveLength(1);
-      expect(mock.played[0].options).toMatchObject({
-        duration: FAVORITE_JUMP_MS,
-        easing: "linear",
-        fill: "both",
-      });
-      expect(mock.played[0].frames).toEqual(favoriteJumpFrames(18));
+      expect(flight.style.transform).toBe("translate(0px, 0px) rotate(0deg) scale(1, 1)");
 
-      // The backend confirmed before the outward spring landed.
+      act(() => clock.advance(90)); // 900ms: spring has settled into the hang
+      const hangA = flight.style.transform;
+      expect(heart).toHaveAttribute("data-jump", "out");
+      expect(heart).toHaveAttribute("data-loading", "false");
+
+      act(() => clock.advance(5)); // 950ms: still hanging, still moving
+      const hangB = flight.style.transform;
+      expect(hangB).not.toBe(hangA);
+      expect(hangB).not.toBe("translate(0px, 0px) rotate(0deg) scale(1, 1)");
+
+      // The backend answers before the slow timeout: reverse immediately.
       view.rerender(<FavoriteHeart favorited phase="saved" />);
       expect(heart).toHaveAttribute("data-phase", "saved");
-      expect(heart).toHaveAttribute("data-jump", "out");
-      expect(mock.played).toHaveLength(1);
-
-      act(() => mock.played[0].finish());
       expect(heart).toHaveAttribute("data-jump", "back");
-      expect(mock.played).toHaveLength(2);
-      expect(mock.played[1].options).toMatchObject({
-        duration: FAVORITE_RETURN_MS,
-        easing: "linear",
-        fill: "both",
-      });
-      expect(mock.played[1].frames).toEqual(favoriteReturnFrames(18));
-      expect(mock.played[0].cancel).toHaveBeenCalled();
 
-      act(() => mock.played[1].finish());
+      act(() => clock.advance(70));
       expect(heart).toHaveAttribute("data-jump", "none");
-      expect(mock.played[1].cancel).toHaveBeenCalled();
+      expect(heart).toHaveAttribute("data-loading", "false");
+      expect(flight.style.transform).toBe("");
     } finally {
-      mock.restore();
+      clock.restore();
     }
   });
 
-  it("holds at the expanded frame while the backend is slow, then takes the path back", () => {
-    const mock = mockAnimate();
+  it("returns to its spot on a slow request and asks for the spinner beside it", () => {
+    const clock = mockClock();
+    const onSlowChange = vi.fn();
+    try {
+      const view = render(
+        <FavoriteHeart favorited={false} phase="saving" onSlowChange={onSlowChange} />,
+      );
+      const heart = heartOf(view.container);
+      const flight = flightOf(view.container);
+      onSlowChange.mockClear();
+
+      act(() => clock.advance(100)); // 1000ms: slow threshold starts the return
+      expect(heart).toHaveAttribute("data-jump", "back");
+      expect(heart).toHaveAttribute("data-loading", "false");
+      expect(onSlowChange).not.toHaveBeenCalledWith(true);
+
+      act(() => clock.advance(65)); // return lands ~1650ms
+      expect(heart).toHaveAttribute("data-jump", "none");
+      expect(heart).toHaveAttribute("data-loading", "true");
+      expect(flight.style.transform).toBe("");
+      expect(onSlowChange).toHaveBeenLastCalledWith(true);
+
+      // It stays beside the resting heart until the backend answers.
+      act(() => clock.advance(10));
+      expect(heart).toHaveAttribute("data-loading", "true");
+
+      view.rerender(
+        <FavoriteHeart favorited phase="saved" onSlowChange={onSlowChange} />,
+      );
+      expect(heart).toHaveAttribute("data-phase", "saved");
+      expect(heart).toHaveAttribute("data-loading", "false");
+      expect(heart).toHaveAttribute("data-jump", "none");
+      expect(onSlowChange).toHaveBeenLastCalledWith(false);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("does not flash the spinner when the answer arrives during the timeout return", () => {
+    const clock = mockClock();
+    const onSlowChange = vi.fn();
+    try {
+      const view = render(
+        <FavoriteHeart favorited={false} phase="saving" onSlowChange={onSlowChange} />,
+      );
+      const heart = heartOf(view.container);
+      onSlowChange.mockClear();
+
+      act(() => clock.advance(100)); // 1000ms: timeout return begins
+      expect(heart).toHaveAttribute("data-jump", "back");
+
+      act(() => clock.advance(20)); // 1200ms: still returning
+      view.rerender(<FavoriteHeart favorited phase="saved" onSlowChange={onSlowChange} />);
+      expect(heart).toHaveAttribute("data-phase", "saved");
+
+      act(() => clock.advance(50));
+      expect(heart).toHaveAttribute("data-jump", "none");
+      expect(heart).toHaveAttribute("data-loading", "false");
+      expect(onSlowChange).not.toHaveBeenCalledWith(true);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("resumes outward from the live return pose when a retry interrupts it", () => {
+    const clock = mockClock();
     try {
       const view = render(<FavoriteHeart favorited={false} phase="saving" />);
       const heart = heartOf(view.container);
-      expect(mock.played).toHaveLength(1);
+      const flight = flightOf(view.container);
 
-      act(() => mock.played[0].finish());
-      // The spring landed, but there is no result yet: stay parked at the hold frame.
-      expect(heart).toHaveAttribute("data-jump", "out");
-      expect(mock.played).toHaveLength(1);
-
+      act(() => clock.advance(30)); // 300ms
       view.rerender(<FavoriteHeart favorited phase="saved" />);
       expect(heart).toHaveAttribute("data-jump", "back");
-      expect(mock.played).toHaveLength(2);
+
+      act(() => clock.advance(5)); // 50ms into the return
+      view.rerender(<FavoriteHeart favorited={false} phase="save-rejected" />);
+      expect(heart).toHaveAttribute("data-jump", "back");
+
+      const expectedProgress = favoriteReturnProgress(favoriteReturnStart(300, 18), 50);
+      view.rerender(<FavoriteHeart favorited={false} phase="saving" />);
+      expect(heart).toHaveAttribute("data-jump", "out");
+      expect(flight.style.transform).toBe(favoritePendingTransform(0, 18, expectedProgress));
     } finally {
-      mock.restore();
+      clock.restore();
     }
   });
 
-  it("continues outward from the live pose when a new request interrupts the return", () => {
-    const mock = mockAnimate();
+  it("leaves an unfavorite in place to fade and still arms the slow spinner", () => {
+    vi.useFakeTimers();
     try {
-      const view = render(<FavoriteHeart favorited={false} phase="saving" />);
+      const onSlowChange = vi.fn();
+      const view = render(
+        <FavoriteHeart favorited phase="removing" onSlowChange={onSlowChange} />,
+      );
       const heart = heartOf(view.container);
-      act(() => mock.played[0].finish());
+      const flight = flightOf(view.container);
+      onSlowChange.mockClear();
 
-      view.rerender(<FavoriteHeart favorited phase="saved" />);
-      expect(heart).toHaveAttribute("data-jump", "back");
-      mock.played[1].currentTime = 100;
-      const progress = favoriteReturnProgress(100);
+      expect(heart).toHaveAttribute("data-filled", "false");
+      expect(heart).toHaveAttribute("data-jump", "none");
+      expect(flight.style.transform).toBe("");
 
-      view.rerender(<FavoriteHeart favorited phase="removing" />);
-      expect(heart).toHaveAttribute("data-jump", "out");
-      expect(mock.played).toHaveLength(3);
-      expect(mock.played[1].cancel).toHaveBeenCalled();
-      expect(mock.played[2].frames).toEqual(favoriteJumpFrames(18, progress));
+      act(() => vi.advanceTimersByTime(FAVORITE_SLOW_MS - 1));
+      expect(heart).toHaveAttribute("data-loading", "false");
+      expect(onSlowChange).not.toHaveBeenCalledWith(true);
+
+      act(() => vi.advanceTimersByTime(1));
+      expect(heart).toHaveAttribute("data-loading", "true");
+      expect(onSlowChange).toHaveBeenLastCalledWith(true);
+      // Still no flight: the heart never left its spot.
+      expect(heart).toHaveAttribute("data-jump", "none");
+      expect(flight.style.transform).toBe("");
+
+      view.rerender(
+        <FavoriteHeart favorited={false} phase="removed" onSlowChange={onSlowChange} />,
+      );
+      expect(heart).toHaveAttribute("data-filled", "false");
+      expect(heart).toHaveAttribute("data-loading", "false");
+      expect(onSlowChange).toHaveBeenLastCalledWith(false);
+      expect(flight.style.transform).toBe("");
     } finally {
-      mock.restore();
+      vi.useRealTimers();
     }
   });
 
-  it("skips the flight when motion is turned off", () => {
-    const mock = mockAnimate();
+  it("skips the flight when motion is off but still arms the slow spinner", () => {
+    vi.useFakeTimers();
     document.documentElement.dataset.motion = "off";
     try {
-      const view = render(<FavoriteHeart favorited={false} phase="saving" />);
+      const onSlowChange = vi.fn();
+      const view = render(
+        <FavoriteHeart favorited={false} phase="saving" onSlowChange={onSlowChange} />,
+      );
       const heart = heartOf(view.container);
+      const flight = flightOf(view.container);
+      onSlowChange.mockClear();
+
       expect(heart).toHaveAttribute("data-jump", "none");
-      expect(mock.played).toHaveLength(0);
+      expect(heart).toHaveAttribute("data-loading", "false");
+      expect(flight.style.transform).toBe("");
+
+      act(() => vi.advanceTimersByTime(FAVORITE_SLOW_MS - 1));
+      expect(heart).toHaveAttribute("data-loading", "false");
+      act(() => vi.advanceTimersByTime(1));
+      expect(heart).toHaveAttribute("data-loading", "true");
+      expect(onSlowChange).toHaveBeenLastCalledWith(true);
+
+      view.rerender(
+        <FavoriteHeart favorited phase="saved" onSlowChange={onSlowChange} />,
+      );
+      expect(heart).toHaveAttribute("data-loading", "false");
+      expect(onSlowChange).toHaveBeenLastCalledWith(false);
     } finally {
       delete document.documentElement.dataset.motion;
-      mock.restore();
+      vi.useRealTimers();
     }
   });
 
   it("starts still again when the subject returns to rest", () => {
-    const mock = mockAnimate();
+    const clock = mockClock();
     try {
       const view = render(<FavoriteHeart favorited={false} phase="saving" />);
       const heart = heartOf(view.container);
-      expect(heart).toHaveAttribute("data-jump", "out");
+      const flight = flightOf(view.container);
+
+      act(() => clock.advance(20));
+      expect(flight.style.transform).not.toBe("");
 
       view.rerender(<FavoriteHeart favorited={false} phase="rest" />);
       expect(heart).toHaveAttribute("data-jump", "none");
-      expect(mock.played[0].cancel).toHaveBeenCalled();
+      expect(heart).toHaveAttribute("data-loading", "false");
+      expect(flight.style.transform).toBe("");
     } finally {
-      mock.restore();
+      clock.restore();
     }
   });
 });

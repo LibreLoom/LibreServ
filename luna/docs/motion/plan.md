@@ -6,9 +6,9 @@ Motion explains a change. It never decorates an arrival. Every animation in the
 Luna web UI comes from the shared vocabulary in
 `shared/ui/motion/motion.css`, except the JS-driven paths that keep their own
 spring or loop beside the code that samples it (the Motion-library surfaces,
-`PhotoLightbox.jsx`'s flight spring, `favoriteFlight.js`'s sampled jump
-spring and `ThumbRingArc.jsx`'s 1200ms loading-ring breath). No Luna component
-defines a one-off keyframe.
+`PhotoLightbox.jsx`'s flight spring, `favoriteFlight.js`'s rAF jump loop and
+`ThumbRingArc.jsx`'s 1200ms loading-ring breath). No Luna component defines a
+one-off keyframe.
 
 The goal is **Material 3 Expressive**, and the recipes follow its two spring
 families instead of the legacy easing set:
@@ -239,26 +239,32 @@ mirrors `--m3-easing-collapse`. Keep them in step.
   `useSmoothResize` runs the chip's check-room width on the fast spatial
   spring, so the chip and its neighbours shift with a live overshoot.
 - `m-favorite` (`FavoriteHeart` with `useFavoriteVerification`): the
-  backend-verified favorite heart. `motion.css` holds only the layout shell;
-  `favoriteFlight.js` drives the flight through Web Animations sampled at
-  120fps from real M3E spatial springs in the 650ms slow-spatial window
-  (house damping 0.64 out, 0.58 home, from the Expressive 0.6-0.8 spatial
-  family). Four pose control points (rest, medium lift, large jump, expanded
-  tilt at 1.98x) sit on a Catmull-Rom spline, so the spring overshoots past
-  the hold and, on the way home, past rest into a landing squash before
-  rebounding. Spring velocity also applies a small vertical stretch and
-  horizontal give while the heart moves fast. `data-phase` is `rest`,
-  `saving` / `removing` (waiting for the backend), `saved` / `removed`
-  (confirmed) or `save-rejected` / `remove-rejected`; `data-jump` is `none`,
-  `out` or `back`. The outbound animation fills forward and parks on its last
-  frame when the spring lands, so a slow backend simply extends the hold.
-  Once the result phase arrives, `FavoriteHeart` waits only for the outbound
-  jump to finish, then runs the same spline back with the return spring; a
-  new request mid-return resumes outward from the live return progress instead
-  of snapping to rest. Translations stay inside the shared action pill, so the
-  heart keeps its currentColor contrast. Motion being instant skips the
-  flight entirely. The hook takes any `onToggle(next)` returning a Promise and
-  stays pending until it settles.
+  backend-verified favorite heart. `motion.css` holds the layout shell and
+  the slow spinner's spatial-fast/effects-fast entrance; `favoriteFlight.js`
+  drives the flight on requestAnimationFrame from real M3E spatial springs in
+  the 650ms slow-spatial window (house damping 0.64 out, 0.58 home, from the
+  Expressive 0.6-0.8 spatial family). Four pose control points (rest, medium
+  lift, large jump, expanded tilt at 1.98x) sit on a Catmull-Rom spline; the
+  jump spring overshoots the hold while a slow multi-period hover (float,
+  sway, tilt, scale breath) fades in, so the heart keeps hanging in continuous
+  motion and never parks still. Spring velocity adds vertical stretch and
+  horizontal give while it moves fast. `data-phase` is `rest`, `saving` /
+  `removing` (waiting for the backend), `saved` / `removed` (confirmed) or
+  `save-rejected` / `remove-rejected`; `data-jump` is `none`, `out` or
+  `back`, and `data-loading` marks the slow spinner. A result arriving before
+  `FAVORITE_SLOW_MS` (1000ms) starts the return from the live progress and
+  velocity, reversing the same spline without a seam. A request still pending
+  at 1000ms sends the heart back to its seat on the return spring (landing
+  squash and rebound included) and shows the shared comet `Spinner` beside it
+  until the backend answers. A new request mid-return resumes outward from the
+  live return progress. Unfavoriting never runs the flight: the filled heart
+  layer fades out on the effects-default spring, revealing the outline heart
+  underneath (rejection fades it back in), and the same 1000ms slow timer arms
+  the spinner beside the stationary heart. Translations stay inside the
+  shared action pill, so the heart keeps its currentColor contrast. Instant
+  motion skips the flight, leaving the spinner to appear at the slow
+  threshold. The hook takes any `onToggle(next)` returning a Promise and stays
+  pending until it settles.
 
 ## Presence and list motion
 
