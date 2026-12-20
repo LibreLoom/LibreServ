@@ -880,14 +880,34 @@ describe("PhotoLightbox pinch zoom", () => {
     }
   });
 
-  it("pinching far out settles at the maximum zoom on release", () => {
+  it("pinching far out settles at the maximum zoom on release while keeping the midpoint pinned", () => {
     vi.useFakeTimers();
     try {
       renderLightbox();
       pinch(stage(), [200, 300], [300, 300], [-250, 300], [750, 300]);
       expect(currentPane().style.transform).toContain("scale(5.5)");
+      expect(currentPane().style.transform).toContain("translate(-1125px, -1350px)");
       act(() => { vi.advanceTimersByTime(1500); });
       expect(currentPane().style.transform).toContain("scale(5)");
+      // Midpoint (250, 300) stays pinned at (250, 300) instead of shrinking toward (0, 0).
+      expect(currentPane().style.transform).toContain("translate(-1000px, -1200px)");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ctrl+wheel overshoot settles back to the maximum zoom anchored on the cursor", () => {
+    vi.useFakeTimers();
+    try {
+      renderLightbox();
+      const el = stage();
+      for (let i = 0; i < 12; i += 1) {
+        fireEvent.wheel(el, { deltaY: -100, ctrlKey: true, clientX: 250, clientY: 300 });
+      }
+      expect(currentPane().style.transform).toContain("scale(5.5)");
+      act(() => { vi.advanceTimersByTime(1500); });
+      expect(currentPane().style.transform).toContain("scale(5)");
+      expect(currentPane().style.transform).toContain("translate(-1000px, -1200px)");
     } finally {
       vi.useRealTimers();
     }
