@@ -242,18 +242,18 @@ mirrors `--m3-easing-collapse`. Keep them in step.
   `saving` / `removing` (waiting for the backend), `saved` / `removed`
   (confirmed) or `save-rejected` / `remove-rejected`; `data-jump` is `none`,
   `out` or `back`. `m3-favorite-jump` carries the heart out of its button
-  frame along four keyframes (rest, medium lift, large jump, fully expanded
-  tilt at 2.3x) on slow spatial (650ms), accelerating out, cruising, then
-  settling at the far frame. `fill: both` parks it there when the jump ends,
-  so a slow backend simply extends the time it hangs outside the button.
-  Once the result phase arrives, `FavoriteHeart` waits only for that outbound
-  jump to land, then `data-jump="back"` plays `m3-favorite-return`, the same
-  points retraced in reverse. `FavoriteHeart` keeps the small amount of
-  sequencing JS beside the recipe (animationend plus a 690ms fallback) and
-  skips the jump entirely when motion is instant. The lightbox button is a
-  contrasting porthole on the page surface, so the jumping heart keeps
-  currentColor contrast outside the action pill. The hook takes any
-  `onToggle(next)` returning a Promise and stays pending until it settles.
+  frame along four keyframes (rest, medium lift, large jump, expanded tilt
+  at 2.1x) on slow spatial (650ms), accelerating out, cruising, then settling
+  at the far frame. Translations scale with the heart and stay inside the
+  shared action pill, so it keeps its currentColor contrast. `fill: both`
+  parks the heart at the far frame when the jump ends, so a slow backend
+  simply extends the time it stays out. Once the result phase arrives,
+  `FavoriteHeart` waits only for that outbound jump to land, then
+  `data-jump="back"` plays `m3-favorite-return`, the same points retraced in
+  reverse. `FavoriteHeart` keeps the small amount of sequencing JS beside the
+  recipe (animationend plus a 690ms fallback) and skips the jump entirely
+  when motion is instant. The hook takes any `onToggle(next)` returning a
+  Promise and stays pending until it settles.
 
 ## Presence and list motion
 
