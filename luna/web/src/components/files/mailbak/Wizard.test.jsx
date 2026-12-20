@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import Wizard from "./Wizard.jsx";
@@ -172,6 +172,67 @@ describe("Wizard", () => {
     expect(body).not.toHaveProperty("check");
     expect(body).not.toHaveProperty("test");
     await waitFor(() => expect(onDone).toHaveBeenCalled());
+  });
+
+  it("opens Search and Photos settings from the start step", async () => {
+    mocks.checkAddress.mockResolvedValue(CHECK);
+    mocks.setupTest.mockResolvedValue(TEST);
+    mocks.setupFinish.mockResolvedValue({ ok: true });
+    renderWizard();
+
+    fireEvent.change(screen.getByLabelText("Email address"), {
+      target: { value: "maria@chenfamily.example" },
+    });
+    await screen.findByText("Fastmail found");
+    await waitFor(() => expect(nextButton()).toBeEnabled());
+    fireEvent.click(nextButton());
+
+    await screen.findByText("Step 2 of 6: Sign in");
+    fireEvent.change(screen.getByLabelText("App password"), {
+      target: { value: "app-pass" },
+    });
+    await waitFor(() => expect(nextButton()).toBeEnabled());
+    fireEvent.click(nextButton());
+
+    await screen.findByText("Step 3 of 6: Test");
+    await waitFor(() => expect(nextButton()).toBeEnabled());
+    fireEvent.click(nextButton());
+
+    await screen.findByText("Step 4 of 6: Folders");
+    await screen.findByText("Inbox");
+    await waitFor(() => expect(nextButton()).toBeEnabled());
+    fireEvent.click(nextButton());
+
+    await screen.findByText("Step 5 of 6: Schedule");
+    await waitFor(() => expect(nextButton()).toBeEnabled());
+    fireEvent.click(nextButton());
+
+    await screen.findByText("Step 6 of 6: Start");
+    expect(screen.getByText(/Mail will show up in search and Photos\./)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Search and Photos")).toBeTruthy();
+    fireEvent.click(
+      within(dialog).getByRole("switch", { name: "Show attachment photos in Photos" }),
+    );
+    expect(
+      within(dialog).getByRole("switch", { name: "Show attachment photos in Photos" }),
+    ).not.toBeChecked();
+    expect(
+      screen.getByText(/Only what you kept on will show up in search and Photos\./),
+    ).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Start backup" }));
+
+    await waitFor(() => expect(mocks.setupFinish).toHaveBeenCalledTimes(1));
+    expect(mocks.setupFinish.mock.calls[0][1]).toMatchObject({
+      index_search: true,
+      index_ocr: true,
+      index_photos: false,
+    });
   });
 
   it("goes back from a failed test to the sign-in step", async () => {

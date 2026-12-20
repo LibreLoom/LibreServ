@@ -9,6 +9,8 @@ import Card from "@libreloom/ui/components/cards/Card.jsx";
 import StepTransition from "@libreloom/ui/components/common/StepTransition.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
+import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
+import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { apiErrorMessage } from "../../../lib/api.js";
 import { setupFinish } from "./api.js";
@@ -17,15 +19,18 @@ import InsetRow from "./InsetRow.jsx";
 import AccountStep from "./steps/AccountStep.jsx";
 import FoldersStep from "./steps/FoldersStep.jsx";
 import ScheduleStep from "./steps/ScheduleStep.jsx";
+import SearchStep from "./steps/SearchStep.jsx";
 import SignInStep from "./steps/SignInStep.jsx";
 import TestStep from "./steps/TestStep.jsx";
-import { ArrowLeft, ArrowRight } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const STEPS = ["account", "signin", "test", "folders", "schedule", "start"];
 
 /** The steps only ever run inside the wizard; the const type keeps that literal. */
 const WIZARD_MODE = /** @type {"wizard"} */ ("wizard");
+/** The Search and Photos dialog reuses the Settings card's controls. */
+const SETTINGS_MODE = /** @type {"settings"} */ ("settings");
 
 const STEP_NAMES = {
   account: "Email address",
@@ -109,6 +114,7 @@ export default function Wizard({ file, canWrite, onDone }) {
   const [testFailed, setTestFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const step = STEPS[stepIndex];
 
@@ -131,6 +137,7 @@ export default function Wizard({ file, canWrite, onDone }) {
     const target = STEPS[index];
     setError(null);
     setTestFailed(false);
+    setSettingsOpen(false);
     setValidByStep((current) => {
       if (!(target in current)) return current;
       const next = { ...current };
@@ -217,7 +224,20 @@ export default function Wizard({ file, canWrite, onDone }) {
             {searchOn(draft) ? "On" : "Off"}
           </InsetRow>
         </Card>
-        <p className="text-sm">Mail will show up in search and Photos. Change this in Settings.</p>
+        <p className="text-sm">
+          {searchNote(draft)} Change this in{" "}
+          <button
+            type="button"
+            className="text-primary underline decoration-accent underline-offset-2 hover:decoration-current cursor-pointer rounded-sm m-state"
+            onClick={() => {
+              haptic("light");
+              setSettingsOpen(true);
+            }}
+          >
+            Settings
+          </button>
+          .
+        </p>
       </div>
     );
   }
@@ -284,6 +304,26 @@ export default function Wizard({ file, canWrite, onDone }) {
           </div>
         </div>
       </Card>
+      <ModalCard
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        title="Search and Photos"
+        overlayClassName={NESTED_OVERLAY_CLASS}
+        footer={
+          <div className="flex justify-end">
+            <Button variant="outline" onClick={() => setSettingsOpen(false)}>
+              <Check size={ICON_SIZE.sm} aria-hidden="true" />
+              Done
+            </Button>
+          </div>
+        }
+      >
+        <SearchStep
+          value={draft}
+          onChange={patch}
+          ctx={{ file, canWrite, mode: SETTINGS_MODE }}
+        />
+      </ModalCard>
     </div>
   );
 }
@@ -301,6 +341,15 @@ function signInLabel(signin) {
 /** True when any of the search and Photos switches is on. */
 function searchOn(draft) {
   return Boolean(draft.index_search || draft.index_ocr || draft.index_photos);
+}
+
+/** The sentence before the Settings link, true for the switches as set. */
+function searchNote(draft) {
+  const switches = [draft.index_search, draft.index_ocr, draft.index_photos];
+  const on = switches.filter((value) => value !== false).length;
+  if (on === switches.length) return "Mail will show up in search and Photos.";
+  if (on === 0) return "Mail won't show up in search or Photos.";
+  return "Only what you kept on will show up in search and Photos.";
 }
 
 Wizard.propTypes = {
