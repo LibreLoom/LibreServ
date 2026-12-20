@@ -99,6 +99,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Thumbnail image | Load | `m-fade` on the image; `m-skeleton` placeholder until it arrives |
 | Lightbox thumbnail | Load | `m-skeleton` placeholder while the carousel pane's thumbnail arrives; `m-fade` on the thumbnail |
 | Selection badge | Select / deselect | `m-check` with `data-checked` |
+| Favorite heart (`FavoriteHeart.jsx`, lightbox actions) | Favorite or unfavorite; backend confirms or rejects | `m-favorite-*` with `data-phase`: pending heart lifts into a fluttering orbit until the toggle promise settles, then lands a thump + burst (saved), shrinks with a puff (removed), or recoils (rejected); reduced motion keeps a still orbit halo |
 | Toolbar | Search widens, Select appears | `m-flex-resize`, `m-slide` |
 | Rescan label | Status changes | `m-swap-in` / `m-swap-out` |
 | Index status | Background work | `m-late`, busy spinner |

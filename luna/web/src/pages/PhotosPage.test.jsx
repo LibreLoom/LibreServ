@@ -8,6 +8,7 @@ import { FileOpsProvider } from "../context/FileOpsContext.jsx";
 import PhotosPage, {
   downloadErrorMessage,
   downloadFailureDescription,
+  patchCachedFavorite,
   PhotosDownloadError,
   photosUrl,
   openDownloadFile,
@@ -27,6 +28,7 @@ const STATUS_OK = { scanning: false, pending: 0, busy: false };
  *   albums?: unknown[],
  *   albumsHold?: Promise<void>,
  *   photosHold?: Promise<void>,
+ *   favoriteHold?: Promise<void>,
  *   photosItems?: unknown[] | null,
  *   role?: string,
  *   drives?: unknown[] | null,
@@ -38,6 +40,7 @@ function stubPhotosFetch({
   albums = [],
   albumsHold,
   photosHold,
+  favoriteHold,
   photosItems,
   role = "admin",
   drives = [
@@ -97,6 +100,7 @@ function stubPhotosFetch({
       });
     }
     if (u.includes("/photos/favorites")) {
+      if (favoriteHold) await favoriteHold;
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -210,6 +214,29 @@ describe("photosUrl", () => {
     expect(url).toContain("to=1700000000");
     expect(url).toContain("limit=80");
     expect(photosUrl({ limit: 1 })).toContain("limit=1");
+  });
+});
+
+describe("patchCachedFavorite", () => {
+  it("patches only the matching photo in cached listing pages", () => {
+    const one = { drive_id: "a", path: "one.jpg", favorited: false };
+    const two = { drive_id: "b", path: "two.jpg", favorited: false };
+    const data = { pages: [{ items: [one, two], next_offset: 2, has_more: false }] };
+
+    const next = patchCachedFavorite(data, one, true);
+    expect(next).not.toBe(data);
+    expect(next.pages[0].items[0]).toEqual({ ...one, favorited: true });
+    expect(next.pages[0].items[1]).toBe(two);
+    expect(data.pages[0].items[0].favorited).toBe(false);
+  });
+
+  it("returns non-listing data and unmatched photos untouched", () => {
+    const status = { scanning: false, pending: 0 };
+    expect(patchCachedFavorite(status, { drive_id: "a", path: "one.jpg" }, true)).toBe(status);
+
+    const data = { pages: [{ items: [{ drive_id: "a", path: "one.jpg", favorited: false }] }] };
+    expect(patchCachedFavorite(data, { drive_id: "a", path: "other.jpg" }, true)).toBe(data);
+    expect(patchCachedFavorite(data, { drive_id: "a", path: "one.jpg" }, false)).toBe(data);
   });
 });
 
@@ -1009,6 +1036,59 @@ describe("PhotosPage", () => {
     expect(fetchMock.mock.calls.every(([url]) => !/favorites=1(?:&|$)/.test(String(url)))).toBe(
       true,
     );
+  });
+
+  it("keeps the lightbox favorite unsettled until the backend confirms it and the list refreshes", async () => {
+    /** @type {() => void} */
+    let releaseFavorite = () => {};
+    const favoriteHold = new Promise((resolve) => {
+      releaseFavorite = () => resolve(undefined);
+    });
+    const items = [
+      {
+        drive_id: "a",
+        path: "one.jpg",
+        name: "one.jpg",
+        taken_at: 1_700_000_000,
+        thumb: "/t1",
+        kind: "image",
+        favorited: false,
+      },
+    ];
+    const fetchMock = stubPhotosFetch({ photosItems: items, favoriteHold });
+    renderPhotos();
+
+    fireEvent.click(await screen.findByLabelText("one.jpg"));
+    const dialog = await screen.findByRole("dialog", { name: "one.jpg" });
+    const button = within(dialog).getByRole("button", { name: "Favorite" });
+    const heart = button.querySelector('[data-slot="favorite-heart"]');
+
+    fireEvent.click(button);
+    expect(heart).toHaveAttribute("data-phase", "saving");
+    expect(heart).toHaveAttribute("data-filled", "true");
+    expect(button).toHaveAttribute("aria-busy", "true");
+    // The optimistic list update flips the heart's label while it is in flight.
+    await waitFor(() => {
+      expect(within(dialog).getByRole("button", { name: "Remove from favorites" })).toBe(button);
+    });
+
+    // A second press while the PUT is held does not send another request.
+    fireEvent.click(button);
+    expect(
+      fetchMock.mock.calls.filter(
+        ([url, init]) => String(url).includes("/photos/favorites") && init?.method === "PUT",
+      ),
+    ).toHaveLength(1);
+    expect(heart).toHaveAttribute("data-phase", "saving");
+
+    items[0].favorited = true;
+    await act(async () => {
+      releaseFavorite();
+    });
+    await waitFor(() => {
+      expect(heart).toHaveAttribute("data-phase", "saved");
+    });
+    expect(button).not.toHaveAttribute("aria-busy");
   });
 
   it("adds selected photos to Favorites from the selection bar", async () => {

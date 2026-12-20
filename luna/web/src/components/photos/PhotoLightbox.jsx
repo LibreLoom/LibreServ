@@ -7,7 +7,6 @@ import {
   ChevronRight,
   Download,
   FolderOpen,
-  Heart,
   Image,
   Images,
   Info,
@@ -17,6 +16,7 @@ import {
 } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import FavoriteHeart from "@libreloom/ui/components/ui/FavoriteHeart.jsx";
 import { ActionTooltipGroup, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import LightboxMedia from "./LightboxMedia.jsx";
 import { fitPhotoSize, fittedPhotoRect, mediaNaturalSize, photoIntrinsicSize } from "./photoFit.js";
@@ -27,6 +27,7 @@ import { lockBodyScroll } from "../../utils/bodyScrollLock.js";
 import { photoSelectionKey } from "../../hooks/useMultiSelect.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import useDialogFocus from "@libreloom/ui/hooks/useDialogFocus.js";
+import { useFavoriteVerification } from "@libreloom/ui/hooks/useFavoriteVerification.js";
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { M3_SPRING, M3_TIME, springStateAt } from "@libreloom/ui/motion/index.js";
@@ -404,14 +405,13 @@ export function resolveDownloadSrc(photo, opts = {}) {
  *   open?: boolean,
  *   onClose: () => void,
  *   onIndexChange: (index: number) => void,
- *   onFavorite?: (photo: PhotosPhoto) => void,
+ *   onFavorite?: (photo: PhotosPhoto) => Promise<unknown> | void,
  *   onShare?: (photo: PhotosPhoto) => void,
  *   onAlbum?: (photo: PhotosPhoto) => void,
  *   onTrash?: (photo: PhotosPhoto) => void,
  *   onSetCover?: (photo: PhotosPhoto) => void,
  *   slideshow?: boolean,
  *   onSlideshowChange?: (on: boolean) => void,
- *   favoriting?: boolean,
  *   showOpenFolder?: boolean,
  *   originEl?: HTMLElement|null,
  * }} props
@@ -434,7 +434,6 @@ export default function PhotoLightbox({
   onSetCover,
   slideshow = false,
   onSlideshowChange,
-  favoriting,
   showOpenFolder = true,
   originEl = null,
 }) {
@@ -1117,6 +1116,15 @@ export default function PhotoLightbox({
   );
 
   const viewing = Boolean(photo);
+  // The heart stays in flight until the parent's onFavorite promise settles:
+  // PhotosPage resolves it only after the favorite endpoint and a list refresh
+  // have both confirmed the stored state.
+  const favoriteAction = useFavoriteVerification({
+    favorited: Boolean(photo?.favorited),
+    identity: photo ? photoSelectionKey(photo) : "",
+    onToggle: onFavorite && photo ? () => onFavorite(photo) : undefined,
+  });
+  const favoriteLabel = favoriteAction.displayFavorited ? "Remove from favorites" : "Favorite";
   const detailsShowing = useRef(infoOpen);
   detailsShowing.current = infoOpen;
   useEffect(() => {
@@ -1159,7 +1167,7 @@ export default function PhotoLightbox({
   useShortcut("f", () => {
     if (isClosingRef.current) return;
     haptic("selection");
-    onFavorite?.(photo);
+    favoriteAction.toggle();
   }, { label: "Favorite or unfavorite", group: "Photos", enabled: viewing && !guest, allowInModal: true });
   useShortcut("i", () => {
     if (isClosingRef.current) return;
@@ -1955,21 +1963,20 @@ export default function PhotoLightbox({
           >
             <ActionTooltipGroup className="flex flex-wrap items-center gap-2 rounded-pill surface-secondary px-2 py-2">
               {!guest && onFavorite && (
-                <Tooltip
-                  content={photo.favorited ? "Remove from favorites" : "Favorite"}
-                  popupClassName="z-[100]"
-                >
+                <Tooltip content={favoriteLabel} popupClassName="z-[100]">
                   <Button
                     variant="ghost"
                     size="sm"
-                    loading={favoriting}
-                    onClick={() => {
-                      haptic("selection");
-                      onFavorite(photo);
-                    }}
-                    aria-label={photo.favorited ? "Remove from favorites" : "Favorite"}
+                    haptic="selection"
+                    onClick={favoriteAction.toggle}
+                    aria-label={favoriteLabel}
+                    aria-busy={favoriteAction.pending || undefined}
                   >
-                    <Heart size={18} fill={photo.favorited ? "currentColor" : "none"} />
+                    <FavoriteHeart
+                      favorited={Boolean(photo.favorited)}
+                      phase={favoriteAction.phase}
+                      size={18}
+                    />
                   </Button>
                 </Tooltip>
               )}
@@ -2093,13 +2100,11 @@ PhotoLightbox.propTypes = {
   onSetCover: PropTypes.func,
   slideshow: PropTypes.bool,
   onSlideshowChange: PropTypes.func,
-  favoriting: PropTypes.bool,
   showOpenFolder: PropTypes.bool,
   originEl: PropTypes.shape({ getBoundingClientRect: PropTypes.func }),
 };
 
 PhotoLightbox.defaultProps = {
-  favoriting: false,
   mode: "owner",
   open: true,
   slideshow: false,

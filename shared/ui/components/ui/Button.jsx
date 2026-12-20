@@ -269,7 +269,7 @@ export default function Button({
       {...sharedProps}
       type={type}
       disabled={disabled || loading}
-      aria-busy={loading || undefined}
+      aria-busy={loading || sharedProps["aria-busy"] || undefined}
     >
       {iconOnly ? (
         /* Icon buttons crossfade the glyph into the spinner: the glyph fades

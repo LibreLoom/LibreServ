@@ -178,6 +178,36 @@ async function abortDownloadFile(writable) {
 
 export class PhotosDownloadError extends Error {}
 
+/**
+ * Patch one photo's favorite flag inside a cached infinite photo listing.
+ * Pages and items that do not match come back as the same objects, so only
+ * the affected tile re-renders. Non-listing data (status, albums, places) is
+ * returned untouched.
+ *
+ * @param {any} data
+ * @param {{ drive_id?: string, path?: string }} photo
+ * @param {boolean} favorited
+ * @returns {any}
+ */
+export function patchCachedFavorite(data, photo, favorited) {
+  if (!data || !Array.isArray(data.pages)) return data;
+  let changed = false;
+  const pages = data.pages.map((page) => {
+    if (!page || !Array.isArray(page.items)) return page;
+    let pageChanged = false;
+    const items = page.items.map((item) => {
+      if (item.drive_id !== photo.drive_id || item.path !== photo.path) return item;
+      if (Boolean(item.favorited) === favorited) return item;
+      pageChanged = true;
+      return { ...item, favorited };
+    });
+    if (!pageChanged) return page;
+    changed = true;
+    return { ...page, items };
+  });
+  return changed ? { ...data, pages } : data;
+}
+
 export function downloadFailureDescription(error) {
   if (error instanceof PhotosDownloadError) return error.message;
   // apiFetch turns a failed request into an ApiError (status 0 when Luna can't be reached).
@@ -1168,9 +1198,32 @@ export default function PhotosPage() {
       } else {
         await putJson("/api/v1/photos/favorites", body);
       }
+      return { favorited: !photo.favorited };
+    },
+    // The heart shows the requested state at once, but its animation stays in
+    // flight until this mutation's promise resolves: only after the favorite
+    // endpoint and the photo-list refetch below have both confirmed it.
+    onMutate: async (photo) => {
+      const lists = {
+        queryKey: /** @type {any} */ (["photos"]),
+        predicate: (query) => Array.isArray(/** @type {any} */ (query.state.data)?.pages),
+      };
+      await queryClient.cancelQueries(lists);
+      queryClient.setQueriesData(lists, (data) =>
+        patchCachedFavorite(data, photo, !photo.favorited),
+      );
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["photos"] }),
-    onError: (err) => setError(apiErrorMessage(err)),
+    onError: (err, photo) => {
+      const lists = {
+        queryKey: /** @type {any} */ (["photos"]),
+        predicate: (query) => Array.isArray(/** @type {any} */ (query.state.data)?.pages),
+      };
+      queryClient.setQueriesData(lists, (data) =>
+        patchCachedFavorite(data, photo, Boolean(photo.favorited)),
+      );
+      setError(apiErrorMessage(err));
+    },
   });
 
   /** Files shows the same photos: mark those drives' folder lists and Trash stale. */
@@ -2476,14 +2529,13 @@ export default function PhotosPage() {
               )));
             }
           }}
-          onFavorite={(p) => favorite.mutate(p)}
+          onFavorite={(p) => favorite.mutateAsync(p)}
           onShare={setSharePhoto}
           onAlbum={(p) => setAlbumPick([p])}
           onTrash={setTrashPhoto}
           onSetCover={albumView ? (p) => setAlbumCover.mutate(p) : undefined}
           slideshow={slideshow}
           onSlideshowChange={setSlideshow}
-          favoriting={favorite.isPending}
         />
       )}
 

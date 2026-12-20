@@ -920,11 +920,14 @@ describe("PhotoLightbox pinch zoom", () => {
 describe("PhotoLightbox keys", () => {
   afterEach(() => __resetBodyScrollLockForTests());
 
-  it("favorites with F and trashes with Delete", () => {
-    const onFavorite = vi.fn();
+  it("favorites with F and trashes with Delete", async () => {
+    const onFavorite = vi.fn(async () => {});
     const onTrash = vi.fn();
     renderLightbox({ onFavorite, onTrash });
-    fireEvent.keyDown(window, { key: "f" });
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "f" });
+      await Promise.resolve();
+    });
     expect(onFavorite).toHaveBeenCalledWith(photos[0]);
     fireEvent.keyDown(window, { key: "Delete" });
     expect(onTrash).toHaveBeenCalledWith(photos[0]);
@@ -946,6 +949,60 @@ describe("PhotoLightbox keys", () => {
     const sheet = await screen.findByRole("dialog", { name: "Keyboard shortcuts" });
     expect(sheet).toHaveTextContent("Next photo");
     expect(sheet).toHaveTextContent("Favorite or unfavorite");
+  });
+});
+
+describe("PhotoLightbox favorite heart", () => {
+  it("keeps the heart in orbit until the backend promise settles, then celebrates", async () => {
+    /** @type {(value?: unknown) => void} */
+    let confirm = () => {};
+    const onFavorite = vi.fn(
+      () => new Promise((resolve) => {
+        confirm = resolve;
+      }),
+    );
+    renderLightbox({ onFavorite });
+    const button = screen.getByRole("button", { name: "Favorite" });
+    const heart = button.querySelector('[data-slot="favorite-heart"]');
+
+    fireEvent.click(button);
+    expect(onFavorite).toHaveBeenCalledWith(photos[0]);
+    expect(heart).toHaveAttribute("data-phase", "saving");
+    expect(heart).toHaveAttribute("data-filled", "true");
+    expect(button).toHaveAttribute("aria-busy", "true");
+
+    // A second press while the backend is checking does not start another request.
+    fireEvent.click(button);
+    expect(onFavorite).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      confirm();
+      await Promise.resolve();
+    });
+    expect(heart).toHaveAttribute("data-phase", "saved");
+    expect(button).not.toHaveAttribute("aria-busy");
+  });
+
+  it("recoils to the confirmed state when the backend refuses the favorite", async () => {
+    /** @type {(reason?: unknown) => void} */
+    let refuse = () => {};
+    const onFavorite = vi.fn(
+      () => new Promise((_resolve, reject) => {
+        refuse = reject;
+      }),
+    );
+    renderLightbox({ onFavorite });
+    const button = screen.getByRole("button", { name: "Favorite" });
+    const heart = button.querySelector('[data-slot="favorite-heart"]');
+
+    fireEvent.click(button);
+    await act(async () => {
+      refuse(new Error("no"));
+      await Promise.resolve();
+    });
+    expect(heart).toHaveAttribute("data-phase", "save-rejected");
+    expect(heart).toHaveAttribute("data-filled", "false");
+    expect(button).not.toHaveAttribute("aria-busy");
   });
 });
 

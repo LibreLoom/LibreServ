@@ -237,6 +237,21 @@ mirrors `--m3-easing-collapse`. Keep them in step.
 - `m-check`: a tick arriving. A palette chip's check uses it while
   `useSmoothResize` runs the chip's check-room width on the fast spatial
   spring, so the chip and its neighbours shift with a live overshoot.
+- `m-favorite`, `m-favorite-*`: the backend-verified favorite heart
+  (`FavoriteHeart` with `useFavoriteVerification`). `data-phase` is `rest`,
+  `saving` / `removing` (waiting for the backend), `saved` / `removed`
+  (confirmed) or `save-rejected` / `remove-rejected`. While pending, the heart
+  lifts out of its seat, tilts and flutters inside a three-moon orbit; the
+  orbit and flutter are busy loops that run only for the open request, so a
+  slow backend keeps the heart visibly aloft instead of settling on a timer.
+  `saved` lands a slow-spatial thump with an expanding ring, an eight-spark
+  burst and three rising echo hearts (about 750ms including the staggered
+  delays); `removed` shrinks free with a four-dot puff; rejection deflates a
+  failed save or snaps back a failed removal. Reduced motion keeps the pending
+  lift and static orbit halo as a still waiting badge and skips every burst.
+  The hook takes any `onToggle(next)` returning a Promise and stays in the
+  pending phase until that Promise settles, so a different backend check only
+  has to resolve its own Promise.
 
 ## Presence and list motion
 
