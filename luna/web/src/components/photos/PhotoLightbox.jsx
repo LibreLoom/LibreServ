@@ -1347,7 +1347,8 @@ export default function PhotoLightbox({
     return () => ro.disconnect();
   }, [readTrack, slideStep, viewing, writeTrack, stopZoomSettling, writeZoom, measureMediaBase, paneSize]);
 
-  // Trackpad pinch zoom. Browsers report it as a ctrl+wheel (Chrome,
+  // Wheel and two-finger scrolling pan a zoomed photo. Trackpad pinch
+  // zoom is reported as ctrl+wheel (Chrome,
   // Firefox) and as Safari gesture events — both must be handled natively
   // here because the listeners have to be non-passive to stop the browser
   // zooming the whole page instead. The scale anchors on the cursor, or the
@@ -1358,14 +1359,33 @@ export default function PhotoLightbox({
     let safariStartScale = 1;
     let safariActive = false;
     const onWheel = (/** @type {WheelEvent} */ e) => {
-      if (!e.ctrlKey || isClosingRef.current || gestureRef.current) return;
+      if (isClosingRef.current || gestureRef.current) return;
+      const z = zoomRef.current;
+      if (!e.ctrlKey && z.scale <= MIN_ZOOM) return;
       e.preventDefault();
       lastTapRef.current = null;
-      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1;
-      const factor = Math.exp(-e.deltaY * unit * 0.002);
-      if (Number.isFinite(factor) && factor > 0) {
-        applyZoomAtPoint(zoomRef.current.scale * factor, e.clientX, e.clientY, false);
+      const mode = e.deltaMode;
+      if (e.ctrlKey) {
+        const unit = mode === 1 ? 16 : mode === 2 ? window.innerHeight : 1;
+        const factor = Math.exp(-e.deltaY * unit * 0.002);
+        if (Number.isFinite(factor) && factor > 0) {
+          applyZoomAtPoint(z.scale * factor, e.clientX, e.clientY, false);
+        }
+        return;
       }
+
+      const pane = paneSize();
+      // Some browsers already put Shift+wheel on the horizontal axis.
+      const dx = e.shiftKey ? e.deltaX || e.deltaY : e.deltaX;
+      const dy = e.shiftKey ? 0 : e.deltaY;
+      const xUnit = mode === 1 ? 16 : mode === 2 ? pane.w : 1;
+      const yUnit = mode === 1 ? 16 : mode === 2 ? pane.h : 1;
+      stopZoomSettling();
+      writeZoom(resolveZoom({
+        scale: z.scale,
+        x: z.x - dx * xUnit,
+        y: z.y - dy * yUnit,
+      }, measureMediaBase(), pane, false));
     };
     const onGestureStart = (/** @type {Event} */ e) => {
       e.preventDefault();
@@ -1407,7 +1427,7 @@ export default function PhotoLightbox({
       stage.removeEventListener("gesturechange", onGestureChange);
       stage.removeEventListener("gestureend", onGestureEnd);
     };
-  }, [viewing, applyZoomAtPoint, settleZoomTo, measureMediaBase, paneSize, stopZoomSettling]);
+  }, [viewing, applyZoomAtPoint, settleZoomTo, measureMediaBase, paneSize, stopZoomSettling, writeZoom]);
 
   /**
    * A clean tap (no drag, no pinch) that pairs with the previous tap zooms:
