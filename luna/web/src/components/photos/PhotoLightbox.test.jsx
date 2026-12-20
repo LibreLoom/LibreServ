@@ -123,6 +123,17 @@ describe("PhotoLightbox filename motion", () => {
     return labels().find((el) => el.textContent === name);
   }
 
+  it("lets only the current filename receive pointer events and text selection", () => {
+    renderLightbox();
+    const one = labelFor("one.jpg");
+    const two = labelFor("two.jpg");
+
+    expect(one).not.toHaveClass("pointer-events-none");
+    expect(one).not.toHaveClass("select-none");
+    expect(two).toHaveClass("pointer-events-none");
+    expect(two).toHaveClass("select-none");
+  });
+
   it("slides and crossfades each filename in lockstep with the carousel drag", () => {
     renderLightbox();
     const el = stage();
@@ -953,7 +964,7 @@ describe("PhotoLightbox keys", () => {
 });
 
 describe("PhotoLightbox favorite heart", () => {
-  it("keeps the heart in orbit until the backend promise settles, then celebrates", async () => {
+  it("keeps the heart expanded until the backend promise settles, then resettles", async () => {
     /** @type {(value?: unknown) => void} */
     let confirm = () => {};
     const onFavorite = vi.fn(

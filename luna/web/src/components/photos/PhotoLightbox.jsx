@@ -1775,12 +1775,13 @@ export default function PhotoLightbox({
         >
           {photos.slice(firstPane, lastPane + 1).map((p, paneI) => {
             const paneIndex = firstPane + paneI;
+            const active = paneIndex === index;
             return (
               <p
                 key={`${paneIndex}:${photoSelectionKey(p)}`}
                 data-filename-pane={paneIndex}
-                aria-hidden={paneIndex !== index || undefined}
-                className="col-start-1 row-start-1 min-w-0 font-mono text-sm truncate"
+                aria-hidden={!active || undefined}
+                className={`col-start-1 row-start-1 min-w-0 font-mono text-sm truncate ${active ? "" : "pointer-events-none select-none"}`}
               >
                 {p.name}
               </p>
