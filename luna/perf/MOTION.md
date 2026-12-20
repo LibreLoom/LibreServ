@@ -1,7 +1,7 @@
 # Luna web animation pass
 
 Every animation in the Luna web UI, measured while it plays. The harness is
-`luna/web/perf/motion.spec.js`; the 32 group reports and case files are in
+`luna/web/perf/motion.spec.js`; the group reports and case files are in
 `luna/web/perf/motion/`.
 
 ## What "no stutter" means here
