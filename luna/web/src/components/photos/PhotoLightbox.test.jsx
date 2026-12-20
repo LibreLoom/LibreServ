@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { ShortcutsProvider } from "@libreloom/ui/context/ShortcutsContext.jsx";
-import PhotoLightbox from "./PhotoLightbox.jsx";
+import PhotoLightbox, { computeMaxZoom } from "./PhotoLightbox.jsx";
 import { __resetBodyScrollLockForTests } from "../../utils/bodyScrollLock.js";
 
 const photos = [
@@ -884,10 +884,10 @@ describe("PhotoLightbox pinch zoom", () => {
     vi.useFakeTimers();
     try {
       renderLightbox();
-      pinch(stage(), [200, 300], [300, 300], [-250, 300], [750, 300]);
-      expect(currentPane().style.transform).toContain("scale(5.5)");
+      pinch(stage(), [200, 300], [300, 300], [-350, 300], [850, 300]);
+      expect(currentPane().style.transform).toContain("scale(10.5)");
       act(() => { vi.advanceTimersByTime(1500); });
-      expect(currentPane().style.transform).toContain("scale(5)");
+      expect(currentPane().style.transform).toContain("scale(10)");
     } finally {
       vi.useRealTimers();
     }
@@ -957,6 +957,46 @@ describe("PhotoLightbox pinch zoom", () => {
     expect(currentPane().style.transform).toBe("");
     fireEvent.wheel(el, { deltaY: -100, ctrlKey: true, clientX: 512, clientY: 384 });
     expect(currentPane().style.transform).toMatch(/scale\(1\.22/);
+  });
+
+  it("scales max zoom with photo resolution and devicePixelRatio while keeping a 10x floor and 64x ceiling", () => {
+    const origDpr = window.devicePixelRatio;
+    try {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1 });
+      // Missing dimensions fall back to the baseline 10x cap.
+      expect(computeMaxZoom({ drive_id: "d1", path: "a.jpg", name: "a.jpg" }, null, { x: 0, y: 0, w: 400, h: 300 })).toBe(10);
+      // Small image stays at the 10x floor.
+      expect(computeMaxZoom({ width: 600, height: 400 }, null, { x: 0, y: 0, w: 600, h: 400 })).toBe(10);
+      // High-res image hits the 64x ceiling at 1x DPR (nativeRatio 10 * 8 = 80).
+      expect(computeMaxZoom({ width: 4000, height: 3000 }, null, { x: 0, y: 0, w: 400, h: 300 })).toBe(64);
+
+      // HiDPI screens divide by devicePixelRatio to target the same physical pixel density.
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 2 });
+      expect(computeMaxZoom({ width: 4000, height: 3000 }, null, { x: 0, y: 0, w: 400, h: 300 })).toBe(40);
+    } finally {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: origDpr });
+    }
+  });
+
+  it("lets high-resolution photos pinch past 10x", () => {
+    vi.useFakeTimers();
+    const origDpr = window.devicePixelRatio;
+    try {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1 });
+      const highResPhotos = [
+        { drive_id: "d1", path: "hi.jpg", name: "hi.jpg", kind: "image", width: 8192, height: 6144 },
+      ];
+      renderLightbox({ photos: highResPhotos });
+      // Default jsdom pane is 1024x768, so nativeRatio = 8, maxZoom = 64.
+      pinch(stage(), [200, 300], [300, 300], [-750, 300], [1250, 300]);
+      // Finger spread 100 -> 2000 gives 20x, which is well under the 64x cap.
+      expect(currentPane().style.transform).toContain("scale(20)");
+      act(() => { vi.advanceTimersByTime(1500); });
+      expect(currentPane().style.transform).toContain("scale(20)");
+    } finally {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: origDpr });
+      vi.useRealTimers();
+    }
   });
 
   it("navigating while zoomed resets to the fitted next photo", () => {
