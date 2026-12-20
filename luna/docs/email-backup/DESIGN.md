@@ -203,7 +203,11 @@ For each selected folder:
    missing ones, clears it if one reappears, and never deletes.
 6. `last_uid` moves forward to the highest UID seen, or to the end of the
    range the search covered, and never backwards, so a server that loses its
-   newest messages cannot trigger a full re-download.
+   newest messages cannot trigger a full re-download. The mark is written to
+   the file with each stored group of messages and its skipped records in one
+   transaction, and never past a found UID that is still unfetched, so Stop, a
+   failure or a power cut resumes from the last stored group instead of
+   downloading its bodies again.
 
 Between batches the run waits while free memory is below 320 MiB and then
 sleeps 50 ms, copying the content indexer's guard. A run records the first
