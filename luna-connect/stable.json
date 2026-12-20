@@ -2,21 +2,21 @@
   "format": 1,
   "unit": "luna-connect",
   "channel": "stable",
-  "version": "0.0.12",
-  "published": "2026-12-15T06:31:13Z",
-  "seq": 4,
-  "prev": "35f378de5eb036117fb4c261fc13a7d2047bb376d30ec5cbaaa2d654f50843b8",
-  "notes": "- chore(web): upgrade TypeScript to 7.0.2\n- perf(luna): decrypt cloud backups on hardware, off the main thread\n- fix(luna-connect-web): unify layout and add backup progress\n",
+  "version": "0.0.13",
+  "published": "2026-12-20T07:52:57Z",
+  "seq": 5,
+  "prev": "5b726d1514e8bc6ed5e6546376a8bf41bbd3429aeeffc9d645aaf8d37cd685a7",
+  "notes": "- fix(luna): address delegated task list issues\n- fix(luna-connect-web): keep pairing poll alive through account refresh\n- fix(luna-connect-web): put the plug-in wait on the token step\n- fix(luna-connect-web): stop onboarding fade replaying on password input\n- fix(connect): compact device token list with row details\n- fix(luna-connect-web): give the plug-in loading states a Link progress step\n- fix(luna-connect): restore per-token pairing failure bucket\n- fix(connect): keep token hint and reveal button on one row\n- fix(connect): animate button press with Luna's motion spring\n- fix(connect): redesign admin device token reveal\n- fix(ui): remove redundant instructions, help lines, and descriptions\n",
   "parts": [
     {
       "name": "server",
       "os": "linux",
       "arch": "amd64",
       "file": "luna-connect-server-linux-amd64",
-      "size": 19021984,
-      "sha256": "0a309d8a62dcb9217bf0e28f37612c1be856adec5b4d37ee7874061ee0812e25",
+      "size": 19026080,
+      "sha256": "0636c9fb6713eeb47a4d352be25241c2f4edd4b2e59b6a7b0c6401d889de18ba",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.12/luna-connect-server-linux-amd64"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.13/luna-connect-server-linux-amd64"
       ]
     },
     {
@@ -24,10 +24,10 @@
       "os": "any",
       "arch": "any",
       "file": "luna-connect-web.tar.gz",
-      "size": 1620385,
-      "sha256": "81f7f7991dc84d732df9158758f44b9d0f50e3e18619471623e1bc87e9476afb",
+      "size": 1626748,
+      "sha256": "9104442ea066af9a294a8bed0fc9fb1651f98fbeff1282b8c38b009f21cb7e06",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.12/luna-connect-web.tar.gz"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.13/luna-connect-web.tar.gz"
       ]
     }
   ]
