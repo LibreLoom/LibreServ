@@ -249,7 +249,7 @@ export default function Login({ embedded = false, returnTo = "/", onLoginSuccess
               Sol
             </span>
             <div className="bg-accent p-px rounded-pill mt-6 mb-4"></div>
-            <StepTransition step={mfa ? "mfa" : "form"} order={LOGIN_STEPS}>
+            <StepTransition step={mfa ? "mfa" : "form"} order={LOGIN_STEPS} oneShot>
               {!mfa && (
                 notice ? (
                   <>
