@@ -304,7 +304,6 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/photos/preview", get(preview))
         .route("/api/v1/photos/download", post(download_zip))
         .route("/api/v1/photos/status", get(status))
-        .route("/api/v1/photos/rescan", post(rescan))
         .route(
             "/api/v1/photos/favorites",
             put(put_favorite).delete(delete_favorite),
@@ -920,32 +919,6 @@ async fn status(
         "found_count": found_count,
         "last_error": last_error,
     }))
-}
-
-/// Enqueue a catch-up photos scan for every drive the caller can access.
-/// Used by Photos -> Look again.
-async fn rescan(
-    State(state): State<AppState>,
-    Extension(user): Extension<crate::auth::CurrentUser>,
-) -> Result<Json<Value>, ApiError> {
-    let mounts = accessible_mounts(&state, &user, None)?;
-    if mounts.is_empty() {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "No drives are ready to look through. Add a drive on the Files page first.",
-        ));
-    }
-    let mut queued = 0usize;
-    for (id, mount) in mounts {
-        // Ensure the indexer knows this mount (idempotent re-arm) then rescan.
-        state.photos.watch_mount(&id, mount);
-        queued += 1;
-    }
-    Ok(Json(json!({
-        "ok": true,
-        "queued": queued,
-        "busy": true,
-    })))
 }
 
 async fn thumb(

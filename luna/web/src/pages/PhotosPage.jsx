@@ -13,7 +13,6 @@ import {
   Pencil,
   PlugZap,
   Plus,
-  RefreshCw,
   Save,
   Sparkles,
   Trash2,
@@ -1062,21 +1061,6 @@ export default function PhotosPage() {
     wasIndexingRef.current = indexing;
   }, [indexing, queryClient]);
 
-  const rescan = useMutation({
-    mutationFn: () => postJson("/api/v1/photos/rescan", {}),
-    onSuccess: () => {
-      setError(null);
-      addToast({ type: "info", message: "Luna is rescanning your photos." });
-      queryClient.invalidateQueries({ queryKey: ["photos-status"] });
-      queryClient.invalidateQueries({ queryKey: ["photos"] });
-      queryClient.invalidateQueries({ queryKey: ["photos-places"] });
-      queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
-    },
-    onError: (err) => setError(apiErrorMessage(err, "Luna couldn't rescan your drives. Try again.")),
-  });
-  const rescanRef = useRef(() => {});
-  rescanRef.current = () => rescan.mutate();
-
   const driveList = drives.data || [];
   const albumList = Array.isArray(albums.data) ? albums.data : [];
 
@@ -1634,9 +1618,6 @@ export default function PhotosPage() {
     setFilterFocus("");
     setFiltersOpen(true);
   }, []);
-  const rescanAsync = rescan.mutateAsync;
-  const handleRescan = useCallback(() => rescanAsync(), [rescanAsync]);
-
   const handleQueryInput = useCallback((text) => {
     if (activeSegment === "places" && text.trim()) handleSegmentChange("library");
   }, [activeSegment, handleSegmentChange]);
@@ -1917,8 +1898,6 @@ export default function PhotosPage() {
         columns={columns}
         onColumnsChange={setColumns}
         showSelect={showTimeline || duplicatesView}
-        onRescan={handleRescan}
-        rescanPending={rescan.isPending}
         onOpenShortcuts={shortcutsSheet ? shortcutsSheet.open : undefined}
         indexStatus={indexStatus}
       />
@@ -2171,16 +2150,6 @@ export default function PhotosPage() {
           icon={ImageIcon}
           title="No photos yet"
           description="Add pictures to a drive and Luna will show them here."
-          action={
-            <Button
-              variant="primary"
-              loading={rescan.isPending}
-              onClick={() => rescan.mutate()}
-            >
-              <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
-              Rescan drives
-            </Button>
-          }
         />
       )}
 

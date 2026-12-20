@@ -15,7 +15,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DATA_DIR="${LUNA_DATA_DIR:-$ROOT/dev}"
 TOOLS="$DATA_DIR/tools"
-ORT_VERSION="${ORT_VERSION:-1.22.0}"
+ORT_VERSION="${ORT_VERSION:-1.24.4}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -82,7 +82,13 @@ WRAP
   done
 fi
 
-if [ ! -x "$TOOLS/bin/luna-clip" ]; then
+need_clip=0
+if [ ! -x "$TOOLS/bin/luna-clip" ] \
+  || [ "$(cat "$TOOLS/ort/VERSION" 2>/dev/null || true)" != "$ORT_VERSION" ] \
+  || [ "$ROOT/os/clip/luna-clip.cpp" -nt "$TOOLS/bin/luna-clip" ]; then
+  need_clip=1
+fi
+if [ "$need_clip" = 1 ]; then
   case "$(uname -m)" in
     x86_64) ort_rid=linux-x64 ;;
     aarch64) ort_rid=linux-arm64 ;;
@@ -90,11 +96,15 @@ if [ ! -x "$TOOLS/bin/luna-clip" ]; then
   esac
   echo "==> luna-clip (ONNX Runtime $ORT_VERSION)"
   curl -fsSL -o "$WORK/ort.nupkg" "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/$ORT_VERSION"
+  rm -rf "$TOOLS/ort/include" "$TOOLS/ort/lib"
+  mkdir -p "$TOOLS/ort/include" "$TOOLS/ort/lib"
   unzip -o -j -q "$WORK/ort.nupkg" "build/native/include/*" -d "$TOOLS/ort/include"
   unzip -o -j -q "$WORK/ort.nupkg" "runtimes/$ort_rid/native/libonnxruntime.so" -d "$TOOLS/ort/lib"
   ln -sf libonnxruntime.so "$TOOLS/ort/lib/libonnxruntime.so.1"
   g++ -O2 -std=c++17 -Wall -Werror -I"$TOOLS/ort/include" "$ROOT/os/clip/luna-clip.cpp" \
-    -Wl,-rpath,'$ORIGIN/../ort/lib' -L"$TOOLS/ort/lib" -l:libonnxruntime.so -o "$TOOLS/bin/luna-clip"
+    -Wl,-rpath,'$ORIGIN/../ort/lib' -L"$TOOLS/ort/lib" -l:libonnxruntime.so -o "$TOOLS/bin/luna-clip.new"
+  mv "$TOOLS/bin/luna-clip.new" "$TOOLS/bin/luna-clip"
+  printf '%s\n' "$ORT_VERSION" > "$TOOLS/ort/VERSION"
 fi
 
 if [ ! -f "$DATA_DIR/models/tinyclip/image.onnx" ]; then

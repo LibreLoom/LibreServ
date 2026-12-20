@@ -1,13 +1,11 @@
 import PropTypes from "prop-types";
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   CalendarDays,
-  Check,
   Filter,
   Keyboard,
   LayoutGrid,
   MoreHorizontal,
-  RefreshCw,
   Search,
   X,
 } from "lucide-react";
@@ -144,8 +142,6 @@ PhotosSearchInput.propTypes = {
  *   columns?: number,
  *   onColumnsChange?: (n: number) => void,
  *   showSelect?: boolean,
- *   onRescan?: () => (void | Promise<unknown>),
- *   rescanPending?: boolean,
  *   onOpenShortcuts?: () => void,
  *   indexStatus?: {
  *     finding: boolean,
@@ -174,8 +170,6 @@ function PhotosToolbar({
   columns = 6,
   onColumnsChange,
   showSelect = true,
-  onRescan,
-  rescanPending = false,
   onOpenShortcuts,
   indexStatus = null,
   isDesktop: isDesktopProp,
@@ -206,46 +200,6 @@ function PhotosToolbar({
       commitQuery.current({ target: { value: text } });
     }, queryDelay);
   };
-  const [rescanState, setRescanState] = useState("idle");
-  const rescanTimerRef = useRef(/** @type {ReturnType<typeof setTimeout>|null} */ (null));
-
-  const handleRescan = useCallback(async () => {
-    haptic("medium");
-    try {
-      await onRescan?.();
-      setRescanState("success");
-    } catch {
-      setRescanState("error");
-    }
-    if (rescanTimerRef.current) clearTimeout(rescanTimerRef.current);
-    rescanTimerRef.current = setTimeout(() => setRescanState("idle"), 2400);
-  }, [onRescan]);
-
-  useEffect(
-    () => () => {
-      if (rescanTimerRef.current) clearTimeout(rescanTimerRef.current);
-    },
-    []
-  );
-
-  const rescanPhase = rescanPending ? "pending" : rescanState;
-  const [rescanLeaving, setRescanLeaving] = useState(/** @type {string|null} */ (null));
-  const rescanPhaseRef = useRef(rescanPhase);
-  // When the phase changes, keep the outgoing state mounted for one swap
-  // animation so the old icon + label can slide out instead of vanishing.
-  if (rescanPhaseRef.current !== rescanPhase) {
-    setRescanLeaving(rescanPhaseRef.current);
-    rescanPhaseRef.current = rescanPhase;
-  }
-
-  useEffect(() => {
-    if (!rescanLeaving) return undefined;
-    // One full m-swap-out (fast spatial) plus a frame of slack.
-    const t = setTimeout(() => setRescanLeaving(null), M3_TIME.swap + PRESENCE_SLACK_MS);
-    return () => clearTimeout(t);
-  }, [rescanLeaving]);
-
-  const rescanReturning = rescanLeaving === "success" || rescanLeaving === "error";
   const hasSelect = Boolean(showSelect && onSelectModeChange);
   // The index chip is ~128px wide. It arrives while a scan runs and leaves when
   // the scan ends; the search field is the flex row's free space, so the chip's
@@ -393,32 +347,6 @@ function PhotosToolbar({
     </div>
   );
 
-  const rescanContent = (/** @type {string} */ phase) => (
-    <>
-      {phase === "success" ? (
-        <Check size={15} className="shrink-0 text-success" aria-hidden="true" />
-      ) : phase === "error" ? (
-        <X size={15} className="shrink-0 text-error" aria-hidden="true" />
-      ) : (
-        <span
-          className={cn("inline-flex shrink-0", phase === "pending" && "m-spin")}
-          aria-hidden="true"
-        >
-          <RefreshCw size={15} />
-        </span>
-      )}
-      <span>
-        {phase === "success"
-          ? "Scan started"
-          : phase === "error"
-            ? "Scan did not start"
-            : phase === "pending"
-              ? "Rescanning drives…"
-              : "Rescan drives"}
-      </span>
-    </>
-  );
-
   const densityControl = onColumnsChange ? (
     <>
       <div className="flex items-center gap-1.5 pb-1.5 text-xs font-mono text-primary">
@@ -440,58 +368,14 @@ function PhotosToolbar({
     </>
   ) : null;
 
-  // Conveyor swap: the outgoing icon + label stay mounted for one animation
-  // and slide out through the row's clipped top edge while the incoming pair
-  // rises from the bottom; returning to "Rescan drives" rolls the other way.
-  // The enter animation only runs when a previous state is leaving, so
-  // opening the menu doesn't replay it.
-  const rescanRow = (
-    <span aria-live="polite" className="relative block w-full overflow-hidden">
-      <span
-        key={rescanPhase}
-        className={cn(
-          "flex items-center gap-2.5",
-          rescanLeaving &&
-            (rescanReturning ? "m-swap-in-back" : "m-swap-in")
-        )}
-      >
-        {rescanContent(rescanPhase)}
-      </span>
-      {rescanLeaving && (
-        <span
-          className="absolute inset-0 flex items-center pointer-events-none"
-          aria-hidden="true"
-        >
-          <span
-            className={cn(
-              "flex items-center gap-2.5",
-              rescanReturning ? "m-swap-out-back" : "m-swap-out"
-            )}
-          >
-            {rescanContent(rescanLeaving)}
-          </span>
-        </span>
-      )}
-    </span>
-  );
-
   const moreOptions = [
     onOpenDates && { value: "dates", label: "Jump to a day", icon: CalendarDays },
-    onRescan && {
-      value: "rescan",
-      label: "Rescan drives",
-      disabled: rescanPhase !== "idle",
-      // The row shows its own progress, so the menu stays open for it.
-      keepOpen: true,
-      content: rescanRow,
-    },
     onOpenShortcuts && { value: "shortcuts", label: "Keyboard shortcuts", icon: Keyboard },
   ].filter(Boolean);
 
   /** @param {string} choice */
   const onMoreChoice = (choice) => {
     if (choice === "dates") onOpenDates?.();
-    else if (choice === "rescan") handleRescan();
     else if (choice === "shortcuts") onOpenShortcuts?.();
   };
 
@@ -641,8 +525,6 @@ PhotosToolbar.propTypes = {
   columns: PropTypes.number,
   onColumnsChange: PropTypes.func,
   showSelect: PropTypes.bool,
-  onRescan: PropTypes.func,
-  rescanPending: PropTypes.bool,
   onOpenShortcuts: PropTypes.func,
   indexStatus: PropTypes.shape({
     finding: PropTypes.bool,

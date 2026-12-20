@@ -88,6 +88,34 @@ pub fn forget_dir_tree(conn: &Connection, drive_id: &str, rel: &str) -> anyhow::
 ///
 /// Atomic on its own, and nests inside a caller's batch transaction (see
 /// [`scan_tree`]) as a savepoint.
+#[derive(Debug, Default, Clone)]
+pub struct IndexDelta {
+    /// Entries whose listing row was inserted or changed, with their new
+    /// drive-relative path.
+    pub upserted: Vec<(String, FileEntry)>,
+    /// Entries whose listing row went away, as drive-relative paths.
+    pub removed: Vec<String>,
+}
+
+impl IndexDelta {
+    pub fn is_empty(&self) -> bool {
+        self.upserted.is_empty() && self.removed.is_empty()
+    }
+
+    pub fn extend(&mut self, other: Self) {
+        self.upserted.extend(other.upserted);
+        self.removed.extend(other.removed);
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TreeScan {
+    pub visited: u64,
+    /// True only when every folder was read and every batch was stored. A
+    /// caller must not prune derived rows from an incomplete scan.
+    pub complete: bool,
+}
+
 pub fn replace_dir(
     conn: &Connection,
     drive_id: &str,
@@ -95,6 +123,18 @@ pub fn replace_dir(
     dir_mtime: i64,
     entries: &[FileEntry],
 ) -> anyhow::Result<()> {
+    replace_dir_detailed(conn, drive_id, parent, dir_mtime, entries).map(|_| ())
+}
+
+/// [`replace_dir`], also returning the entries that were new or changed and
+/// the names that vanished.
+pub fn replace_dir_detailed(
+    conn: &Connection,
+    drive_id: &str,
+    parent: &str,
+    dir_mtime: i64,
+    entries: &[FileEntry],
+) -> anyhow::Result<(Vec<FileEntry>, Vec<String>)> {
     // On its own it takes the write lock up front: it reads before it
     // writes, and a deferred transaction that upgrades from a read lock gets
     // SQLITE_BUSY at once (no busy wait) while another connection commits.
@@ -109,12 +149,12 @@ pub fn replace_dir(
     };
     conn.execute_batch(begin)?;
     match replace_dir_rows(conn, drive_id, parent, dir_mtime, entries) {
-        Ok(()) => {
+        Ok(delta) => {
             if let Err(e) = conn.execute_batch(commit) {
                 let _ = conn.execute_batch(rollback);
                 return Err(e.into());
             }
-            Ok(())
+            Ok(delta)
         }
         Err(e) => {
             let _ = conn.execute_batch(rollback);
@@ -129,7 +169,7 @@ fn replace_dir_rows(
     parent: &str,
     dir_mtime: i64,
     entries: &[FileEntry],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<(Vec<FileEntry>, Vec<String>)> {
     // Match rows against borrowed incoming names. Keep the original upsert
     // order if a caller supplied a name twice.
     let mut by_name = HashMap::with_capacity(entries.len());
@@ -185,7 +225,7 @@ fn replace_dir_rows(
              WHERE kind IS NOT excluded.kind OR size IS NOT excluded.size
                OR modified IS NOT excluded.modified OR hidden IS NOT excluded.hidden",
         )?;
-        for (entry, changed) in entries.iter().zip(changed) {
+        for (entry, changed) in entries.iter().zip(&changed) {
             if !changed {
                 continue;
             }
@@ -205,7 +245,13 @@ fn replace_dir_rows(
          VALUES (?1, ?2, ?3, ?4)",
     )?
     .execute(params![drive_id, parent, dir_mtime, db::now_unix()])?;
-    Ok(())
+    let upserted = entries
+        .iter()
+        .zip(changed)
+        .filter(|(_, changed)| *changed)
+        .map(|(entry, _)| entry.clone())
+        .collect();
+    Ok((upserted, gone))
 }
 
 pub fn fresh_entries(
@@ -349,17 +395,36 @@ pub fn sync_dir(
     rel: &str,
     force: bool,
 ) -> anyhow::Result<Vec<String>> {
+    sync_dir_detailed(conn, drive_id, root, rel, force, &mut || true).map(|(children, _)| children)
+}
+
+/// [`sync_dir`], also returning what changed in the folder and its virtual
+/// backup rows. `still_valid` is checked before the batch can commit, so a
+/// drive that vanished or changed identity never gets its rows pruned.
+pub fn sync_dir_detailed(
+    conn: &Connection,
+    drive_id: &str,
+    root: &std::path::Path,
+    rel: &str,
+    force: bool,
+    still_valid: &mut dyn FnMut() -> bool,
+) -> anyhow::Result<(Vec<String>, IndexDelta)> {
     let read = read_dir_state(conn, drive_id, root, rel, force)?;
     let mut children = Vec::new();
     read.visit_children(|name| children.push(join_child(rel, name)));
     // A backup file is a file to the drive; its virtual tree is read here so
     // one folder refresh also refreshes the mail inside it.
     let containers = read.container_files(conn, drive_id, rel);
-    apply_dir(conn, drive_id, rel, read)?;
-    let mut pending = Vec::new();
+    let mut pending = vec![(rel.to_string(), read)];
     sync_containers(conn, drive_id, root, rel, &containers, &mut pending);
-    apply_batch(conn, drive_id, &mut pending);
-    Ok(children)
+    let mut delta = IndexDelta::default();
+    let ok = apply_batch_detailed(conn, drive_id, &mut pending, still_valid, &mut |batch| {
+        delta.extend(batch)
+    });
+    if !ok {
+        anyhow::bail!("drive index could not be saved");
+    }
+    Ok((children, delta))
 }
 
 /// What [`read_dir_state`] found for one folder, before anything is written.
@@ -479,6 +544,7 @@ fn read_dir_state(
     // A backup's SQLite journal sits beside it while it is written; it is
     // scratch, never mail to index.
     entries.retain(|entry| !container::is_scratch_name(&entry.name));
+    append_policy_markers(&dir, &mut entries);
     Ok(DirRead::Changed {
         mtime,
         entries,
@@ -487,16 +553,66 @@ fn read_dir_state(
     })
 }
 
+/// Policy markers are hidden from file listings and name search, but the
+/// catalog keeps their rows so adding or removing `.nomedia` / `.noindex`
+/// is discovered as a folder change and reaches derived indexes.
+fn append_policy_markers(dir: &std::path::Path, entries: &mut Vec<FileEntry>) {
+    for name in [
+        crate::photos::NO_MEDIA_MARKER,
+        crate::photos::NO_INDEX_MARKER,
+    ] {
+        let path = dir.join(name);
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        entries.push(FileEntry {
+            name: name.to_string(),
+            kind: "file".to_string(),
+            size: meta.len(),
+            modified,
+            hidden: true,
+            saving: false,
+            save_failed: false,
+            original_name: None,
+            original_path: None,
+            link_target: None,
+            caps: String::new(),
+            private: false,
+            in_private: false,
+        });
+    }
+}
+
 /// The write half of [`sync_dir`]. When the contents changed, subfolders
 /// that vanished take their whole indexed subtree with them.
-fn apply_dir(conn: &Connection, drive_id: &str, rel: &str, read: DirRead) -> anyhow::Result<()> {
+fn apply_dir_detailed(
+    conn: &Connection,
+    drive_id: &str,
+    rel: &str,
+    read: DirRead,
+) -> anyhow::Result<IndexDelta> {
     match read {
-        DirRead::Fresh(_) => Ok(()),
+        DirRead::Fresh(_) => Ok(IndexDelta::default()),
         DirRead::Gone => {
-            if !rel.is_empty() {
-                forget_dir_tree(conn, drive_id, rel)?;
+            if rel.is_empty() {
+                return Ok(IndexDelta::default());
             }
-            Ok(())
+            let mut removed = subtree_entry_paths(conn, drive_id, rel)?;
+            removed.push(rel.to_string());
+            forget_dir_tree(conn, drive_id, rel)?;
+            Ok(IndexDelta {
+                upserted: Vec::new(),
+                removed,
+            })
         }
         DirRead::Changed {
             mtime,
@@ -504,7 +620,8 @@ fn apply_dir(conn: &Connection, drive_id: &str, rel: &str, read: DirRead) -> any
             before,
             nested_files,
         } => {
-            replace_dir(conn, drive_id, rel, mtime, &entries)?;
+            let (changed, gone) = replace_dir_detailed(conn, drive_id, rel, mtime, &entries)?;
+            let mut removed: Vec<String> = gone.iter().map(|name| join_child(rel, name)).collect();
             // A real folder's subtrees belong to its subfolders only; inside
             // an email backup a message is a file that can own one too.
             let now: HashSet<&str> = entries
@@ -513,11 +630,41 @@ fn apply_dir(conn: &Connection, drive_id: &str, rel: &str, read: DirRead) -> any
                 .map(|entry| entry.name.as_str())
                 .collect();
             for gone in before.iter().filter(|n| !now.contains(&n.as_str())) {
-                forget_dir_tree(conn, drive_id, &join_child(rel, gone))?;
+                let child = join_child(rel, gone);
+                removed.extend(subtree_entry_paths(conn, drive_id, &child)?);
+                forget_dir_tree(conn, drive_id, &child)?;
             }
-            Ok(())
+            Ok(IndexDelta {
+                upserted: changed
+                    .into_iter()
+                    .map(|entry| (join_child(rel, &entry.name), entry))
+                    .collect(),
+                removed,
+            })
         }
     }
+}
+
+/// Every indexed entry strictly under `rel` (not the folder's own entry in
+/// its parent), as drive-relative paths. Read before forgetting a subtree so
+/// derived indexes can drop exactly what went away.
+fn subtree_entry_paths(
+    conn: &Connection,
+    drive_id: &str,
+    rel: &str,
+) -> anyhow::Result<Vec<String>> {
+    let (from, to) = subtree_bounds(rel);
+    let mut stmt = conn.prepare_cached(
+        "SELECT parent, name FROM index_entries
+         WHERE drive_id = ?1 AND (parent = ?2 OR (parent >= ?3 AND parent < ?4))",
+    )?;
+    let rows = stmt.query_map(params![drive_id, rel, from, to], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    Ok(rows
+        .filter_map(Result::ok)
+        .map(|(parent, name)| join_child(&parent, &name))
+        .collect())
 }
 
 /// Index `start` and everything under it, shallowest folders first so the
@@ -531,6 +678,33 @@ pub fn scan_tree(
     force: bool,
     tick: &mut dyn FnMut() -> bool,
 ) -> anyhow::Result<u64> {
+    scan_tree_detailed(
+        conn,
+        drive_id,
+        root,
+        start,
+        force,
+        tick,
+        &mut || true,
+        &mut |_| {},
+    )
+    .map(|scan| scan.visited)
+}
+
+/// [`scan_tree`], also reporting in batches what changed and whether the
+/// scan was complete. Derived indexes prune only after a complete scan.
+/// `still_valid` is checked before each folder and before a batch commits.
+#[allow(clippy::too_many_arguments)]
+pub fn scan_tree_detailed(
+    conn: &Connection,
+    drive_id: &str,
+    root: &std::path::Path,
+    start: &str,
+    force: bool,
+    tick: &mut dyn FnMut() -> bool,
+    still_valid: &mut dyn FnMut() -> bool,
+    on_delta: &mut dyn FnMut(IndexDelta),
+) -> anyhow::Result<TreeScan> {
     // Folders are read with no lock held, then their rows are written in one
     // short transaction per batch: the drive DB uses a rollback journal, so
     // each commit costs a journal create, fsync and unlink on USB, which
@@ -544,8 +718,10 @@ pub fn scan_tree(
     let mut since = std::time::Instant::now();
     let mut queue = std::collections::VecDeque::from([start.to_string()]);
     let mut visited = 0u64;
+    let mut complete = true;
     while let Some(rel) = queue.pop_front() {
-        if !tick() {
+        if !tick() || !still_valid() {
+            complete = false;
             break;
         }
         match read_dir_state(conn, drive_id, root, &rel, force) {
@@ -574,42 +750,98 @@ pub fn scan_tree(
                 rows += virtual_rows;
             }
             // The drive going away is a failed scan; one unreadable folder
-            // is just skipped.
+            // makes the result incomplete, never "everything was deleted".
             Err(e) if !root.is_dir() => return Err(e),
-            Err(e) => tracing::debug!(drive_id, rel, error = %e, "search index skipped a folder"),
+            Err(e) => {
+                complete = false;
+                tracing::debug!(drive_id, rel, error = %e, "search index skipped a folder");
+            }
         }
         visited += 1;
         if !pending.is_empty()
             && (pending.len() >= BATCH_DIRS || rows >= BATCH_ROWS || since.elapsed() >= BATCH_TIME)
         {
-            apply_batch(conn, drive_id, &mut pending);
+            complete &= apply_batch_detailed(conn, drive_id, &mut pending, still_valid, on_delta);
             rows = 0;
         }
     }
-    apply_batch(conn, drive_id, &mut pending);
-    Ok(visited)
+    complete &= apply_batch_detailed(conn, drive_id, &mut pending, still_valid, on_delta);
+    Ok(TreeScan { visited, complete })
 }
 
 /// Write a batch of folder reads in one transaction. A folder that fails to
 /// write is skipped, as is a whole batch whose commit fails; either is read
-/// again on a later scan because its freshness stamp was not stored.
-fn apply_batch(conn: &Connection, drive_id: &str, pending: &mut Vec<(String, DirRead)>) {
+/// again on a later scan because its freshness stamp was not stored. Returns
+/// false when anything in the batch did not make it to disk.
+fn apply_batch_detailed(
+    conn: &Connection,
+    drive_id: &str,
+    pending: &mut Vec<(String, DirRead)>,
+    still_valid: &mut dyn FnMut() -> bool,
+    on_delta: &mut dyn FnMut(IndexDelta),
+) -> bool {
     if pending.is_empty() {
-        return;
+        return true;
+    }
+    if !still_valid() {
+        pending.clear();
+        return false;
     }
     // Immediate: replace_dir reads rows before writing them, and a read lock
     // upgraded later fails at once if another connection is committing. If
     // the lock can't be had, each folder writes on its own.
     let batched = conn.is_autocommit() && conn.execute_batch("BEGIN IMMEDIATE").is_ok();
+    if batched {
+        let mut delta = IndexDelta::default();
+        let mut ok = true;
+        for (rel, read) in pending.drain(..) {
+            match apply_dir_detailed(conn, drive_id, &rel, read) {
+                Ok(d) => delta.extend(d),
+                Err(e) => {
+                    ok = false;
+                    tracing::debug!(drive_id, rel, error = %e, "search index skipped a folder");
+                }
+            }
+        }
+        if !still_valid() {
+            let _ = conn.execute_batch("ROLLBACK");
+            return false;
+        }
+        if let Err(e) = conn.execute_batch("COMMIT") {
+            let _ = conn.execute_batch("ROLLBACK");
+            tracing::debug!(drive_id, error = %e, "search index batch was not saved");
+            return false;
+        }
+        if !delta.is_empty() {
+            on_delta(delta);
+        }
+        return ok;
+    }
+    if conn.is_autocommit() {
+        // Could not take the write transaction now (another connection is
+        // writing): fail the batch and let the catalog retry instead of
+        // committing folders one by one without a mount check at commit.
+        pending.clear();
+        return false;
+    }
+    let mut ok = true;
     for (rel, read) in pending.drain(..) {
-        if let Err(e) = apply_dir(conn, drive_id, &rel, read) {
-            tracing::debug!(drive_id, rel, error = %e, "search index skipped a folder");
+        if !still_valid() {
+            return false;
+        }
+        match apply_dir_detailed(conn, drive_id, &rel, read) {
+            Ok(delta) => {
+                if !delta.is_empty() {
+                    on_delta(delta);
+                }
+            }
+            Err(e) => {
+                ok = false;
+                tracing::debug!(drive_id, rel, error = %e, "search index skipped a folder");
+            }
         }
     }
-    if batched && let Err(e) = conn.execute_batch("COMMIT") {
-        let _ = conn.execute_batch("ROLLBACK");
-        tracing::debug!(drive_id, error = %e, "search index batch was not saved");
-    }
+    ok
 }
 
 /// Recursively re-read an adopted drive in full. The background indexer

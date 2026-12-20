@@ -1373,6 +1373,11 @@
   "POST /api/v1/drives/{id}/remove": {
     "ok": "boolean"
   },
+  "POST /api/v1/drives/{id}/rescan": {
+    "busy": "boolean",
+    "ok": "boolean",
+    "queued": "number"
+  },
   "POST /api/v1/drives/{id}/unlock": {
     "already_unlocked?": "boolean",
     "ok": "boolean"
@@ -1429,11 +1434,6 @@
     "ok": "boolean",
     "skipped_forbidden": "number",
     "skipped_not_media": "number"
-  },
-  "POST /api/v1/photos/rescan": {
-    "busy": "boolean",
-    "ok": "boolean",
-    "queued": "number"
   },
   "POST /api/v1/private/orphans/{owner}/give": {
     "failed_drives": [],

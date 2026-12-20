@@ -234,28 +234,6 @@ export default [
     },
   },
 
-  // ── m-late: the scan status chip arriving ─────────────────────────────────
-  {
-    // Rescan runs for 5s. Pressing it mounts the index chip in the toolbar
-    // (m-late: fade + 4px rise) and swaps the menu row's label (group 18's
-    // m-swap in PhotosToolbar). The chip is what the person sees while a scan
-    // runs, so this is the loading state's real animation.
-    id: "photos/index-status-rescan",
-    group: "16",
-    covers: ["m-late"],
-    scenario: { id: "gallery/scan-finishes", url: "/photos" },
-    ready: TIMELINE,
-    settle: 900,
-    ms: 900,
-    async setup(page) {
-      await page.waitForTimeout(400);
-      await openMoreMenu(page);
-    },
-    async trigger(page) {
-      await page.getByRole("menuitem", { name: /Rescan drives/ }).first().dispatchEvent("click");
-    },
-  },
-
   // ── The filter sheet (ModalCard's recipe is group 04's) ───────────────────
   {
     // Filters opens a tall sheet: four sections of buttons, the camera and

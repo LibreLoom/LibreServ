@@ -1434,18 +1434,11 @@ describe("PhotosPage", () => {
     expect(await screen.findByText(/No favorites yet/i)).toBeInTheDocument();
   });
 
-  it("offers Rescan drives when the library is idle and empty", async () => {
-    const fetchMock = vi.fn(async (url, init = {}) => {
+  it("does not offer Rescan drives when the library is idle and empty", async () => {
+    const fetchMock = vi.fn(async (url) => {
       const u = String(url);
-      const method = (init.method || "GET").toUpperCase();
       if (u.endsWith("/drives")) {
         return new Response(JSON.stringify([{ id: "a", label: "Family" }]), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (u.includes("/photos/rescan") && method === "POST") {
-        return new Response(JSON.stringify({ ok: true, queued: 1, busy: true }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
@@ -1468,16 +1461,10 @@ describe("PhotosPage", () => {
     renderPhotos();
     expect(await screen.findByText(/No photos yet/i)).toBeInTheDocument();
     expect(screen.getByText(/Add pictures to a drive/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Rescan drives/i }));
-    await waitFor(() => {
-      expect(
-        fetchMock.mock.calls.some(
-          ([url, init]) =>
-            String(url).includes("/photos/rescan") &&
-            (init?.method || "GET").toUpperCase() === "POST",
-        ),
-      ).toBe(true);
-    });
+    expect(screen.queryByRole("button", { name: /Rescan drives/i })).not.toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).includes("/photos/rescan")),
+    ).toBe(false);
   });
 
   it("refreshes photos queries once when busy ends", async () => {

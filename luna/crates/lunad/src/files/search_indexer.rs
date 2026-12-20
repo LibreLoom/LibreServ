@@ -1,28 +1,40 @@
-//! Background search indexing.
+//! The drive catalog: one discovery and recovery coordinator per Luna.
 //!
-//! Search reads each drive's file index, so every folder has to be in it —
-//! not just the ones someone happened to open. This worker reads whole drives
-//! in the background (shallow folders first, so results appear early), keeps
-//! counts for the "still reading" notice, and re-reads single folders when
-//! Luna writes into them or the drive's change watch sees a change
-//! ([`nudge_dir`]), and on the periodic rescan, which skips folders whose
-//! mtime hasn't moved.
+//! It owns each mounted drive's filesystem watch, walks the tree once per
+//! refresh, records what changed in the name index, and fans those changes
+//! out to the derived indexes. Name search is the catalog's own derived FTS
+//! table; photos and file contents stay separate tables and workers with
+//! their own costs and failure modes.
+//!
+//! Ordinary refreshes trust folder mtimes, like name search always has. An
+//! explicit Rescan reads every folder on one drive while still comparing
+//! file metadata, so an unchanged drive queues no thumbnail, OCR or vector
+//! work. Failed scans retry with capped backoff while the drive is mounted;
+//! an incomplete or interrupted walk never tells a derived index to prune.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+
 use crate::files::content::indexer::{ContentIndexer, ContentStatus};
-use crate::files::index;
+use crate::files::index::{self, IndexDelta};
+use crate::photos::photos_indexer::PhotosIndexer;
 
 /// A written-to folder is re-read this long after its last write, so a burst
 /// of uploads costs one read instead of one each.
 const DIRTY_DEBOUNCE: Duration = Duration::from_millis(1200);
-/// How often a running scan re-checks that its drive is still mounted.
+/// How often a running scan re-checks its mount and drive marker.
 const MOUNT_CHECK_EVERY: u64 = 16;
+const IDENTITY_CHECK_EVERY: u64 = 128;
+/// First automatic retry after a failed drive scan, doubled per attempt.
+const SCAN_RETRY_BASE: Duration = Duration::from_secs(30);
+const SCAN_RETRY_MAX: Duration = Duration::from_secs(30 * 60);
 
 enum Job {
     Scan { drive_id: String, force: bool },
@@ -34,15 +46,16 @@ enum DriveScan {
     Queued,
     Scanning,
     Ready,
-    /// The drive couldn't be opened or went away mid-read.
     Failed,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Progress {
     state: DriveScan,
     /// Folders visited by the current (or last) pass.
     dirs: u64,
+    failures: u32,
+    retry_at: Option<Instant>,
 }
 
 /// What `GET /api/v1/search` reports about indexing.
@@ -58,10 +71,56 @@ pub struct ScanStatus {
     pub dirs_indexed: u64,
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone)]
+pub struct CatalogError {
+    pub drive_id: String,
+    /// Keeps `{drive}` so the API can fill in only a label the caller may see.
+    pub message: String,
+}
+
+struct MountEntry {
+    root: PathBuf,
+    epoch: u64,
+}
+
+struct MountWatch {
+    _watcher: RecommendedWatcher,
+}
+
 struct Shared {
-    mounts: Mutex<HashMap<String, PathBuf>>,
+    mounts: Mutex<HashMap<String, MountEntry>>,
+    watches: Mutex<HashMap<String, MountWatch>>,
     progress: Mutex<HashMap<String, Progress>>,
+    active: Mutex<Option<String>>,
+    last_error: Mutex<Option<CatalogError>>,
+    photos: Mutex<Option<Weak<PhotosIndexer>>>,
+    next_epoch: AtomicU64,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            mounts: Mutex::new(HashMap::new()),
+            watches: Mutex::new(HashMap::new()),
+            progress: Mutex::new(HashMap::new()),
+            active: Mutex::new(None),
+            last_error: Mutex::new(None),
+            photos: Mutex::new(None),
+            next_epoch: AtomicU64::new(1),
+        }
+    }
+
+    fn current_mount(&self, drive_id: &str) -> Option<(PathBuf, u64)> {
+        self.mounts
+            .lock()
+            .unwrap()
+            .get(drive_id)
+            .map(|m| (m.root.clone(), m.epoch))
+    }
+
+    fn photos(&self) -> Option<Arc<PhotosIndexer>> {
+        self.photos.lock().unwrap().as_ref().and_then(Weak::upgrade)
+    }
 }
 
 pub struct SearchIndexer {
@@ -73,9 +132,9 @@ pub struct SearchIndexer {
 
 static NUDGE: Mutex<Option<Sender<Job>>> = Mutex::new(None);
 
-/// Tell the indexer a folder changed so search catches up within a moment.
+/// Tell the catalog a folder changed so its refresh lands within a moment.
 /// Called wherever Luna drops a folder's indexed state; a no-op when no
-/// indexer is running.
+/// catalog is running.
 pub fn nudge_dir(drive_id: &str, rel: &str) {
     if let Some(tx) = NUDGE.lock().unwrap().as_ref() {
         let _ = tx.send(Job::Dirty {
@@ -85,8 +144,8 @@ pub fn nudge_dir(drive_id: &str, rel: &str) {
     }
 }
 
-/// Re-read a whole drive the indexer already knows (its change watch missed
-/// events). Folders whose timestamp hasn't moved cost one stat each.
+/// Ask the catalog to catch up a whole drive. Folders whose timestamp hasn't
+/// moved cost one stat each.
 pub fn nudge_drive(drive_id: &str) {
     if let Some(tx) = NUDGE.lock().unwrap().as_ref() {
         let _ = tx.send(Job::Scan {
@@ -99,15 +158,15 @@ pub fn nudge_drive(drive_id: &str) {
 impl SearchIndexer {
     pub fn start() -> Arc<Self> {
         let (tx, rx) = mpsc::channel::<Job>();
-        let shared = Arc::new(Shared::default());
-        let worker_shared = shared.clone();
+        let shared = Arc::new(Shared::new());
         let content = ContentIndexer::start();
+        let worker_shared = shared.clone();
         let worker_content = content.clone();
         thread::Builder::new()
-            .name("luna-search-indexer".into())
+            .name("luna-drive-catalog".into())
             .spawn(move || worker(rx, worker_shared, worker_content))
-            .expect("spawn search indexer");
-        // The newest indexer receives nudges; an older one (tests) then ends
+            .expect("spawn drive catalog");
+        // The newest catalog receives nudges; an older one (tests) then ends
         // once its owner drops it.
         *NUDGE.lock().unwrap() = Some(tx.clone());
         Arc::new(Self {
@@ -117,17 +176,51 @@ impl SearchIndexer {
         })
     }
 
-    /// Start (or restart) reading a mounted drive. Folders that haven't
-    /// changed since the last read cost one stat each.
-    pub fn watch_mount(&self, drive_id: &str, mount: PathBuf) {
-        self.content.watch_mount(drive_id, mount.clone());
-        self.enqueue(drive_id, mount, false);
+    /// Connect the photo-derived worker to catalog change events. Uses a weak
+    /// reference so the catalog owns no worker and shutdown cannot cycle.
+    pub fn attach_photos(&self, photos: Weak<PhotosIndexer>) {
+        *self.shared.photos.lock().unwrap() = Some(photos);
     }
 
-    /// Forget a drive that was ejected or unplugged.
+    /// Start (or refresh) reading a mounted drive. A working watcher on the
+    /// same mount stays in place; only a changed path or missing watch arms a
+    /// new one. Folders that haven't changed cost one stat each.
+    pub fn watch_mount(&self, drive_id: &str, mount: PathBuf) {
+        self.content.watch_mount(drive_id, mount.clone());
+        let same_mount = {
+            let mut mounts = self.shared.mounts.lock().unwrap();
+            match mounts.get(drive_id) {
+                Some(existing) if existing.root == mount => true,
+                _ => {
+                    let epoch = self.shared.next_epoch.fetch_add(1, Ordering::Relaxed);
+                    mounts.insert(
+                        drive_id.to_string(),
+                        MountEntry {
+                            root: mount.clone(),
+                            epoch,
+                        },
+                    );
+                    false
+                }
+            }
+        };
+        let has_watch = self.shared.watches.lock().unwrap().contains_key(drive_id);
+        let armed_new = !same_mount || !has_watch;
+        if armed_new {
+            self.start_watcher(drive_id, &mount);
+        }
+        let has_progress = self.shared.progress.lock().unwrap().contains_key(drive_id);
+        if armed_new || !has_progress {
+            self.enqueue_scan(drive_id, false);
+        }
+    }
+
+    /// Forget a drive that was ejected or unplugged. Its progress goes away
+    /// and any running scan stops at the next folder boundary.
     pub fn unwatch_mount(&self, drive_id: &str) {
         self.content.unwatch_mount(drive_id);
         self.shared.mounts.lock().unwrap().remove(drive_id);
+        self.shared.watches.lock().unwrap().remove(drive_id);
         self.shared.progress.lock().unwrap().remove(drive_id);
     }
 
@@ -140,8 +233,58 @@ impl SearchIndexer {
     /// trusting folder timestamps.
     pub fn rescan(&self, drives: Vec<(String, PathBuf)>, force: bool) {
         for (id, mount) in drives {
-            self.enqueue(&id, mount, force);
+            if self
+                .shared
+                .mounts
+                .lock()
+                .unwrap()
+                .get(&id)
+                .is_some_and(|entry| entry.root == mount)
+            {
+                self.enqueue_scan(&id, force);
+            } else {
+                self.watch_mount(&id, mount);
+                if force {
+                    self.enqueue_scan(&id, true);
+                }
+            }
         }
+    }
+
+    /// Incremental refresh for internal callers: watcher changes, remounts,
+    /// moves, sharing changes.
+    pub fn refresh(&self, drive_id: &str) -> bool {
+        self.enqueue_scan(drive_id, false)
+    }
+
+    /// Forced single-drive discovery walk: ignore cached folder mtimes and
+    /// compare every file, then queue only actual deltas.
+    pub fn force_rescan(&self, drive_id: &str) -> bool {
+        self.enqueue_scan(drive_id, true)
+    }
+
+    pub fn is_watching(&self, drive_id: &str) -> bool {
+        self.shared.watches.lock().unwrap().contains_key(drive_id)
+    }
+
+    /// Current mount path registered for indexing, if any.
+    pub fn watched_mount(&self, drive_id: &str) -> Option<PathBuf> {
+        self.shared
+            .mounts
+            .lock()
+            .unwrap()
+            .get(drive_id)
+            .map(|m| m.root.clone())
+    }
+
+    /// Drive ids currently registered with the catalog.
+    pub fn watched_drives(&self) -> Vec<String> {
+        self.shared.mounts.lock().unwrap().keys().cloned().collect()
+    }
+
+    /// Current mount path if this drive is still the one being watched.
+    pub(crate) fn mounted(&self, drive_id: &str) -> Option<PathBuf> {
+        self.watched_mount(drive_id)
     }
 
     pub fn mark_dirty(&self, drive_id: &str, rel: &str) {
@@ -170,23 +313,58 @@ impl SearchIndexer {
         }
     }
 
-    fn enqueue(&self, drive_id: &str, mount: PathBuf, force: bool) {
-        self.shared
-            .mounts
-            .lock()
-            .unwrap()
-            .insert(drive_id.to_string(), mount);
-        self.shared.progress.lock().unwrap().insert(
-            drive_id.to_string(),
-            Progress {
-                state: DriveScan::Queued,
-                dirs: 0,
+    pub(crate) fn scanning_drive(&self) -> Option<String> {
+        self.shared.active.lock().unwrap().clone()
+    }
+
+    pub(crate) fn scan_error(&self) -> Option<CatalogError> {
+        self.shared.last_error.lock().unwrap().clone()
+    }
+
+    fn enqueue_scan(&self, drive_id: &str, force: bool) -> bool {
+        if !self.shared.mounts.lock().unwrap().contains_key(drive_id) {
+            return false;
+        }
+        if let Some(p) = self.shared.progress.lock().unwrap().get_mut(drive_id) {
+            p.state = DriveScan::Queued;
+            p.retry_at = None;
+        }
+        self.tx
+            .send(Job::Scan {
+                drive_id: drive_id.to_string(),
+                force,
+            })
+            .is_ok()
+    }
+
+    fn start_watcher(&self, drive_id: &str, mount: &Path) {
+        // Drop the previous watcher before arming a replacement.
+        self.shared.watches.lock().unwrap().remove(drive_id);
+        let drive_id_owned = drive_id.to_string();
+        let root = mount.to_path_buf();
+        let tx = self.tx.clone();
+        let watcher = RecommendedWatcher::new(
+            move |res: notify::Result<notify::Event>| match res {
+                Ok(event) => handle_watch_event(&tx, &drive_id_owned, &root, event),
+                Err(_) => {
+                    let _ = tx.send(Job::Scan {
+                        drive_id: drive_id_owned.clone(),
+                        force: false,
+                    });
+                }
             },
+            notify::Config::default(),
         );
-        let _ = self.tx.send(Job::Scan {
-            drive_id: drive_id.to_string(),
-            force,
-        });
+        let Ok(mut watcher) = watcher else {
+            tracing::warn!(drive_id, "drive watcher unavailable; rescans will catch up");
+            return;
+        };
+        if let Err(e) = watcher.watch(mount, RecursiveMode::Recursive) {
+            tracing::warn!(drive_id, error = %e, "could not watch drive for changes");
+            return;
+        }
+        let mut guard = self.shared.watches.lock().unwrap();
+        guard.insert(drive_id.to_string(), MountWatch { _watcher: watcher });
     }
 }
 
@@ -195,11 +373,12 @@ fn worker(rx: mpsc::Receiver<Job>, shared: Arc<Shared>, content: Arc<ContentInde
     let mut scans: VecDeque<(String, bool)> = VecDeque::new();
     let mut dirty: HashMap<(String, String), Instant> = HashMap::new();
     loop {
-        // Sleep until a job arrives or the next dirty folder is due, never on
-        // a fixed tick: an idle box must not wake up four times a second.
-        let got = match next_wait(&scans, &dirty) {
+        due_retries(&shared, &mut scans);
+        // Sleep until a job arrives, a dirty folder is due, or a retry is due.
+        let wait = next_wait_for_worker(&scans, &dirty, &shared);
+        let got = match wait {
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            Some(wait) => rx.recv_timeout(wait),
+            Some(wait) => rx.recv_timeout(wait.max(Duration::from_millis(50))),
         };
         match got {
             Ok(job) => queue_job(job, &mut scans, &mut dirty),
@@ -209,10 +388,15 @@ fn worker(rx: mpsc::Receiver<Job>, shared: Arc<Shared>, content: Arc<ContentInde
         while let Ok(job) = rx.try_recv() {
             queue_job(job, &mut scans, &mut dirty);
         }
+        due_retries(&shared, &mut scans);
 
         if let Some((drive_id, force)) = scans.pop_front() {
-            if run_scan(&shared, &drive_id, force) {
-                content.kick(&drive_id, true);
+            // The whole-drive pass covers any pending folder reads queued
+            // before it started.
+            dirty.retain(|(id, _), _| id != &drive_id);
+            run_scan(&shared, &content, &drive_id, force);
+            if scans.is_empty() {
+                *shared.active.lock().unwrap() = None;
             }
             continue;
         }
@@ -224,22 +408,15 @@ fn worker(rx: mpsc::Receiver<Job>, shared: Arc<Shared>, content: Arc<ContentInde
             .collect();
         for key in due {
             dirty.remove(&key);
-            let mount = shared.mounts.lock().unwrap().get(&key.0).cloned();
-            if let Some(root) = mount {
-                match refresh_dir(&key.0, &root, &key.1) {
-                    Ok(()) => content.kick(&key.0, false),
-                    Err(e) => {
-                        tracing::debug!(drive = %key.0, rel = %key.1, error = %e, "search index refresh failed");
-                    }
-                }
-            }
+            run_dirty_refresh(&shared, &content, &key.0, &key.1);
         }
     }
 }
 
 /// How long the worker may block for the next job: `None` (until one comes)
 /// when nothing is queued, zero while scans wait, else until the earliest
-/// dirty folder's debounce ends.
+/// dirty folder's debounce or retry ends.
+#[cfg(test)]
 fn next_wait(
     scans: &VecDeque<(String, bool)>,
     dirty: &HashMap<(String, String), Instant>,
@@ -251,6 +428,58 @@ fn next_wait(
         .values()
         .map(|at| DIRTY_DEBOUNCE.saturating_sub(at.elapsed()))
         .min()
+}
+
+fn next_wait_for_worker(
+    scans: &VecDeque<(String, bool)>,
+    dirty: &HashMap<(String, String), Instant>,
+    shared: &Shared,
+) -> Option<Duration> {
+    if !scans.is_empty() {
+        return Some(Duration::ZERO);
+    }
+    let dirty_wait = dirty
+        .values()
+        .map(|at| DIRTY_DEBOUNCE.saturating_sub(at.elapsed()))
+        .min();
+    let retry_wait = shared
+        .progress
+        .lock()
+        .unwrap()
+        .values()
+        .filter_map(|p| p.retry_at)
+        .map(|at| at.saturating_duration_since(Instant::now()))
+        .min();
+    match (dirty_wait, retry_wait) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
+    }
+}
+
+fn due_retries(shared: &Shared, scans: &mut VecDeque<(String, bool)>) {
+    let now = Instant::now();
+    let mounts: Vec<String> = shared.mounts.lock().unwrap().keys().cloned().collect();
+    let due: Vec<String> = shared
+        .progress
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(id, p)| {
+            p.state == DriveScan::Failed
+                && p.retry_at.is_some_and(|at| at <= now)
+                && mounts.iter().any(|m| m == *id)
+                && !scans.iter().any(|(queued, _)| queued == *id)
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in due {
+        if let Some(p) = shared.progress.lock().unwrap().get_mut(&id) {
+            p.state = DriveScan::Queued;
+            p.retry_at = None;
+        }
+        scans.push_back((id, false));
+    }
 }
 
 fn queue_job(
@@ -271,7 +500,6 @@ fn queue_job(
 
 fn set_progress(shared: &Shared, drive_id: &str, state: DriveScan, dirs: Option<u64>) {
     let mut progress = shared.progress.lock().unwrap();
-    // A drive that was unwatched mid-scan must not reappear.
     if let Some(p) = progress.get_mut(drive_id) {
         p.state = state;
         if let Some(dirs) = dirs {
@@ -280,32 +508,145 @@ fn set_progress(shared: &Shared, drive_id: &str, state: DriveScan, dirs: Option<
     }
 }
 
-/// Read a whole drive's names. True when the read finished, so the index
-/// is complete for that drive.
-fn run_scan(shared: &Shared, drive_id: &str, force: bool) -> bool {
-    let Some(root) = shared.mounts.lock().unwrap().get(drive_id).cloned() else {
+fn mount_current(shared: &Shared, drive_id: &str, root: &Path, epoch: u64) -> bool {
+    shared
+        .mounts
+        .lock()
+        .unwrap()
+        .get(drive_id)
+        .is_some_and(|m| m.root == root && m.epoch == epoch)
+}
+
+fn scan_retry_delay(drive_id: &str, failures: u32) -> Duration {
+    let exp = failures.min(10);
+    let base = SCAN_RETRY_BASE
+        .saturating_mul(1u32 << exp)
+        .min(SCAN_RETRY_MAX);
+    let mut hash = 0u64;
+    for byte in drive_id.bytes().chain(std::iter::once(failures as u8)) {
+        hash = hash.rotate_left(5) ^ u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let spread = (base.as_millis() as u64 / 5).max(1);
+    (base + Duration::from_millis(hash % spread)).min(SCAN_RETRY_MAX)
+}
+
+fn fail_scan(shared: &Shared, drive_id: &str, internal: &str) {
+    let failures = {
+        let mut progress = shared.progress.lock().unwrap();
+        let Some(p) = progress.get_mut(drive_id) else {
+            return;
+        };
+        p.state = DriveScan::Failed;
+        p.retry_at = Some(Instant::now() + scan_retry_delay(drive_id, p.failures));
+        p.failures = p.failures.saturating_add(1);
+        p.failures
+    };
+    tracing::warn!(
+        drive_id,
+        failures,
+        error = internal,
+        "drive catalog scan failed; retry scheduled"
+    );
+    *shared.last_error.lock().unwrap() = Some(CatalogError {
+        drive_id: drive_id.to_string(),
+        message: "Luna couldn't finish reading {drive}. Open the drive's actions in Files and select Rescan, or unplug the drive and plug it in again."
+            .to_string(),
+    });
+}
+
+fn mark_ready(shared: &Shared, drive_id: &str, dirs: u64) {
+    if let Some(p) = shared.progress.lock().unwrap().get_mut(drive_id) {
+        p.state = DriveScan::Ready;
+        p.dirs = dirs;
+        p.failures = 0;
+        p.retry_at = None;
+    }
+    let mut last = shared.last_error.lock().unwrap();
+    if last.as_ref().is_some_and(|e| e.drive_id == drive_id) {
+        *last = None;
+    }
+}
+
+fn publish_delta(shared: &Shared, content: &ContentIndexer, drive_id: &str, delta: IndexDelta) {
+    if delta.is_empty() {
+        return;
+    }
+    let photos = shared.photos();
+    for (path, entry) in delta.upserted {
+        if entry.kind != "file" {
+            continue;
+        }
+        if let Some(photos) = photos.as_deref() {
+            if crate::files::container::is_mailbak_name(&entry.name) {
+                photos.mailbak(drive_id, &path);
+            } else if entry.name == crate::photos::NO_MEDIA_MARKER {
+                photos.folder_policy(drive_id, &parent_of(&path));
+            } else if should_index_rel(&path) {
+                photos.upsert(drive_id, &path);
+            }
+        }
+    }
+    for path in delta.removed {
+        // Virtual entries inside an email backup disappear with their backup
+        // row; the container-level event above/below owns those photos.
+        if crate::files::container::split_ref(&path).is_some() {
+            continue;
+        }
+        let leaf = path.rsplit('/').next().unwrap_or(&path);
+        if let Some(photos) = photos.as_deref() {
+            if crate::files::container::is_mailbak_name(leaf) {
+                photos.mailbak_remove(drive_id, &path);
+            } else if leaf == crate::photos::NO_MEDIA_MARKER {
+                photos.folder_policy(drive_id, &parent_of(&path));
+            } else if should_index_rel(&path) {
+                photos.remove(drive_id, &path);
+            }
+        }
+    }
+    content.kick(drive_id, false);
+}
+
+fn parent_of(path: &str) -> String {
+    path.rsplit_once('/').map_or("", |(dir, _)| dir).to_string()
+}
+
+/// Read a whole drive's names. One walk feeds the name index and derived
+/// changes. Reports success only after a complete, still-mounted pass.
+fn run_scan(shared: &Shared, content: &ContentIndexer, drive_id: &str, force: bool) -> bool {
+    let Some((root, epoch)) = shared.current_mount(drive_id) else {
         return false;
     };
-    // First scan (D4) or rescan (D6): `force` alone can't tell them apart,
-    // so the line carries `force` and the folder count.
+    *shared.active.lock().unwrap() = Some(drive_id.to_string());
     let mut perf = crate::perf::Timer::new("D4|D6", "files.scan");
     perf.field("drive", drive_id);
     perf.field("force", force);
     set_progress(shared, drive_id, DriveScan::Scanning, Some(0));
+
+    if let Err(e) = crate::drives::drive_db::verify_id(&root, drive_id) {
+        if mount_current(shared, drive_id, &root, epoch) {
+            fail_scan(shared, drive_id, &e.to_string());
+        }
+        return false;
+    }
     let conn = match crate::drives::drive_db::open(&root) {
         Ok(conn) => conn,
         Err(e) => {
-            tracing::warn!(drive_id, error = %e, "search index could not open the drive");
-            set_progress(shared, drive_id, DriveScan::Failed, None);
+            if mount_current(shared, drive_id, &root, epoch) {
+                fail_scan(shared, drive_id, &e.to_string());
+            }
             return false;
         }
     };
+
     let mut visited = 0u64;
     let mut tick = || {
         visited += 1;
         if visited.is_multiple_of(MOUNT_CHECK_EVERY) {
-            let still = shared.mounts.lock().unwrap().get(drive_id) == Some(&root);
-            if !still {
+            let current = mount_current(shared, drive_id, &root, epoch);
+            let valid = !visited.is_multiple_of(IDENTITY_CHECK_EVERY)
+                || crate::drives::drive_db::verify_id(&root, drive_id).is_ok();
+            if !current || !valid {
                 return false;
             }
         }
@@ -314,30 +655,129 @@ fn run_scan(shared: &Shared, drive_id: &str, force: bool) -> bool {
         }
         true
     };
-    let result = index::scan_tree(&conn, drive_id, &root, "", force, &mut tick);
-    // A scan stopped by an unmount was cut off by `unwatch_mount`, which also
-    // dropped the progress row, so only a real error counts as failed.
-    let state = match &result {
-        Ok(_) => DriveScan::Ready,
-        Err(e) => {
-            tracing::warn!(drive_id, error = %e, "search index scan stopped");
-            DriveScan::Failed
+    let mut still_valid = || {
+        mount_current(shared, drive_id, &root, epoch)
+            && crate::drives::drive_db::verify_id(&root, drive_id).is_ok()
+    };
+    let mut on_delta = |delta: IndexDelta| {
+        // A whole-drive pass reconciles photos once at the end, so no
+        // per-file photo events are needed here. Content work follows the
+        // changed name rows as usual.
+        if !delta.is_empty() {
+            content.kick(drive_id, false);
         }
     };
-    set_progress(shared, drive_id, state, Some(visited));
+    let result = index::scan_tree_detailed(
+        &conn,
+        drive_id,
+        &root,
+        "",
+        force,
+        &mut tick,
+        &mut still_valid,
+        &mut on_delta,
+    );
+    let current = mount_current(shared, drive_id, &root, epoch);
+    let result = match result {
+        Ok(scan) if scan.complete && current => {
+            if let Err(e) = crate::drives::drive_db::verify_id(&root, drive_id) {
+                fail_scan(shared, drive_id, &e.to_string());
+                return false;
+            }
+            mark_ready(shared, drive_id, scan.visited);
+            if force {
+                crate::files::content::clip::retry_paused();
+            }
+            if let Some(photos) = shared.photos() {
+                photos.reconcile(drive_id, force);
+            }
+            content.kick(drive_id, true);
+            true
+        }
+        Ok(scan) if !current => {
+            tracing::debug!(
+                drive_id,
+                visited = scan.visited,
+                "drive scan stopped after unmount"
+            );
+            false
+        }
+        Ok(scan) => {
+            fail_scan(
+                shared,
+                drive_id,
+                &format!("incomplete scan after {} folders", scan.visited),
+            );
+            false
+        }
+        Err(e) if !current => {
+            tracing::debug!(drive_id, error = %e, "drive scan stopped after unmount");
+            false
+        }
+        Err(e) => {
+            fail_scan(shared, drive_id, &e.to_string());
+            false
+        }
+    };
     perf.field("dirs", visited);
-    perf.field("ok", result.is_ok());
-    // A scan cut short by an unmount returns Ok too; only a drive that is
-    // still mounted has a complete index.
-    result.is_ok() && shared.mounts.lock().unwrap().get(drive_id) == Some(&root)
+    perf.field("ok", result);
+    set_progress(
+        shared,
+        drive_id,
+        if result {
+            DriveScan::Ready
+        } else if mount_current(shared, drive_id, &root, epoch) {
+            DriveScan::Failed
+        } else {
+            return false;
+        },
+        Some(visited),
+    );
+    result
 }
 
-/// Re-read one folder, plus any subfolder that isn't indexed yet (a folder
-/// that was just copied or renamed in).
-fn refresh_dir(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<()> {
-    let conn = crate::drives::drive_db::open(root)?;
-    let children = index::sync_dir(&conn, drive_id, root, rel, true)?;
+/// Re-read one folder and any newly appeared subfolder it lists. Changes go
+/// to the same derived listeners as a full scan.
+fn run_dirty_refresh(shared: &Shared, content: &ContentIndexer, drive_id: &str, rel: &str) {
+    let Some((root, epoch)) = shared.current_mount(drive_id) else {
+        return;
+    };
+    if let Err(e) = crate::drives::drive_db::verify_id(&root, drive_id) {
+        if mount_current(shared, drive_id, &root, epoch) {
+            fail_scan(shared, drive_id, &e.to_string());
+        }
+        return;
+    }
+    let conn = match crate::drives::drive_db::open(&root) {
+        Ok(conn) => conn,
+        Err(e) => {
+            if mount_current(shared, drive_id, &root, epoch) {
+                fail_scan(shared, drive_id, &e.to_string());
+            }
+            return;
+        }
+    };
+    let mut still_valid = || {
+        mount_current(shared, drive_id, &root, epoch)
+            && crate::drives::drive_db::verify_id(&root, drive_id).is_ok()
+    };
+    let children =
+        match index::sync_dir_detailed(&conn, drive_id, &root, rel, false, &mut still_valid) {
+            Ok((children, delta)) => {
+                publish_delta(shared, content, drive_id, delta);
+                children
+            }
+            Err(e) => {
+                if mount_current(shared, drive_id, &root, epoch) {
+                    fail_scan(shared, drive_id, &e.to_string());
+                }
+                return;
+            }
+        };
     for child in children {
+        if !mount_current(shared, drive_id, &root, epoch) {
+            return;
+        }
         let known: bool = conn
             .query_row(
                 "SELECT 1 FROM indexed_dirs WHERE drive_id = ?1 AND path = ?2",
@@ -345,11 +785,152 @@ fn refresh_dir(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<()> {
                 |_| Ok(()),
             )
             .is_ok();
-        if !known {
-            index::scan_tree(&conn, drive_id, root, &child, false, &mut || true)?;
+        if known {
+            continue;
+        }
+        let mut tick = || mount_current(shared, drive_id, &root, epoch);
+        let mut valid = || {
+            mount_current(shared, drive_id, &root, epoch)
+                && crate::drives::drive_db::verify_id(&root, drive_id).is_ok()
+        };
+        let mut on_delta = |delta: IndexDelta| {
+            publish_delta(shared, content, drive_id, delta);
+        };
+        match index::scan_tree_detailed(
+            &conn,
+            drive_id,
+            &root,
+            &child,
+            false,
+            &mut tick,
+            &mut valid,
+            &mut on_delta,
+        ) {
+            Ok(scan) if scan.complete => {}
+            Ok(_) => {
+                if mount_current(shared, drive_id, &root, epoch) {
+                    fail_scan(shared, drive_id, "new subfolder scan was incomplete");
+                }
+                return;
+            }
+            Err(e) => {
+                if mount_current(shared, drive_id, &root, epoch) {
+                    fail_scan(shared, drive_id, &e.to_string());
+                }
+                return;
+            }
         }
     }
-    Ok(())
+}
+
+/// Turn one watcher event into folder refreshes for the catalog worker.
+fn handle_watch_event(tx: &Sender<Job>, drive_id: &str, root: &Path, event: notify::Event) {
+    if event.need_rescan() {
+        let _ = tx.send(Job::Scan {
+            drive_id: drive_id.to_string(),
+            force: false,
+        });
+    }
+    let listing_changed = matches!(
+        event.kind,
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Any
+    ) || matches!(
+        event.kind,
+        EventKind::Modify(notify::event::ModifyKind::Name(_))
+            | EventKind::Access(notify::event::AccessKind::Close(
+                notify::event::AccessMode::Write
+            ))
+    );
+    if !listing_changed {
+        return;
+    }
+    let mut folders: Vec<String> = Vec::new();
+    for path in event.paths {
+        let Ok(rel) = path.strip_prefix(root) else {
+            continue;
+        };
+        let Some(rel) = rel.to_str() else {
+            continue;
+        };
+        let disk_rel = normalize_rel(rel);
+        // Private items sit on disk under `.luna-` names; index them by real path.
+        let logical = normalize_rel(&crate::private::logical_rel(root, &disk_rel));
+        let Some(folder) = search_folder_to_reread(&event.kind, &logical) else {
+            continue;
+        };
+        if !folders.iter().any(|f| f == &folder) {
+            folders.push(folder);
+        }
+    }
+    for folder in folders {
+        let _ = tx.send(Job::Dirty {
+            drive_id: drive_id.to_string(),
+            rel: folder,
+        });
+    }
+}
+
+pub fn normalize_rel(rel: &str) -> String {
+    rel.trim_matches('/').replace('\\', "/")
+}
+
+pub fn join_rel(dir: &str, name: &str) -> String {
+    let dir = normalize_rel(dir);
+    let name = name.trim_matches('/');
+    if dir.is_empty() {
+        name.to_string()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+/// A path inside one of Luna's own folders on the drive (after private
+/// items are mapped back to the names people see).
+pub(crate) fn is_internal_rel(rel: &str) -> bool {
+    rel.split('/').any(crate::photos::skip_photos_dir)
+}
+
+pub fn should_index_rel(rel: &str) -> bool {
+    let rel = normalize_rel(rel);
+    if rel.is_empty() || crate::files::is_internal_temp(&rel) {
+        return false;
+    }
+    for part in rel.split('/') {
+        if crate::photos::skip_photos_dir(part) {
+            return false;
+        }
+    }
+    let path = Path::new(&rel);
+    crate::photos::is_media(path)
+}
+
+/// The on-disk folder search should re-read after a watch event on `rel`,
+/// if any: only events that change what a folder lists (names, sizes,
+/// times), never each write while a file is still being written (an upload
+/// would wake search per chunk), and never Luna's own bookkeeping files.
+pub fn search_folder_to_reread(kind: &EventKind, rel: &str) -> Option<String> {
+    use notify::event::{AccessKind, AccessMode, ModifyKind};
+    let listing_changed = matches!(
+        kind,
+        EventKind::Create(_)
+            | EventKind::Remove(_)
+            | EventKind::Modify(ModifyKind::Name(_))
+            | EventKind::Access(AccessKind::Close(AccessMode::Write))
+    );
+    let rel = normalize_rel(rel);
+    if !listing_changed
+        || rel.is_empty()
+        || is_internal_rel(&rel)
+        || crate::files::is_internal_temp(&rel)
+        // The drive health probe's write test (drives::probe_writable).
+        || rel
+            .rsplit('/')
+            .next()
+            .is_some_and(|b| b.starts_with(".luna-write-test."))
+    {
+        return None;
+    }
+    Some(rel.rsplit_once('/').map_or("", |(dir, _)| dir).to_string())
 }
 
 #[cfg(test)]
@@ -411,6 +992,50 @@ mod tests {
             crate::testutil::wait_until(Duration::from_secs(30), ok),
             "timed out waiting for {what}"
         );
+    }
+
+    #[test]
+    fn forced_scan_of_an_unchanged_drive_emits_no_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = make_drive(dir.path());
+        std::fs::create_dir_all(root.join("Photos")).unwrap();
+        std::fs::write(root.join("Photos/a.jpg"), b"bytes").unwrap();
+        let conn = crate::drives::drive_db::open(&root).unwrap();
+        let mut first = index::IndexDelta::default();
+        let scan = index::scan_tree_detailed(
+            &conn,
+            "d1",
+            &root,
+            "",
+            false,
+            &mut || true,
+            &mut || true,
+            &mut |delta| first.extend(delta),
+        )
+        .unwrap();
+        assert!(scan.complete);
+        assert!(
+            first
+                .upserted
+                .iter()
+                .any(|(path, _)| path == "Photos/a.jpg")
+        );
+
+        let mut again = index::IndexDelta::default();
+        let scan = index::scan_tree_detailed(
+            &conn,
+            "d1",
+            &root,
+            "",
+            true,
+            &mut || true,
+            &mut || true,
+            &mut |delta| again.extend(delta),
+        )
+        .unwrap();
+        assert!(scan.complete);
+        assert!(again.upserted.is_empty(), "{:?}", again.upserted);
+        assert!(again.removed.is_empty(), "{:?}", again.removed);
     }
 
     #[test]

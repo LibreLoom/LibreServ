@@ -139,6 +139,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/drives/{name}/release", post(release))
         .route("/api/v1/drives/{id}/eject", post(eject))
         .route("/api/v1/drives/{id}/remove", post(remove))
+        .route("/api/v1/drives/{id}/rescan", post(rescan))
         .route("/api/v1/drives/{id}/health", get(drive_health))
         .route("/api/v1/drives/{id}/summary", get(drive_summary))
 }
@@ -484,6 +485,69 @@ async fn release(
         )
     })?;
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// Force a complete discovery pass on one ready, writable drive. This is the
+/// explicit recovery escape hatch: normal changes and retries run on their
+/// own through the shared drive catalog.
+async fn rescan(
+    State(state): State<AppState>,
+    Extension(user): Extension<crate::auth::CurrentUser>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    require_admin(user)?;
+    let drive = crate::db::with_db(
+        &state.db,
+        || anyhow::anyhow!("db lock poisoned"),
+        |conn| crate::db::get_drive(conn, &id),
+    )
+    .map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't read this drive's details. Try again.",
+        )
+    })?
+    .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Luna doesn't know this drive."))?;
+    if drive.state != "as_is" || drive.locked || drive.mount_point.is_empty() {
+        return Err(json_error(
+            StatusCode::CONFLICT,
+            "This drive isn't ready to scan. Connect and unlock it first.",
+        ));
+    }
+    let mount = PathBuf::from(&drive.mount_point);
+    if !state.drive_manager.mount_is_live(&drive.mount_point) {
+        return Err(json_error(
+            StatusCode::CONFLICT,
+            "This drive isn't connected right now. Plug it in and try again.",
+        ));
+    }
+    let check_id = id.clone();
+    let check_mount = mount.clone();
+    let valid = tokio::task::spawn_blocking(move || {
+        crate::drives::drive_db::verify_id(&check_mount, &check_id).is_ok()
+    })
+    .await
+    .unwrap_or(false);
+    if !valid {
+        return Err(json_error(
+            StatusCode::CONFLICT,
+            "Luna can't use this drive right now. Unplug it, wait a few seconds, and plug it in again.",
+        ));
+    }
+    if state.search_index.watched_mount(&id).as_deref() != Some(mount.as_path()) {
+        state.search_index.watch_mount(&id, mount);
+    }
+    if !state.search_index.force_rescan(&id) {
+        return Err(json_error(
+            StatusCode::CONFLICT,
+            "Luna isn't watching this drive right now. Try again in a moment.",
+        ));
+    }
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "queued": 1,
+        "busy": true,
+    })))
 }
 
 async fn eject(
@@ -1439,6 +1503,34 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(drive_state(&app), None);
+    }
+
+    #[tokio::test]
+    async fn drive_rescan_is_admin_only_and_checks_ready_state() {
+        let app = drive_app();
+        let uri = format!("/api/v1/drives/{}/rescan", app.drive_id);
+        let (status, body) = post(&app, &uri, &app.member).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let (status, body) = post(&app, &uri, &app.admin).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["queued"], 1);
+        assert!(
+            app.state
+                .search_index
+                .watched_mount(&app.drive_id)
+                .is_some()
+        );
+
+        {
+            let conn = app.state.db.lock().unwrap();
+            db::set_drive_state(&conn, &app.drive_id, "readonly").unwrap();
+        }
+        let (status, body) = post(&app, &uri, &app.admin).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+        let (status, body) = post(&app, "/api/v1/drives/not-a-drive/rescan", &app.admin).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     }
 
     #[tokio::test]

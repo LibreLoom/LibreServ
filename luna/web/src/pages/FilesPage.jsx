@@ -390,9 +390,10 @@ const AdoptedCard = memo(
  *   onProtect?: (drive: any) => void,
  *   onShowProgress?: (drive: any) => void,
  *   onEncryption?: (drive: any) => void,
+ *   onRescan?: (drive: any) => void,
  * }} props
  */
-function AdoptedCard({ drive, showHealth, onEject, onRemove, onShare, onProtect, onShowProgress, onEncryption }) {
+function AdoptedCard({ drive, showHealth, onEject, onRemove, onShare, onProtect, onShowProgress, onEncryption, onRescan }) {
   const location = useLocation();
   const cardRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   const unopenable = isUnopenable(drive);
@@ -421,6 +422,7 @@ function AdoptedCard({ drive, showHealth, onEject, onRemove, onShare, onProtect,
     onShare && ready && { key: "share", label: "Share", icon: Share, run: () => onShare(drive) },
     onProtect && ready && { key: "backup", label: "Back up", icon: Shield, run: () => onProtect(drive) },
     onEncryption && (ready || locked) && { key: "encryption", label: "Encryption", icon: Lock, run: () => onEncryption(drive) },
+    onRescan && ready && drive.state === "as_is" && { key: "rescan", label: "Rescan", icon: RefreshCw, run: () => onRescan(drive) },
     showHealth && ready && { key: "eject", label: "Eject safely", icon: Unplug, run: () => onEject(drive) },
     showHealth && { key: "remove", label: "Remove", icon: Trash2, danger: true, run: () => onRemove(drive) },
   ].filter(Boolean);
@@ -705,6 +707,26 @@ export default function FilesPage() {
     },
   });
 
+  const rescan = useMutation({
+    mutationFn: (/** @type {any} */ drive) => postJson(`/api/v1/drives/${drive.id}/rescan`, {}),
+    onSuccess: () => {
+      // The sheet closes when the action starts; Photos' status shows the
+      // background work and reports completion there.
+      setActionError(null);
+      queryClient.invalidateQueries({ queryKey: ["photos-status"] });
+      queryClient.invalidateQueries({ queryKey: ["photos"] });
+      queryClient.invalidateQueries({ queryKey: ["photos-places"] });
+      queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
+    },
+    onError: (err) => {
+      haptic("error");
+      addToast({
+        type: "error",
+        message: apiErrorMessage(err, "Luna couldn't rescan this drive. Try again."),
+      });
+    },
+  });
+
   const adoptError = adopt.isError
     ? apiErrorMessage(adopt.error, "Luna couldn't add this drive. Try again.")
     : null;
@@ -794,6 +816,7 @@ export default function FilesPage() {
       onProtect={protectAvailable ? protectDrive : undefined}
       onShowProgress={isAdmin ? showAdoptedProgress : undefined}
       onEncryption={isAdmin ? setEncryptionDrive : undefined}
+      onRescan={isAdmin ? (drive) => rescan.mutate(drive) : undefined}
     />
   );
 

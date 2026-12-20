@@ -220,7 +220,9 @@ impl AppState {
             secret,
             data_dir.to_path_buf(),
         ));
-        let photos = crate::photos::photos_indexer::PhotosIndexer::start();
+        let search_index = crate::files::search_indexer::SearchIndexer::start();
+        let photos =
+            crate::photos::photos_indexer::PhotosIndexer::start_with_catalog(search_index.clone());
         let job_manager = Arc::new(crate::jobs::JobManager::new(db.clone(), photos.clone()));
         let updates = Arc::new(crate::system::updates::UpdateService::from_db(
             &db.lock().unwrap(),
@@ -308,7 +310,7 @@ impl AppState {
             ram_cache: crate::drives::ram_cache::RamCache::new(),
             last_io_activity: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             scrub_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            search_index: crate::files::search_indexer::SearchIndexer::start(),
+            search_index,
             collab: Arc::new(crate::office::collab::CollabHub::new()),
             office_docs: Arc::new(crate::office::office_docs::OfficeDocHub::new()),
             format: Arc::new(crate::drives::format::FormatService::default()),

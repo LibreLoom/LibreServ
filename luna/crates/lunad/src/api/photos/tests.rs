@@ -155,7 +155,7 @@ async fn status_names_the_failing_drive_in_last_error() {
     let token = auth.issue(&user).unwrap();
     state.photos.debug_set_error(
         "d-photos",
-        "Luna couldn't finish looking through {drive}. Select Rescan drives in Photos, or unplug the drive and plug it in again.",
+        "Luna couldn't finish looking through {drive}. Open the drive's actions in Files and select Rescan, or unplug the drive and plug it in again.",
     );
     let make_router = || {
         axum::Router::new()
@@ -203,58 +203,6 @@ async fn status_names_the_failing_drive_in_last_error() {
     let msg = v["last_error"].as_str().unwrap();
     assert!(msg.contains("this drive"), "got: {msg}");
     assert!(!msg.contains("{drive}"));
-}
-
-#[tokio::test]
-async fn rescan_queues_accessible_mounts() {
-    let dir = tempfile::tempdir().unwrap();
-    let conn = db::open(&dir.path().join("luna.db")).unwrap();
-    let mount = dir.path().join("photos-vol");
-    std::fs::create_dir_all(&mount).unwrap();
-    db::upsert_drive(
-        &conn,
-        "d-photos",
-        "Family Photos",
-        "as_is",
-        "ext4",
-        "sdz",
-        mount.to_str().unwrap(),
-    )
-    .unwrap();
-    let drive_manager = std::sync::Arc::new(DriveManager::new(shared_mock(), dir.path()));
-    let state = AppState::new(conn, drive_manager, dir.path());
-    let auth = state.auth.clone();
-    let user = auth
-        .register("Rescan", "Rescan", "hunter22hunter1", "admin")
-        .unwrap();
-    let token = auth.issue(&user).unwrap();
-    let router = axum::Router::new()
-        .merge(super::router())
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            crate::auth::guard,
-        ))
-        .with_state(state.clone());
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/photos/rescan")
-                .header("Authorization", format!("Bearer {token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["ok"], true);
-    assert_eq!(v["queued"], 1);
-    assert!(state.photos.is_watching("d-photos"));
-    assert!(state.photos.pending() || state.photos.status().busy);
 }
 
 #[test]

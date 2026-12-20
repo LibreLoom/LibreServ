@@ -164,6 +164,12 @@ pub fn pending_count(conn: &Connection) -> u64 {
     if !enabled() {
         return 0;
     }
+    backlog(conn)
+}
+
+/// Photos still missing or behind the current vector version, even while the
+/// worker is resting. Used by the content worker to schedule a later retry.
+pub fn backlog(conn: &Connection) -> u64 {
     conn.query_row(
         "SELECT COUNT(*) FROM photos p
          LEFT JOIN photo_vecs v ON v.path = p.path
@@ -174,6 +180,16 @@ pub fn pending_count(conn: &Connection) -> u64 {
     )
     .map(|n| n.max(0) as u64)
     .unwrap_or(0)
+}
+
+/// True when there is photo work and the encoder can retry later (a resting
+/// breaker or temporary low memory), not a missing installation.
+pub fn retryable_backlog(conn: &Connection) -> bool {
+    backlog(conn) > 0
+        && matches!(
+            clip::off_reason(),
+            Some("failing" | "low_memory" | "resting")
+        )
 }
 
 /// The document and plain-photo prompt vectors, embedded once.
@@ -201,20 +217,55 @@ fn doc_score(v: &[f32; DIM]) -> Result<f32, Unavailable> {
     Ok(best(docs) - best(plain))
 }
 
-/// Give up to `budget` photos their vectors. Returns how many were done;
-/// zero when photo search is off or there is nothing left.
+/// Result of one bounded photo-embedding step.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Backfill {
+    pub done: usize,
+    /// The encoder was unavailable and retrying later can help.
+    pub blocked: bool,
+}
+
+/// One queued vector update for `photo_vecs`.
+type VectorRow = (String, i64, i64, Option<Vec<u8>>, Option<f64>);
+
+/// Give up to `budget` photos their vectors. Returns how many were done and
+/// whether unavailable work remains for a later retry.
 pub fn backfill(
     conn: &Connection,
     drive_id: &str,
     root: &Path,
     budget: usize,
     still_mounted: &dyn Fn() -> bool,
-) -> anyhow::Result<usize> {
+) -> anyhow::Result<Backfill> {
     if !enabled() {
-        return Ok(0);
+        return Ok(Backfill {
+            done: 0,
+            blocked: retryable_backlog(conn),
+        });
     }
     let todo = pending(conn, budget)?;
+    let mut rows: Vec<VectorRow> = Vec::new();
     let mut done = 0;
+    let mut blocked = false;
+    let flush = |rows: &mut Vec<_>| -> anyhow::Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut upsert = tx.prepare_cached(
+                "INSERT INTO photo_vecs (path, size, mtime, version, vec, doc)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (path) DO UPDATE SET size = excluded.size, mtime = excluded.mtime,
+                   version = excluded.version, vec = excluded.vec, doc = excluded.doc",
+            )?;
+            for (path, size, mtime, vec, doc) in rows.drain(..) {
+                upsert.execute(params![path, size, mtime, PHOTO_VERSION, vec, doc])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    };
     for (path, size, mtime) in todo {
         if !still_mounted() {
             break;
@@ -226,24 +277,32 @@ pub fn backfill(
             Ok(Some(v)) => {
                 let doc = match doc_score(&v) {
                     Ok(d) => Some(d as f64),
-                    Err(_) => return Ok(done),
+                    Err(_) => {
+                        blocked = true;
+                        break;
+                    }
                 };
                 (Some(clip::to_i8(&v)), doc)
             }
             Ok(None) => (None, None),
-            // The worker is unavailable: stop, and try again next pass.
-            Err(_) => return Ok(done),
+            // The worker is unavailable: stop and try again later. Keep the
+            // vectors already computed in this step.
+            Err(_) => {
+                blocked = true;
+                break;
+            }
         };
-        conn.execute(
-            "INSERT INTO photo_vecs (path, size, mtime, version, vec, doc)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (path) DO UPDATE SET size = excluded.size, mtime = excluded.mtime,
-               version = excluded.version, vec = excluded.vec, doc = excluded.doc",
-            params![path, size, mtime, PHOTO_VERSION, vec, doc],
-        )?;
+        rows.push((path, size, mtime, vec, doc));
         done += 1;
+        if rows.len() >= 8 {
+            flush(&mut rows)?;
+        }
     }
-    Ok(done)
+    flush(&mut rows)?;
+    Ok(Backfill {
+        done,
+        blocked: blocked || (done == 0 && retryable_backlog(conn)),
+    })
 }
 
 /// Drop vectors of photos that Photos no longer has.
