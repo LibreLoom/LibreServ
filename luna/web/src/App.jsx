@@ -112,8 +112,7 @@ class RouteErrorBoundary extends Component {
     return (
       <div className="grid min-h-screen place-items-center surface-primary px-4">
         <div className="surface-secondary rounded-large-element px-10 py-10 text-center max-w-md">
-          <h1 className="font-mono text-2xl font-normal text-primary mb-3">Luna could not finish loading.</h1>
-          <p className="text-sm text-primary mb-8">Reload Luna and try again.</p>
+          <h1 className="font-mono text-2xl font-normal text-primary mb-8">Luna could not finish loading.</h1>
           <Button variant="primary" onClick={() => window.location.reload()} className="px-9 py-4 font-mono">
             <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
             Reload Luna
