@@ -752,19 +752,19 @@
 
   /* ---------------------------------------------------------------------
      Verified favorite
-     A heart that waits for the backend. data-phase is one of:
+     A heart that expands, hangs there while the backend checks, then
+     resettles. data-phase is one of:
        rest | saving | removing | saved | removed | save-rejected | remove-rejected
      The caller sets --m-favorite-size to the icon's pixel size.
 
-     saving / removing: the heart lifts out of its seat, tilts, and flutters
-     inside a three-moon orbit. That loop is the only infinite motion and runs
-     only while the request is open, so a slow backend keeps it visibly aloft
-     instead of settling early. saved lands a spring thump with an expanding
-     ring, an eight-spark burst and three tiny hearts drifting up. removed
-     shrinks free with a four-dot puff; a rejected request deflates (failed
-     save) or snaps back (failed removal) to the state the backend still has.
-     Reduced motion keeps the pending lift and static orbit halo as a still
-     "waiting" badge and skips the one-shot bursts.
+     Two nested springs expand in stages: the outer glyph grows quickly to a
+     medium lift, then the inner swell carries it to a tilted, nearly 2x hold
+     (the pending beat sways it around that pose so it never looks settled).
+     A confirmation retracts both springs while the beat lands a squashing
+     bounce that resettles; removal does the same smaller and empties the
+     heart; rejections deflate or snap back to the confirmed state. Reduced
+     motion jumps straight to the held tilt while pending and skips the loop
+     and bounce, so the held pose still reads as "waiting".
      --------------------------------------------------------------------- */
   .m-favorite {
     position: relative;
@@ -788,15 +788,30 @@
       rotate var(--m3-duration-spatial-fast) var(--m3-spring-spatial-fast),
       scale var(--m3-duration-spatial-fast) var(--m3-spring-spatial-fast);
   }
+  .m-favorite-swell {
+    display: inline-flex;
+    transition: translate var(--m3-duration-spatial-slow) var(--m3-spring-spatial-slow),
+      rotate var(--m3-duration-spatial-slow) var(--m3-spring-spatial-slow),
+      scale var(--m3-duration-spatial-slow) var(--m3-spring-spatial-slow);
+  }
+
   .m-favorite[data-phase="saving"] .m-favorite-glyph {
-    translate: 0 calc(var(--m-favorite-size, 18px) * -0.28);
-    rotate: -10deg;
-    scale: 1.14;
+    translate: 0 calc(var(--m-favorite-size, 18px) * -0.06);
+    rotate: -6deg;
+    scale: 1.38;
+  }
+  .m-favorite[data-phase="saving"] .m-favorite-swell {
+    rotate: -5deg;
+    scale: 1.3;
   }
   .m-favorite[data-phase="removing"] .m-favorite-glyph {
-    translate: 0 calc(var(--m-favorite-size, 18px) * -0.2);
-    rotate: 10deg;
-    scale: 1.06;
+    translate: 0 calc(var(--m-favorite-size, 18px) * -0.05);
+    rotate: 6deg;
+    scale: 1.32;
+  }
+  .m-favorite[data-phase="removing"] .m-favorite-swell {
+    rotate: 5deg;
+    scale: 1.25;
   }
 
   .m-favorite-beat {
@@ -804,15 +819,15 @@
     transform-origin: 50% 56%;
   }
   .m-favorite[data-phase="saving"] .m-favorite-beat {
-    animation: m3-favorite-hover calc(var(--m3-duration-spatial-slow) * 1.4)
+    animation: m3-favorite-float calc(var(--m3-duration-spatial-slow) * 1.7)
       var(--m3-easing-standard) infinite;
   }
   .m-favorite[data-phase="removing"] .m-favorite-beat {
-    animation: m3-favorite-tug calc(var(--m3-duration-spatial-slow) * 1.55)
+    animation: m3-favorite-tug calc(var(--m3-duration-spatial-slow) * 1.7)
       var(--m3-easing-standard) infinite;
   }
   .m-favorite[data-phase="saved"] .m-favorite-beat {
-    animation: m3-favorite-thump var(--m3-duration-spatial-slow)
+    animation: m3-favorite-resettle var(--m3-duration-spatial-slow)
       var(--m3-spring-spatial-slow) both;
   }
   .m-favorite[data-phase="removed"] .m-favorite-beat {
@@ -826,156 +841,6 @@
   .m-favorite[data-phase="remove-rejected"] .m-favorite-beat {
     animation: m3-favorite-snap-back var(--m3-duration-spatial-default)
       var(--m3-spring-spatial-fast) both;
-  }
-
-  .m-favorite-ring {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    width: calc(var(--m-favorite-size, 18px) * 1.5);
-    height: calc(var(--m-favorite-size, 18px) * 1.5);
-    margin: calc(var(--m-favorite-size, 18px) * -0.75) 0 0
-      calc(var(--m-favorite-size, 18px) * -0.75);
-    border: 1.5px solid currentColor;
-    border-radius: 9999px;
-    opacity: 0;
-    pointer-events: none;
-  }
-  .m-favorite[data-phase="saving"] .m-favorite-ring,
-  .m-favorite[data-phase="removing"] .m-favorite-ring {
-    animation: m3-favorite-ring-launch var(--m3-duration-spatial-default)
-      var(--m3-spring-spatial-fast) both;
-  }
-  .m-favorite[data-phase="saved"] .m-favorite-ring {
-    animation: m3-favorite-ring-burst var(--m3-duration-spatial-slow)
-      var(--m3-spring-spatial-fast) both;
-  }
-  .m-favorite[data-phase="removed"] .m-favorite-ring {
-    animation: m3-favorite-ring-release var(--m3-duration-spatial-default)
-      var(--m3-spring-spatial-fast) both;
-  }
-  .m-favorite[data-phase="save-rejected"] .m-favorite-ring {
-    animation: m3-favorite-ring-fizzle var(--m3-duration-spatial-default)
-      var(--m3-easing-collapse) both;
-  }
-  .m-favorite[data-phase="remove-rejected"] .m-favorite-ring {
-    animation: m3-favorite-ring-snap var(--m3-duration-spatial-default)
-      var(--m3-spring-spatial-fast) both;
-  }
-
-  .m-favorite-burst,
-  .m-favorite-orbit,
-  .m-favorite-echoes {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    width: 0;
-    height: 0;
-    pointer-events: none;
-  }
-
-  .m-favorite-spark {
-    position: absolute;
-    left: 0;
-    top: 0;
-    background: currentColor;
-    opacity: 0;
-    transform: rotate(calc(var(--i) * 45deg)) translateY(0) scale(0.2);
-  }
-  .m-favorite-spark-dot {
-    width: 3px;
-    height: 3px;
-    margin: -1.5px 0 0 -1.5px;
-    border-radius: 9999px;
-  }
-  .m-favorite-spark-ray {
-    width: 2px;
-    height: 6px;
-    margin: -3px 0 0 -1px;
-    border-radius: 9999px;
-  }
-  .m-favorite[data-phase="saved"] .m-favorite-spark {
-    animation: m3-favorite-spark var(--m3-duration-spatial-slow)
-      var(--m3-spring-spatial-fast) both;
-    animation-delay: calc(var(--i) * 14ms);
-  }
-  .m-favorite[data-phase="removed"] .m-favorite-spark-dot {
-    animation: m3-favorite-puff var(--m3-duration-spatial-default)
-      var(--m3-spring-spatial-fast) both;
-    animation-delay: calc(var(--i) * 10ms);
-  }
-  .m-favorite[data-phase="save-rejected"] .m-favorite-spark-dot {
-    animation: m3-favorite-fizzle var(--m3-duration-spatial-default)
-      var(--m3-spring-spatial-fast) both;
-    animation-delay: calc(var(--i) * 10ms);
-  }
-
-  .m-favorite-orbit {
-    opacity: 0;
-    scale: 0.4;
-    transition: opacity var(--m3-duration-effects-fast) var(--m3-spring-effects-fast),
-      scale var(--m3-duration-spatial-fast) var(--m3-spring-spatial-fast);
-  }
-  .m-favorite[data-phase="saving"] .m-favorite-orbit,
-  .m-favorite[data-phase="removing"] .m-favorite-orbit {
-    opacity: 1;
-    scale: 1;
-    animation: m3-favorite-orbit calc(var(--m3-duration-spatial-slow) * 1.4) linear infinite;
-  }
-  .m-favorite[data-phase="removing"] .m-favorite-orbit {
-    animation-direction: reverse;
-  }
-  .m-favorite-moon {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 3.5px;
-    height: 3.5px;
-    margin: -1.75px 0 0 -1.75px;
-    border-radius: 9999px;
-    background: currentColor;
-    transform: rotate(calc(var(--i) * 120deg))
-      translateY(calc(var(--m-favorite-size, 18px) * -0.95));
-  }
-  .m-favorite-moon:nth-child(2) {
-    width: 2.5px;
-    height: 2.5px;
-    margin: -1.25px 0 0 -1.25px;
-    opacity: 0.65;
-  }
-  .m-favorite-moon:nth-child(3) {
-    width: 3px;
-    height: 3px;
-    margin: -1.5px 0 0 -1.5px;
-    opacity: 0.8;
-  }
-
-  .m-favorite-echo {
-    position: absolute;
-    left: 0;
-    top: 0;
-    display: inline-flex;
-    opacity: 0;
-  }
-  .m-favorite-echo:nth-child(1) {
-    --m-favorite-echo-x: calc(var(--m-favorite-size, 18px) * -0.9);
-    --m-favorite-echo-y: calc(var(--m-favorite-size, 18px) * -0.9);
-    --m-favorite-echo-rot: -26deg;
-  }
-  .m-favorite-echo:nth-child(2) {
-    --m-favorite-echo-x: calc(var(--m-favorite-size, 18px) * 0.95);
-    --m-favorite-echo-y: calc(var(--m-favorite-size, 18px) * -0.96);
-    --m-favorite-echo-rot: 22deg;
-  }
-  .m-favorite-echo:nth-child(3) {
-    --m-favorite-echo-x: calc(var(--m-favorite-size, 18px) * 0.08);
-    --m-favorite-echo-y: calc(var(--m-favorite-size, 18px) * -1);
-    --m-favorite-echo-rot: 8deg;
-  }
-  .m-favorite[data-phase="saved"] .m-favorite-echo {
-    animation: m3-favorite-echo calc(var(--m3-duration-spatial-slow) * 0.92)
-      var(--m3-spring-spatial-default) both;
-    animation-delay: calc(var(--i) * 55ms);
   }
 
 }
@@ -1209,62 +1074,55 @@
   animation-play-state: paused;
 }
 
-/* Verified favorite. Pending loops are busy indicators: the heart never
-   rests at the origin while it flutters, and the orbit keeps circling until
-   the request settles. One-shot results end on the resting frame. */
-@keyframes m3-favorite-hover {
+/* Verified favorite: the pending loop keeps the expanded heart floating;
+   the result keyframes land the squash and rebound of the resettle. */
+@keyframes m3-favorite-float {
   0%,
   100% {
-    transform: rotate(-8deg) scale(1.04);
+    transform: rotate(-3deg) scale(1.07);
   }
-  18% {
-    transform: rotate(7deg) scale(1.2);
-  }
-  34% {
-    transform: rotate(-2deg) scale(1.05);
+  28% {
+    transform: rotate(4deg) scale(1.16);
   }
   52% {
-    transform: rotate(8deg) scale(1.15);
+    transform: rotate(-2deg) scale(1.09);
   }
-  76% {
-    transform: rotate(-5deg) scale(1.06);
+  78% {
+    transform: rotate(4deg) scale(1.14);
   }
 }
 
 @keyframes m3-favorite-tug {
   0%,
   100% {
-    transform: rotate(12deg) scale(0.94);
+    transform: rotate(-4deg) scale(1.05);
   }
-  24% {
-    transform: rotate(-10deg) scale(1.08);
+  30% {
+    transform: rotate(3deg) scale(1.12);
   }
-  50% {
-    transform: rotate(10deg) scale(0.96);
+  55% {
+    transform: rotate(-2deg) scale(1.06);
   }
-  76% {
-    transform: rotate(-6deg) scale(1.04);
+  80% {
+    transform: rotate(3deg) scale(1.11);
   }
 }
 
-@keyframes m3-favorite-thump {
+@keyframes m3-favorite-resettle {
   0% {
-    transform: rotate(-10deg) scale(1.08);
+    transform: rotate(4deg) scale(1.1);
   }
-  18% {
-    transform: rotate(9deg) scale(1.45);
+  20% {
+    transform: rotate(-5deg) scale(0.82);
   }
-  34% {
-    transform: rotate(-6deg) scale(0.86);
+  44% {
+    transform: rotate(3deg) scale(1.13);
   }
-  52% {
-    transform: rotate(4deg) scale(1.22);
-  }
-  68% {
-    transform: rotate(-2deg) scale(0.95);
+  66% {
+    transform: rotate(-2deg) scale(0.94);
   }
   84% {
-    transform: rotate(1deg) scale(1.07);
+    transform: rotate(1deg) scale(1.04);
   }
   100% {
     transform: none;
@@ -1273,16 +1131,16 @@
 
 @keyframes m3-favorite-release {
   0% {
-    transform: rotate(10deg) scale(1.04);
+    transform: rotate(-4deg) scale(1.06);
   }
-  25% {
-    transform: rotate(-22deg) scale(0.7);
+  28% {
+    transform: rotate(3deg) scale(0.82);
   }
-  48% {
-    transform: rotate(9deg) scale(0.9);
+  56% {
+    transform: rotate(-2deg) scale(1.05);
   }
-  70% {
-    transform: rotate(-4deg) scale(1.12);
+  80% {
+    transform: rotate(1deg) scale(0.97);
   }
   100% {
     transform: none;
@@ -1291,13 +1149,13 @@
 
 @keyframes m3-favorite-deflate {
   0% {
-    transform: rotate(-10deg) scale(1.08);
+    transform: rotate(-3deg) scale(1.08);
   }
-  32% {
-    transform: rotate(8deg) scale(0.8);
+  34% {
+    transform: rotate(4deg) scale(0.82);
   }
-  60% {
-    transform: rotate(-4deg) scale(0.96);
+  64% {
+    transform: rotate(-2deg) scale(0.96);
   }
   100% {
     transform: none;
@@ -1306,164 +1164,16 @@
 
 @keyframes m3-favorite-snap-back {
   0% {
-    transform: rotate(14deg) scale(0.84);
+    transform: rotate(5deg) scale(0.86);
   }
-  32% {
-    transform: rotate(-10deg) scale(1.3);
+  34% {
+    transform: rotate(-4deg) scale(1.14);
   }
-  58% {
-    transform: rotate(5deg) scale(0.93);
+  62% {
+    transform: rotate(2deg) scale(0.94);
   }
   100% {
     transform: none;
-  }
-}
-
-@keyframes m3-favorite-orbit {
-  to {
-    rotate: 360deg;
-  }
-}
-
-@keyframes m3-favorite-ring-launch {
-  0% {
-    opacity: 0.85;
-    transform: scale(0.45);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.45);
-  }
-}
-
-@keyframes m3-favorite-ring-burst {
-  0% {
-    opacity: 0.95;
-    transform: scale(0.5);
-  }
-  30% {
-    opacity: 0.7;
-    transform: scale(1.2);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.55);
-  }
-}
-
-@keyframes m3-favorite-ring-release {
-  0% {
-    opacity: 0.75;
-    transform: scale(1.1);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(0.55);
-  }
-}
-
-@keyframes m3-favorite-ring-fizzle {
-  0% {
-    opacity: 0.65;
-    transform: scale(1.05);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(0.3);
-  }
-}
-
-@keyframes m3-favorite-ring-snap {
-  0% {
-    opacity: 0.8;
-    transform: scale(0.7);
-  }
-  45% {
-    opacity: 0.45;
-    transform: scale(1.25);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.5);
-  }
-}
-
-/* Distances stay inside the ~46px action pill around an 18px heart so every
-   spark keeps contrasting against the button surface instead of flying out
-   onto the opposite page surface. */
-@keyframes m3-favorite-spark {
-  0% {
-    opacity: 0;
-    transform: rotate(calc(var(--i) * 45deg))
-      translateY(calc(var(--m-favorite-size, 18px) * -0.15)) scale(0.2);
-  }
-  16% {
-    opacity: 1;
-  }
-  42% {
-    opacity: 1;
-    transform: rotate(calc(var(--i) * 45deg + 10deg))
-      translateY(calc(var(--m-favorite-size, 18px) * -0.88)) scale(1.1);
-  }
-  100% {
-    opacity: 0;
-    transform: rotate(calc(var(--i) * 45deg + 22deg))
-      translateY(calc(var(--m-favorite-size, 18px) * -1.02)) scale(0.15);
-  }
-}
-
-@keyframes m3-favorite-puff {
-  0% {
-    opacity: 0;
-    translate: 0 0;
-    transform: rotate(calc(var(--i) * 45deg))
-      translateY(calc(var(--m-favorite-size, 18px) * -0.15)) scale(0.3);
-  }
-  25% {
-    opacity: 0.9;
-    transform: rotate(calc(var(--i) * 45deg + 8deg))
-      translateY(calc(var(--m-favorite-size, 18px) * -0.72)) scale(1);
-  }
-  100% {
-    opacity: 0;
-    translate: 0 calc(var(--m-favorite-size, 18px) * 0.18);
-    transform: rotate(calc(var(--i) * 45deg + 14deg))
-      translateY(calc(var(--m-favorite-size, 18px) * -0.8)) scale(0.4);
-  }
-}
-
-@keyframes m3-favorite-fizzle {
-  0% {
-    opacity: 0;
-    translate: 0 0;
-    transform: rotate(calc(var(--i) * 45deg))
-      translateY(calc(var(--m-favorite-size, 18px) * -0.35)) scale(0.8);
-  }
-  18% {
-    opacity: 0.8;
-  }
-  100% {
-    opacity: 0;
-    translate: 0 calc(var(--m-favorite-size, 18px) * 0.45);
-    transform: rotate(calc(var(--i) * 45deg - 18deg))
-      translateY(calc(var(--m-favorite-size, 18px) * -0.3)) scale(0.25);
-  }
-}
-
-@keyframes m3-favorite-echo {
-  0% {
-    opacity: 0;
-    transform: translate(0, 0) scale(0.25) rotate(0deg);
-  }
-  20% {
-    opacity: 1;
-    transform: translate(calc(var(--m-favorite-echo-x) * 0.32), calc(var(--m-favorite-echo-y) * 0.38))
-      scale(1.25) rotate(calc(var(--m-favorite-echo-rot) * 0.4));
-  }
-  100% {
-    opacity: 0;
-    transform: translate(var(--m-favorite-echo-x), var(--m-favorite-echo-y))
-      scale(0.65) rotate(var(--m-favorite-echo-rot));
   }
 }
 
@@ -1510,7 +1220,7 @@
   .m-tick,
   .m-check,
   .m-favorite-glyph,
-  .m-favorite-orbit {
+  .m-favorite-swell {
     transition-duration: 1ms !important;
     transition-delay: 0ms !important;
   }
@@ -1534,11 +1244,7 @@
   .m-toast-ring,
   .m-caret,
   .m-skeleton,
-  .m-favorite-beat,
-  .m-favorite-ring,
-  .m-favorite-spark,
-  .m-favorite-orbit,
-  .m-favorite-echo {
+  .m-favorite-beat {
     animation: none !important;
   }
 
@@ -1609,7 +1315,7 @@ html[data-motion="off"] .m-progress-fill,
 html[data-motion="off"] .m-tick,
 html[data-motion="off"] .m-check,
 html[data-motion="off"] .m-favorite-glyph,
-html[data-motion="off"] .m-favorite-orbit {
+html[data-motion="off"] .m-favorite-swell {
   transition-duration: 1ms !important;
   transition-delay: 0ms !important;
 }
@@ -1633,11 +1339,7 @@ html[data-motion="off"] .m-spin,
 html[data-motion="off"] .m-toast-ring,
 html[data-motion="off"] .m-caret,
 html[data-motion="off"] .m-skeleton,
-html[data-motion="off"] .m-favorite-beat,
-html[data-motion="off"] .m-favorite-ring,
-html[data-motion="off"] .m-favorite-spark,
-html[data-motion="off"] .m-favorite-orbit,
-html[data-motion="off"] .m-favorite-echo {
+html[data-motion="off"] .m-favorite-beat {
   animation: none !important;
 }
 

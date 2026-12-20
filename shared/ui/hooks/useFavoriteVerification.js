@@ -47,7 +47,7 @@ function phaseOf(entry) {
  * is open: there is no fixed settle timer. Resolving moves it to `saved` /
  * `removed`; rejecting recoils to `save-rejected` / `remove-rejected` without
  * changing the confirmed state. A second press while a request is open is
- * ignored, so a slow backend simply extends the orbit.
+ * ignored, so a slow backend simply holds the heart expanded longer.
  *
  * `identity` names the subject (for Photos, the photo key). When it changes,
  * the next subject starts at rest instead of inheriting the previous heart's

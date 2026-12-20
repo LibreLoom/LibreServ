@@ -15,7 +15,7 @@ function deferred() {
 }
 
 describe("useFavoriteVerification", () => {
-  it("keeps the heart in orbit until the backend promise resolves, then celebrates", async () => {
+  it("keeps the heart expanded until the backend promise resolves, then resettles", async () => {
     const request = deferred();
     const onToggle = vi.fn(() => request.promise);
     const { result, rerender } = renderHook(

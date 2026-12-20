@@ -15,9 +15,10 @@ describe("FavoriteHeart", () => {
     expect(heart).toHaveAttribute("data-phase", "rest");
     expect(heart).toHaveAttribute("data-filled", "true");
     expect(heart).toHaveAttribute("aria-hidden", "true");
-    expect(heart.querySelector(".m-favorite-orbit")).not.toBeNull();
-    expect(heart.querySelectorAll(".m-favorite-spark")).toHaveLength(8);
-    expect(heart.querySelectorAll(".m-favorite-echo")).toHaveLength(3);
+    expect(heart.querySelectorAll(".m-favorite-glyph")).toHaveLength(1);
+    expect(heart.querySelectorAll(".m-favorite-swell")).toHaveLength(1);
+    expect(heart.querySelectorAll(".m-favorite-beat")).toHaveLength(1);
+    expect(heart.querySelectorAll("svg")).toHaveLength(1);
   });
 
   it("shows an unfilled rest heart when no favorite is confirmed", () => {

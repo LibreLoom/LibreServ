@@ -240,17 +240,18 @@ mirrors `--m3-easing-collapse`. Keep them in step.
 - `m-favorite`, `m-favorite-*`: the backend-verified favorite heart
   (`FavoriteHeart` with `useFavoriteVerification`). `data-phase` is `rest`,
   `saving` / `removing` (waiting for the backend), `saved` / `removed`
-  (confirmed) or `save-rejected` / `remove-rejected`. While pending, the heart
-  lifts out of its seat, tilts and flutters inside a three-moon orbit; the
-  orbit and flutter are busy loops that run only for the open request, so a
-  slow backend keeps the heart visibly aloft instead of settling on a timer.
-  `saved` lands a slow-spatial thump with an expanding ring, an eight-spark
-  burst and three rising echo hearts (about 750ms including the staggered
-  delays); `removed` shrinks free with a four-dot puff; rejection deflates a
-  failed save or snaps back a failed removal. Reduced motion keeps the pending
-  lift and static orbit halo as a still waiting badge and skips every burst.
-  The hook takes any `onToggle(next)` returning a Promise and stays in the
-  pending phase until that Promise settles, so a different backend check only
+  (confirmed) or `save-rejected` / `remove-rejected`. Two nested springs
+  expand it in stages: `m-favorite-glyph` grows quickly on fast spatial to a
+  medium lift, then `m-favorite-swell` carries it on slow spatial to a tilted
+  hold near 2x. While pending, `m-favorite-beat` sways around that expanded
+  pose on a slow loop, so a slow backend keeps the heart visibly unsettled
+  instead of resetting on a timer. Confirmation retracts both springs while
+  the beat lands a squashing, rebounding resettle (650ms slow spatial) and
+  keeps the filled heart; removal does the same smaller and empties it;
+  rejection deflates a failed save or snaps back a failed removal. Reduced
+  motion jumps straight to the static held tilt while pending and skips the
+  loop and bounce. The hook takes any `onToggle(next)` returning a Promise and
+  stays pending until that Promise settles, so a different backend check only
   has to resolve its own Promise.
 
 ## Presence and list motion

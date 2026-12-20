@@ -13,19 +13,15 @@ export const FAVORITE_HEART_PHASES = [
   "remove-rejected",
 ];
 
-const SPARKS = 8;
-const ORBIT_MOONS = [0, 1, 2];
-const ECHOES = [0, 1, 2];
-
 /**
  * The verified favorite heart.
  *
  * `favorited` is the state the backend last confirmed. `phase` comes from
  * `useFavoriteVerification` (or from any caller driving the same vocabulary):
- * the heart lifts into a fluttering orbit while `saving` / `removing`, lands a
- * spring thump with a burst on `saved`, puffs away on `removed`, and recoils on
- * the two rejection phases. It is decorative: the surrounding button owns the
- * accessible name and state.
+ * the heart expands in two spring stages to a tilted hold and sways there
+ * while `saving` / `removing`, resettles with a squashing bounce once `saved`
+ * or emptied on `removed`, and recoils on the two rejection phases. It is
+ * decorative: the surrounding button owns the accessible name and state.
  *
  * @param {{
  *   favorited?: boolean,
@@ -48,7 +44,6 @@ export default function FavoriteHeart({
       : phase === "removing" || phase === "removed"
         ? false
         : Boolean(favorited);
-  const echoSize = Math.max(7, Math.round(size * 0.42));
 
   return (
     <span
@@ -59,49 +54,16 @@ export default function FavoriteHeart({
       className={cn("m-favorite", className)}
       style={/** @type {any} */ ({ "--m-favorite-size": `${size}px` })}
     >
-      <span className="m-favorite-ring" />
-      <span className="m-favorite-burst">
-        {Array.from({ length: SPARKS }, (_, i) => (
-          <span
-            key={i}
-            className={cn(
-              "m-favorite-spark",
-              i % 2 === 0 ? "m-favorite-spark-dot" : "m-favorite-spark-ray",
-            )}
-            style={/** @type {any} */ ({ "--i": i })}
-          />
-        ))}
-      </span>
-      <span className="m-favorite-orbit">
-        {ORBIT_MOONS.map((i) => (
-          <span key={i} className="m-favorite-moon" style={/** @type {any} */ ({ "--i": i })} />
-        ))}
-      </span>
-      <span className="m-favorite-echoes">
-        {ECHOES.map((i) => (
-          <span
-            key={i}
-            className="m-favorite-echo"
-            style={/** @type {any} */ ({
-              "--i": i,
-              width: echoSize,
-              height: echoSize,
-              marginLeft: -echoSize / 2,
-              marginTop: -echoSize / 2,
-            })}
-          >
-            <Heart size={echoSize} strokeWidth={2.4} fill="currentColor" />
-          </span>
-        ))}
-      </span>
       <span className="m-favorite-glyph">
-        <span className="m-favorite-beat">
-          <Heart
-            size={size}
-            strokeWidth={2.2}
-            fill={filled ? "currentColor" : "none"}
-            className="m-favorite-shape"
-          />
+        <span className="m-favorite-swell">
+          <span className="m-favorite-beat">
+            <Heart
+              size={size}
+              strokeWidth={2.2}
+              fill={filled ? "currentColor" : "none"}
+              className="m-favorite-shape"
+            />
+          </span>
         </span>
       </span>
     </span>
