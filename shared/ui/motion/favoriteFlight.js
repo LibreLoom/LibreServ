@@ -170,10 +170,10 @@ export function favoriteHangOffset(elapsedMs, size = 18) {
   const t = Math.max(0, elapsedMs) / 1000;
   const life = smoothstep(HANG_FADE_START_MS, HANG_FADE_END_MS, elapsedMs);
   return {
-    x: life * size * 0.018 * Math.sin((TAU * t) / 2.7 + 0.4),
-    y: life * size * 0.055 * Math.sin((TAU * t) / 1.7),
-    rotate: life * 1.1 * Math.sin((TAU * t) / 2.2 + 1.1),
-    scale: life * 0.016 * Math.sin((TAU * t) / 1.9 + 2.3),
+    x: life * size * 0.022 * Math.sin((TAU * t) / 2.9 + 0.4),
+    y: life * size * 0.07 * Math.sin((TAU * t) / 1.9),
+    rotate: life * 1.4 * Math.sin((TAU * t) / 2.4 + 1.1),
+    scale: life * 0.02 * Math.sin((TAU * t) / 2.1 + 2.3),
   };
 }
 
