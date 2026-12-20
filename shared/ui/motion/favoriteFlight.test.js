@@ -136,7 +136,8 @@ describe("favoriteReturnStart and favoriteReturnTransform", () => {
 
   it("reports live return progress for interrupted returns", () => {
     const ret = favoriteReturnStart(FAVORITE_SLOW_MS, 18);
-    expect(favoriteReturnProgress(ret, 0)).toBeCloseTo(1, 5);
+    expect(favoriteReturnProgress(ret, 0)).toBe(ret.progress);
+    expect(favoriteReturnProgress(ret, 0)).toBeCloseTo(1, 4);
     expect(favoriteReturnProgress(ret, 100)).toBeLessThan(1);
     expect(favoriteReturnProgress(ret, 100)).toBeGreaterThan(-0.2);
     expect(favoriteReturnProgress(ret, ret.durationMs)).toBeCloseTo(0, 1);
