@@ -4,6 +4,7 @@ import PropTypes from "prop-types";
 import { Check, ChevronDown } from "lucide-react";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import PhotoThumb from "./PhotoThumb.jsx";
 import { whenNearIdle } from "./nearViewport.js";
 import { photoSelectionKey } from "../../hooks/useMultiSelect.js";
@@ -131,9 +132,9 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
           </h2>
         )}
         {isCollapsed && (
-          <span className="font-mono text-xs text-secondary">
+          <Pill className="m-late shrink-0 font-mono">
             {group.items.length} {group.items.length === 1 ? "photo" : "photos"}
-          </span>
+          </Pill>
         )}
         {showDaySelect && (
           <Button
