@@ -90,7 +90,9 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
   const showDaySelect = Boolean(selectMode && hasSelectDay);
   const allSelected = showDaySelect && group.items.length > 0
     && group.items.every(({ photo }) => selectedKeys?.has(photoSelectionKey(photo)));
-  const { outerRef, innerRef } = useSpringExpand(!isCollapsed);
+  // Days can number in the hundreds and their grids settle off screen, so skip
+  // the per-day content observer: only a toggle needs measurement.
+  const { outerRef, innerRef } = useSpringExpand(!isCollapsed, { trackContent: false });
   return (
     <section
       aria-labelledby={`day-${group.key}`}
