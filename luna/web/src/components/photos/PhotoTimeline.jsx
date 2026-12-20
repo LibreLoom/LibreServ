@@ -93,8 +93,10 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
       aria-labelledby={`day-${group.key}`}
     >
       {/* min-h-12 reserves the Select day button's height so mounting it in
-          select mode does not grow every header and shift the grids below. */}
-      <div className="sticky top-0 z-10 mb-3 flex min-h-12 flex-wrap items-center gap-2 surface-primary -mx-1 px-1 py-2">
+          select mode does not grow every header and shift the grids below.
+          No margin-bottom here: a sticky element's own margin shortens how far
+          it stays pinned, so the 12px gap below lives on the grid instead. */}
+      <div className="sticky top-0 z-10 flex min-h-12 flex-wrap items-center gap-2 surface-primary -mx-1 px-1 py-2">
         <button
           type="button"
           className="inline-flex h-7 w-7 items-center justify-center rounded-pill hover:bg-secondary hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent m-state"
@@ -160,7 +162,7 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
         id={`day-grid-${group.key}`}
         aria-hidden={isCollapsed}
         inert={isCollapsed}
-        className="m-expand"
+        className="m-expand mt-3"
         data-open={isCollapsed ? "false" : "true"}
       >
         <div
