@@ -25,10 +25,17 @@ import {
  * inner wrapper must hold all of the content so its natural height can be
  * measured while the outer sits collapsed.
  *
+ * By default the hook watches the content and springs to later size changes.
+ * Pass `trackContent: false` for a panel that has no such changes while open
+ * (a timeline of day sections, for instance): it skips the ResizeObserver and
+ * lets an open panel settle back to auto height, so many panels do not each
+ * keep an observer and a pinned pixel height.
+ *
  * @param {boolean} open
  * @param {{
  *   spring?: { dampingRatio: number, stiffness: number, settleMs?: number },
  *   collapseSpring?: { dampingRatio: number, stiffness: number, settleMs?: number },
+ *   trackContent?: boolean,
  * }} [options]
  * @returns {{ outerRef: React.RefObject<any>, innerRef: React.RefObject<any> }}
  */
@@ -36,6 +43,7 @@ export function useSpringExpand(open, options = {}) {
   const {
     spring = M3_SPRING.spatialDefault,
     collapseSpring = M3_SPRING.collapse,
+    trackContent = true,
   } = options;
   const outerRef = useRef(/** @type {any} */ (null));
   const innerRef = useRef(/** @type {any} */ (null));
@@ -74,10 +82,18 @@ export function useSpringExpand(open, options = {}) {
       const from = state ? state.value : previous;
       const velocity = state ? state.velocity : 0;
       const to = Math.max(0, target);
+      const releaseToAuto = () => {
+        if (trackContent || !openRef.current) return;
+        outer.style.height = "";
+        heightRef.current = null;
+      };
       outer.style.height = `${to}px`;
       heightRef.current = to;
       const moving = Math.abs(from - to) > 0.5 || Math.abs(velocity) > 1;
-      if (!moving || motionIsInstant()) return;
+      if (!moving || motionIsInstant()) {
+        releaseToAuto();
+        return;
+      }
 
       // Closing folds shut on the critically damped curve and never reflects
       // off zero; an open panel whose content shrinks keeps the same no-bounce
@@ -89,12 +105,16 @@ export function useSpringExpand(open, options = {}) {
         collapsing ? collapseSpring : spring,
         collapsing ? { minValue: 0, bounce: 0 } : { minValue: 0, bounce: 2 },
       );
-      if (!controller) return;
+      if (!controller) {
+        releaseToAuto();
+        return;
+      }
       controllerRef.current = controller;
       const { animation } = controller;
       const done = () => {
         if (controllerRef.current !== controller) return;
         controllerRef.current = null;
+        releaseToAuto();
       };
       animation.onfinish = done;
       animation.oncancel = done;
@@ -106,7 +126,7 @@ export function useSpringExpand(open, options = {}) {
         if (controllerRef.current === controller) animation.play();
       });
     },
-    [spring, collapseSpring, stop],
+    [spring, collapseSpring, stop, trackContent],
   );
 
   useLayoutEffect(() => {
@@ -131,6 +151,7 @@ export function useSpringExpand(open, options = {}) {
 
   // Keep an open panel tracking content changes (async results, rows added).
   useEffect(() => {
+    if (!trackContent) return undefined;
     const inner = innerRef.current;
     if (!inner || typeof ResizeObserver === "undefined") return undefined;
     const observer = new ResizeObserver((entries) => {
@@ -139,17 +160,18 @@ export function useSpringExpand(open, options = {}) {
       const measured =
         entry?.borderBoxSize?.[0]?.blockSize ?? inner.offsetHeight;
       const target = Math.ceil(measured);
-      if (
-        heightRef.current != null
-        && Math.abs(heightRef.current - target) < 0.5
-      ) {
+      if (heightRef.current == null) {
+        // An initially open panel is already at its natural height. Remember
+        // the size without pinning an inline height on every observer start.
+        heightRef.current = target;
         return;
       }
+      if (Math.abs(heightRef.current - target) < 0.5) return;
       animateTo(target);
     });
     observer.observe(inner, { box: "border-box" });
     return () => observer.disconnect();
-  }, [animateTo]);
+  }, [animateTo, trackContent]);
 
   useEffect(
     () => () => {
