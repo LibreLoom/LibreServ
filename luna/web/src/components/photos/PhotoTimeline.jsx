@@ -190,6 +190,9 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
           </div>
         </div>
       </div>
+      {/* Keeps the header pinned a few px past the last photo. The timeline's
+          section gap is 8px smaller to leave the layout unchanged. */}
+      <div className="h-2" aria-hidden="true" />
     </section>
   );
 }, daySectionEqual);
@@ -620,7 +623,7 @@ function PhotoTimeline({
   }, []);
 
   return (
-    <div ref={root} className={`relative space-y-8 ${COL_VARS[columns] || COL_VARS[6]}`} data-slot="photo-timeline">
+    <div ref={root} className={`relative space-y-6 ${COL_VARS[columns] || COL_VARS[6]}`} data-slot="photo-timeline">
       {shownGroups.map((group) => (
         <DaySection
           key={group.key}
