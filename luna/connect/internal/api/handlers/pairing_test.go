@@ -378,8 +378,13 @@ func TestConcurrentStartPairInvalidGuessesCannotExceedAccountFailureLimit(t *tes
 	devH := DeviceHandler{Deps: d}
 	cookie := registerAccount(t, acctH, "parallel-start@b.co")
 	verifyEmailFor(t, acctH, "parallel-start@b.co")
-	body, _ := json.Marshal(pairingInput{DeviceToken: security.DeviceToken()})
 	const attempts = 24
+	// Distinct unknown tokens so the per-token bucket does not trip first and
+	// the account-wide limit is what is exercised under concurrency.
+	bodies := make([][]byte, attempts)
+	for i := range bodies {
+		bodies[i], _ = json.Marshal(pairingInput{DeviceToken: security.DeviceToken()})
+	}
 	recs := make([]*httptest.ResponseRecorder, attempts)
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -388,7 +393,7 @@ func TestConcurrentStartPairInvalidGuessesCannotExceedAccountFailureLimit(t *tes
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			req := httptest.NewRequest(http.MethodPost, "/devices/pair", bytes.NewReader(body))
+			req := httptest.NewRequest(http.MethodPost, "/devices/pair", bytes.NewReader(bodies[i]))
 			req.AddCookie(cookie)
 			recs[i] = withVerifiedAccount(acctH, devH.StartPair, req)
 		}(i)
