@@ -621,6 +621,16 @@
       "path": "string"
     }
   ],
+  "GET /api/v1/network/addresses": {
+    "lan_blocked": "boolean",
+    "local": [
+      {
+        "host": "string",
+        "url": "string"
+      }
+    ],
+    "remote": "null"
+  },
   "GET /api/v1/network/status": {
     "ethernet_connected": "boolean",
     "has_default_route": "boolean",
