@@ -622,10 +622,21 @@ function PhotoTimeline({
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return undefined;
-    const set = () => el.style.setProperty("--timeline-w", `${el.clientWidth}px`);
-    set();
+    let width = 0;
+    const setWidth = (/** @type {number} */ next) => {
+      const px = Math.round(next);
+      if (px === width) return;
+      width = px;
+      el.style.setProperty("--timeline-w", `${px}px`);
+    };
+    setWidth(el.clientWidth);
     if (typeof ResizeObserver !== "function") return undefined;
-    const ro = new ResizeObserver(set);
+    // Height changes on every frame of a day expand/collapse; only a width
+    // change needs a new property write (which would restyle the timeline).
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      setWidth(entry?.contentRect?.width ?? el.clientWidth);
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
