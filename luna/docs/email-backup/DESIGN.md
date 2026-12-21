@@ -450,7 +450,8 @@ phone menu its "Settings" and "Sync now" items through the frame's optional
 The wizard keeps one flat draft, so every step's patch lands at the top level,
 and its step components are the same ones Settings shows as cards: account,
 sign-in (app password with the provider's help link and warning, Microsoft
-code, or server details), test, folders, schedule, search and Photos. Moving
+code, or server details), test, folders, schedule, and start. The Start step's
+Settings link opens the same Search and Photos switches as a dialog. Moving
 between steps saves the draft and target step through `/setup/progress`
 (password sent separately, never in the draft); the editor holds its loading
 screen until the saved progress is read and resumes at that step. Start sends
