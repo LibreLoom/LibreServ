@@ -243,7 +243,7 @@ function PhotoInfoBodyView({ photo, photos, onSelectPhoto, showMap = true, showO
         icon={CalendarDays}
         title={photo.date_estimated ? "Added" : "Taken"}
       >
-        <p className="text-sm">
+        <p className="text-sm font-mono">
           {photo.taken_at
             ? formatDateTime(photo.taken_at * 1000)
             : "Date unknown"}

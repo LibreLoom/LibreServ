@@ -32,6 +32,26 @@ describe("PhotoInfoPanel", () => {
     expect(card.className).toMatch(/\brounded-large-element\b/);
   });
 
+  it("renders the taken date in the same monospace font as camera details", () => {
+    render(
+      <PhotoInfoPanel
+        open
+        photo={{
+          ...photo,
+          taken_at: 1708107060,
+          camera_make: "SONY",
+          camera_model: "ILCE-1",
+        }}
+        onClose={() => {}}
+      />,
+    );
+
+    const takenHeading = screen.getByRole("heading", { name: "Taken" });
+    const cameraHeading = screen.getByRole("heading", { name: "Camera" });
+    expect(takenHeading.nextElementSibling?.className).toContain("font-mono");
+    expect(cameraHeading.nextElementSibling?.className).toContain("font-mono");
+  });
+
   it("explains ISO and focal length chips on hover", async () => {
     const user = userEvent.setup();
     render(
