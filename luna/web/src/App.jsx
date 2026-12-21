@@ -110,7 +110,7 @@ class RouteErrorBoundary extends Component {
   render() {
     if (!this.state.error) return this.props.children;
     return (
-      <div className="grid min-h-screen place-items-center surface-primary px-4">
+      <div className="grid min-h-dvh place-items-center surface-primary px-4">
         <div className="surface-secondary rounded-large-element px-10 py-10 text-center max-w-md">
           <h1 className="font-mono text-2xl font-normal text-primary mb-8">Luna could not finish loading.</h1>
           <Button variant="primary" onClick={() => window.location.reload()} className="px-9 py-4 font-mono">
@@ -127,7 +127,7 @@ function RequireAuth({ children }) {
   const { user, setup, hasAdmin, loading } = useAuth();
   if (loading) {
     return (
-      <div className="grid min-h-screen place-items-center surface-primary">
+      <div className="grid min-h-dvh place-items-center surface-primary">
         <Spinner label="Loading Luna" />
       </div>
     );
@@ -270,7 +270,10 @@ function FileOpsDockSlot() {
 function AppShell() {
   return (
     <RequireAuth>
-      <div data-slot="app-shell" className="relative flex min-h-screen flex-col surface-primary">
+      {/* Match full-viewport pages (h-[100dvh]): min-h-screen (100vh) exceeds
+          100dvh when mobile browser chrome is visible, leaving an empty strip
+          below the page that clips cards at the bottom when window.scrollY > 0. */}
+      <div data-slot="app-shell" className="relative flex min-h-dvh flex-col surface-primary">
         <PreloadPages />
         <RecentItemsTracker />
         <LoadingBar />
