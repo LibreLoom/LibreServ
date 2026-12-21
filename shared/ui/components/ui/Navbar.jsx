@@ -134,6 +134,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const userMenu = usePresence(isUserMenuOpen, { exit: M3_EXIT.menu });
   const mobileMenu = usePresence(isMobileMenuOpen, { exit: M3_EXIT.sheet });
+  const containerRef = useRef(null);
   const menuButtonRef = useRef(null);
   const firstNavLinkRef = useRef(null);
   const dialogRef = useRef(null);
@@ -171,6 +172,33 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
     });
     return () => observer.disconnect();
   }, [editorKey]);
+
+  // Portaled full-screen dialogs (such as PhotoLightbox via useDialogFocus)
+  // mark the app root inert. The FAB sits inside that root yet paints above
+  // the dialog, so taps would pass right through it to controls underneath.
+  const [ancestorInert, setAncestorInert] = useState(false);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return undefined;
+    const sync = () => {
+      const next = Boolean(el.closest("[inert]"));
+      setAncestorInert((prev) => (prev === next ? prev : next));
+    };
+    sync();
+    const targets = [];
+    let node = el.parentElement;
+    while (node && node !== document.documentElement) {
+      targets.push(node);
+      node = node.parentElement;
+    }
+    if (!targets.length) return undefined;
+    const observer = new MutationObserver(sync);
+    for (const target of targets) {
+      observer.observe(target, { attributes: true, attributeFilter: ["inert"] });
+    }
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     const savedPosition = localStorage.getItem(storageKey);
@@ -483,8 +511,11 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
 
   // In the fullscreen editor the FAB is suppressed unless it is parked in
   // the headerbar strip — anything lower overlaps the sidebar/document.
+  // While an ancestor is inert it cannot receive clicks at all, so hide it
+  // everywhere (even in the top strip).
   const fabHidden =
-    editorOpen && !(position.y !== null && position.y <= EDITOR_HEADERBAR_HEIGHT);
+    ancestorInert ||
+    (editorOpen && !(position.y !== null && position.y <= EDITOR_HEADERBAR_HEIGHT));
 
   const visibleNav = useMemo(
     () => items.filter((item) => !item.adminOnly || isAdmin),
@@ -513,7 +544,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
   );
 
   return (
-    <div data-slot="navbar">
+    <div ref={containerRef} data-slot="navbar">
       {visibleNav.slice(0, 9).map((item, index) => (
         <NavShortcut key={item.to} item={item} position={index + 1} enabled={!editorOpen} onNavigationIntent={onNavigationIntent} />
       ))}
