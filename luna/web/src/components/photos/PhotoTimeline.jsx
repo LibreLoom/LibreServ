@@ -143,9 +143,10 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
             type="button"
             size="sm"
             variant={allSelected ? "secondary" : "outline"}
-            // outline has border-2, secondary doesn't — without this
-            // the button changes height when toggling state.
-            className={`m-late ${allSelected ? "border-2 border-transparent" : ""}`}
+            // outline has border-2, secondary doesn't — keep the 2px border
+            // box in both states and draw secondary's hover outline on that
+            // border instead of an outer ring-2 (which adds 4px visually).
+            className={`m-late ${allSelected ? "border-2 border-transparent hover:border-secondary hover:not-focus-visible:ring-0" : ""}`}
             surface="primary"
             // One of these mounts for every day on screen the moment select
             // mode starts: 59 of them pinned their widths for the label swap
