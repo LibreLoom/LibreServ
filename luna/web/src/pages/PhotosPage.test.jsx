@@ -1709,6 +1709,105 @@ describe("PhotosPage", () => {
     });
   });
 
+  it("opens New album seeded with the photo when Add to album has no albums", async () => {
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      const u = String(url);
+      const method = (init.method || "GET").toUpperCase();
+      if (u.includes("/setup")) {
+        return new Response(JSON.stringify({ setup_completed: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (u.endsWith("/drives")) {
+        return new Response(JSON.stringify([{ id: "a", label: "Family" }]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (u.includes("/photos/status")) {
+        return new Response(JSON.stringify(STATUS_OK), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (u.includes("/photos/albums/a/new-alb/items") && method === "POST") {
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (u.includes("/photos/albums") && method === "POST") {
+        return new Response(
+          JSON.stringify({ id: "new-alb", home_drive_id: "a", name: "Trips", item_count: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (u.includes("/photos/albums") && method === "GET") {
+        return new Response("[]", {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (u.includes("/photos?")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                drive_id: "a",
+                path: "one.jpg",
+                name: "one.jpg",
+                taken_at: 1_700_000_000,
+                thumb: "/t1",
+                kind: "image",
+              },
+            ],
+            next_offset: 1,
+            has_more: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderPhotos();
+    fireEvent.click(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(await screen.findByRole("button", { name: /Add to album/i }));
+
+    expect(await screen.findByText(/No albums yet\. Create one to add this photo\./i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Apply$/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^New album$/i }));
+    const heading = await screen.findByRole("heading", { name: "New album" });
+    expect(heading.closest(".fixed")?.className).toContain("z-[90]");
+    expect(screen.getByText(/Adds 1 selected photo/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Album name/i), { target: { value: "Trips" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Create$/i }));
+
+    await waitFor(() => {
+      const createPost = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url).endsWith("/photos/albums")
+          && (init?.method || "GET").toUpperCase() === "POST",
+      );
+      expect(createPost).toBeTruthy();
+      expect(JSON.parse(String(createPost[1].body))).toEqual({ name: "Trips" });
+
+      const itemsPost = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url).includes("/photos/albums/a/new-alb/items")
+          && (init?.method || "GET").toUpperCase() === "POST",
+      );
+      expect(itemsPost).toBeTruthy();
+      expect(JSON.parse(String(itemsPost[1].body))).toEqual({
+        items: [{ drive_id: "a", path: "one.jpg" }],
+      });
+    });
+  });
+
   it("shows a delete control on album cards and removes the album after confirm", async () => {
     const album = {
       id: "alb1",
