@@ -1508,10 +1508,25 @@ export default function FileBrowser({
     dragPathsRef.current = paths;
     dragIndexRef.current = visibleIndex.get(ctx.fullPath) ?? -1;
     setLunaDragActive(true);
-    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.effectAllowed = linkNavigation ? "all" : "move";
     event.dataTransfer.setData(LUNA_PATHS_MIME, JSON.stringify(paths));
     event.dataTransfer.setData(LUNA_DRIVE_MIME, driveId);
-    event.dataTransfer.setData("text/plain", paths.join("\n"));
+    if (linkNavigation) {
+      // Setting text/uri-list and a URL in text/plain lets browsers open the
+      // dragged item in a new tab instead of searching for its path. Allowing
+      // all effects lets the tab bar accept link/copy while internal targets
+      // keep requesting move.
+      const href = ctx.entry.kind === "dir"
+        ? folderHref(driveId, ctx.fullPath)
+        : fileOpensViewer && canOpenEntry(ctx)
+          ? fileHref(driveId, ctx.fullPath)
+          : folderHref(driveId, ctx.path);
+      const url = new URL(href, window.location.origin).href;
+      event.dataTransfer.setData("text/uri-list", url);
+      event.dataTransfer.setData("text/plain", url);
+    } else {
+      event.dataTransfer.setData("text/plain", paths.join("\n"));
+    }
   }
 
   async function onFolderDrop(destFolder, event) {
