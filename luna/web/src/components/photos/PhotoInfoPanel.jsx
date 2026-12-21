@@ -19,8 +19,10 @@ import "leaflet/dist/leaflet.css";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
+import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { fmtSize, folderHref } from "../../lib/paths.js";
+import { explainFocalMm, explainIso } from "../../lib/cameraMeta.js";
 import { useTimeFormat } from "../../hooks/useTimeFormat.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { M3_TIME } from "@libreloom/ui/motion/index.js";
@@ -241,7 +243,7 @@ function PhotoInfoBodyView({ photo, photos, onSelectPhoto, showMap = true, showO
         icon={CalendarDays}
         title={photo.date_estimated ? "Added" : "Taken"}
       >
-        <p className="text-sm">
+        <p className="text-sm font-mono">
           {photo.taken_at
             ? formatDateTime(photo.taken_at * 1000)
             : "Date unknown"}
@@ -275,11 +277,19 @@ function PhotoInfoBodyView({ photo, photos, onSelectPhoto, showMap = true, showO
           {camera && <p className="text-sm font-mono">{camera}</p>}
           <div className="flex flex-wrap gap-1.5">
             {photo.lens && <SpecChip>{photo.lens}</SpecChip>}
-            {photo.iso > 0 && <SpecChip>ISO {photo.iso}</SpecChip>}
+            {photo.iso > 0 && (
+              <SpecChip>
+                <TermHint content={explainIso(photo.iso)} surface="secondary">
+                  ISO {photo.iso}
+                </TermHint>
+              </SpecChip>
+            )}
             {photo.focal_mm > 0 && (
               <SpecChip>
                 <Aperture size={11} aria-hidden="true" />
-                {photo.focal_mm} mm
+                <TermHint content={explainFocalMm(photo.focal_mm)} surface="secondary">
+                  {photo.focal_mm} mm
+                </TermHint>
               </SpecChip>
             )}
             {photo.flash === 1 && (

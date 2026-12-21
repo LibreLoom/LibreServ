@@ -67,7 +67,7 @@ function formatBarSpring(value, property) {
  *   onDownload?: () => void,
  *   onTrash?: () => void,
  *   onRemoveFromAlbum?: () => void,
- *   onClear?: () => void,
+ *   onCancel?: () => void,
  *   favoriting?: boolean,
  *   allFavorited?: boolean,
  *   busy?: boolean,
@@ -84,7 +84,7 @@ export default function SelectionActionBar({
   onDownload,
   onTrash,
   onRemoveFromAlbum,
-  onClear,
+  onCancel,
   favoriting = false,
   allFavorited = false,
   busy = false,
@@ -307,18 +307,16 @@ export default function SelectionActionBar({
                 <span className="hidden sm:inline">Select all</span>
               </Button>
             )}
-            {onClear && (
+            {onCancel && (
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={onClear}
-                disabled={busy || noneSelected}
-                aria-label="Clear selection"
+                onClick={onCancel}
                 smoothResize={false}
                 className="hidden sm:inline-flex"
               >
-                <X size={16} />
-                <span className="hidden sm:inline">Clear</span>
+                <X size={16} aria-hidden="true" />
+                Cancel
               </Button>
             )}
             {/* Mobile: toggles the labeled action sheet */}
@@ -374,22 +372,21 @@ export default function SelectionActionBar({
                   {a.label}
                 </button>
               ))}
-              {onClear && (
+              {onCancel && (
                 <>
                   <div className="my-1 h-px bg-primary/10 mx-2" aria-hidden="true" />
                   <button
                     type="button"
-                    disabled={busy || noneSelected}
                     tabIndex={actionsOpen ? 0 : -1}
                     className="flex w-full items-center gap-3 rounded-pill px-3 py-2.5 text-left font-mono text-sm m-state m-press-row hover:bg-primary/10 disabled:opacity-50 disabled:cursor-not-allowed"
                     onClick={() => {
                       haptic("light");
                       setActionsOpen(false);
-                      onClear();
+                      onCancel();
                     }}
                   >
                     <X size={17} className="shrink-0" aria-hidden="true" />
-                    Clear selection
+                    Cancel
                   </button>
                 </>
               )}
@@ -435,7 +432,7 @@ SelectionActionBar.propTypes = {
   onDownload: PropTypes.func,
   onTrash: PropTypes.func,
   onRemoveFromAlbum: PropTypes.func,
-  onClear: PropTypes.func,
+  onCancel: PropTypes.func,
   favoriting: PropTypes.bool,
   allFavorited: PropTypes.bool,
   busy: PropTypes.bool,

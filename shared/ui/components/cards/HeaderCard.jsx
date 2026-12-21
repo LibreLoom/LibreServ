@@ -232,7 +232,7 @@ export default function HeaderCard({
     return (
       <div
         ref={containerRef}
-        className="relative flex flex-col gap-3 overflow-x-hidden"
+        className="relative flex flex-col gap-8 overflow-x-hidden"
         data-slot="header-card-split"
       >
         {probe}
@@ -243,14 +243,14 @@ export default function HeaderCard({
             </h1>
           </div>
         </Card>
-        <SlideCollapse show={hasLeft && !leftEmpty} gap="0.75rem" axis="y">
+        <SlideCollapse show={hasLeft && !leftEmpty} gap="2rem" axis="y">
           <Card noHeightAnim={false} className={baseCardClass}>
             <div className="flex items-center justify-center text-center min-h-10">
               {leftContent}
             </div>
           </Card>
         </SlideCollapse>
-        <SlideCollapse show={hasRight && !rightEmpty} gap="0.75rem" axis="y">
+        <SlideCollapse show={hasRight && !rightEmpty} gap="2rem" axis="y">
           <Card noHeightAnim={false} className={baseCardClass}>
             <div
               className={cn(

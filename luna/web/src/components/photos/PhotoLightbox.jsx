@@ -307,6 +307,8 @@ const DOUBLE_TAP_MS = 350;
 const DOUBLE_TAP_DIST_PX = 64;
 /** Diminishing-returns pull (px) when panning or pinching past an edge. */
 const ZOOM_OVERSCROLL_DIM_PX = 80;
+/** Idle pause (ms) before a ctrl+wheel overshoot springs back into range. */
+const WHEEL_SETTLE_MS = 140;
 
 /** Diminishing-returns drag past a bound — soft, not stiff. */
 function rubberBand(dx, dim) {
@@ -376,18 +378,29 @@ function softScale(raw, maxZoom = MIN_MAX_ZOOM) {
  * Clamp (hard, for a resting zoom) or soften (rubber-banded, mid-gesture) a
  * zoom against the media's fitted bounds. A mid-gesture caller has already
  * softened the scale with `softScale` and its translate is derived from that
- * same value, so it is kept as given; a resting zoom is clamped to the limits.
+ * same value, so it is kept as given; a resting zoom is clamped to the limits
+ * while keeping `anchor` (default: pane center) fixed in place.
  * @param {ZoomState} z
  * @param {MediaBase} base media rect inside the unzoomed pane
  * @param {{ w: number, h: number }} pane pane size (px)
  * @param {boolean} soft mid-gesture resistance past the bounds
  * @param {number} [maxZoom] resting maximum zoom multiple
+ * @param {{ x: number, y: number } | null} [anchor] unzoomed pane point to pin when clamping scale
  * @returns {ZoomState}
  */
-function resolveZoom(z, base, pane, soft, maxZoom = MIN_MAX_ZOOM) {
+function resolveZoom(z, base, pane, soft, maxZoom = MIN_MAX_ZOOM, anchor = null) {
   const scale = soft ? z.scale : Math.max(MIN_ZOOM, Math.min(maxZoom, z.scale));
-  let x = clampZoomAxis(z.x, scale, base.x, base.w, pane.w);
-  let y = clampZoomAxis(z.y, scale, base.y, base.h, pane.h);
+  let rawX = z.x;
+  let rawY = z.y;
+  if (!soft && z.scale > 0 && scale !== z.scale) {
+    const ax = anchor ? anchor.x : pane.w / 2;
+    const ay = anchor ? anchor.y : pane.h / 2;
+    const ratio = scale / z.scale;
+    rawX = ax - ratio * (ax - z.x);
+    rawY = ay - ratio * (ay - z.y);
+  }
+  let x = clampZoomAxis(rawX, scale, base.x, base.w, pane.w);
+  let y = clampZoomAxis(rawY, scale, base.y, base.h, pane.h);
   if (soft) {
     x += rubberBand(z.x - x, ZOOM_OVERSCROLL_DIM_PX);
     y += rubberBand(z.y - y, ZOOM_OVERSCROLL_DIM_PX);
@@ -568,9 +581,15 @@ export default function PhotoLightbox({
   // its top-left; (x, y) is in unzoomed pane px. Navigation resets it.
   const zoomRef = useRef(/** @type {ZoomState} */ ({ scale: 1, x: 0, y: 0 }));
   const zoomSettleRef = useRef(/** @type {any} */ (null));
+  const wheelSettleRef = useRef(/** @type {ReturnType<typeof setTimeout> | null} */ (null));
+  const wheelAnchorRef = useRef(/** @type {{ x: number, y: number } | null} */ (null));
   const lastTapRef = useRef(/** @type {{ t: number, x: number, y: number, handledByTouch?: boolean } | null} */ (null));
 
   const stopZoomSettling = useCallback(() => {
+    if (wheelSettleRef.current != null) {
+      clearTimeout(wheelSettleRef.current);
+      wheelSettleRef.current = null;
+    }
     const s = zoomSettleRef.current;
     if (!s) return;
     zoomSettleRef.current = null;
@@ -1434,7 +1453,33 @@ export default function PhotoLightbox({
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1;
       const factor = Math.exp(-e.deltaY * unit * 0.002);
       if (Number.isFinite(factor) && factor > 0) {
-        applyZoomAtPoint(zoomRef.current.scale * factor, e.clientX, e.clientY, false);
+        const z = zoomRef.current;
+        const wheelBase = measureMediaBase();
+        const maxZoom = maxZoomFor(wheelBase);
+        const rect = currentPaneEl()?.getBoundingClientRect();
+        wheelAnchorRef.current = {
+          x: e.clientX - ((rect?.left || 0) - z.x),
+          y: e.clientY - ((rect?.top || 0) - z.y),
+        };
+        const resolved = applyZoomAtPoint(z.scale * factor, e.clientX, e.clientY, false);
+        // Trackpads emit no end event for ctrl+wheel, so spring back after a
+        // brief pause instead of leaving the photo parked past the limit.
+        if (resolved.scale > maxZoom || resolved.scale < MIN_ZOOM) {
+          wheelSettleRef.current = setTimeout(() => {
+            wheelSettleRef.current = null;
+            const base = measureMediaBase();
+            settleZoomTo(
+              resolveZoom(
+                zoomRef.current,
+                base,
+                paneSize(),
+                false,
+                maxZoomFor(base),
+                wheelAnchorRef.current,
+              ),
+            );
+          }, WHEEL_SETTLE_MS);
+        }
       }
     };
     const onGestureStart = (/** @type {Event} */ e) => {
@@ -1478,7 +1523,7 @@ export default function PhotoLightbox({
       stage.removeEventListener("gesturechange", onGestureChange);
       stage.removeEventListener("gestureend", onGestureEnd);
     };
-  }, [viewing, applyZoomAtPoint, settleZoomTo, maxZoomFor, measureMediaBase, paneSize, stopZoomSettling]);
+  }, [viewing, applyZoomAtPoint, settleZoomTo, maxZoomFor, measureMediaBase, paneSize, stopZoomSettling, currentPaneEl]);
 
   /**
    * A clean tap (no drag, no pinch) that pairs with the previous tap zooms:
@@ -1537,13 +1582,14 @@ export default function PhotoLightbox({
       x: (midX - g.pinchOrigin.x - z.x) / z.scale,
       y: (midY - g.pinchOrigin.y - z.y) / z.scale,
     };
+    g.lastAnchor = { x: midX - g.pinchOrigin.x, y: midY - g.pinchOrigin.y };
     lastTapRef.current = null;
   }
 
   /** Spring a finished pinch/pan back inside its bounds (or to rest). */
-  function finishZoomGesture() {
+  function finishZoomGesture(anchor = null) {
     const base = measureMediaBase();
-    settleZoomTo(resolveZoom(zoomRef.current, base, paneSize(), false, maxZoomFor(base)));
+    settleZoomTo(resolveZoom(zoomRef.current, base, paneSize(), false, maxZoomFor(base), anchor));
   }
 
   function onTouchStart(e) {
@@ -1606,6 +1652,7 @@ export default function PhotoLightbox({
       pinchDist: 0,
       pinchOrigin: { x: 0, y: 0 },
       pinchAnchor: { x: 0, y: 0 },
+      lastAnchor: null,
     };
     // Both fingers can land in the same touchstart (a fast two-finger
     // gesture): that is a pinch from the outset, not a swipe on the first
@@ -1630,6 +1677,7 @@ export default function PhotoLightbox({
       const scale = softScale(g.pinchStartScale * (dist / g.pinchDist), g.maxZoom);
       const midX = (pts[0].x + pts[1].x) / 2 - g.pinchOrigin.x;
       const midY = (pts[0].y + pts[1].y) / 2 - g.pinchOrigin.y;
+      g.lastAnchor = { x: midX, y: midY };
       writeZoom(resolveZoom({
         scale,
         x: midX - scale * g.pinchAnchor.x,
@@ -1721,6 +1769,7 @@ export default function PhotoLightbox({
         g.lastPX = remaining.x;
         g.lastPY = remaining.y;
         g.t0 = performance.now();
+        g.lastAnchor = null;
       }
       return;
     }
@@ -1729,7 +1778,7 @@ export default function PhotoLightbox({
     const touch = changed.find((item) => item.identifier === g.id) || changed[0];
     if (g.mode === "pinch") {
       suppressClickUntil.current = performance.now() + 350;
-      finishZoomGesture();
+      finishZoomGesture(g.lastAnchor);
       return;
     }
     if (g.mode === "pan") {

@@ -109,6 +109,34 @@ func TestVerifyEmailMarksVerified(t *testing.T) {
 	}
 }
 
+func TestVerifyEmailRateLimitedPerNetwork(t *testing.T) {
+	d := testDeps(t)
+	acct := AccountHandler{Deps: d}
+
+	for i := 0; i < 60; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/account/verify-email",
+			bytes.NewBufferString(`{"token":"not-a-real-token"}`))
+		req.RemoteAddr = "203.0.113.77:1234"
+		rec := httptest.NewRecorder()
+		acct.VerifyEmail(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("attempt %d: status=%d body=%s", i+1, rec.Code, rec.Body.String())
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/account/verify-email",
+		bytes.NewBufferString(`{"token":"not-a-real-token"}`))
+	req.RemoteAddr = "203.0.113.77:1234"
+	rec := httptest.NewRecorder()
+	acct.VerifyEmail(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("after cap: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "Too many tries") {
+		t.Fatalf("body %q", rec.Body.String())
+	}
+}
+
 func TestProductRouteForbiddenUntilVerified(t *testing.T) {
 	d := testDeps(t)
 	acct := AccountHandler{Deps: d}

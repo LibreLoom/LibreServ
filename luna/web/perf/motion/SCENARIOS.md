@@ -94,6 +94,7 @@ Generated from `src/dev/scenarios/*.scenarios.js`. Start a case with the
 | Files | `files/drive-encrypted` | `/files` | Plugged-in encrypted drive |
 | Files | `files/drive-healthy-details` | `/files/d1` | Healthy drive, a little warm |
 | Files | `files/drive-needs-setup` | `/files` | Plugged-in drive Luna can't use yet (blank or installer) |
+| Files | `files/drive-rescan` | `/files` | Rescan one drive from its actions |
 | Files | `files/edit-collab-socket` | `/files/d1?path=Viewers&file=notes.txt` | Text file when live editing can't connect |
 | Files | `files/edit-diagram` (real lunad only) | `/files/d1?path=Viewers&file=sketch.drawio` | Open a diagram (draw.io) |
 | Files | `files/edit-form` | `/files/d1?path=Viewers&file=rsvp.lunaform` | Edit a form |
@@ -241,10 +242,9 @@ Generated from `src/dev/scenarios/*.scenarios.js`. Start a case with the
 | Photos | `gallery/places-fails` (real lunad only) | `/photos#places` | Places cannot load |
 | Photos | `gallery/places-many` | `/photos#places` | Places with thousands of pins |
 | Photos | `gallery/places-none` | `/photos#places` | Places with no located photos |
-| Photos | `gallery/rescan-refused` | `/photos` | Rescan answers an error |
 | Photos | `gallery/scan-failed` | `/photos` | Last scan failed |
-| Photos | `gallery/scan-fails-at-end` | `/photos` | Rescan fails near the end |
-| Photos | `gallery/scan-finishes` | `/photos` | Rescan runs, then finishes |
+| Photos | `gallery/scan-fails-at-end` | `/photos` | Background scan fails near the end |
+| Photos | `gallery/scan-finishes` | `/photos` | Background scan runs, then finishes |
 | Photos | `gallery/scan-running` | `/photos` | Still looking for photos (scan running) |
 | Photos | `gallery/scan-running-with-photos` | `/photos` | Scan running while photos already show |
 | Photos | `gallery/search-no-results` | `/photos` | Search and filters with no results |

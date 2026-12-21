@@ -542,6 +542,7 @@ export default function PhotosPage() {
   const [trashAlbum, setTrashAlbum] = useState(null);
   const [shareAlbum, setShareAlbum] = useState(null);
   const [albumPick, setAlbumPick] = useState(/** @type {object[]|null} */ (null));
+  const pendingCreateAlbumRef = useRef(/** @type {object[]|null} */ (null));
   const [newAlbumOpen, setNewAlbumOpen] = useState(false);
   const [albumError, setAlbumError] = useState(null);
   const [newAlbumName, setNewAlbumName] = useState("");
@@ -2441,7 +2442,7 @@ export default function PhotosPage() {
           removeFromAlbum.isPending ||
           applyAlbumPick.isPending
         }
-        onClear={selection.clear}
+        onCancel={exitPhotoSelection}
         onFavorite={() => {
           const items = selection.getSelectedItems();
           if (!items.length) return;
@@ -2565,13 +2566,17 @@ export default function PhotosPage() {
 
 
       {newAlbumOpen && (
-        <ModalCard title="New album" onClose={() => {
-          setNewAlbumOpen(false);
-          setNewAlbumSeed(null);
-          setShareAfterCreate(false);
-          setAlbumError(null);
-          setError(null);
-        }}>
+        <ModalCard
+          title="New album"
+          overlayClassName={ABOVE_LIGHTBOX_OVERLAY_CLASS}
+          onClose={() => {
+            setNewAlbumOpen(false);
+            setNewAlbumSeed(null);
+            setShareAfterCreate(false);
+            setAlbumError(null);
+            setError(null);
+          }}
+        >
           {({ close }) => (
             <form
               className="space-y-4"
@@ -2676,6 +2681,19 @@ export default function PhotosPage() {
         onClose={() => {
           setAlbumPick(null);
           setError(null);
+          const pending = pendingCreateAlbumRef.current;
+          pendingCreateAlbumRef.current = null;
+          if (pending) {
+            setShareAfterCreate(false);
+            setNewAlbumName("");
+            setAlbumError(null);
+            setNewAlbumSeed(pending);
+            setNewAlbumOpen(true);
+          }
+        }}
+        onCreateAlbum={(picked, close) => {
+          pendingCreateAlbumRef.current = picked;
+          close();
         }}
         onApply={(changes, close) => {
           if (!albumPick?.length) return;
