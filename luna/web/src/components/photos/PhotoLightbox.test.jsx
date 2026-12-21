@@ -881,7 +881,6 @@ describe("PhotoLightbox pinch zoom", () => {
   });
 
   it("pinching far out settles at the maximum zoom on release while keeping the midpoint pinned", () => {
-  it("pinching far out settles at the maximum zoom on release while keeping the midpoint pinned", () => {
     vi.useFakeTimers();
     try {
       renderLightbox();
@@ -978,6 +977,25 @@ describe("PhotoLightbox pinch zoom", () => {
     expect(currentPane().style.transform).toBe("");
     fireEvent.wheel(el, { deltaY: -100, ctrlKey: true, clientX: 512, clientY: 384 });
     expect(currentPane().style.transform).toMatch(/scale\(1\.22/);
+  });
+
+  it("pans a zoomed photo with wheel and two-axis trackpad scrolling", () => {
+    const onIndexChange = vi.fn();
+    renderLightbox({ onIndexChange });
+    const el = stage();
+    pinch(el, [200, 300], [300, 300], [150, 300], [350, 300]);
+
+    expect(fireEvent.wheel(el, { deltaY: 2, deltaMode: 1 })).toBe(false);
+    expect(currentPane().style.transform).toBe("translate(-250px, -332px) scale(2)");
+    fireEvent.wheel(el, { deltaY: 12, shiftKey: true });
+    expect(currentPane().style.transform).toBe("translate(-262px, -332px) scale(2)");
+    fireEvent.wheel(el, { deltaX: -8, shiftKey: true });
+    expect(currentPane().style.transform).toBe("translate(-254px, -332px) scale(2)");
+    fireEvent.wheel(el, { deltaX: 4.5, deltaY: -10 });
+    expect(currentPane().style.transform).toBe("translate(-258.5px, -322px) scale(2)");
+    fireEvent.wheel(el, { deltaX: -10000, deltaY: -10000 });
+    expect(currentPane().style.transform).toBe("translate(0px, 0px) scale(2)");
+    expect(onIndexChange).not.toHaveBeenCalled();
   });
 
   it("scales max zoom with photo resolution and devicePixelRatio while keeping a 10x floor and 64x ceiling", () => {
