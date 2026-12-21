@@ -1,4 +1,4 @@
-import { User, X } from "lucide-react";
+import { LogOut, User } from "lucide-react";
 import { NavLink, useNavigate } from "react-router-dom";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { cn } from "../../lib/utils.js";
@@ -656,7 +656,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
                     }}
                     className={cn(menuItemClasses, "text-left")}
                   >
-                    <X size={ICON_SIZE.md} aria-hidden="true" />
+                    <LogOut size={ICON_SIZE.md} aria-hidden="true" />
                     <span className="text-sm font-semibold">Sign out</span>
                   </button>
                   {shortcutsSheet && showShortcutsHint && (
@@ -772,7 +772,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
               }}
               className={mobileMenuItemClasses}
             >
-              <X size={ICON_SIZE.lg} aria-hidden="true" />
+              <LogOut size={ICON_SIZE.lg} aria-hidden="true" />
               <span>Sign out</span>
             </button>
           </div>
