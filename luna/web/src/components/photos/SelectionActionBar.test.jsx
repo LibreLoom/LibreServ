@@ -10,7 +10,7 @@ function renderBar(props = {}) {
       count={0}
       onSelectAll={vi.fn()}
       onTrash={vi.fn()}
-      onClear={vi.fn()}
+      onCancel={vi.fn()}
       {...props}
     />,
   );
@@ -39,7 +39,15 @@ describe("SelectionActionBar", () => {
     renderBar();
     expect(screen.getByRole("button", { name: "Select all" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Trash" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Clear selection" })).toBeDisabled();
+  });
+
+  it("cancels selection mode with no photos selected", () => {
+    const onCancel = vi.fn();
+    renderBar({ onCancel });
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(cancel).toBeEnabled();
+    fireEvent.click(cancel);
+    expect(onCancel).toHaveBeenCalledOnce();
   });
 
   it("enables selection actions once photos are selected", () => {
@@ -48,7 +56,6 @@ describe("SelectionActionBar", () => {
       screen.getByText("3", { selector: ".sr-only" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Trash" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Clear selection" })).toBeEnabled();
   });
 
   it("updates the count when the selection changes", () => {

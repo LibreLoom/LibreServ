@@ -2441,7 +2441,7 @@ export default function PhotosPage() {
           removeFromAlbum.isPending ||
           applyAlbumPick.isPending
         }
-        onClear={selection.clear}
+        onCancel={exitPhotoSelection}
         onFavorite={() => {
           const items = selection.getSelectedItems();
           if (!items.length) return;
