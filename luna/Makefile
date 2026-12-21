@@ -4,6 +4,8 @@ PORT ?= 8090
 DATA_DIR ?= $(ROOT)/dev
 # Keep in sync with the workspace rust-version in Cargo.toml.
 LUNA_RUST_TOOLCHAIN ?= 1.99
+# Keep the toolchain path valid when recipes change into web/.
+override DATA_DIR := $(if $(filter /%,$(firstword $(DATA_DIR))),$(DATA_DIR),$(CURDIR)/$(DATA_DIR))
 # Pinned by digest — `latest` floats (currently :latest as of 2026-10-04).
 # To bump: skopeo inspect docker://ghcr.io/euro-office/documentserver:<tag>
 # and copy .Digest.
@@ -11,14 +13,27 @@ DS_IMAGE ?= ghcr.io/euro-office/documentserver@sha256:889e681923d2dcc8bdfb92fe12
 DRAWIO_VERSION ?= v31.5.2
 # sha256 of the draw.war asset on that release — bump both together.
 DRAWIO_SHA256 ?= abd58ad15baef57f43acb79a56350ba8900a8b6fabe94391d8906148fe64e264
+.DEFAULT_GOAL := web
+export PATH := $(DATA_DIR)/toolchain/node/bin:$(DATA_DIR)/toolchain/rust/bin:$(PATH)
+ifeq ($(shell test -x "$(DATA_DIR)/toolchain/node/bin/npm" && echo yes),yes)
+PM ?= npm
+endif
+# Install and clean also work before npm is available.
+ifneq ($(filter-out install clean,$(or $(MAKECMDGOALS),web)),)
 include $(ROOT)/../shared/js-pm.mk
+endif
 MAKEFLAGS += --no-print-directory
 
-.PHONY: web build build-daemon compile-daemon test run dev dev-daemon daemon-dev dev-web lint clean os-image iso desktop desktop-bundle desktop-dev desktop-dev-login desktop-appimage desktop-flatpak ensure-web-dist mock-drive mock-connect mobile-dev mobile-dev-repair companion-dev eurooffice eurooffice-assets eurooffice-pack drawio drawio-pack models models-pack dev-tools
+.PHONY: install web web-deps build build-daemon compile-daemon test run dev dev-daemon daemon-dev dev-web lint clean os-image iso desktop desktop-bundle desktop-dev desktop-dev-login desktop-appimage desktop-flatpak ensure-web-dist mock-drive mock-connect mobile-dev mobile-dev-repair companion-dev eurooffice eurooffice-assets eurooffice-pack drawio drawio-pack models models-pack dev-tools
 
-web:
+install:
+	+LUNA_DATA_DIR="$(DATA_DIR)" MAKE="$(MAKE)" bash scripts/install-dev.sh
+
+web-deps:
 	cd ../shared/ui && $(PM_INSTALL)
 	cd web && $(PM_INSTALL)
+
+web: web-deps
 	cd web && $(PM) run build
 
 build: web
@@ -42,10 +57,10 @@ run: build
 # Dev builds default to the local Connect mock so a mock device token never polls
 # production. Override LUNA_CONNECT_URL to point at another Connect host.
 LUNA_CONNECT_URL ?= http://127.0.0.1:18765
-DEV_ENV = PATH="$(DATA_DIR)/tools/bin:$$PATH" LUNA_CLIP_BIN="$(DATA_DIR)/tools/bin/luna-clip" LUNA_DATA_DIR="$(DATA_DIR)" LUNA_CONNECT_URL="$(LUNA_CONNECT_URL)"
+DEV_ENV = PATH="$(DATA_DIR)/tools/bin:$$PATH:/usr/local/sbin:/usr/sbin:/sbin" LUNA_CLIP_BIN="$(DATA_DIR)/tools/bin/luna-clip" LUNA_DATA_DIR="$(DATA_DIR)" LUNA_CONNECT_URL="$(LUNA_CONNECT_URL)"
 
 dev: build-daemon
-	@echo "==> luna dev — daemon http://localhost:$(PORT) + UI http://localhost:3001"
+	@echo "==> luna dev — daemon http://localhost:$(PORT) + UI http://localhost:$${VITE_DEV_PORT:-3001}"
 	@echo "    Tip: spawn test drives with: make mock-drive ARGS=\"spawn <name> <preset>\""
 	@echo "    Tip: dev lists only mock drives. LUNA_MOCK_DRIVES=1 adds real hardware, =0 turns mocks off"
 	@[ -x "$(DATA_DIR)/tools/bin/luna-clip" ] || \
@@ -59,7 +74,7 @@ dev: build-daemon
 	    ( while read -r _; do :; done; kill 0 2>/dev/null ) <&0 & \
 	  fi; \
 	  $(DEV_ENV) ./target/debug/lunad --port $(PORT) & \
-	  (cd web && $(PM_INSTALL) >/dev/null && $(PM) run dev) & \
+	  (cd web && $(PM_INSTALL) >/dev/null && VITE_LUNAD_TARGET="$${VITE_LUNAD_TARGET:-http://localhost:$(PORT)}" $(PM) run dev) & \
 	  wait -n
 
 # Embed needs crates/lunad/web/dist. Cargo build.rs writes a stub HTML page when
@@ -75,7 +90,11 @@ build-daemon: ensure-web-dist
 	$(MAKE) compile-daemon
 
 compile-daemon:
-	@if command -v rustup >/dev/null && [ -z "$${RUSTUP_TOOLCHAIN:-}" ]; then \
+	@if [ -n "$${RUSTUP_TOOLCHAIN:-}" ] && command -v rustup >/dev/null; then \
+	  rustup run "$$RUSTUP_TOOLCHAIN" cargo build -p lunad; \
+	elif [ -x "$(DATA_DIR)/toolchain/rust/bin/cargo" ]; then \
+	  cargo build -p lunad; \
+	elif command -v rustup >/dev/null; then \
 	  rustup run "$(LUNA_RUST_TOOLCHAIN)" cargo --version >/dev/null 2>&1 || \
 	    rustup toolchain install "$(LUNA_RUST_TOOLCHAIN)" --profile minimal || exit $$?; \
 	  rustup run "$(LUNA_RUST_TOOLCHAIN)" cargo build -p lunad; \
@@ -160,8 +179,7 @@ iso:
 	./os/build-iso.sh
 
 clean:
-	cargo clean
-	rm -rf web/node_modules web/dist crates/lunad/web/dist
+	CLEAN_DRY_RUN="$(or $(CLEAN_DRY_RUN),0)" bash "$(ROOT)/scripts/clean-dev.sh"
 
 
 # Watch lunad: cargo-watch rebuild+restart on Rust save. Needs a one-time web dist.

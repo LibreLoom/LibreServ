@@ -11,6 +11,8 @@ import { bundleReportPlugin } from "./scripts/bundle-report.js";
 // One reading for both budgets, so test and hook timeouts agree.
 const budget = testBudget(20000);
 
+const lunadTarget = process.env.VITE_LUNAD_TARGET || "http://localhost:8090";
+
 // Dev proxies in front of Vite (browser preview, port forwards) rewrite
 // Host but leave Origin pointing at the outer port, so lunad's CSRF guard
 // sees Origin != Host and 403s every POST through them. Rewrite Origin to
@@ -19,7 +21,7 @@ const budget = testBudget(20000);
 // mutations. Requests that sent no Origin (curl, device tokens) stay
 // Origin-less, since lunad passes those through untouched.
 const lunaProxy = (extra = {}) => ({
-  target: process.env.VITE_LUNAD_TARGET || "http://localhost:8090",
+  target: lunadTarget,
   changeOrigin: false,
   configure: (proxy) => {
     proxy.on("proxyReq", (proxyReq, req) => {
@@ -264,18 +266,18 @@ export default defineConfig({
       }),
       // Static EuroOffice pack + the docstorage socket from lunad. The editor
       // runs client-side; every asset and the WS live under /eurooffice.
-      "/eurooffice": { target: "http://localhost:8090", changeOrigin: false, ws: true },
+      "/eurooffice": { target: lunadTarget, changeOrigin: false, ws: true },
       // The editor iframe resolves ../../sdkjs/ against the site root
       // (Document Server's nginx layout) — lunad serves it from the pack.
-      "/sdkjs": { target: "http://localhost:8090", changeOrigin: false },
+      "/sdkjs": { target: lunadTarget, changeOrigin: false },
       // Static draw.io webapp pack from lunad (self-hosted diagrams.net —
       // the editor iframe is same-origin, no websocket needed).
-      "/drawio": { target: "http://localhost:8090", changeOrigin: false },
+      "/drawio": { target: lunadTarget, changeOrigin: false },
       // sdkjs loads font metrics from site-root /fonts (same nginx layout).
       // Luna's brand fonts live in public/fonts — serve local files first;
       // only paths missing from public/ go to lunad's pack fonts dir.
       "/fonts": {
-        target: "http://localhost:8090",
+        target: lunadTarget,
         changeOrigin: false,
         bypass: (req) => {
           const local = path.resolve(__dirname, "public", `.${req.url}`);
