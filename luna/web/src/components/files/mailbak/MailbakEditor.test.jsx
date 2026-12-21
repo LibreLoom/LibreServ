@@ -6,6 +6,7 @@ import MailbakEditor from "./MailbakEditor.jsx";
 
 const mocks = vi.hoisted(() => ({
   useStatus: vi.fn(),
+  useSetupProgress: vi.fn(),
   useDeletes: vi.fn(),
   useSyncNow: vi.fn(),
   invalidateAll: vi.fn(),
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("./queries.js", () => ({
   useStatus: mocks.useStatus,
+  useSetupProgress: mocks.useSetupProgress,
   useDeletes: mocks.useDeletes,
   useSyncNow: mocks.useSyncNow,
   invalidateAll: mocks.invalidateAll,
@@ -29,7 +31,14 @@ vi.mock("./api.js", () => ({
 }));
 
 vi.mock("./Wizard.jsx", () => ({
-  default: () => <div data-testid="wizard-screen">Wizard screen</div>,
+  default: ({ initialProgress }) => (
+    <div
+      data-testid="wizard-screen"
+      data-progress={initialProgress?.current_step || ""}
+    >
+      Wizard screen
+    </div>
+  ),
 }));
 
 vi.mock("./MailbakShell.jsx", () => ({
@@ -102,6 +111,11 @@ function lastMenuItems() {
 
 beforeEach(() => {
   for (const mock of Object.values(mocks)) mock.mockReset();
+  mocks.useSetupProgress.mockReturnValue({
+    data: undefined,
+    isPending: false,
+    isError: false,
+  });
   mocks.useDeletes.mockReturnValue({ data: { count: 0 } });
   mocks.useSyncNow.mockReturnValue({ mutate: START_SYNC });
   mocks.invalidateAll.mockResolvedValue(undefined);
@@ -115,6 +129,36 @@ describe("MailbakEditor", () => {
 
     expect(screen.getByTestId("wizard-screen")).toBeInTheDocument();
     expect(screen.queryByTestId("shell-screen")).toBeNull();
+  });
+
+  it("holds the editor while saved setup progress loads", () => {
+    mockStatus({ state: "setup" });
+    mocks.useSetupProgress.mockReturnValue({
+      data: undefined,
+      isPending: true,
+      isError: false,
+    });
+    renderEditor();
+
+    expect(
+      screen.getByRole("status", { name: "Opening Fastmail.lunamailbak" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("wizard-screen")).toBeNull();
+  });
+
+  it("opens the wizard at its saved step", () => {
+    mockStatus({ state: "setup" });
+    mocks.useSetupProgress.mockReturnValue({
+      data: { current_step: "folders", step_data: { address: "maria@example.com" } },
+      isPending: false,
+      isError: false,
+    });
+    renderEditor();
+
+    expect(screen.getByTestId("wizard-screen")).toHaveAttribute(
+      "data-progress",
+      "folders",
+    );
   });
 
   it("keeps the shell open when the backup lost its credential", () => {

@@ -15,11 +15,12 @@
 //! in the drive's own `content_fts`, never inside the backup.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, params, params_from_iter};
 
@@ -48,6 +49,28 @@ const PHOTO_STEP: usize = 8;
 /// The largest raw message parsed for its words. The sync keeps messages
 /// under its own 64 MiB literal cap; anything past this is not worth a read.
 const MAX_MESSAGE_BYTES: u64 = 64 * 1024 * 1024;
+/// First automatic retry after a transient pass failure, doubled per attempt
+/// and capped. Photo-search retries use the same schedule.
+const RETRY_BASE: Duration = Duration::from_secs(30);
+const RETRY_MAX: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Debug, Clone, Copy)]
+struct Retry {
+    at: Instant,
+    full: bool,
+}
+
+/// Bounded exponential backoff with a small deterministic jitter per drive,
+/// so several drives failing together do not retry in lockstep.
+fn retry_delay(drive_id: &str, attempt: u32) -> Duration {
+    let exp = attempt.min(10);
+    let base = RETRY_BASE.saturating_mul(1u32 << exp).min(RETRY_MAX);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (drive_id, attempt).hash(&mut hasher);
+    let spread = (base.as_millis() as u64 / 5).max(1);
+    let jitter = Duration::from_millis(hasher.finish() % spread);
+    (base + jitter).min(RETRY_MAX)
+}
 
 enum Msg {
     Kick { drive_id: String, full: bool },
@@ -179,23 +202,49 @@ fn run(rx: mpsc::Receiver<Msg>, shared: Arc<Shared>) {
     let mut queued: Vec<(String, bool)> = Vec::new();
     // Drives whose "tool was missing" rows got a retry since start.
     let mut retried: HashSet<String> = HashSet::new();
+    // Transient pass failures retry with capped backoff instead of waiting
+    // for the next periodic drive scan.
+    let mut retries: HashMap<String, Retry> = HashMap::new();
+    let mut attempts: HashMap<String, u32> = HashMap::new();
     loop {
-        // Nothing queued: sleep until a kick arrives instead of polling, so an
-        // idle Luna doesn't wake this thread.
+        // Sleep until a kick arrives or the earliest retry is due.
         if queued.is_empty() {
-            match rx.recv() {
-                Ok(msg) => queue(msg, &mut queued),
-                Err(_) => return,
+            let next = retries
+                .values()
+                .map(|r| r.at.saturating_duration_since(Instant::now()))
+                .min();
+            let received = match next {
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(wait) => rx.recv_timeout(wait),
+            };
+            match received {
+                Ok(msg) => receive(msg, &mut queued, &mut retries, &mut attempts),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         }
         while let Ok(msg) = rx.try_recv() {
-            queue(msg, &mut queued);
+            receive(msg, &mut queued, &mut retries, &mut attempts);
+        }
+        let now = Instant::now();
+        let due: Vec<(String, Retry)> = retries
+            .iter()
+            .filter(|(_, r)| r.at <= now)
+            .map(|(id, r)| (id.clone(), *r))
+            .collect();
+        for (drive_id, retry) in due {
+            retries.remove(&drive_id);
+            if !queued.iter().any(|(id, _)| *id == drive_id) {
+                queued.push((drive_id, retry.full));
+            }
         }
         if queued.is_empty() {
             continue;
         }
         let (drive_id, full) = queued.remove(0);
         let Some(root) = shared.mounts.lock().unwrap().get(&drive_id).cloned() else {
+            retries.remove(&drive_id);
+            attempts.remove(&drive_id);
             continue;
         };
         // Part of the first scan (D4). Small nudges log at debug only.
@@ -206,7 +255,7 @@ fn run(rx: mpsc::Receiver<Msg>, shared: Arc<Shared>) {
         };
         perf.field("drive", &drive_id);
         perf.field("full", full);
-        if let Err(e) = pass(
+        match pass(
             &shared,
             &drive_id,
             &root,
@@ -215,14 +264,62 @@ fn run(rx: mpsc::Receiver<Msg>, shared: Arc<Shared>) {
             &rx,
             &mut queued,
         ) {
-            tracing::debug!(drive_id, error = %e, "content reading stopped");
-            perf.field("stopped", true);
+            Ok(needs_retry) => {
+                if needs_retry && still_mounted(&shared, &drive_id, &root) {
+                    let attempt = attempts.entry(drive_id.clone()).or_insert(0);
+                    let n = *attempt;
+                    *attempt = attempt.saturating_add(1);
+                    retries.insert(
+                        drive_id.clone(),
+                        Retry {
+                            at: Instant::now() + retry_delay(&drive_id, n),
+                            full: false,
+                        },
+                    );
+                } else {
+                    retries.remove(&drive_id);
+                    if !needs_retry {
+                        attempts.remove(&drive_id);
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::debug!(drive_id, error = %e, "content reading stopped");
+                perf.field("stopped", true);
+                if still_mounted(&shared, &drive_id, &root) {
+                    let attempt = attempts.entry(drive_id.clone()).or_insert(0);
+                    let n = *attempt;
+                    *attempt = attempt.saturating_add(1);
+                    retries.insert(
+                        drive_id.clone(),
+                        Retry {
+                            at: Instant::now() + retry_delay(&drive_id, n),
+                            full,
+                        },
+                    );
+                } else {
+                    retries.remove(&drive_id);
+                    attempts.remove(&drive_id);
+                }
+            }
         }
         drop(perf);
         if let Some(p) = shared.progress.lock().unwrap().get_mut(&drive_id) {
             p.reading = false;
         }
     }
+}
+
+fn receive(
+    msg: Msg,
+    queued: &mut Vec<(String, bool)>,
+    retries: &mut HashMap<String, Retry>,
+    attempts: &mut HashMap<String, u32>,
+) {
+    let Msg::Kick { ref drive_id, .. } = msg;
+    retries.remove(drive_id);
+    attempts.remove(drive_id);
+    queue(msg, queued);
 }
 
 fn queue(msg: Msg, queued: &mut Vec<(String, bool)>) {
@@ -257,7 +354,7 @@ fn pass(
     retried: &mut HashSet<String>,
     rx: &mpsc::Receiver<Msg>,
     queued: &mut Vec<(String, bool)>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let conn = crate::drives::drive_db::open(root)?;
     // A folder or backup kept out of search loses the words read before it
     // was excluded, and mail read again when it is included once more.
@@ -277,6 +374,7 @@ fn pass(
     // Photo search can release camera photos to OCR, so a second round
     // reads those.
     let mut containers = Containers::default();
+    let mut photo_retry = false;
     for _round in 0..2 {
         requeue_photos_deferred(&conn, drive_id)?;
         let left = store::pending_count(&conn, drive_id, ocr)?
@@ -293,7 +391,7 @@ fn pass(
             }
             for file in batch {
                 if !still_mounted(shared, drive_id, root) {
-                    return Ok(());
+                    return Ok(false);
                 }
                 // Other drives' kicks wait; this drive's re-kicks are absorbed.
                 while let Ok(msg) = rx.try_recv() {
@@ -311,7 +409,7 @@ fn pass(
         // the model was installed). In small steps, so an unplug stops it soon.
         loop {
             if !still_mounted(shared, drive_id, root) {
-                return Ok(());
+                return Ok(false);
             }
             let done = meaning::backfill(&conn, drive_id, MEANING_STEP)?;
             if done == 0 {
@@ -324,16 +422,20 @@ fn pass(
         }
         // What Photos' thumbnails show.
         loop {
+            if !still_mounted(shared, drive_id, root) {
+                return Ok(false);
+            }
             if !wait_for_memory() {
                 anyhow::bail!("not enough free memory for photo search");
             }
             let mounted = || still_mounted(shared, drive_id, root);
-            let done = photos::backfill(&conn, drive_id, root, PHOTO_STEP, &mounted)?;
-            if done == 0 || !mounted() {
+            let step = photos::backfill(&conn, drive_id, root, PHOTO_STEP, &mounted)?;
+            photo_retry |= step.blocked;
+            if step.done == 0 || !mounted() {
                 break;
             }
             set_progress(shared, drive_id, |p| {
-                p.left = p.left.saturating_sub(done as u64)
+                p.left = p.left.saturating_sub(step.done as u64)
             });
         }
         // Camera photos that photo search just judged to be documents are
@@ -351,7 +453,7 @@ fn pass(
         }
     }
     set_progress(shared, drive_id, |p| p.left = 0);
-    Ok(())
+    Ok((photo_retry || photos::retryable_backlog(&conn)) && still_mounted(shared, drive_id, root))
 }
 
 fn wait_for_memory() -> bool {

@@ -812,6 +812,7 @@ describe("FilesPage", () => {
     expect(screen.queryByRole("link", { name: /Open files/i })).not.toBeInTheDocument();
     const sheet = await openDriveActions();
     expect(within(sheet).queryByRole("button", { name: /Eject safely/i })).not.toBeInTheDocument();
+    expect(within(sheet).queryByRole("button", { name: /^Rescan$/i })).not.toBeInTheDocument();
     expect(within(sheet).getByRole("button", { name: /^Remove$/i })).toBeInTheDocument();
   });
 
@@ -987,6 +988,61 @@ describe("FilesPage", () => {
     await waitFor(() => {
       expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("/drives/d1/eject"))).toBe(true);
     });
+  });
+
+  it("offers Rescan on a ready drive and posts to the drive endpoint", async () => {
+    const { default: userEvent } = await import("@testing-library/user-event");
+    /** @type {string[]} */
+    const rescans = [];
+    stubDrivesApi({
+      fetch: (u, init = {}) => {
+        if (u.endsWith("/drives")) {
+          return new Response(JSON.stringify([D1]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (u.includes("/health")) {
+          return new Response(JSON.stringify(OK_HEALTH), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (u.endsWith("/drives/d1/rescan") && (init.method || "GET") === "POST") {
+          rescans.push(u);
+          return new Response(JSON.stringify({ ok: true, queued: 1, busy: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (u.includes("/photos/status")) {
+          return new Response(JSON.stringify({ busy: true, scanning: true, phase: "scanning" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (u.includes("/photos?")) {
+          return new Response(JSON.stringify({ items: [], next_offset: 0, has_more: false }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return null;
+      },
+    });
+    renderPage();
+    const user = userEvent.setup();
+    const sheet = await openDriveActions();
+    await user.click(within(sheet).getByRole("button", { name: /^Rescan$/i }));
+    await waitFor(() => expect(rescans).toHaveLength(1));
+  });
+
+  it("hides Rescan on a read-only drive", async () => {
+    stubDrivesApi({ fetch: driveFetch({ ...D1, state: "readonly" }, OK_HEALTH) });
+    renderPage();
+    expect(await screen.findByText(/^Read only$/i)).toBeInTheDocument();
+    const sheet = await openDriveActions();
+    expect(within(sheet).queryByRole("button", { name: /^Rescan$/i })).not.toBeInTheDocument();
   });
 
   it("explains that an unplugged remove leaves the marker on the drive", async () => {

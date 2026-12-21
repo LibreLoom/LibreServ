@@ -3,9 +3,11 @@ import {
   attachmentUrl,
   checkAddress,
   conversations,
+  getSetupProgress,
   message,
   qs,
   rawUrl,
+  saveSetupProgress,
   setupFinish,
   stageDeletes,
   status,
@@ -82,6 +84,33 @@ describe("routes", () => {
     expect(options.method).toBe("PUT");
     expect(options.body).toBe(
       JSON.stringify({ address: "maria@chenfamily.example", schedule: "1h" }),
+    );
+  });
+
+  it("reads and writes the setup wizard progress", async () => {
+    const fetchSpy = stubFetch({ current_step: "account", step_data: {} });
+    await getSetupProgress(file);
+    expect(String(fetchSpy.mock.calls[0][0])).toBe(
+      "/api/v1/mailbak/setup/progress?drive_id=d1&path=Fastmail.lunamailbak",
+    );
+
+    fetchSpy.mockResolvedValue(jsonResponse({ current_step: "signin", step_data: {} }));
+    await saveSetupProgress(file, {
+      current_step: "signin",
+      step_data: { address: "maria@chenfamily.example" },
+      password: "app-pass",
+    });
+    const [url, options] = fetchSpy.mock.calls[1];
+    expect(String(url)).toBe(
+      "/api/v1/mailbak/setup/progress?drive_id=d1&path=Fastmail.lunamailbak",
+    );
+    expect(options.method).toBe("PUT");
+    expect(options.body).toBe(
+      JSON.stringify({
+        current_step: "signin",
+        step_data: { address: "maria@chenfamily.example" },
+        password: "app-pass",
+      }),
     );
   });
 

@@ -775,8 +775,79 @@ describe("FileBrowser", () => {
       types: [],
     };
     fireEvent.dragStart(row, { dataTransfer });
+    expect(dataTransfer.effectAllowed).toBe("move");
     expect(setData).toHaveBeenCalledWith("application/x-luna-paths", JSON.stringify(["file1.txt"]));
     expect(setData).toHaveBeenCalledWith("application/x-luna-drive", "d1");
+    expect(setData).toHaveBeenCalledWith("text/plain", "file1.txt");
+    expect(setData).not.toHaveBeenCalledWith("text/uri-list", expect.anything());
+  });
+
+  it("sets a navigable Luna URL on drag start when linkNavigation is on", async () => {
+    stubListing({
+      "sub": [
+        { name: "docs", kind: "dir", size: 0, hidden: false },
+        { name: "notes.txt", kind: "file", size: 10, hidden: false },
+        { name: "mystery.bin", kind: "file", size: 10, hidden: false },
+      ],
+    });
+    renderBrowser({ path: "sub", onInternalMove: vi.fn(), multiSelect: true, linkNavigation: true });
+    expect(await screen.findByText("notes.txt")).toBeInTheDocument();
+
+    const startDrag = (filePath) => {
+      const row = document.querySelector(`[data-file-path="${filePath}"]`);
+      expect(row).toBeTruthy();
+      const setData = vi.fn();
+      const dataTransfer = { setData, effectAllowed: "", types: [] };
+      fireEvent.dragStart(row, { dataTransfer });
+      return { setData, dataTransfer };
+    };
+
+    const origin = window.location.origin;
+
+    const dirDrag = startDrag("sub/docs");
+    expect(dirDrag.dataTransfer.effectAllowed).toBe("all");
+    expect(dirDrag.setData).toHaveBeenCalledWith("application/x-luna-paths", JSON.stringify(["sub/docs"]));
+    expect(dirDrag.setData).toHaveBeenCalledWith("application/x-luna-drive", "d1");
+    expect(dirDrag.setData).toHaveBeenCalledWith("text/uri-list", `${origin}/files/d1?path=sub%2Fdocs`);
+    expect(dirDrag.setData).toHaveBeenCalledWith("text/plain", `${origin}/files/d1?path=sub%2Fdocs`);
+
+    const fileDrag = startDrag("sub/notes.txt");
+    expect(fileDrag.setData).toHaveBeenCalledWith("application/x-luna-paths", JSON.stringify(["sub/notes.txt"]));
+    expect(fileDrag.setData).toHaveBeenCalledWith("text/uri-list", `${origin}/files/d1?path=sub&file=notes.txt`);
+    expect(fileDrag.setData).toHaveBeenCalledWith("text/plain", `${origin}/files/d1?path=sub&file=notes.txt`);
+
+    // Files Luna can't preview fall back to the folder containing them.
+    const binDrag = startDrag("sub/mystery.bin");
+    expect(binDrag.setData).toHaveBeenCalledWith("application/x-luna-paths", JSON.stringify(["sub/mystery.bin"]));
+    expect(binDrag.setData).toHaveBeenCalledWith("text/uri-list", `${origin}/files/d1?path=sub`);
+    expect(binDrag.setData).toHaveBeenCalledWith("text/plain", `${origin}/files/d1?path=sub`);
+  });
+
+  it("keeps all selected paths in x-luna-paths while pointing the drag URL at the grabbed row", async () => {
+    stubListing({
+      "": [
+        { name: "a.txt", kind: "file", size: 10, hidden: false },
+        { name: "b.txt", kind: "file", size: 10, hidden: false },
+      ],
+    });
+    renderBrowser({
+      onInternalMove: vi.fn(),
+      multiSelect: true,
+      linkNavigation: true,
+      selectedPaths: ["a.txt", "b.txt"],
+    });
+    expect(await screen.findByText("a.txt")).toBeInTheDocument();
+
+    const row = document.querySelector('[data-file-path="a.txt"]');
+    const setData = vi.fn();
+    const dataTransfer = { setData, effectAllowed: "", types: [] };
+    fireEvent.dragStart(row, { dataTransfer });
+
+    const expectedUrl = `${window.location.origin}/files/d1?file=a.txt`;
+    expect(setData).toHaveBeenCalledWith("application/x-luna-paths", JSON.stringify(["a.txt", "b.txt"]));
+    expect(setData).toHaveBeenCalledWith("application/x-luna-drive", "d1");
+    expect(setData).toHaveBeenCalledWith("text/uri-list", expectedUrl);
+    expect(setData).toHaveBeenCalledWith("text/plain", expectedUrl);
   });
 
   it("moves files into subfolder when dropped onto folder row", async () => {

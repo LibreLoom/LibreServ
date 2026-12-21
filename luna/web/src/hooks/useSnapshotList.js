@@ -10,7 +10,10 @@ import { useMemo, useRef } from "react";
  * a new photo at the top shifts every later index — the open photo's pane
  * would be remounted and its image reloaded. This keeps the list the viewer
  * opened with until it closes, while each entry still takes the latest version
- * of its item from `items`, so changes like a favorite show up.
+ * of its item from `items`, so changes like a favorite show up. The snapshot
+ * remembers that latest version even if the item later leaves the live list
+ * (for example, a photo unfavorited out of the Favorites segment while its
+ * viewer is open), so the open viewer keeps showing the confirmed state.
  *
  * @param {any[]} items
  * @param {boolean} active
@@ -32,6 +35,10 @@ export default function useSnapshotList(items, active, keyOf) {
       // First occurrence wins, matching how the photo list resolves a key.
       if (!live.has(key)) live.set(key, item);
     }
-    return entries.map((entry) => live.get(entry.key) ?? entry.item);
+    return entries.map((entry) => {
+      const current = live.get(entry.key);
+      if (current) entry.item = current;
+      return current ?? entry.item;
+    });
   }, [items, keyOf, active]);
 }

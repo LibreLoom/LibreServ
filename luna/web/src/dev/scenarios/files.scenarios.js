@@ -141,6 +141,14 @@ export default [
     check: ["Browsing and opening work", "New, upload, rename, delete are hidden or disabled with a reason", "Trying anyway (drag a file in) gives a plain 'read-only' message"],
   },
   {
+    id: "files/drive-rescan",
+    area: A,
+    title: "Rescan one drive from its actions",
+    url: "/files",
+    seed: (w) => demo(w),
+    check: ["Open the drive's action sheet: Rescan sits beside Eject safely and Remove", "Press Rescan: the sheet closes and Photos starts looking through this drive", "A read-only drive has no Rescan action"],
+  },
+  {
     id: "files/full-drive", area: A, title: "Drive with no space left", url: "/files/d1",
     seed: (w) => { demo(w); w.summaries.d1 = summary("d1", { free_bytes: 0, used_bytes: 64_000_000_000 }); },
     check: ["Upload a file -> says the drive is full, offers what to do", "Creating a folder still works", "Nothing half-uploaded is left in the list"],

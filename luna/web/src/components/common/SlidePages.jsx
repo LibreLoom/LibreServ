@@ -71,12 +71,19 @@ function slideDirection(from, to) {
  *   page is shifted, so it can't cover what sits above.
  * - Put everything that belongs to a page inside it: anything above the box
  *   that appears or disappears with the page moves both pages mid-slide.
+ * - `bleed` is the horizontal room outside the content column that a slide
+ *   may travel through before it clips. Pass the host's horizontal padding
+ *   (for example a Page's `px-8` gutter) so a rounded card moves through the
+ *   gutter and clips at the host edge instead of being cut inside the gutter.
+ *   Slides inside a split pane or a clipped scroll column clip at that column
+ *   edge and pass 0px; the default 0.25rem only keeps focus rings clear.
  *
  * @param {{
  *   pageKey: string,
  *   position: number|number[],
  *   children: import("react").ReactNode,
  *   scrollRef?: import("react").RefObject<HTMLElement|null>,
+ *   bleed?: string,
  *   className?: string,
  *   pageClassName?: string,
  *   innerClassName?: string,
@@ -89,6 +96,7 @@ export default function SlidePages({
   position,
   children,
   scrollRef,
+  bleed = "0.25rem",
   className = "",
   pageClassName = "",
   innerClassName,
@@ -185,7 +193,11 @@ export default function SlidePages({
   }, [settleIfReady]);
 
   return (
-    <div ref={boxRef} className={`-mx-1 grid overflow-x-clip px-1 ${className}`}>
+    <div
+      ref={boxRef}
+      style={/** @type {any} */ ({ "--slide-bleed": bleed })}
+      className={`grid overflow-x-clip [margin-inline:calc(-1*var(--slide-bleed))] ${className}`}
+    >
       <AnimatePresence initial={false} custom={dir} onExitComplete={settleIfReady}>
         <SlideCell
           key={pageKey}
@@ -199,7 +211,7 @@ export default function SlidePages({
           onAnimationComplete={(name) => {
             if (name === "shown") handleShown(pageKey, shown.revision);
           }}
-          className={`col-start-1 row-start-1 min-w-0 ${pageClassName}`}
+          className={`col-start-1 row-start-1 min-w-0 [padding-inline:var(--slide-bleed)] ${pageClassName}`}
         >
           <div className={innerClassName}>{children}</div>
         </SlideCell>
@@ -213,6 +225,7 @@ SlidePages.propTypes = {
   position: PropTypes.oneOfType([PropTypes.number, PropTypes.arrayOf(PropTypes.number)]).isRequired,
   children: PropTypes.node,
   scrollRef: PropTypes.shape({ current: PropTypes.any }),
+  bleed: PropTypes.string,
   className: PropTypes.string,
   pageClassName: PropTypes.string,
   innerClassName: PropTypes.string,

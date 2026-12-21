@@ -28,6 +28,7 @@
   <!-- The release tool prepends a <release version=... date=.../> entry here for
        every shipped version (newest first); do not edit by hand. -->
   <releases>
+    <release version="0.0.6" date="2026-12-20"/>
     <release version="0.0.5" date="2026-12-14"/>
     <release version="0.0.4" date="2026-12-13"/>
     <release version="0.0.3" date="2026-12-10"/>

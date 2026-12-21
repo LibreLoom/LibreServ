@@ -5,7 +5,8 @@
 // running sync all behave as they do in lunad.
 //
 // Scenario knobs live on world.mailbak (state, problem, staged, ...); see the header
-// of ../mailbak.js. Setups do not store anything: /setup/test only reads the account.
+// of ../mailbak.js. Setups store only their saved progress (current step and
+// non-secret draft); /setup/test only reads the account and /setup/finish clears it.
 // The provider a test is refused by follows the address, and a password of "wrong"
 // fails with sign_in_refused (a host of "bad.example" cannot be reached, and
 // "badcert.example" has an untrusted certificate unless trust_fingerprint is sent).
@@ -270,9 +271,34 @@ function attachmentBytes(a) {
 }
 
 // ── Status, setup and settings ─────────────────────────────────────────────
+const SETUP_STEPS = ["account", "signin", "test", "folders", "schedule", "start"];
+
 get("/api/v1/mailbak/status", ({ world, user, query }) => {
   const { driveId, path } = fileGate(world, user, query, CAP_VIEW);
   return statusJson(world, user, driveId, path);
+});
+
+get("/api/v1/mailbak/setup/progress", ({ world, user, query }) => {
+  fileGate(world, user, query, CAP_EDIT);
+  const mb = mbOf(world);
+  const saved = mb.setup_progress || { current_step: "account", step_data: {} };
+  const step = SETUP_STEPS.includes(saved.current_step) ? saved.current_step : "account";
+  const { password: _password, ...stepData } = saved.step_data || {};
+  return { current_step: step, step_data: stepData };
+});
+
+put("/api/v1/mailbak/setup/progress", ({ world, user, query, body }) => {
+  fileGate(world, user, query, CAP_EDIT);
+  const mb = mbOf(world);
+  const step = String(body.current_step || "");
+  if (!SETUP_STEPS.includes(step)) {
+    return fail(400, "Setup couldn't go to that step. Refresh the page and try again.");
+  }
+  const stepData = { ...(body.step_data || {}) };
+  delete stepData.password;
+  if (body.password) mb.credential = true;
+  mb.setup_progress = { current_step: step, step_data: stepData };
+  return mb.setup_progress;
 });
 
 post("/api/v1/mailbak/setup/check-address", ({ world, user, query, body }) => {
@@ -378,6 +404,7 @@ put("/api/v1/mailbak/setup/finish", ({ world, user, query, body }) => {
   mb.paused = false;
   mb.credential = true;
   mb.problem = null;
+  mb.setup_progress = null;
   mb.last_sync_at = nowS();
   mb.sync_until = Date.now() + 6000;
   return { ok: true };

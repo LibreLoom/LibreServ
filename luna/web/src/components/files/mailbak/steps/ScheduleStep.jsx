@@ -17,9 +17,9 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 // The pill's shell says "Every", so each label finishes that sentence.
 const SCHEDULE_OPTIONS = [
   { value: "15m", label: "15 minutes" },
-  { value: "1h", label: "hour" },
+  { value: "1h", label: "1 hour" },
   { value: "6h", label: "6 hours" },
-  { value: "1d", label: "day" },
+  { value: "1d", label: "1 day" },
 ];
 
 /**

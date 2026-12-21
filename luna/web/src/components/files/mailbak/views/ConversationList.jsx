@@ -129,6 +129,7 @@ function ConversationRows({
  *   onSelect?: (id: number) => void,
  *   filters?: { q?: string, from?: string, from_name?: string, year?: string, flat?: boolean },
  *   onFilters?: (patch: Record<string, unknown>) => void,
+ *   slideBleed?: string,
  *   className?: string,
  * }} props
  */
@@ -139,6 +140,7 @@ export default function ConversationList({
   onSelect,
   filters = {},
   onFilters,
+  slideBleed = "0px",
   className = "",
 }) {
   const q = useConversations(file, {
@@ -213,6 +215,7 @@ export default function ConversationList({
       <SlidePages
         pageKey={flat ? "flat" : "conversations"}
         position={flat ? 1 : 0}
+        bleed={slideBleed}
         className="min-h-0"
       >
         {q.isPending ? (

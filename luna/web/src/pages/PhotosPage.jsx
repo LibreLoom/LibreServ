@@ -13,7 +13,6 @@ import {
   Pencil,
   PlugZap,
   Plus,
-  RefreshCw,
   Save,
   Sparkles,
   Trash2,
@@ -177,6 +176,36 @@ async function abortDownloadFile(writable) {
 }
 
 export class PhotosDownloadError extends Error {}
+
+/**
+ * Patch one photo's favorite flag inside a cached infinite photo listing.
+ * Pages and items that do not match come back as the same objects, so only
+ * the affected tile re-renders. Non-listing data (status, albums, places) is
+ * returned untouched.
+ *
+ * @param {any} data
+ * @param {{ drive_id?: string, path?: string }} photo
+ * @param {boolean} favorited
+ * @returns {any}
+ */
+export function patchCachedFavorite(data, photo, favorited) {
+  if (!data || !Array.isArray(data.pages)) return data;
+  let changed = false;
+  const pages = data.pages.map((page) => {
+    if (!page || !Array.isArray(page.items)) return page;
+    let pageChanged = false;
+    const items = page.items.map((item) => {
+      if (item.drive_id !== photo.drive_id || item.path !== photo.path) return item;
+      if (Boolean(item.favorited) === favorited) return item;
+      pageChanged = true;
+      return { ...item, favorited };
+    });
+    if (!pageChanged) return page;
+    changed = true;
+    return { ...page, items };
+  });
+  return changed ? { ...data, pages } : data;
+}
 
 export function downloadFailureDescription(error) {
   if (error instanceof PhotosDownloadError) return error.message;
@@ -513,6 +542,7 @@ export default function PhotosPage() {
   const [trashAlbum, setTrashAlbum] = useState(null);
   const [shareAlbum, setShareAlbum] = useState(null);
   const [albumPick, setAlbumPick] = useState(/** @type {object[]|null} */ (null));
+  const pendingCreateAlbumRef = useRef(/** @type {object[]|null} */ (null));
   const [newAlbumOpen, setNewAlbumOpen] = useState(false);
   const [albumError, setAlbumError] = useState(null);
   const [newAlbumName, setNewAlbumName] = useState("");
@@ -1032,21 +1062,6 @@ export default function PhotosPage() {
     wasIndexingRef.current = indexing;
   }, [indexing, queryClient]);
 
-  const rescan = useMutation({
-    mutationFn: () => postJson("/api/v1/photos/rescan", {}),
-    onSuccess: () => {
-      setError(null);
-      addToast({ type: "info", message: "Luna is rescanning your photos." });
-      queryClient.invalidateQueries({ queryKey: ["photos-status"] });
-      queryClient.invalidateQueries({ queryKey: ["photos"] });
-      queryClient.invalidateQueries({ queryKey: ["photos-places"] });
-      queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
-    },
-    onError: (err) => setError(apiErrorMessage(err, "Luna couldn't rescan your drives. Try again.")),
-  });
-  const rescanRef = useRef(() => {});
-  rescanRef.current = () => rescan.mutate();
-
   const driveList = drives.data || [];
   const albumList = Array.isArray(albums.data) ? albums.data : [];
 
@@ -1168,9 +1183,32 @@ export default function PhotosPage() {
       } else {
         await putJson("/api/v1/photos/favorites", body);
       }
+      return { favorited: !photo.favorited };
+    },
+    // The heart shows the requested state at once, but its animation stays in
+    // flight until this mutation's promise resolves: only after the favorite
+    // endpoint and the photo-list refetch below have both confirmed it.
+    onMutate: async (photo) => {
+      const lists = {
+        queryKey: /** @type {any} */ (["photos"]),
+        predicate: (query) => Array.isArray(/** @type {any} */ (query.state.data)?.pages),
+      };
+      await queryClient.cancelQueries(lists);
+      queryClient.setQueriesData(lists, (data) =>
+        patchCachedFavorite(data, photo, !photo.favorited),
+      );
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["photos"] }),
-    onError: (err) => setError(apiErrorMessage(err)),
+    onError: (err, photo) => {
+      const lists = {
+        queryKey: /** @type {any} */ (["photos"]),
+        predicate: (query) => Array.isArray(/** @type {any} */ (query.state.data)?.pages),
+      };
+      queryClient.setQueriesData(lists, (data) =>
+        patchCachedFavorite(data, photo, Boolean(photo.favorited)),
+      );
+      setError(apiErrorMessage(err));
+    },
   });
 
   /** Files shows the same photos: mark those drives' folder lists and Trash stale. */
@@ -1581,9 +1619,6 @@ export default function PhotosPage() {
     setFilterFocus("");
     setFiltersOpen(true);
   }, []);
-  const rescanAsync = rescan.mutateAsync;
-  const handleRescan = useCallback(() => rescanAsync(), [rescanAsync]);
-
   const handleQueryInput = useCallback((text) => {
     if (activeSegment === "places" && text.trim()) handleSegmentChange("library");
   }, [activeSegment, handleSegmentChange]);
@@ -1864,14 +1899,13 @@ export default function PhotosPage() {
         columns={columns}
         onColumnsChange={setColumns}
         showSelect={showTimeline || duplicatesView}
-        onRescan={handleRescan}
-        rescanPending={rescan.isPending}
         onOpenShortcuts={shortcutsSheet ? shortcutsSheet.open : undefined}
         indexStatus={indexStatus}
       />
       <SlidePages
         pageKey={pageKey}
         position={pagePosition}
+        bleed="calc(var(--spacing) * 8)"
         onPageChange={handlePageChange}
         onSettled={handlePagesSettled}
         className={mapLayout ? "min-h-0 flex-1 grid-rows-[minmax(0,1fr)]" : ""}
@@ -2117,16 +2151,6 @@ export default function PhotosPage() {
           icon={ImageIcon}
           title="No photos yet"
           description="Add pictures to a drive and Luna will show them here."
-          action={
-            <Button
-              variant="primary"
-              loading={rescan.isPending}
-              onClick={() => rescan.mutate()}
-            >
-              <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
-              Rescan drives
-            </Button>
-          }
         />
       )}
 
@@ -2418,7 +2442,7 @@ export default function PhotosPage() {
           removeFromAlbum.isPending ||
           applyAlbumPick.isPending
         }
-        onClear={selection.clear}
+        onCancel={exitPhotoSelection}
         onFavorite={() => {
           const items = selection.getSelectedItems();
           if (!items.length) return;
@@ -2475,14 +2499,13 @@ export default function PhotosPage() {
               )));
             }
           }}
-          onFavorite={(p) => favorite.mutate(p)}
+          onFavorite={(p) => favorite.mutateAsync(p)}
           onShare={setSharePhoto}
           onAlbum={(p) => setAlbumPick([p])}
           onTrash={setTrashPhoto}
           onSetCover={albumView ? (p) => setAlbumCover.mutate(p) : undefined}
           slideshow={slideshow}
           onSlideshowChange={setSlideshow}
-          favoriting={favorite.isPending}
         />
       )}
 
@@ -2543,13 +2566,17 @@ export default function PhotosPage() {
 
 
       {newAlbumOpen && (
-        <ModalCard title="New album" onClose={() => {
-          setNewAlbumOpen(false);
-          setNewAlbumSeed(null);
-          setShareAfterCreate(false);
-          setAlbumError(null);
-          setError(null);
-        }}>
+        <ModalCard
+          title="New album"
+          overlayClassName={ABOVE_LIGHTBOX_OVERLAY_CLASS}
+          onClose={() => {
+            setNewAlbumOpen(false);
+            setNewAlbumSeed(null);
+            setShareAfterCreate(false);
+            setAlbumError(null);
+            setError(null);
+          }}
+        >
           {({ close }) => (
             <form
               className="space-y-4"
@@ -2654,6 +2681,19 @@ export default function PhotosPage() {
         onClose={() => {
           setAlbumPick(null);
           setError(null);
+          const pending = pendingCreateAlbumRef.current;
+          pendingCreateAlbumRef.current = null;
+          if (pending) {
+            setShareAfterCreate(false);
+            setNewAlbumName("");
+            setAlbumError(null);
+            setNewAlbumSeed(pending);
+            setNewAlbumOpen(true);
+          }
+        }}
+        onCreateAlbum={(picked, close) => {
+          pendingCreateAlbumRef.current = picked;
+          close();
         }}
         onApply={(changes, close) => {
           if (!albumPick?.length) return;

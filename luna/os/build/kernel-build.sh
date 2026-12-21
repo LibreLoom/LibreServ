@@ -17,8 +17,8 @@
 #        KERNEL_CONFIG_ONLY=1 stops after the config is resolved and checked,
 #        for verifying an edit here without waiting for the compile.
 set -eu
-KERNEL_VERSION=6.18.67
-KERNEL_SHA256=5101aecb9198c8153f6915b5f5186333b8e5f01b7f19ae465f39c14dc3a0a54c
+KERNEL_VERSION=6.18.69
+KERNEL_SHA256=c69bc4aeda5eb41d8b150b2a019b9fdddffb6286c772ff6631a88c1f42c93a04
 JOBS="${JOBS:-$(nproc)}"
 BUILD="${KERNEL_BUILD_DIR:-/build}"
 

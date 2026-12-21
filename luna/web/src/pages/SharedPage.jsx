@@ -242,7 +242,7 @@ const SharedItems = memo(/**
   const manageColumns = useMemo(() => MANAGE_COLUMNS(onManage), [onManage]);
 
   return (
-    <SlidePages pageKey={tab} position={tab === "manage" ? 1 : 0}>
+    <SlidePages pageKey={tab} position={tab === "manage" ? 1 : 0} bleed="calc(var(--spacing) * 8)">
       {tab === "with_me" && (
         shownItems.length === 0 ? (
           <EmptyState

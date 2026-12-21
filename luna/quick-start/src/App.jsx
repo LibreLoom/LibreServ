@@ -37,7 +37,7 @@ function LogoMark() {
 
 function CoverPanel() {
   return (
-    <section className="panel panel-a grid place-items-center bg-soft p-[0.24in]">
+    <section className="panel panel-a grid place-items-center p-[0.24in]">
       <div className="flex h-full w-full flex-col items-center justify-center rounded-[0.2in] border-[0.75pt] border-accent bg-paper p-[0.18in] text-center">
         <div className="absolute top-[0.32in] flex gap-[0.045in]" aria-hidden="true">
           <span className="h-[0.055in] w-[0.17in] rounded-full bg-ink" />

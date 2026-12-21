@@ -666,7 +666,10 @@ describe("useAnimatedHeight", () => {
       report();
       expect(outer.style.height).toBe("320px");
       expect(played).toHaveLength(1);
-      expect(played[0].frames).toEqual([{ height: "242px" }, { height: "320px" }]);
+      expect(played[0].frames[0]).toMatchObject({ offset: 0, height: "242px" });
+      expect(played[0].frames.at(-1)).toMatchObject({ offset: 1, height: "320px" });
+      expect(played[0].frames.length).toBeGreaterThan(2);
+      expect(played[0].options).toMatchObject({ duration: HEIGHT_MAX_MS, easing: "linear" });
     } finally {
       nowSpy.mockRestore();
       delete (/** @type {any} */ (HTMLElement.prototype)).animate;

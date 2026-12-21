@@ -13,7 +13,7 @@ import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
 import { apiErrorMessage } from "../../../lib/api.js";
 import EditorLoadingScreen from "../EditorLoadingScreen.jsx";
 import { commitDeletes } from "./api.js";
-import { invalidateAll, useDeletes, useStatus, useSyncNow } from "./queries.js";
+import { invalidateAll, useDeletes, useSetupProgress, useStatus, useSyncNow } from "./queries.js";
 import MailbakShell from "./MailbakShell.jsx";
 import Wizard from "./Wizard.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -67,6 +67,7 @@ export default function MailbakEditor({
   const ready = state === "ready" || state === "paused" || state === "reconnect";
   const pendingDeletes = Number(deletesQuery.data?.count) || 0;
   const running = Boolean(status?.running);
+  const setupProgress = useSetupProgress(file, canWrite && state === "setup");
 
   // A backup that goes back to setup leaves Settings; when setup finishes,
   // the shell opens on the last view instead of Settings.
@@ -137,7 +138,12 @@ export default function MailbakEditor({
   }, [menuItems, onMenuItems]);
   useEffect(() => () => onMenuItems?.([]), [onMenuItems]);
 
-  if (statusQuery.isPending) {
+  if (
+    statusQuery.isPending ||
+    (state === "setup" &&
+      canWrite &&
+      (setupProgress.isPending || setupProgress.isFetching))
+  ) {
     return <EditorLoadingScreen label={`Opening ${name}`} />;
   }
 
@@ -172,7 +178,13 @@ export default function MailbakEditor({
   }
 
   if (state === "setup") {
-    return <Wizard file={file} canWrite={canWrite} />;
+    return (
+      <Wizard
+        file={file}
+        canWrite={canWrite}
+        initialProgress={setupProgress.data}
+      />
+    );
   }
 
   return (

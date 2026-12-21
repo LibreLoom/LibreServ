@@ -296,6 +296,7 @@ export default function CalendarView({ file, canWrite: _canWrite, goTo }) {
       <SlidePages
         pageKey={mode}
         position={mode === "agenda" ? 1 : 0}
+        bleed={isMdUp ? "0px" : "calc(var(--spacing) * 3)"}
         className="min-h-0"
       >
         {mode === "agenda" ? (
@@ -325,7 +326,7 @@ export default function CalendarView({ file, canWrite: _canWrite, goTo }) {
 
   if (!isMdUp) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto surface-primary">
+      <div className="-mx-3 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto surface-primary px-3">
         {header}
         {body}
         <ModalCard

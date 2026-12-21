@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { ShortcutsProvider } from "@libreloom/ui/context/ShortcutsContext.jsx";
-import PhotoLightbox from "./PhotoLightbox.jsx";
+import PhotoLightbox, { computeMaxZoom } from "./PhotoLightbox.jsx";
 import { __resetBodyScrollLockForTests } from "../../utils/bodyScrollLock.js";
 
 const photos = [
@@ -123,6 +123,17 @@ describe("PhotoLightbox filename motion", () => {
     return labels().find((el) => el.textContent === name);
   }
 
+  it("lets only the current filename receive pointer events and text selection", () => {
+    renderLightbox();
+    const one = labelFor("one.jpg");
+    const two = labelFor("two.jpg");
+
+    expect(one).not.toHaveClass("pointer-events-none");
+    expect(one).not.toHaveClass("select-none");
+    expect(two).toHaveClass("pointer-events-none");
+    expect(two).toHaveClass("select-none");
+  });
+
   it("slides and crossfades each filename in lockstep with the carousel drag", () => {
     renderLightbox();
     const el = stage();
@@ -146,6 +157,49 @@ describe("PhotoLightbox filename motion", () => {
     expect(one.style.opacity).toBe("0.75");
     expect(two.style.transform).toBe("translate3d(9px, 0px, 0px)");
     expect(two.style.opacity).toBe("0.25");
+  });
+
+  it("does not reveal the next filename during the settle overshoot", () => {
+    vi.useFakeTimers();
+    try {
+      const three = [
+        ...photos,
+        { drive_id: "d1", path: "three.jpg", name: "three.jpg", kind: "image" },
+      ];
+      function Harness() {
+        const [idx, setIdx] = useState(0);
+        return (
+          <MemoryRouter>
+            <ShortcutsProvider>
+              <PhotoLightbox
+                photos={three}
+                index={idx}
+                onClose={vi.fn()}
+                onIndexChange={setIdx}
+              />
+            </ShortcutsProvider>
+          </MemoryRouter>
+        );
+      }
+      render(<Harness />);
+      const el = stage();
+      fireEvent.touchStart(el, { changedTouches: [{ identifier: 1, clientX: 700, clientY: 200 }] });
+      fireEvent.touchMove(el, { changedTouches: [{ identifier: 1, clientX: 100, clientY: 200 }] });
+      fireEvent.touchEnd(el, { changedTouches: [{ identifier: 1, clientX: 100, clientY: 200 }] });
+
+      let maxThirdOpacity = 0;
+      for (let elapsed = 0; elapsed < 400; elapsed += 10) {
+        act(() => { vi.advanceTimersByTime(10); });
+        const third = labelFor("three.jpg");
+        if (third) maxThirdOpacity = Math.max(maxThirdOpacity, parseFloat(third.style.opacity || "0"));
+      }
+      expect(maxThirdOpacity).toBe(0);
+
+      act(() => { vi.advanceTimersByTime(1500); });
+      expect(labelFor("two.jpg")?.style.opacity).toBe("1");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("settles the filename on the destination with the photo", () => {
@@ -826,14 +880,34 @@ describe("PhotoLightbox pinch zoom", () => {
     }
   });
 
-  it("pinching far out settles at the maximum zoom on release", () => {
+  it("pinching far out settles at the maximum zoom on release while keeping the midpoint pinned", () => {
     vi.useFakeTimers();
     try {
       renderLightbox();
-      pinch(stage(), [200, 300], [300, 300], [-250, 300], [750, 300]);
-      expect(currentPane().style.transform).toContain("scale(5.5)");
+      pinch(stage(), [200, 300], [300, 300], [-350, 300], [850, 300]);
+      expect(currentPane().style.transform).toContain("scale(10.5)");
+      expect(currentPane().style.transform).toContain("translate(-2375px, -2850px)");
       act(() => { vi.advanceTimersByTime(1500); });
-      expect(currentPane().style.transform).toContain("scale(5)");
+      expect(currentPane().style.transform).toContain("scale(10)");
+      // Midpoint (250, 300) stays pinned at (250, 300) instead of shrinking toward (0, 0).
+      expect(currentPane().style.transform).toContain("translate(-2250px, -2700px)");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ctrl+wheel overshoot settles back to the maximum zoom on pause", () => {
+    vi.useFakeTimers();
+    try {
+      renderLightbox();
+      const el = stage();
+      for (let i = 0; i < 12; i += 1) {
+        fireEvent.wheel(el, { deltaY: -100, ctrlKey: true, clientX: 250, clientY: 300 });
+      }
+      expect(currentPane().style.transform).toMatch(/scale\(10\.\d+\)/);
+      act(() => { vi.advanceTimersByTime(1500); });
+      expect(currentPane().style.transform).toContain("scale(10)");
+      expect(currentPane().style.transform).not.toContain("scale(10.");
     } finally {
       vi.useRealTimers();
     }
@@ -924,6 +998,46 @@ describe("PhotoLightbox pinch zoom", () => {
     expect(onIndexChange).not.toHaveBeenCalled();
   });
 
+  it("scales max zoom with photo resolution and devicePixelRatio while keeping a 10x floor and 64x ceiling", () => {
+    const origDpr = window.devicePixelRatio;
+    try {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1 });
+      // Missing dimensions fall back to the baseline 10x cap.
+      expect(computeMaxZoom({ drive_id: "d1", path: "a.jpg", name: "a.jpg" }, null, { x: 0, y: 0, w: 400, h: 300 })).toBe(10);
+      // Small image stays at the 10x floor.
+      expect(computeMaxZoom({ width: 600, height: 400 }, null, { x: 0, y: 0, w: 600, h: 400 })).toBe(10);
+      // High-res image hits the 64x ceiling at 1x DPR (nativeRatio 10 * 8 = 80).
+      expect(computeMaxZoom({ width: 4000, height: 3000 }, null, { x: 0, y: 0, w: 400, h: 300 })).toBe(64);
+
+      // HiDPI screens divide by devicePixelRatio to target the same physical pixel density.
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 2 });
+      expect(computeMaxZoom({ width: 4000, height: 3000 }, null, { x: 0, y: 0, w: 400, h: 300 })).toBe(40);
+    } finally {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: origDpr });
+    }
+  });
+
+  it("lets high-resolution photos pinch past 10x", () => {
+    vi.useFakeTimers();
+    const origDpr = window.devicePixelRatio;
+    try {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1 });
+      const highResPhotos = [
+        { drive_id: "d1", path: "hi.jpg", name: "hi.jpg", kind: "image", width: 8192, height: 6144 },
+      ];
+      renderLightbox({ photos: highResPhotos });
+      // Default jsdom pane is 1024x768, so nativeRatio = 8, maxZoom = 64.
+      pinch(stage(), [200, 300], [300, 300], [-750, 300], [1250, 300]);
+      // Finger spread 100 -> 2000 gives 20x, which is well under the 64x cap.
+      expect(currentPane().style.transform).toContain("scale(20)");
+      act(() => { vi.advanceTimersByTime(1500); });
+      expect(currentPane().style.transform).toContain("scale(20)");
+    } finally {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: origDpr });
+      vi.useRealTimers();
+    }
+  });
+
   it("navigating while zoomed resets to the fitted next photo", () => {
     const onIndexChange = vi.fn();
     renderLightbox({ onIndexChange });
@@ -939,11 +1053,14 @@ describe("PhotoLightbox pinch zoom", () => {
 describe("PhotoLightbox keys", () => {
   afterEach(() => __resetBodyScrollLockForTests());
 
-  it("favorites with F and trashes with Delete", () => {
-    const onFavorite = vi.fn();
+  it("favorites with F and trashes with Delete", async () => {
+    const onFavorite = vi.fn(async () => {});
     const onTrash = vi.fn();
     renderLightbox({ onFavorite, onTrash });
-    fireEvent.keyDown(window, { key: "f" });
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "f" });
+      await Promise.resolve();
+    });
     expect(onFavorite).toHaveBeenCalledWith(photos[0]);
     fireEvent.keyDown(window, { key: "Delete" });
     expect(onTrash).toHaveBeenCalledWith(photos[0]);
@@ -965,6 +1082,60 @@ describe("PhotoLightbox keys", () => {
     const sheet = await screen.findByRole("dialog", { name: "Keyboard shortcuts" });
     expect(sheet).toHaveTextContent("Next photo");
     expect(sheet).toHaveTextContent("Favorite or unfavorite");
+  });
+});
+
+describe("PhotoLightbox favorite heart", () => {
+  it("keeps the heart expanded until the backend promise settles, then resettles", async () => {
+    /** @type {(value?: unknown) => void} */
+    let confirm = () => {};
+    const onFavorite = vi.fn(
+      () => new Promise((resolve) => {
+        confirm = resolve;
+      }),
+    );
+    renderLightbox({ onFavorite });
+    const button = screen.getByRole("button", { name: "Favorite" });
+    const heart = button.querySelector('[data-slot="favorite-heart"]');
+
+    fireEvent.click(button);
+    expect(onFavorite).toHaveBeenCalledWith(photos[0]);
+    expect(heart).toHaveAttribute("data-phase", "saving");
+    expect(heart).toHaveAttribute("data-filled", "true");
+    expect(button).toHaveAttribute("aria-busy", "true");
+
+    // A second press while the backend is checking does not start another request.
+    fireEvent.click(button);
+    expect(onFavorite).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      confirm();
+      await Promise.resolve();
+    });
+    expect(heart).toHaveAttribute("data-phase", "saved");
+    expect(button).not.toHaveAttribute("aria-busy");
+  });
+
+  it("recoils to the confirmed state when the backend refuses the favorite", async () => {
+    /** @type {(reason?: unknown) => void} */
+    let refuse = () => {};
+    const onFavorite = vi.fn(
+      () => new Promise((_resolve, reject) => {
+        refuse = reject;
+      }),
+    );
+    renderLightbox({ onFavorite });
+    const button = screen.getByRole("button", { name: "Favorite" });
+    const heart = button.querySelector('[data-slot="favorite-heart"]');
+
+    fireEvent.click(button);
+    await act(async () => {
+      refuse(new Error("no"));
+      await Promise.resolve();
+    });
+    expect(heart).toHaveAttribute("data-phase", "save-rejected");
+    expect(heart).toHaveAttribute("data-filled", "false");
+    expect(button).not.toHaveAttribute("aria-busy");
   });
 });
 

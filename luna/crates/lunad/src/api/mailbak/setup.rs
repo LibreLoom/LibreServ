@@ -2,10 +2,12 @@
 //! The setup routes for a `.lunamailbak` file.
 //!
 //! The wizard asks four things: who hosts the address, whether a sign-in works,
-//! which folders to keep, and how often to check. These handlers answer those
-//! questions without storing anything until [`finish`], except for the
-//! Microsoft refresh token, which [`microsoft_poll`] saves the moment Microsoft
-//! hands it over.
+//! which folders to keep, and how often to check. [`get_progress`] and
+//! [`put_progress`] keep the wizard's step and non-secret draft in the file so
+//! a refresh resumes where the person left off; [`finish`] saves the account and
+//! clears that record. A typed password is held in the 0600 credential store
+//! once the wizard moves past sign-in, the same place a finished backup keeps
+//! it, and the Microsoft refresh token is saved as [`microsoft_poll`] gets it.
 //!
 //! Microsoft's device code is a long secret that only this process polls with,
 //! so it lives in a small in-memory map keyed by the file id, never in the file
@@ -16,15 +18,16 @@
 //! `api::mailbak::router`; see `NEEDS.md`.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use axum::routing::{post, put};
+use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 
 use crate::AppState;
 use crate::access::CAP_EDIT;
@@ -56,9 +59,23 @@ const IMAP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// The one security value the IMAP client speaks: TLS from the first byte.
 const TLS: &str = "tls";
 
+/// The meta key holding the wizard's current step and non-secret draft.
+const SETUP_PROGRESS_KEY: &str = "setup_progress";
+
+/// The wizard's steps, in order. The web wizard uses the same names.
+const SETUP_STEPS: &[&str] = &["account", "signin", "test", "folders", "schedule", "start"];
+
+/// Ceiling on the non-secret draft a wizard may save. The test answer lists
+/// every folder, so a large account needs more than a few lines.
+const MAX_SETUP_PROGRESS_BYTES: usize = 1024 * 1024;
+
 /// The setup routes, as `api::mailbak::router` merges them.
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route(
+            "/api/v1/mailbak/setup/progress",
+            get(get_progress).put(put_progress),
+        )
         .route("/api/v1/mailbak/setup/check-address", post(check_address))
         .route("/api/v1/mailbak/setup/test", post(test_server))
         .route(
@@ -75,6 +92,174 @@ pub fn router() -> Router<AppState> {
 struct FileQuery {
     drive_id: String,
     path: String,
+}
+
+// ── saved wizard progress ─────────────────────────────────────────────────
+
+fn default_setup_step() -> String {
+    "account".to_string()
+}
+
+/// The wizard's saved position and non-secret draft. It lives in the backup
+/// file's `meta` table, so a refresh or a reopened editor resumes where the
+/// person left off.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct SetupProgress {
+    #[serde(default = "default_setup_step")]
+    current_step: String,
+    #[serde(default)]
+    step_data: Map<String, Value>,
+}
+
+impl Default for SetupProgress {
+    fn default() -> Self {
+        Self {
+            current_step: default_setup_step(),
+            step_data: Map::new(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ProgressBody {
+    current_step: String,
+    #[serde(default)]
+    step_data: Map<String, Value>,
+    /// A newly typed password travels beside the draft, never in the file.
+    #[serde(default)]
+    password: Option<String>,
+}
+
+/// `GET /setup/progress` — where the setup wizard stopped and its draft.
+async fn get_progress(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(file): Query<FileQuery>,
+) -> Result<Json<Value>, ApiError> {
+    off_thread(move || {
+        let opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+        let progress = saved_progress(&opened)?.unwrap_or_default();
+        progress_json(&progress)
+    })
+    .await
+}
+
+/// `PUT /setup/progress` — save the wizard's step and draft after a move.
+///
+/// The file keeps only the step and non-secret fields. A typed password goes
+/// to the 0600 credential store under the backup's file id, the same place a
+/// finished setup keeps it, and is cleared when the server it belonged to
+/// changes without a new one.
+async fn put_progress(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(file): Query<FileQuery>,
+    Json(body): Json<ProgressBody>,
+) -> Result<Json<Value>, ApiError> {
+    off_thread(move || {
+        let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+        let progress = write_progress(&state.data_dir, &mut opened, body)?;
+        progress_json(&progress)
+    })
+    .await
+}
+
+fn progress_json(progress: &SetupProgress) -> Result<Json<Value>, ApiError> {
+    serde_json::to_value(progress)
+        .map(Json)
+        .map_err(|error| internal("could not read setup progress", error))
+}
+
+/// The saved progress, when the file has a readable one. An absent, invalid
+/// or unknown-step record starts the wizard at its first step.
+fn saved_progress(opened: &OpenedFile) -> Result<Option<SetupProgress>, ApiError> {
+    let Some(raw) = opened
+        .store
+        .meta(SETUP_PROGRESS_KEY)
+        .map_err(mailbak_error)?
+    else {
+        return Ok(None);
+    };
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut progress: SetupProgress = match serde_json::from_str(&raw) {
+        Ok(progress) => progress,
+        Err(_) => return Ok(None),
+    };
+    if !SETUP_STEPS.contains(&progress.current_step.as_str()) {
+        return Ok(None);
+    }
+    progress.step_data.remove("password");
+    Ok(Some(progress))
+}
+
+/// Save one wizard step and its draft, keeping any secret out of the file.
+fn write_progress(
+    data_dir: &Path,
+    opened: &mut OpenedFile,
+    body: ProgressBody,
+) -> Result<SetupProgress, ApiError> {
+    let current_step = body.current_step.trim().to_string();
+    if !SETUP_STEPS.contains(&current_step.as_str()) {
+        return Err(bad_request(
+            "Setup couldn't go to that step. Refresh the page and try again.",
+        ));
+    }
+    let mut step_data = body.step_data;
+    // The password belongs to the credential store, never the backup file.
+    step_data.remove("password");
+    let progress = SetupProgress {
+        current_step,
+        step_data,
+    };
+    let raw = serde_json::to_string(&progress)
+        .map_err(|error| internal("could not write setup progress", error))?;
+    if raw.len() > MAX_SETUP_PROGRESS_BYTES {
+        return Err(bad_request("Setup progress is too large to save."));
+    }
+
+    let existing = saved_progress(opened)?;
+    let existing_credential = stored_credential(data_dir, opened)?;
+    let typed_password = body
+        .password
+        .as_deref()
+        .filter(|password| !password.trim().is_empty());
+    if let Some(password) = typed_password {
+        let signin = progress
+            .step_data
+            .get("signin")
+            .and_then(Value::as_str)
+            .and_then(signin_from)
+            .ok_or_else(|| bad_request("Pick a sign-in method."))?;
+        if signin == SigninMethod::Microsoft {
+            return Err(bad_request(
+                "Microsoft sign-in uses a code, not a password.",
+            ));
+        }
+        let file_id = ensure_file_id(opened)?;
+        let key = credential_key(opened, &file_id);
+        save_credential_at(data_dir, &key, &credential_from_password(signin, password))?;
+    } else if existing_credential.is_some() {
+        // A password is good only for the address, server and sign-in it was
+        // saved for. Changing any of them without typing a new password drops
+        // the old secret instead of letting a later test or finish send it to
+        // the new server.
+        let unchanged = existing.as_ref().is_some_and(|previous| {
+            draft_target(&previous.step_data) == draft_target(&progress.step_data)
+        });
+        if !unchanged {
+            let file_id = ensure_file_id(opened)?;
+            let key = credential_key(opened, &file_id);
+            secrets::remove_mail_credential(data_dir, &key)
+                .map_err(|error| internal("could not forget the earlier sign-in", error))?;
+        }
+    }
+    opened
+        .store
+        .set_setting(SETUP_PROGRESS_KEY, &raw)
+        .map_err(mailbak_error)?;
+    Ok(progress)
 }
 
 // ── check-address ──────────────────────────────────────────────────────────
@@ -310,22 +495,50 @@ async fn test_server(
                 "The connection test stopped before it finished. Try again.",
             )
         })?;
-        // A Microsoft sign-in has no password to type. The code the person
-        // approved in the wizard has already saved a refresh token, so a test
-        // in the wizard signs in with that token and the draft's server.
-        let credential = match signin {
-            SigninMethod::Microsoft => {
-                microsoft_credential(&state.data_dir, &opened, finished, body.password.as_deref())?
-            }
-            SigninMethod::AppPassword | SigninMethod::Password => {
-                typed_credential(signin, body.password.as_deref())?
-            }
-        };
         let username = saved_username(
             body.username.as_deref(),
             opened.store.meta("username").ok().flatten(),
             &address,
         );
+        let incoming_target = credential_target(
+            &address,
+            chosen.id,
+            signin.as_str(),
+            &host,
+            Some(port),
+            body.username.as_deref().unwrap_or(""),
+            body.security.as_deref().unwrap_or(""),
+            body.trust_fingerprint.as_deref().unwrap_or(""),
+        );
+        // A Microsoft sign-in has no password to type. The code the person
+        // approved in the wizard has already saved a refresh token, so a test
+        // in the wizard signs in with that token and the draft's server.
+        let credential = match signin {
+            SigninMethod::Microsoft => {
+                if !finished && saved_wizard_target(&opened)? != Some(incoming_target.clone()) {
+                    return Err(bad_request(
+                        "Go back and finish the Microsoft sign-in first.",
+                    ));
+                }
+                microsoft_credential(&state.data_dir, &opened, finished, body.password.as_deref())?
+            }
+            SigninMethod::AppPassword | SigninMethod::Password => {
+                let typed = body
+                    .password
+                    .as_deref()
+                    .filter(|password| !password.trim().is_empty());
+                if typed.is_some() {
+                    typed_credential(signin, typed)?
+                } else if !finished {
+                    match saved_password_for(&state.data_dir, &opened, &incoming_target)? {
+                        Some(credential) => credential,
+                        None => return Err(missing_password_error(signin)),
+                    }
+                } else {
+                    return Err(missing_password_error(signin));
+                }
+            }
+        };
         (host, port, username, body.trust_fingerprint, credential)
     };
     let microsoft = match signin {
@@ -638,15 +851,194 @@ fn stored_credential(
         .map_err(|error| internal("could not read the saved sign-in", error))
 }
 
+/// The account and server a wizard's saved password belongs to. A saved
+/// password is used only while every field still matches the draft it was
+/// saved with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CredentialTarget {
+    address: String,
+    signin: String,
+    host: String,
+    port: u16,
+    username: String,
+    security: String,
+    trust_fingerprint: String,
+}
+
+fn map_str(map: &Map<String, Value>, key: &str) -> String {
+    map.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string()
+}
+
+fn map_port(map: &Map<String, Value>, key: &str) -> Option<u16> {
+    match map.get(key)? {
+        Value::Number(number) => number.as_u64().and_then(|port| u16::try_from(port).ok()),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// The target the wizard's saved draft belongs to. The `check` answer holds
+/// the resolved server a provider check found, so a draft that left the host
+/// fields to the provider still has the same target as the test and finish
+/// requests that name the provider only.
+fn draft_target(data: &Map<String, Value>) -> CredentialTarget {
+    let check = data.get("check").and_then(Value::as_object);
+    let check_server = check
+        .and_then(|check| check.get("server"))
+        .and_then(Value::as_object);
+    let provider_id = {
+        let value = map_str(data, "provider");
+        if value.is_empty() {
+            check
+                .map(|check| map_str(check, "provider"))
+                .unwrap_or_default()
+        } else {
+            value
+        }
+    };
+    let signin = {
+        let value = map_str(data, "signin");
+        if value.is_empty() {
+            check
+                .map(|check| map_str(check, "signin"))
+                .unwrap_or_default()
+        } else {
+            value
+        }
+    };
+    let check_host = check_server
+        .map(|server| map_str(server, "host"))
+        .unwrap_or_default();
+    let check_port = check_server.and_then(|server| map_port(server, "port"));
+    let check_security = check_server
+        .map(|server| map_str(server, "security"))
+        .unwrap_or_default();
+    let host = {
+        let value = map_str(data, "host");
+        if value.is_empty() { check_host } else { value }
+    };
+    let security = {
+        let value = map_str(data, "security");
+        if value.is_empty() {
+            check_security
+        } else {
+            value
+        }
+    };
+    credential_target(
+        &map_str(data, "address"),
+        &provider_id,
+        &signin,
+        &host,
+        map_port(data, "port").or(check_port),
+        &map_str(data, "username"),
+        &security,
+        &map_str(data, "trust_fingerprint"),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn credential_target(
+    address: &str,
+    provider_id: &str,
+    signin: &str,
+    host: &str,
+    port: Option<u16>,
+    username: &str,
+    security: &str,
+    trust_fingerprint: &str,
+) -> CredentialTarget {
+    let address = match address_parts(address) {
+        Ok((local, domain)) => format!("{local}@{domain}"),
+        Err(_) => address.trim().to_ascii_lowercase(),
+    };
+    let provider = provider::by_id(provider_id.trim());
+    let host = {
+        let host = host.trim().trim_end_matches('.');
+        if host.is_empty() {
+            provider
+                .map(|provider| provider.imap_host.to_string())
+                .unwrap_or_default()
+        } else {
+            host.to_ascii_lowercase()
+        }
+    };
+    let port = port
+        .filter(|port| *port != 0)
+        .or_else(|| {
+            provider
+                .map(|provider| provider.imap_port)
+                .filter(|port| *port != 0)
+        })
+        .unwrap_or(993);
+    let username = {
+        let username = username.trim();
+        if username.is_empty() {
+            address.clone()
+        } else {
+            username.to_string()
+        }
+    };
+    let security = {
+        let security = security.trim().to_ascii_lowercase();
+        if security.is_empty() {
+            TLS.to_string()
+        } else {
+            security
+        }
+    };
+    CredentialTarget {
+        address,
+        signin: signin.trim().to_ascii_lowercase(),
+        host,
+        port,
+        username,
+        security,
+        trust_fingerprint: trust_fingerprint.trim().to_string(),
+    }
+}
+
+/// The wizard's saved password when its draft belongs to `target`, otherwise
+/// `None`.
+fn saved_password_for(
+    data_dir: &Path,
+    opened: &OpenedFile,
+    target: &CredentialTarget,
+) -> Result<Option<Credential>, ApiError> {
+    let Some(progress) = saved_progress(opened)? else {
+        return Ok(None);
+    };
+    if draft_target(&progress.step_data) != *target {
+        return Ok(None);
+    }
+    match stored_credential(data_dir, opened)? {
+        Some(credential @ Credential::Password(_)) => Ok(Some(credential)),
+        _ => Ok(None),
+    }
+}
+
+/// The target the wizard's saved draft belongs to, when the file has one.
+fn saved_wizard_target(opened: &OpenedFile) -> Result<Option<CredentialTarget>, ApiError> {
+    Ok(saved_progress(opened)?.map(|progress| draft_target(&progress.step_data)))
+}
+
+fn missing_password_error(signin: SigninMethod) -> ApiError {
+    bad_request(match signin {
+        SigninMethod::AppPassword => "Enter the app password to test the connection.",
+        _ => "Enter the password to test the connection.",
+    })
+}
+
 /// The credential a test signs in with when the person typed a new password.
 /// A finished backup's saved credential goes through [`saved_target`] instead,
 /// so this function never reaches into the credential store.
 fn typed_credential(signin: SigninMethod, password: Option<&str>) -> Result<Credential, ApiError> {
     let Some(password) = password.filter(|password| !password.trim().is_empty()) else {
-        return Err(bad_request(match signin {
-            SigninMethod::AppPassword => "Enter the app password to test the connection.",
-            _ => "Enter the password to test the connection.",
-        }));
+        return Err(missing_password_error(signin));
     };
     Ok(credential_from_password(signin, password))
 }
@@ -903,8 +1295,25 @@ fn finish_blocking(
         opened.store.meta("username").ok().flatten(),
         &address,
     );
+    let target = credential_target(
+        &address,
+        chosen.id,
+        signin.as_str(),
+        &host,
+        Some(port),
+        body.username.as_deref().unwrap_or(""),
+        body.security.as_deref().unwrap_or(""),
+        body.trust_fingerprint.as_deref().unwrap_or(""),
+    );
     let file_id = ensure_file_id(&mut opened)?;
-    save_finish_credential(&state, &opened, &file_id, signin, body.password.as_deref())?;
+    save_finish_credential(
+        &state,
+        &opened,
+        &file_id,
+        signin,
+        body.password.as_deref(),
+        &target,
+    )?;
 
     // `finish` is also how someone re-enters a password after `reconnect`, so a
     // clean save clears the old problem and the pause that came with it.
@@ -944,6 +1353,11 @@ fn finish_blocking(
         .store
         .save_settings(&settings)
         .map_err(mailbak_error)?;
+    // A finished wizard has no progress to resume.
+    opened
+        .store
+        .remove_meta(SETUP_PROGRESS_KEY)
+        .map_err(mailbak_error)?;
 
     register_backup(
         &state,
@@ -957,13 +1371,16 @@ fn finish_blocking(
 }
 
 /// Save the credential the wizard collected. Microsoft's refresh token was
-/// already saved by the poll, so finish only checks that it is there.
+/// already saved by the poll, so finish only checks that it is there. A
+/// password saved with the wizard's progress is reused only while the saved
+/// draft's account and server are the ones finishing.
 fn save_finish_credential(
     state: &AppState,
     opened: &OpenedFile,
     file_id: &str,
     signin: SigninMethod,
     password: Option<&str>,
+    target: &CredentialTarget,
 ) -> Result<(), ApiError> {
     let key = credential_key(opened, file_id);
     if signin == SigninMethod::Microsoft {
@@ -974,15 +1391,20 @@ fn save_finish_credential(
             _ => Err(mailbak_error(MailbakError::NeedsReconnect)),
         };
     }
-    let password = password
-        .filter(|password| !password.trim().is_empty())
-        .ok_or_else(|| {
-            bad_request(match signin {
-                SigninMethod::AppPassword => "Enter the app password for this mailbox.",
-                _ => "Enter the password for this mailbox.",
-            })
-        })?;
-    save_credential(state, &key, &credential_from_password(signin, password))
+    if let Some(password) = password.filter(|password| !password.trim().is_empty()) {
+        return save_credential_at(
+            &state.data_dir,
+            &key,
+            &credential_from_password(signin, password),
+        );
+    }
+    if saved_password_for(&state.data_dir, opened, target)?.is_some() {
+        return Ok(());
+    }
+    Err(bad_request(match signin {
+        SigninMethod::AppPassword => "Enter the app password for this mailbox.",
+        _ => "Enter the password for this mailbox.",
+    }))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1234,14 +1656,23 @@ fn credential_key(opened: &OpenedFile, file_id: &str) -> secrets::MailCredential
     secrets::MailCredentialKey::new(opened.drive_id.as_str(), opened.path.as_str(), file_id)
 }
 
+/// Store a credential in the 0600 store for one backup path.
+fn save_credential_at(
+    data_dir: &Path,
+    key: &secrets::MailCredentialKey,
+    credential: &Credential,
+) -> Result<(), ApiError> {
+    secrets::save_mail_credential(data_dir, key, credential)
+        .map_err(|error| internal("could not save the sign-in", error))
+}
+
 /// Store a credential for one backup path.
 fn save_credential(
     state: &AppState,
     key: &secrets::MailCredentialKey,
     credential: &Credential,
 ) -> Result<(), ApiError> {
-    secrets::save_mail_credential(&state.data_dir, key, credential)
-        .map_err(|error| internal("could not save the sign-in", error))
+    save_credential_at(&state.data_dir, key, credential)
 }
 
 /// The backup's file id, created on first use. The id names the credential
@@ -1637,6 +2068,26 @@ mod tests {
         assert!(!server_details_changed(&opened, &unchanged).unwrap());
     }
 
+    /// One opened backup with no credential saved yet.
+    fn wizard_file_without_credential(dir: &std::path::Path) -> OpenedFile {
+        let path = dir.join("maria.lunamailbak");
+        let mut store = crate::mailbak::store::Store::open(&path).unwrap();
+        store
+            .set_meta_many(&[
+                ("file_id", "c6-progress-file".to_string()),
+                ("created_at", "1".to_string()),
+            ])
+            .unwrap();
+        OpenedFile {
+            abs_path: path,
+            drive_id: "drive-1".to_string(),
+            path: "maria.lunamailbak".to_string(),
+            rel: "maria.lunamailbak".to_string(),
+            store,
+            can_edit: true,
+        }
+    }
+
     /// One opened backup with a credential saved under its file id.
     fn wizard_file(dir: &std::path::Path, credential: Credential) -> OpenedFile {
         let path = dir.join("maria.lunamailbak");
@@ -1661,6 +2112,218 @@ mod tests {
             store,
             can_edit: true,
         }
+    }
+
+    #[test]
+    fn progress_saves_the_draft_without_the_password_and_restores_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opened = wizard_file_without_credential(dir.path());
+        let draft = serde_json::json!({
+            "address": "maria@chenfamily.example",
+            "provider": "generic",
+            "signin": "app_password",
+            "password": "in-the-draft",
+            "host": "imap.chenfamily.example",
+            "port": 993,
+            "security": "tls",
+            "username": "maria@chenfamily.example",
+            "check": {
+                "provider": "generic",
+                "signin": "app_password",
+                "server": { "host": "imap.chenfamily.example", "port": 993, "security": "tls" }
+            },
+            "folders": ["Inbox"],
+            "schedule": "6h"
+        });
+        let saved = write_progress(
+            dir.path(),
+            &mut opened,
+            ProgressBody {
+                current_step: "signin".to_string(),
+                step_data: draft.as_object().unwrap().clone(),
+                password: Some("abcd efgh".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.current_step, "signin");
+        assert!(!saved.step_data.contains_key("password"));
+        assert_eq!(saved.step_data["address"], "maria@chenfamily.example");
+        assert_eq!(saved.step_data["schedule"], "6h");
+
+        let raw = opened
+            .store
+            .meta(SETUP_PROGRESS_KEY)
+            .unwrap()
+            .expect("progress is saved in the file");
+        assert!(!raw.contains("in-the-draft"));
+        assert!(!raw.contains("abcd efgh"));
+        assert!(!raw.contains("abcd"));
+        let loaded = saved_progress(&opened).unwrap().unwrap();
+        assert_eq!(loaded, saved);
+
+        let key = crate::secrets::MailCredentialKey::new(
+            "drive-1",
+            "maria.lunamailbak",
+            "c6-progress-file",
+        );
+        let credential = crate::secrets::load_mail_credential(dir.path(), &key)
+            .unwrap()
+            .expect("the password went to the credential store");
+        assert_eq!(credential.secret(), "abcdefgh");
+    }
+
+    #[test]
+    fn changing_the_server_without_a_password_forgets_the_saved_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opened = wizard_file_without_credential(dir.path());
+        let draft = serde_json::json!({
+            "address": "maria@chenfamily.example",
+            "provider": "generic",
+            "signin": "app_password",
+            "host": "imap.chenfamily.example",
+            "port": 993,
+            "username": "maria@chenfamily.example",
+            "check": {
+                "provider": "generic",
+                "signin": "app_password",
+                "server": { "host": "imap.chenfamily.example", "port": 993, "security": "tls" }
+            }
+        });
+        write_progress(
+            dir.path(),
+            &mut opened,
+            ProgressBody {
+                current_step: "test".to_string(),
+                step_data: draft.as_object().unwrap().clone(),
+                password: Some("secret".to_string()),
+            },
+        )
+        .unwrap();
+        let key = crate::secrets::MailCredentialKey::new(
+            "drive-1",
+            "maria.lunamailbak",
+            "c6-progress-file",
+        );
+        assert!(
+            crate::secrets::load_mail_credential(dir.path(), &key)
+                .unwrap()
+                .is_some()
+        );
+
+        // The same account and server keep the saved password.
+        write_progress(
+            dir.path(),
+            &mut opened,
+            ProgressBody {
+                current_step: "folders".to_string(),
+                step_data: draft.as_object().unwrap().clone(),
+                password: None,
+            },
+        )
+        .unwrap();
+        assert!(
+            crate::secrets::load_mail_credential(dir.path(), &key)
+                .unwrap()
+                .is_some()
+        );
+
+        let mut moved = draft.as_object().unwrap().clone();
+        moved.insert("host".into(), serde_json::json!("imap.attacker.example"));
+        write_progress(
+            dir.path(),
+            &mut opened,
+            ProgressBody {
+                current_step: "folders".to_string(),
+                step_data: moved,
+                password: None,
+            },
+        )
+        .unwrap();
+        assert!(
+            crate::secrets::load_mail_credential(dir.path(), &key)
+                .unwrap()
+                .is_none(),
+            "a changed server without a new password must not inherit the old one"
+        );
+    }
+
+    #[test]
+    fn a_saved_wizard_password_is_used_only_for_its_own_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opened = wizard_file_without_credential(dir.path());
+        let draft = serde_json::json!({
+            "address": "maria@chenfamily.example",
+            "provider": "generic",
+            "signin": "password",
+            "host": "imap.chenfamily.example",
+            "port": 993,
+            "username": "maria@chenfamily.example",
+            "check": {
+                "provider": "generic",
+                "signin": "password",
+                "server": { "host": "imap.chenfamily.example", "port": 993, "security": "tls" }
+            }
+        });
+        let saved = write_progress(
+            dir.path(),
+            &mut opened,
+            ProgressBody {
+                current_step: "start".to_string(),
+                step_data: draft.as_object().unwrap().clone(),
+                password: Some("correct horse".to_string()),
+            },
+        )
+        .unwrap();
+        let same = credential_target(
+            "maria@chenfamily.example",
+            "generic",
+            "password",
+            "imap.chenfamily.example",
+            Some(993),
+            "maria@chenfamily.example",
+            "tls",
+            "",
+        );
+        assert_eq!(draft_target(&saved.step_data), same);
+        assert!(
+            saved_password_for(dir.path(), &opened, &same)
+                .unwrap()
+                .is_some()
+        );
+
+        let changed = credential_target(
+            "maria@chenfamily.example",
+            "generic",
+            "password",
+            "imap.attacker.example",
+            Some(993),
+            "maria@chenfamily.example",
+            "tls",
+            "",
+        );
+        assert!(
+            saved_password_for(dir.path(), &opened, &changed)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn progress_refuses_an_unknown_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opened = wizard_file_without_credential(dir.path());
+        let error = write_progress(
+            dir.path(),
+            &mut opened,
+            ProgressBody {
+                current_step: "finished".to_string(),
+                step_data: serde_json::Map::new(),
+                password: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert!(saved_progress(&opened).unwrap().is_none());
     }
 
     #[test]

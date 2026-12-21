@@ -59,6 +59,86 @@ fn scan_sweeps_thumbnails_from_old_recipes() {
 }
 
 #[test]
+fn reconcile_never_prunes_from_an_incomplete_scan_and_checks_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("drive");
+    std::fs::create_dir(&root).unwrap();
+    adopt(&root, "d1");
+    let png = image::RgbaImage::from_pixel(8, 8, image::Rgba([20, 40, 60, 255]));
+    png.save(root.join("a.png")).unwrap();
+    let conn = open_drive_db(&root).unwrap();
+    crate::files::index::scan_tree(&conn, "d1", &root, "", false, &mut || true).unwrap();
+
+    let (first, _, _) = reconcile_drive("d1", &root, true, &|| true).unwrap();
+    assert_eq!(first.found, 1);
+    let count = |conn: &Connection| -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM photos", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(count(&conn), 1);
+
+    // The same catalog with a complete marker is a cache hit: no decode.
+    let (again, _, _) = reconcile_drive("d1", &root, true, &|| true).unwrap();
+    assert_eq!(again.found, 1);
+    assert_eq!(again.thumbnailed, 0);
+
+    // A different drive at the same path is refused before any write.
+    assert!(reconcile_drive("d2", &root, true, &|| true).is_err());
+    assert_eq!(count(&conn), 1);
+
+    // File vanished and the name index caught up: without a complete scan the
+    // photo row (and its favorite) must survive.
+    std::fs::remove_file(root.join("a.png")).unwrap();
+    crate::files::index::scan_tree(&conn, "d1", &root, "", true, &mut || true).unwrap();
+    let (partial, _, _) = reconcile_drive("d1", &root, false, &|| true).unwrap();
+    assert_eq!(partial.pruned, 0);
+    assert_eq!(count(&conn), 1);
+
+    // Only a complete pass prunes it.
+    let (complete, _, pruned) = reconcile_drive("d1", &root, true, &|| true).unwrap();
+    assert_eq!(complete.pruned, 1);
+    assert_eq!(pruned, ["a.png"]);
+    assert_eq!(count(&conn), 0);
+}
+
+#[test]
+fn photo_folder_marker_is_discovered_and_applied_by_reconcile() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("drive");
+    std::fs::create_dir_all(root.join("Photos")).unwrap();
+    adopt(&root, "d1");
+    let png = image::RgbaImage::from_pixel(8, 8, image::Rgba([20, 40, 60, 255]));
+    png.save(root.join("Photos/a.png")).unwrap();
+    let conn = open_drive_db(&root).unwrap();
+    crate::files::index::scan_tree(&conn, "d1", &root, "", false, &mut || true).unwrap();
+    let (found, _, _) = reconcile_drive("d1", &root, true, &|| true).unwrap();
+    assert_eq!(found.found, 1);
+
+    // Adding `.nomedia` is seen by the catalog (the hidden marker row) and a
+    // folder policy drops existing photos without a full tree walk.
+    std::fs::write(root.join("Photos").join(NO_MEDIA_MARKER), b"").unwrap();
+    crate::files::index::scan_tree(&conn, "d1", &root, "", false, &mut || true).unwrap();
+    let pruned = apply_folder_policy("d1", &root, "Photos", &|| true).unwrap();
+    assert_eq!(pruned, ["Photos/a.png"]);
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM photos", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+
+    // Removing it makes the same file eligible again on reconcile.
+    std::fs::remove_file(root.join("Photos").join(NO_MEDIA_MARKER)).unwrap();
+    crate::files::index::scan_tree(&conn, "d1", &root, "", false, &mut || true).unwrap();
+    let (back, _, _) = reconcile_drive("d1", &root, true, &|| true).unwrap();
+    assert_eq!(back.found, 1);
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM photos", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
 fn image_and_video_extension_detection() {
     assert!(is_image(Path::new("photo.JPG")));
     assert!(is_image(Path::new("a/b/photo.png")));
@@ -1485,6 +1565,7 @@ fn a_marked_folder_and_its_subfolders_stay_out_of_the_gallery() {
 fn a_search_marker_keeps_a_folder_out_of_search_and_visible_in_photos() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
+    adopt(root, "d1");
     let img = image::RgbImage::from_pixel(4, 4, image::Rgb([1, 2, 3]));
     std::fs::create_dir_all(root.join("Trips/Spain")).unwrap();
     std::fs::create_dir_all(root.join("Scans")).unwrap();

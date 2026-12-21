@@ -4,10 +4,12 @@ import PropTypes from "prop-types";
 import { Check, ChevronDown } from "lucide-react";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import PhotoThumb from "./PhotoThumb.jsx";
 import { whenNearIdle } from "./nearViewport.js";
 import { photoSelectionKey } from "../../hooks/useMultiSelect.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import { useSpringExpand } from "@libreloom/ui/hooks/useSpringExpand.js";
 
 /** @typedef {import("./PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
@@ -88,13 +90,18 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
   const showDaySelect = Boolean(selectMode && hasSelectDay);
   const allSelected = showDaySelect && group.items.length > 0
     && group.items.every(({ photo }) => selectedKeys?.has(photoSelectionKey(photo)));
+  // Days can number in the hundreds and their grids settle off screen, so skip
+  // the per-day content observer: only a toggle needs measurement.
+  const { outerRef, innerRef } = useSpringExpand(!isCollapsed, { trackContent: false });
   return (
     <section
       aria-labelledby={`day-${group.key}`}
     >
       {/* min-h-12 reserves the Select day button's height so mounting it in
-          select mode does not grow every header and shift the grids below. */}
-      <div className="sticky top-0 z-10 mb-3 flex min-h-12 flex-wrap items-center gap-2 surface-primary -mx-1 px-1 py-2">
+          select mode does not grow every header and shift the grids below.
+          No margin-bottom here: a sticky element's own margin shortens how far
+          it stays pinned, so the 12px gap below lives on the grid instead. */}
+      <div className="sticky top-0 z-10 flex min-h-12 flex-wrap items-center gap-2 surface-primary -mx-1 px-1 py-2">
         <button
           type="button"
           className="inline-flex h-7 w-7 items-center justify-center rounded-pill hover:bg-secondary hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent m-state"
@@ -127,18 +134,19 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
           </h2>
         )}
         {isCollapsed && (
-          <span className="font-mono text-xs text-secondary">
+          <Pill className="m-late shrink-0 font-mono">
             {group.items.length} {group.items.length === 1 ? "photo" : "photos"}
-          </span>
+          </Pill>
         )}
         {showDaySelect && (
           <Button
             type="button"
             size="sm"
             variant={allSelected ? "secondary" : "outline"}
-            // outline has border-2, secondary doesn't — without this
-            // the button changes height when toggling state.
-            className={`m-late ${allSelected ? "border-2 border-transparent" : ""}`}
+            // outline has border-2, secondary doesn't — keep the 2px border
+            // box in both states and draw secondary's hover outline on that
+            // border instead of an outer ring-2 (which adds 4px visually).
+            className={`m-late ${allSelected ? "border-2 border-transparent hover:border-secondary hover:not-focus-visible:ring-0" : ""}`}
             surface="primary"
             // One of these mounts for every day on screen the moment select
             // mode starts: 59 of them pinned their widths for the label swap
@@ -157,37 +165,47 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
         )}
       </div>
       <div
+        ref={outerRef}
         id={`day-grid-${group.key}`}
         aria-hidden={isCollapsed}
         inert={isCollapsed}
-        className="m-expand"
+        // No opacity transition here: it would promote the whole day grid to a
+        // compositor layer whose bounds change every frame of the height
+        // spring, re-rasterizing the photos on each frame. The clip reveals
+        // and hides the grid; contain keeps its layout and paint isolated.
+        className="mt-3 overflow-clip [contain:layout_paint]"
         data-open={isCollapsed ? "false" : "true"}
       >
-        <div
-          data-thumb-group
-          className="photo-day-grid min-h-0 overflow-clip p-1 -m-1"
-          style={/** @type {any} */ ({ "--day-photos": group.items.length })}
-        >
-          <div className={`grid gap-1 ${gridClass}`}>
-            {group.items.map(({ photo }) => {
-              const key = photoSelectionKey(photo);
-              return (
-                <PhotoThumb
-                  key={key || `${photo.drive_id}/${photo.path}`}
-                  photo={photo}
-                  sizes={thumbSizes}
-                  selected={!!selectedKeys?.has(key)}
-                  onOpen={onOpen}
-                  onToggle={hasToggle ? onToggle : undefined}
-                  onLongPress={hasLongPress ? onLongPress : undefined}
-                  onDragSelectStart={hasToggle ? onDragStart : undefined}
-                  onDragSelectEnter={hasToggle ? onDragEnter : undefined}
-                />
-              );
-            })}
+        <div ref={innerRef} className="flow-root min-h-0">
+          <div
+            data-thumb-group
+            className="photo-day-grid min-h-0 overflow-clip p-1 -m-1"
+            style={/** @type {any} */ ({ "--day-photos": group.items.length })}
+          >
+            <div className={`grid gap-1 ${gridClass}`}>
+              {group.items.map(({ photo }) => {
+                const key = photoSelectionKey(photo);
+                return (
+                  <PhotoThumb
+                    key={key || `${photo.drive_id}/${photo.path}`}
+                    photo={photo}
+                    sizes={thumbSizes}
+                    selected={!!selectedKeys?.has(key)}
+                    onOpen={onOpen}
+                    onToggle={hasToggle ? onToggle : undefined}
+                    onLongPress={hasLongPress ? onLongPress : undefined}
+                    onDragSelectStart={hasToggle ? onDragStart : undefined}
+                    onDragSelectEnter={hasToggle ? onDragEnter : undefined}
+                  />
+                );
+              })}
+            </div>
           </div>
         </div>
       </div>
+      {/* Keeps the header pinned a few px past the last photo. The timeline's
+          section gap is 8px smaller to leave the layout unchanged. */}
+      <div className="h-2" aria-hidden="true" />
     </section>
   );
 }, daySectionEqual);
@@ -609,16 +627,27 @@ function PhotoTimeline({
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return undefined;
-    const set = () => el.style.setProperty("--timeline-w", `${el.clientWidth}px`);
-    set();
+    let width = 0;
+    const setWidth = (/** @type {number} */ next) => {
+      const px = Math.round(next);
+      if (px === width) return;
+      width = px;
+      el.style.setProperty("--timeline-w", `${px}px`);
+    };
+    setWidth(el.clientWidth);
     if (typeof ResizeObserver !== "function") return undefined;
-    const ro = new ResizeObserver(set);
+    // Height changes on every frame of a day expand/collapse; only a width
+    // change needs a new property write (which would restyle the timeline).
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      setWidth(entry?.contentRect?.width ?? el.clientWidth);
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
   return (
-    <div ref={root} className={`relative space-y-8 ${COL_VARS[columns] || COL_VARS[6]}`} data-slot="photo-timeline">
+    <div ref={root} className={`relative space-y-6 ${COL_VARS[columns] || COL_VARS[6]}`} data-slot="photo-timeline">
       {shownGroups.map((group) => (
         <DaySection
           key={group.key}

@@ -51,6 +51,25 @@ describe("useSnapshotList", () => {
     expect(result.current[1]).toBe(b);
   });
 
+  it("keeps the latest live version of an item that later leaves the list", () => {
+    const a = photo("a");
+    const b = photo("b");
+    const { result, rerender } = renderHook(
+      ({ items }) => useSnapshotList(items, true, keyOf),
+      { initialProps: { items: [a, b] } },
+    );
+
+    const favorited = photo("a", { favorited: true });
+    rerender({ items: [favorited, b] });
+    expect(result.current[0]).toBe(favorited);
+
+    // The photo was unfavorited out of the Favorites list: it is gone from the
+    // live items, but the viewer still shows the last confirmed version.
+    rerender({ items: [b] });
+    expect(result.current[0]).toBe(favorited);
+    expect(result.current[1]).toBe(b);
+  });
+
   it("takes a fresh snapshot the next time it becomes active", () => {
     const { result, rerender } = renderHook(
       ({ items, active }) => useSnapshotList(items, active, keyOf),

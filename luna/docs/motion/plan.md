@@ -4,8 +4,11 @@ Status: motion is live. The still pass, the shared system, the primitives, the s
 
 Motion explains a change. It never decorates an arrival. Every animation in the
 Luna web UI comes from the shared vocabulary in
-`shared/ui/motion/motion.css`, never from a one-off keyframe or a raw duration
-in a component.
+`shared/ui/motion/motion.css`, except the JS-driven paths that keep their own
+spring or loop beside the code that samples it (the Motion-library surfaces,
+`PhotoLightbox.jsx`'s flight spring, `favoriteFlight.js`'s rAF jump loop and
+`ThumbRingArc.jsx`'s 1200ms loading-ring breath). No Luna component defines a
+one-off keyframe.
 
 The goal is **Material 3 Expressive**, and the recipes follow its two spring
 families instead of the legacy easing set:
@@ -153,7 +156,8 @@ Components use the semantic durations; the spring tokens name the family.
 | `--m3-duration-theme` | 250ms shared; Luna keeps its 1.5s slow palette melt | Luna's root palette fade |
 
 The JS constants in `shared/ui/motion/index.js` mirror these for the places
-that time an unmount or a Web Animation. `M3_SPRING` stores the matching
+that time an unmount or a Web Animation; the JS-driven paths above keep their
+own constants beside their code. `M3_SPRING` stores the matching
 damping ratio and stiffness (plus the critically damped `resize` variant used
 for button width changes and `collapse` for closing geometry), and `spring.js`
 evaluates them into keyframes and interruption snapshots. `M3_CURVE.collapse`
@@ -172,11 +176,12 @@ mirrors `--m3-easing-collapse`. Keep them in step.
   direct manipulation. `m-indicator` slides a fixed share of a segmented
   control's track; `m-indicator-fit` moves and resizes the same pill when the
   segments are as wide as their labels. While the hand is on a segmented
-  control, its pressed segment and the pill behind the selection swell 6%
-  (`m-segment` with `m-segment-item`); a switch handle grows 18% while held.
-  Fast spatial settles both back when it is let go. The switch track and
-  handle colours and the segment label colours fade over the same 350ms the
-  movement takes, on fast effects so nothing overshoots.
+  control, the pill behind the selection swells 6% (`m-segment` with
+  `m-segment-item`); the labels stay still so the text never moves under the
+  pointer. A switch handle grows 18% while held. Fast spatial settles both
+  back when they are let go. The switch track and handle colours and the
+  segment label colours fade over the same 350ms the movement takes, on fast
+  effects so nothing overshoots.
 - `m-late`: content that arrives after the page is visible. Never first paint.
 - `m-late-down`: the same, for a bar that drops in from above.
 - `m-expand`, `m-chevron`: a grid row between 0fr and 1fr, plus a rotating
@@ -185,7 +190,8 @@ mirrors `--m3-easing-collapse`. Keep them in step.
   grid row and chevron rotation to `--m3-easing-collapse` so closing does not
   overshoot. Grid folds clamp at max-content too.
 - `useSpringExpand`: measured-height disclosure for card panels
-  (`CollapsibleSection`, Needs you rows). It owns the clip's pixel height:
+  (`CollapsibleSection`, Needs you rows) and PhotoTimeline day sections. It
+  owns the clip's pixel height:
   opening runs the underdamped default spatial spring (slight overshoot), and
   closing or shrinking runs the critically damped collapse spring with no
   rebound.
@@ -216,15 +222,50 @@ mirrors `--m3-easing-collapse`. Keep them in step.
 - `SlidePages`: a multiselector's pages, and only those. It slides the old page
   out and the new one in on the same fast spatial spring and 350ms the control
   uses, so the page and the pill move with one physics; the pages stay fully
-  opaque. A page opened from a sidebar or a list uses a fade, not this slide.
+  opaque. Its `bleed` matches the host's horizontal padding so rounded content
+  travels through the gutter and clips at the host edge, never mid-gutter;
+  slides inside a split pane or clipped scroll column pass `0px`. A page opened
+  from a sidebar or a list uses a fade, not this slide.
 - `m-progress-fill`, `m-progress-bar-1`, `m-progress-bar-2`: determinate and
   indeterminate progress, on the legacy curves because progress is data and
   must not overshoot.
 - `m-comet`, `m-comet-dot`: the seven-dot Luna spinner. Pause it when idle.
 - `m-skeleton`: a loading placeholder, only while loading.
+- `m-thumb-ring`: the lightbox thumbnail's loading ring. The host fades and
+  scales on effects-default/spatial-fast; `ThumbRingArc` drives the arc on rAF
+  with a 1200ms M3 Expressive breath (16% to 54% of the perimeter, 5.4px to
+  2.9px stroke, recoil with a spring-kicked rotation surge), because M3E has no
+  perimeter-spinner keyframes. Reduced motion leaves the static 24% arc.
 - `m-check`: a tick arriving. A palette chip's check uses it while
   `useSmoothResize` runs the chip's check-room width on the fast spatial
   spring, so the chip and its neighbours shift with a live overshoot.
+- `m-favorite` (`FavoriteHeart` with `useFavoriteVerification`): the
+  backend-verified favorite heart. `motion.css` holds the layout shell and
+  the slow spinner's spatial-fast/effects-fast entrance; `favoriteFlight.js`
+  drives the flight on requestAnimationFrame from real M3E spatial springs in
+  the 650ms slow-spatial window (house damping 0.64 out, 0.58 home, from the
+  Expressive 0.6-0.8 spatial family). Four pose control points (rest, medium
+  lift, large jump, expanded tilt at 1.98x) sit on a Catmull-Rom spline; the
+  jump spring overshoots the hold while a slow multi-period hover (float,
+  sway, tilt, scale breath) fades in, so the heart keeps hanging in continuous
+  motion and never parks still. Spring velocity adds vertical stretch and
+  horizontal give while it moves fast. `data-phase` is `rest`, `saving` /
+  `removing` (waiting for the backend), `saved` / `removed` (confirmed) or
+  `save-rejected` / `remove-rejected`; `data-jump` is `none`, `out` or
+  `back`, and `data-loading` marks the slow spinner. A result arriving before
+  `FAVORITE_SLOW_MS` (1000ms) starts the return from the live progress and
+  velocity, reversing the same spline without a seam. A request still pending
+  at 1000ms sends the heart back to its seat on the return spring (landing
+  squash and rebound included) and shows the shared comet `Spinner` beside it
+  until the backend answers. A new request mid-return resumes outward from the
+  live return progress. Unfavoriting never runs the flight: the filled heart
+  layer fades out on the effects-default spring, revealing the outline heart
+  underneath (rejection fades it back in), and the same 1000ms slow timer arms
+  the spinner beside the stationary heart. Translations stay inside the
+  shared action pill, so the heart keeps its currentColor contrast. Instant
+  motion skips the flight, leaving the spinner to appear at the slow
+  threshold. The hook takes any `onToggle(next)` returning a Promise and stays
+  pending until it settles.
 
 ## Presence and list motion
 

@@ -20,6 +20,10 @@
 //! After every batch the engine pauses briefly, and while the box is short on
 //! memory it waits for room, copying the content indexer's guard. A backup is
 //! background work: it must not starve the files and photos people are using.
+//!
+//! Progress is written to the folder row in the backup file together with each
+//! fetched group of messages, so Stop, a failure or a restart resumes after
+//! the last stored group instead of downloading its bodies again.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -438,10 +442,12 @@ fn sync_folder<T: Transport>(
             "{name} reports more mail than one check can index; the next check continues"
         )));
     }
-    let new_uids = scan.uids;
+    let found = scan.uids;
+    let scanned_to = scan.scanned_to;
+    let highest_found = found.last().copied().unwrap_or(0);
     debug!(
         folder = %name,
-        new = new_uids.len(),
+        new = found.len(),
         last_uid = previous.last_uid,
         uidvalidity_changed = changed,
         "syncing an email backup folder"
@@ -453,16 +459,24 @@ fn sync_folder<T: Transport>(
     // changed UIDVALIDITY resets it, and a crash before the first sync's mark
     // leaves it there, so both resume the re-match instead of fetching bodies
     // that are already stored.
-    let highest_found = new_uids.iter().copied().max().unwrap_or(0);
-    let mut rematched: HashSet<u32> = HashSet::new();
+    let saved = if changed { 0 } else { previous.last_uid };
+    let mut progress = FolderProgress::new(folder_id, found, saved);
     if (changed || previous.last_uid == 0) && previous.held > 0 {
-        rematched = rebase_by_message_id(store, client, name, &new_uids)?;
+        let rematched = rebase_by_message_id(store, client, name, &progress.found)?;
+        progress.mark_many(rematched);
     }
-    let new_uids: Vec<u32> = new_uids
-        .into_iter()
-        .filter(|uid| !rematched.contains(uid))
-        .collect();
-    fetch_and_store(store, client, ctx, folder_id, &new_uids, result)?;
+    // A found UID already in the file needs no body. That is the re-match
+    // above, and also a message a previous run stored before it was stopped
+    // with the mark still below it. Flags and left marks are refreshed for
+    // every held UID after the fetch.
+    let held = held_uids(store, name)?;
+    progress.mark_existing(&held);
+    progress.save_progress(store)?;
+    let new_uids: Vec<u32> = progress.unhandled().collect();
+    fetch_and_store(store, client, ctx, &mut progress, &new_uids, result)?;
+    // Every found UID is handled; the search also covered the empty tail up to
+    // `scanned_to` (a cut-short pass keeps that end for the next check).
+    store.set_last_uid(folder_id, highest_found.max(scanned_to))?;
 
     // A flag fetch also answers which of the held messages the server still
     // has: a UID it no longer knows gets no FETCH line. That is the list
@@ -472,19 +486,92 @@ fn sync_folder<T: Transport>(
     let present = refresh_flags(store, client, ctx, folder_id, &checked)?;
     let left = store.mark_left(folder_id, &present, unix_now())?;
     result.left += left.marked as i64;
-
-    // Never move `last_uid` backwards: a server that lost its newest messages
-    // must not make the next run download the whole folder again. The pass's
-    // own end is kept as well, so a search cut short by [`SEARCH_PER_RUN`]
-    // resumes above what it did examine instead of searching it again. The
-    // highest UID that was present is used too, not just the ones fetched:
-    // after a re-match every message may have been skipped here.
-    let floor = if changed { 0 } else { previous.last_uid };
-    let next_uid = highest_found.max(scan.scanned_to).max(floor);
-    if next_uid > 0 {
-        store.set_last_uid(folder_id, next_uid)?;
-    }
     Ok(())
+}
+
+/// How far one check has handled a folder's found UIDs.
+///
+/// Messages go into the file together with this mark, so a stopped or failed
+/// run resumes after the last stored group. The server can answer UIDs in any
+/// order, so the mark stops at the first found UID not handled yet rather than
+/// jumping to the highest UID of the group just written.
+struct FolderProgress {
+    folder_id: i64,
+    /// Every UID the search found, ascending and unique.
+    found: Vec<u32>,
+    handled: HashSet<u32>,
+    /// The mark already in the file; unchanged saves skip the write check.
+    saved: u32,
+}
+
+impl FolderProgress {
+    fn new(folder_id: i64, found: Vec<u32>, saved: u32) -> Self {
+        Self {
+            folder_id,
+            found,
+            handled: HashSet::new(),
+            saved,
+        }
+    }
+
+    fn mark_many(&mut self, uids: impl IntoIterator<Item = u32>) {
+        self.handled.extend(uids);
+    }
+
+    /// Mark every found UID the file already holds as handled. Those rows need
+    /// no body download; the flag refresh later in the check sees them all.
+    fn mark_existing(&mut self, held: &[u32]) {
+        let existing: Vec<u32> = self
+            .found
+            .iter()
+            .copied()
+            .filter(|uid| held.binary_search(uid).is_ok())
+            .collect();
+        self.handled.extend(existing);
+    }
+
+    fn unhandled(&self) -> impl Iterator<Item = u32> + '_ {
+        self.found
+            .iter()
+            .copied()
+            .filter(|uid| !self.handled.contains(uid))
+    }
+
+    /// Highest found UID where every found UID up to it is handled.
+    fn safe_uid(&self) -> u32 {
+        let mut safe = 0;
+        for uid in &self.found {
+            if !self.handled.contains(uid) {
+                break;
+            }
+            safe = *uid;
+        }
+        safe
+    }
+
+    fn save_progress(&mut self, store: &mut Store) -> Result<(), MailbakError> {
+        let safe = self.safe_uid();
+        if safe > self.saved {
+            store.set_last_uid(self.folder_id, safe)?;
+            self.saved = safe;
+        }
+        Ok(())
+    }
+
+    /// Insert the group's messages and skipped records and move the mark in
+    /// one transaction, never past a UID that is still unhandled.
+    fn commit_batch(
+        &mut self,
+        store: &mut Store,
+        messages: &[NewMessage],
+        skipped: &[(u32, u64)],
+        at: i64,
+    ) -> Result<Vec<Option<i64>>, MailbakError> {
+        let safe = self.safe_uid();
+        let ids = store.save_sync_batch(self.folder_id, messages, skipped, safe, at)?;
+        self.saved = self.saved.max(safe);
+        Ok(ids)
+    }
 }
 
 /// The UIDs the file holds for one folder, in a stable order.
@@ -658,14 +745,20 @@ fn rebase_by_message_id<T: Transport>(
 }
 
 /// Fetch the bodies of `uids` in batches and store them.
+///
+/// Each group is written with its progress mark in one transaction, so a stop
+/// or failure between groups leaves the file resumable. `progress` covers
+/// every UID the folder's search found, including ones handled before the
+/// fetch (re-matched or already stored).
 fn fetch_and_store<T: Transport>(
     store: &mut Store,
     client: &mut Client<T>,
     ctx: &SyncContext,
-    folder_id: i64,
+    progress: &mut FolderProgress,
     uids: &[u32],
     result: &mut SyncResult,
 ) -> Result<(), MailbakError> {
+    let folder_id = progress.folder_id;
     for batch in uids.chunks(BATCH) {
         if ctx.cancelled() {
             return Err(MailbakError::Cancelled);
@@ -678,10 +771,8 @@ fn fetch_and_store<T: Transport>(
                 // missing and move past it, so the next run cannot ask for the
                 // same bytes again.
                 let skipped: Vec<(u32, u64)> = batch.iter().map(|uid| (*uid, 0)).collect();
-                store.record_skipped(folder_id, &skipped, unix_now())?;
-                if let Some(last) = batch.iter().copied().max() {
-                    store.set_last_uid(folder_id, last)?;
-                }
+                progress.mark_many(batch.iter().copied());
+                let _ = progress.commit_batch(store, &[], &skipped, unix_now())?;
                 return Err(MailbakError::ReplyTooLarge);
             }
             Err(err) => return Err(err),
@@ -689,7 +780,16 @@ fn fetch_and_store<T: Transport>(
         // A UID the server did not answer is not fetched; it is missing from
         // the backup and the count below records it.
         let known: HashSet<u32> = sizes.iter().map(|(uid, _)| *uid).collect();
-        result.skipped += batch.iter().filter(|uid| !known.contains(uid)).count();
+        let missing: Vec<u32> = batch
+            .iter()
+            .copied()
+            .filter(|uid| !known.contains(uid))
+            .collect();
+        result.skipped += missing.len();
+        if !missing.is_empty() {
+            progress.mark_many(missing);
+            progress.save_progress(store)?;
+        }
         for group in byte_batches(&sizes, FETCH_BYTES) {
             if ctx.cancelled() {
                 return Err(MailbakError::Cancelled);
@@ -703,10 +803,8 @@ fn fetch_and_store<T: Transport>(
                         .filter(|(uid, _)| group.contains(uid))
                         .copied()
                         .collect();
-                    store.record_skipped(folder_id, &skipped, unix_now())?;
-                    if let Some(last) = group.iter().copied().max() {
-                        store.set_last_uid(folder_id, last)?;
-                    }
+                    progress.mark_many(group.iter().copied());
+                    let _ = progress.commit_batch(store, &[], &skipped, unix_now())?;
                     return Err(MailbakError::ReplyTooLarge);
                 }
                 Err(err) => return Err(err),
@@ -714,9 +812,9 @@ fn fetch_and_store<T: Transport>(
             // Sync moves past these UIDs, so write them down: the file is the
             // only place that can say these messages are missing from the
             // backup.
-            if !report.too_large.is_empty() {
-                store.record_skipped(folder_id, &report.too_large, unix_now())?;
-                result.too_large += report.too_large.len();
+            let too_large = report.too_large;
+            if !too_large.is_empty() {
+                result.too_large += too_large.len();
             }
             let fetches = report.fetched;
             let returned: HashSet<u32> = fetches.iter().map(|fetch| fetch.uid).collect();
@@ -734,7 +832,8 @@ fn fetch_and_store<T: Transport>(
                 }
                 messages.push(message);
             }
-            let ids = store.insert_messages(&messages)?;
+            progress.mark_many(group.iter().copied());
+            let ids = progress.commit_batch(store, &messages, &too_large, unix_now())?;
             let inserted = ids.iter().filter(|id| id.is_some()).count();
             // `None` means the message is tombstoned: the person deleted it
             // from this backup, so it must not come back.
@@ -1613,6 +1712,179 @@ mod tests {
         let store = Store::open_readonly(&path).unwrap();
         assert_eq!(store.counts().unwrap().messages, 1);
         assert_eq!(store.folder("INBOX").unwrap().unwrap().last_uid, 2);
+    }
+
+    #[test]
+    fn a_stopped_sync_resumes_after_the_last_saved_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = prepare_file(dir.path(), &["INBOX"]);
+        save_credential(dir.path());
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_for_server = cancel.clone();
+        let server = FakeServer::start(move |socket| {
+            reply(socket, "* OK ready\r\n");
+            assert_eq!(read_command(socket), format!("a1 LOGIN {OWNER} secret"));
+            reply(socket, "a1 OK LOGIN completed\r\n");
+            assert_eq!(read_command(socket), "a2 LIST \"\" \"*\"");
+            reply(
+                socket,
+                "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\na2 OK LIST completed\r\n",
+            );
+            assert_eq!(read_command(socket), "a3 EXAMINE \"INBOX\"");
+            reply(
+                socket,
+                "* 2 EXISTS\r\n\
+                 * OK [UIDVALIDITY 1] UIDs valid\r\n\
+                 * OK [UIDNEXT 3] Predicted next UID\r\n\
+                 a3 OK EXAMINE completed\r\n",
+            );
+            assert_eq!(read_command(socket), "a4 UID SEARCH UID 1:2");
+            reply(socket, "* SEARCH 1 2\r\na4 OK SEARCH completed\r\n");
+            assert_eq!(read_command(socket), "a5 UID FETCH 1:2 (UID RFC822.SIZE)");
+            send_size(socket, 1, 1, 70_000_000);
+            send_size(socket, 2, 2, 70_000_000);
+            reply(socket, "a5 OK FETCH completed\r\n");
+            assert_eq!(
+                read_command(socket),
+                "a6 UID FETCH 1 (UID RFC822.SIZE BODY.PEEK[])"
+            );
+            send_body(socket, 1, 1, KITCHEN);
+            // Stop before the confirmed group loops to the next one.
+            cancel_for_server.store(true, Ordering::Relaxed);
+            reply(socket, "a6 OK FETCH completed\r\n");
+            assert_eq!(read_command(socket), "a7 LOGOUT");
+            reply(socket, "* BYE\r\na7 OK LOGOUT completed\r\n");
+        });
+
+        let ctx = SyncContext::new(dir.path(), "d1", "Fastmail.lunamailbak", cancel.clone());
+        let err = sync_file_with(&ctx, &path, |_, _, _| open_scripted(&server)).unwrap_err();
+        assert_eq!(err, MailbakError::Cancelled);
+        drop(server);
+
+        let store = Store::open_readonly(&path).unwrap();
+        assert_eq!(store.counts().unwrap().messages, 1);
+        assert_eq!(
+            store.folder("INBOX").unwrap().unwrap().last_uid,
+            1,
+            "the stopped run saved the group it stored"
+        );
+        drop(store);
+
+        let server = FakeServer::start(|socket| {
+            reply(socket, "* OK ready\r\n");
+            assert_eq!(read_command(socket), format!("a1 LOGIN {OWNER} secret"));
+            reply(socket, "a1 OK LOGIN completed\r\n");
+            assert_eq!(read_command(socket), "a2 LIST \"\" \"*\"");
+            reply(
+                socket,
+                "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\na2 OK LIST completed\r\n",
+            );
+            assert_eq!(read_command(socket), "a3 EXAMINE \"INBOX\"");
+            reply(
+                socket,
+                "* 2 EXISTS\r\n\
+                 * OK [UIDVALIDITY 1] UIDs valid\r\n\
+                 * OK [UIDNEXT 3] Predicted next UID\r\n\
+                 a3 OK EXAMINE completed\r\n",
+            );
+            assert_eq!(read_command(socket), "a4 UID SEARCH UID 2:2");
+            reply(socket, "* SEARCH 2\r\na4 OK SEARCH completed\r\n");
+            assert_eq!(read_command(socket), "a5 UID FETCH 2 (UID RFC822.SIZE)");
+            send_size(socket, 1, 2, INVOICE.len());
+            reply(socket, "a5 OK FETCH completed\r\n");
+            assert_eq!(
+                read_command(socket),
+                "a6 UID FETCH 2 (UID RFC822.SIZE BODY.PEEK[])"
+            );
+            send_body(socket, 1, 2, INVOICE);
+            reply(socket, "a6 OK FETCH completed\r\n");
+            assert_eq!(read_command(socket), "a7 UID FETCH 1:2 (UID FLAGS)");
+            reply(
+                socket,
+                "* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n\
+                 * 2 FETCH (UID 2 FLAGS ())\r\n\
+                 a7 OK FETCH completed\r\n",
+            );
+            assert_eq!(read_command(socket), "a8 LOGOUT");
+            reply(socket, "* BYE\r\na8 OK LOGOUT completed\r\n");
+        });
+
+        let result = sync_file_with(&context(dir.path()), &path, |_, _, _| {
+            open_scripted(&server)
+        })
+        .unwrap();
+        assert_eq!(result.fetched, 1, "only the unsaved group is downloaded");
+        assert_eq!(result.skipped, 0);
+        drop(server);
+
+        let store = Store::open_readonly(&path).unwrap();
+        assert_eq!(store.counts().unwrap().messages, 2);
+        assert_eq!(store.folder("INBOX").unwrap().unwrap().last_uid, 2);
+        assert!(store.problem().unwrap().is_none());
+    }
+
+    #[test]
+    fn an_out_of_order_group_does_not_move_the_mark_past_unfetched_mail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = prepare_file(dir.path(), &["INBOX"]);
+        save_credential(dir.path());
+
+        let server = FakeServer::start(|socket| {
+            reply(socket, "* OK ready\r\n");
+            assert_eq!(read_command(socket), format!("a1 LOGIN {OWNER} secret"));
+            reply(socket, "a1 OK LOGIN completed\r\n");
+            assert_eq!(read_command(socket), "a2 LIST \"\" \"*\"");
+            reply(
+                socket,
+                "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\na2 OK LIST completed\r\n",
+            );
+            assert_eq!(read_command(socket), "a3 EXAMINE \"INBOX\"");
+            reply(
+                socket,
+                "* 2 EXISTS\r\n\
+                 * OK [UIDVALIDITY 1] UIDs valid\r\n\
+                 * OK [UIDNEXT 3] Predicted next UID\r\n\
+                 a3 OK EXAMINE completed\r\n",
+            );
+            assert_eq!(read_command(socket), "a4 UID SEARCH UID 1:2");
+            reply(socket, "* SEARCH 1 2\r\na4 OK SEARCH completed\r\n");
+            assert_eq!(read_command(socket), "a5 UID FETCH 1:2 (UID RFC822.SIZE)");
+            // Answer the sizes in reverse order, so UID 2's group is fetched
+            // and stored before UID 1's.
+            send_size(socket, 1, 2, 70_000_000);
+            send_size(socket, 2, 1, 70_000_000);
+            reply(socket, "a5 OK FETCH completed\r\n");
+            assert_eq!(
+                read_command(socket),
+                "a6 UID FETCH 2 (UID RFC822.SIZE BODY.PEEK[])"
+            );
+            send_body(socket, 1, 2, INVOICE);
+            reply(socket, "a6 OK FETCH completed\r\n");
+            assert_eq!(
+                read_command(socket),
+                "a7 UID FETCH 1 (UID RFC822.SIZE BODY.PEEK[])"
+            );
+            reply(socket, "a7 NO [UNAVAILABLE] try later\r\n");
+            assert_eq!(read_command(socket), "a8 LOGOUT");
+            reply(socket, "* BYE\r\na8 OK LOGOUT completed\r\n");
+        });
+
+        let err = sync_file_with(&context(dir.path()), &path, |_, _, _| {
+            open_scripted(&server)
+        })
+        .unwrap_err();
+        assert!(matches!(err, MailbakError::Internal(_)));
+        drop(server);
+
+        let store = Store::open_readonly(&path).unwrap();
+        assert_eq!(store.counts().unwrap().messages, 1);
+        assert_eq!(
+            store.folder("INBOX").unwrap().unwrap().last_uid,
+            0,
+            "UID 2 is stored, but UID 1 is still unfetched"
+        );
+        assert_eq!(store.folder_uids("INBOX").unwrap(), vec![2]);
     }
 
     #[test]

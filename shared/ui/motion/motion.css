@@ -212,16 +212,12 @@
       scale var(--m3-duration-switch) var(--m3-spring-spatial-fast);
   }
 
-  /* A segmented control's pressed segment swells while the hand is on it,
-     and the pill behind the selection swells with it; the fast spatial
-     spring settles both back when the tap lands. */
+  /* A segmented control's pill swells while the hand is on the control; the
+     fast spatial spring settles it back when the tap lands. The labels stay
+     still, so the text never moves under the pointer; their colours fade over
+     the pill's travel. */
   .m-segment-item {
-    transition: scale var(--m3-duration-press) var(--m3-spring-spatial-fast),
-      color var(--m3-duration-switch) var(--m3-spring-effects-fast);
-  }
-  .m-segment-item:active,
-  .m-segment:has(.m-segment-item:active) .m-segment-item[aria-checked="true"] {
-    scale: 1.06;
+    transition: color var(--m3-duration-switch) var(--m3-spring-effects-fast);
   }
   .m-segment:has(.m-segment-item:active) .m-indicator,
   .m-segment:has(.m-segment-item:active) .m-indicator-fit {
@@ -754,6 +750,69 @@
       visibility 0s linear var(--m3-duration-spatial-fast);
   }
 
+  /* ---------------------------------------------------------------------
+     Verified favorite
+     Layout shell: FavoriteHeart drives its jump, continuous hang and return
+     with requestAnimationFrame from the M3E spring model in
+     favoriteFlight.js (four-point spline, velocity squash-and-stretch,
+     landing rebound and the slow-motion hang live there). Unfavoriting never
+     flies: the filled heart layer fades on the effects spring in place.
+     data-jump records none | out | back for the component and its tests.
+     When a slow request calls the heart home, the spinner beside it enters
+     in the button's gap on M3E spatial fast and effects fast; the heart slot
+     keeps its size so the flight origin never moves.
+     --------------------------------------------------------------------- */
+  .m-favorite {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: var(--m-favorite-size, 18px);
+    height: var(--m-favorite-size, 18px);
+  }
+
+  .m-favorite-shape {
+    display: block;
+  }
+
+  .m-favorite-flight {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: var(--m-favorite-size, 18px);
+    height: var(--m-favorite-size, 18px);
+    transform-origin: 50% 55%;
+  }
+
+  /* The outline heart sits underneath; the filled heart fades on the
+     effects spring when a favorite is removed or restored. */
+  .m-favorite-fill {
+    position: absolute;
+    inset: 0;
+    opacity: 1;
+    transition: opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default);
+  }
+  .m-favorite[data-filled="false"] .m-favorite-fill {
+    opacity: 0;
+  }
+
+  .m-favorite-spinner {
+    opacity: 1;
+    scale: 1;
+    transition: opacity var(--m3-duration-effects-fast) var(--m3-spring-effects-fast),
+      scale var(--m3-duration-spatial-fast) var(--m3-spring-spatial-fast);
+  }
+  @starting-style {
+    .m-favorite-spinner {
+      opacity: 0;
+      scale: 0.6;
+    }
+  }
+
 }
 
 @keyframes m3-page-enter {
@@ -1026,7 +1085,9 @@
   .m-thumb-ring,
   .m-progress-fill,
   .m-tick,
-  .m-check {
+  .m-check,
+  .m-favorite-spinner,
+  .m-favorite-fill {
     transition-duration: 1ms !important;
     transition-delay: 0ms !important;
   }
@@ -1118,7 +1179,9 @@ html[data-motion="off"] .m-loading-bar,
 html[data-motion="off"] .m-thumb-ring,
 html[data-motion="off"] .m-progress-fill,
 html[data-motion="off"] .m-tick,
-html[data-motion="off"] .m-check {
+html[data-motion="off"] .m-check,
+html[data-motion="off"] .m-favorite-spinner,
+html[data-motion="off"] .m-favorite-fill {
   transition-duration: 1ms !important;
   transition-delay: 0ms !important;
 }

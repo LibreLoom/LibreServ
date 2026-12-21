@@ -77,6 +77,17 @@ describe("Button loading", () => {
     expect(button.querySelector('[data-slot="spinner"]')).toBeNull();
   });
 
+  it("keeps a caller's aria-busy when not using the button spinner", () => {
+    render(
+      <Button variant="ghost" size="sm" aria-label="Favorite" aria-busy>
+        <svg aria-hidden="true" />
+      </Button>,
+    );
+    const button = screen.getByRole("button", { name: "Favorite" });
+    expect(button).toHaveAttribute("aria-busy", "true");
+    expect(button.querySelector('[data-slot="spinner"]')).toBeNull();
+  });
+
   it("icon buttons mount the spinner on first load, raise it, and park it below the clip after", () => {
     const { rerender } = render(
       <Button size="icon" variant="ghost" surface="secondary" aria-label="Save">

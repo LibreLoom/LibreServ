@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import PhotoThumb from "./PhotoThumb.jsx";
 import PhotoTimeline, { groupByDay } from "./PhotoTimeline.jsx";
+import { photoSelectionKey } from "../../hooks/useMultiSelect.js";
 import { resetSelectMode, setSelectMode } from "./selectModeStore.js";
 
 describe("PhotoThumb animation", () => {
@@ -132,6 +133,18 @@ describe("PhotoTimeline thumbnails", () => {
     );
     expect(screen.getByRole("button", { name: /Select day/i })).toBeInTheDocument();
     expect(header?.className).toContain("min-h-12");
+    rerender(
+      <PhotoTimeline
+        photos={photos}
+        selectMode
+        onSelectDay={vi.fn()}
+        selectedKeys={new Set([photoSelectionKey(photos[0])])}
+      />,
+    );
+    const selectedBtn = screen.getByRole("button", { name: /Day selected/i });
+    expect(selectedBtn.className).toContain("border-2");
+    expect(selectedBtn.className).toContain("hover:border-secondary");
+    expect(selectedBtn.className).toContain("hover:not-focus-visible:ring-0");
   });
 
   it("keeps Select day available while the day is collapsed", () => {

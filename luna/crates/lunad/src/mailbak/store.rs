@@ -581,6 +581,13 @@ impl Store {
         Ok(())
     }
 
+    /// Delete one `meta` value, when it is there.
+    pub fn remove_meta(&mut self, key: &str) -> Result<(), MailbakError> {
+        self.conn
+            .execute("DELETE FROM meta WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
     /// Write several `meta` values in one transaction, for setup and for a
     /// credential replacement that must land whole.
     pub fn set_meta_many(&mut self, values: &[(&str, String)]) -> Result<(), MailbakError> {
@@ -861,10 +868,13 @@ impl Store {
         Ok(true)
     }
 
+    /// Move a folder's sync mark forward. The mark never moves backwards: a
+    /// server that lost its newest messages must not trigger a fresh download,
+    /// and an out-of-order answer cannot walk it back over stored mail.
     pub fn set_last_uid(&mut self, folder_id: i64, uid: u32) -> Result<(), MailbakError> {
         self.conn.execute(
-            "UPDATE folders SET last_uid = ?2 WHERE id = ?1",
-            params![folder_id, uid],
+            "UPDATE folders SET last_uid = ?2 WHERE id = ?1 AND last_uid < ?2",
+            params![folder_id, i64::from(uid)],
         )?;
         Ok(())
     }
@@ -908,6 +918,34 @@ impl Store {
             }
             tx.commit()?;
         }
+        Ok(ids)
+    }
+
+    /// Store one fetched group's messages, its skipped-large records and the
+    /// folder's new sync mark in one transaction.
+    ///
+    /// Sync commits progress only together with the mail it covers, so Stop, a
+    /// failure or a power cut resumes after the last stored group instead of
+    /// downloading that group's bodies again.
+    pub fn save_sync_batch(
+        &mut self,
+        folder_id: i64,
+        messages: &[NewMessage],
+        skipped: &[(u32, u64)],
+        last_uid: u32,
+        noticed_at: i64,
+    ) -> Result<Vec<Option<i64>>, MailbakError> {
+        let tx = self.conn.transaction()?;
+        let mut ids = Vec::with_capacity(messages.len());
+        for message in messages {
+            ids.push(insert_one(&tx, message)?);
+        }
+        record_skipped_rows(&tx, folder_id, skipped, noticed_at)?;
+        tx.execute(
+            "UPDATE folders SET last_uid = ?2 WHERE id = ?1 AND last_uid < ?2",
+            params![folder_id, i64::from(last_uid)],
+        )?;
+        tx.commit()?;
         Ok(ids)
     }
 
@@ -1230,14 +1268,7 @@ impl Store {
         at: i64,
     ) -> Result<(), MailbakError> {
         let tx = self.conn.transaction()?;
-        for (uid, size) in items {
-            tx.execute(
-                "INSERT INTO skipped_large (folder_id, uid, size, noticed_at)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(folder_id, uid) DO UPDATE SET size = excluded.size",
-                params![folder_id, i64::from(*uid), *size as i64, at],
-            )?;
-        }
+        record_skipped_rows(&tx, folder_id, items, at)?;
         tx.commit()?;
         Ok(())
     }
@@ -2356,6 +2387,23 @@ fn participants(rows: &[ConversationRow], owner: &str) -> Vec<Person> {
         }
     }
     people
+}
+
+fn record_skipped_rows(
+    conn: &Connection,
+    folder_id: i64,
+    items: &[(u32, u64)],
+    at: i64,
+) -> Result<(), MailbakError> {
+    for (uid, size) in items {
+        conn.execute(
+            "INSERT INTO skipped_large (folder_id, uid, size, noticed_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(folder_id, uid) DO UPDATE SET size = excluded.size",
+            params![folder_id, i64::from(*uid), *size as i64, at],
+        )?;
+    }
+    Ok(())
 }
 
 fn insert_one(conn: &Connection, message: &NewMessage) -> Result<Option<i64>, MailbakError> {
@@ -3646,6 +3694,35 @@ mod tests {
             .record_skipped(inbox, &[(7, 70_000_001), (8, 80_000_000)], 200)
             .unwrap();
         assert_eq!(store.counts().unwrap().skipped, 2);
+    }
+
+    #[test]
+    fn a_sync_batch_saves_mail_skips_and_mark_together_without_moving_back() {
+        let mut store = seeded_store();
+        let inbox = add_folder(&mut store, "Inbox", "inbox", 1);
+        let first = message(
+            inbox,
+            1,
+            "t1",
+            "Hello",
+            "Alice",
+            "alice@example",
+            day(2026, 100),
+        );
+        let ids = store
+            .save_sync_batch(inbox, &[first], &[(2, 70_000_000)], 5, 100)
+            .unwrap();
+        assert_eq!(ids.iter().filter(|id| id.is_some()).count(), 1);
+        assert_eq!(store.counts().unwrap().messages, 1);
+        assert_eq!(store.counts().unwrap().skipped, 1);
+        assert_eq!(store.folder("Inbox").unwrap().unwrap().last_uid, 5);
+
+        store.save_sync_batch(inbox, &[], &[], 3, 200).unwrap();
+        assert_eq!(
+            store.folder("Inbox").unwrap().unwrap().last_uid,
+            5,
+            "a later group with an earlier mark must not move it backwards"
+        );
     }
 
     #[test]

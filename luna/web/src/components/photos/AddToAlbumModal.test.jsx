@@ -200,19 +200,40 @@ describe("AddToAlbumModal", () => {
     ]);
   });
 
-  it("shows empty-album copy and keeps Apply disabled when there are no albums", () => {
+  it("offers New album instead of Apply when there are no albums", () => {
+    const onCreateAlbum = vi.fn();
     render(
       <AddToAlbumModal
         open
         albums={[]}
         photos={PHOTOS}
         onApply={vi.fn()}
+        onCreateAlbum={onCreateAlbum}
         onClose={vi.fn()}
       />,
     );
 
-    expect(screen.getByText(/Create an album first/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^Apply$/i })).toBeDisabled();
+    expect(screen.getByText(/No albums yet\. Create one to add this photo\./i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Apply$/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^New album$/i }));
+    expect(onCreateAlbum).toHaveBeenCalledWith(PHOTOS, expect.any(Function));
+  });
+
+  it("uses plural copy for multiple photos and Close when no create handler is passed", () => {
+    render(
+      <AddToAlbumModal
+        open
+        albums={[]}
+        photos={[...PHOTOS, { drive_id: "d1", path: "two.jpg" }]}
+        onApply={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/No albums yet\. Create one to add these photos\./i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Apply$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^New album$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Close$/i })).toBeInTheDocument();
   });
 
   it("shows loading state on Apply while applying", () => {

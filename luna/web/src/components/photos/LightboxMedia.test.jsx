@@ -232,8 +232,19 @@ describe("LightboxMedia thumbnail skeleton", () => {
 });
 
 describe("LightboxMedia loading ring", () => {
+  // jsdom has no layout, so the thumbnail never reports a box to measure.
+  function stubThumbGeometry(width = 240, height = 180) {
+    const ow = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(width);
+    const oh = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(height);
+    return () => {
+      ow.mockRestore();
+      oh.mockRestore();
+    };
+  }
+
   it("waits a second on the thumbnail before showing one ring", () => {
     vi.useFakeTimers();
+    const restoreGeometry = stubThumbGeometry();
     try {
       const { container } = renderMedia({ timed: true });
       const queryRing = () => container.querySelector('[data-slot="lightbox-thumb-ring"]');
@@ -251,9 +262,10 @@ describe("LightboxMedia loading ring", () => {
       expect(ring).toBeTruthy();
       expect(container.querySelectorAll('[data-slot="lightbox-thumb-ring"]')).toHaveLength(1);
       expect(ring).toHaveAttribute("data-state", "open");
-      expect(ring.className).toContain("m-thumb-ring");
+      expect(ring).toHaveClass("m-thumb-ring");
       expect(ring.querySelectorAll(".thumb-ring-arc")).toHaveLength(1);
     } finally {
+      restoreGeometry();
       vi.useRealTimers();
     }
   });
@@ -314,6 +326,7 @@ describe("LightboxMedia loading ring", () => {
     });
     const raf = vi.spyOn(window, "requestAnimationFrame");
     vi.useFakeTimers();
+    const restoreGeometry = stubThumbGeometry();
     try {
       const { container } = renderMedia({ timed: true });
       act(() => {
@@ -322,6 +335,7 @@ describe("LightboxMedia loading ring", () => {
       expect(container.querySelector(".thumb-ring-arc")).toBeTruthy();
       expect(raf).not.toHaveBeenCalled();
     } finally {
+      restoreGeometry();
       raf.mockRestore();
       vi.useRealTimers();
       window.matchMedia = original;

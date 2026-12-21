@@ -8,6 +8,7 @@ import { FileOpsProvider } from "../context/FileOpsContext.jsx";
 import PhotosPage, {
   downloadErrorMessage,
   downloadFailureDescription,
+  patchCachedFavorite,
   PhotosDownloadError,
   photosUrl,
   openDownloadFile,
@@ -27,6 +28,7 @@ const STATUS_OK = { scanning: false, pending: 0, busy: false };
  *   albums?: unknown[],
  *   albumsHold?: Promise<void>,
  *   photosHold?: Promise<void>,
+ *   favoriteHold?: Promise<void>,
  *   photosItems?: unknown[] | null,
  *   role?: string,
  *   drives?: unknown[] | null,
@@ -38,6 +40,7 @@ function stubPhotosFetch({
   albums = [],
   albumsHold,
   photosHold,
+  favoriteHold,
   photosItems,
   role = "admin",
   drives = [
@@ -97,6 +100,7 @@ function stubPhotosFetch({
       });
     }
     if (u.includes("/photos/favorites")) {
+      if (favoriteHold) await favoriteHold;
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -210,6 +214,29 @@ describe("photosUrl", () => {
     expect(url).toContain("to=1700000000");
     expect(url).toContain("limit=80");
     expect(photosUrl({ limit: 1 })).toContain("limit=1");
+  });
+});
+
+describe("patchCachedFavorite", () => {
+  it("patches only the matching photo in cached listing pages", () => {
+    const one = { drive_id: "a", path: "one.jpg", favorited: false };
+    const two = { drive_id: "b", path: "two.jpg", favorited: false };
+    const data = { pages: [{ items: [one, two], next_offset: 2, has_more: false }] };
+
+    const next = patchCachedFavorite(data, one, true);
+    expect(next).not.toBe(data);
+    expect(next.pages[0].items[0]).toEqual({ ...one, favorited: true });
+    expect(next.pages[0].items[1]).toBe(two);
+    expect(data.pages[0].items[0].favorited).toBe(false);
+  });
+
+  it("returns non-listing data and unmatched photos untouched", () => {
+    const status = { scanning: false, pending: 0 };
+    expect(patchCachedFavorite(status, { drive_id: "a", path: "one.jpg" }, true)).toBe(status);
+
+    const data = { pages: [{ items: [{ drive_id: "a", path: "one.jpg", favorited: false }] }] };
+    expect(patchCachedFavorite(data, { drive_id: "a", path: "other.jpg" }, true)).toBe(data);
+    expect(patchCachedFavorite(data, { drive_id: "a", path: "one.jpg" }, false)).toBe(data);
   });
 });
 
@@ -1011,6 +1038,59 @@ describe("PhotosPage", () => {
     );
   });
 
+  it("keeps the lightbox favorite unsettled until the backend confirms it and the list refreshes", async () => {
+    /** @type {() => void} */
+    let releaseFavorite = () => {};
+    const favoriteHold = new Promise((resolve) => {
+      releaseFavorite = () => resolve(undefined);
+    });
+    const items = [
+      {
+        drive_id: "a",
+        path: "one.jpg",
+        name: "one.jpg",
+        taken_at: 1_700_000_000,
+        thumb: "/t1",
+        kind: "image",
+        favorited: false,
+      },
+    ];
+    const fetchMock = stubPhotosFetch({ photosItems: items, favoriteHold });
+    renderPhotos();
+
+    fireEvent.click(await screen.findByLabelText("one.jpg"));
+    const dialog = await screen.findByRole("dialog", { name: "one.jpg" });
+    const button = within(dialog).getByRole("button", { name: "Favorite" });
+    const heart = button.querySelector('[data-slot="favorite-heart"]');
+
+    fireEvent.click(button);
+    expect(heart).toHaveAttribute("data-phase", "saving");
+    expect(heart).toHaveAttribute("data-filled", "true");
+    expect(button).toHaveAttribute("aria-busy", "true");
+    // The optimistic list update flips the heart's label while it is in flight.
+    await waitFor(() => {
+      expect(within(dialog).getByRole("button", { name: "Remove from favorites" })).toBe(button);
+    });
+
+    // A second press while the PUT is held does not send another request.
+    fireEvent.click(button);
+    expect(
+      fetchMock.mock.calls.filter(
+        ([url, init]) => String(url).includes("/photos/favorites") && init?.method === "PUT",
+      ),
+    ).toHaveLength(1);
+    expect(heart).toHaveAttribute("data-phase", "saving");
+
+    items[0].favorited = true;
+    await act(async () => {
+      releaseFavorite();
+    });
+    await waitFor(() => {
+      expect(heart).toHaveAttribute("data-phase", "saved");
+    });
+    expect(button).not.toHaveAttribute("aria-busy");
+  });
+
   it("adds selected photos to Favorites from the selection bar", async () => {
     const fetchMock = stubPhotosFetch();
     renderPhotos({ withToaster: true });
@@ -1354,18 +1434,11 @@ describe("PhotosPage", () => {
     expect(await screen.findByText(/No favorites yet/i)).toBeInTheDocument();
   });
 
-  it("offers Rescan drives when the library is idle and empty", async () => {
-    const fetchMock = vi.fn(async (url, init = {}) => {
+  it("does not offer Rescan drives when the library is idle and empty", async () => {
+    const fetchMock = vi.fn(async (url) => {
       const u = String(url);
-      const method = (init.method || "GET").toUpperCase();
       if (u.endsWith("/drives")) {
         return new Response(JSON.stringify([{ id: "a", label: "Family" }]), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (u.includes("/photos/rescan") && method === "POST") {
-        return new Response(JSON.stringify({ ok: true, queued: 1, busy: true }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
@@ -1388,16 +1461,10 @@ describe("PhotosPage", () => {
     renderPhotos();
     expect(await screen.findByText(/No photos yet/i)).toBeInTheDocument();
     expect(screen.getByText(/Add pictures to a drive/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Rescan drives/i }));
-    await waitFor(() => {
-      expect(
-        fetchMock.mock.calls.some(
-          ([url, init]) =>
-            String(url).includes("/photos/rescan") &&
-            (init?.method || "GET").toUpperCase() === "POST",
-        ),
-      ).toBe(true);
-    });
+    expect(screen.queryByRole("button", { name: /Rescan drives/i })).not.toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).includes("/photos/rescan")),
+    ).toBe(false);
   });
 
   it("refreshes photos queries once when busy ends", async () => {
@@ -1639,6 +1706,105 @@ describe("PhotosPage", () => {
 
     await waitFor(() => {
       expect(screen.queryByRole("heading", { name: "Add to album" })).not.toBeInTheDocument();
+    });
+  });
+
+  it("opens New album seeded with the photo when Add to album has no albums", async () => {
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      const u = String(url);
+      const method = (init.method || "GET").toUpperCase();
+      if (u.includes("/setup")) {
+        return new Response(JSON.stringify({ setup_completed: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (u.endsWith("/drives")) {
+        return new Response(JSON.stringify([{ id: "a", label: "Family" }]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (u.includes("/photos/status")) {
+        return new Response(JSON.stringify(STATUS_OK), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (u.includes("/photos/albums/a/new-alb/items") && method === "POST") {
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (u.includes("/photos/albums") && method === "POST") {
+        return new Response(
+          JSON.stringify({ id: "new-alb", home_drive_id: "a", name: "Trips", item_count: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (u.includes("/photos/albums") && method === "GET") {
+        return new Response("[]", {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (u.includes("/photos?")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                drive_id: "a",
+                path: "one.jpg",
+                name: "one.jpg",
+                taken_at: 1_700_000_000,
+                thumb: "/t1",
+                kind: "image",
+              },
+            ],
+            next_offset: 1,
+            has_more: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderPhotos();
+    fireEvent.click(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(await screen.findByRole("button", { name: /Add to album/i }));
+
+    expect(await screen.findByText(/No albums yet\. Create one to add this photo\./i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Apply$/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^New album$/i }));
+    const heading = await screen.findByRole("heading", { name: "New album" });
+    expect(heading.closest(".fixed")?.className).toContain("z-[90]");
+    expect(screen.getByText(/Adds 1 selected photo/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Album name/i), { target: { value: "Trips" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Create$/i }));
+
+    await waitFor(() => {
+      const createPost = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url).endsWith("/photos/albums")
+          && (init?.method || "GET").toUpperCase() === "POST",
+      );
+      expect(createPost).toBeTruthy();
+      expect(JSON.parse(String(createPost[1].body))).toEqual({ name: "Trips" });
+
+      const itemsPost = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url).includes("/photos/albums/a/new-alb/items")
+          && (init?.method || "GET").toUpperCase() === "POST",
+      );
+      expect(itemsPost).toBeTruthy();
+      expect(JSON.parse(String(itemsPost[1].body))).toEqual({
+        items: [{ drive_id: "a", path: "one.jpg" }],
+      });
     });
   });
 

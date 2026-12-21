@@ -7,7 +7,6 @@ import {
   ChevronRight,
   Download,
   FolderOpen,
-  Heart,
   Image,
   Images,
   Info,
@@ -17,6 +16,8 @@ import {
 } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import FavoriteHeart from "@libreloom/ui/components/ui/FavoriteHeart.jsx";
+import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { ActionTooltipGroup, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import LightboxMedia from "./LightboxMedia.jsx";
 import { fitPhotoSize, fittedPhotoRect, mediaNaturalSize, photoIntrinsicSize } from "./photoFit.js";
@@ -27,6 +28,7 @@ import { lockBodyScroll } from "../../utils/bodyScrollLock.js";
 import { photoSelectionKey } from "../../hooks/useMultiSelect.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import useDialogFocus from "@libreloom/ui/hooks/useDialogFocus.js";
+import { useFavoriteVerification } from "@libreloom/ui/hooks/useFavoriteVerification.js";
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { M3_SPRING, M3_TIME, springStateAt } from "@libreloom/ui/motion/index.js";
@@ -287,7 +289,17 @@ const AXIS_LOCK_PX = 8;
 const RUBBER_BAND_C = 0.55;
 /** Pinch/meta zoom limits, as a multiple of the fitted photo. */
 const MIN_ZOOM = 1;
-const MAX_ZOOM = 5;
+/** Baseline resting max zoom (also used when dimensions are unavailable). */
+const MIN_MAX_ZOOM = 10;
+/** Hard upper bound so huge panoramas stay within compositor limits. */
+const MAX_ZOOM_CEILING = 64;
+/**
+ * Maximum physical screen pixels allowed per image pixel (the screen
+ * equivalent of a minimum effective DPI).
+ */
+const MAX_DEVICE_PX_PER_IMAGE_PX = 8;
+/** Rubber-band scale overshoot allowed past the resting zoom ceiling. */
+const MAX_ZOOM_OVERSHOOT = 0.5;
 /** Double-tap/double-click zoom, as a multiple of the fitted photo. */
 const DOUBLE_TAP_ZOOM = 2.5;
 /** Two taps this close in time and place count as one double-tap. */
@@ -295,6 +307,8 @@ const DOUBLE_TAP_MS = 350;
 const DOUBLE_TAP_DIST_PX = 64;
 /** Diminishing-returns pull (px) when panning or pinching past an edge. */
 const ZOOM_OVERSCROLL_DIM_PX = 80;
+/** Idle pause (ms) before a ctrl+wheel overshoot springs back into range. */
+const WHEEL_SETTLE_MS = 140;
 
 /** Diminishing-returns drag past a bound — soft, not stiff. */
 function rubberBand(dx, dim) {
@@ -320,12 +334,37 @@ function clampZoomAxis(t, scale, pos, size, stage) {
 }
 
 /**
+ * Resting max zoom for a photo as a multiple of its fitted CSS size, scaled
+ * to the image's natural resolution and `devicePixelRatio` so high-resolution
+ * photos can zoom closer while small images keep the baseline floor.
+ * @param {PhotosPhoto | null | undefined} photo
+ * @param {Element | null | undefined} media
+ * @param {MediaBase} base
+ * @returns {number}
+ */
+export function computeMaxZoom(photo, media, base) {
+  const size = photoIntrinsicSize(photo, media);
+  if (!size || !(base.w > 0 && base.h > 0)) return MIN_MAX_ZOOM;
+  const nativeRatio = Math.max(size.width / base.w, size.height / base.h);
+  if (!Number.isFinite(nativeRatio) || nativeRatio <= 0) return MIN_MAX_ZOOM;
+  const dpr =
+    typeof window !== "undefined" && window.devicePixelRatio > 0
+      ? window.devicePixelRatio
+      : 1;
+  const byResolution = (nativeRatio * MAX_DEVICE_PX_PER_IMAGE_PX) / dpr;
+  return Math.max(MIN_MAX_ZOOM, Math.min(MAX_ZOOM_CEILING, byResolution));
+}
+
+/**
  * Soften a pinch scale past the limits — the photo resists, then springs
  * back to the clamped range on release.
  * @param {number} raw requested zoom multiple
+ * @param {number} [maxZoom] resting maximum zoom multiple
  */
-function softScale(raw) {
-  if (raw > MAX_ZOOM) return Math.min(MAX_ZOOM + 0.5, MAX_ZOOM + (raw - MAX_ZOOM) * 0.35);
+function softScale(raw, maxZoom = MIN_MAX_ZOOM) {
+  if (raw > maxZoom) {
+    return Math.min(maxZoom + MAX_ZOOM_OVERSHOOT, maxZoom + (raw - maxZoom) * 0.35);
+  }
   if (raw < MIN_ZOOM) return Math.max(MIN_ZOOM - 0.3, MIN_ZOOM + (raw - MIN_ZOOM) * 0.35);
   return raw;
 }
@@ -339,17 +378,29 @@ function softScale(raw) {
  * Clamp (hard, for a resting zoom) or soften (rubber-banded, mid-gesture) a
  * zoom against the media's fitted bounds. A mid-gesture caller has already
  * softened the scale with `softScale` and its translate is derived from that
- * same value, so it is kept as given; a resting zoom is clamped to the limits.
+ * same value, so it is kept as given; a resting zoom is clamped to the limits
+ * while keeping `anchor` (default: pane center) fixed in place.
  * @param {ZoomState} z
  * @param {MediaBase} base media rect inside the unzoomed pane
  * @param {{ w: number, h: number }} pane pane size (px)
  * @param {boolean} soft mid-gesture resistance past the bounds
+ * @param {number} [maxZoom] resting maximum zoom multiple
+ * @param {{ x: number, y: number } | null} [anchor] unzoomed pane point to pin when clamping scale
  * @returns {ZoomState}
  */
-function resolveZoom(z, base, pane, soft) {
-  const scale = soft ? z.scale : Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z.scale));
-  let x = clampZoomAxis(z.x, scale, base.x, base.w, pane.w);
-  let y = clampZoomAxis(z.y, scale, base.y, base.h, pane.h);
+function resolveZoom(z, base, pane, soft, maxZoom = MIN_MAX_ZOOM, anchor = null) {
+  const scale = soft ? z.scale : Math.max(MIN_ZOOM, Math.min(maxZoom, z.scale));
+  let rawX = z.x;
+  let rawY = z.y;
+  if (!soft && z.scale > 0 && scale !== z.scale) {
+    const ax = anchor ? anchor.x : pane.w / 2;
+    const ay = anchor ? anchor.y : pane.h / 2;
+    const ratio = scale / z.scale;
+    rawX = ax - ratio * (ax - z.x);
+    rawY = ay - ratio * (ay - z.y);
+  }
+  let x = clampZoomAxis(rawX, scale, base.x, base.w, pane.w);
+  let y = clampZoomAxis(rawY, scale, base.y, base.h, pane.h);
   if (soft) {
     x += rubberBand(z.x - x, ZOOM_OVERSCROLL_DIM_PX);
     y += rubberBand(z.y - y, ZOOM_OVERSCROLL_DIM_PX);
@@ -404,14 +455,13 @@ export function resolveDownloadSrc(photo, opts = {}) {
  *   open?: boolean,
  *   onClose: () => void,
  *   onIndexChange: (index: number) => void,
- *   onFavorite?: (photo: PhotosPhoto) => void,
+ *   onFavorite?: (photo: PhotosPhoto) => Promise<unknown> | void,
  *   onShare?: (photo: PhotosPhoto) => void,
  *   onAlbum?: (photo: PhotosPhoto) => void,
  *   onTrash?: (photo: PhotosPhoto) => void,
  *   onSetCover?: (photo: PhotosPhoto) => void,
  *   slideshow?: boolean,
  *   onSlideshowChange?: (on: boolean) => void,
- *   favoriting?: boolean,
  *   showOpenFolder?: boolean,
  *   originEl?: HTMLElement|null,
  * }} props
@@ -434,7 +484,6 @@ export default function PhotoLightbox({
   onSetCover,
   slideshow = false,
   onSlideshowChange,
-  favoriting,
   showOpenFolder = true,
   originEl = null,
 }) {
@@ -449,6 +498,7 @@ export default function PhotoLightbox({
   const index = Math.max(0, Math.min(resolvedIndex, Math.max(photos.length - 1, 0)));
   const photo = photos[index];
   const [isClosing, setIsClosing] = useState(false);
+  const [favoriteSlow, setFavoriteSlow] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [fromGridKey] = useState(() => (originEl && photo ? photoSelectionKey(photo) : null));
   const [gridFlightActive, setGridFlightActive] = useState(() => Boolean(originEl && photo));
@@ -531,9 +581,15 @@ export default function PhotoLightbox({
   // its top-left; (x, y) is in unzoomed pane px. Navigation resets it.
   const zoomRef = useRef(/** @type {ZoomState} */ ({ scale: 1, x: 0, y: 0 }));
   const zoomSettleRef = useRef(/** @type {any} */ (null));
+  const wheelSettleRef = useRef(/** @type {ReturnType<typeof setTimeout> | null} */ (null));
+  const wheelAnchorRef = useRef(/** @type {{ x: number, y: number } | null} */ (null));
   const lastTapRef = useRef(/** @type {{ t: number, x: number, y: number, handledByTouch?: boolean } | null} */ (null));
 
   const stopZoomSettling = useCallback(() => {
+    if (wheelSettleRef.current != null) {
+      clearTimeout(wheelSettleRef.current);
+      wheelSettleRef.current = null;
+    }
     const s = zoomSettleRef.current;
     if (!s) return;
     zoomSettleRef.current = null;
@@ -665,6 +721,15 @@ export default function PhotoLightbox({
     return { x: 0, y: 0, w, h };
   }, [currentPaneEl, paneSize]);
 
+  /** Resting max zoom for the active photo at its current fitted size. */
+  const maxZoomFor = useCallback(
+    (/** @type {MediaBase} */ base) => {
+      const media = currentPaneEl()?.querySelector('[data-slot="lightbox-media"]');
+      return computeMaxZoom(photoRef.current, media, base);
+    },
+    [currentPaneEl],
+  );
+
   /** Write the zoom straight to the current pane — no React render. */
   const writeZoom = useCallback(
     (/** @type {ZoomState} */ z) => {
@@ -774,6 +839,7 @@ export default function PhotoLightbox({
   const applyZoomAtPoint = useCallback(
     (rawScale, clientX, clientY, animate) => {
       const base = measureMediaBase();
+      const maxZoom = maxZoomFor(base);
       const pane = paneSize();
       const z = zoomRef.current;
       const rect = currentPaneEl()?.getBoundingClientRect();
@@ -782,8 +848,8 @@ export default function PhotoLightbox({
       const mx = clientX - originX;
       const my = clientY - originY;
       const scale = animate
-        ? Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, rawScale))
-        : softScale(rawScale);
+        ? Math.max(MIN_ZOOM, Math.min(maxZoom, rawScale))
+        : softScale(rawScale, maxZoom);
       const anchorX = (mx - z.x) / z.scale;
       const anchorY = (my - z.y) / z.scale;
       const resolved = resolveZoom(
@@ -791,6 +857,7 @@ export default function PhotoLightbox({
         base,
         pane,
         !animate,
+        maxZoom,
       );
       if (animate) settleZoomTo(resolved);
       else {
@@ -799,7 +866,7 @@ export default function PhotoLightbox({
       }
       return resolved;
     },
-    [currentPaneEl, measureMediaBase, paneSize, settleZoomTo, stopZoomSettling, writeZoom],
+    [currentPaneEl, maxZoomFor, measureMediaBase, paneSize, settleZoomTo, stopZoomSettling, writeZoom],
   );
 
   /** Double-tap/double-click: zoom in at the tap, or back out to fit. */
@@ -947,12 +1014,24 @@ export default function PhotoLightbox({
     if (!viewport) return;
     const first = windowRef.current?.first ?? 0;
     const center = first - txPx / slideStep();
+    // A settle spring overshoots its destination, which would otherwise fade
+    // in the photo after it. Keep the label's crossfade between where the
+    // settle started and where it ends, while the offset still follows the
+    // live overshoot for the subtle filename travel.
+    let fadeCenter = center;
+    const settle = settleRef.current;
+    if (settle) {
+      const dest = Math.max(0, Math.min(settle.dest, live.current.photosLength - 1));
+      const start = dest - settle.fromOffset / slideStep();
+      fadeCenter = Math.max(Math.min(start, dest), Math.min(Math.max(start, dest), center));
+    }
     for (const el of Array.from(viewport.children)) {
       if (!(el instanceof HTMLElement)) continue;
       const paneIndex = Number(el.dataset.filenamePane);
       if (!Number.isFinite(paneIndex)) continue;
       const delta = paneIndex - center;
-      const opacity = Math.max(0, 1 - Math.abs(delta));
+      const fadeDelta = paneIndex - fadeCenter;
+      const opacity = Math.max(0, 1 - Math.abs(fadeDelta));
       const offset = Math.max(-1, Math.min(1, delta)) * FILENAME_TRAVEL_PX;
       el.style.opacity = String(Math.round(opacity * 1000) / 1000);
       el.style.transform = `translate3d(${Math.round(offset * 100) / 100}px, 0px, 0px)`;
@@ -1117,6 +1196,15 @@ export default function PhotoLightbox({
   );
 
   const viewing = Boolean(photo);
+  // The heart stays in flight until the parent's onFavorite promise settles:
+  // PhotosPage resolves it only after the favorite endpoint and a list refresh
+  // have both confirmed the stored state.
+  const favoriteAction = useFavoriteVerification({
+    favorited: Boolean(photo?.favorited),
+    identity: photo ? photoSelectionKey(photo) : "",
+    onToggle: onFavorite && photo ? () => onFavorite(photo) : undefined,
+  });
+  const favoriteLabel = favoriteAction.displayFavorited ? "Remove from favorites" : "Favorite";
   const detailsShowing = useRef(infoOpen);
   detailsShowing.current = infoOpen;
   useEffect(() => {
@@ -1159,7 +1247,7 @@ export default function PhotoLightbox({
   useShortcut("f", () => {
     if (isClosingRef.current) return;
     haptic("selection");
-    onFavorite?.(photo);
+    favoriteAction.toggle();
   }, { label: "Favorite or unfavorite", group: "Photos", enabled: viewing && !guest, allowInModal: true });
   useShortcut("i", () => {
     if (isClosingRef.current) return;
@@ -1330,7 +1418,8 @@ export default function PhotoLightbox({
       const z = zoomRef.current;
       if (z.scale !== 1 || z.x !== 0 || z.y !== 0) {
         stopZoomSettling();
-        writeZoom(resolveZoom(z, measureMediaBase(), paneSize(), false));
+        const base = measureMediaBase();
+        writeZoom(resolveZoom(z, base, paneSize(), false, maxZoomFor(base)));
       }
     };
     // With ResizeObserver the first delivery carries this same box after the
@@ -1345,7 +1434,7 @@ export default function PhotoLightbox({
     const ro = new ResizeObserver(resize);
     ro.observe(track);
     return () => ro.disconnect();
-  }, [readTrack, slideStep, viewing, writeTrack, stopZoomSettling, writeZoom, measureMediaBase, paneSize]);
+  }, [readTrack, slideStep, viewing, writeTrack, stopZoomSettling, writeZoom, maxZoomFor, measureMediaBase, paneSize]);
 
   // Wheel and two-finger scrolling pan a zoomed photo. Trackpad pinch
   // zoom is reported as ctrl+wheel (Chrome,
@@ -1369,7 +1458,32 @@ export default function PhotoLightbox({
         const unit = mode === 1 ? 16 : mode === 2 ? window.innerHeight : 1;
         const factor = Math.exp(-e.deltaY * unit * 0.002);
         if (Number.isFinite(factor) && factor > 0) {
-          applyZoomAtPoint(z.scale * factor, e.clientX, e.clientY, false);
+          const wheelBase = measureMediaBase();
+          const maxZoom = maxZoomFor(wheelBase);
+          const rect = currentPaneEl()?.getBoundingClientRect();
+          wheelAnchorRef.current = {
+            x: e.clientX - ((rect?.left || 0) - z.x),
+            y: e.clientY - ((rect?.top || 0) - z.y),
+          };
+          const resolved = applyZoomAtPoint(z.scale * factor, e.clientX, e.clientY, false);
+          // Trackpads emit no end event for ctrl+wheel, so spring back after a
+          // brief pause instead of leaving the photo parked past the limit.
+          if (resolved.scale > maxZoom || resolved.scale < MIN_ZOOM) {
+            wheelSettleRef.current = setTimeout(() => {
+              wheelSettleRef.current = null;
+              const base = measureMediaBase();
+              settleZoomTo(
+                resolveZoom(
+                  zoomRef.current,
+                  base,
+                  paneSize(),
+                  false,
+                  maxZoomFor(base),
+                  wheelAnchorRef.current,
+                ),
+              );
+            }, WHEEL_SETTLE_MS);
+          }
         }
         return;
       }
@@ -1381,11 +1495,12 @@ export default function PhotoLightbox({
       const xUnit = mode === 1 ? 16 : mode === 2 ? pane.w : 1;
       const yUnit = mode === 1 ? 16 : mode === 2 ? pane.h : 1;
       stopZoomSettling();
+      const panBase = measureMediaBase();
       writeZoom(resolveZoom({
         scale: z.scale,
         x: z.x - dx * xUnit,
         y: z.y - dy * yUnit,
-      }, measureMediaBase(), pane, false));
+      }, panBase, pane, false, maxZoomFor(panBase)));
     };
     const onGestureStart = (/** @type {Event} */ e) => {
       e.preventDefault();
@@ -1415,7 +1530,8 @@ export default function PhotoLightbox({
     const onGestureEnd = (/** @type {Event} */ e) => {
       e.preventDefault();
       safariActive = false;
-      settleZoomTo(resolveZoom(zoomRef.current, measureMediaBase(), paneSize(), false));
+      const base = measureMediaBase();
+      settleZoomTo(resolveZoom(zoomRef.current, base, paneSize(), false, maxZoomFor(base)));
     };
     stage.addEventListener("wheel", onWheel, { passive: false });
     stage.addEventListener("gesturestart", onGestureStart);
@@ -1427,7 +1543,7 @@ export default function PhotoLightbox({
       stage.removeEventListener("gesturechange", onGestureChange);
       stage.removeEventListener("gestureend", onGestureEnd);
     };
-  }, [viewing, applyZoomAtPoint, settleZoomTo, measureMediaBase, paneSize, stopZoomSettling, writeZoom]);
+  }, [viewing, applyZoomAtPoint, settleZoomTo, maxZoomFor, measureMediaBase, paneSize, stopZoomSettling, writeZoom, currentPaneEl]);
 
   /**
    * A clean tap (no drag, no pinch) that pairs with the previous tap zooms:
@@ -1471,6 +1587,7 @@ export default function PhotoLightbox({
     const pts = Array.from(g.pointers.values()).slice(0, 2);
     if (pts.length < 2) return;
     g.base = measureMediaBase();
+    g.maxZoom = maxZoomFor(g.base);
     writeTrack(paneX(live.current.layoutIndex));
     const z = zoomRef.current;
     const rect = currentPaneEl()?.getBoundingClientRect();
@@ -1485,12 +1602,14 @@ export default function PhotoLightbox({
       x: (midX - g.pinchOrigin.x - z.x) / z.scale,
       y: (midY - g.pinchOrigin.y - z.y) / z.scale,
     };
+    g.lastAnchor = { x: midX - g.pinchOrigin.x, y: midY - g.pinchOrigin.y };
     lastTapRef.current = null;
   }
 
   /** Spring a finished pinch/pan back inside its bounds (or to rest). */
-  function finishZoomGesture() {
-    settleZoomTo(resolveZoom(zoomRef.current, measureMediaBase(), paneSize(), false));
+  function finishZoomGesture(anchor = null) {
+    const base = measureMediaBase();
+    settleZoomTo(resolveZoom(zoomRef.current, base, paneSize(), false, maxZoomFor(base), anchor));
   }
 
   function onTouchStart(e) {
@@ -1524,6 +1643,7 @@ export default function PhotoLightbox({
         Math.round((windowRef.current?.first ?? 0) - grab / slideStep()),
       ),
     );
+    const initialBase = measureMediaBase();
     gestureRef.current = {
       id: t.identifier,
       x0: t.clientX,
@@ -1546,11 +1666,13 @@ export default function PhotoLightbox({
       lastPX: t.clientX,
       lastPY: t.clientY,
       t0: now,
-      base: measureMediaBase(),
+      base: initialBase,
+      maxZoom: maxZoomFor(initialBase),
       pinchStartScale: zoomRef.current.scale,
       pinchDist: 0,
       pinchOrigin: { x: 0, y: 0 },
       pinchAnchor: { x: 0, y: 0 },
+      lastAnchor: null,
     };
     // Both fingers can land in the same touchstart (a fast two-finger
     // gesture): that is a pinch from the outset, not a swipe on the first
@@ -1572,14 +1694,15 @@ export default function PhotoLightbox({
       if (pts.length < 2) return;
       const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
       if (!dist) return;
-      const scale = softScale(g.pinchStartScale * (dist / g.pinchDist));
+      const scale = softScale(g.pinchStartScale * (dist / g.pinchDist), g.maxZoom);
       const midX = (pts[0].x + pts[1].x) / 2 - g.pinchOrigin.x;
       const midY = (pts[0].y + pts[1].y) / 2 - g.pinchOrigin.y;
+      g.lastAnchor = { x: midX, y: midY };
       writeZoom(resolveZoom({
         scale,
         x: midX - scale * g.pinchAnchor.x,
         y: midY - scale * g.pinchAnchor.y,
-      }, g.base, paneSize(), true));
+      }, g.base, paneSize(), true, g.maxZoom));
       return;
     }
     if (g.mode === "pan") {
@@ -1590,7 +1713,7 @@ export default function PhotoLightbox({
         scale: z.scale,
         x: z.x + (pt.x - g.lastPX),
         y: z.y + (pt.y - g.lastPY),
-      }, g.base, paneSize(), true));
+      }, g.base, paneSize(), true, g.maxZoom));
       g.lastPX = pt.x;
       g.lastPY = pt.y;
       return;
@@ -1666,6 +1789,7 @@ export default function PhotoLightbox({
         g.lastPX = remaining.x;
         g.lastPY = remaining.y;
         g.t0 = performance.now();
+        g.lastAnchor = null;
       }
       return;
     }
@@ -1674,7 +1798,7 @@ export default function PhotoLightbox({
     const touch = changed.find((item) => item.identifier === g.id) || changed[0];
     if (g.mode === "pinch") {
       suppressClickUntil.current = performance.now() + 350;
-      finishZoomGesture();
+      finishZoomGesture(g.lastAnchor);
       return;
     }
     if (g.mode === "pan") {
@@ -1787,12 +1911,13 @@ export default function PhotoLightbox({
         >
           {photos.slice(firstPane, lastPane + 1).map((p, paneI) => {
             const paneIndex = firstPane + paneI;
+            const active = paneIndex === index;
             return (
               <p
                 key={`${paneIndex}:${photoSelectionKey(p)}`}
                 data-filename-pane={paneIndex}
-                aria-hidden={paneIndex !== index || undefined}
-                className="col-start-1 row-start-1 min-w-0 font-mono text-sm truncate"
+                aria-hidden={!active || undefined}
+                className={`col-start-1 row-start-1 min-w-0 font-mono text-sm truncate ${active ? "" : "pointer-events-none select-none"}`}
               >
                 {p.name}
               </p>
@@ -1975,21 +2100,24 @@ export default function PhotoLightbox({
           >
             <ActionTooltipGroup className="flex flex-wrap items-center gap-2 rounded-pill surface-secondary px-2 py-2">
               {!guest && onFavorite && (
-                <Tooltip
-                  content={photo.favorited ? "Remove from favorites" : "Favorite"}
-                  popupClassName="z-[100]"
-                >
+                <Tooltip content={favoriteLabel} popupClassName="z-[100]">
                   <Button
                     variant="ghost"
                     size="sm"
-                    loading={favoriting}
-                    onClick={() => {
-                      haptic("selection");
-                      onFavorite(photo);
-                    }}
-                    aria-label={photo.favorited ? "Remove from favorites" : "Favorite"}
+                    haptic="selection"
+                    onClick={favoriteAction.toggle}
+                    aria-label={favoriteLabel}
+                    aria-busy={favoriteAction.pending || undefined}
                   >
-                    <Heart size={18} fill={photo.favorited ? "currentColor" : "none"} />
+                    <FavoriteHeart
+                      favorited={Boolean(photo.favorited)}
+                      phase={favoriteAction.phase}
+                      size={18}
+                      onSlowChange={setFavoriteSlow}
+                    />
+                    {favoriteSlow ? (
+                      <Spinner size={12} label="Loading" className="m-favorite-spinner" />
+                    ) : null}
                   </Button>
                 </Tooltip>
               )}
@@ -2113,13 +2241,11 @@ PhotoLightbox.propTypes = {
   onSetCover: PropTypes.func,
   slideshow: PropTypes.bool,
   onSlideshowChange: PropTypes.func,
-  favoriting: PropTypes.bool,
   showOpenFolder: PropTypes.bool,
   originEl: PropTypes.shape({ getBoundingClientRect: PropTypes.func }),
 };
 
 PhotoLightbox.defaultProps = {
-  favoriting: false,
   mode: "owner",
   open: true,
   slideshow: false,

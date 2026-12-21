@@ -1,7 +1,7 @@
 /* eslint-disable react-refresh/only-export-components -- albumKey shared with PhotosPage tests */
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { Check, Minus, Search, X } from "lucide-react";
+import { Check, Minus, Plus, Search, X } from "lucide-react";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ModalErrorNotice from "@libreloom/ui/components/common/ModalErrorNotice.jsx";
@@ -38,6 +38,7 @@ export function albumKey(album) {
  *   applying?: boolean,
  *   error?: string | null,
  *   onApply: (changes: Array<{ album: object, add?: object[], remove?: object[] }>, close: () => void) => void,
+ *   onCreateAlbum?: (photos: Array<{ drive_id: string, path: string }>, close: () => void) => void,
  *   onClose: () => void,
  *   overlayClassName?: string,
  * }} props
@@ -50,6 +51,7 @@ export default function AddToAlbumModal({
   applying = false,
   error = null,
   onApply,
+  onCreateAlbum,
   onClose,
   overlayClassName,
 }) {
@@ -175,6 +177,14 @@ export default function AddToAlbumModal({
     return list;
   }, [albums, overrides, membership, photos, photoKeys]);
 
+  const noAlbums = !albumsLoading && albums.length === 0;
+  const emptyCopy =
+    photos.length === 1
+      ? "No albums yet. Create one to add this photo."
+      : photos.length > 1
+        ? "No albums yet. Create one to add these photos."
+        : "No albums yet. Create one to add photos to it.";
+
   return (
     <ModalCard
       open={open}
@@ -196,10 +206,8 @@ export default function AddToAlbumModal({
               <p className="text-sm font-mono">Loading albums…</p>
               <Spinner size="lg" decorative className="text-primary" />
             </div>
-          ) : albums.length === 0 ? (
-            <p className="text-sm text-primary">
-              Create an album first, then add photos to it.
-            </p>
+          ) : noAlbums ? (
+            <p className="text-sm text-primary">{emptyCopy}</p>
           ) : (
             <>
               <div>
@@ -294,30 +302,71 @@ export default function AddToAlbumModal({
           )}
 
           <div className="flex gap-3 justify-end pt-1">
-            <Button
-              variant="primary"
-              surface="secondary"
-              disabled={
-                changes.length === 0 || albumsLoading || albums.length === 0
-              }
-              loading={applying}
-              onClick={() => {
-                if (!changes.length) return;
-                onApply(changes, close);
-              }}
-            >
-              <Check size={ICON_SIZE.sm} aria-hidden="true" />
-              Apply
-            </Button>
-            <Button
-              variant="outline"
-              surface="secondary"
-              onClick={close}
-              disabled={applying}
-            >
-              <X size={ICON_SIZE.sm} aria-hidden="true" />
-              Cancel
-            </Button>
+            {noAlbums ? (
+              onCreateAlbum ? (
+                <>
+                  <Button
+                    variant="primary"
+                    surface="secondary"
+                    onClick={() => onCreateAlbum(photos, close)}
+                  >
+                    <Plus size={ICON_SIZE.sm} aria-hidden="true" />
+                    New album
+                  </Button>
+                  <Button
+                    variant="outline"
+                    surface="secondary"
+                    onClick={close}
+                  >
+                    <X size={ICON_SIZE.sm} aria-hidden="true" />
+                    Cancel
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  variant="outline"
+                  surface="secondary"
+                  onClick={close}
+                >
+                  <X size={ICON_SIZE.sm} aria-hidden="true" />
+                  Close
+                </Button>
+              )
+            ) : albumsLoading ? (
+              <Button
+                variant="outline"
+                surface="secondary"
+                onClick={close}
+              >
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
+                Cancel
+              </Button>
+            ) : (
+              <>
+                <Button
+                  variant="primary"
+                  surface="secondary"
+                  disabled={changes.length === 0}
+                  loading={applying}
+                  onClick={() => {
+                    if (!changes.length) return;
+                    onApply(changes, close);
+                  }}
+                >
+                  <Check size={ICON_SIZE.sm} aria-hidden="true" />
+                  Apply
+                </Button>
+                <Button
+                  variant="outline"
+                  surface="secondary"
+                  onClick={close}
+                  disabled={applying}
+                >
+                  <X size={ICON_SIZE.sm} aria-hidden="true" />
+                  Cancel
+                </Button>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -346,6 +395,7 @@ AddToAlbumModal.propTypes = {
   applying: PropTypes.bool,
   error: PropTypes.string,
   onApply: PropTypes.func.isRequired,
+  onCreateAlbum: PropTypes.func,
   onClose: PropTypes.func.isRequired,
   overlayClassName: PropTypes.string,
 };

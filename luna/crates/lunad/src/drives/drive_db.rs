@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use luna_core::marker::{self, Marker};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 /// The drive's marker/microdb path: first `.luna-<uuid>.sqlite3` at `root`.
 pub fn find_db_file(root: &Path) -> Option<PathBuf> {
@@ -55,6 +55,23 @@ pub fn is_no_marker(err: &anyhow::Error) -> bool {
 pub fn open(root: &Path) -> anyhow::Result<Connection> {
     let path = find_db_file(root).ok_or_else(|| anyhow::Error::new(NoMarker))?;
     open_file(&path)
+}
+
+/// Check that `root` still holds the marker belonging to `expected`.
+/// A different drive mounted at the same path must never be indexed or
+/// pruned as the old one. Opens read-only, so checking a foreign or dead
+/// mount cannot create files or migrate its database.
+pub fn verify_id(root: &Path, expected: &str) -> anyhow::Result<()> {
+    let path = find_db_file(root).ok_or_else(|| anyhow::Error::new(NoMarker))?;
+    let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let id: Option<String> = conn
+        .query_row("SELECT id FROM identity LIMIT 1", [], |r| r.get(0))
+        .optional()?;
+    match id {
+        Some(id) if id == expected => Ok(()),
+        Some(_) => anyhow::bail!("the drive marker belongs to a different drive"),
+        None => anyhow::bail!("the drive marker has no identity"),
+    }
 }
 
 fn open_file(path: &Path) -> anyhow::Result<Connection> {

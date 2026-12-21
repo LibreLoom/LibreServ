@@ -91,16 +91,16 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | --- | --- | --- |
 | Filter chips | Apply / clear | `m-expand` container, `m-late` chips |
 | Detail chrome | Enter a date, place, album or filter | `m-late` |
-| Timeline day | Collapse / expand | `m-expand` |
+| Timeline day | Collapse / expand | `useSpringExpand` measured height |
 | Timeline results | First page arrives | `m-late` on the results wrapper |
 | Photo tile | Press and hold | `m-press-photo`, deeper with hold time, 90% cap |
-| Segmented control (`SegmentedControl.jsx`) | Press a segment | `m-segment` + `m-segment-item` swell the item and pill 6% while held |
+| Segmented control (`SegmentedControl.jsx`) | Press a segment | `m-segment` + `m-indicator` swell the pill 6% while held; labels stay still |
 | Toggle (`Toggle.jsx`) | Press the switch | `m-switch-thumb` grows 18% while held |
 | Thumbnail image | Load | `m-fade` on the image; `m-skeleton` placeholder until it arrives |
 | Lightbox thumbnail | Load | `m-skeleton` placeholder while the carousel pane's thumbnail arrives; `m-fade` on the thumbnail |
 | Selection badge | Select / deselect | `m-check` with `data-checked` |
+| Favorite heart (`FavoriteHeart.jsx`, lightbox actions) | Favorite or unfavorite; backend confirms, rejects, or takes too long | Favoriting: `favoriteFlight.js` rAF loop on M3E spatial springs, springing out through four spline poses with overshoot and squash-and-stretch then hanging in continuous slow float/sway; quick results reverse the spline from the live pose, and after 1000ms it returns home on the same spring with a landing squash and shows the comet `Spinner` beside it until the answer arrives. Unfavoriting: the filled heart layer fades on the effects spring in place, with the same slow-timer spinner; instant motion skips the flight |
 | Toolbar | Search widens, Select appears | `m-flex-resize`, `m-slide` |
-| Rescan label | Status changes | `m-swap-in` / `m-swap-out` |
 | Index status | Background work | `m-late`, busy spinner |
 | Album grid | Sort | `useFlipList`; first load `m-late` |
 | Info panel | Open / close | `m-resize-x`, `m-panel-in` |
@@ -126,7 +126,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Cloud backup states | Connected / loading / empty / list | `m-late` per branch, `useFlipList` rows |
 | Access token ready panel | Created / dismissed | `m-late` |
 | Users private-folder cards | Query resolves | `Card late` |
-| System checks / storage / licenses | Loading to result | `m-skeleton`, `m-late` |
+| System checks / storage / licenses | Loading to result, results already cached on mount | `m-skeleton`, `m-late`, measured height glide (`useAnimatedHeight`) |
 | System updates | Status, action block, error | `m-late` |
 | Preflight steps | Results, issues, actions | `m-late` |
 | Setup card | Step change, loader | `m-axis-x`, `m-fade`; the shared static `Card` sizes with its content in real time |

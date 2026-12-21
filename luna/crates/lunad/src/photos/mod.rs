@@ -14,6 +14,8 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::Serialize;
 
+use crate::files::container;
+
 /// Long-edge cap for generated thumbnails. Sized for ~320px grid cells on
 /// 2x displays — the cells are square crops, so landscape thumbs still
 /// upscale a little on the short edge.
@@ -755,6 +757,7 @@ fn valid_month_day(s: &str) -> bool {
 
 /// Walk one drive and refresh its on-drive photo index + thumbnails.
 pub fn scan_drive(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
+    crate::drives::drive_db::verify_id(root, drive_id)?;
     let thumb_dir = thumbs_dir(root)
         .ok_or_else(|| anyhow::anyhow!("drive is not adopted — no .luna-<uuid> marker"))?;
     prepare_thumbs_dir(root, &thumb_dir)?;
@@ -782,7 +785,7 @@ pub fn scan_drive(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
     let mut conn = open_drive_db(root)?;
     let mut report = ScanReport::default();
     let mut seen = HashSet::new();
-    let mut pending: Vec<PendingUpsert> = Vec::with_capacity(BATCH_UPSERT);
+    let mut complete = true;
     let mut todo: Vec<ScanWork> = Vec::new();
     // Each folder carries its real path: private items sit on disk under
     // `.luna-` names but are indexed under the names people see.
@@ -796,17 +799,27 @@ pub fn scan_drive(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
         }
         let entries = match std::fs::read_dir(&dir) {
             Ok(e) => e,
-            Err(_) => continue,
+            Err(e) if dir == root => {
+                return Err(anyhow::anyhow!("drive is not reachable: {e}"));
+            }
+            Err(_) => {
+                complete = false;
+                continue;
+            }
         };
         let private = crate::private::children_of(root, &dir_rel);
         for entry in entries {
             let entry = match entry {
                 Ok(e) => e,
-                Err(_) => continue,
+                Err(_) => {
+                    complete = false;
+                    continue;
+                }
             };
             // On filesystems with d_type this is already in the directory
             // entry. Only media candidates need a separate stat.
             let Ok(file_type) = entry.file_type() else {
+                complete = false;
                 continue;
             };
             if !file_type.is_dir() && !file_type.is_file() {
@@ -828,6 +841,7 @@ pub fn scan_drive(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
                 continue;
             }
             let Ok(meta) = entry.metadata() else {
+                complete = false;
                 continue;
             };
             if !meta.is_file() {
@@ -877,46 +891,16 @@ pub fn scan_drive(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
     // results. One core stays free for the web UI. A photo with a big enough
     // embedded preview gets that first; `upgrade_thumbs` does the full
     // decode later.
-    let workers = if todo.is_empty() {
-        0
-    } else {
-        scan_workers().min(todo.len())
-    };
-    let todo = std::sync::Mutex::new(todo.into_iter());
-    let (tx, rx) = std::sync::mpsc::sync_channel::<(PendingUpsert, ScanOutcome)>(workers * 4);
-    std::thread::scope(|scope| -> anyhow::Result<()> {
-        for worker in 0..workers {
-            let tx = tx.clone();
-            let todo = &todo;
-            scope.spawn(move || {
-                set_batch_decode_slot(worker);
-                loop {
-                    let work = todo.lock().unwrap().next();
-                    let Some(work) = work else {
-                        break;
-                    };
-                    if tx.send(index_scanned_file(work)).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-        drop(tx);
-        for (row, outcome) in rx {
-            report.found += 1;
-            report.failed += u64::from(outcome.failed);
-            report.thumbnailed += u64::from(outcome.thumbnailed);
-            report.previews += u64::from(row.has_thumb == THUMB_PREVIEW);
-            pending.push(row);
-            // On write failure the receiver is dropped before the scoped
-            // threads join, so senders stop when they next submit a row.
-            flush_if_full(&mut conn, &mut pending)?;
-        }
-        Ok(())
-    })?;
-    flush_batch(&mut conn, &mut pending)?;
+    run_scan_work(&mut conn, todo, &mut report, &|| true)?;
 
-    // Prune vanished paths in one pass.
+    // Prune vanished paths only after a complete, still-current walk.
+    if !complete {
+        return Ok(report);
+    }
+    if !root.is_dir() {
+        anyhow::bail!("drive went away during photo scan");
+    }
+    crate::drives::drive_db::verify_id(root, drive_id)?;
     let stale = {
         let mut stmt = conn.prepare("SELECT path FROM photos")?;
         let mut rows = stmt.query([])?;
@@ -949,6 +933,10 @@ pub fn scan_drive(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
                 report.pruned += 1;
             }
         }
+        if crate::drives::drive_db::verify_id(root, drive_id).is_err() {
+            tx.rollback()?;
+            anyhow::bail!("drive changed before deleted photos could be saved");
+        }
         tx.commit()?;
         // The file is gone (deleted while Luna was off, or by another
         // computer): its preview must not outlive it at the old URL.
@@ -959,8 +947,367 @@ pub fn scan_drive(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
     Ok(report)
 }
 
-/// One media file found by [`scan_drive`] that needs (re)indexing.
-struct ScanWork {
+/// Reconcile a drive's photo rows with the shared file catalog after a
+/// complete discovery pass. Every file in the catalog is checked against the
+/// photo cache; only missing, changed or unthumbnailed media are decoded.
+/// Destructive pruning happens only when `complete` is true and the same
+/// mounted drive is still present through the marker identity check.
+pub fn reconcile_drive(
+    drive_id: &str,
+    root: &Path,
+    complete: bool,
+    still_mounted: &dyn Fn() -> bool,
+) -> anyhow::Result<(ScanReport, Vec<String>, Vec<String>)> {
+    crate::drives::drive_db::verify_id(root, drive_id)?;
+    let thumb_dir = thumbs_dir(root)
+        .ok_or_else(|| anyhow::anyhow!("drive is not adopted — no .luna-<uuid> marker"))?;
+    prepare_thumbs_dir(root, &thumb_dir)?;
+    sweep_old_thumbs(&thumb_dir);
+    let mut conn = open_drive_db(root)?;
+    let mut report = ScanReport::default();
+    // Read the whole catalog once. This is the only tree walk; photos never
+    // touch the filesystem hierarchy themselves.
+    let mut raw: Vec<(String, String, String, i64, i64)> = Vec::new();
+    {
+        let mut stmt = conn.prepare_cached(
+            "SELECT parent, name, kind, size, modified FROM index_entries
+             WHERE drive_id = ?1 AND kind = 'file'",
+        )?;
+        let rows = stmt.query_map(params![drive_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+        raw.extend(rows.filter_map(Result::ok));
+    }
+    let mut excluded_dirs: HashSet<String> = HashSet::new();
+    for (parent, name, _, _, _) in &raw {
+        if name == NO_MEDIA_MARKER {
+            excluded_dirs.insert(parent.clone());
+        }
+    }
+    let root_excluded = folder_excluded(root);
+    let folder_marked = |rel: &str| -> bool {
+        if root_excluded {
+            return true;
+        }
+        let mut prefix = String::new();
+        for part in rel.split('/').filter(|part| !part.is_empty()) {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            if excluded_dirs.contains(&prefix) {
+                return true;
+            }
+        }
+        false
+    };
+    let mut current: HashMap<String, (i64, i64)> = HashMap::new();
+    let mut mailbaks = Vec::new();
+    for (parent, name, _kind, size, mtime) in raw {
+        let rel = if parent.is_empty() {
+            name.clone()
+        } else {
+            format!("{parent}/{name}")
+        };
+        if container::is_mailbak_name(&name) {
+            if !folder_marked(&parent) {
+                mailbaks.push(rel.clone());
+            }
+            continue;
+        }
+        if !is_media(Path::new(&name)) || !photos_indexer::should_index_rel(&rel) {
+            continue;
+        }
+        if folder_marked(&parent) {
+            continue;
+        }
+        if let Some((container_rel, _)) = container::split_ref(&rel)
+            && backup_indexing(root, container_rel)
+                .is_some_and(|switches| !switches.allows(IndexPart::Photos))
+        {
+            continue;
+        }
+        current.insert(rel, (size, mtime));
+    }
+    mailbaks.sort();
+
+    let mut existing: HashMap<String, (i64, i64, i64)> = HashMap::new();
+    {
+        let mut stmt = conn.prepare("SELECT path, size, mtime, has_thumb FROM photos")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let Ok(path) = row.get::<_, String>(0) else {
+                continue;
+            };
+            existing.insert(path, (row.get(1)?, row.get(2)?, row.get(3)?));
+        }
+    }
+
+    let mut todo: Vec<ScanWork> = Vec::new();
+    let mut cached = 0usize;
+    for (rel, (size, mtime)) in &current {
+        if let Some((old_size, old_mtime, old_thumb)) = existing.get(rel)
+            && *old_size == *size
+            && *old_mtime == *mtime
+            && *old_thumb != THUMB_NONE
+            && thumb_path_in(&thumb_dir, drive_id, rel).exists()
+        {
+            cached += 1;
+            continue;
+        }
+        let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
+        let kind = if is_video(Path::new(&name)) {
+            "video"
+        } else {
+            "image"
+        };
+        todo.push(ScanWork {
+            path_buf: root.join(crate::private::disk_rel(root, rel)),
+            rel: rel.clone(),
+            name,
+            size: *size,
+            mtime: *mtime,
+            kind,
+            dest: thumb_path_in(&thumb_dir, drive_id, rel),
+        });
+    }
+    report.found = cached as u64;
+    run_scan_work(&mut conn, todo, &mut report, still_mounted)?;
+
+    let mut pruned = Vec::new();
+    if complete && !existing.is_empty() {
+        if !still_mounted() {
+            anyhow::bail!("drive went away during photo reconciliation");
+        }
+        crate::drives::drive_db::verify_id(root, drive_id)?;
+        pruned = existing
+            .keys()
+            .filter(|path| {
+                if container::split_ref(path).is_some() {
+                    return false;
+                }
+                // Hidden folders are outside the catalog walk.
+                if path.split('/').any(|part| part.starts_with('.')) {
+                    return false;
+                }
+                !current.contains_key(*path)
+            })
+            .cloned()
+            .collect();
+        if !pruned.is_empty() {
+            let valid =
+                || still_mounted() && crate::drives::drive_db::verify_id(root, drive_id).is_ok();
+            delete_photo_paths(&conn, &thumb_dir, drive_id, &pruned, &valid)?;
+            report.pruned += pruned.len() as u64;
+        }
+    }
+    Ok((report, mailbaks, pruned))
+}
+
+/// Apply a folder's `.nomedia` marker change. Adding the marker drops photos
+/// under that folder; removing it rescans only missing/changed media through
+/// the catalog-backed reconcile path.
+pub fn apply_folder_policy(
+    drive_id: &str,
+    root: &Path,
+    folder: &str,
+    still_mounted: &dyn Fn() -> bool,
+) -> anyhow::Result<Vec<String>> {
+    crate::drives::drive_db::verify_id(root, drive_id)?;
+    if !still_mounted() {
+        anyhow::bail!("drive went away");
+    }
+    let folder = folder.trim_matches('/');
+    if !rel_dir_excluded(root, folder) {
+        reconcile_drive(drive_id, root, false, still_mounted)?;
+        return Ok(Vec::new());
+    }
+    let thumb_dir = thumbs_dir(root)
+        .ok_or_else(|| anyhow::anyhow!("drive is not adopted — no .luna-<uuid> marker"))?;
+    prepare_thumbs_dir(root, &thumb_dir)?;
+    let conn = open_drive_db(root)?;
+    let mut stale = Vec::new();
+    {
+        let mut stmt = conn.prepare("SELECT path FROM photos")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let Ok(path) = row.get::<_, String>(0) else {
+                continue;
+            };
+            if container::split_ref(&path).is_some() {
+                continue;
+            }
+            let inside = folder.is_empty()
+                || path
+                    .strip_prefix(folder)
+                    .is_some_and(|rest| rest.starts_with('/'));
+            if inside {
+                stale.push(path);
+            }
+        }
+    }
+    if !stale.is_empty() {
+        if !still_mounted() {
+            anyhow::bail!("drive went away before photos could be updated");
+        }
+        crate::drives::drive_db::verify_id(root, drive_id)?;
+        let valid =
+            || still_mounted() && crate::drives::drive_db::verify_id(root, drive_id).is_ok();
+        delete_photo_paths(&conn, &thumb_dir, drive_id, &stale, &valid)?;
+    }
+    Ok(stale)
+}
+
+/// Drop photo rows and their local references/previews in one transaction.
+fn delete_photo_paths(
+    conn: &Connection,
+    thumb_dir: &Path,
+    drive_id: &str,
+    paths: &[String],
+    still_valid: &dyn Fn() -> bool,
+) -> anyhow::Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    let mut valid = true;
+    {
+        let mut photos = tx.prepare("DELETE FROM photos WHERE path = ?1")?;
+        let mut favorites = tx.prepare("DELETE FROM favorites WHERE path = ?1")?;
+        let mut albums = tx.prepare("DELETE FROM album_items WHERE drive_id = ?1 AND path = ?2")?;
+        for path in paths {
+            if !still_valid() {
+                valid = false;
+                break;
+            }
+            photos.execute(params![path])?;
+            favorites.execute(params![path])?;
+            albums.execute(params![drive_id, path])?;
+        }
+    }
+    if !valid || !still_valid() {
+        tx.rollback()?;
+        anyhow::bail!("drive went away before deleted photos could be saved");
+    }
+    tx.commit()?;
+    for path in paths {
+        remove_preview_in(thumb_dir, drive_id, path);
+    }
+    Ok(())
+}
+
+/// Remove cached thumbnails from older recipes.
+fn sweep_old_thumbs(thumb_dir: &Path) {
+    // Filenames carry THUMB_GEN — sweep thumbs from older recipes so a
+    // quality change doesn't leak disk or keep serving the old encode. The
+    // grid-sized ones are `.s.v{gen}.webp`; `.s.` JPEGs are an old format.
+    let gen_suffix = format!(".v{THUMB_GEN}.jpg");
+    let small_suffix = format!(".s.v{THUMB_GEN}.webp");
+    if let Ok(entries) = std::fs::read_dir(thumb_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let stale = if name.ends_with(".jpg") {
+                !name.ends_with(&gen_suffix) || name.contains(".s.")
+            } else {
+                name.ends_with(".webp") && !name.ends_with(&small_suffix)
+            };
+            if stale {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+/// Decode and write a batch of media rows on bounded workers, flushing the
+/// drive microdb in transactions. `still_mounted` is checked between rows;
+/// a drive that went away stops before flushing the next batch.
+fn run_scan_work(
+    conn: &mut Connection,
+    todo: Vec<ScanWork>,
+    report: &mut ScanReport,
+    still_mounted: &dyn Fn() -> bool,
+) -> anyhow::Result<()> {
+    if todo.is_empty() {
+        return Ok(());
+    }
+    let workers = scan_workers().min(todo.len());
+    let todo = std::sync::Mutex::new(todo.into_iter());
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(PendingUpsert, ScanOutcome)>(workers * 4);
+    let mut pending: Vec<PendingUpsert> = Vec::with_capacity(BATCH_UPSERT);
+    let mut write_err: Option<anyhow::Error> = None;
+    let mut canceled = false;
+    std::thread::scope(|scope| {
+        for worker in 0..workers {
+            let tx = tx.clone();
+            let todo = &todo;
+            scope.spawn(move || {
+                set_batch_decode_slot(worker);
+                loop {
+                    let work = todo.lock().unwrap().next();
+                    let Some(work) = work else {
+                        break;
+                    };
+                    if tx.send(index_scanned_file(work)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        loop {
+            if !still_mounted() {
+                canceled = true;
+                break;
+            }
+            match rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                Ok((row, outcome)) => {
+                    if !still_mounted() {
+                        canceled = true;
+                        break;
+                    }
+                    report.found += 1;
+                    report.failed += u64::from(outcome.failed);
+                    report.thumbnailed += u64::from(outcome.thumbnailed);
+                    report.previews += u64::from(row.has_thumb == THUMB_PREVIEW);
+                    pending.push(row);
+                    if let Err(e) = flush_if_full(conn, &mut pending) {
+                        write_err = Some(e);
+                        break;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        drop(rx);
+        if canceled || write_err.is_some() {
+            return;
+        }
+        if let Err(e) = flush_batch(conn, &mut pending) {
+            write_err = Some(e);
+        }
+    });
+    if let Some(e) = write_err {
+        return Err(e);
+    }
+    if canceled {
+        anyhow::bail!("the drive went away while photos were being indexed");
+    }
+    Ok(())
+}
+
+/// One media file found by [`reconcile_drive`] or [`scan_drive`] that needs
+/// (re)indexing.
+pub(crate) struct ScanWork {
     path_buf: PathBuf,
     rel: String,
     name: String,

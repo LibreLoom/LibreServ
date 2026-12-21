@@ -17,8 +17,9 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Child;
+use std::process::{Child, ChildStderr, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::clip_tok::Tokenizer;
@@ -157,11 +158,72 @@ impl Mode {
     }
 }
 
+/// Keep the tail of a worker's stderr so a failed start or request carries the
+/// actual reason (a missing model kernel, bad runtime, out of memory) rather
+/// than collapsing every failure to "the worker did not start".
+const STDERR_TAIL_BYTES: usize = 4096;
+
+struct StderrCapture {
+    tail: Arc<Mutex<Vec<u8>>>,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl StderrCapture {
+    fn spawn(stderr: ChildStderr) -> Self {
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        let read_tail = tail.clone();
+        let reader = std::thread::Builder::new()
+            .name("luna-clip-stderr".into())
+            .spawn(move || {
+                let mut stderr = stderr;
+                let mut chunk = [0u8; 512];
+                loop {
+                    match stderr.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let mut guard = read_tail.lock().unwrap();
+                            guard.extend_from_slice(&chunk[..n]);
+                            if guard.len() > STDERR_TAIL_BYTES {
+                                let cut = guard.len() - STDERR_TAIL_BYTES;
+                                guard.drain(..cut);
+                            }
+                        }
+                    }
+                }
+            })
+            .ok();
+        Self { tail, reader }
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.tail.lock().unwrap())
+            .trim()
+            .to_string()
+    }
+
+    fn finish(&mut self) -> String {
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        self.text()
+    }
+}
+
 struct Running {
     child: Child,
     // Keeps the model's descriptor open for the child's lifetime.
     _io: SandboxIo,
+    stderr: StderrCapture,
     last_used: Instant,
+}
+
+fn worker_error(base: impl Into<String>, stderr: String) -> Unavailable {
+    let base = base.into();
+    if stderr.is_empty() {
+        Unavailable::Failed(base)
+    } else {
+        Unavailable::Failed(format!("{base}: {stderr}"))
+    }
 }
 
 #[derive(Default)]
@@ -222,16 +284,30 @@ impl Encoder {
         match exchange(&mut run.child, payload) {
             Ok(v) => {
                 st.failures = 0;
+                st.last_error = None;
                 Ok(v)
             }
             Err(e) => {
+                let base = e.to_string();
                 if let Some(mut r) = st.running.take() {
                     let _ = r.child.kill();
                     let _ = r.child.wait();
+                    let tail = r.stderr.finish();
+                    return Err(self.failed(&mut st, worker_error(base, tail)));
                 }
-                Err(self.failed(&mut st, Unavailable::Failed(e.to_string())))
+                Err(self.failed(&mut st, worker_error(base, String::new())))
             }
         }
+    }
+
+    fn retry_paused(&self) -> bool {
+        let mut st = self.state.lock().unwrap();
+        let paused = st.resting_until.take().is_some() || st.failures > 0;
+        st.failures = 0;
+        if paused {
+            st.last_error = None;
+        }
+        paused
     }
 
     fn failed(&self, st: &mut State, why: Unavailable) -> Unavailable {
@@ -262,19 +338,29 @@ impl Encoder {
         let mut cmd = std::process::Command::new(bin);
         cmd.arg(model_arg)
             .arg(self.mode.arg())
-            .stderr(std::process::Stdio::null());
+            .stderr(Stdio::piped());
         let mut child = sandbox::spawn_piped(&mut cmd, &io).map_err(fail)?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .map(StderrCapture::spawn)
+            .unwrap_or_else(|| StderrCapture {
+                tail: Arc::new(Mutex::new(Vec::new())),
+                reader: None,
+            });
         let mut ready = [0u8; 1];
         let ok =
             read_with_timeout(&mut child, &mut ready, START_TIMEOUT).is_ok() && ready[0] == b'R';
         if !ok {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(Unavailable::Failed("the worker did not start".into()));
+            let tail = stderr.finish();
+            return Err(worker_error("the worker did not start", tail));
         }
         Ok(Running {
             child,
             _io: io,
+            stderr,
             last_used: Instant::now(),
         })
     }
@@ -293,6 +379,7 @@ impl Encoder {
         if idle && let Some(mut r) = st.running.take() {
             drop(r.child.stdin.take());
             let _ = r.child.wait();
+            let _ = r.stderr.finish();
         }
     }
 
@@ -473,6 +560,13 @@ pub fn last_error() -> Option<String> {
     w.image.status().1.or_else(|| w.text.status().1)
 }
 
+/// An explicit drive rescan may retry a paused worker immediately. It does not
+/// start anything on its own: only pending photo work calls the encoder.
+pub fn retry_paused() -> bool {
+    let w = workers();
+    w.image.retry_paused() | w.text.retry_paused()
+}
+
 /// Quantize a unit vector to int8 for storage.
 pub fn to_i8(v: &[f32; DIM]) -> Vec<u8> {
     v.iter()
@@ -498,6 +592,21 @@ pub fn cosine_i8(q: &[f32; DIM], stored: &[u8]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_error_carries_the_captured_stderr() {
+        assert_eq!(
+            worker_error(
+                "the worker did not start",
+                "luna-clip: missing kernel".into()
+            ),
+            Unavailable::Failed("the worker did not start: luna-clip: missing kernel".into())
+        );
+        assert_eq!(
+            worker_error("the worker did not start", String::new()),
+            Unavailable::Failed("the worker did not start".into())
+        );
+    }
 
     #[test]
     fn image_tensor_is_224_square_and_normalized() {

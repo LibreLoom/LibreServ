@@ -1010,6 +1010,7 @@ function BuilderSession({
             pageKey={tab}
             position={tab === "responses" ? 1 : 0}
             scrollRef={tabScrollRef}
+            bleed="0px"
             className="min-h-full"
             innerClassName="min-h-full"
           >
