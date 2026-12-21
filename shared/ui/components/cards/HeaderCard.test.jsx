@@ -107,6 +107,7 @@ describe("HeaderCard auto-split", () => {
     expect(container.querySelector("[data-slot=header-card-combined]")).toBeNull();
     expect(screen.getByRole("heading", { name: "Hello there, long greeting" })).toBeTruthy();
     const splitRoot = container.querySelector("[data-slot=header-card-split]");
+    expect(splitRoot?.className).toMatch(/\bgap-8\b/);
     expect(splitRoot?.textContent).toContain("Everything looks good");
     // Visible status card plus the aria-hidden measure probe.
     expect(screen.getAllByText("Everything looks good").length).toBeGreaterThanOrEqual(1);
