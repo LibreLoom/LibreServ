@@ -281,8 +281,9 @@ const VELOCITY_HOLD_MS = 80;
 const NAV_IMPULSE_STEPS_S = 1.6;
 /** How long the committed destination must sit still before its pane (and its
  *  neighbors) mounts full-res media — chained navigation keeps this moving so
- *  skipped photos only ever fetch their thumbnails. */
-const PRIME_DELAY_MS = 80;
+ *  skipped photos only ever fetch their thumbnails. Must stay longer than a
+ *  human swipe interval, or every swipe looks like a single hop and primes. */
+const PRIME_DELAY_MS = 320;
 /** Minimum px before a touch gesture picks a horizontal/vertical axis. */
 const AXIS_LOCK_PX = 8;
 /** Rubber-band tension when dragging past the first/last photo. */
