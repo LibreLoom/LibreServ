@@ -181,7 +181,10 @@ The socket speaks the subset of `DocsCoServer` the pack needs:
 - Rejoin (`auth` with a non-null `sessionId`) is a session *restore*: the
   client's newest seen foreign op is checked (`lastOtherSaveTime` vs the
   log's newest op time) and stale restores get `{type:error, code:4010}`
-  so the editor reloads instead of silently diverging. Restores never
+  so the editor reloads instead of silently diverging. Empty rooms are kept
+  for the 24-hour office-token lifetime so a backgrounded tab's socket drop
+  restores in place; capacity stays capped by `MAX_DOC_SESSIONS`, with idle
+  rooms reclaimed LRU when a new one needs a slot. Restores never
   replay `authChanges` (the sdk ignores them); owned `block`s are
   re-granted and peers get a `getLock` refresh. On the client side, coded
   stale drops (4008/4009/4010, or `isCloseCoAuthoring` set without the
