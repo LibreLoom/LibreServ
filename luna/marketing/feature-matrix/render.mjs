@@ -7,7 +7,7 @@ const output = process.argv[2] || path.join(here, "luna-feature-matrix.png");
 
 const browser = await chromium.launch();
 const page = await browser.newPage({
-  viewport: { width: 1280, height: 960 },
+  viewport: { width: 1280, height: 720 },
   deviceScaleFactor: 2,
 });
 await page.goto(pathToFileURL(path.join(here, "index.html")).href);
