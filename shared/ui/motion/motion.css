@@ -447,11 +447,12 @@
   }
 
   /* A photo growing from its thumbnail's footprint to the full-size view:
-     the scale takes the default spatial spring, the fade the default effects
-     spring so neither overshoots the other. */
+     fast spatial timing with the gentler default spatial spring so it grows
+     and squares off quickly without extra bounce. */
   .m-media-grow {
-    transition: transform var(--m3-duration-spatial-default) var(--m3-spring-spatial-default),
-      opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default);
+    transition: transform var(--m3-duration-spatial-fast) var(--m3-spring-spatial-default),
+      border-radius var(--m3-duration-spatial-fast) var(--m3-spring-spatial-default),
+      opacity var(--m3-duration-effects-fast) var(--m3-spring-effects-fast);
   }
 
   /* A transform-driven progress fill (scaleX), for a bar redrawn per tick. */
@@ -599,19 +600,15 @@
      mounts it, so there is never more than one ring. */
   .m-thumb-ring {
     opacity: 1;
-    scale: 1;
-    transition: opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default),
-      scale var(--m3-duration-spatial-fast) var(--m3-spring-spatial-fast);
+    transition: opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default);
   }
   @starting-style {
     .m-thumb-ring {
       opacity: 0;
-      scale: 0.9;
     }
   }
   .m-thumb-ring[data-state="closed"] {
     opacity: 0;
-    scale: 0.9;
   }
   .m-thumb-ring .thumb-ring-arc {
     stroke-dashoffset: 0;
