@@ -70,6 +70,7 @@ function thumbRingFrame(elapsedMs, perimeter) {
  *
  * @param {{
  *   pad: number,
+ *   overlap: number,
  *   width: number,
  *   height: number,
  *   radius: number,
@@ -79,6 +80,7 @@ function thumbRingFrame(elapsedMs, perimeter) {
  */
 export default function ThumbRingArc({
   pad,
+  overlap,
   width,
   height,
   radius,
@@ -88,6 +90,7 @@ export default function ThumbRingArc({
   const ref = useRef(/** @type {SVGRectElement | null} */ (null));
   const instant = useMotionInstant();
   const half = strokeWidth / 2;
+  const innerRadius = Math.max(0, radius - overlap);
   const perimeter = innerPerimeter + Math.PI * strokeWidth;
 
   // Layout effect so the first arc frame lands before the ring paints.
@@ -116,12 +119,12 @@ export default function ThumbRingArc({
     <rect
       ref={ref}
       className="thumb-ring-arc"
-      x={pad - half}
-      y={pad - half}
-      width={width + strokeWidth}
-      height={height + strokeWidth}
-      rx={radius + half}
-      ry={radius + half}
+      x={pad + overlap - half}
+      y={pad + overlap - half}
+      width={Math.max(0, width - overlap * 2) + strokeWidth}
+      height={Math.max(0, height - overlap * 2) + strokeWidth}
+      rx={innerRadius + half}
+      ry={innerRadius + half}
       fill="none"
       stroke="currentColor"
       strokeWidth={strokeWidth}
@@ -132,6 +135,7 @@ export default function ThumbRingArc({
 
 ThumbRingArc.propTypes = {
   pad: PropTypes.number.isRequired,
+  overlap: PropTypes.number.isRequired,
   width: PropTypes.number.isRequired,
   height: PropTypes.number.isRequired,
   radius: PropTypes.number.isRequired,

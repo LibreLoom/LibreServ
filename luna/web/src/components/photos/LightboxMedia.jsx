@@ -19,10 +19,13 @@ const EMPTY_STAGE_SCALE = 0.9;
 const THUMB_STAGE_CAP = "max-h-[45cqh] max-w-[45cqw]";
 /** Matches --radius-large-element on the thumbnail so corners morph smoothly to square. */
 const THUMB_RADIUS_PX = 24;
-/** Room around the thumbnail for the ring's widest animated stroke (5.4px). */
+/** Keep the ring a hair inside the thumbnail's clipped edge so browser pixel
+ *  snapping cannot leave a light seam between the photo and the stroke. */
+const RING_OVERLAP_PX = 1;
 const RING_PAD_PX = 6;
-const RING_STROKE_PX = 4;
-const RING_TRACK_STROKE_PX = 2;
+/** 4px arc and 2px track visible, plus the 1px tucked under the thumbnail. */
+const RING_STROKE_PX = 5;
+const RING_TRACK_STROKE_PX = 3;
 /** Long edge of the stand-in while a carousel thumbnail is still loading (2x). */
 const THUMB_PLACEHOLDER_PX = 320;
 
@@ -248,7 +251,12 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
     width: `min(45cqw, calc(45cqh * ${thumbRatio}), ${Math.round(THUMB_PLACEHOLDER_PX * Math.min(1, thumbRatio))}px)`,
   };
   const thumbRadius = Math.min(THUMB_RADIUS_PX, thumbSize.w / 2, thumbSize.h / 2);
-  const ringInnerPerimeter = roundedRectPerimeter(thumbSize.w, thumbSize.h, thumbRadius);
+  const ringInnerRadius = Math.max(0, thumbRadius - RING_OVERLAP_PX);
+  const ringInnerPerimeter = roundedRectPerimeter(
+    Math.max(0, thumbSize.w - RING_OVERLAP_PX * 2),
+    Math.max(0, thumbSize.h - RING_OVERLAP_PX * 2),
+    ringInnerRadius,
+  );
   const ringPerimeter = ringInnerPerimeter + Math.PI * RING_STROKE_PX;
   const ringSvgW = thumbSize.w + ringInset * 2;
   const ringSvgH = thumbSize.h + ringInset * 2;
@@ -275,6 +283,48 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
               }`}
               style={thumbLoaded ? undefined : skeletonStyle}
             />
+          ) : null}
+          {ringMounted ? (
+            <svg
+              aria-hidden="true"
+              data-slot="lightbox-thumb-ring"
+              data-state={showLoader ? "open" : "closed"}
+              viewBox={hasMeasuredThumb ? `0 0 ${ringSvgW} ${ringSvgH}` : undefined}
+              className="m-thumb-ring pointer-events-none absolute"
+              style={{
+                left: `${-ringInset}px`,
+                top: `${-ringInset}px`,
+                width: hasMeasuredThumb ? `${ringSvgW}px` : "0px",
+                height: hasMeasuredThumb ? `${ringSvgH}px` : "0px",
+                ...ringVarsStyle,
+              }}
+            >
+              {hasMeasuredThumb ? (
+                <>
+                  <rect
+                    x={RING_PAD_PX + RING_OVERLAP_PX - ringTrackOffset}
+                    y={RING_PAD_PX + RING_OVERLAP_PX - ringTrackOffset}
+                    width={Math.max(0, thumbSize.w - RING_OVERLAP_PX * 2) + RING_TRACK_STROKE_PX}
+                    height={Math.max(0, thumbSize.h - RING_OVERLAP_PX * 2) + RING_TRACK_STROKE_PX}
+                    rx={ringInnerRadius + ringTrackOffset}
+                    ry={ringInnerRadius + ringTrackOffset}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={RING_TRACK_STROKE_PX}
+                    strokeOpacity="0.18"
+                  />
+                  <ThumbRingArc
+                    pad={RING_PAD_PX}
+                    overlap={RING_OVERLAP_PX}
+                    width={thumbSize.w}
+                    height={thumbSize.h}
+                    radius={thumbRadius}
+                    innerPerimeter={ringInnerPerimeter}
+                    strokeWidth={RING_STROKE_PX}
+                  />
+                </>
+              ) : null}
+            </svg>
           ) : null}
           <img
             ref={thumbRef}
@@ -311,47 +361,6 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
                 !thumbLoaded || (!lite && (phase === "grown" || failed)) ? 0 : 1,
             }}
           />
-          {ringMounted ? (
-            <svg
-              aria-hidden="true"
-              data-slot="lightbox-thumb-ring"
-              data-state={showLoader ? "open" : "closed"}
-              viewBox={hasMeasuredThumb ? `0 0 ${ringSvgW} ${ringSvgH}` : undefined}
-              className="m-thumb-ring pointer-events-none absolute"
-              style={{
-                left: `${-ringInset}px`,
-                top: `${-ringInset}px`,
-                width: hasMeasuredThumb ? `${ringSvgW}px` : "0px",
-                height: hasMeasuredThumb ? `${ringSvgH}px` : "0px",
-                ...ringVarsStyle,
-              }}
-            >
-              {hasMeasuredThumb ? (
-                <>
-                  <rect
-                    x={RING_PAD_PX - ringTrackOffset}
-                    y={RING_PAD_PX - ringTrackOffset}
-                    width={thumbSize.w + RING_TRACK_STROKE_PX}
-                    height={thumbSize.h + RING_TRACK_STROKE_PX}
-                    rx={thumbRadius + ringTrackOffset}
-                    ry={thumbRadius + ringTrackOffset}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={RING_TRACK_STROKE_PX}
-                    strokeOpacity="0.18"
-                  />
-                  <ThumbRingArc
-                    pad={RING_PAD_PX}
-                    width={thumbSize.w}
-                    height={thumbSize.h}
-                    radius={thumbRadius}
-                    innerPerimeter={ringInnerPerimeter}
-                    strokeWidth={RING_STROKE_PX}
-                  />
-                </>
-              ) : null}
-            </svg>
-          ) : null}
           {showLoader ? (
             <span className="sr-only" role="status">
               {loadingLabel}
