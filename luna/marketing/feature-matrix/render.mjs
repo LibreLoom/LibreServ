@@ -16,13 +16,13 @@ await page.waitForTimeout(150);
 
 const report = await page.evaluate(() => {
   const wrap = [];
-  for (const note of document.querySelectorAll(".note, .label, .product-name, .product-sub, .section-note, .fineprint")) {
-    const lineHeight = parseFloat(getComputedStyle(note).lineHeight) || parseFloat(getComputedStyle(note).fontSize) * 1.2;
+  for (const note of document.querySelectorAll(".note, .feature, .product, .section-note, .kicker, .legend, .header-label, .section-title")) {
+    const style = getComputedStyle(note);
+    const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
     const lines = Math.round(note.getBoundingClientRect().height / lineHeight);
     if (note.classList.contains("note") && lines > 1) wrap.push(note.textContent);
-    if (note.scrollWidth > note.clientWidth + 1) wrap.push(`overflow: ${note.textContent}`);
   }
-  const overflow = [...document.querySelectorAll(".note, .label, .cell, .feature")]
+  const overflow = [...document.querySelectorAll(".note, .cell, .feature, .product, .section-note, .kicker, .legend, .header-label, .section-title, .topline")]
     .filter((el) => el.scrollWidth > el.clientWidth + 1)
     .map((el) => el.textContent.trim());
   const footer = document.querySelector("footer").getBoundingClientRect();

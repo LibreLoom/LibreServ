@@ -2,38 +2,43 @@
 
 ## Outputs
 
-- `luna-feature-matrix.png`: standalone 16:9 slide graphic (2560 x 1440, black background). Source: `index.html`, rendered by `render.mjs`.
-- `slide3-matrix.png`: matrix for the black panel on slide 3 of `LunaWHW.pptx` (3200 x 1600, pure black background). Source: `slide3.html`, rendered by `render-slide3.mjs`.
+- `luna-feature-matrix.png`: standalone 16:9 slide graphic (2560 x 1440, pure black background). Source: `index.html`, rendered by `render.mjs`.
+- Slide 3 of `LunaWHW.pptx`: built from native OOXML text boxes and thin rule shapes, with no embedded images. Generator: `build-slide3-ooxml.py`.
 
-Run `node luna/marketing/feature-matrix/render.mjs` or `node luna/marketing/feature-matrix/render-slide3.mjs` from the repo root.
+Run from the repo root:
 
-## Slide 3 placement
+```sh
+node luna/marketing/feature-matrix/render.mjs
+python3 luna/marketing/feature-matrix/build-slide3-ooxml.py IN.pptx OUT.pptx
+```
+
+The generated deck file edited in place for Luna is `luna/dev/mock-drives/deep/LunaWHW.pptx` (ignored dev data). The builder strips any prior matrix shapes or picture from slide 3 before adding the current 85 native shapes, so it can be rerun safely.
+
+## Slide 3 geometry
 
 The deck's slide 3 has a rounded black panel at:
 
 - Shape origin: x 1,647,412, y 998,454 EMU
-- Shape size: 11,869,615 x 5,597,769 EMU (its right edge runs past the slide edge; visible panel right edge is 12,192,000)
+- Shape size: 11,869,615 x 5,597,769 EMU (its right edge runs past the 12,192,000-wide slide; the visible panel is clipped at the slide edge)
 - Slide size: 12,192,000 x 6,858,000 EMU (16:9)
 
-`slide3-matrix.png` is placed inside that panel at x 2,120,000, y 1,400,000 with size 9,520,000 x 4,760,000 EMU (2:1). Its background is pure black, so it blends with the panel while leaving clear margins on every side, including the rounded left corners.
-
-The deck file edited in place is `luna/dev/mock-drives/deep/LunaWHW.pptx` (ignored dev data).
+The native matrix content occupies x 2,120,000..11,840,000 and y 1,300,000..6,300,000 EMU (9,720,000 x 5,000,000 EMU). That leaves clear margins inside the visible black panel on all four sides, including the rounded left corners. Everything is built from native text boxes (`p:sp` with `p:txBody`) and thin filled rectangles used as hairline rules.
 
 ## Copy (plain-language points)
 
 Advantages for Luna:
 
-1. Buy once, no monthly plan. Luna: $49 once; no monthly fee. Google Drive: free 15 GB; paid plans from $1.99/mo. OneDrive: free 5 GB; paid plans from $1.99/mo.
-2. Your files live on a drive you own. Luna: read on any computer; add drives. Google Drive / OneDrive: in Google's / Microsoft's cloud; buy more space.
-3. No online account needed. Luna: just a local account; works at home. Google Drive / OneDrive: their account is required.
-4. Cloud backup locked with your own recovery phrase. Luna: you hold the phrase. Google Drive / OneDrive: Google / Microsoft holds the keys (personal accounts).
-5. Open source. Luna: anyone can inspect the code. Google Drive / OneDrive: closed source.
+1. Buy once, no monthly plan. Luna: $49 once; no monthly fee. Google Drive: free 15 GB; paid from $1.99/mo. OneDrive: free 5 GB; paid from $1.99/mo.
+2. Your files live on a drive you own. Luna: read on any PC; add drives. Google Drive / OneDrive: in Google's / Microsoft's cloud; buy space.
+3. No online account needed. Luna: local login; works at home. Google Drive / OneDrive: their account is required.
+4. Cloud backup locked with your recovery phrase. Luna: you hold the phrase. Google Drive / OneDrive: Google / Microsoft holds the keys (personal accounts).
+5. Open source. Luna: anyone can inspect it. Google Drive / OneDrive: closed source.
 
 Disadvantages of the cloud services (not present on Luna):
 
-6. Files can be deleted if you're idle or over limit. Google Drive: 2 years inactive, or 2 years over limit. OneDrive: 2 years inactive, or 6 months over limit. Luna: a disk in a drawer still works.
-7. One space limit shared with email and photos. Google Drive: 15 GB for Drive, Gmail, and Photos. OneDrive: 5 GB with photos and mail attachments (Outlook.com attachments count toward cloud storage; the free 15 GB mailbox allowance is separate).
-8. An AI assistant you never asked for. Google Drive: Gemini, on some Google paid plans. OneDrive: Copilot, on some Microsoft 365 plans.
+6. Files can be deleted if you're idle or over limit. Google Drive: 2 years idle, 2 years over limit. OneDrive: 2 years idle, 6 months over limit. Luna: a disk in a drawer works.
+7. One space limit shared with email and photos. Google Drive: 15 GB with Gmail and Photos. OneDrive: 5 GB with photos and email (Outlook.com attachments count toward cloud storage; the free 15 GB mailbox allowance is separate).
+8. An AI assistant you never asked for. Google Drive: Gemini, on some paid plans. OneDrive: Copilot, on some Microsoft plans.
 9. Already installed on devices you own. Google Drive: many Android phones. OneDrive: Windows 10 and 11. Luna: only on a Luna you choose.
 
 ## Sources checked December 2026
