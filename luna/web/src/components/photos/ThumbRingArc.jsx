@@ -5,9 +5,11 @@ import { useMotionInstant } from "@libreloom/ui/hooks/useMotionPreference.js";
 /**
  * M3 Expressive reading of the thumbnail ring, without keyframes: one
  * continuous breath per turn. The arc stretches in 42% of the cycle and
- * recoils over the rest, the stroke weight morphs sharply as it stretches,
- * and the turn's spring kick surges through the recoil. Head and tail stay
- * between ~170 and ~595deg/s throughout.
+ * recoils over the rest, and the turn's spring kick surges through the
+ * recoil. Head and tail stay between ~170 and ~595deg/s throughout.
+ *
+ * The path and stroke weight stay fixed so the inner edge is locked to the
+ * thumbnail border; only the dash and its offset move.
  */
 const CYCLE_MS = 1200;
 /** Share of the turn spent stretching from the short arc to the long one. */
@@ -19,21 +21,17 @@ const ARC_MAX = 0.54;
 const ROTATION_SURGE_DEG = 33;
 /** Second harmonic that sharpens the surge into a spring kick. */
 const ROTATION_SHAPE_DEG = 4;
-/** Stroke weight at the short and long ends, relative to the base width. */
-const STROKE_SHORT_SCALE = 1.35;
-const STROKE_LONG_SCALE = 0.72;
 
 /**
- * Stroke geometry at `elapsedMs`: ease out to the long arc, ease back to the
+ * Dash geometry at `elapsedMs`: ease out to the long arc, ease back to the
  * short one, and add a smooth rotation surge at the middle of the stretch.
  * The curve is continuous across the cycle, with zero velocity at both ends
  * of the breath.
  *
  * @param {number} elapsedMs
  * @param {number} perimeter
- * @param {number} baseStrokeWidth
  */
-function thumbRingFrame(elapsedMs, perimeter, baseStrokeWidth) {
+function thumbRingFrame(elapsedMs, perimeter) {
   const time = Math.max(0, elapsedMs);
   const u = (time % CYCLE_MS) / CYCLE_MS;
   let grow;
@@ -57,81 +55,83 @@ function thumbRingFrame(elapsedMs, perimeter, baseStrokeWidth) {
     ROTATION_SHAPE_DEG * (Math.sin(2 * phase) - Math.sin(2 * restPhase));
   const turn = ((rotationDeg % 360) + 360) % 360;
   const dash = perimeter * sweep;
-  const strokeScale =
-    STROKE_SHORT_SCALE - (STROKE_SHORT_SCALE - STROKE_LONG_SCALE) * grow;
   return {
     dash,
     gap: Math.max(0, perimeter - dash),
     offset: -(turn / 360) * perimeter,
-    strokeWidth: baseStrokeWidth * strokeScale,
   };
 }
 
 /**
  * The single dark arc around a loading photo thumbnail. It runs a continuous
  * M3 Expressive breath on rAF instead of CSS keyframes; reduced motion leaves
- * the static 24% arc from `m-thumb-ring` in place.
+ * the static 24% arc from `m-thumb-ring` in place. Its inner edge stays flush
+ * with the thumbnail's rounded border all the way around.
  *
  * @param {{
- *   perimeter: number,
- *   x: number,
- *   y: number,
+ *   pad: number,
+ *   overlap: number,
  *   width: number,
  *   height: number,
  *   radius: number,
+ *   innerPerimeter: number,
  *   strokeWidth: number,
  * }} props
  */
 export default function ThumbRingArc({
-  perimeter,
-  x,
-  y,
+  pad,
+  overlap,
   width,
   height,
   radius,
+  innerPerimeter,
   strokeWidth,
 }) {
   const ref = useRef(/** @type {SVGRectElement | null} */ (null));
   const instant = useMotionInstant();
+  const half = strokeWidth / 2;
+  const innerRadius = Math.max(0, radius - overlap);
+  const perimeter = innerPerimeter + Math.PI * strokeWidth;
+  const perimeterRef = useRef(perimeter);
+  perimeterRef.current = perimeter;
 
-  // Layout effect so the first arc frame lands before the ring paints.
+  // Layout effect so the first arc frame lands before the ring paints. The
+  // perimeter can change while the media frame resizes; read it from the ref
+  // so the animation keeps running instead of restarting every frame.
   useLayoutEffect(() => {
     const arc = ref.current;
-    if (!arc || !(perimeter > 0)) return undefined;
+    if (!arc) return undefined;
     if (instant) {
       arc.style.removeProperty("stroke-dasharray");
       arc.style.removeProperty("stroke-dashoffset");
-      arc.style.removeProperty("stroke-width");
       return undefined;
     }
     if (typeof requestAnimationFrame !== "function") return undefined;
     const start = performance.now();
     let raf = 0;
     const paint = (/** @type {number} */ now) => {
-      const frame = thumbRingFrame(
-        Math.max(0, now - start),
-        perimeter,
-        strokeWidth,
-      );
-      arc.style.strokeDasharray = `${frame.dash}px ${frame.gap}px`;
-      arc.style.strokeDashoffset = `${frame.offset}px`;
-      arc.style.strokeWidth = `${frame.strokeWidth}px`;
+      const currentPerimeter = perimeterRef.current;
+      if (currentPerimeter > 0) {
+        const frame = thumbRingFrame(Math.max(0, now - start), currentPerimeter);
+        arc.style.strokeDasharray = `${frame.dash}px ${frame.gap}px`;
+        arc.style.strokeDashoffset = `${frame.offset}px`;
+      }
       raf = requestAnimationFrame(paint);
     };
     paint(start);
     return () => cancelAnimationFrame(raf);
-  }, [perimeter, instant, strokeWidth]);
+  }, [instant]);
 
   return (
     <rect
       ref={ref}
       className="thumb-ring-arc"
-      x={x}
-      y={y}
-      width={width}
-      height={height}
-      rx={radius}
-      ry={radius}
+      x={pad + overlap - half}
+      y={pad + overlap - half}
+      width={Math.max(0, width - overlap * 2) + strokeWidth}
+      height={Math.max(0, height - overlap * 2) + strokeWidth}
+      rx={innerRadius + half}
+      ry={innerRadius + half}
       fill="none"
       stroke="currentColor"
       strokeWidth={strokeWidth}
@@ -141,11 +141,11 @@ export default function ThumbRingArc({
 }
 
 ThumbRingArc.propTypes = {
-  perimeter: PropTypes.number.isRequired,
-  x: PropTypes.number.isRequired,
-  y: PropTypes.number.isRequired,
+  pad: PropTypes.number.isRequired,
+  overlap: PropTypes.number.isRequired,
   width: PropTypes.number.isRequired,
   height: PropTypes.number.isRequired,
   radius: PropTypes.number.isRequired,
+  innerPerimeter: PropTypes.number.isRequired,
   strokeWidth: PropTypes.number.isRequired,
 };
