@@ -19,15 +19,29 @@ const EMPTY_STAGE_SCALE = 0.9;
 const THUMB_STAGE_CAP = "max-h-[45cqh] max-w-[45cqw]";
 /** Matches --radius-large-element on the thumbnail so corners morph smoothly to square. */
 const THUMB_RADIUS_PX = 24;
-/** Flush ring geometry around the thumbnail's rounded box. */
-const RING_GAP_PX = 2;
-const RING_PAD_PX = 3;
+/** Room around the thumbnail for the ring's widest animated stroke (5.4px). */
+const RING_PAD_PX = 6;
 const RING_STROKE_PX = 4;
 const RING_TRACK_STROKE_PX = 2;
-/** Matches --radius-large-element (24px) plus the gap from the thumbnail. */
-const RING_RADIUS_PX = THUMB_RADIUS_PX + RING_GAP_PX;
 /** Long edge of the stand-in while a carousel thumbnail is still loading (2x). */
 const THUMB_PLACEHOLDER_PX = 320;
+
+/** Rendered thumbnail box, preserving subpixel layout values when available. */
+function thumbBoxSize(el) {
+  const rect = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+  const w = rect && rect.width > 0 ? rect.width : el.offsetWidth;
+  const h = rect && rect.height > 0 ? rect.height : el.offsetHeight;
+  return { w, h };
+}
+
+/** Perimeter of the rounded rect whose inner edge is the thumbnail border. */
+function roundedRectPerimeter(w, h, r) {
+  return (
+    2 * Math.max(0, w - r * 2)
+    + 2 * Math.max(0, h - r * 2)
+    + 2 * Math.PI * r
+  );
+}
 
 /**
  * Photo/video stage for PhotoLightbox. While the full media downloads, the
@@ -110,8 +124,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
     const el = thumbBoxRef.current || thumbRef.current;
     if (!el) return undefined;
     const measure = () => {
-      const w = Math.round(el.offsetWidth);
-      const h = Math.round(el.offsetHeight);
+      const { w, h } = thumbBoxSize(el);
       setThumbSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
     };
     measure();
@@ -225,7 +238,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
         ? "m-fade"
         : "m-media-grow";
 
-  const ringInset = RING_GAP_PX + RING_PAD_PX;
+  const ringInset = RING_PAD_PX;
   const hasMeasuredThumb = thumbSize.w > 0 && thumbSize.h > 0;
   const thumbRatio =
     photo.width > 0 && photo.height > 0 ? photo.width / photo.height : 4 / 3;
@@ -234,16 +247,12 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
       photo.width > 0 && photo.height > 0 ? `${photo.width} / ${photo.height}` : "4 / 3",
     width: `min(45cqw, calc(45cqh * ${thumbRatio}), ${Math.round(THUMB_PLACEHOLDER_PX * Math.min(1, thumbRatio))}px)`,
   };
-  const ringRectW = thumbSize.w + RING_GAP_PX * 2;
-  const ringRectH = thumbSize.h + RING_GAP_PX * 2;
+  const thumbRadius = Math.min(THUMB_RADIUS_PX, thumbSize.w / 2, thumbSize.h / 2);
+  const ringInnerPerimeter = roundedRectPerimeter(thumbSize.w, thumbSize.h, thumbRadius);
+  const ringPerimeter = ringInnerPerimeter + Math.PI * RING_STROKE_PX;
   const ringSvgW = thumbSize.w + ringInset * 2;
   const ringSvgH = thumbSize.h + ringInset * 2;
-  const ringRadius = Math.min(RING_RADIUS_PX, ringRectW / 2, ringRectH / 2);
-  const ringPerimeter = hasMeasuredThumb
-    ? 2 * Math.max(0, ringRectW - ringRadius * 2)
-      + 2 * Math.max(0, ringRectH - ringRadius * 2)
-      + 2 * Math.PI * ringRadius
-    : 0;
+  const ringTrackOffset = RING_TRACK_STROKE_PX / 2;
   const ringVarsStyle = /** @type {any} */ ({
     "--m-thumb-ring-length": `${ringPerimeter}px`,
   });
@@ -276,9 +285,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
             aria-hidden="true"
             draggable={false}
             onLoad={(e) => {
-              const el = e.currentTarget;
-              const w = Math.round(el.offsetWidth);
-              const h = Math.round(el.offsetHeight);
+              const { w, h } = thumbBoxSize(e.currentTarget);
               setThumbSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
               setThumbLoaded(true);
               // Keep the skeleton behind the image until its fade covers it.
@@ -289,7 +296,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
                 thumbSkeletonTimer.current = null;
                 setSkeleton(false);
               }, M3_TIME.feedback);
-              endOnDecode(["W9"], el);
+              endOnDecode(["W9"], e.currentTarget);
             }}
             onError={() => {
               if (thumbSkeletonTimer.current !== null) {
@@ -322,24 +329,23 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
               {hasMeasuredThumb ? (
                 <>
                   <rect
-                    x={RING_PAD_PX}
-                    y={RING_PAD_PX}
-                    width={ringRectW}
-                    height={ringRectH}
-                    rx={ringRadius}
-                    ry={ringRadius}
+                    x={RING_PAD_PX - ringTrackOffset}
+                    y={RING_PAD_PX - ringTrackOffset}
+                    width={thumbSize.w + RING_TRACK_STROKE_PX}
+                    height={thumbSize.h + RING_TRACK_STROKE_PX}
+                    rx={thumbRadius + ringTrackOffset}
+                    ry={thumbRadius + ringTrackOffset}
                     fill="none"
                     stroke="currentColor"
                     strokeWidth={RING_TRACK_STROKE_PX}
                     strokeOpacity="0.18"
                   />
                   <ThumbRingArc
-                    perimeter={ringPerimeter}
-                    x={RING_PAD_PX}
-                    y={RING_PAD_PX}
-                    width={ringRectW}
-                    height={ringRectH}
-                    radius={ringRadius}
+                    pad={RING_PAD_PX}
+                    width={thumbSize.w}
+                    height={thumbSize.h}
+                    radius={thumbRadius}
+                    innerPerimeter={ringInnerPerimeter}
                     strokeWidth={RING_STROKE_PX}
                   />
                 </>
