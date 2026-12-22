@@ -92,11 +92,15 @@ export default function ThumbRingArc({
   const half = strokeWidth / 2;
   const innerRadius = Math.max(0, radius - overlap);
   const perimeter = innerPerimeter + Math.PI * strokeWidth;
+  const perimeterRef = useRef(perimeter);
+  perimeterRef.current = perimeter;
 
-  // Layout effect so the first arc frame lands before the ring paints.
+  // Layout effect so the first arc frame lands before the ring paints. The
+  // perimeter can change while the media frame resizes; read it from the ref
+  // so the animation keeps running instead of restarting every frame.
   useLayoutEffect(() => {
     const arc = ref.current;
-    if (!arc || !(perimeter > 0)) return undefined;
+    if (!arc) return undefined;
     if (instant) {
       arc.style.removeProperty("stroke-dasharray");
       arc.style.removeProperty("stroke-dashoffset");
@@ -106,14 +110,17 @@ export default function ThumbRingArc({
     const start = performance.now();
     let raf = 0;
     const paint = (/** @type {number} */ now) => {
-      const frame = thumbRingFrame(Math.max(0, now - start), perimeter);
-      arc.style.strokeDasharray = `${frame.dash}px ${frame.gap}px`;
-      arc.style.strokeDashoffset = `${frame.offset}px`;
+      const currentPerimeter = perimeterRef.current;
+      if (currentPerimeter > 0) {
+        const frame = thumbRingFrame(Math.max(0, now - start), currentPerimeter);
+        arc.style.strokeDasharray = `${frame.dash}px ${frame.gap}px`;
+        arc.style.strokeDashoffset = `${frame.offset}px`;
+      }
       raf = requestAnimationFrame(paint);
     };
     paint(start);
     return () => cancelAnimationFrame(raf);
-  }, [perimeter, instant]);
+  }, [instant]);
 
   return (
     <rect

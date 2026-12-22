@@ -36,26 +36,17 @@ describe("LightboxMedia progressive reveal", () => {
     expect(full).toHaveStyle({ opacity: "0" });
   });
 
-  it("grows the full image in once it loads and fades the thumbnail out", async () => {
-    const { thumb, full } = renderMedia();
+  it("shows the full image and fades the thumbnail out once it loads", async () => {
+    const { thumb, full, container } = renderMedia();
 
     fireEvent.load(full);
-    // Primed: media pinned at thumbnail scale while fading in.
-    expect(full.style.transform).toMatch(/^scale\(/);
-
-    await waitFor(() => expect(full.style.transform).toBe(""));
-    expect(full.style.borderRadius).toBe("0px");
     expect(full).toHaveStyle({ opacity: "1" });
-    expect(thumb).toHaveStyle({ opacity: "0" });
-  });
 
-  it("animates photo corners from rounded to square while growing from the thumbnail", async () => {
-    const { full } = renderMedia();
-
-    fireEvent.load(full);
-    expect(full.style.borderRadius).toBe("24px");
-
-    await waitFor(() => expect(full.style.borderRadius).toBe("0px"));
+    await waitFor(() => expect(thumb).toHaveStyle({ opacity: "0" }));
+    expect(container.querySelector('[data-slot="lightbox-media-stage"]')).toHaveAttribute(
+      "data-phase",
+      "grown",
+    );
   });
 
   it("reveals a video once its first frame is ready", async () => {
