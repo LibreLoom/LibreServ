@@ -600,19 +600,15 @@
      mounts it, so there is never more than one ring. */
   .m-thumb-ring {
     opacity: 1;
-    scale: 1;
-    transition: opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default),
-      scale var(--m3-duration-spatial-fast) var(--m3-spring-spatial-fast);
+    transition: opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default);
   }
   @starting-style {
     .m-thumb-ring {
       opacity: 0;
-      scale: 0.9;
     }
   }
   .m-thumb-ring[data-state="closed"] {
     opacity: 0;
-    scale: 0.9;
   }
   .m-thumb-ring .thumb-ring-arc {
     stroke-dashoffset: 0;
