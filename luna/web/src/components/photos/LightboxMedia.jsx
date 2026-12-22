@@ -17,15 +17,15 @@ import { isLunadThumb, stageThumbSrcSet } from "./thumbSrc.js";
 const EMPTY_STAGE_SCALE = 0.9;
 /** Thumbnail layer cap so the grow always has room to read (stage-relative). */
 const THUMB_STAGE_CAP = "max-h-[45cqh] max-w-[45cqw]";
-/** Wait this long on a thumbnail before showing the loading ring. */
-const THUMB_LOADER_DELAY_MS = 1000;
+/** Matches --radius-large-element on the thumbnail so corners morph smoothly to square. */
+const THUMB_RADIUS_PX = 24;
 /** Flush ring geometry around the thumbnail's rounded box. */
 const RING_GAP_PX = 2;
 const RING_PAD_PX = 3;
 const RING_STROKE_PX = 4;
 const RING_TRACK_STROKE_PX = 2;
 /** Matches --radius-large-element (24px) plus the gap from the thumbnail. */
-const RING_RADIUS_PX = 24 + RING_GAP_PX;
+const RING_RADIUS_PX = THUMB_RADIUS_PX + RING_GAP_PX;
 /** Long edge of the stand-in while a carousel thumbnail is still loading (2x). */
 const THUMB_PLACEHOLDER_PX = 320;
 
@@ -62,6 +62,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
   const [skeleton, setSkeleton] = useState(Boolean(photo.thumb));
   const thumbSkeletonTimer = useRef(/** @type {ReturnType<typeof setTimeout>|null} */ (null));
   const scaleFrom = useRef(1);
+  const thumbBoxRef = useRef(/** @type {HTMLDivElement|null} */ (null));
   const thumbRef = useRef(/** @type {HTMLImageElement|null} */ (null));
   const mediaRef = useRef(/** @type {HTMLElement|null} */ (null));
 
@@ -87,8 +88,8 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
   if (seen.src !== src || seen.lite !== lite) {
     setSeen({ src, lite });
     setPhase("loading");
-    setLoaderKey("");
     if (seen.src !== src) {
+      setLoaderKey("");
       setFailed(false);
       setThumbFallback(false);
     }
@@ -103,10 +104,10 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
     }
   }, [autoPlay]);
 
-  // Measure the thumbnail's rendered box so the ring's rounded rect and
-  // perimeter dashes use explicit pixel geometry.
+  // Measure the thumbnail wrapper so the ring tracks either the loading
+  // skeleton or the decoded thumbnail box with explicit pixel geometry.
   useLayoutEffect(() => {
-    const el = thumbRef.current;
+    const el = thumbBoxRef.current || thumbRef.current;
     if (!el) return undefined;
     const measure = () => {
       const w = Math.round(el.offsetWidth);
@@ -118,7 +119,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [photo.thumb]);
+  }, [photo.thumb, skeleton, thumbLoaded]);
 
   useEffect(() => {
     if (phase !== "primed") return undefined;
@@ -133,18 +134,20 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
     };
   }, [phase]);
 
-  // Only the current pane waits on full media; after a dwell on its
-  // thumbnail, show the ring while the download is still in flight.
+  // Only the active pane shows a loading indicator while waiting on full
+  // media (including while rapid scrolling holds the pane in `lite` mode).
+  // Deferred one tick via setTimeout(0) so already-cached images that resolve
+  // synchronously in their ref callback never mount or linger the ring.
   const loadingLabel = photo.kind === "video" ? "Loading video" : "Loading photo";
-  const canShowLoader = timed && !lite && !failed && phase === "loading";
+  const canShowLoader = timed && !failed && phase === "loading";
   const loadingKey = `${src}\0${photo.thumb || ""}`;
   const showLoader = canShowLoader && loaderKey === loadingKey;
-  const { present: ringPresent } = usePresence(showLoader, { exit: M3_TIME.direct });
-  const ringMounted = timed && !lite && Boolean(photo.thumb) && ringPresent;
+  const { present: ringPresent } = usePresence(showLoader, { exit: M3_TIME.feedback });
+  const ringMounted = timed && Boolean(photo.thumb) && ringPresent;
 
   useEffect(() => {
     if (!canShowLoader) return undefined;
-    const timer = setTimeout(() => setLoaderKey(loadingKey), THUMB_LOADER_DELAY_MS);
+    const timer = setTimeout(() => setLoaderKey(loadingKey), 0);
     return () => clearTimeout(timer);
   }, [canShowLoader, loadingKey]);
 
@@ -198,6 +201,22 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           transform: `scale(${scaleFrom.current})`,
         }
       : { opacity: phase === "loading" ? 0 : 1 };
+  const primedRadiusPx =
+    scaleFrom.current > 0
+      ? Math.round((THUMB_RADIUS_PX / scaleFrom.current) * 100) / 100
+      : THUMB_RADIUS_PX;
+  const imgMediaStyle =
+    phase === "primed" && photo.thumb
+      ? {
+          ...mediaStyle,
+          borderRadius: `${primedRadiusPx}px`,
+        }
+      : phase === "grown"
+        ? {
+            ...mediaStyle,
+            borderRadius: "0px",
+          }
+        : mediaStyle;
   const mediaMotionClass = reduced
     ? ""
     : fromGrid
@@ -237,7 +256,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
       style={{ containerType: "size" }}
     >
       {photo.thumb ? (
-        <div className="relative inline-grid place-items-center">
+        <div ref={thumbBoxRef} className="relative inline-grid place-items-center">
           {skeleton ? (
             <span
               data-slot="lightbox-thumb-skeleton"
@@ -332,6 +351,11 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
               {loadingLabel}
             </span>
           ) : null}
+          {showLoader && !hasMeasuredThumb ? (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+              <Spinner size="lg" label={loadingLabel} />
+            </div>
+          ) : null}
         </div>
       ) : showLoader ? (
         <Spinner size="lg" label={loadingLabel} />
@@ -390,7 +414,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           data-slot="lightbox-media"
           draggable={false}
           className={`absolute inset-0 m-auto max-h-full max-w-full object-contain ${mediaMotionClass}`}
-          style={mediaStyle}
+          style={imgMediaStyle}
           onLoad={handleReady}
           onError={() => {
             if (canThumbFallback) {
