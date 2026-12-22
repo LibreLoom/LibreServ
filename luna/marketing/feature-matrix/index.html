@@ -487,6 +487,7 @@
     line-height: 1.5;
     color: #76736c;
     letter-spacing: 0.003em;
+    text-wrap: pretty;
   }
 </style>
 </head>
@@ -562,22 +563,22 @@
     </div>
 
     <div class="grid-row row">
-      <div class="feature"><span class="idx">01</span><span class="label">One-time price, no recurring storage bill</span></div>
-      <div class="cell luna"><span class="mark full"></span><span class="note">One payment; no renewal</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">Free 15 GB; plans from $1.99/mo</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">Free 5 GB; plans from $1.99/mo</span></div>
+      <div class="feature"><span class="idx">01</span><span class="label">One-time price, no recurring bill for local storage</span></div>
+      <div class="cell luna"><span class="mark full"></span><span class="note">No subscription for local storage</span></div>
+      <div class="cell"><span class="mark none"></span><span class="note">Free 15 GB; paid plans from $1.99/mo</span></div>
+      <div class="cell"><span class="mark none"></span><span class="note">Free 5 GB; paid plans from $1.99/mo</span></div>
     </div>
 
     <div class="grid-row row">
       <div class="feature"><span class="idx">02</span><span class="label">Files live on a disk you can unplug</span></div>
-      <div class="cell luna"><span class="mark full"></span><span class="note">exFAT by default; opens anywhere</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">Google data center</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">Microsoft data center</span></div>
+      <div class="cell luna"><span class="mark full"></span><span class="note">exFAT by default; opens on any PC</span></div>
+      <div class="cell"><span class="mark none"></span><span class="note">Google's data centers</span></div>
+      <div class="cell"><span class="mark none"></span><span class="note">Microsoft's data centers</span></div>
     </div>
 
     <div class="grid-row row">
       <div class="feature"><span class="idx">03</span><span class="label">Add storage by plugging in a drive</span></div>
-      <div class="cell luna"><span class="mark full"></span><span class="note">Any supported disk; no plan change</span></div>
+      <div class="cell luna"><span class="mark full"></span><span class="note">Any supported drive; no plan change</span></div>
       <div class="cell"><span class="mark none"></span><span class="note">Buy a larger storage plan</span></div>
       <div class="cell"><span class="mark none"></span><span class="note">Buy a larger storage plan</span></div>
     </div>
@@ -604,38 +605,38 @@
     </div>
 
     <div class="grid-row row">
-      <div class="feature"><span class="idx">07</span><span class="label">Optional cloud backup only you can unlock</span></div>
+      <div class="feature"><span class="idx">07</span><span class="label">Optional cloud backup the provider cannot unlock</span></div>
       <div class="cell luna"><span class="mark full"></span><span class="note">Recovery phrase; provider can't decrypt</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">Personal plans: provider holds keys</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">Personal plans: provider holds keys</span></div>
+      <div class="cell"><span class="mark none"></span><span class="note">Personal accounts: provider holds keys</span></div>
+      <div class="cell"><span class="mark none"></span><span class="note">Personal accounts: provider holds keys</span></div>
     </div>
 
     <div class="grid-row row">
       <div class="feature"><span class="idx">08</span><span class="label">Local backup to a second drive</span></div>
       <div class="cell luna"><span class="mark full"></span><span class="note">Every 30 minutes; keeps versions</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">No built-in local backup</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">No built-in local backup</span></div>
+      <div class="cell"><span class="mark none"></span><span class="note">No built-in second-drive backup</span></div>
+      <div class="cell"><span class="mark none"></span><span class="note">No built-in second-drive backup</span></div>
     </div>
 
     <div class="grid-row row">
-      <div class="feature"><span class="idx">09</span><span class="label">Checks the drives you plug in for warning signs</span></div>
-      <div class="cell luna"><span class="mark full"></span><span class="note">Temperature, bad sectors, health verdict</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">No local drive to inspect</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">No local drive to inspect</span></div>
+      <div class="feature"><span class="idx">09</span><span class="label">Checks spinning hard drives for warning signs</span></div>
+      <div class="cell luna"><span class="mark full"></span><span class="note">Temperature, bad sectors, self-check</span></div>
+      <div class="cell"><span class="mark none"></span><span class="note">No hardware health checks</span></div>
+      <div class="cell"><span class="mark none"></span><span class="note">No hardware health checks</span></div>
     </div>
 
     <div class="grid-row row">
       <div class="feature"><span class="idx">10</span><span class="label">Share links with a password and an expiry date</span></div>
       <div class="cell luna"><span class="mark full"></span><span class="note">Both, on any link you create</span></div>
-      <div class="cell"><span class="mark half"></span><span class="note">No password; expiry on some plans</span></div>
+      <div class="cell"><span class="mark half"></span><span class="note">No password; named-person expiry only</span></div>
       <div class="cell"><span class="mark half"></span><span class="note">Both, on paid Microsoft 365 plans</span></div>
     </div>
 
     <div class="grid-row row">
-      <div class="feature"><span class="idx">11</span><span class="label">Forms with logic and payments, saved on your drive</span></div>
+      <div class="feature"><span class="idx">11</span><span class="label">Forms with logic, payments, and local answers</span></div>
       <div class="cell luna"><span class="mark full"></span><span class="note">Logic, Stripe, answers on your drive</span></div>
       <div class="cell"><span class="mark half"></span><span class="note">Google Forms; no native payments</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">Microsoft Forms is separate</span></div>
+      <div class="cell"><span class="mark half"></span><span class="note">Microsoft Forms; no native payments</span></div>
     </div>
 
     <!-- section 02 -->
@@ -645,14 +646,14 @@
     </div>
 
     <div class="grid-row row">
-      <div class="feature"><span class="idx">12</span><span class="label">A lapsed storage plan puts your own files on lockdown</span></div>
-      <div class="cell luna"><span class="mark none"></span><span class="note">No storage plan to lapse</span></div>
-      <div class="cell"><span class="mark full"></span><span class="note">Over quota: download or delete only</span></div>
+      <div class="feature"><span class="idx">12</span><span class="label">An over-quota account puts your own files on lockdown</span></div>
+      <div class="cell luna"><span class="mark none"></span><span class="note">No provider quota to exceed</span></div>
+      <div class="cell"><span class="mark full"></span><span class="note">Over quota: download, export, delete only</span></div>
       <div class="cell"><span class="mark full"></span><span class="note">Read-only; sync stops</span></div>
     </div>
 
     <div class="grid-row row">
-      <div class="feature"><span class="idx">13</span><span class="label">Files may be deleted if you leave them alone too long</span></div>
+      <div class="feature"><span class="idx">13</span><span class="label">Files may be deleted if your account is idle or over quota</span></div>
       <div class="cell luna"><span class="mark none"></span><span class="note">A disk in a drawer still works</span></div>
       <div class="cell"><span class="mark full"></span><span class="note">2 years idle, or 2 years over quota</span></div>
       <div class="cell"><span class="mark full"></span><span class="note">2 years idle, or 6 months over quota</span></div>
@@ -661,7 +662,7 @@
     <div class="grid-row row">
       <div class="feature"><span class="idx">14</span><span class="label">An AI assistant you did not ask for</span></div>
       <div class="cell luna"><span class="mark none"></span><span class="note">Just files</span></div>
-      <div class="cell"><span class="mark full"></span><span class="note">Gemini, on Google AI Pro or Ultra</span></div>
+      <div class="cell"><span class="mark full"></span><span class="note">Gemini, on eligible Google plans</span></div>
       <div class="cell"><span class="mark full"></span><span class="note">Copilot, on 365 Personal/Family</span></div>
     </div>
 
@@ -673,14 +674,14 @@
     </div>
 
     <div class="grid-row row">
-      <div class="feature"><span class="idx">16</span><span class="label">One allowance shared with your email and photos</span></div>
+      <div class="feature"><span class="idx">16</span><span class="label">One storage allowance shared with photos and mail</span></div>
       <div class="cell luna"><span class="mark none"></span><span class="note">Disk space only</span></div>
       <div class="cell"><span class="mark full"></span><span class="note">15 GB across Drive, Gmail, Photos</span></div>
       <div class="cell"><span class="mark full"></span><span class="note">5 GB with photos and mail attachments</span></div>
     </div>
 
     <div class="grid-row row">
-      <div class="feature"><span class="idx">17</span><span class="label">The rules can change after you sign up</span></div>
+      <div class="feature"><span class="idx">17</span><span class="label">The terms can change after you sign up</span></div>
       <div class="cell luna"><span class="mark none"></span><span class="note">Your copy stays yours</span></div>
       <div class="cell"><span class="mark full"></span><span class="note">Terms are revised periodically</span></div>
       <div class="cell"><span class="mark full"></span><span class="note">Terms are revised periodically</span></div>
@@ -703,11 +704,12 @@
       <div class="foot-quip">Prices and policies change. A disk in a drawer does not.</div>
     </div>
     <p class="fineprint">
-      Marks: filled means the trait is present, half means partly or with conditions, open means absent.
-      US list prices and provider policies checked December 2026. Offline access, encryption, link controls, and deletion rules vary by plan.
-      Luna Connect cloud backup is optional (metered at $8/TB/month); local features need no cloud account or subscription.
-      Google Workspace and Microsoft 365 business plans offer additional controls not shown here.
-      Sources: Luna documentation; Google One, Google Drive Help, and Google Workspace Help; Microsoft OneDrive Support.
+      US list prices (before tax) and provider policies checked December 2026. Offline access, encryption, link controls, and deletion rules vary by plan.
+      Google Drive access expiry applies to named people on eligible plans, not public links; OneDrive link passwords and expiry need a paid Microsoft 365 plan.
+      Gemini in Drive needs an eligible Google AI or Workspace plan; Copilot in OneDrive needs Microsoft 365 Personal or Family (owner only on Family) or a work Copilot licence.
+      OneDrive's free 5 GB cloud allowance includes Outlook.com attachments; its free 15 GB mailbox allowance is separate.
+      Luna Connect cloud backup is optional: $8/TB/month (monthly average), $3 monthly minimum once used, $0.01/GB for downloads beyond 3x average stored data. Local features need no cloud account or subscription.
+      Work and enterprise plans add controls not shown here. Sources: Luna documentation; Google One and Google Help; Microsoft 365 documentation.
     </p>
   </footer>
 
