@@ -1211,6 +1211,15 @@ export default function PhotoLightbox({
     if (!viewing) return undefined;
     function onKey(e) {
       if (e.defaultPrevented || isClosingRef.current || e.key !== "Escape") return;
+      if (document.fullscreenElement) {
+        e.preventDefault();
+        document.exitFullscreen?.().catch(() => {});
+        return;
+      }
+      const modals = [...document.querySelectorAll('[aria-modal="true"]')].filter(
+        (node) => typeof node.checkVisibility !== "function" || node.checkVisibility({ visibilityProperty: true }),
+      );
+      if (modals.length > 0 && modals.at(-1) !== dialogRef.current) return;
       if (detailsShowing.current) {
         haptic("light");
         setInfoOpen(false);
@@ -1222,10 +1231,24 @@ export default function PhotoLightbox({
     return () => window.removeEventListener("keydown", onKey);
   }, [viewing, requestClose]);
 
+  const isTopmostDialog = useCallback(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return false;
+    const modals = [...document.querySelectorAll('[aria-modal="true"]')].filter(
+      (node) => typeof node.checkVisibility !== "function" || node.checkVisibility({ visibilityProperty: true }),
+    );
+    return modals.length === 0 || modals.at(-1) === dialog;
+  }, []);
+
+  const currentVideoEl = useCallback(() => {
+    const el = trackElRef.current?.querySelector("[data-current-photo] video");
+    return el instanceof HTMLVideoElement ? el : null;
+  }, []);
+
   // The rest of the lightbox keys go through the shared shortcut layer so the
   // `?` sheet lists them. Dialog-safe: this lightbox is itself the open dialog.
   useShortcut("ArrowLeft", () => {
-    if (isClosingRef.current) return;
+    if (isClosingRef.current || !isTopmostDialog()) return false;
     // Navigate from the committed destination, not the rendered prop —
     // held/rapid keys keep accumulating instead of waiting on animations.
     if (pendingRef.current > 0) {
@@ -1236,7 +1259,7 @@ export default function PhotoLightbox({
     }
   }, { label: "Previous photo", group: "Photos", enabled: viewing, allowInModal: true, repeat: true });
   useShortcut("ArrowRight", () => {
-    if (isClosingRef.current) return;
+    if (isClosingRef.current || !isTopmostDialog()) return false;
     if (pendingRef.current < photos.length - 1) {
       haptic("selection");
       commitTo(pendingRef.current + 1, 0, true);
@@ -1245,27 +1268,62 @@ export default function PhotoLightbox({
     }
   }, { label: "Next photo", group: "Photos", enabled: viewing, allowInModal: true, repeat: true });
   useShortcut("f", () => {
-    if (isClosingRef.current) return;
+    if (isClosingRef.current || !isTopmostDialog()) return false;
     haptic("selection");
     favoriteAction.toggle();
   }, { label: "Favorite or unfavorite", group: "Photos", enabled: viewing && !guest, allowInModal: true });
   useShortcut("i", () => {
-    if (isClosingRef.current) return;
+    if (isClosingRef.current || !isTopmostDialog()) return false;
     haptic("light");
     setInfoOpen((v) => !v);
   }, { label: "Show or hide photo details", group: "Photos", enabled: viewing, allowInModal: true });
   useShortcut("Delete", () => {
-    if (isClosingRef.current) return;
+    if (isClosingRef.current || !isTopmostDialog()) return false;
     onTrash?.(photo);
   }, { label: "Move to trash", group: "Photos", enabled: viewing && !guest, allowInModal: true });
   const viewingVideo = viewing && photo?.kind === "video";
-  useShortcut("Space", () => {
-    if (isClosingRef.current || gestureRef.current || settleRef.current) return false;
-    const current = trackElRef.current?.querySelector("[data-current-photo] video");
-    if (!(current instanceof HTMLVideoElement)) return false;
-    if (current.paused) current.play()?.catch(() => {});
-    else current.pause();
-  }, { label: "Play or pause the video", group: "Photos", enabled: viewingVideo, allowInModal: true });
+  useShortcut(["Space", "k"], (event) => {
+    if (isClosingRef.current || gestureRef.current || settleRef.current || !isTopmostDialog()) return false;
+    if (event.target instanceof Element && event.target.closest('[role="menu"], [role="listbox"]')) return false;
+    const current = currentVideoEl();
+    if (!current) return false;
+    haptic("light");
+    if (current.paused || current.ended) {
+      if (current.ended) current.currentTime = 0;
+      current.play()?.catch(() => {});
+    } else {
+      current.pause();
+    }
+  }, {
+    label: "Play or pause the video",
+    group: "Video",
+    enabled: viewingVideo,
+    allowInModal: true,
+    allowOnActivatable: true,
+    priority: 1,
+  });
+  useShortcut("m", () => {
+    if (isClosingRef.current || !isTopmostDialog()) return false;
+    const current = currentVideoEl();
+    if (!current) return false;
+    haptic("light");
+    current.muted = !current.muted;
+  }, { label: "Mute or unmute the video", group: "Video", enabled: viewingVideo, allowInModal: true });
+  useShortcut("j", () => {
+    if (isClosingRef.current || !isTopmostDialog()) return false;
+    const current = currentVideoEl();
+    if (!current) return false;
+    haptic("selection");
+    current.currentTime = Math.max(0, current.currentTime - 10);
+  }, { label: "Jump back 10 seconds", group: "Video", enabled: viewingVideo, allowInModal: true, repeat: true });
+  useShortcut("l", () => {
+    if (isClosingRef.current || !isTopmostDialog()) return false;
+    const current = currentVideoEl();
+    if (!current) return false;
+    haptic("selection");
+    const max = Number.isFinite(current.duration) && current.duration > 0 ? current.duration : current.currentTime + 10;
+    current.currentTime = Math.min(max, current.currentTime + 10);
+  }, { label: "Jump forward 10 seconds", group: "Video", enabled: viewingVideo, allowInModal: true, repeat: true });
 
   const syncTrack = useCallback(
     /** @param {number} [fromLayout] */
@@ -1448,7 +1506,7 @@ export default function PhotoLightbox({
     let safariStartScale = 1;
     let safariActive = false;
     const onWheel = (/** @type {WheelEvent} */ e) => {
-      if (isClosingRef.current || gestureRef.current) return;
+      if (isClosingRef.current || gestureRef.current || photoRef.current?.kind === "video") return;
       const z = zoomRef.current;
       if (!e.ctrlKey && z.scale <= MIN_ZOOM) return;
       e.preventDefault();
@@ -1503,6 +1561,7 @@ export default function PhotoLightbox({
       }, panBase, pane, false, maxZoomFor(panBase)));
     };
     const onGestureStart = (/** @type {Event} */ e) => {
+      if (photoRef.current?.kind === "video") return;
       e.preventDefault();
       // iOS fires these alongside the touch pinch, which anchors on the
       // fingers themselves — the gesture path is for trackpads, where no
@@ -1554,7 +1613,11 @@ export default function PhotoLightbox({
    * @param {any} target touchend target, to leave buttons alone
    */
   function handleTap(x, y, target) {
-    if (target instanceof Element && target.closest("button")) {
+    if (photoRef.current?.kind === "video") {
+      lastTapRef.current = null;
+      return false;
+    }
+    if (target instanceof Element && target.closest("button, [data-video-controls]")) {
       lastTapRef.current = null;
       return false;
     }
@@ -1583,6 +1646,7 @@ export default function PhotoLightbox({
    * @param {any} g live gesture
    */
   function enterPinch(g) {
+    if (photoRef.current?.kind === "video") return;
     stopSettling();
     const pts = Array.from(g.pointers.values()).slice(0, 2);
     if (pts.length < 2) return;
@@ -1614,6 +1678,7 @@ export default function PhotoLightbox({
 
   function onTouchStart(e) {
     if (isClosingRef.current) return;
+    if (e.target instanceof Element && e.target.closest("[data-video-controls]")) return;
     const changed = Array.from(e.changedTouches || []);
     if (!changed.length) return;
     const existing = gestureRef.current;
@@ -1989,7 +2054,8 @@ export default function PhotoLightbox({
             onTouchEnd={(e) => endGesture(e, false)}
             onTouchCancel={(e) => endGesture(e, true)}
             onDoubleClick={(e) => {
-              if (e.target instanceof Element && e.target.closest("button")) return;
+              if (photoRef.current?.kind === "video") return;
+              if (e.target instanceof Element && e.target.closest("button, [data-video-controls]")) return;
               // A touch double-tap already handled this pair — the browser
               // may still deliver the mouse double-click that follows it.
               const last = lastTapRef.current;
@@ -2013,7 +2079,8 @@ export default function PhotoLightbox({
                   size="icon"
                   className="rounded-full shrink-0"
                   aria-label="Previous"
-                  onClick={() => {
+                  onClick={(e) => {
+                    if (e.detail > 0) e.currentTarget.blur();
                     const next = pendingRef.current - 1;
                     if (next < 0) {
                       haptic("rigid");
@@ -2062,6 +2129,7 @@ export default function PhotoLightbox({
                       src={paneSrc}
                       downloadSrc={isCurrent && downloadSrc ? downloadSrc : resolveDownloadSrc(p)}
                       autoPlay={isCurrent ? !slideshow : false}
+                      interactive={isCurrent}
                       lite={lite}
                       timed={isCurrent}
                       fromGrid={gridFlight}
@@ -2078,7 +2146,8 @@ export default function PhotoLightbox({
                   size="icon"
                   className="rounded-full shrink-0"
                   aria-label="Next"
-                  onClick={() => {
+                  onClick={(e) => {
+                    if (e.detail > 0) e.currentTarget.blur();
                     const next = pendingRef.current + 1;
                     if (next > photos.length - 1) {
                       haptic("rigid");

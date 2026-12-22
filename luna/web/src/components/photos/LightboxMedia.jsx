@@ -9,6 +9,7 @@ import { usePresence } from "@libreloom/ui/motion/usePresence.js";
 import { needsPhotoPreview } from "../../lib/fileKinds.js";
 import { perfCancel, perfEnd, perfPending } from "../../lib/perf.js";
 import ThumbRingArc from "./ThumbRingArc.jsx";
+import VideoPlayer from "./VideoPlayer.jsx";
 import { isLunadThumb, stageThumbSrcSet } from "./thumbSrc.js";
 
 /** @typedef {import("./PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
@@ -48,9 +49,9 @@ const THUMB_PLACEHOLDER_PX = 320;
  * luna/perf (preview decoded, then full photo decoded) and is the only pane
  * that shows the thumbnail loading ring.
  *
- * @param {{ photo: PhotosPhoto, src: string, downloadSrc?: string, autoPlay?: boolean, lite?: boolean, timed?: boolean, fromGrid?: boolean }} props
+ * @param {{ photo: PhotosPhoto, src: string, downloadSrc?: string, autoPlay?: boolean, interactive?: boolean, lite?: boolean, timed?: boolean, fromGrid?: boolean }} props
  */
-function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = false, timed = false, fromGrid = false }) {
+function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interactive = true, lite = false, timed = false, fromGrid = false }) {
   // "loading" (thumbnail only) -> "primed" (media at thumbnail scale) -> "grown".
   const [phase, setPhase] = useState("loading");
   const [failed, setFailed] = useState(false);
@@ -362,20 +363,21 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           ) : null}
         </div>
       ) : isVideo ? (
-        <video
+        <VideoPlayer
           key={src}
-          ref={(el) => {
+          src={src}
+          name={photo.name}
+          autoPlay={autoPlay}
+          preload={autoPlay || timed ? "auto" : "metadata"}
+          interactive={interactive}
+          ready={phase !== "loading"}
+          mediaClassName={mediaMotionClass}
+          mediaStyle={mediaStyle}
+          videoRef={(el) => {
             mediaRef.current = el;
             if (el && el.readyState >= 2) handleReady();
           }}
-          controls
-          autoPlay={autoPlay}
-          preload={autoPlay || timed ? "auto" : "metadata"}
-          className={`absolute inset-0 m-auto max-h-full max-w-full rounded-large-element ${mediaMotionClass}`}
-          style={mediaStyle}
-          src={src}
-          data-slot="lightbox-media"
-          onLoadedData={handleReady}
+          onReady={handleReady}
           onError={() => setFailed(true)}
         />
       ) : (
@@ -422,6 +424,7 @@ LightboxMedia.propTypes = {
   src: PropTypes.string.isRequired,
   downloadSrc: PropTypes.string,
   autoPlay: PropTypes.bool,
+  interactive: PropTypes.bool,
   lite: PropTypes.bool,
   timed: PropTypes.bool,
   fromGrid: PropTypes.bool,
@@ -430,6 +433,7 @@ LightboxMedia.propTypes = {
 LightboxMedia.defaultProps = {
   downloadSrc: "",
   autoPlay: true,
+  interactive: true,
   lite: false,
   timed: false,
   fromGrid: false,

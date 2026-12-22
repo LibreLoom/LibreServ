@@ -81,6 +81,21 @@ describe("ShortcutsProvider", () => {
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
+  it("lets allowOnActivatable intercept Space on a focused button without stealing inputs", () => {
+    const handler = vi.fn();
+    render(
+      <ShortcutsProvider>
+        <Bind keys="Space" handler={handler} allowOnActivatable />
+        <button>Close</button>
+        <input aria-label="Search" />
+      </ShortcutsProvider>,
+    );
+    press({ key: " " }, screen.getByText("Close"));
+    expect(handler).toHaveBeenCalledTimes(1);
+    press({ key: " " }, screen.getByLabelText("Search"));
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
   it("ignores a held key unless repeat is on", () => {
     const handler = vi.fn();
     render(<ShortcutsProvider><Bind keys="n" handler={handler} /></ShortcutsProvider>);
