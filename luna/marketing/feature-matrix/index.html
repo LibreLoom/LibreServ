@@ -30,6 +30,7 @@
     --faint: #7c7972;
     --rule: #201f1d;
     --rule-strong: #2e2c29;
+    --cross: #d08c7b;
   }
 
   * { box-sizing: border-box; }
@@ -81,7 +82,7 @@
     display: flex;
     justify-content: space-between;
     align-items: flex-end;
-    gap: 36px;
+    gap: 32px;
   }
 
   h1 {
@@ -125,7 +126,7 @@
   .legend-items {
     display: flex;
     align-items: center;
-    gap: 16px;
+    gap: 14px;
     font-size: 9.2px;
     line-height: 1.2;
     color: #b8b5ac;
@@ -141,27 +142,54 @@
   /* ---------- marks ---------- */
 
   .mark {
-    display: inline-block;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     flex: none;
-    width: 11px;
-    height: 11px;
+    width: 16px;
+    height: 16px;
     border-radius: 50%;
     position: relative;
   }
 
-  .mark.full { background: var(--cream); }
-
-  .mark.none {
-    border: 1.6px solid #716e66;
-    background: transparent;
+  .mark svg {
+    width: 9px;
+    height: 9px;
+    display: block;
   }
 
-  .mark.half {
-    border: 1.6px solid var(--cream);
-    background: linear-gradient(90deg, var(--cream) 0 50%, transparent 50% 100%);
+  .mark.check {
+    background: var(--cream);
+  }
+  .mark.check svg path {
+    fill: none;
+    stroke: #0b0b0a;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 
-  .legend .mark { width: 9.5px; height: 9.5px; }
+  .mark.cross {
+    border: 1.5px solid var(--cross);
+  }
+  .mark.cross svg path {
+    fill: none;
+    stroke: var(--cross);
+    stroke-width: 1.8;
+    stroke-linecap: round;
+  }
+
+  .mark.absent::before {
+    content: "";
+    width: 11px;
+    height: 1.5px;
+    border-radius: 2px;
+    background: #5b5953;
+  }
+
+  .legend .mark { width: 14px; height: 14px; }
+  .legend .mark svg { width: 8px; height: 8px; }
+  .legend .mark.absent::before { width: 10px; }
 
   /* ---------- matrix ---------- */
 
@@ -294,7 +322,7 @@
 
   .section-head {
     flex: none;
-    height: 26px;
+    height: 27px;
     padding: 0 9px 0 8px;
     display: flex;
     align-items: center;
@@ -320,10 +348,12 @@
   }
 
   .section-title {
-    font-size: 9.6px;
+    font-size: 9.8px;
     letter-spacing: 0.15em;
     color: var(--ink);
   }
+
+  .section-head.disadvantages .section-title { color: #e6c4ba; }
 
   .section-note {
     font-size: 9.4px;
@@ -482,7 +512,7 @@
 <div class="poster">
 
   <div class="topbar">
-    <span>File storage · Comparative matrix</span>
+    <span>Luna vs. Google Drive and Microsoft OneDrive</span>
     <span class="right">LibreLoom · December 2026</span>
   </div>
 
@@ -494,9 +524,9 @@
     <div class="legend" aria-label="Legend">
       <div class="legend-title">How to read it</div>
       <div class="legend-items">
-        <span class="legend-item"><span class="mark full"></span>Has it</span>
-        <span class="legend-item"><span class="mark half"></span>Partly, or with conditions</span>
-        <span class="legend-item"><span class="mark none"></span>Does not</span>
+        <span class="legend-item"><span class="mark check"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.3 6.2 4.9 8.8 9.7 3.4"/></svg></span>Has this advantage</span>
+        <span class="legend-item"><span class="mark cross"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.2 3.2 8.8 8.8M8.8 3.2 3.2 8.8"/></svg></span>Has this disadvantage</span>
+        <span class="legend-item"><span class="mark absent"></span>Does not have it</span>
       </div>
     </div>
   </header>
@@ -505,7 +535,7 @@
 
     <!-- product headers -->
     <div class="grid-row head-row">
-      <div class="head-label"><span>Capability</span><span class="head-sub">9 items</span></div>
+      <div class="head-label"><span>Comparison</span><span class="head-sub">9 points</span></div>
 
       <div class="product luna-head">
         <svg class="luna-logo" viewBox="30 30 180 180" aria-hidden="true">
@@ -514,7 +544,7 @@
         </svg>
         <div>
           <div class="product-name">Luna</div>
-          <div class="product-sub">Local file box · $49 once</div>
+          <div class="product-sub">Your own file box · $49 once</div>
         </div>
       </div>
 
@@ -533,7 +563,7 @@
       <div class="product">
         <span class="brand-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24">
-            <path class="od-shape" d="M7.3 18.2h9.9a3.9 3.9 0 0 0 .5-7.77A5.9 5.9 0 0 0 6.4 9.3a4.5 4.5 0 0 0 .9 8.9Z"/>
+            <path class="od-shape" d="M7.3 18.2h9.9a3.9 3.9 0 0 0 .5-7.77A6 6 0 0 0 6.4 9.3a4.5 4.5 0 0 0 .9 8.9Z"/>
           </svg>
         </span>
         <div>
@@ -543,79 +573,79 @@
       </div>
     </div>
 
-    <!-- section 01 -->
+    <!-- section 01: advantages -->
     <div class="section-head">
-      <div class="section-left"><span class="section-num">01</span><span class="section-title">Capabilities</span></div>
-      <div class="section-note">What the other two leave out.</div>
+      <div class="section-left"><span class="section-num">01</span><span class="section-title">Advantages</span></div>
+      <div class="section-note">What Luna gives you that they don't.</div>
     </div>
 
     <div class="grid-row row">
-      <div class="feature"><span class="idx">01</span><span class="label">One-time price, no storage subscription</span></div>
-      <div class="cell luna"><span class="mark full"></span><span class="note">No subscription for local storage</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">Free 15 GB; paid plans from $1.99/mo</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">Free 5 GB; paid plans from $1.99/mo</span></div>
+      <div class="feature"><span class="idx">01</span><span class="label">Buy once, no monthly plan</span></div>
+      <div class="cell luna"><span class="mark check"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.3 6.2 4.9 8.8 9.7 3.4"/></svg></span><span class="note">$49 once; no monthly fee</span></div>
+      <div class="cell"><span class="mark absent"></span><span class="note">Free 15 GB; paid plans from $1.99/mo</span></div>
+      <div class="cell"><span class="mark absent"></span><span class="note">Free 5 GB; paid plans from $1.99/mo</span></div>
     </div>
 
     <div class="grid-row row">
       <div class="feature"><span class="idx">02</span><span class="label">Your files live on a drive you own</span></div>
-      <div class="cell luna"><span class="mark full"></span><span class="note">exFAT; add drives as you grow</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">Data centers; buy a larger plan</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">Data centers; buy a larger plan</span></div>
+      <div class="cell luna"><span class="mark check"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.3 6.2 4.9 8.8 9.7 3.4"/></svg></span><span class="note">Read on any computer; add drives</span></div>
+      <div class="cell"><span class="mark absent"></span><span class="note">In Google's cloud; buy more space</span></div>
+      <div class="cell"><span class="mark absent"></span><span class="note">In Microsoft's cloud; buy more space</span></div>
     </div>
 
     <div class="grid-row row">
-      <div class="feature"><span class="idx">03</span><span class="label">Works offline, with no cloud account</span></div>
-      <div class="cell luna"><span class="mark full"></span><span class="note">Full local features on your network</span></div>
-      <div class="cell"><span class="mark half"></span><span class="note">Offline copies; account required</span></div>
-      <div class="cell"><span class="mark half"></span><span class="note">Offline files; account required</span></div>
+      <div class="feature"><span class="idx">03</span><span class="label">No online account needed</span></div>
+      <div class="cell luna"><span class="mark check"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.3 6.2 4.9 8.8 9.7 3.4"/></svg></span><span class="note">Just a local account; works at home</span></div>
+      <div class="cell"><span class="mark absent"></span><span class="note">Google account required</span></div>
+      <div class="cell"><span class="mark absent"></span><span class="note">Microsoft account required</span></div>
     </div>
 
     <div class="grid-row row">
-      <div class="feature"><span class="idx">04</span><span class="label">Optional cloud backup the provider cannot unlock</span></div>
-      <div class="cell luna"><span class="mark full"></span><span class="note">Recovery phrase; provider can't decrypt</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">Personal accounts: provider holds keys</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">Personal accounts: provider holds keys</span></div>
+      <div class="feature"><span class="idx">04</span><span class="label">Cloud backup locked with your own recovery phrase</span></div>
+      <div class="cell luna"><span class="mark check"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.3 6.2 4.9 8.8 9.7 3.4"/></svg></span><span class="note">You hold the phrase</span></div>
+      <div class="cell"><span class="mark absent"></span><span class="note">Google holds the keys</span></div>
+      <div class="cell"><span class="mark absent"></span><span class="note">Microsoft holds the keys</span></div>
     </div>
 
     <div class="grid-row row">
-      <div class="feature"><span class="idx">05</span><span class="label">Share links with a password and expiry</span></div>
-      <div class="cell luna"><span class="mark full"></span><span class="note">Both, on any link you create</span></div>
-      <div class="cell"><span class="mark half"></span><span class="note">No password; named-person expiry only</span></div>
-      <div class="cell"><span class="mark half"></span><span class="note">Both, on paid Microsoft 365 plans</span></div>
+      <div class="feature"><span class="idx">05</span><span class="label">Open source</span></div>
+      <div class="cell luna"><span class="mark check"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.3 6.2 4.9 8.8 9.7 3.4"/></svg></span><span class="note">Anyone can inspect the code</span></div>
+      <div class="cell"><span class="mark absent"></span><span class="note">Closed source</span></div>
+      <div class="cell"><span class="mark absent"></span><span class="note">Closed source</span></div>
+    </div>
+
+    <!-- section 02: disadvantages -->
+    <div class="section-head disadvantages">
+      <div class="section-left"><span class="section-num">02</span><span class="section-title">Disadvantages</span></div>
+      <div class="section-note">What comes with Google Drive and OneDrive.</div>
     </div>
 
     <div class="grid-row row">
-      <div class="feature"><span class="idx">06</span><span class="label">Open source, top to bottom</span></div>
-      <div class="cell luna"><span class="mark full"></span><span class="note">Daemon, web UI, apps, and OS</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">Proprietary</span></div>
-      <div class="cell"><span class="mark none"></span><span class="note">Proprietary</span></div>
-    </div>
-
-    <!-- section 02 -->
-    <div class="section-head">
-      <div class="section-left"><span class="section-num">02</span><span class="section-title">Antifeatures</span></div>
-      <div class="section-note">What the other two throw in.</div>
+      <div class="feature"><span class="idx">06</span><span class="label">Files can be deleted if you're idle or over limit</span></div>
+      <div class="cell luna"><span class="mark absent"></span><span class="note">A disk in a drawer still works</span></div>
+      <div class="cell"><span class="mark cross"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.2 3.2 8.8 8.8M8.8 3.2 3.2 8.8"/></svg></span><span class="note">2 years inactive, or 2 years over limit</span></div>
+      <div class="cell"><span class="mark cross"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.2 3.2 8.8 8.8M8.8 3.2 3.2 8.8"/></svg></span><span class="note">2 years inactive, or 6 months over limit</span></div>
     </div>
 
     <div class="grid-row row">
-      <div class="feature"><span class="idx">07</span><span class="label">Files can be deleted for inactivity or over quota</span></div>
-      <div class="cell luna"><span class="mark none"></span><span class="note">A disk in a drawer still works</span></div>
-      <div class="cell"><span class="mark full"></span><span class="note">2 years idle, or 2 years over quota</span></div>
-      <div class="cell"><span class="mark full"></span><span class="note">2 years idle, or 6 months over quota</span></div>
+      <div class="feature"><span class="idx">07</span><span class="label">One space limit shared with email and photos</span></div>
+      <div class="cell luna"><span class="mark absent"></span><span class="note">Only your drive's space</span></div>
+      <div class="cell"><span class="mark cross"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.2 3.2 8.8 8.8M8.8 3.2 3.2 8.8"/></svg></span><span class="note">15 GB for Drive, Gmail, and Photos</span></div>
+      <div class="cell"><span class="mark cross"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.2 3.2 8.8 8.8M8.8 3.2 3.2 8.8"/></svg></span><span class="note">5 GB with photos and mail attachments</span></div>
     </div>
 
     <div class="grid-row row">
-      <div class="feature"><span class="idx">08</span><span class="label">An AI assistant you did not ask for</span></div>
-      <div class="cell luna"><span class="mark none"></span><span class="note">Just files</span></div>
-      <div class="cell"><span class="mark full"></span><span class="note">Gemini, on eligible Google plans</span></div>
-      <div class="cell"><span class="mark full"></span><span class="note">Copilot, on 365 Personal/Family</span></div>
+      <div class="feature"><span class="idx">08</span><span class="label">An AI assistant you never asked for</span></div>
+      <div class="cell luna"><span class="mark absent"></span><span class="note">Just files</span></div>
+      <div class="cell"><span class="mark cross"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.2 3.2 8.8 8.8M8.8 3.2 3.2 8.8"/></svg></span><span class="note">Gemini, on some Google paid plans</span></div>
+      <div class="cell"><span class="mark cross"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.2 3.2 8.8 8.8M8.8 3.2 3.2 8.8"/></svg></span><span class="note">Copilot, on some Microsoft 365 plans</span></div>
     </div>
 
     <div class="grid-row row">
-      <div class="feature"><span class="idx">09</span><span class="label">Preinstalled on devices you already own</span></div>
-      <div class="cell luna"><span class="mark none"></span><span class="note">Only on a Luna you choose</span></div>
-      <div class="cell"><span class="mark full"></span><span class="note">Many Android phones</span></div>
-      <div class="cell"><span class="mark full"></span><span class="note">Windows 10 and 11</span></div>
+      <div class="feature"><span class="idx">09</span><span class="label">Already installed on devices you own</span></div>
+      <div class="cell luna"><span class="mark absent"></span><span class="note">Only on a Luna you choose</span></div>
+      <div class="cell"><span class="mark cross"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.2 3.2 8.8 8.8M8.8 3.2 3.2 8.8"/></svg></span><span class="note">Many Android phones</span></div>
+      <div class="cell"><span class="mark cross"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.2 3.2 8.8 8.8M8.8 3.2 3.2 8.8"/></svg></span><span class="note">Windows 10 and 11</span></div>
     </div>
 
   </main>
@@ -635,10 +665,10 @@
       <div class="foot-quip">Prices and policies change. A disk in a drawer does not.</div>
     </div>
     <p class="fineprint">
-      US list prices (before tax) and provider policies checked December 2026. Half mark = partly, or with conditions. Encryption shown covers personal accounts; work and enterprise options are not shown. Offline access varies by plan and device.
-      Google Drive access expiry applies to named people on eligible plans, not public links; OneDrive link passwords and expiry need a paid Microsoft 365 plan.
-      Gemini in Drive needs an eligible Google AI or Workspace plan; Copilot in OneDrive needs Microsoft 365 Personal or Family (owner only on Family) or a work Copilot licence.
-      Luna Connect cloud backup is optional: $8/TB/month (monthly average), $3 monthly minimum once used, $0.01/GB for downloads beyond 3x average stored data. Local features need no cloud account or subscription.
+      US list prices (before tax) and policies checked December 2026. The cloud backup comparison covers personal accounts; work plans add extra controls not shown here.
+      OneDrive's free 5 GB cloud allowance includes Outlook.com attachments; its free 15 GB mailbox allowance is separate.
+      Gemini in Drive needs a Google AI or Workspace plan; Copilot in OneDrive needs Microsoft 365 Personal or Family (owner only on Family) or a work Copilot licence.
+      Luna's optional cloud backup costs $8/TB per month (monthly average), with a $3 monthly minimum; extra downloads beyond 3 times your stored data cost $0.01/GB. Local features need no subscription.
       Sources: Luna documentation; Google One and Google Help; Microsoft 365 documentation.
     </p>
   </footer>
