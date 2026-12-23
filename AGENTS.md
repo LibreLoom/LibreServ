@@ -68,6 +68,10 @@ Never type a Unicode arrow character (U+2190 to U+21FF, and the dingbat, long an
 - **Strings that cannot hold an icon** (server errors, comments, docs, logs, tests): ASCII `->`, `<-`, `<->`, or words.
 - `npm run scan:colors` rejects arrow characters in frontend source.
 
+## Luna setup in T3 Code
+
+T3 Code creates worktrees without installing Luna. When you need the full local Luna development environment, run `make -C luna install` from the repo root. It can request sudo for missing system packages and downloads tools and editor assets. Skip it for unrelated work. T3 Code still runs `make -C luna clean` when the worktree settles.
+
 ## Running tests
 
 - After an edit, `./ci check -r` is the whole loop: it runs the static checks (format, vet, lint, typecheck, colour scan) your diff can affect — seconds, not minutes — and stops. Plain `./ci check` only lists them. `-f` runs every static check in the whole monorepo (`./ci check -f -r`), not just your diff's — the slow sweep, so only when asked.
