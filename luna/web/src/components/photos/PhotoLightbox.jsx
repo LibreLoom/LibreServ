@@ -869,14 +869,6 @@ export default function PhotoLightbox({
     [currentPaneEl, maxZoomFor, measureMediaBase, paneSize, settleZoomTo, stopZoomSettling, writeZoom],
   );
 
-  /** Double-tap/double-click: zoom in at the tap, or back out to fit. */
-  const toggleZoomAt = useCallback(
-    (/** @type {number} */ clientX, /** @type {number} */ clientY) => {
-      if (zoomRef.current.scale > MIN_ZOOM + 0.01) applyZoomAtPoint(MIN_ZOOM, clientX, clientY, true);
-      else applyZoomAtPoint(DOUBLE_TAP_ZOOM, clientX, clientY, true);
-    },
-    [applyZoomAtPoint],
-  );
   const onIndexChangeRef = useRef(onIndexChange);
   onIndexChangeRef.current = onIndexChange;
   const live = useRef({ layoutIndex, index, photosLength: photos.length });
@@ -1437,6 +1429,25 @@ export default function PhotoLightbox({
     return () => ro.disconnect();
   }, [readTrack, slideStep, viewing, writeTrack, stopZoomSettling, writeZoom, maxZoomFor, measureMediaBase, paneSize]);
 
+  // A first touch can interrupt the slide before layoutIndex catches up.
+  // Center the pane that owns the zoom before measuring the gesture anchor.
+  const centerForZoom = useCallback(() => {
+    stopSettling();
+    const selected = live.current.index;
+    writeTrack(paneX(selected));
+    setLayoutIndex(selected);
+  }, [stopSettling, writeTrack, paneX]);
+
+  /** Double-tap/double-click: zoom in at the tap, or back out to fit. */
+  const toggleZoomAt = useCallback(
+    (/** @type {number} */ clientX, /** @type {number} */ clientY) => {
+      centerForZoom();
+      if (zoomRef.current.scale > MIN_ZOOM + 0.01) applyZoomAtPoint(MIN_ZOOM, clientX, clientY, true);
+      else applyZoomAtPoint(DOUBLE_TAP_ZOOM, clientX, clientY, true);
+    },
+    [applyZoomAtPoint, centerForZoom],
+  );
+
   // Wheel and two-finger scrolling pan a zoomed photo. Trackpad pinch
   // zoom is reported as ctrl+wheel (Chrome,
   // Firefox) and as Safari gesture events — both must be handled natively
@@ -1459,6 +1470,7 @@ export default function PhotoLightbox({
         const unit = mode === 1 ? 16 : mode === 2 ? window.innerHeight : 1;
         const factor = Math.exp(-e.deltaY * unit * 0.002);
         if (Number.isFinite(factor) && factor > 0) {
+          if (settleRef.current) centerForZoom();
           const wheelBase = measureMediaBase();
           const maxZoom = maxZoomFor(wheelBase);
           const rect = currentPaneEl()?.getBoundingClientRect();
@@ -1512,6 +1524,7 @@ export default function PhotoLightbox({
         safariActive = false;
         return;
       }
+      centerForZoom();
       safariActive = true;
       safariStartScale = zoomRef.current.scale;
       stopZoomSettling();
@@ -1544,7 +1557,7 @@ export default function PhotoLightbox({
       stage.removeEventListener("gesturechange", onGestureChange);
       stage.removeEventListener("gestureend", onGestureEnd);
     };
-  }, [viewing, applyZoomAtPoint, settleZoomTo, maxZoomFor, measureMediaBase, paneSize, stopZoomSettling, writeZoom, currentPaneEl]);
+  }, [viewing, centerForZoom, applyZoomAtPoint, settleZoomTo, maxZoomFor, measureMediaBase, paneSize, stopZoomSettling, writeZoom, currentPaneEl]);
 
   /**
    * A clean tap (no drag, no pinch) that pairs with the previous tap zooms:
@@ -1584,12 +1597,11 @@ export default function PhotoLightbox({
    * @param {any} g live gesture
    */
   function enterPinch(g) {
-    stopSettling();
     const pts = Array.from(g.pointers.values()).slice(0, 2);
     if (pts.length < 2) return;
+    centerForZoom();
     g.base = measureMediaBase();
     g.maxZoom = maxZoomFor(g.base);
-    writeTrack(paneX(live.current.layoutIndex));
     const z = zoomRef.current;
     const rect = currentPaneEl()?.getBoundingClientRect();
     const midX = (pts[0].x + pts[1].x) / 2;
