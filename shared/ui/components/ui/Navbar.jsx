@@ -550,6 +550,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
       ))}
       <div className="hidden lg:flex">
         <nav
+          data-fixed-navbar=""
           className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 min-w-screen pl-6 pr-6"
           aria-label="Primary"
         >

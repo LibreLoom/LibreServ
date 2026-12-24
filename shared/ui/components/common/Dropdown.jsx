@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useCallback, useLayoutEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown } from "lucide-react";
+import { menuPlacement } from "../../lib/menuPlacement.js";
 import { cn } from "../../lib/utils.js";
 import { useSmoothResize } from "../../hooks/useSmoothResize.js";
 import { usePresence } from "../../motion/usePresence.js";
@@ -134,12 +135,8 @@ export default function Dropdown({
       const left = Math.max(x + 8, Math.min(preferredLeft, x + viewportWidth - menuWidth - 8));
       const maxHeight = menu ? 288 : 256;
       const desiredHeight = Math.min(listRef.current?.scrollHeight || 0, maxHeight);
-      const below = y + viewportHeight - rect.bottom - 12;
-      const above = rect.top - y - 12;
-      const flip = below < desiredHeight && above > below;
-      const room = Math.max(0, flip ? above : below);
-      const top = flip ? rect.top - 4 - Math.min(desiredHeight, room) : rect.bottom + 4;
-      const next = { top: top + window.scrollY, left: left + window.scrollX, width: rect.width, room, origin: flip ? "bottom center" : "top center" };
+      const { top, room, origin } = menuPlacement(buttonRef.current, rect, desiredHeight, y, y + viewportHeight);
+      const next = { top: top + window.scrollY, left: left + window.scrollX, width: rect.width, room, origin };
       setPosition((prev) => prev.top === next.top && prev.left === next.left &&
         prev.width === next.width && prev.room === next.room && prev.origin === next.origin ? prev : next);
     }
