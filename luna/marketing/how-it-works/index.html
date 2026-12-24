@@ -114,8 +114,7 @@
   }
 
   .card h2,
-  .hub h2,
-  .content-band h2 {
+  .hub h2 {
     margin: 0;
     font-family: "FreeMono", monospace;
     font-weight: 400;
@@ -123,20 +122,17 @@
     color: var(--cream);
   }
 
-  .card h2,
-  .content-band h2 { font-size: 20px; }
+  .card h2 { font-size: 20px; }
   .hub h2 { font-size: 25px; color: #0b0b0a; }
 
   .card p,
-  .hub p,
-  .content-band p {
+  .hub p {
     margin: 9px 0 0;
     font-size: 16.5px;
     line-height: 1.42;
   }
 
-  .card p,
-  .content-band p { color: var(--note); }
+  .card p { color: var(--note); }
   .hub p { color: #33312d; font-size: 17px; }
 
   .icons {
@@ -201,9 +197,12 @@
     position: relative;
     flex: 1;
     margin-top: 16px;
+    display: flex;
+    align-items: center;
   }
 
   .row {
+    width: 100%;
     display: grid;
     grid-template-columns: 1fr 54px 1.35fr 54px 1fr;
     align-items: center;
@@ -214,36 +213,6 @@
     border-radius: 22px;
     padding: 28px 30px 30px;
   }
-
-  .content-link {
-    display: block;
-    width: 100%;
-    height: 58px;
-    fill: none;
-    stroke: #5a574f;
-    stroke-width: 1.5;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-
-  .content-band {
-    display: flex;
-    align-items: center;
-    gap: 22px;
-    background: var(--card);
-    border: 1px solid var(--rule-strong);
-    border-radius: 20px;
-    padding: 20px 26px;
-  }
-
-  .content-band .icons {
-    margin-bottom: 0;
-    flex: 0 0 auto;
-  }
-
-  .content-band h2 { font-size: 20px; }
-
-  .content-band p { max-width: 960px; text-wrap: balance; }
 
   /* ---------- arrows ---------- */
 
@@ -264,10 +233,10 @@
 
   .dash-link {
     position: absolute;
-    top: -62px;
-    right: 276px;
-    width: 130px;
-    height: 96px;
+    top: -23px;
+    right: 274px;
+    width: 120px;
+    height: 150px;
     fill: none;
     stroke: var(--faint);
     stroke-width: 2;
@@ -311,9 +280,9 @@
   </header>
 
   <div class="stage">
-    <svg class="dash-link" viewBox="0 0 130 96" aria-hidden="true">
-      <path d="M110 22L32 60"/>
-      <path d="M43 60L32 60L39 51"/>
+    <svg class="dash-link" viewBox="0 0 120 150" aria-hidden="true">
+      <path d="M96 8L16 140"/>
+      <path d="M25.5 134L16 140L16.9 128.8"/>
     </svg>
 
     <div class="row">
@@ -343,7 +312,7 @@
           </svg>
         </div>
         <h2>Luna — the hub</h2>
-        <p>Your own cloud at home. Plugs into your router and opens in a browser or the apps.</p>
+        <p>Your own cloud at home. Plugs into your router and opens in a browser or the apps; includes office apps and a photo gallery.</p>
       </article>
 
       <svg class="arrow arrow-h" viewBox="0 0 40 26" aria-hidden="true">
@@ -361,24 +330,6 @@
 
     </div>
 
-    <svg class="content-link" viewBox="0 0 1208 58" preserveAspectRatio="none" aria-hidden="true">
-      <path d="M164 0V58"/>
-      <path d="M157 49L164 58L171 49"/>
-      <path d="M1044 0V58"/>
-      <path d="M1037 49L1044 58L1051 49"/>
-    </svg>
-
-    <article class="content-band">
-      <div class="icons" aria-hidden="true">
-        <svg viewBox="0 0 24 24"><path d="M6 2.5h8l4 4V21.5H6z"/><path d="M14 2.5v4h4M9 12h6M9 15.5h6M9 19h4"/></svg>
-        <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M4 17l5-4.5 4 3.5 3-2.5 4 3.5"/></svg>
-        <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-      </div>
-      <div class="content-text">
-        <h2>Your Content</h2>
-        <p>Documents, files and photos live on your drives and open on your devices. Includes office apps and a photo gallery.</p>
-      </div>
-    </article>
   </div>
 
   <p class="fineprint">
