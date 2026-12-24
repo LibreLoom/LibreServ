@@ -736,10 +736,12 @@ export default function PhotoLightbox({
       zoomRef.current = z;
       const el = currentPaneEl();
       if (!el) return;
+      // Encourage separate compositing while zoomed so moving photo edges
+      // do not leave thin repaint trails on the track behind them.
       el.style.transform =
         z.scale === 1 && z.x === 0 && z.y === 0
           ? ""
-          : `translate(${z.x}px, ${z.y}px) scale(${z.scale})`;
+          : `translate3d(${z.x}px, ${z.y}px, 0px) scale(${z.scale})`;
     },
     [currentPaneEl],
   );

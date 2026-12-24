@@ -859,7 +859,7 @@ describe("PhotoLightbox pinch zoom", () => {
     // Fingers spread 100px -> 200px around the same midpoint (250, 300).
     pinch(stage(), [200, 300], [300, 300], [150, 300], [350, 300]);
     expect(currentPane().style.transform).toContain("scale(2)");
-    expect(currentPane().style.transform).toContain("translate(-250px, -300px)");
+    expect(currentPane().style.transform).toContain("translate3d(-250px, -300px, 0px)");
     expect(onIndexChange).not.toHaveBeenCalled();
   });
 
@@ -886,11 +886,11 @@ describe("PhotoLightbox pinch zoom", () => {
       renderLightbox();
       pinch(stage(), [200, 300], [300, 300], [-350, 300], [850, 300]);
       expect(currentPane().style.transform).toContain("scale(10.5)");
-      expect(currentPane().style.transform).toContain("translate(-2375px, -2850px)");
+      expect(currentPane().style.transform).toContain("translate3d(-2375px, -2850px, 0px)");
       act(() => { vi.advanceTimersByTime(1500); });
       expect(currentPane().style.transform).toContain("scale(10)");
       // Midpoint (250, 300) stays pinned at (250, 300) instead of shrinking toward (0, 0).
-      expect(currentPane().style.transform).toContain("translate(-2250px, -2700px)");
+      expect(currentPane().style.transform).toContain("translate3d(-2250px, -2700px, 0px)");
     } finally {
       vi.useRealTimers();
     }
@@ -921,7 +921,7 @@ describe("PhotoLightbox pinch zoom", () => {
     fireEvent.touchStart(el, { changedTouches: [touch(1, 400, 400)] });
     fireEvent.touchMove(el, { changedTouches: [touch(1, 500, 450)] });
     fireEvent.touchEnd(el, { changedTouches: [touch(1, 500, 450)] });
-    expect(currentPane().style.transform).toContain("translate(-150px, -250px)");
+    expect(currentPane().style.transform).toContain("translate3d(-150px, -250px, 0px)");
     expect(onIndexChange).not.toHaveBeenCalled();
   });
 
@@ -934,7 +934,7 @@ describe("PhotoLightbox pinch zoom", () => {
     fireEvent.touchEnd(el, { changedTouches: [touch(2, 350, 300)] });
     fireEvent.touchMove(el, { changedTouches: [touch(1, 200, 350)] });
     fireEvent.touchEnd(el, { changedTouches: [touch(1, 200, 350)] });
-    expect(currentPane().style.transform).toContain("translate(-200px, -250px)");
+    expect(currentPane().style.transform).toContain("translate3d(-200px, -250px, 0px)");
     expect(onIndexChange).not.toHaveBeenCalled();
   });
 
@@ -986,15 +986,15 @@ describe("PhotoLightbox pinch zoom", () => {
     pinch(el, [200, 300], [300, 300], [150, 300], [350, 300]);
 
     expect(fireEvent.wheel(el, { deltaY: 2, deltaMode: 1 })).toBe(false);
-    expect(currentPane().style.transform).toBe("translate(-250px, -332px) scale(2)");
+    expect(currentPane().style.transform).toBe("translate3d(-250px, -332px, 0px) scale(2)");
     fireEvent.wheel(el, { deltaY: 12, shiftKey: true });
-    expect(currentPane().style.transform).toBe("translate(-262px, -332px) scale(2)");
+    expect(currentPane().style.transform).toBe("translate3d(-262px, -332px, 0px) scale(2)");
     fireEvent.wheel(el, { deltaX: -8, shiftKey: true });
-    expect(currentPane().style.transform).toBe("translate(-254px, -332px) scale(2)");
+    expect(currentPane().style.transform).toBe("translate3d(-254px, -332px, 0px) scale(2)");
     fireEvent.wheel(el, { deltaX: 4.5, deltaY: -10 });
-    expect(currentPane().style.transform).toBe("translate(-258.5px, -322px) scale(2)");
+    expect(currentPane().style.transform).toBe("translate3d(-258.5px, -322px, 0px) scale(2)");
     fireEvent.wheel(el, { deltaX: -10000, deltaY: -10000 });
-    expect(currentPane().style.transform).toBe("translate(0px, 0px) scale(2)");
+    expect(currentPane().style.transform).toBe("translate3d(0px, 0px, 0px) scale(2)");
     expect(onIndexChange).not.toHaveBeenCalled();
   });
 
