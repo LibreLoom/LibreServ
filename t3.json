@@ -3,13 +3,6 @@
   "iconPath": "server/frontend/src/assets/libreserv-logo.svg",
   "scripts": [
     {
-      "name": "Install Luna dev dependencies",
-      "command": "make -C luna install",
-      "icon": "build",
-      "runOnWorktreeCreate": true,
-      "stopOnSettle": true
-    },
-    {
       "name": "Clean up",
       "command": "if [ \"$(git rev-parse --git-dir 2>/dev/null)\" != \"$(git rev-parse --git-common-dir 2>/dev/null)\" ]; then make -C luna clean && find . -type d \\( -path ./luna -o -path ./shared/ui -o -name .git -o -name node_modules -o -name target \\) -prune \\( -name node_modules -o -name target \\) -exec rm -rf -- {} +; fi",
       "icon": "build",
