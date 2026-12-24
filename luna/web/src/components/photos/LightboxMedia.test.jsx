@@ -48,7 +48,7 @@ describe("LightboxMedia progressive reveal", () => {
     expect(thumb).toHaveStyle({ opacity: "0" });
   });
 
-  it("reveals a video once its first frame is ready", async () => {
+  it("reveals a video once playback can start", async () => {
     const { container } = render(
       <LightboxMedia
         photo={{ name: "clip.mp4", kind: "video", thumb: "/t.jpg" }}
@@ -59,6 +59,8 @@ describe("LightboxMedia progressive reveal", () => {
     expect(video).toHaveStyle({ opacity: "0" });
 
     fireEvent.loadedData(video);
+    expect(video).toHaveStyle({ opacity: "0" });
+    fireEvent.canPlay(video);
     await waitFor(() => expect(video).toHaveStyle({ opacity: "1" }));
   });
 
@@ -241,6 +243,26 @@ describe("LightboxMedia loading ring", () => {
       oh.mockRestore();
     };
   }
+
+  it.each(["/clip.jpg", ""])("keeps a small video preview and ring until playable (thumb %s)", (thumb) => {
+    vi.useFakeTimers();
+    const restoreGeometry = stubThumbGeometry();
+    try {
+      const { container } = renderMedia({ timed: true, photo: { kind: "video", name: "clip.mp4", thumb } });
+      const video = container.querySelector("video");
+      fireEvent.loadedData(video);
+      act(() => { vi.advanceTimersByTime(1000); });
+      expect(container.querySelector('[data-slot="lightbox-thumb-skeleton"]')).toBeTruthy();
+      expect(container.querySelector(".thumb-ring-arc")).toBeTruthy();
+      expect(container.querySelector('[role="status"]')).toHaveTextContent("Loading video");
+      expect(container.querySelector('[aria-label="Seek video"]')).toBeNull();
+      fireEvent.canPlay(video);
+      expect(container.querySelector('[role="status"]')).toBeNull();
+    } finally {
+      restoreGeometry();
+      vi.useRealTimers();
+    }
+  });
 
   it("waits a second on the thumbnail before showing one ring", () => {
     vi.useFakeTimers();

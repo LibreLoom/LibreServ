@@ -588,7 +588,6 @@ export default function VideoPlayer({
             const el = e.currentTarget;
             if (Number.isFinite(el.duration)) setDuration(el.duration);
             readBuffered(el);
-            onReady?.();
           }}
           onDurationChange={(e) => {
             const d = e.currentTarget.duration;
@@ -619,7 +618,10 @@ export default function VideoPlayer({
             setBuffering(false);
           }}
           onWaiting={() => setBuffering(true)}
-          onCanPlay={() => setBuffering(false)}
+          onCanPlay={() => {
+            setBuffering(false);
+            onReady?.();
+          }}
           onVolumeChange={(e) => {
             const nextVol = e.currentTarget.volume;
             const nextMuted = e.currentTarget.muted;

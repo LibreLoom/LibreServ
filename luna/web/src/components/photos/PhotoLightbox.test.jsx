@@ -1225,7 +1225,7 @@ describe("PhotoLightbox video playback", () => {
 
     const video = /** @type {HTMLVideoElement} */ (document.querySelector("[data-current-photo] video"));
     setupVideo(video);
-    fireEvent.loadedData(video);
+    fireEvent.canPlay(video);
 
     fireEvent.keyDown(close, { key: " ", code: "Space" });
     expect(video.play).toHaveBeenCalledTimes(1);
@@ -1240,7 +1240,7 @@ describe("PhotoLightbox video playback", () => {
     renderLightbox({ photos: videos });
     const video = /** @type {HTMLVideoElement} */ (document.querySelector("[data-current-photo] video"));
     setupVideo(video);
-    fireEvent.loadedData(video);
+    fireEvent.canPlay(video);
 
     fireEvent.keyDown(window, { key: "k" });
     expect(video.play).toHaveBeenCalledTimes(1);
@@ -1274,7 +1274,7 @@ describe("PhotoLightbox video playback", () => {
     renderLightbox({ photos: videos, onIndexChange });
     const video = /** @type {HTMLVideoElement} */ (document.querySelector("[data-current-photo] video"));
     setupVideo(video);
-    fireEvent.loadedData(video);
+    fireEvent.canPlay(video);
 
     const scrubber = screen.getByRole("slider", { name: "Seek video" });
     fireEvent.touchStart(scrubber, { changedTouches: [{ identifier: 1, clientX: 500, clientY: 200 }] });

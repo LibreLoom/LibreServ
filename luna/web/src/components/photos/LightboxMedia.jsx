@@ -63,7 +63,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interact
   const [skeleton, setSkeleton] = useState(Boolean(photo.thumb));
   const thumbSkeletonTimer = useRef(/** @type {ReturnType<typeof setTimeout>|null} */ (null));
   const scaleFrom = useRef(1);
-  const thumbRef = useRef(/** @type {HTMLImageElement|null} */ (null));
+  const thumbRef = useRef(/** @type {HTMLDivElement|null} */ (null));
   const mediaRef = useRef(/** @type {HTMLElement|null} */ (null));
 
   // A new thumb replays its skeleton, and a recycled/unmounted pane drops any
@@ -141,7 +141,8 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interact
   const loadingKey = `${src}\0${photo.thumb || ""}`;
   const showLoader = canShowLoader && loaderKey === loadingKey;
   const { present: ringPresent } = usePresence(showLoader, { exit: M3_TIME.direct });
-  const ringMounted = timed && !lite && Boolean(photo.thumb) && ringPresent;
+  const hasPreview = Boolean(photo.thumb) || photo.kind === "video";
+  const ringMounted = timed && !lite && hasPreview && ringPresent;
 
   useEffect(() => {
     if (!canShowLoader) return undefined;
@@ -237,9 +238,9 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interact
       className="relative flex h-full w-full items-center justify-center"
       style={{ containerType: "size" }}
     >
-      {photo.thumb ? (
-        <div className="relative inline-grid place-items-center">
-          {skeleton ? (
+      {hasPreview ? (
+        <div ref={thumbRef} className="relative inline-grid place-items-center">
+          {(isVideo ? !failed && phase === "loading" && (skeleton || !thumbLoaded) : skeleton) ? (
             <span
               data-slot="lightbox-thumb-skeleton"
               aria-hidden="true"
@@ -249,8 +250,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interact
               style={thumbLoaded ? undefined : skeletonStyle}
             />
           ) : null}
-          <img
-            ref={thumbRef}
+          {photo.thumb && <img
             src={photo.thumb}
             // The grid's size of it, already in the browser cache.
             srcSet={isLunadThumb(photo.thumb) ? stageThumbSrcSet(photo.thumb) : undefined}
@@ -285,7 +285,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interact
               opacity:
                 !thumbLoaded || (!lite && (phase === "grown" || failed)) ? 0 : 1,
             }}
-          />
+          />}
           {ringMounted ? (
             <svg
               aria-hidden="true"
@@ -375,7 +375,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interact
           mediaStyle={mediaStyle}
           videoRef={(el) => {
             mediaRef.current = el;
-            if (el && el.readyState >= 2) handleReady();
+            if (el && el.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) handleReady();
           }}
           onReady={handleReady}
           onError={() => setFailed(true)}
