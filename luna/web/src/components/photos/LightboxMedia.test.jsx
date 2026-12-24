@@ -36,16 +36,17 @@ describe("LightboxMedia progressive reveal", () => {
     expect(full).toHaveStyle({ opacity: "0" });
   });
 
-  it("grows the full image in once it loads and fades the thumbnail out", async () => {
-    const { thumb, full } = renderMedia();
+  it("shows the full image and fades the thumbnail out once it loads", async () => {
+    const { thumb, full, container } = renderMedia();
 
     fireEvent.load(full);
-    // Primed: media pinned at thumbnail scale while fading in.
-    expect(full.style.transform).toMatch(/^scale\(/);
-
-    await waitFor(() => expect(full.style.transform).toBe(""));
     expect(full).toHaveStyle({ opacity: "1" });
-    expect(thumb).toHaveStyle({ opacity: "0" });
+
+    await waitFor(() => expect(thumb).toHaveStyle({ opacity: "0" }));
+    expect(container.querySelector('[data-slot="lightbox-media-stage"]')).toHaveAttribute(
+      "data-phase",
+      "grown",
+    );
   });
 
   it("reveals a video once playback can start", async () => {
@@ -251,7 +252,7 @@ describe("LightboxMedia loading ring", () => {
       const { container } = renderMedia({ timed: true, photo: { kind: "video", name: "clip.mp4", thumb } });
       const video = container.querySelector("video");
       fireEvent.loadedData(video);
-      act(() => { vi.advanceTimersByTime(1000); });
+      act(() => { vi.advanceTimersByTime(0); });
       expect(container.querySelector('[data-slot="lightbox-thumb-skeleton"]')).toBeTruthy();
       expect(container.querySelector(".thumb-ring-arc")).toBeTruthy();
       expect(container.querySelector('[role="status"]')).toHaveTextContent("Loading video");
@@ -264,7 +265,7 @@ describe("LightboxMedia loading ring", () => {
     }
   });
 
-  it("waits a second on the thumbnail before showing one ring", () => {
+  it("shows one ring immediately for a loading photo", () => {
     vi.useFakeTimers();
     const restoreGeometry = stubThumbGeometry();
     try {
@@ -273,12 +274,7 @@ describe("LightboxMedia loading ring", () => {
       expect(queryRing()).toBeNull();
 
       act(() => {
-        vi.advanceTimersByTime(999);
-      });
-      expect(queryRing()).toBeNull();
-
-      act(() => {
-        vi.advanceTimersByTime(1);
+        vi.advanceTimersByTime(0);
       });
       const ring = queryRing();
       expect(ring).toBeTruthy();
@@ -298,7 +294,7 @@ describe("LightboxMedia loading ring", () => {
       const { container, full } = renderMedia({ timed: true });
       const queryRing = () => container.querySelector('[data-slot="lightbox-thumb-ring"]');
       act(() => {
-        vi.advanceTimersByTime(1000);
+        vi.advanceTimersByTime(0);
       });
       expect(queryRing()).toHaveAttribute("data-state", "open");
 
@@ -314,14 +310,14 @@ describe("LightboxMedia loading ring", () => {
     }
   });
 
-  it("does not show the ring on lite transit panes or non-current panes", () => {
+  it("shows the ring on the active pane while lite, and never on non-current panes", () => {
     vi.useFakeTimers();
     try {
       const lite = renderMedia({ lite: true, timed: true });
       act(() => {
-        vi.advanceTimersByTime(1500);
+        vi.advanceTimersByTime(0);
       });
-      expect(lite.container.querySelector('[data-slot="lightbox-thumb-ring"]')).toBeNull();
+      expect(lite.container.querySelector('[data-slot="lightbox-thumb-ring"]')).toBeTruthy();
       lite.unmount();
 
       const neighbor = renderMedia();
@@ -352,7 +348,7 @@ describe("LightboxMedia loading ring", () => {
     try {
       const { container } = renderMedia({ timed: true });
       act(() => {
-        vi.advanceTimersByTime(1000);
+        vi.advanceTimersByTime(0);
       });
       expect(container.querySelector(".thumb-ring-arc")).toBeTruthy();
       expect(raf).not.toHaveBeenCalled();
@@ -370,10 +366,25 @@ describe("LightboxMedia loading ring", () => {
       const { container } = renderMedia({ photo: { thumb: undefined }, timed: true });
       expect(container.querySelector('[data-slot="spinner"]')).toBeNull();
       act(() => {
-        vi.advanceTimersByTime(1000);
+        vi.advanceTimersByTime(0);
       });
       expect(container.querySelector('[data-slot="spinner"]')).toBeTruthy();
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("falls back to a centered spinner when a thumbnail has no measured size yet", () => {
+    vi.useFakeTimers();
+    const restoreGeometry = stubThumbGeometry(0, 0);
+    try {
+      const { container } = renderMedia({ timed: true });
+      act(() => {
+        vi.advanceTimersByTime(0);
+      });
+      expect(container.querySelector('[data-slot="spinner"]')).toBeTruthy();
+    } finally {
+      restoreGeometry();
       vi.useRealTimers();
     }
   });

@@ -1284,8 +1284,8 @@ async fn bundle_urls(state: &AppState, key: &str, base: &str) -> Value {
 /// key is bound to the same drive+path the token was minted for. Returns the
 /// verified claims and the token's *current* write bit.
 ///
-/// Sessions (and their bindings) live in memory — a daemon restart or the
-/// idle-session sweep drops them while open editors still hold valid tokens.
+/// Sessions (and their bindings) live in memory — a daemon restart or a
+/// capacity eviction drops them while open editors still hold valid tokens.
 /// Rather than refusing those reconnects forever (`CONNECT unauthorized`
 /// loop -> dead editor), recreate the room from the verified claims and mark
 /// it `resurrected` so dead-era sessionId restores are refused at `auth`.

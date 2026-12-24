@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1280">
+<title>Luna comparison matrix</title>
+<style>
+  @font-face {
+    font-family: "FreeMono";
+    src: url("../../../shared/ui/fonts/FreeMono.ttf") format("truetype");
+    font-weight: 400;
+    font-style: normal;
+    font-display: block;
+  }
+  @font-face {
+    font-family: "FreeMono";
+    src: url("../../../shared/ui/fonts/FreeMonoOblique.ttf") format("truetype");
+    font-weight: 400;
+    font-style: italic;
+    font-display: block;
+  }
+
+  :root {
+    --bg: #000000;
+    --cream: #f1eee5;
+    --ink: #efebe2;
+    --head-white: #e8e5dd;
+    --note: #b9b6ad;
+    --luna-note: #e5e1d8;
+    --muted: #8a877f;
+    --faint: #77746d;
+    --rule-strong: #3a3834;
+    --rule-light: #232220;
+    --cross: #d08c7b;
+    --cross-note: #d7b4a9;
+    --dis-title: #e6c4ba;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+  }
+
+  body {
+    width: 1280px;
+    height: 720px;
+    overflow: hidden;
+    color: var(--ink);
+    font-family: "Noto Sans", "Open Sans", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+  }
+
+  .poster {
+    width: 1280px;
+    height: 720px;
+    padding: 46px 32px 0;
+    background: var(--bg);
+  }
+
+  .matrix {
+    width: 1216px;
+    margin: 0 auto;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: 480px repeat(3, minmax(0, 1fr));
+  }
+
+  /* ---------- top line ---------- */
+
+  .topline {
+    height: 25px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+  }
+
+  .kicker {
+    font-family: "FreeMono", monospace;
+    font-size: 13.5px;
+    line-height: 1;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .legend {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    font-size: 13.5px;
+    line-height: 1;
+    color: #a29f96;
+    white-space: nowrap;
+  }
+
+  .legend span { display: inline-flex; align-items: center; gap: 2px; }
+  .legend .sym { font-family: "DejaVu Sans", "Segoe UI Symbol", sans-serif; font-size: 13px; }
+  .legend .sym.check { color: var(--cream); }
+  .legend .sym.cross { color: var(--cross); }
+  .legend .sym.absent { color: var(--faint); font-family: inherit; }
+
+  /* ---------- product headers ---------- */
+
+  .header-row {
+    height: 58.5px;
+    align-items: end;
+    border-bottom: 1.5px solid var(--rule-strong);
+  }
+
+  .header-label {
+    align-self: end;
+    padding-bottom: 11px;
+    font-family: "FreeMono", monospace;
+    font-size: 12.7px;
+    line-height: 1;
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .product {
+    padding: 0 0 9px 2.5px;
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  .product.luna {
+    font-size: 31.8px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--cream);
+  }
+
+  .product.other {
+    font-size: 23.8px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    color: var(--head-white);
+  }
+
+  /* ---------- section headings ---------- */
+
+  .section-head {
+    height: 37.5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1.5px solid var(--rule-strong);
+  }
+
+  .section-title {
+    display: flex;
+    align-items: baseline;
+    gap: 13px;
+    font-family: "FreeMono", monospace;
+    line-height: 1;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .section-num { font-size: 13.5px; letter-spacing: 0.12em; color: #6e6b64; }
+  .section-name { font-size: 15.6px; letter-spacing: 0.15em; color: var(--cream); }
+  .disadvantages .section-name { color: var(--dis-title); }
+
+  .section-note {
+    font-size: 14.3px;
+    line-height: 1;
+    font-style: italic;
+    color: var(--muted);
+    white-space: nowrap;
+    padding-right: 1px;
+  }
+
+  /* ---------- rows ---------- */
+
+  .row {
+    height: 46.9px;
+    align-items: center;
+    border-bottom: 1px solid var(--rule-light);
+  }
+
+  .row.last { border-bottom: 1.5px solid var(--rule-strong); }
+
+  .feature {
+    font-size: 17.5px;
+    line-height: 1.15;
+    letter-spacing: -0.005em;
+    color: var(--ink);
+    white-space: nowrap;
+    padding-left: 3.5px;
+  }
+
+  .cell {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+    padding-left: 2.5px;
+    white-space: nowrap;
+  }
+
+  .mark {
+    flex: none;
+    width: 17px;
+    font-family: "DejaVu Sans", "Segoe UI Symbol", sans-serif;
+    font-size: 14.5px;
+    line-height: 1;
+    text-align: left;
+  }
+
+  .mark.check { color: var(--cream); }
+  .mark.cross { color: var(--cross); }
+  .mark.absent { color: var(--faint); font-family: inherit; font-size: 17px; }
+
+  .note {
+    font-size: 13.5px;
+    line-height: 1.15;
+    letter-spacing: 0.001em;
+    color: var(--note);
+  }
+
+  .cell.luna .note { color: var(--luna-note); }
+  .disadvantages-row .cell:not(.luna) .note { color: var(--cross-note); }
+
+  /* ---------- footnote ---------- */
+
+  footer {
+    border-top: 1.5px solid var(--rule-strong);
+    padding-top: 4.5px;
+  }
+
+  .fineprint {
+    margin: 0;
+    font-size: 10.8px;
+    line-height: 1.24;
+    letter-spacing: 0.002em;
+    color: #7a776f;
+    text-wrap: pretty;
+  }
+</style>
+</head>
+<body>
+<div class="poster">
+  <div class="matrix">
+
+    <div class="topline">
+      <div class="kicker">Luna vs. Google Drive and Microsoft OneDrive</div>
+      <div class="legend">
+        <span><span class="sym check">✓</span> advantage</span>
+        <span><span class="sym cross">✕</span> disadvantage</span>
+        <span><span class="sym absent">—</span> does not have it</span>
+      </div>
+    </div>
+
+    <div class="grid header-row">
+      <div class="header-label">Comparison</div>
+      <div class="product luna">Luna</div>
+      <div class="product other">Google Drive</div>
+      <div class="product other">Microsoft OneDrive</div>
+    </div>
+
+    <div class="section-head">
+      <div class="section-title"><span class="section-num">01</span><span class="section-name">Advantages</span></div>
+      <div class="section-note">What Luna gives you that they don't.</div>
+    </div>
+
+    <div class="grid row">
+      <div class="feature">Buy once, no monthly plan</div>
+      <div class="cell luna"><span class="mark check">✓</span><span class="note">$49 once; no monthly fee</span></div>
+      <div class="cell"><span class="mark absent">—</span><span class="note">Free 15 GB; paid from $1.99/mo</span></div>
+      <div class="cell"><span class="mark absent">—</span><span class="note">Free 5 GB; paid from $1.99/mo</span></div>
+    </div>
+
+    <div class="grid row">
+      <div class="feature">Your files live on a drive you own</div>
+      <div class="cell luna"><span class="mark check">✓</span><span class="note">Read on any PC; add drives</span></div>
+      <div class="cell"><span class="mark absent">—</span><span class="note">In Google's cloud; buy space</span></div>
+      <div class="cell"><span class="mark absent">—</span><span class="note">In Microsoft's cloud; buy space</span></div>
+    </div>
+
+    <div class="grid row">
+      <div class="feature">No online account needed</div>
+      <div class="cell luna"><span class="mark check">✓</span><span class="note">Local login; works at home</span></div>
+      <div class="cell"><span class="mark absent">—</span><span class="note">Google account required</span></div>
+      <div class="cell"><span class="mark absent">—</span><span class="note">Microsoft account required</span></div>
+    </div>
+
+    <div class="grid row">
+      <div class="feature">Cloud backup locked with your recovery phrase</div>
+      <div class="cell luna"><span class="mark check">✓</span><span class="note">You hold the phrase</span></div>
+      <div class="cell"><span class="mark absent">—</span><span class="note">Google holds the keys</span></div>
+      <div class="cell"><span class="mark absent">—</span><span class="note">Microsoft holds the keys</span></div>
+    </div>
+
+    <div class="grid row">
+      <div class="feature">Open source</div>
+      <div class="cell luna"><span class="mark check">✓</span><span class="note">Anyone can inspect it</span></div>
+      <div class="cell"><span class="mark absent">—</span><span class="note">Closed source</span></div>
+      <div class="cell"><span class="mark absent">—</span><span class="note">Closed source</span></div>
+    </div>
+
+    <div class="section-head disadvantages">
+      <div class="section-title"><span class="section-num">02</span><span class="section-name">Disadvantages</span></div>
+      <div class="section-note">What comes with Google Drive and OneDrive.</div>
+    </div>
+
+    <div class="grid row disadvantages-row">
+      <div class="feature">Files can be deleted if you're idle or over limit</div>
+      <div class="cell luna"><span class="mark absent">—</span><span class="note">A disk in a drawer works</span></div>
+      <div class="cell"><span class="mark cross">✕</span><span class="note">2 years idle, 2 years over limit</span></div>
+      <div class="cell"><span class="mark cross">✕</span><span class="note">2 years idle, 6 months over limit</span></div>
+    </div>
+
+    <div class="grid row disadvantages-row">
+      <div class="feature">One space limit shared with email and photos</div>
+      <div class="cell luna"><span class="mark absent">—</span><span class="note">Only your drive's space</span></div>
+      <div class="cell"><span class="mark cross">✕</span><span class="note">15 GB with Gmail and Photos</span></div>
+      <div class="cell"><span class="mark cross">✕</span><span class="note">5 GB with photos and email</span></div>
+    </div>
+
+    <div class="grid row disadvantages-row">
+      <div class="feature">An AI assistant you never asked for</div>
+      <div class="cell luna"><span class="mark absent">—</span><span class="note">Just files</span></div>
+      <div class="cell"><span class="mark cross">✕</span><span class="note">Gemini, on some paid plans</span></div>
+      <div class="cell"><span class="mark cross">✕</span><span class="note">Copilot, on some Microsoft plans</span></div>
+    </div>
+
+    <div class="grid row last disadvantages-row">
+      <div class="feature">Already installed on devices you own</div>
+      <div class="cell luna"><span class="mark absent">—</span><span class="note">Only on a Luna you choose</span></div>
+      <div class="cell"><span class="mark cross">✕</span><span class="note">Many Android phones</span></div>
+      <div class="cell"><span class="mark cross">✕</span><span class="note">Windows 10 and 11</span></div>
+    </div>
+
+    <footer>
+      <p class="fineprint">
+        US prices (before tax) and policies checked December 2026. Cloud backup row covers personal accounts; work plans add controls not shown.
+        OneDrive's free 5 GB includes Outlook.com attachments; its 15 GB mailbox allowance is separate.
+        Gemini in Drive needs a Google AI or Workspace plan; Copilot in OneDrive needs Microsoft 365 Personal or Family (owner only on Family) or a work Copilot licence.
+        Luna's optional cloud backup costs $8/TB per month (monthly average), with a $3 monthly minimum; extra downloads beyond 3 times stored data cost $0.01/GB. Local features need no subscription.
+        Sources: Luna docs; Google One and Google Help; Microsoft 365 docs.
+      </p>
+    </footer>
+
+  </div>
+</div>
+</body>
+</html>

@@ -21,7 +21,14 @@ pub const MAX_PARTICIPANTS_PER_DOC: usize = 32;
 /// DS default `maxChangesSize` is 150 MiB — far too generous for a Luna box.
 /// Past this we ask clients to save+reopen instead of growing the log.
 pub const MAX_OP_LOG_BYTES: usize = 8 * 1024 * 1024;
-pub const IDLE_EMPTY_SECS: u64 = 300;
+/// How long an empty room stays alive for its editor to reconnect. A browser
+/// can suspend a background tab (or drop its socket) for minutes and come back
+/// with the old sessionId; keeping the room lets that reconnect restore in
+/// place instead of taking a stale 4010 and remounting the whole editor. The
+/// window matches the office token's 24-hour lifetime; capacity stays bounded
+/// by [`MAX_DOC_SESSIONS`], with idle rooms evicted LRU when a new one needs a
+/// slot.
+pub const IDLE_EMPTY_SECS: u64 = 24 * 60 * 60;
 /// DS `services.CoAuthoring.expire.saveLock` default.
 const SAVE_LOCK_TTL: Duration = Duration::from_secs(60);
 /// Backstop for the Luna save election — longer than the frontend's save
@@ -105,9 +112,9 @@ pub struct DocSession {
     pub next_index_user: i64,
     pub last_event: Instant,
     /// True when the session record was recreated from a CONNECT-time token
-    /// (daemon restart or idle eviction dropped the in-memory room). The op
-    /// log, participants, and lock table of the dead session are gone, so a
-    /// client echoing a pre-loss sessionId cannot prove continuity — its
+    /// (daemon restart or capacity eviction dropped the in-memory room). The
+    /// op log, participants, and lock table of the dead session are gone, so
+    /// a client echoing a pre-loss sessionId cannot prove continuity — its
     /// restore is refused (Stale) and it reloads the saved bundle instead of
     /// silently diverging. Fresh joins (no sessionId) are unaffected.
     pub resurrected: bool,
@@ -192,50 +199,59 @@ impl OfficeDocHub {
     /// may auth against it. Re-registering is idempotent. A *new* session is
     /// refused past [`MAX_DOC_SESSIONS`] — view opens mint unique keys per
     /// request, so the count is attacker-controlled and each session carries
-    /// a broadcast ring, an op log, and a 64 MiB socket budget.
+    /// a broadcast ring, an op log, and a 64 MiB socket budget. An old idle
+    /// room is reclaimed first so routine opens don't fail at the cap.
     pub async fn register_key(
         &self,
         key: &str,
         drive_id: &str,
         path: &str,
     ) -> Result<(), HubError> {
+        let mut evicted = Vec::new();
         let mut hub = self.inner.lock().await;
         let binding = DocBinding {
             drive_id: drive_id.to_string(),
             path: path.to_string(),
             registered_at: Instant::now(),
         };
-        match hub.sessions.get_mut(key) {
-            Some(session) => session.binding = binding,
-            None => {
-                if hub.sessions.len() >= MAX_DOC_SESSIONS {
-                    return Err(HubError::TooManySessions);
+        if !hub.sessions.contains_key(key) {
+            if hub.sessions.len() >= MAX_DOC_SESSIONS {
+                match Self::take_lru_idle(&mut hub) {
+                    Some(victim) => evicted.push(victim),
+                    None => return Err(HubError::TooManySessions),
                 }
-                hub.sessions
-                    .insert(key.to_string(), DocSession::new(binding));
-                self.created.notify_one();
             }
+            hub.sessions
+                .insert(key.to_string(), DocSession::new(binding));
+            self.created.notify_one();
+        } else if let Some(session) = hub.sessions.get_mut(key) {
+            session.binding = binding;
         }
+        drop(hub);
+        self.drop_bus_entries(&evicted).await;
         Ok(())
     }
 
     /// Recreate a lost session record from a verified office token at CONNECT
     /// time. The token's claims already authorize the drive+path, so the only
-    /// thing missing after a restart/eviction is the in-memory room itself.
-    /// Marks the session `resurrected` so dead-era restores are refused. A
-    /// live session keeps its state — resurrecting one would be wrong.
-    /// Capped like [`register_key`]: a token holder reconnecting to fresh
-    /// keys must not recreate sessions without bound.
+    /// thing missing after a restart/capacity eviction is the in-memory room
+    /// itself. Marks the session `resurrected` so dead-era restores are
+    /// refused. A live session keeps its state — resurrecting one would be
+    /// wrong. Capped like [`register_key`].
     pub async fn resurrect_key(
         &self,
         key: &str,
         drive_id: &str,
         path: &str,
     ) -> Result<(), HubError> {
+        let mut evicted = Vec::new();
         let mut hub = self.inner.lock().await;
         if !hub.sessions.contains_key(key) {
             if hub.sessions.len() >= MAX_DOC_SESSIONS {
-                return Err(HubError::TooManySessions);
+                match Self::take_lru_idle(&mut hub) {
+                    Some(victim) => evicted.push(victim),
+                    None => return Err(HubError::TooManySessions),
+                }
             }
             let mut session = DocSession::new(DocBinding {
                 drive_id: drive_id.to_string(),
@@ -246,7 +262,43 @@ impl OfficeDocHub {
             hub.sessions.insert(key.to_string(), session);
             self.created.notify_one();
         }
+        drop(hub);
+        self.drop_bus_entries(&evicted).await;
         Ok(())
+    }
+
+    /// Remove the least-recently-used idle room to make space at the session
+    /// cap. A room is only eligible once no socket has it, no joiner claim is
+    /// live, and its opening grace has passed. Rooms with a pending replay log
+    /// go last so a disconnected editor's unsaved ops survive the longest.
+    fn take_lru_idle(hub: &mut HubInner) -> Option<String> {
+        let now = Instant::now();
+        let victim = hub
+            .sessions
+            .iter()
+            .filter(|(_, s)| {
+                s.participants.is_empty()
+                    && !s.pending_until.is_some_and(|until| until > now)
+                    && s.binding.registered_at.elapsed() >= CLAIM_TTL
+            })
+            .min_by_key(|(_, s)| (!s.ops.is_empty(), s.last_event))
+            .map(|(key, _)| key.clone())?;
+        hub.sessions.remove(&victim);
+        Some(victim)
+    }
+
+    /// Drop broadcast-bus entries for keys that no longer have a session.
+    async fn drop_bus_entries(&self, keys: &[String]) {
+        if keys.is_empty() {
+            return;
+        }
+        let live: Vec<String> = self.inner.lock().await.sessions.keys().cloned().collect();
+        let mut bus = self.bus.lock().await;
+        for key in keys {
+            if !live.iter().any(|s| s == key) {
+                bus.remove(key);
+            }
+        }
     }
 
     /// Look up the file a key was registered for.
@@ -1915,7 +1967,7 @@ mod tests {
                 .unwrap();
         }
         // View-key minting makes the session count attacker-controlled —
-        // both create paths must hard-stop at the cap.
+        // both create paths must hard-stop at the cap when nothing is idle.
         assert_eq!(
             hub.register_key("overflow", "drive-a", "docs/x.docx").await,
             Err(HubError::TooManySessions)
@@ -1937,6 +1989,52 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn session_cap_reclaims_an_old_idle_room() {
+        let hub = OfficeDocHub::new();
+        for i in 0..MAX_DOC_SESSIONS {
+            hub.register_key(&format!("k{i}"), "drive-a", &format!("docs/{i}.docx"))
+                .await
+                .unwrap();
+        }
+        // Rooms still in their opening grace cannot be reclaimed yet.
+        assert_eq!(
+            hub.register_key("overflow", "drive-a", "docs/x.docx").await,
+            Err(HubError::TooManySessions)
+        );
+        // Once a room is truly idle, a new room takes its slot.
+        hub.age_session("k0", Duration::from_secs(120)).await;
+        assert!(
+            hub.register_key("fresh", "drive-a", "docs/fresh.docx")
+                .await
+                .is_ok()
+        );
+        assert_eq!(hub.binding("k0").await, None);
+        assert_eq!(
+            hub.binding("fresh").await,
+            Some(("drive-a".to_string(), "docs/fresh.docx".to_string()))
+        );
+        assert_eq!(hub.session_count().await, MAX_DOC_SESSIONS);
+    }
+
+    #[tokio::test]
+    async fn an_idle_room_outlives_a_suspended_tab() {
+        let hub = OfficeDocHub::new();
+        make_session(&hub, "k").await;
+        hub.auth("k", 1, &auth_msg("alice", None), true)
+            .await
+            .unwrap();
+        hub.disconnect("k", 1).await;
+        // The browser was away far longer than the old 300s sweep: the room
+        // and its op log must still accept the editor's restore in place.
+        hub.age_session("k", Duration::from_secs(6 * 60 * 60)).await;
+        hub.evict_idle().await;
+        assert_eq!(hub.session_count().await, 1);
+        let mut restore = auth_msg("alice", Some("1"));
+        restore["user"]["indexUser"] = json!(1);
+        assert!(hub.auth("k", 2, &restore, true).await.is_ok());
     }
 
     #[tokio::test]

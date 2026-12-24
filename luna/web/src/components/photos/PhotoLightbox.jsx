@@ -49,10 +49,10 @@ const PANE_GAP_PX = 12;
  */
 const FILENAME_TRAVEL_PX = 12;
 /**
- * M3 Expressive fast spatial spring for carousel settles (damping ratio 0.6,
- * stiffness 800): visibly overshoots its destination and settles.
+ * M3 Expressive default spatial spring for carousel settles (damping ratio 0.8,
+ * stiffness 380): settles with a gentle overshoot instead of a large bounce.
  */
-const SWIPE_SPRING = M3_SPRING.spatialFast;
+const SWIPE_SPRING = M3_SPRING.spatialDefault;
 /**
  * M3 Expressive default spatial spring for zoom settles (px/s², px/s):
  * damping ratio 0.8, stiffness 380. The zoom path stays no-overshoot.
@@ -282,7 +282,7 @@ const NAV_IMPULSE_STEPS_S = 1.6;
 /** How long the committed destination must sit still before its pane (and its
  *  neighbors) mounts full-res media — chained navigation keeps this moving so
  *  skipped photos only ever fetch their thumbnails. */
-const PRIME_DELAY_MS = 320;
+const PRIME_DELAY_MS = 80;
 /** Minimum px before a touch gesture picks a horizontal/vertical axis. */
 const AXIS_LOCK_PX = 8;
 /** Rubber-band tension when dragging past the first/last photo. */
@@ -1087,8 +1087,9 @@ export default function PhotoLightbox({
   /**
    * Spring the track from its live position to `dest`'s pane using the exact
    * damped-harmonic-oscillator solution. The fling's velocity (px/ms) carries
-   * in, the M3E fast spatial spring overshoots and settles, and the target is
-   * re-evaluated per frame so a shifting pane window never teleports the photo.
+   * in, the M3E default spatial spring gently overshoots and settles, and the
+   * target is re-evaluated per frame so a shifting pane window never teleports
+   * the photo.
    */
   const settleTo = useCallback(
     (dest, velocity = 0) => {
