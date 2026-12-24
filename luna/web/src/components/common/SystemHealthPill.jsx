@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
+import { menuPlacement } from "@libreloom/ui/lib/menuPlacement.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { AlertTriangle, ChevronDown } from "lucide-react";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
@@ -41,7 +42,7 @@ export default function SystemHealthPill() {
     if (buttonRef.current) {
       const rect = buttonRef.current.getBoundingClientRect();
       const menuWidth = portalRef.current?.offsetWidth || 280;
-      const menuHeight = portalRef.current?.offsetHeight || 0;
+      const menuHeight = portalRef.current?.scrollHeight || 0;
       // The same box the menu is laid out in. On a phone the visual viewport is
       // shorter than the window while the on-screen keyboard is up, and it is
       // what the menu must fit into.
@@ -54,15 +55,8 @@ export default function SystemHealthPill() {
         window.scrollX +
         viewX +
         Math.max(8, Math.min(rect.right - menuWidth - viewX, viewWidth - menuWidth - 8));
-      // Below the pill normally; above it when there is no room below and more
-      // room above. The height is capped to whichever side it takes, so the
-      // Settings link is reachable on a short screen instead of running off it.
-      const below = viewY + viewHeight - rect.bottom - 12;
-      const above = rect.top - viewY - 12;
-      const flip = menuHeight > below && above > below;
-      const room = Math.max(0, flip ? above : below);
-      const top = window.scrollY + (flip ? rect.top - 4 - Math.min(menuHeight, room) : rect.bottom + 4);
-      const next = { top, left, room, origin: flip ? "bottom center" : "top center" };
+      const { top, room, origin } = menuPlacement(buttonRef.current, rect, menuHeight, viewY, viewY + viewHeight);
+      const next = { top: window.scrollY + top, left, room, origin };
       setPosition((prev) =>
         prev.top === next.top && prev.left === next.left && prev.room === next.room &&
         prev.origin === next.origin
@@ -105,7 +99,12 @@ export default function SystemHealthPill() {
     document.addEventListener("keydown", handleEscape);
     window.addEventListener("scroll", handleScroll, { capture: true, passive: true });
     window.addEventListener("resize", handleScroll);
+    const viewport = window.visualViewport;
+    viewport?.addEventListener("resize", handleScroll);
+    viewport?.addEventListener("scroll", handleScroll);
     return () => {
+      viewport?.removeEventListener("resize", handleScroll);
+      viewport?.removeEventListener("scroll", handleScroll);
       if (frame) window.cancelAnimationFrame(frame);
       document.removeEventListener("mousedown", handleClickOutside);
       document.removeEventListener("keydown", handleEscape);

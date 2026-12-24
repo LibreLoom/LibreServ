@@ -10,6 +10,21 @@ const OPTIONS = [
 ];
 
 describe("Dropdown (value picker)", () => {
+  it("limits page options to the space above the fixed navbar", () => {
+    render(
+      <>
+        <nav data-fixed-navbar="" />
+        <Dropdown options={OPTIONS} value="a" onChange={vi.fn()} aria-label="Letter" />
+      </>,
+    );
+    const button = screen.getByRole("button", { name: "Letter" });
+    button.getBoundingClientRect = () => new DOMRect(20, 20, 100, 30);
+    screen.getByRole("navigation").getBoundingClientRect = () => new DOMRect(0, 200, 1280, 60);
+    fireEvent.click(button);
+    // 150px between the button and bar, less the trigger and edge gaps.
+    expect(screen.getByRole("listbox").style.maxHeight).toContain("138px");
+  });
+
   it("opens a listbox, marks the selected option and reports a pick", () => {
     const onChange = vi.fn();
     render(<Dropdown options={OPTIONS} value="a" onChange={onChange} aria-label="Letter" />);
