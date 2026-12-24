@@ -231,11 +231,12 @@ mirrors `--m3-easing-collapse`. Keep them in step.
   must not overshoot.
 - `m-comet`, `m-comet-dot`: the seven-dot Luna spinner. Pause it when idle.
 - `m-skeleton`: a loading placeholder, only while loading.
-- `m-thumb-ring`: the lightbox thumbnail's loading ring. The host fades and
-  scales on effects-default/spatial-fast; `ThumbRingArc` drives the arc on rAF
-  with a 1200ms M3 Expressive breath (16% to 54% of the perimeter, 5.4px to
-  2.9px stroke, recoil with a spring-kicked rotation surge), because M3E has no
-  perimeter-spinner keyframes. Reduced motion leaves the static 24% arc.
+- `m-thumb-ring`: the lightbox thumbnail's loading ring. The host fades on
+  effects-default (opacity only); `ThumbRingArc` drives the arc on rAF with a
+  1200ms M3 Expressive breath (16% to 54% of the perimeter, fixed stroke,
+  recoil with a spring-kicked rotation surge), because M3E has no
+  perimeter-spinner keyframes. The path and stroke stay fixed so the inner edge
+  stays flush with the thumbnail. Reduced motion leaves the static 24% arc.
 - `m-check`: a tick arriving. A palette chip's check uses it while
   `useSmoothResize` runs the chip's check-room width on the fast spatial
   spring, so the chip and its neighbours shift with a live overshoot.
