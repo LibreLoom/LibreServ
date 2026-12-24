@@ -9,6 +9,7 @@ import { usePresence } from "@libreloom/ui/motion/usePresence.js";
 import { needsPhotoPreview } from "../../lib/fileKinds.js";
 import { perfCancel, perfEnd, perfPending } from "../../lib/perf.js";
 import { fitPhotoSize } from "./photoFit.js";
+import VideoPlayer from "./VideoPlayer.jsx";
 import ThumbRingArc from "./ThumbRingArc.jsx";
 import { isLunadThumb, stageThumbSrcSet } from "./thumbSrc.js";
 
@@ -99,9 +100,9 @@ function sampleFrame(anim, now) {
  * luna/perf (preview decoded, then full photo decoded) and is the only pane
  * that shows the thumbnail loading ring.
  *
- * @param {{ photo: PhotosPhoto, src: string, downloadSrc?: string, autoPlay?: boolean, lite?: boolean, timed?: boolean, fromGrid?: boolean }} props
+ * @param {{ photo: PhotosPhoto, src: string, downloadSrc?: string, autoPlay?: boolean, interactive?: boolean, lite?: boolean, timed?: boolean, fromGrid?: boolean }} props
  */
-function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = false, timed = false, fromGrid = false }) {
+function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interactive = true, lite = false, timed = false, fromGrid = false }) {
   // "loading" (thumbnail only) -> "primed" (full media visible, frame growing) -> "grown".
   const [phase, setPhase] = useState("loading");
   const [failed, setFailed] = useState(false);
@@ -220,7 +221,8 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
   const loadingKey = `${src}\0${photo.thumb || ""}`;
   const showLoader = canShowLoader && loaderKey === loadingKey;
   const { present: ringPresent } = usePresence(showLoader, { exit: M3_TIME.feedback });
-  const ringMounted = timed && Boolean(photo.thumb) && ringPresent;
+  const hasPreview = Boolean(photo.thumb) || photo.kind === "video";
+  const ringMounted = timed && hasPreview && ringPresent;
 
   useEffect(() => {
     if (!canShowLoader) return undefined;
@@ -240,7 +242,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
     : null;
   let target = /** @type {{ w: number, h: number, r: number }|null} */ (null);
   if (stage.w > 0 && stage.h > 0) {
-    if (!lite && phase !== "loading") {
+    if (photo.kind !== "video" && !lite && phase !== "loading") {
       const dims = mediaDims ?? photoDims;
       if (dims) {
         const fit = fitPhotoSize(stage.w, stage.h, dims.width, dims.height);
@@ -422,7 +424,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
     const dims = mediaSizeFromEl(mediaRef.current);
     if (dims) setMediaDims(dims);
     clearSkeleton();
-    if (fromGrid || reduced || !(stage.w > 0 && stage.h > 0)) {
+    if (photo.kind === "video" || fromGrid || reduced || !(stage.w > 0 && stage.h > 0)) {
       setPhase("grown");
       return;
     }
@@ -475,14 +477,14 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           height: frame.h > 0 ? `${frame.h}px` : undefined,
         }}
       >
-        {photo.thumb && skeleton ? (
+        {(isVideo ? phase === "loading" && !failed && (skeleton || !thumbLoaded) : photo.thumb && skeleton) ? (
           <span
             data-slot="lightbox-thumb-skeleton"
             aria-hidden="true"
             className="m-skeleton pointer-events-none block absolute inset-0 rounded-large-element bg-secondary/10"
           />
         ) : null}
-        {photo.thumb && ringMounted ? (
+        {ringMounted ? (
           <svg
             aria-hidden="true"
             data-slot="lightbox-thumb-ring"
@@ -561,24 +563,6 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
               }}
             />
           ) : null}
-          {!lite && !failed && isVideo ? (
-            <video
-              key={src}
-              ref={(el) => {
-                mediaRef.current = el;
-                if (el && el.readyState >= 2) handleReady();
-              }}
-              controls
-              autoPlay={autoPlay}
-              preload={autoPlay || timed ? "auto" : "metadata"}
-              className="absolute inset-0 h-full w-full max-h-full max-w-full object-contain"
-              style={{ opacity: phase === "loading" ? 0 : 1 }}
-              src={src}
-              data-slot="lightbox-media"
-              onLoadedData={handleReady}
-              onError={() => setFailed(true)}
-            />
-          ) : null}
           {!lite && !failed && !isVideo ? (
             <img
               key={src}
@@ -604,18 +588,38 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
             />
           ) : null}
         </div>
-        {photo.thumb && showLoader ? (
+        {hasPreview && showLoader ? (
           <span className="sr-only" role="status">
             {loadingLabel}
           </span>
         ) : null}
-        {photo.thumb && showLoader && !hasMeasuredThumb ? (
+        {hasPreview && showLoader && !hasMeasuredThumb ? (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
             <Spinner size="lg" label={loadingLabel} />
           </div>
         ) : null}
       </div>
-      {!photo.thumb && showLoader ? (
+      {/* Keep controls outside the clipped thumbnail frame. */}
+      {!lite && !failed && isVideo ? (
+        <VideoPlayer
+          key={src}
+          src={src}
+          name={photo.name}
+          autoPlay={autoPlay}
+          preload={autoPlay || timed ? "auto" : "metadata"}
+          interactive={interactive}
+          ready={phase !== "loading"}
+          mediaClassName={reduced ? "" : "m-fade"}
+          mediaStyle={{ opacity: phase === "loading" ? 0 : 1 }}
+          videoRef={(el) => {
+            mediaRef.current = el;
+            if (el && el.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) handleReady();
+          }}
+          onReady={handleReady}
+          onError={() => setFailed(true)}
+        />
+      ) : null}
+      {!hasPreview && showLoader ? (
         <Spinner size="lg" label={loadingLabel} />
       ) : null}
       {!lite && failed ? (
@@ -664,6 +668,7 @@ LightboxMedia.propTypes = {
   src: PropTypes.string.isRequired,
   downloadSrc: PropTypes.string,
   autoPlay: PropTypes.bool,
+  interactive: PropTypes.bool,
   lite: PropTypes.bool,
   timed: PropTypes.bool,
   fromGrid: PropTypes.bool,

@@ -63,7 +63,7 @@ export function ShortcutsProvider({ children }) {
         const combo = reg.combos.find((c) => matchesCombo(event, c));
         if (!combo) continue;
         if (typing && !(reg.allowInInput ?? combo.alt)) continue;
-        if (isBareCombo(combo) && isActivationKey(combo) && isActivatableTarget(event.target)) continue;
+        if (isBareCombo(combo) && isActivationKey(combo) && !reg.allowOnActivatable && isActivatableTarget(event.target)) continue;
         candidates.push(reg);
       }
       candidates.sort((a, b) => b.priority - a.priority || b.id - a.id);

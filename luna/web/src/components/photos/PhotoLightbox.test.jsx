@@ -1191,3 +1191,119 @@ describe("PhotoLightbox focus", () => {
     root.remove();
   });
 });
+
+describe("PhotoLightbox video playback", () => {
+  const videos = [
+    {
+      drive_id: "d1",
+      path: "clip.mp4",
+      name: "clip.mp4",
+      kind: "video",
+    },
+    {
+      drive_id: "d1",
+      path: "next.mp4",
+      name: "next.mp4",
+      kind: "video",
+    },
+  ];
+
+  function setupVideo(video) {
+    let paused = true;
+    let curTime = 20;
+    let muted = false;
+    Object.defineProperty(video, "duration", { configurable: true, get: () => 120 });
+    Object.defineProperty(video, "paused", { configurable: true, get: () => paused });
+    Object.defineProperty(video, "ended", { configurable: true, get: () => false });
+    Object.defineProperty(video, "currentTime", {
+      configurable: true,
+      get: () => curTime,
+      set: (v) => {
+        curTime = v;
+      },
+    });
+    Object.defineProperty(video, "muted", {
+      configurable: true,
+      get: () => muted,
+      set: (v) => {
+        muted = Boolean(v);
+      },
+    });
+    video.play = vi.fn(() => {
+      paused = false;
+      fireEvent.play(video);
+      return Promise.resolve();
+    });
+    video.pause = vi.fn(() => {
+      paused = true;
+      fireEvent.pause(video);
+    });
+  }
+
+  it("plays and pauses with Space even when Close holds initial focus", () => {
+    const onClose = vi.fn();
+    renderLightbox({ photos: videos, onClose });
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(close).toHaveFocus();
+
+    const video = /** @type {HTMLVideoElement} */ (document.querySelector("[data-current-photo] video"));
+    setupVideo(video);
+    fireEvent.canPlay(video);
+
+    fireEvent.keyDown(close, { key: " ", code: "Space" });
+    expect(video.play).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(close, { key: " ", code: "Space" });
+    expect(video.pause).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("supports k, m, j, and l video shortcuts and yields to an open modal above it", () => {
+    renderLightbox({ photos: videos });
+    const video = /** @type {HTMLVideoElement} */ (document.querySelector("[data-current-photo] video"));
+    setupVideo(video);
+    fireEvent.canPlay(video);
+
+    fireEvent.keyDown(window, { key: "k" });
+    expect(video.play).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(window, { key: "m" });
+    expect(video.muted).toBe(true);
+
+    fireEvent.keyDown(window, { key: "j" });
+    expect(video.currentTime).toBe(10);
+
+    fireEvent.keyDown(window, { key: "l" });
+    expect(video.currentTime).toBe(20);
+
+    // Another modal stacked on top owns Space instead of toggling the video underneath.
+    const topModal = document.createElement("div");
+    topModal.setAttribute("role", "dialog");
+    topModal.setAttribute("aria-modal", "true");
+    const modalBtn = document.createElement("button");
+    topModal.append(modalBtn);
+    document.body.append(topModal);
+    try {
+      fireEvent.keyDown(modalBtn, { key: " ", code: "Space" });
+      expect(video.pause).not.toHaveBeenCalled();
+    } finally {
+      topModal.remove();
+    }
+  });
+
+  it("ignores stage touch swipe when dragging inside video controls", () => {
+    const onIndexChange = vi.fn();
+    renderLightbox({ photos: videos, onIndexChange });
+    const video = /** @type {HTMLVideoElement} */ (document.querySelector("[data-current-photo] video"));
+    setupVideo(video);
+    fireEvent.canPlay(video);
+
+    const scrubber = screen.getByRole("slider", { name: "Seek video" });
+    fireEvent.touchStart(scrubber, { changedTouches: [{ identifier: 1, clientX: 500, clientY: 200 }] });
+    fireEvent.touchMove(scrubber, { changedTouches: [{ identifier: 1, clientX: 100, clientY: 200 }] });
+    fireEvent.touchEnd(scrubber, { changedTouches: [{ identifier: 1, clientX: 100, clientY: 200 }] });
+
+    expect(onIndexChange).not.toHaveBeenCalled();
+  });
+});

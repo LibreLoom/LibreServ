@@ -13,6 +13,9 @@ import { parseCombo } from "../lib/shortcuts.js";
  * @property {boolean} [allowInInput] Fire while a text field has focus.
  *   Default: only combos that use Alt.
  * @property {boolean} [allowInModal] Fire while a dialog is open. Default false.
+ * @property {boolean} [allowOnActivatable] Fire activation keys (Space/Enter)
+ *   even when a button or link has focus (e.g. Space play/pause in a lightbox
+ *   whose initial focus is on Close). Default false.
  * @property {boolean} [repeat] Fire again while the key is held. Default false.
  */
 
@@ -29,6 +32,7 @@ import { parseCombo } from "../lib/shortcuts.js";
  * @property {boolean} hidden
  * @property {boolean | undefined} allowInInput
  * @property {boolean} allowInModal
+ * @property {boolean} allowOnActivatable
  * @property {boolean} repeat
  */
 
@@ -62,6 +66,7 @@ export function useShortcut(keys, handler, options) {
     hidden = false,
     allowInInput,
     allowInModal = false,
+    allowOnActivatable = false,
     repeat = false,
   } = options;
 
@@ -79,9 +84,10 @@ export function useShortcut(keys, handler, options) {
       hidden,
       allowInInput,
       allowInModal,
+      allowOnActivatable,
       repeat,
     });
-  }, [ctx, keyId, label, group, priority, enabled, hidden, allowInInput, allowInModal, repeat]);
+  }, [ctx, keyId, label, group, priority, enabled, hidden, allowInInput, allowInModal, allowOnActivatable, repeat]);
 }
 
 /** Opens the `?` shortcuts sheet. Null outside a provider. */
