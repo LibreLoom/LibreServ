@@ -853,6 +853,29 @@ describe("PhotoLightbox pinch zoom", () => {
     fireEvent.touchEnd(el, { changedTouches: [touch(1, x, y)] });
   }
 
+  it("centers the newly selected photo when a pinch interrupts a swipe", () => {
+    function Harness() {
+      const [index, setIndex] = useState(0);
+      return (
+        <MemoryRouter>
+          <PhotoLightbox photos={photos} index={index} onIndexChange={setIndex} onClose={vi.fn()} />
+        </MemoryRouter>
+      );
+    }
+    render(<Harness />);
+    const el = stage();
+    const track = currentPane().parentElement;
+    const step = (track.clientWidth || window.innerWidth || 1) + 12;
+    fireEvent.touchStart(el, { changedTouches: [touch(1, 800, 200)] });
+    fireEvent.touchMove(el, { changedTouches: [touch(1, 100, 200)] });
+    fireEvent.touchEnd(el, { changedTouches: [touch(1, 100, 200)] });
+    expect(screen.getByRole("dialog", { name: "two.jpg" })).toBeInTheDocument();
+
+    pinch(el, [200, 300], [300, 300], [150, 300], [350, 300]);
+    expect(track.style.transform).toBe(`translate3d(${-step}px, 0px, 0px)`);
+    expect(currentPane().style.transform).toContain("scale(2)");
+  });
+
   it("pinches out to zoom anchored on the fingers' midpoint, without navigating", () => {
     const onIndexChange = vi.fn();
     renderLightbox({ onIndexChange });
