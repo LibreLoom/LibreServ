@@ -37,25 +37,37 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
 # release's SHASUMS256.txt), instead of piping NodeSource's setup script into
 # bash. Bump NODE_VERSION and NODE_SHA256 together.
 ARG NODE_VERSION=26.13.1
-ARG NODE_SHA256=5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864
-RUN curl --proto '=https' --tlsv1.2 -fsSLo /tmp/node.tar.xz \
-      "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+ARG NODE_SHA256_X64=5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864
+ARG NODE_SHA256_ARM64=89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd
+RUN case "$(uname -m)" in \
+      x86_64)  NODE_ARCH=x64;   NODE_SHA256="$NODE_SHA256_X64" ;; \
+      aarch64) NODE_ARCH=arm64; NODE_SHA256="$NODE_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac \
+    && curl --proto '=https' --tlsv1.2 -fsSLo /tmp/node.tar.xz \
+      "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" \
     && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
     && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
-       --exclude="node-v${NODE_VERSION}-linux-x64/CHANGELOG.md" \
-       --exclude="node-v${NODE_VERSION}-linux-x64/README.md" \
-       --exclude="node-v${NODE_VERSION}-linux-x64/LICENSE" \
+       --exclude="node-v${NODE_VERSION}-linux-${NODE_ARCH}/CHANGELOG.md" \
+       --exclude="node-v${NODE_VERSION}-linux-${NODE_ARCH}/README.md" \
+       --exclude="node-v${NODE_VERSION}-linux-${NODE_ARCH}/LICENSE" \
     && rm /tmp/node.tar.xz \
     && node --version && npm --version
 
 # Rust 1.99 with rustfmt (ci.sh runs `cargo fmt --check`) and clippy.
-RUN curl --proto '=https' --tlsv1.2 -fsSLo /tmp/rustup-init https://static.rust-lang.org/rustup/archive/1.29.1/x86_64-unknown-linux-gnu/rustup-init \
-    && echo "dda7234360b7f578ca8b0ddcb80145646fa61a67c1720a5abc7051b35c9fcb71  /tmp/rustup-init" | sha256sum -c - \
+RUN case "$(uname -m)" in \
+      x86_64)  RUST_ARCH=x86_64;  RUSTUP_SHA256=dda7234360b7f578ca8b0ddcb80145646fa61a67c1720a5abc7051b35c9fcb71 ;; \
+      aarch64) RUST_ARCH=aarch64; RUSTUP_SHA256=15f6e4ce9f583b929c996c91562bad6d4454f3281de858b02cdfdef615fac433 ;; \
+      *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac \
+    && curl --proto '=https' --tlsv1.2 -fsSLo /tmp/rustup-init \
+      "https://static.rust-lang.org/rustup/archive/1.29.1/${RUST_ARCH}-unknown-linux-gnu/rustup-init" \
+    && echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c - \
     && chmod +x /tmp/rustup-init \
     && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.99.0 \
        --component rustfmt --component clippy \
     && rm /tmp/rustup-init \
-    && rustup target add x86_64-unknown-linux-musl \
+    && rustup target add "${RUST_ARCH}-unknown-linux-musl" \
     && chmod -R a+rwX /usr/local/rustup /usr/local/cargo
 
 # JDK 17 + Android SDK 34 for the mobile lane.
