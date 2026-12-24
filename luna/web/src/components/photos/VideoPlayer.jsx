@@ -17,6 +17,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import MediaSlider from "@libreloom/ui/components/ui/MediaSlider.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { ActionTooltipGroup, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { cn } from "@libreloom/ui/lib/utils.js";
@@ -129,8 +130,6 @@ export default function VideoPlayer({
   const containerRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   const internalVideoRef = useRef(/** @type {HTMLVideoElement | null} */ (null));
   const speedWrapRef = useRef(/** @type {HTMLDivElement | null} */ (null));
-  const scrubberRef = useRef(/** @type {HTMLDivElement | null} */ (null));
-  const volumeRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   const hideTimerRef = useRef(/** @type {ReturnType<typeof setTimeout> | null} */ (null));
   const prevAutoPlayRef = useRef(autoPlay);
 
@@ -150,7 +149,6 @@ export default function VideoPlayer({
   const [isPip, setIsPip] = useState(false);
   const [speedOpen, setSpeedOpen] = useState(false);
   const [scrubTime, setScrubTime] = useState(/** @type {number | null} */ (null));
-  const [hoverFraction, setHoverFraction] = useState(/** @type {number | null} */ (null));
   const [fullscreenChromeAwake, setFullscreenChromeAwake] = useState(true);
 
   const { present: speedPresent, state: speedState } = usePresence(speedOpen, {
@@ -383,136 +381,7 @@ export default function VideoPlayer({
     }
   }, []);
 
-  // Fraction from a pointer event along a horizontal track element.
-  function fractionForEvent(/** @type {import("react").PointerEvent} */ event, /** @type {HTMLElement | null} */ el) {
-    if (!el) return 0;
-    const rect = el.getBoundingClientRect();
-    if (!(rect.width > 0)) return 0;
-    return Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-  }
-
-  function onScrubPointerDown(/** @type {import("react").PointerEvent<HTMLDivElement>} */ event) {
-    event.stopPropagation();
-    if (event.button !== 0 || !(duration > 0)) return;
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-    const frac = fractionForEvent(event, scrubberRef.current);
-    const next = frac * duration;
-    haptic("selection");
-    setScrubTime(next);
-    setHoverFraction(frac);
-    seekTo(next);
-  }
-
-  function onScrubPointerMove(/** @type {import("react").PointerEvent<HTMLDivElement>} */ event) {
-    const frac = fractionForEvent(event, scrubberRef.current);
-    setHoverFraction(frac);
-    if (scrubTime === null || !(duration > 0)) return;
-    event.stopPropagation();
-    const next = frac * duration;
-    setScrubTime(next);
-    seekTo(next);
-  }
-
-  function onScrubPointerUp(/** @type {import("react").PointerEvent<HTMLDivElement>} */ event) {
-    if (scrubTime === null) return;
-    event.stopPropagation();
-    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    haptic("light");
-    setScrubTime(null);
-  }
-
-  function onScrubKeyDown(/** @type {import("react").KeyboardEvent<HTMLDivElement>} */ event) {
-    if (!(duration > 0)) return;
-    if (event.key === "ArrowLeft") {
-      event.preventDefault();
-      event.stopPropagation();
-      haptic("selection");
-      seekBy(-5);
-    } else if (event.key === "ArrowRight") {
-      event.preventDefault();
-      event.stopPropagation();
-      haptic("selection");
-      seekBy(5);
-    } else if (event.key === "PageDown") {
-      event.preventDefault();
-      event.stopPropagation();
-      haptic("selection");
-      seekBy(-15);
-    } else if (event.key === "PageUp") {
-      event.preventDefault();
-      event.stopPropagation();
-      haptic("selection");
-      seekBy(15);
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      event.stopPropagation();
-      haptic("selection");
-      seekTo(0);
-    } else if (event.key === "End") {
-      event.preventDefault();
-      event.stopPropagation();
-      haptic("selection");
-      seekTo(duration);
-    }
-  }
-
-  const volumeDraggingRef = useRef(false);
-
-  function onVolumePointerDown(/** @type {import("react").PointerEvent<HTMLDivElement>} */ event) {
-    event.stopPropagation();
-    if (event.button !== 0) return;
-    volumeDraggingRef.current = true;
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-    haptic("selection");
-    applyVolume(fractionForEvent(event, volumeRef.current));
-  }
-
-  function onVolumePointerMove(/** @type {import("react").PointerEvent<HTMLDivElement>} */ event) {
-    if (!volumeDraggingRef.current) return;
-    event.stopPropagation();
-    applyVolume(fractionForEvent(event, volumeRef.current));
-  }
-
-  function onVolumePointerUp(/** @type {import("react").PointerEvent<HTMLDivElement>} */ event) {
-    if (!volumeDraggingRef.current) return;
-    event.stopPropagation();
-    volumeDraggingRef.current = false;
-    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    haptic("light");
-  }
-
-  function onVolumeKeyDown(/** @type {import("react").KeyboardEvent<HTMLDivElement>} */ event) {
-    const current = muted ? 0 : volume;
-    if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
-      event.preventDefault();
-      event.stopPropagation();
-      haptic("selection");
-      applyVolume(current - 0.1);
-    } else if (event.key === "ArrowRight" || event.key === "ArrowUp") {
-      event.preventDefault();
-      event.stopPropagation();
-      haptic("selection");
-      applyVolume(current + 0.1);
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      event.stopPropagation();
-      applyVolume(0);
-    } else if (event.key === "End") {
-      event.preventDefault();
-      event.stopPropagation();
-      applyVolume(1);
-    }
-  }
-
   const displayedTime = scrubTime ?? currentTime;
-  const playedPct = duration > 0 ? Math.max(0, Math.min(100, (displayedTime / duration) * 100)) : 0;
-  const bufferedPct = duration > 0 ? Math.max(0, Math.min(100, (bufferedEnd / duration) * 100)) : 0;
-  const previewFraction = scrubTime !== null && duration > 0 ? scrubTime / duration : hoverFraction;
-  const previewTime = previewFraction !== null && duration > 0 ? previewFraction * duration : null;
   const effectiveMuted = muted || volume === 0;
   const effectiveVolume = effectiveMuted ? 0 : volume;
   const controlsVisible = !isFullscreen || !playing || speedOpen || scrubTime !== null || fullscreenChromeAwake;
@@ -663,7 +532,7 @@ export default function VideoPlayer({
             className="m-fade pointer-events-none absolute z-10 flex items-center gap-2 rounded-pill surface-secondary px-4 py-2 ring-2 ring-primary"
           >
             <Spinner size="sm" decorative />
-            <span className="font-mono text-xs">Loading</span>
+            <span className="font-sans text-xs">Loading</span>
           </div>
         ) : null}
       </div>
@@ -683,61 +552,24 @@ export default function VideoPlayer({
         >
           <div
             className={cn(
-              "rounded-large-element surface-secondary px-3.5 py-2.5 sm:px-4",
+              "rounded-large-element surface-secondary font-sans px-3.5 py-2.5 sm:px-4",
               isFullscreen && "ring-2 ring-primary",
             )}
           >
-            <div
-              ref={scrubberRef}
-              role="slider"
-              tabIndex={0}
-              data-slot="video-scrubber"
-              aria-label="Seek video"
-              aria-valuemin={0}
-              aria-valuemax={Math.round(duration)}
-              aria-valuenow={Math.round(displayedTime)}
-              aria-valuetext={`${formatVideoTime(displayedTime)} of ${formatVideoTime(duration)}`}
-              onPointerDown={onScrubPointerDown}
-              onPointerMove={onScrubPointerMove}
-              onPointerUp={onScrubPointerUp}
-              onPointerCancel={onScrubPointerUp}
-              onPointerLeave={() => {
-                if (scrubTime === null) setHoverFraction(null);
-              }}
-              onKeyDown={onScrubKeyDown}
-              className="group relative flex items-center py-2 cursor-pointer touch-none select-none outline-none no-focus-outline focus-visible:ring-2 focus-visible:ring-accent focus-visible:rounded-pill"
-            >
-              {previewTime !== null && previewFraction !== null ? (
-                <span
-                  aria-hidden="true"
-                  data-slot="video-scrub-preview"
-                  style={{ left: `clamp(24px, ${previewFraction * 100}%, calc(100% - 24px))` }}
-                  className="pointer-events-none absolute bottom-full mb-1.5 -translate-x-1/2 rounded-pill surface-primary px-2 py-0.5 font-mono text-xs tabular-nums ring-2 ring-secondary"
-                >
-                  {formatVideoTime(previewTime)}
-                </span>
-              ) : null}
-              <div className="relative h-1.5 w-full rounded-pill bg-primary/20">
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-y-0 left-0 rounded-pill bg-primary/35"
-                  style={{ width: `${bufferedPct}%` }}
-                />
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-y-0 left-0 rounded-pill surface-primary"
-                  style={{ width: `${playedPct}%` }}
-                />
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-pill surface-primary ring-2 ring-secondary",
-                    scrubTime !== null ? "h-4 w-4" : "h-3.5 w-3.5",
-                  )}
-                  style={{ left: `${playedPct}%` }}
-                />
-              </div>
-            </div>
+            <MediaSlider
+              label="Seek video"
+              slot="video-scrubber"
+              value={displayedTime}
+              max={duration}
+              step={5}
+              pageStep={15}
+              buffered={bufferedEnd}
+              live={playing}
+              valueText={`${formatVideoTime(displayedTime)} of ${formatVideoTime(duration)}`}
+              formatPreview={formatVideoTime}
+              onDrag={setScrubTime}
+              onChange={seekTo}
+            />
 
             <ActionTooltipGroup className="mt-1 flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
@@ -799,7 +631,7 @@ export default function VideoPlayer({
 
                 <span
                   data-slot="video-time"
-                  className="ml-1 whitespace-nowrap font-mono text-xs tabular-nums select-none"
+                  className="ml-1 whitespace-nowrap font-sans text-xs tabular-nums select-none"
                 >
                   {formatVideoTime(displayedTime)} / {formatVideoTime(duration)}
                 </span>
@@ -829,36 +661,16 @@ export default function VideoPlayer({
                   </Button>
                 </ControlTooltip>
 
-                <div
-                  ref={volumeRef}
-                  role="slider"
-                  tabIndex={0}
-                  data-slot="video-volume"
-                  aria-label="Volume"
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={Math.round(effectiveVolume * 100)}
-                  aria-valuetext={`${Math.round(effectiveVolume * 100)}%`}
-                  onPointerDown={onVolumePointerDown}
-                  onPointerMove={onVolumePointerMove}
-                  onPointerUp={onVolumePointerUp}
-                  onPointerCancel={onVolumePointerUp}
-                  onKeyDown={onVolumeKeyDown}
-                  className="hidden sm:flex w-16 items-center px-1 py-2 cursor-pointer touch-none select-none outline-none no-focus-outline focus-visible:ring-2 focus-visible:ring-accent focus-visible:rounded-pill"
-                >
-                  <div className="relative h-1.5 w-full rounded-pill bg-primary/20">
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-y-0 left-0 rounded-pill surface-primary"
-                      style={{ width: `${effectiveVolume * 100}%` }}
-                    />
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-pill surface-primary ring-2 ring-secondary"
-                      style={{ left: `${effectiveVolume * 100}%` }}
-                    />
-                  </div>
-                </div>
+                <MediaSlider
+                  label="Volume"
+                  slot="video-volume"
+                  className="mx-1 hidden w-14 sm:flex"
+                  value={effectiveVolume * 100}
+                  max={100}
+                  step={10}
+                  valueText={`${Math.round(effectiveVolume * 100)}%`}
+                  onChange={(percent) => applyVolume(percent / 100)}
+                />
 
                 <div ref={speedWrapRef} className="relative inline-flex">
                   <ControlTooltip content="Playback speed" disabled={isFullscreen || speedOpen}>
@@ -867,7 +679,7 @@ export default function VideoPlayer({
                       surface="secondary"
                       size="sm"
                       smoothResize={false}
-                      className="gap-1 px-2 font-mono font-normal text-xs tabular-nums"
+                      className="gap-1 px-2 font-sans font-normal text-xs tabular-nums"
                       aria-label={`Playback speed ${playbackRate}x`}
                       aria-haspopup="menu"
                       aria-expanded={speedOpen}
@@ -892,7 +704,7 @@ export default function VideoPlayer({
                       <ul
                         role="menu"
                         aria-label="Playback speed"
-                        className="min-w-[6.5rem] overflow-hidden rounded-large-element surface-secondary py-0 font-mono ring-2 ring-inset ring-accent"
+                        className="min-w-[6.5rem] overflow-hidden rounded-large-element surface-secondary py-0 font-sans ring-2 ring-inset ring-accent"
                       >
                         {PLAYBACK_RATES.map((rate) => {
                           const selected = rate === playbackRate;
