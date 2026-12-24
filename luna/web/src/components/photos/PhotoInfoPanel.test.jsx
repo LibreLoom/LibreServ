@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import PhotoInfoPanel from "./PhotoInfoPanel.jsx";
 import { explainFocalMm, explainIso } from "../../lib/cameraMeta.js";
@@ -71,9 +71,11 @@ describe("PhotoInfoPanel", () => {
     await user.unhover(isoChip);
     const focalChip = screen.getByRole("button", { name: "232 mm" });
     await user.hover(focalChip);
-    expect(await screen.findByRole("tooltip")).toHaveTextContent(
-      /Strongly zoomed-in lens, about 10x zoom/,
-    );
+    await waitFor(() => {
+      expect(screen.getByRole("tooltip")).toHaveTextContent(
+        /Strongly zoomed-in lens, about 10x zoom/,
+      );
+    });
   });
 
   it("pins camera number hints on tap and handles small phone focal lengths", async () => {
