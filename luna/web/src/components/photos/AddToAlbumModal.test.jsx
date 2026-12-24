@@ -233,7 +233,12 @@ describe("AddToAlbumModal", () => {
     expect(screen.getByText(/No albums yet\. Create one to add these photos\./i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Apply$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^New album$/i })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^Close$/i })).toBeInTheDocument();
+    // Both the ModalCard header X button and the footer button are named "Close".
+    const closeButtons = screen.getAllByRole("button", { name: /^Close$/i });
+    const footerClose = closeButtons.find(
+      (btn) => btn.getAttribute("data-slot") !== "dialog-close",
+    );
+    expect(footerClose).toBeInTheDocument();
   });
 
   it("shows loading state on Apply while applying", () => {
