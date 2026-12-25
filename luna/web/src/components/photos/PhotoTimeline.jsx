@@ -173,10 +173,15 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
         // compositor layer whose bounds change every frame of the height
         // spring, re-rasterizing the photos on each frame. The clip reveals
         // and hides the grid; contain keeps its layout and paint isolated.
-        className="mt-3 overflow-clip [contain:layout_paint]"
+        // The horizontal padding/margin and inner vertical padding carry the
+        // grid's 4px ring gutter inside this clip; without it the clip cut the
+        // 2px selection/focus ring off the top and bottom rows. The smaller
+        // top margin and negative bottom margin keep the open day's layout
+        // footprint exactly where it was.
+        className="mt-2 -mb-1 -mx-1 overflow-clip px-1 [contain:layout_paint]"
         data-open={isCollapsed ? "false" : "true"}
       >
-        <div ref={innerRef} className="flow-root min-h-0">
+        <div ref={innerRef} className="flow-root min-h-0 py-1">
           <div
             data-thumb-group
             className="photo-day-grid min-h-0 overflow-clip p-1 -m-1"

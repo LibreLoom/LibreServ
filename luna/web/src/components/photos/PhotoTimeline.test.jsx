@@ -178,6 +178,25 @@ describe("PhotoTimeline thumbnails", () => {
     fireEvent.click(screen.getByRole("button", { name: /Expand/i }));
     expect(screen.getByRole("button", { name: "p1.jpg" })).toBeInTheDocument();
   });
+
+  it("keeps a gutter inside the day clip so the selected ring is not cut off", () => {
+    const photos = [
+      { name: "p1.jpg", path: "p1.jpg", drive_id: "d1", taken_at: 1_700_000_000 },
+    ];
+    const { container } = render(<PhotoTimeline photos={photos} />);
+    const grid = container.querySelector("[data-thumb-group]");
+    const inner = grid?.parentElement;
+    const clip = inner?.parentElement;
+    // The height spring clips the day box; the ring gutter has to sit inside
+    // that box rather than outside it.
+    expect(clip?.className).toContain("overflow-clip");
+    expect(clip?.className).toMatch(/\bpx-1\b/);
+    expect(clip?.className).toMatch(/-mx-1/);
+    expect(inner?.className).toContain("flow-root");
+    expect(inner?.className).toMatch(/\bpy-1\b/);
+    expect(grid?.className).toMatch(/\bp-1\b/);
+    expect(grid?.className).toMatch(/-m-1/);
+  });
 });
 
 const DAY = 86_400;
