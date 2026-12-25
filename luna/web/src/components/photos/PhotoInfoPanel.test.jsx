@@ -32,6 +32,23 @@ describe("PhotoInfoPanel", () => {
     expect(card.className).toMatch(/\brounded-large-element\b/);
   });
 
+  it("paints the kind and favorite chips on the panel sheet", () => {
+    render(
+      <PhotoInfoPanel
+        open
+        photo={{ ...photo, favorited: true }}
+        onClose={() => {}}
+      />,
+    );
+
+    for (const label of ["Photo", "Favorite"]) {
+      const chip = screen.getByText(label).closest("span");
+      expect(chip).not.toBeNull();
+      expect(chip.className).toMatch(/\brounded-chip\b/);
+      expect(chip.className).toMatch(/\bsurface-primary\b/);
+    }
+  });
+
   it("renders the taken date in the same monospace font as camera details", () => {
     render(
       <PhotoInfoPanel

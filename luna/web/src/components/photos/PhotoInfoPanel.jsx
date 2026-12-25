@@ -80,16 +80,26 @@ Section.propTypes = {
   children: PropTypes.node.isRequired,
 };
 
-/** @param {{ children: import("react").ReactNode }} props */
-function SpecChip({ children }) {
+/** Spec value chip. `surface` names the surface the chip paints, like Card:
+ *  "secondary" on a Section card, "primary" on the panel sheet behind it,
+ *  so a chip never shares its backdrop's surface and disappears into it. */
+function SpecChip({ children, surface = "secondary" }) {
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-chip surface-secondary px-2.5 py-1 text-xs font-mono">
+    <span
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-chip px-2.5 py-1 text-xs font-mono",
+        surface === "primary" ? "surface-primary" : "surface-secondary",
+      )}
+    >
       {children}
     </span>
   );
 }
 
-SpecChip.propTypes = { children: PropTypes.node.isRequired };
+SpecChip.propTypes = {
+  children: PropTypes.node.isRequired,
+  surface: PropTypes.oneOf(["primary", "secondary"]),
+};
 
 /**
  * Resolve Simplex Mono CSS custom properties to concrete color strings for
@@ -228,9 +238,9 @@ function PhotoInfoBodyView({ photo, photos, onSelectPhoto, showMap = true, showO
         <div className="min-w-0 flex-1">
           <p className="truncate font-mono text-sm">{photo.name}</p>
           <div className="mt-1 flex flex-wrap gap-1.5">
-            <SpecChip>{photo.kind === "video" ? "Video" : "Photo"}</SpecChip>
+            <SpecChip surface="primary">{photo.kind === "video" ? "Video" : "Photo"}</SpecChip>
             {photo.favorited && (
-              <SpecChip>
+              <SpecChip surface="primary">
                 <Heart size={11} fill="currentColor" aria-hidden="true" />
                 Favorite
               </SpecChip>
