@@ -6,11 +6,13 @@ vi.mock("./euroOfficePrint.js", async (importOriginal) => {
     ...actual,
     printEuroOfficePages: vi.fn(),
     downloadEuroOfficePdf: vi.fn(),
+    downloadEuroOfficeImages: vi.fn(),
   };
 });
 
 import { patchEuroOfficeDownloadAs } from "./euroOfficeApi.js";
 import {
+  downloadEuroOfficeImages,
   downloadEuroOfficePdf,
   printEuroOfficePages,
 } from "./euroOfficePrint.js";
@@ -38,6 +40,7 @@ describe("patchEuroOfficeDownloadAs print wiring", () => {
   beforeEach(() => {
     vi.mocked(printEuroOfficePages).mockReset();
     vi.mocked(downloadEuroOfficePdf).mockReset();
+    vi.mocked(downloadEuroOfficeImages).mockReset();
   });
 
   it("routes Ctrl+P / Print through the client-side print pipeline", () => {
@@ -73,6 +76,30 @@ describe("patchEuroOfficeDownloadAs print wiring", () => {
     expect(stockDownload).not.toHaveBeenCalled();
   });
 
+  it("routes JPG and PNG downloads through the page-image zip pipeline", () => {
+    const api = makeApi();
+    const stockDownload = api.asc_DownloadAs;
+    const iframe = makeIframe(api);
+    patchEuroOfficeDownloadAs(iframe, "Slides.pptx");
+    const jpg = { fileType: 1025 };
+    const png = { fileType: 1029 };
+    api.asc_DownloadAs(jpg);
+    expect(downloadEuroOfficeImages).toHaveBeenLastCalledWith(
+      iframe,
+      "Slides.pptx",
+      jpg,
+      "jpg",
+    );
+    api.asc_DownloadAs(png);
+    expect(downloadEuroOfficeImages).toHaveBeenLastCalledWith(
+      iframe,
+      "Slides.pptx",
+      png,
+      "png",
+    );
+    expect(stockDownload).not.toHaveBeenCalled();
+  });
+
   it("reports print and PDF failures through the editor error event", () => {
     const api = makeApi();
     const iframe = makeIframe(api);
@@ -83,10 +110,48 @@ describe("patchEuroOfficeDownloadAs print wiring", () => {
     vi.mocked(downloadEuroOfficePdf).mockImplementationOnce(() => {
       throw new Error("pdf failed");
     });
+    vi.mocked(downloadEuroOfficeImages).mockImplementationOnce(() => {
+      throw new Error("image failed");
+    });
     expect(() => api.asc_Print({})).not.toThrow();
     expect(api.sendEvent).toHaveBeenLastCalledWith("asc_onError", 0, 0);
     expect(() => api.asc_DownloadAs({ fileType: 513 })).not.toThrow();
-    expect(api.sendEvent).toHaveBeenCalledTimes(2);
+    expect(() => api.asc_DownloadAs({ fileType: 1025 })).not.toThrow();
+    expect(api.sendEvent).toHaveBeenCalledTimes(3);
+  });
+
+  it("hides download formats this build cannot produce", () => {
+    const api = makeApi();
+    const iframe = makeIframe(api);
+    const appended = [];
+    const doc = {
+      head: {
+        appendChild(el) {
+          appended.push(el);
+          return el;
+        },
+      },
+      createElement(tag) {
+        return { tag, dataset: {}, textContent: "" };
+      },
+      querySelector() {
+        return null;
+      },
+    };
+    /** @type {any} */ (iframe.contentWindow).document = doc;
+    patchEuroOfficeDownloadAs(iframe, "Report.docx");
+    expect(appended).toHaveLength(1);
+    const style = appended[0];
+    expect(style.tag).toBe("style");
+    expect(style.dataset.lunaOfficeDownloads).toBe("1");
+    for (const type of [70, 72, 73, 75, 92, 133, 261]) {
+      expect(style.textContent).toContain(
+        `#panel-saveas .btn-doc-format[format="${type}"]`,
+      );
+      expect(style.textContent).toContain(
+        `#panel-savecopy .format-item:has(.btn-doc-format[format="${type}"])`,
+      );
+    }
   });
 
   it("installs once per editor instance", () => {

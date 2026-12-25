@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { listZipEntries, readZipEntry } from "../../../lib/archiveReader.js";
 import {
+  buildEuroOfficeImageZip,
   buildPrintHtml,
   buildPrintPdf,
+  euroOfficeImageFormat,
   isEuroOfficePdfFileType,
   parsePrintPageRange,
   pdfFileNameFor,
@@ -92,6 +95,45 @@ describe("isEuroOfficePdfFileType", () => {
   });
 });
 
+describe("euroOfficeImageFormat", () => {
+  it("maps only the editor's JPG and PNG file types", () => {
+    expect(euroOfficeImageFormat(1025)).toBe("jpg");
+    expect(euroOfficeImageFormat(1029)).toBe("png");
+    expect(euroOfficeImageFormat(513)).toBeNull();
+    expect(euroOfficeImageFormat(undefined)).toBeNull();
+  });
+});
+
+describe("buildEuroOfficeImageZip", () => {
+  it("zips rendered page images with readable names", async () => {
+    const blob = buildEuroOfficeImageZip(
+      [{ dataUrl: FAKE_JPEG_DATA_URL }, { dataUrl: FAKE_JPEG_DATA_URL }],
+      "jpg",
+      "slide",
+    );
+    const buf = await blob.arrayBuffer();
+    const entries = listZipEntries(buf);
+    expect(entries.map((entry) => entry.name)).toEqual([
+      "Slide 1.jpg",
+      "Slide 2.jpg",
+    ]);
+    const first = await readZipEntry(buf, entries[0]);
+    expect(Array.from(first)).toEqual(Array.from(FAKE_JPEG_BYTES));
+    const docZip = buildEuroOfficeImageZip(
+      [{ dataUrl: FAKE_JPEG_DATA_URL }],
+      "png",
+      "word",
+    );
+    expect(
+      listZipEntries(await docZip.arrayBuffer()).map((entry) => entry.name),
+    ).toEqual(["Page 1.png"]);
+  });
+
+  it("refuses an empty page list", () => {
+    expect(() => buildEuroOfficeImageZip([])).toThrow(/no pages/i);
+  });
+});
+
 describe("buildPrintPdf", () => {
   it("builds a valid multi-page image-backed PDF with xref offsets", () => {
     const bytes = buildPrintPdf(
@@ -154,14 +196,24 @@ describe("buildPrintPdf", () => {
 });
 
 describe("buildPrintHtml", () => {
-  it("emits one page block per page and escapes the title", () => {
+  it("emits one sized page block per page and escapes the title", () => {
     const html = buildPrintHtml(
-      [{ dataUrl: FAKE_JPEG_DATA_URL }, { dataUrl: FAKE_JPEG_DATA_URL }],
+      [
+        { dataUrl: FAKE_JPEG_DATA_URL, widthMm: 338.667, heightMm: 190.5 },
+        { dataUrl: FAKE_JPEG_DATA_URL, widthMm: 210, heightMm: 297 },
+      ],
       'My <Report> & "Notes"',
     );
-    expect(html.match(/class="page"/g)).toHaveLength(2);
+    expect(html.match(/class="page page-/g)).toHaveLength(2);
     expect(html).toContain('title>My &lt;Report&gt; &amp; &quot;Notes&quot;');
     expect(html).toContain("@page{margin:0}");
+    expect(html).toContain(
+      "@page luna-page-0{size:338.667mm 190.500mm;margin:0}",
+    );
+    expect(html).toContain(
+      "@page luna-page-1{size:210.000mm 297.000mm;margin:0}",
+    );
+    expect(html).toContain("style=\"page:luna-page-0;width:338.667mm;height:190.500mm\"");
     expect(html).toContain("page-break-after:always");
   });
 });
@@ -175,6 +227,14 @@ describe("pdfFileNameFor", () => {
 });
 
 describe("renderEuroOfficePrintPages", () => {
+  it("refuses to render while the document is still loading", () => {
+    const api = { editorId: 0, isDocumentLoadComplete: false };
+    const iframe = { contentWindow: { Asc: { editor: api } } };
+    expect(() =>
+      renderEuroOfficePrintPages(/** @type {any} */ (iframe), {}),
+    ).toThrow(/still opening/i);
+  });
+
   it("renders selected word pages through CGraphics and restores print state", () => {
     const fakeDocument = makeFakeDocument();
     const graphicsInstances = [];
@@ -200,6 +260,7 @@ describe("renderEuroOfficePrintPages", () => {
     };
     const api = {
       editorId: 0,
+      isDocumentLoadComplete: true,
       isViewMode: false,
       ShowParaMarks: true,
       WordControl: { m_oDrawingDocument: drawing, m_oLogicDocument: logic },
@@ -258,12 +319,13 @@ describe("renderEuroOfficePrintPages", () => {
     };
     const drawing = {
       printedDocument: null,
-      GenerateSelectionPrint: () => {
+      GenerateSelectionPrint: vi.fn(function () {
         drawing.printedDocument = { DrawingDocument: selectionDrawing };
-      },
+      }),
     };
     const api = {
       editorId: 0,
+      isDocumentLoadComplete: true,
       WordControl: {
         m_oDrawingDocument: drawing,
         m_oLogicDocument: { DrawPage: vi.fn() },
@@ -308,6 +370,7 @@ describe("renderEuroOfficePrintPages", () => {
     };
     const api = {
       editorId: 2,
+      isDocumentLoadComplete: true,
       WordControl: { m_oLogicDocument: logic, Thumbnails: { isSelectedPage: () => true } },
     };
     const w = {
@@ -384,6 +447,7 @@ describe("renderEuroOfficePrintPages", () => {
     }
     const api = {
       editorId: 1,
+      isDocumentLoadComplete: true,
       wb: workbook,
     };
     const w = {

@@ -13,9 +13,12 @@ import {
   ensureOfficeBundle,
   saveEuroOfficeDocument,
   downloadEuroOfficeDocument,
+  downloadEuroOfficeCsv,
   EuroOfficeUnavailableError,
 } from "./euroOfficeApi.js";
 import { apiFetch, putBinary } from "../../../lib/api.js";
+import { listZipEntries, readZipEntry } from "../../../lib/archiveReader.js";
+import { buildStoreZip } from "../../../lib/officeStubs.js";
 
 vi.mock("../../../lib/api.js", () => ({
   apiFetch: vi.fn(),
@@ -785,6 +788,124 @@ describe("ensureOfficeBundle", () => {
       expect(terminated).toBeGreaterThanOrEqual(1);
     } finally {
       globalThis.Worker = prevWorker;
+    }
+  });
+});
+
+describe("downloadEuroOfficeCsv", () => {
+  it("converts through xlsx then csv and downloads the result", async () => {
+    const messages = [];
+    let instance = null;
+    class CsvWorker {
+      constructor() {
+        this.onmessage = null;
+        this.onerror = null;
+        this.messages = [];
+        instance = this;
+      }
+      postMessage(msg, transfer) {
+        this.messages.push(msg);
+        messages.push(msg);
+        for (const buf of transfer ?? []) buf.transfer?.();
+        queueMicrotask(() => {
+          this.onmessage?.({
+            data: { id: msg.id, ok: true, out: new Uint8Array([4, 5]), media: {} },
+          });
+        });
+      }
+      terminate() {}
+    }
+    const prevWorker = globalThis.Worker;
+    globalThis.Worker = /** @type {any} */ (CsvWorker);
+    const createSpy = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:csv");
+    const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    let clicked = null;
+    /** @this {HTMLAnchorElement} */
+    function recordAnchorClick() {
+      clicked = { download: this.download, href: this.href };
+    }
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(recordAnchorClick);
+    try {
+      const iframe = /** @type {any} */ ({
+        contentWindow: {
+          Asc: {
+            editor: { asc_nativeGetFile: () => new Uint8Array([1, 2, 3]) },
+          },
+        },
+      });
+      const apiUrl =
+        "/eurooffice/9.3.4-cccccccccccccccccccccccccccccccc/web-apps/apps/api/documents/api.js";
+      await downloadEuroOfficeCsv(iframe, "Budget.xlsx", apiUrl);
+      expect(instance?.messages.map((m) => [m.inName, m.outName])).toEqual([
+        ["Editor.bin", "export.xlsx"],
+        ["export.xlsx", "export.csv"],
+      ]);
+      expect(messages).toHaveLength(2);
+      expect(clicked).toEqual({ download: "Budget.csv", href: "blob:csv" });
+      const blob = /** @type {Blob} */ (createSpy.mock.calls[0][0]);
+      expect(blob.type).toBe("text/csv;charset=utf-8");
+      expect(Array.from(new Uint8Array(await blob.arrayBuffer()))).toEqual([4, 5]);
+    } finally {
+      globalThis.Worker = prevWorker;
+      clickSpy.mockRestore();
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
+  });
+});
+
+describe("downloadEuroOfficeDocument template content types", () => {
+  it("rewrites the main part content type for template exports", async () => {
+    const sourceZip = await buildStoreZip([
+      [
+        "[Content_Types].xml",
+        '<?xml version="1.0"?><Types><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+      ],
+      ["word/document.xml", "<w:document/>"],
+    ]).arrayBuffer();
+    const prevWorker = globalThis.Worker;
+    globalThis.Worker = /** @type {any} */ (MockWorker);
+    MockWorker.reply = { out: new Uint8Array(sourceZip), media: {} };
+    const createSpy = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:dotx");
+    const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    try {
+      const iframe = /** @type {any} */ ({
+        contentWindow: {
+          Asc: {
+            editor: { asc_nativeGetFile: () => new Uint8Array([1, 2, 3]) },
+          },
+        },
+      });
+      await downloadEuroOfficeDocument(
+        iframe,
+        "Report.docx",
+        "dotx",
+        "/eurooffice/9.3.4-dddddddddddddddddddddddddddddddd/web-apps/apps/api/documents/api.js",
+      );
+      const blob = /** @type {Blob} */ (createSpy.mock.calls[0][0]);
+      const buf = await blob.arrayBuffer();
+      const entries = listZipEntries(buf);
+      expect(entries.map((entry) => entry.name)).toContain("[Content_Types].xml");
+      const types = entries.find((entry) => entry.name === "[Content_Types].xml");
+      const xml = new TextDecoder().decode(await readZipEntry(buf, types));
+      expect(xml).toContain(
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
+      );
+      const doc = entries.find((entry) => entry.name === "word/document.xml");
+      expect(new TextDecoder().decode(await readZipEntry(buf, doc))).toBe(
+        "<w:document/>",
+      );
+    } finally {
+      globalThis.Worker = prevWorker;
+      MockWorker.reply = { out: new Uint8Array([7, 7, 7]), media: {} };
+      clickSpy.mockRestore();
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
     }
   });
 });

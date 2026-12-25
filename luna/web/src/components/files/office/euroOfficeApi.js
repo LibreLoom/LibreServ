@@ -10,11 +10,14 @@
  */
 
 import { apiFetch, putBinary } from "../../../lib/api.js";
+import { listZipEntries, readZipEntry } from "../../../lib/archiveReader.js";
 import { OFFICE_FORMATS, OFFICE_SAVE_EXT, fileExtension } from "../../../lib/fileKinds.js";
 import { joinPath } from "../../../lib/paths.js";
 import { driveSource } from "../../../lib/fileSource.jsx";
 import {
+  downloadEuroOfficeImages,
   downloadEuroOfficePdf,
+  euroOfficeImageFormat,
   isEuroOfficePdfFileType,
   printEuroOfficePages,
 } from "./euroOfficePrint.js";
@@ -723,6 +726,8 @@ export async function saveEuroOfficeDocument(
     );
   }
   checkAborted();
+  const out = await fixTemplateContentType(conv.out, ext);
+  checkAborted();
 
   // 1) Write the user-facing file through the source's overwrite path —
   //    member upload for drives, the scoped link upload for guests.
@@ -730,7 +735,7 @@ export async function saveEuroOfficeDocument(
     driveId,
     joinPath(folder, fileName),
     fileName,
-    new Blob([/** @type {BlobPart} */ (conv.out)], {
+    new Blob([/** @type {BlobPart} */ (out)], {
       type: "application/octet-stream",
     }),
     ...(signal ? [{ signal }] : []),
@@ -744,10 +749,10 @@ export async function saveEuroOfficeDocument(
     await putBundle(session, `media/${name}`, b, undefined, signal);
   }
   checkAborted();
-  await putBundle(session, `origin.${ext}`, conv.out, undefined, signal);
+  await putBundle(session, `origin.${ext}`, out, undefined, signal);
   checkAborted();
   await putBundle(session, "Editor.bin", bytes, coverage, signal);
-  return { bytes: conv.out.length };
+  return { bytes: out.length };
 }
 
 // ---------- in-editor downloads (File -> Download / Download As) ----------
@@ -759,36 +764,223 @@ export async function saveEuroOfficeDocument(
  * nativeGetFile -> x2t -> blob download.
  *
  * Keys are `Asc.c_oAscFileType` values; only formats this x2t build can
- * actually write are listed — doc/xls/ppt, csv, html, epub, and md all fail
- * in this wasm build (verified in x2tFormats.test.js), and docm/xlsm/pptm/
- * ppsm would silently strip macros, so they fall through to the stock path.
- * PDF/PDFA (513/521) never reach this table: they are handled client-side by
- * rendering the live pages and building a PDF (see euroOfficePrint.js). A
- * plain "Download" passes no options (fileType 0) and falls back to the source
- * format — but only when x2t can actually write it; view-only sources (xlsm,
- * fodt, …) defer to the stock path rather than run a doomed conversion.
+ * actually write are listed (verified against the bundled wasm). PDF/PDFA
+ * (513/521) are handled client-side from rendered pages, JPG/PNG (1025/1029)
+ * zip those rendered pages, and spreadsheet CSV takes a second x2t hop
+ * through xlsx. A plain "Download" passes no options (fileType 0) and falls
+ * back to the source format — but only when x2t can actually write it;
+ * view-only sources (xlsm, fodt, …) defer to the stock path rather than run a
+ * doomed conversion.
  */
 const DOWNLOAD_AS_EXTS = {
-  65: "docx", 67: "odt", 68: "rtf", 69: "txt", 76: "dotx",
-  257: "xlsx", 259: "ods", 262: "xltx",
-  129: "pptx", 131: "odp", 132: "ppsx",
+  65: "docx", 67: "odt", 68: "rtf", 69: "txt", 76: "dotx", 79: "ott",
+  257: "xlsx", 259: "ods", 262: "xltx", 264: "xlsb", 266: "ots",
+  129: "pptx", 131: "odp", 132: "ppsx", 135: "potx", 138: "otp",
 };
+
+/** Asc.c_oAscFileType.CSV. */
+const CSV_FILE_TYPE = 260;
+
+/**
+ * File -> Download entries this build cannot produce: x2t has no writer for
+ * HTML, EPUB, FB2 and Markdown, and the macro-enabled OOXML targets would
+ * silently strip their VBA projects. Hide them from the Save as / Save copy
+ * panels instead of leaving dead entries that hit the absent Document Server.
+ */
+const HIDDEN_DOWNLOAD_AS_TYPES = [70, 72, 73, 75, 92, 133, 261];
 
 const DOWNLOAD_AS_MIMES = {
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  dotx: "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  xltx: "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+  xlsb: "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ppsx: "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
+  potx: "application/vnd.openxmlformats-officedocument.presentationml.template",
   pdf: "application/pdf",
   odt: "application/vnd.oasis.opendocument.text",
+  ott: "application/vnd.oasis.opendocument.text-template",
   ods: "application/vnd.oasis.opendocument.spreadsheet",
+  ots: "application/vnd.oasis.opendocument.spreadsheet-template",
   odp: "application/vnd.oasis.opendocument.presentation",
+  otp: "application/vnd.oasis.opendocument.presentation-template",
   rtf: "application/rtf",
   txt: "text/plain",
-  csv: "text/csv",
+  csv: "text/csv;charset=utf-8",
   html: "text/html",
   epub: "application/epub+zip",
   md: "text/markdown",
 };
+
+/** @param {Blob} blob @param {string} name */
+function triggerBrowserDownload(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/**
+ * x2t writes template packages (`.dotx`, `.xltx`, `.potx`) with the ordinary
+ * document main part content type; Office expects the template content type
+ * so it opens them as templates instead of reporting a damaged file. Rewrite
+ * just `[Content_Types].xml` when the converter left the document type in
+ * place.
+ */
+const OOXML_TEMPLATE_MAIN = {
+  dotx: {
+    part: "/word/document.xml",
+    to: "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
+  },
+  xltx: {
+    part: "/xl/workbook.xml",
+    to: "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml",
+  },
+  potx: {
+    part: "/ppt/presentation.xml",
+    to: "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml",
+  },
+};
+
+/** @param {Uint8Array} buf */
+function zipCrc32(buf) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc ^= buf[i];
+    for (let k = 0; k < 8; k++) {
+      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * Deflate one zip entry when the browser can; fall back to storing it.
+ * @param {Uint8Array} data
+ * @returns {Promise<{ method: number, bytes: Uint8Array }>}
+ */
+async function zipEntryData(data) {
+  if (typeof CompressionStream !== "function") {
+    return { method: 0, bytes: data };
+  }
+  try {
+    const stream = new Blob([/** @type {BlobPart} */ (data)])
+      .stream()
+      .pipeThrough(new CompressionStream("deflate-raw"));
+    const compressed = new Uint8Array(await new Response(stream).arrayBuffer());
+    if (compressed.length < data.length) {
+      return { method: 8, bytes: compressed };
+    }
+  } catch {
+    // fall through to an uncompressed entry
+  }
+  return { method: 0, bytes: data };
+}
+
+/**
+ * Build a compressed zip package (x2t writes deflated OOXML; rewriting a
+ * package as stored entries ballooned a small template several times over).
+ * @param {Array<[string, Uint8Array | string]>} entries
+ * @returns {Promise<Uint8Array>}
+ */
+async function buildOfficeZip(entries) {
+  const encoder = new TextEncoder();
+  const locals = [];
+  const central = [];
+  let offset = 0;
+  for (const [name, body] of entries) {
+    const nameBytes = encoder.encode(name);
+    const source =
+      typeof body === "string" ? encoder.encode(body) : body;
+    const { method, bytes: data } = await zipEntryData(source);
+    const crc = zipCrc32(source);
+    const local = new Uint8Array(30 + nameBytes.length + data.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, method, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, data.length, true);
+    lv.setUint32(22, source.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    local.set(nameBytes, 30);
+    local.set(data, 30 + nameBytes.length);
+    locals.push(local);
+    const cen = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(cen.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, method, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, data.length, true);
+    cv.setUint32(24, source.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint32(42, offset, true);
+    cen.set(nameBytes, 46);
+    central.push(cen);
+    offset += local.length;
+  }
+  const centralSize = central.reduce((sum, part) => sum + part.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, offset, true);
+  const out = new Uint8Array(offset + centralSize + eocd.length);
+  let at = 0;
+  for (const part of [...locals, ...central, eocd]) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
+/**
+ * @param {Uint8Array} bytes
+ * @param {string} ext
+ * @returns {Promise<Uint8Array>}
+ */
+async function fixTemplateContentType(bytes, ext) {
+  const rule = OOXML_TEMPLATE_MAIN[/** @type {keyof typeof OOXML_TEMPLATE_MAIN} */ (ext)];
+  if (!rule || !bytes?.byteLength) return bytes;
+  try {
+    const input = bytes.slice();
+    const entries = listZipEntries(input.buffer);
+    /** @type {Array<[string, Uint8Array]>} */
+    const rewritten = [];
+    let changed = false;
+    for (const entry of entries) {
+      const data = await readZipEntry(input.buffer, entry);
+      if (entry.name === "[Content_Types].xml") {
+        const xml = new TextDecoder().decode(data);
+        const pattern = new RegExp(
+          `<Override([^>]*PartName="${rule.part}"[^>]*)>`,
+        );
+        const next = xml.replace(pattern, (tag) =>
+          tag.replace(/ContentType="[^"]*"/, `ContentType="${rule.to}"`),
+        );
+        if (next !== xml) changed = true;
+        rewritten.push([entry.name, new TextEncoder().encode(next)]);
+      } else {
+        rewritten.push([entry.name, data]);
+      }
+    }
+    if (!changed) return bytes;
+    return await buildOfficeZip(rewritten);
+  } catch {
+    // If the package can't be read back, keep the converter's bytes rather
+    // than failing the whole export.
+    return bytes;
+  }
+}
 
 /**
  * Serialize the live document, convert it to `outExt` via x2t, and trigger
@@ -809,16 +1001,81 @@ export async function downloadEuroOfficeDocument(iframe, fileName, outExt, apiUr
     undefined,
     media,
   );
+  if (!conv.out?.byteLength) {
+    throw new Error("Luna couldn't export this document in that format.");
+  }
+  const out = await fixTemplateContentType(conv.out, outExt);
   const base = fileName.replace(/\.[^.]+$/, "") || "document";
-  const blob = new Blob([/** @type {BlobPart} */ (conv.out)], {
+  const blob = new Blob([/** @type {BlobPart} */ (out)], {
     type: DOWNLOAD_AS_MIMES[outExt] ?? "application/octet-stream",
   });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${base}.${outExt}`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  triggerBrowserDownload(blob, `${base}.${outExt}`);
+}
+
+/**
+ * Export the live spreadsheet as CSV. x2t has no direct Editor.bin -> CSV
+ * writer, but xlsx -> CSV works, so convert through a temporary xlsx first.
+ * @param {HTMLIFrameElement | null} iframe
+ * @param {string} fileName
+ * @param {string} [apiUrl]
+ */
+export async function downloadEuroOfficeCsv(iframe, fileName, apiUrl) {
+  const bytes = nativeGetFileBytes(iframe);
+  const media = await collectOfficeMedia(iframe);
+  const workbook = await x2tConvertForLiveSession(
+    "Editor.bin",
+    "export.xlsx",
+    bytes,
+    apiUrl,
+    undefined,
+    media,
+  );
+  const conv = await x2tConvertForLiveSession(
+    "export.xlsx",
+    "export.csv",
+    workbook.out,
+    apiUrl,
+  );
+  if (!conv.out?.byteLength) {
+    throw new Error("Luna couldn't export this spreadsheet as CSV.");
+  }
+  const base = fileName.replace(/\.[^.]+$/, "") || "document";
+  const blob = new Blob([/** @type {BlobPart} */ (conv.out)], {
+    type: DOWNLOAD_AS_MIMES.csv,
+  });
+  triggerBrowserDownload(blob, `${base}.csv`);
+}
+
+/**
+ * Hide Download as entries that this build can't produce or would corrupt.
+ * @param {HTMLIFrameElement | null} iframe
+ */
+function hideUnsupportedDownloadFormats(iframe) {
+  const doc = /** @type {any} */ (iframe?.contentWindow)?.document;
+  if (
+    !doc?.head ||
+    typeof doc.createElement !== "function" ||
+    typeof doc.querySelector !== "function" ||
+    doc.querySelector("style[data-luna-office-downloads]")
+  ) {
+    return;
+  }
+  const icons = [];
+  const cells = [];
+  for (const panel of ["#panel-saveas", "#panel-savecopy"]) {
+    for (const type of HIDDEN_DOWNLOAD_AS_TYPES) {
+      icons.push(`${panel} .btn-doc-format[format="${type}"]`);
+      cells.push(
+        `${panel} .format-item:has(.btn-doc-format[format="${type}"])`,
+      );
+    }
+  }
+  const style = doc.createElement("style");
+  style.dataset.lunaOfficeDownloads = "1";
+  style.textContent =
+    `${icons.join(",")}{display:none!important}` +
+    `${cells.join(",")}{display:none!important}`;
+  doc.head.appendChild(style);
 }
 
 /**
@@ -845,14 +1102,17 @@ function reportEuroOfficeActionError(iframe, api, action, err) {
  * Patch the editor's print and download paths on the live api instance.
  *
  * - File -> Download / Download As runs our browser pipeline
- *   (`nativeGetFile` -> x2t -> blob download) for formats x2t can write.
+ *   (`nativeGetFile` -> x2t -> blob download) for the formats x2t can write;
+ *   CSV converts through xlsx first.
+ * - JPG/PNG downloads render the live pages client-side and zip them.
  * - File -> Print, quick print, print selection, and Ctrl+P render the live
  *   pages client-side and hand them to the browser print dialog.
  * - Print to PDF / Save as PDF (`asc_DownloadAs` with PDF/PDFA) renders the
  *   same pages and downloads a locally built PDF.
  *
- * Unknown formats and view-only downloads defer to the stock implementation.
- * Installs once per editor instance.
+ * Formats this build can't faithfully produce are hidden from the download
+ * panels; genuinely unknown formats and view-only downloads still defer to
+ * the stock implementation. Installs once per editor instance.
  * @param {HTMLIFrameElement | null} iframe
  * @param {string} fileName
  * @param {string} [apiUrl]
@@ -863,6 +1123,7 @@ export function patchEuroOfficeDownloadAs(iframe, fileName, apiUrl) {
   const original = api.asc_DownloadAs.bind(api);
   const sourceExt = (fileName.split(".").pop() || "").toLowerCase();
   api.__lunaDownloadPatched = true;
+  hideUnsupportedDownloadFormats(iframe);
   api.asc_DownloadAs = (options) => {
     const ft = Number(options?.fileType) || 0;
     if (isEuroOfficePdfFileType(ft)) {
@@ -871,6 +1132,21 @@ export function patchEuroOfficeDownloadAs(iframe, fileName, apiUrl) {
       } catch (err) {
         reportEuroOfficeActionError(iframe, api, "print to PDF", err);
       }
+      return;
+    }
+    const imageFormat = euroOfficeImageFormat(ft);
+    if (imageFormat) {
+      try {
+        downloadEuroOfficeImages(iframe, fileName, options, imageFormat);
+      } catch (err) {
+        reportEuroOfficeActionError(iframe, api, "download images", err);
+      }
+      return;
+    }
+    if (ft === CSV_FILE_TYPE) {
+      downloadEuroOfficeCsv(iframe, fileName, apiUrl).catch((err) => {
+        reportEuroOfficeActionError(iframe, api, "download CSV", err);
+      });
       return;
     }
     const ext =

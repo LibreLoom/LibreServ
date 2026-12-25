@@ -46,16 +46,22 @@ client-side; lunad is a thin storage + collaboration relay.
    never more than 15s stale while edits continue.
 7. **Downloads and printing:** the editor's File -> Download menu is patched
    to use the same browser pipeline (nativeGetFile -> x2t -> blob download) —
-   but only for targets this wasm build can actually write (docx/dotx,
-   xlsx/xltx, pptx/ppsx, odf, rtf, txt). Menu entries for doc/xls/ppt, csv,
-   html, epub, md, the macro formats, and plain "Download" on a view-only
-   source fall through to the stock path (no downloadas server exists, so they
-   surface the editor's own error). Printing is also fully client-side: Ctrl+P,
-   File -> Print, quick print, and print selection render the live pages with
-   the editor's own page renderer and hand them to the browser print dialog;
-   Print to PDF / Export as PDF (`asc_DownloadAs` with PDF or PDF/A) uses the
-   same page images to build and download a local PDF. No `/downloadas`
-   request is made — nothing in Luna converts document formats to PDF.
+   for every target this wasm build can actually write (docx/dotx, odt/ott,
+   rtf, txt; xlsx/xltx/xlsb, ods/ots; pptx/ppsx/potx, odp/otp). Spreadsheet
+   CSV converts through an intermediate xlsx because x2t has no direct
+   Editor.bin -> csv writer. JPG/PNG entries render the live pages and zip the
+   page images, and PDF/PDFA renders the pages and downloads a locally built
+   image-backed PDF. Entries this build can't produce safely — HTML, EPUB,
+   FB2, Markdown, and macro-enabled OOXML formats that would lose their VBA
+   projects — are hidden from the Download / Save copy panels instead of
+   failing on the absent Document Server. Printing is also fully client-side:
+   Ctrl+P, File -> Print, quick print, and print selection render the live
+   pages with the editor's own page renderer (only once the document has
+   finished loading, so an early print never emits blank pages) and hand them
+   to the browser print dialog with per-page paper sizes; Print to PDF /
+   Export as PDF uses the same page images to build and download a local PDF.
+   No `/downloadas` request is made — nothing in Luna converts document
+   formats to PDF.
 
 ## Installing the pack (required to edit)
 

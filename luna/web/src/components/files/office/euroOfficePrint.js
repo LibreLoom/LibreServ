@@ -1,17 +1,25 @@
 /**
- * Client-side printing and PDF output for EuroOffice.
+ * Client-side printing, PDF output and page-image exports for EuroOffice.
  *
  * The stock editor sends `asc_Print` / PDF `asc_DownloadAs` to a Document
  * Server `/downloadas` endpoint that turns the live document into a PDF. Luna
  * has no Document Server, so those requests fail. Instead, render the editor's
  * own pages to print-resolution raster images with the same page renderers the
- * editor's print preview uses, then hand the browser a print document or build
- * a small image-backed PDF locally.
+ * editor's print preview uses, then hand the browser a print document, build a
+ * small image-backed PDF locally, or zip the page images for JPG/PNG export.
  */
+
+import { buildStoreZip } from "../../../lib/officeStubs.js";
 
 const RENDER_LONG_SIDE = 1800;
 /** Asc.c_oAscFileType.PDF / PDFA. */
 const PDF_FILE_TYPES = new Set([513, 521]);
+/** Asc.c_oAscFileType.JPG / PNG -> file extension in the exported zip. */
+/** @type {Map<number, "jpg" | "png">} */
+const IMAGE_FILE_TYPES = new Map([
+  [1025, "jpg"],
+  [1029, "png"],
+]);
 
 /**
  * @param {unknown} fileType
@@ -19,6 +27,14 @@ const PDF_FILE_TYPES = new Set([513, 521]);
  */
 export function isEuroOfficePdfFileType(fileType) {
   return PDF_FILE_TYPES.has(Number(fileType) || 0);
+}
+
+/**
+ * @param {unknown} fileType
+ * @returns {"jpg" | "png" | null}
+ */
+export function euroOfficeImageFormat(fileType) {
+  return IMAGE_FILE_TYPES.get(Number(fileType) || 0) ?? null;
 }
 
 /**
@@ -42,9 +58,14 @@ export function parsePrintPageRange(spec, pageCount) {
     const match = part.match(/^(\d+)(?:\s*-\s*(\d*))?$/);
     if (!match) continue;
     let start = Number(match[1]);
-    let end = match[2] ? Number(match[2]) : start;
-    if (!Number.isFinite(start) || start < 1) continue;
-    if (!Number.isFinite(end)) end = count;
+    let end = start;
+    if (match[2] === "") end = count; // "2-" runs through the last page
+    else if (match[2] != null) end = Number(match[2]);
+    if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+    // Page numbers are one-based; treat 0 like another spelling of the first
+    // page (the editor's own range validator does the same).
+    start = Math.max(1, start);
+    end = Math.max(1, end);
     if (end < start) [start, end] = [end, start];
     for (let page = start; page <= end; page++) {
       if (page >= 1 && page <= count) picked.add(page - 1);
@@ -66,16 +87,33 @@ function escapeHtml(value) {
 }
 
 /**
- * Printable HTML: one page-sized block per rendered document page, with the
- * browser's print dialog (including Save as PDF) laying out the sheets.
- * @param {Array<{ dataUrl: string }>} pages
+ * Printable HTML: one page-sized block per rendered document page. Named
+ * `@page` rules carry each page's own dimensions, so mixed portrait/landscape
+ * pages (spreadsheets, slide decks) print at their real paper size/orientation
+ * with no margins instead of being squeezed onto the printer default.
+ * @param {Array<{ dataUrl: string, widthMm?: number, heightMm?: number }>} pages
  * @param {string} [title]
  */
 export function buildPrintHtml(pages, title = "") {
+  const dims = pages.map((page) => ({
+    widthMm: Number(page.widthMm) > 0 ? Number(page.widthMm) : 210,
+    heightMm: Number(page.heightMm) > 0 ? Number(page.heightMm) : 297,
+  }));
   const blocks = pages
+    .map((page, index) => {
+      const { widthMm, heightMm } = dims[index];
+      return (
+        `<div class="page page-${index}" ` +
+        `style="page:luna-page-${index};width:${formatNumber(widthMm)}mm;` +
+        `height:${formatNumber(heightMm)}mm">` +
+        `<img src="${escapeHtml(page.dataUrl)}" alt=""></div>`
+      );
+    })
+    .join("");
+  const pageRules = dims
     .map(
-      (page) =>
-        `<div class="page"><img src="${escapeHtml(page.dataUrl)}" alt=""></div>`,
+      ({ widthMm, heightMm }, index) =>
+        `@page luna-page-${index}{size:${formatNumber(widthMm)}mm ${formatNumber(heightMm)}mm;margin:0}`,
     )
     .join("");
   return (
@@ -83,9 +121,10 @@ export function buildPrintHtml(pages, title = "") {
     `<title>${escapeHtml(title || "Document")}</title>` +
     "<style>" +
     "@page{margin:0}" +
+    pageRules +
     "*{box-sizing:border-box}" +
     "html,body{margin:0;padding:0;background:#fff}" + // color-scan: ignore-line -- printed page paper background
-    ".page{width:100%;height:100vh;display:flex;align-items:center;justify-content:center;" +
+    ".page{display:flex;align-items:center;justify-content:center;" +
     "overflow:hidden;break-inside:avoid;page-break-inside:avoid;" +
     "break-after:page;page-break-after:always}" +
     ".page:last-child{break-after:auto;page-break-after:auto}" +
@@ -308,9 +347,14 @@ function drawPageToCanvas(w, widthMm, heightMm, draw) {
  * @param {HTMLCanvasElement} canvas
  * @param {number} widthMm
  * @param {number} heightMm
+ * @param {string} [mimeType]
+ * @param {number} [quality]
  */
-function pageFromCanvas(canvas, widthMm, heightMm) {
-  const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+function pageFromCanvas(canvas, widthMm, heightMm, mimeType = "image/jpeg", quality = 0.92) {
+  const dataUrl =
+    mimeType === "image/png"
+      ? canvas.toDataURL("image/png")
+      : canvas.toDataURL(mimeType, quality);
   if (!dataUrl || dataUrl === "data:,") {
     throw new Error("EuroOffice couldn't prepare the page image.");
   }
@@ -394,8 +438,9 @@ function editorKind(w, api) {
  * @param {any} w
  * @param {any} api
  * @param {{ selection: boolean, nativeOptions: any }} printOptions
+ * @param {{ mimeType: string, quality: number }} renderOptions
  */
-function renderWordPages(w, api, printOptions) {
+function renderWordPages(w, api, printOptions, renderOptions) {
   const drawing = api.WordControl?.m_oDrawingDocument;
   const logic = api.WordControl?.m_oLogicDocument;
   if (!drawing || !logic) {
@@ -452,7 +497,15 @@ function renderWordPages(w, api, printOptions) {
           api.ShowParaMarks = oldShowMarks;
         }
       });
-      pages.push(pageFromCanvas(canvas, widthMm, heightMm));
+      pages.push(
+        pageFromCanvas(
+          canvas,
+          widthMm,
+          heightMm,
+          renderOptions.mimeType,
+          renderOptions.quality,
+        ),
+      );
     }
     return pages;
   } finally {
@@ -493,8 +546,9 @@ function slidePaperBox(nativeOptions, widthMm, heightMm) {
  * @param {any} w
  * @param {any} api
  * @param {{ selection: boolean, nativeOptions: any }} printOptions
+ * @param {{ mimeType: string, quality: number }} renderOptions
  */
-function renderSlidePages(w, api, printOptions) {
+function renderSlidePages(w, api, printOptions, renderOptions) {
   const logic = api.WordControl?.m_oLogicDocument;
   if (!logic) {
     throw new Error("EuroOffice isn't ready yet. Try again in a moment.");
@@ -532,7 +586,15 @@ function renderSlidePages(w, api, printOptions) {
       },
     );
     if (!paperBox) {
-      pages.push(pageFromCanvas(slideCanvas, widthMm, heightMm));
+      pages.push(
+        pageFromCanvas(
+          slideCanvas,
+          widthMm,
+          heightMm,
+          renderOptions.mimeType,
+          renderOptions.quality,
+        ),
+      );
       continue;
     }
     const paperCanvas = drawPageToCanvas(
@@ -567,6 +629,8 @@ function renderSlidePages(w, api, printOptions) {
         paperCanvas,
         paperBox.widthMm,
         paperBox.heightMm,
+        renderOptions.mimeType,
+        renderOptions.quality,
       ),
     );
   }
@@ -577,8 +641,9 @@ function renderSlidePages(w, api, printOptions) {
  * @param {any} w
  * @param {any} api
  * @param {{ selection: boolean, nativeOptions: any, advancedOptions: any, startPageIndex: number | null, endPageIndex: number | null }} printOptions
+ * @param {{ mimeType: string, quality: number }} renderOptions
  */
-function renderCellPages(w, api, printOptions) {
+function renderCellPages(w, api, printOptions, renderOptions) {
   const workbook = api.wb;
   const State = w.AscCommonExcel?.CPrintPreviewState;
   const DrawingContext = w.Asc?.DrawingContext;
@@ -646,7 +711,15 @@ function renderCellPages(w, api, printOptions) {
         Number(pageData.pageHeight) || Number(w.AscCommon?.c_oAscPrintDefaultSettings?.PageHeight) || 297;
       state.setPage(pageIndex, true);
       workbook.printSheetPrintPreview(pageIndex);
-      pages.push(pageFromCanvas(canvas, widthMm, heightMm));
+      pages.push(
+        pageFromCanvas(
+          canvas,
+          widthMm,
+          heightMm,
+          renderOptions.mimeType,
+          renderOptions.quality,
+        ),
+      );
     }
     return pages;
   } finally {
@@ -663,27 +736,75 @@ function renderCellPages(w, api, printOptions) {
 }
 
 /**
- * Render the current live editor document to print-ready page images.
+ * Render the current live editor document to page images.
  * @param {HTMLIFrameElement | null} iframe
  * @param {any} options the editor's asc_CDownloadOptions
+ * @param {{ mimeType?: string, quality?: number }} [renderOptions]
+ * @returns {{ pages: Array<{ dataUrl: string, widthMm: number, heightMm: number, pixelWidth: number, pixelHeight: number }>, kind: string }}
  */
-export function renderEuroOfficePrintPages(iframe, options) {
+function renderEuroOfficePages(iframe, options, renderOptions = {}) {
   const w = /** @type {any} */ (iframe?.contentWindow);
   const api = w?.Asc?.editor;
   if (!w || !api) {
     throw new Error("EuroOffice isn't ready yet. Try again in a moment.");
   }
+  // Before the document has finished loading the SDK still has page objects
+  // but nothing laid out yet: rendering now would hand back blank pages.
+  if (api.isDocumentLoadComplete !== true) {
+    throw new Error("EuroOffice is still opening this document. Try again in a moment.");
+  }
   const printOptions = readPrintOptions(w, options);
   const kind = editorKind(w, api);
+  if (!kind) throw new Error("EuroOffice can't print this document.");
+  const mimeType =
+    renderOptions.mimeType === "image/png" ? "image/png" : "image/jpeg";
+  const quality = Number.isFinite(renderOptions.quality)
+    ? Number(renderOptions.quality)
+    : 0.92;
+  const resolvedOptions = { mimeType, quality };
   let pages;
-  if (kind === "word") pages = renderWordPages(w, api, printOptions);
-  else if (kind === "slide") pages = renderSlidePages(w, api, printOptions);
-  else if (kind === "cell") pages = renderCellPages(w, api, printOptions);
-  else throw new Error("EuroOffice can't print this document.");
+  if (kind === "word") pages = renderWordPages(w, api, printOptions, resolvedOptions);
+  else if (kind === "slide") pages = renderSlidePages(w, api, printOptions, resolvedOptions);
+  else pages = renderCellPages(w, api, printOptions, resolvedOptions);
   if (!pages.length) {
     throw new Error("EuroOffice couldn't prepare any pages to print.");
   }
-  return pages;
+  return { pages, kind };
+}
+
+/**
+ * Render the current live editor document to print-ready page images.
+ * @param {HTMLIFrameElement | null} iframe
+ * @param {any} options the editor's asc_CDownloadOptions
+ */
+export function renderEuroOfficePrintPages(iframe, options) {
+  return renderEuroOfficePages(iframe, options).pages;
+}
+
+/**
+ * Pack rendered page images into a zip archive (what the editor's JPG/PNG
+ * Download as entries produce).
+ * @param {Array<{ dataUrl: string }>} pages
+ * @param {"jpg" | "png"} format
+ * @param {string | null} [kind]
+ * @returns {Blob}
+ */
+export function buildEuroOfficeImageZip(pages, format = "jpg", kind = null) {
+  if (!pages?.length) throw new Error("No pages to export.");
+  const ext = format === "png" ? "png" : "jpg";
+  const prefix = kind === "slide" ? "Slide" : "Page";
+  return buildStoreZip(
+    pages.map((page, index) => [
+      `${prefix} ${index + 1}.${ext}`,
+      decodeDataUrl(page.dataUrl),
+    ]),
+  );
+}
+
+/** @param {string} fileName */
+function zipFileNameFor(fileName) {
+  const base = String(fileName || "").replace(/\.[^.]+$/, "") || "document";
+  return `${base}.zip`;
 }
 
 /**
@@ -726,4 +847,28 @@ export function downloadEuroOfficePdf(iframe, fileName, options) {
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
   return { pages: pages.length, bytes: bytes.byteLength };
+}
+
+/**
+ * Render the document pages and download them as a zip of JPG/PNG images.
+ * @param {HTMLIFrameElement | null} iframe
+ * @param {string} fileName
+ * @param {any} options
+ * @param {"jpg" | "png"} [format]
+ */
+export function downloadEuroOfficeImages(iframe, fileName, options, format = "jpg") {
+  const ext = format === "png" ? "png" : "jpg";
+  const { pages, kind } = renderEuroOfficePages(iframe, options, {
+    mimeType: ext === "png" ? "image/png" : "image/jpeg",
+    quality: 0.92,
+  });
+  const zip = buildEuroOfficeImageZip(pages, ext, kind);
+  const blob = new Blob([zip], { type: "application/zip" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = zipFileNameFor(fileName);
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return { pages: pages.length, bytes: blob.size };
 }
