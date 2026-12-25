@@ -78,6 +78,13 @@ defaults to `luna/dev`, `EUROOFFICE_IMAGE` overrides the source image,
 `X2T_VERSION` and `X2T_SHA512` pin the converter release (the zip must match
 the sha512 kept in the script, and the release's own `.sha512` must agree).
 
+The installer stamps `web-apps/apps/api/documents/api.js` with a hash of the
+whole pack tree, including the repo-owned `x2t/office-x2t-worker.js`, so an
+updated pack gets a new versioned URL. When iterating on the worker against an
+existing dev pack, copy it into the dev pack and update that stamp (or re-run
+`make eurooffice`); otherwise browsers keep the old worker from their 1-year
+`immutable` cache and saves keep using the old conversion bugs.
+
 What the script produces under `{data_dir}/eurooffice`:
 
 ```text
