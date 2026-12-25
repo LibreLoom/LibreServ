@@ -70,7 +70,8 @@ These are deliberate, not oversights:
   photo on its own damped spring when it opens, and returns it to the thumbnail
   when it closes; paging and zoom settle use the default spatial spring with
   the release velocity carried in and are pinned at the target, and the full
-  media grows from the thumbnail footprint with `m-media-grow`. The photo
+  photo grows from the thumbnail footprint with `m-media-grow` (videos open in
+  `VideoPlayer` without zoom or pinch). The photo
   tracks the finger while dragging and pinching; the filename follows the same
   live carousel progress at low amplitude (a 12px slide and crossfade), so it
   stays readable at low frame rates.
