@@ -1,6 +1,7 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MD_UP_QUERY } from "../../hooks/useIsMdUp.js";
 import RecentsCard from "./RecentsCard.jsx";
 
 const MIN = 60_000;
@@ -35,6 +36,46 @@ function renderCard(props = {}) {
       <RecentsCard items={[]} drives={DRIVES} {...props} />
     </MemoryRouter>,
   );
+}
+
+/**
+ * Stubs window.matchMedia for the 768px dashboard breakpoint and returns a
+ * helper that fires change listeners to simulate crossing it.
+ *
+ * @param {boolean} initialIsMdUp
+ */
+function stubViewport(initialIsMdUp) {
+  let matches = initialIsMdUp;
+  /** @type {Set<(event: any) => void>} */
+  const listeners = new Set();
+
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => /** @type {any} */ ({
+    get matches() {
+      return query === MD_UP_QUERY ? matches : false;
+    },
+    media: query,
+    onchange: null,
+    addEventListener: (_type, cb) => {
+      if (query === MD_UP_QUERY) listeners.add(cb);
+    },
+    removeEventListener: (_type, cb) => {
+      listeners.delete(cb);
+    },
+    addListener: (cb) => {
+      if (query === MD_UP_QUERY) listeners.add(cb);
+    },
+    removeListener: (cb) => {
+      listeners.delete(cb);
+    },
+    dispatchEvent: () => false,
+  }));
+
+  return (/** @type {boolean} */ next) => {
+    matches = next;
+    act(() => {
+      for (const cb of listeners) cb({ matches: next, media: MD_UP_QUERY });
+    });
+  };
 }
 
 afterEach(() => {
@@ -296,6 +337,41 @@ describe("RecentsCard", () => {
         expect(glyph).not.toBeNull();
         expect(glyph).toHaveAttribute("aria-hidden", "true");
       }
+    });
+  });
+
+  describe("mobile cap of 5", () => {
+    it("shows only the first 5 of 16 on mobile with no button", () => {
+      stubViewport(false);
+      renderCard({ items: files(16) });
+      const links = screen.getAllByRole("link");
+      expect(links).toHaveLength(5);
+      links.forEach((link, i) => {
+        expect(within(link).getByText(`file-${i + 1}.txt`)).toBeInTheDocument();
+      });
+      expect(screen.queryByText("file-6.txt")).toBeNull();
+      expect(screen.queryByRole("button")).toBeNull();
+    });
+
+    it("shows all 5 on mobile when there are exactly 5", () => {
+      stubViewport(false);
+      renderCard({ items: files(5) });
+      expect(screen.getAllByRole("link")).toHaveLength(5);
+      expect(screen.queryByRole("button")).toBeNull();
+    });
+
+    it("switches between 5 and 15 when the viewport crosses 768px", () => {
+      const setDesktop = stubViewport(false);
+      renderCard({ items: files(16) });
+      expect(screen.getAllByRole("link")).toHaveLength(5);
+
+      setDesktop(true);
+      expect(screen.getAllByRole("link")).toHaveLength(15);
+      expect(screen.queryByText("file-16.txt")).toBeNull();
+
+      setDesktop(false);
+      expect(screen.getAllByRole("link")).toHaveLength(5);
+      expect(screen.queryByText("file-6.txt")).toBeNull();
     });
   });
 

@@ -985,6 +985,34 @@ describe("DashboardPage", () => {
       expect(within(card).queryByText("file16.txt")).not.toBeInTheDocument();
     });
 
+    it("shows at most 5 recent items on mobile", async () => {
+      vi.stubGlobal("matchMedia", (query) => /** @type {any} */ ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }));
+      const now = Date.now();
+      const recents = Array.from({ length: 8 }, (_, i) => ({
+        kind: "file",
+        driveId: "d1",
+        path: `Docs/file${i + 1}.txt`,
+        at: now - (i + 1) * 60_000,
+      }));
+      stubDashboardFetch({ recents });
+      renderDashboard();
+      expect(await screen.findByText("file1.txt")).toBeInTheDocument();
+      const card = recentsCard();
+      expect(within(card).getAllByRole("link")).toHaveLength(5);
+      expect(within(card).getByText("file5.txt")).toBeInTheDocument();
+      expect(within(card).queryByText("file6.txt")).not.toBeInTheDocument();
+      expect(within(card).queryByRole("button")).toBeNull();
+    });
+
     it("hides the Recents card when there is nothing to resume", async () => {
       const fetchMock = stubDashboardFetch();
       renderDashboard();
