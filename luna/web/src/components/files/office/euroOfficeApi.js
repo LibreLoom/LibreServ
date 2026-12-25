@@ -352,11 +352,14 @@ export function prewarmOfficeConverter(apiUrl) {
  * @param {Uint8Array} bytes
  * @param {string} [apiUrl]
  * @param {AbortSignal} [signal]
+ * @param {Record<string, Uint8Array>} [media] existing bundle media files to
+ *   place in the converter's working `media/` dir (e.g. pasted images the
+ *   document model references)
  * @returns {Promise<{ out: Uint8Array, media: Record<string, Uint8Array> }>}
  */
 let workerChain = Promise.resolve();
 
-export function x2tConvert(inName, outName, bytes, apiUrl, signal) {
+export function x2tConvert(inName, outName, bytes, apiUrl, signal, media) {
   // Serialize conversions — the worker's cleanWork() wipes its whole
   // /working FS per request, so concurrent calls would corrupt each other.
   const run = () =>
@@ -408,10 +411,10 @@ export function x2tConvert(inName, outName, bytes, apiUrl, signal) {
           ? bytes.slice()
           : new Uint8Array(bytes.slice ? bytes.slice(0) : bytes);
       try {
-        x2tWorker(apiUrl).postMessage(
-          { id, op: "convert", inName, outName, input: payload },
-          [payload.buffer],
-        );
+        /** @type {Record<string, any>} */
+        const message = { id, op: "convert", inName, outName, input: payload };
+        if (media && Object.keys(media).length > 0) message.media = media;
+        x2tWorker(apiUrl).postMessage(message, [payload.buffer]);
       } catch (err) {
         if (!settled) {
           settled = true;
@@ -443,20 +446,21 @@ const retiredPackBases = new Set();
  * @param {Uint8Array} bytes
  * @param {string} [apiUrl]
  * @param {AbortSignal} [signal]
+ * @param {Record<string, Uint8Array>} [media]
  */
-async function x2tConvertForLiveSession(inName, outName, bytes, apiUrl, signal) {
+async function x2tConvertForLiveSession(inName, outName, bytes, apiUrl, signal, media) {
   const base = packBaseFromApiUrl(apiUrl);
   if (base === "/eurooffice" || retiredPackBases.has(base)) {
-    return await x2tConvert(inName, outName, bytes, undefined, signal);
+    return await x2tConvert(inName, outName, bytes, undefined, signal, media);
   }
   try {
-    return await x2tConvert(inName, outName, bytes, apiUrl, signal);
+    return await x2tConvert(inName, outName, bytes, apiUrl, signal, media);
   } catch (err) {
     if (signal?.aborted) throw err;
     if (apiUrl && !(await isEuroOfficeApiUrlCurrent(apiUrl))) {
       if (signal?.aborted) throw err;
       retiredPackBases.add(base);
-      return await x2tConvert(inName, outName, bytes, undefined, signal);
+      return await x2tConvert(inName, outName, bytes, undefined, signal, media);
     }
     throw err;
   }
@@ -516,6 +520,62 @@ async function putBundle(session, name, bytes, coverage, signal) {
     headers: bundleHeaders(session),
     ...(signal ? { signal } : {}),
   });
+}
+
+/**
+ * Fetch the bundle's media files referenced by the live editor, keyed by the
+ * basename x2t expects under `/working/media/`. Paste/insert images land in
+ * the bundle's `media/` dir and enter the editor's URL table; carrying them
+ * into the converter is what writes them into the saved OOXML file.
+ * @param {HTMLIFrameElement | null} iframe
+ * @param {{ bundle_url?: string, token?: string }} [session]
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<Record<string, Uint8Array>>}
+ */
+async function collectOfficeMedia(iframe, session, signal) {
+  const w = /** @type {any} */ (iframe?.contentWindow);
+  /** @type {Record<string, string> | null} */
+  let urls = null;
+  try {
+    urls = w?.AscCommon?.g_oDocumentUrls?.getUrls?.() ?? null;
+  } catch {
+    urls = null;
+  }
+  if (!urls || typeof urls !== "object") return {};
+  const entries = Object.entries(urls).filter(
+    ([path]) => typeof path === "string" && path.startsWith("media/"),
+  );
+  if (entries.length === 0) return {};
+  const useBundle = typeof session?.bundle_url === "string" && session.bundle_url.length > 0;
+  /** @type {Record<string, Uint8Array>} */
+  const media = {};
+  await Promise.all(
+    entries.map(async ([path, value]) => {
+      const name = path.slice("media/".length);
+      if (!name || name === "." || name === ".." || name.includes("/") || name.includes("\\")) {
+        return;
+      }
+      const target = useBundle
+        ? bundleUrl(/** @type {{ bundle_url: string }} */ (session), path)
+        : typeof value === "string"
+          ? value
+          : "";
+      if (!target) return;
+      try {
+        const res = await apiFetch(target, {
+          ...(useBundle && session?.token ? { headers: bundleHeaders(/** @type {{ token: string }} */ (session)) } : {}),
+          ...(signal ? { signal } : {}),
+        });
+        if (!res?.ok) return;
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        if (bytes.byteLength > 0) media[name] = bytes;
+      } catch {
+        // An unreferenced missing media file must not block a save; x2t gets
+        // every file that is actually available.
+      }
+    }),
+  );
+  return media;
 }
 
 /**
@@ -636,6 +696,8 @@ export async function saveEuroOfficeDocument(
   };
   const bytes = nativeGetFileBytes(iframe);
   const ext = session.file_type;
+  const media = await collectOfficeMedia(iframe, session, signal);
+  checkAborted();
   let conv;
   try {
     conv = await x2tConvertForLiveSession(
@@ -644,6 +706,7 @@ export async function saveEuroOfficeDocument(
       bytes,
       session?.api_url,
       signal,
+      media,
     );
   } catch (err) {
     checkAborted();
@@ -732,7 +795,15 @@ const DOWNLOAD_AS_MIMES = {
  */
 export async function downloadEuroOfficeDocument(iframe, fileName, outExt, apiUrl) {
   const bytes = nativeGetFileBytes(iframe);
-  const conv = await x2tConvertForLiveSession("Editor.bin", `download.${outExt}`, bytes, apiUrl);
+  const media = await collectOfficeMedia(iframe);
+  const conv = await x2tConvertForLiveSession(
+    "Editor.bin",
+    `download.${outExt}`,
+    bytes,
+    apiUrl,
+    undefined,
+    media,
+  );
   const base = fileName.replace(/\.[^.]+$/, "") || "document";
   const blob = new Blob([/** @type {BlobPart} */ (conv.out)], {
     type: DOWNLOAD_AS_MIMES[outExt] ?? "application/octet-stream",

@@ -142,6 +142,17 @@ pub async fn dispatch(
         }
     }
 
+    // Image upload from the editor's file picker / drag-drop:
+    // `../../../../upload/{docKey}` relative to the editor iframe. It is not a
+    // pack asset, so serve it before the pack snapshot check — a pack update
+    // during an edit session must not break inserting an image.
+    if let Some(rest) = tail.strip_prefix("upload/") {
+        let key = rest.strip_suffix('/').unwrap_or(rest);
+        if !key.is_empty() && !key.contains('/') {
+            return crate::api::office::upload_image_request(&state, key, req).await;
+        }
+    }
+
     let dir = crate::packs::dir(&state.data_dir, "eurooffice");
     // Never serve pack B's files (or an unreadable mid-rebuild pack) under
     // pack A's immutable version URL: a versioned request must match a known
@@ -1186,6 +1197,19 @@ async fn handle_message(
             hub.relay(key, sock_id, out).await;
             PacketOutcome::Ignore
         }
+        // The sdk routes its helper commands (imgurls, changedocinfo, …)
+        // through `openDocument` with a `message` payload. Image URLs are the
+        // one command that has real storage behind it: store the bytes in the
+        // bundle's `media/` dir and answer the sender with the `imgurls`
+        // result shape its `fCurCallback` expects.
+        "openDocument" => {
+            let cmd = msg.get("message").cloned().unwrap_or(Value::Null);
+            if cmd.get("c").and_then(Value::as_str) == Some("imgurls") {
+                handle_imgurls_command(state, key, client, &cmd).await
+            } else {
+                PacketOutcome::Ignore
+            }
+        }
         "getMessages" => PacketOutcome::Frames(vec![msg_frame(&json!({
             "type": "message", "messages": Vec::<Value>::new(),
         }))]),
@@ -1209,8 +1233,9 @@ async fn handle_message(
         // service, forceSaveStart/rpc/version calls have no lunad side.
         // None of these fan out to peers under DS either.
         "authChangesAck" | "extendSession" | "clientLog" | "versionHistory" | "forceSaveStart"
-        | "updateVersion" | "rpc" | "setpassword" | "getIndexUser" | "openDocument"
-        | "spellCheck" => PacketOutcome::Ignore,
+        | "updateVersion" | "rpc" | "setpassword" | "getIndexUser" | "spellCheck" => {
+            PacketOutcome::Ignore
+        }
         _ => {
             // Unknown types get dropped, not relayed — DS never fans them
             // out and a stray type reaching peers only confuses the room.
@@ -1228,6 +1253,71 @@ async fn handle_message(
             PacketOutcome::Ignore
         }
     }
+}
+
+/// Handle the sdk's `imgurls` command (arrives as `openDocument` with
+/// `message.c == "imgurls"`). The clipboard paste path sends one or more
+/// `data:image/...` URLs and blocks the UI in `LoadImage` until the matching
+/// `documentOpen` `imgurls` reply lands. Store each image in the bundle and
+/// return the `{path, url}` list the sdk adds to `g_oDocumentUrls`.
+async fn handle_imgurls_command(
+    state: &AppState,
+    key: &str,
+    client: &ClientState,
+    cmd: &Value,
+) -> PacketOutcome {
+    use crate::office::images::{
+        ImageError, MAX_IMAGES_PER_REQUEST, decode_image_data_url, store_image,
+    };
+
+    let error_frame = |code: i64| {
+        PacketOutcome::Frames(vec![msg_frame(&json!({
+            "type": "documentOpen",
+            "data": { "type": "imgurls", "status": "err", "data": code },
+        }))])
+    };
+    if !client.can_write {
+        return error_frame(-1);
+    }
+    let Some(bundle_id) = client.claims.as_ref().and_then(|c| c.bundle_id.clone()) else {
+        return error_frame(-1);
+    };
+    let Some(items) = cmd.get("data").and_then(Value::as_array) else {
+        return error_frame(-1);
+    };
+    if items.len() > MAX_IMAGES_PER_REQUEST {
+        return error_frame(-103);
+    }
+    let mut urls = Vec::with_capacity(items.len());
+    let mut error_code = 0i64;
+    for item in items {
+        let result = match item.as_str() {
+            Some(raw) if raw.starts_with("data:") => match decode_image_data_url(raw) {
+                Ok((bytes, ext)) => {
+                    store_image(&state.data_dir, key, &bundle_id, &bytes, Some(ext)).await
+                }
+                Err(err) => Err(err),
+            },
+            _ => Err(ImageError::Unsupported),
+        };
+        match result {
+            Ok(stored) => urls.push(json!({ "path": stored.path, "url": stored.url })),
+            Err(err) => {
+                if error_code == 0 {
+                    error_code = err.server_code();
+                }
+                urls.push(json!({ "path": "error", "url": "error" }));
+            }
+        }
+    }
+    PacketOutcome::Frames(vec![msg_frame(&json!({
+        "type": "documentOpen",
+        "data": {
+            "type": "imgurls",
+            "status": "ok",
+            "data": { "urls": urls, "error": error_code },
+        },
+    }))])
 }
 
 async fn connect_state(state: &AppState, key: &str) -> Option<Value> {
@@ -2230,5 +2320,199 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("no-store")
         );
+    }
+
+    #[tokio::test]
+    async fn imgurls_command_stores_clipboard_image_in_bundle_media() {
+        let dir = tempfile::tempdir().unwrap();
+        mount_drive(&dir);
+        let state = test_state(&dir);
+        add_link(&state, "l1", "docs", CAP_ALL);
+        let jwt = state
+            .auth
+            .issue_scoped_office_token(link_claims("l1", "key-a", "docs/Report.docx", true), 3600)
+            .unwrap();
+        let mut client = authed_client(&state, "key-a", &jwt, 21).await;
+        let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png)
+        );
+        let out = handle_packet(
+            &state,
+            "key-a",
+            21,
+            &event_packet(json!({
+                "type": "openDocument",
+                "message": {
+                    "id": "key-a",
+                    "c": "imgurls",
+                    "userid": "guest:x",
+                    "saveindex": 2,
+                    "data": [data_url],
+                },
+            })),
+            &mut client,
+        )
+        .await;
+        let msgs = event_payloads(&out);
+        let frame = msgs
+            .iter()
+            .find(|m| m["type"] == "documentOpen")
+            .expect("imgurls reply");
+        assert_eq!(frame["data"]["type"], "imgurls");
+        assert_eq!(frame["data"]["status"], "ok");
+        assert_eq!(frame["data"]["data"]["error"], 0);
+        let entry = &frame["data"]["data"]["urls"][0];
+        let path = entry["path"].as_str().unwrap();
+        assert!(path.starts_with("media/image") && path.ends_with(".png"));
+        assert_eq!(
+            entry["url"].as_str().unwrap(),
+            format!("/s/office-bundle/key-a/b1/{path}")
+        );
+        let saved = std::fs::read(dir.path().join("office_bundles/key-a").join(path)).unwrap();
+        assert_eq!(saved, png);
+
+        // A bad entry yields an error entry + server code instead of leaving
+        // the editor waiting on its "Loading image..." action forever.
+        let out = handle_packet(
+            &state,
+            "key-a",
+            21,
+            &event_packet(json!({
+                "type": "openDocument",
+                "message": {
+                    "id": "key-a",
+                    "c": "imgurls",
+                    "data": ["https://example.com/not-fetched.png"],
+                },
+            })),
+            &mut client,
+        )
+        .await;
+        let msgs = event_payloads(&out);
+        let frame = msgs
+            .iter()
+            .find(|m| m["type"] == "documentOpen")
+            .expect("imgurls error reply");
+        assert_eq!(frame["data"]["status"], "ok");
+        assert_eq!(frame["data"]["data"]["error"], -102);
+        assert_eq!(frame["data"]["data"]["urls"][0]["url"], "error");
+    }
+
+    #[tokio::test]
+    async fn imgurls_command_does_not_store_for_read_only_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        mount_drive(&dir);
+        let state = test_state(&dir);
+        add_link(&state, "l1", "docs", CAP_VIEW);
+        state
+            .office_docs
+            .register_key("key-a", "drive-a", "docs/Report.docx")
+            .await
+            .unwrap();
+        let jwt = state
+            .auth
+            .issue_scoped_office_token(link_claims("l1", "key-a", "docs/Report.docx", false), 3600)
+            .unwrap();
+        let mut client = authed_client(&state, "key-a", &jwt, 22).await;
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png)
+        );
+        let out = handle_packet(
+            &state,
+            "key-a",
+            22,
+            &event_packet(json!({
+                "type": "openDocument",
+                "message": {"c": "imgurls", "data": [data_url]},
+            })),
+            &mut client,
+        )
+        .await;
+        let msgs = event_payloads(&out);
+        let frame = msgs
+            .iter()
+            .find(|m| m["type"] == "documentOpen")
+            .expect("imgurls denial reply");
+        assert_eq!(frame["data"]["status"], "err");
+        assert!(!dir.path().join("office_bundles/key-a/media").exists());
+    }
+
+    #[tokio::test]
+    async fn image_upload_endpoint_stores_and_returns_scoped_url() {
+        let dir = tempfile::tempdir().unwrap();
+        mount_drive(&dir);
+        let state = test_state(&dir);
+        add_link(&state, "l1", "docs", CAP_ALL);
+        let jwt = state
+            .auth
+            .issue_scoped_office_token(link_claims("l1", "key-a", "docs/Report.docx", true), 3600)
+            .unwrap();
+        let png = b"\x89PNG\r\n\x1a\nuploaded";
+        let req = axum::http::Request::builder()
+            .method(axum::http::Method::POST)
+            .uri("/eurooffice/9.3.4-aaaaaaaa/upload/key-a")
+            .header("authorization", format!("Bearer {jwt}"))
+            .header("content-type", "image/png")
+            .body(axum::body::Body::from(png.as_slice()))
+            .unwrap();
+        let res = dispatch(
+            State(state.clone()),
+            Path("9.3.4-aaaaaaaa/upload/key-a".to_string()),
+            req,
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let map: Value = serde_json::from_slice(&body).unwrap();
+        let (path, url) = map
+            .as_object()
+            .unwrap()
+            .iter()
+            .next()
+            .expect("one media entry");
+        assert!(path.starts_with("media/image") && path.ends_with(".png"));
+        assert_eq!(
+            url.as_str().unwrap(),
+            format!("/s/office-bundle/key-a/b1/{path}")
+        );
+        let saved = std::fs::read(dir.path().join("office_bundles/key-a").join(path)).unwrap();
+        assert_eq!(saved, png);
+
+        // Unsupported media type and a read-only token both refuse cleanly.
+        let bad_type = axum::http::Request::builder()
+            .method(axum::http::Method::POST)
+            .uri("/eurooffice/upload/key-a")
+            .header("authorization", format!("Bearer {jwt}"))
+            .header("content-type", "text/html")
+            .body(axum::body::Body::from("<html>"))
+            .unwrap();
+        let res = dispatch(
+            State(state.clone()),
+            Path("upload/key-a".to_string()),
+            bad_type,
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+        add_link(&state, "l2", "docs", CAP_VIEW);
+        let ro = state
+            .auth
+            .issue_scoped_office_token(link_claims("l2", "key-a", "docs/Report.docx", false), 3600)
+            .unwrap();
+        let req = axum::http::Request::builder()
+            .method(axum::http::Method::POST)
+            .uri("/eurooffice/upload/key-a")
+            .header("authorization", format!("Bearer {ro}"))
+            .header("content-type", "image/png")
+            .body(axum::body::Body::from(png.as_slice()))
+            .unwrap();
+        let res = dispatch(State(state), Path("upload/key-a".to_string()), req).await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
     }
 }

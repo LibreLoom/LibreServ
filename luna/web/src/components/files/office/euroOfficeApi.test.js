@@ -31,11 +31,14 @@ class MockWorker {
       module-level worker singleton is reused across tests, so the flag
       (not the constructor) carries the failure. */
   static fail = null;
+  /** @type {any} */
+  static lastMessage = null;
   constructor() {
     this.onmessage = null;
     this.onerror = null;
   }
   postMessage(msg, transfer) {
+    MockWorker.lastMessage = msg;
     for (const buf of transfer ?? []) buf.transfer?.();
     queueMicrotask(() => {
       if (MockWorker.fail) {
@@ -804,7 +807,46 @@ describe("saveEuroOfficeDocument source roundtrip", () => {
     vi.mocked(putBinary).mockReset();
     MockWorker.fail = null;
     MockWorker.reply = { out: new Uint8Array([7, 7, 7]), media: {} };
+    MockWorker.lastMessage = null;
     delete globalThis.Worker;
+  });
+
+  it("carries bundle media into the converter when saving", async () => {
+    globalThis.Worker = /** @type {any} */ (MockWorker);
+    const image = new Uint8Array([9, 8, 7]);
+    const mediaIframe = /** @type {any} */ ({
+      contentWindow: {
+        Asc: { editor: { asc_nativeGetFile: () => new Uint8Array([1, 2, 3]) } },
+        AscCommon: {
+          g_oDocumentUrls: {
+            getUrls: () => ({
+              "Editor.bin": "/s/office-bundle/k1/Editor.bin",
+              "media/pasted.png": "/s/office-bundle/k1/media/pasted.png",
+            }),
+          },
+        },
+      },
+    });
+    vi.mocked(apiFetch).mockResolvedValueOnce(
+      new Response(image, { status: 200, headers: { "content-type": "image/png" } }),
+    );
+    const saveFile = vi.fn(async () => {});
+
+    await saveEuroOfficeDocument(
+      mediaIframe,
+      "d1",
+      session,
+      "Report.docx",
+      "docs",
+      7,
+      /** @type {any} */ ({ saveFile }),
+    );
+
+    expect(vi.mocked(apiFetch)).toHaveBeenCalledWith(
+      "/s/office-bundle/k1/media/pasted.png",
+      expect.objectContaining({ headers: { "X-Office-Token": "jwt-1" } }),
+    );
+    expect(MockWorker.lastMessage?.media).toEqual({ "pasted.png": image });
   });
 
   it("writes the file through the given source and refreshes the scoped bundle", async () => {

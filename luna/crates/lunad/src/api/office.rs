@@ -510,6 +510,44 @@ async fn bundle_write(
     Ok(Json(json!({ "ok": true })))
 }
 
+/// Pull an office token from any of the credential shapes the editor's
+/// requests carry: `X-Office-Token` (bundle writes), `Authorization: Bearer`
+/// (the sdk's image upload XHR), or the scoped `luna_office` cookie (bundle
+/// reads inside the iframe).
+pub(crate) fn office_token_from_headers(headers: &HeaderMap) -> Option<String> {
+    if let Some(token) = headers
+        .get("x-office-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        return Some(token.to_string());
+    }
+    if let Some(value) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+    {
+        if let Some((scheme, token)) = value.split_once(' ')
+            && scheme.eq_ignore_ascii_case("bearer")
+        {
+            let token = token.trim();
+            if !token.is_empty() {
+                return Some(token.to_string());
+            }
+        }
+    }
+    headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|jar| {
+            jar.split(';')
+                .map(str::trim)
+                .find_map(|c| c.strip_prefix("luna_office=").map(str::to_string))
+        })
+        .filter(|token| !token.is_empty())
+}
+
 /// Scoped bundle endpoint — every session (member or guest) gets a token
 /// pinned to its document key AND a per-open bundle id, so two opens of the
 /// same room never share a credential path. GET/HEAD accept the
@@ -521,25 +559,139 @@ fn scoped_claims(
     key: &str,
     bundle_id: &str,
 ) -> Option<OfficeClaims> {
-    let token = headers
-        .get("x-office-token")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string)
-        .or_else(|| {
-            headers
-                .get(header::COOKIE)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|jar| {
-                    jar.split(';')
-                        .map(str::trim)
-                        .find_map(|c| c.strip_prefix("luna_office=").map(str::to_string))
-                })
-        })?;
+    let token = office_token_from_headers(headers)?;
     let claims = state.auth.verify_office_token(&token).ok()?;
     if claims.key.as_deref() != Some(key) || claims.bundle_id.as_deref() != Some(bundle_id) {
         return None;
     }
     Some(claims)
+}
+
+/// The editor's image-insert dialog / drag-drop posts raw image bytes to
+/// `../../../../upload/{documentId}` (resolved to `/eurooffice/{ver}/upload/…`)
+/// and expects a JSON map of `media/<name>` -> bundle URL. Store the bytes in
+/// the document's bundle so they survive the session and are picked up by the
+/// save conversion.
+pub(crate) async fn upload_image_request(
+    state: &AppState,
+    key: &str,
+    req: axum::extract::Request,
+) -> Response {
+    use crate::office::images::{self, ImageError};
+
+    if req.method() != axum::http::Method::POST {
+        let mut res = StatusCode::METHOD_NOT_ALLOWED.into_response();
+        res.headers_mut()
+            .insert(header::ALLOW, HeaderValue::from_static("POST"));
+        return res;
+    }
+    let headers = req.headers().clone();
+    let token = match office_token_from_headers(&headers) {
+        Some(t) => t,
+        None => {
+            return json_error(
+                StatusCode::FORBIDDEN,
+                "You don't have permission to add images to this file.",
+            )
+            .into_response();
+        }
+    };
+    let claims = match state.auth.verify_office_token(&token) {
+        Ok(c) => c,
+        Err(_) => {
+            return json_error(
+                StatusCode::FORBIDDEN,
+                "You don't have permission to add images to this file.",
+            )
+            .into_response();
+        }
+    };
+    if claims.key.as_deref() != Some(key) {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "You don't have permission to add images to this file.",
+        )
+        .into_response();
+    }
+    let Some(bundle_id) = claims.bundle_id.clone() else {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "You don't have permission to add images to this file.",
+        )
+        .into_response();
+    };
+    if current_office_access(state, &claims) != Some(true) {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "You don't have permission to add images to this file.",
+        )
+        .into_response();
+    }
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let ext_hint = if content_type.is_empty() || content_type == "application/octet-stream" {
+        None
+    } else {
+        match images::image_ext_for_mime(&content_type) {
+            Some(ext) => Some(ext),
+            None => {
+                return json_error(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "That file type can't be added as an image.",
+                )
+                .into_response();
+            }
+        }
+    };
+    let body = match axum::body::to_bytes(req.into_body(), images::MAX_IMAGE_BYTES).await {
+        Ok(body) => body,
+        Err(_) => {
+            return json_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "That image is too large to add to the document.",
+            )
+            .into_response();
+        }
+    };
+    if body.is_empty() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "The image came through empty. Try adding it again.",
+        )
+        .into_response();
+    }
+    match images::store_image(&state.data_dir, key, &bundle_id, &body, ext_hint).await {
+        Ok(stored) => {
+            let mut map = serde_json::Map::new();
+            map.insert(stored.path, json!(stored.url));
+            let mut res = Json(Value::Object(map)).into_response();
+            res.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            res
+        }
+        Err(ImageError::TooLarge) => json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "That image is too large to add to the document.",
+        )
+        .into_response(),
+        Err(ImageError::Unsupported) | Err(ImageError::Invalid) => json_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "That file type can't be added as an image.",
+        )
+        .into_response(),
+        Err(ImageError::Storage) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't store this image. Try adding it again.",
+        )
+        .into_response(),
+    }
 }
 
 fn forbidden() -> (StatusCode, Json<Value>) {
@@ -820,6 +972,11 @@ fn bundle_mime(name: &str) -> &'static str {
         Some("webp") => "image/webp",
         Some("bmp") => "image/bmp",
         Some("tif") | Some("tiff") => "image/tiff",
+        Some("avif") => "image/avif",
+        Some("heic") => "image/heic",
+        Some("heif") => "image/heif",
+        Some("emf") => "image/x-emf",
+        Some("wmf") => "image/x-wmf",
         Some("mp3") => "audio/mpeg",
         Some("mp4") => "video/mp4",
         Some("wav") => "audio/wav",

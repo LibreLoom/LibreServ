@@ -116,7 +116,7 @@ function cleanWork() {
   ensureDirs();
 }
 
-function convert(inputBytes, inName, outName) {
+function convert(inputBytes, inName, outName, inputMedia) {
   cleanWork();
   const params =
     '<?xml version="1.0" encoding="utf-8"?>' +
@@ -132,6 +132,28 @@ function convert(inputBytes, inName, outName) {
   try {
     x2t.FS.writeFile("/working/params.xml", params);
     x2t.FS.writeFile(`/working/${inName}`, inputBytes);
+    // Existing bundle media (including pasted images) lives in `/working/media`
+    // next to Editor.bin, where x2t resolves the image names the document
+    // model references when writing the user's format back out.
+    if (inputMedia && typeof inputMedia === "object") {
+      for (const [rawName, rawBytes] of Object.entries(inputMedia)) {
+        let name = String(rawName || "");
+        if (name.startsWith("media/")) name = name.slice("media/".length);
+        if (
+          !name ||
+          name === "." ||
+          name === ".." ||
+          name.includes("/") ||
+          name.includes("\\")
+        ) {
+          continue;
+        }
+        if (!rawBytes || typeof rawBytes.byteLength !== "number" || rawBytes.byteLength === 0) {
+          continue;
+        }
+        x2t.FS.writeFile(`/working/media/${name}`, new Uint8Array(rawBytes));
+      }
+    }
   } catch (e) {
     throw new Error(`fs-write ${e && e.errno}: ${e && e.message}`);
   }
@@ -151,7 +173,7 @@ function convert(inputBytes, inName, outName) {
 }
 
 self.onmessage = async (e) => {
-  const { id, op, inName, outName, input } = e.data || {};
+  const { id, op, inName, outName, input, media } = e.data || {};
   try {
     if (fatalError) throw fatalError;
     await readyP;
@@ -163,18 +185,18 @@ self.onmessage = async (e) => {
     // are only fetched as a retry if a conversion fails.
     let res;
     try {
-      res = convert(new Uint8Array(input), inName, outName);
+      res = convert(new Uint8Array(input), inName, outName, media);
     } catch (firstErr) {
       await loadFonts();
       try {
-        res = convert(new Uint8Array(input), inName, outName);
+        res = convert(new Uint8Array(input), inName, outName, media);
       } catch {
         throw firstErr;
       }
     }
-    const { out, media } = res;
-    const transfer = [out.buffer, ...Object.values(media).map((m) => m.buffer)];
-    self.postMessage({ id, ok: true, out, media }, transfer);
+    const { out, media: outMedia } = res;
+    const transfer = [out.buffer, ...Object.values(outMedia).map((m) => m.buffer)];
+    self.postMessage({ id, ok: true, out, media: outMedia }, transfer);
   } catch (err) {
     const detail =
       err && err.message

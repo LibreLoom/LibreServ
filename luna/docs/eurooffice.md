@@ -32,9 +32,10 @@ client-side; lunad is a thin storage + collaboration relay.
    tracks strict-mode block locks, runs the single-saver election, and replays
    the op log to late joiners. It never parses document content.
 6. **Saving:** any connected client serializes its live document
-   (`asc_nativeGetFile()`), converts `Editor.bin` -> the original format with
-   the same wasm, uploads through the normal files API, and refreshes the
-   bundle. Only formats verified to round-trip through x2t are writable —
+   (`asc_nativeGetFile()`), fetches the bundle's `media/*` into the converter's
+   working dir so image references resolve, converts `Editor.bin` -> the
+   original format with the same wasm, uploads through the normal files API,
+   and refreshes the bundle. Only formats verified to round-trip through x2t are writable —
    `OFFICE_SAVE_EXT` (docx/dotx/docxf/oform, xlsx/xltx/xlsb, pptx/ppsx/potx,
    odt/ott, ods/ots, odp/otp, rtf). Everything else opens read-only so
    unsaveable edits can't silently vanish — that includes macro-enabled OOXML
@@ -139,6 +140,7 @@ path, tuned for slow links:
 |---|---|
 | `POST /api/v1/office/session` | Mint doc key + office token; register key -> file binding |
 | `GET/HEAD/PUT /s/office-bundle/{key}/{bundle_id}/{*name}` | Converted bundle files (Editor.bin, media/*, origin); scoped to the session's office token (the iframe's `luna_office` cookie on GET/HEAD, `X-Office-Token` on PUT) |
+| `POST /eurooffice/{ver}/upload/{key}` | Image-file insert/drag-drop: raw image body, bearer office token; stored in bundle `media/` and answered with the `media/<name>` -> URL map the editor expects |
 | `GET /eurooffice/**` | Pack assets via one dispatcher — strips the `9.3.4-<hash>` version segment and upgrades `doc/{key}/c` sockets inside it |
 | `GET /sdkjs/**` | Root-level sdkjs alias — the editor iframe resolves `../../sdkjs/` against the root like Document Server's nginx layout |
 | `GET /api/v1/collab/ws` | Presence room (existing) |
@@ -191,6 +193,11 @@ The socket speaks the subset of `DocsCoServer` the pack needs:
   reconnect patch owning it) make EuroOfficeHost remount the whole editor —
   the sdk would otherwise park in permanent view mode, since Luna doesn't
   implement the DS `refreshFile` callback.
+- `openDocument` with `message.c = "imgurls"` is the clipboard/URL image path:
+  lunad decodes `data:image/...` entries, stores them in the bundle's
+  `media/imageN.<ext>`, and answers the sender with a `documentOpen` frame of
+  `{type:"imgurls", status:"ok", data:{urls:[{path,url}], error}}` so the
+  editor's `LoadImage` spinner ends instead of waiting forever.
 - `binaryChanges` is advertised `false`, so ops travel as JSON/base64 strings;
   binary socket.io frames are counted off and dropped (none occur with this
   flag).
