@@ -44,15 +44,18 @@ client-side; lunad is a thin storage + collaboration relay.
    xls/xlt/ppt/pps (readers exist, writers don't). Autosave runs the
    same path on a debounced dirty-flag timer: ~2s after typing stops, and
    never more than 15s stale while edits continue.
-7. **Downloads:** the editor's File -> Download menu is patched to use the
-   same browser pipeline (nativeGetFile -> x2t -> blob download) — but only
-   for targets this wasm build can actually write (docx/dotx, xlsx/xltx,
-   pptx/ppsx, odf, rtf, txt). Menu entries for doc/xls/ppt, csv, html, epub,
-   md, the macro formats, and plain "Download" on a view-only source fall
-   through to the stock path (no downloadas server exists, so they surface
-   the editor's own error). PDF is not
-   writable either — File -> Print -> "Save as PDF" covers that case fully
-   client-side.
+7. **Downloads and printing:** the editor's File -> Download menu is patched
+   to use the same browser pipeline (nativeGetFile -> x2t -> blob download) —
+   but only for targets this wasm build can actually write (docx/dotx,
+   xlsx/xltx, pptx/ppsx, odf, rtf, txt). Menu entries for doc/xls/ppt, csv,
+   html, epub, md, the macro formats, and plain "Download" on a view-only
+   source fall through to the stock path (no downloadas server exists, so they
+   surface the editor's own error). Printing is also fully client-side: Ctrl+P,
+   File -> Print, quick print, and print selection render the live pages with
+   the editor's own page renderer and hand them to the browser print dialog;
+   Print to PDF / Export as PDF (`asc_DownloadAs` with PDF or PDF/A) uses the
+   same page images to build and download a local PDF. No `/downloadas`
+   request is made — nothing in Luna converts document formats to PDF.
 
 ## Installing the pack (required to edit)
 

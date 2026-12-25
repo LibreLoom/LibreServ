@@ -905,11 +905,11 @@ export default function EuroOfficeHost({
           }, AUTOSAVE_TICK_MS);
         }
 
-        // Route the editor's File -> Download menu through our browser-side
-        // pipeline (the stock path needs a Document Server `downloadas`
-        // endpoint that doesn't exist). Viewers may download too, so this is
-        // not gated on canSave. Asc.editor can lag editor creation, so retry
-        // until the patch lands.
+        // Route the editor's File -> Download menu and print commands through
+        // our browser-side pipeline (the stock path needs a Document Server
+        // `downloadas` endpoint that doesn't exist). Viewers may download and
+        // print too, so this is not gated on canSave. Asc.editor can lag
+        // editor creation, so retry until the patch lands.
         let patchTries = 0;
         const tryPatchDownload = () => {
           const iframe = /** @type {HTMLIFrameElement | null} */ (

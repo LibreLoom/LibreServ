@@ -13,6 +13,11 @@ import { apiFetch, putBinary } from "../../../lib/api.js";
 import { OFFICE_FORMATS, OFFICE_SAVE_EXT, fileExtension } from "../../../lib/fileKinds.js";
 import { joinPath } from "../../../lib/paths.js";
 import { driveSource } from "../../../lib/fileSource.jsx";
+import {
+  downloadEuroOfficePdf,
+  isEuroOfficePdfFileType,
+  printEuroOfficePages,
+} from "./euroOfficePrint.js";
 
 export const EUROOFFICE_API_SRC = "/eurooffice/web-apps/apps/api/documents/api.js";
 // The worker lives inside the pack: x2t.js resolves x2t.wasm relative to the
@@ -756,12 +761,12 @@ export async function saveEuroOfficeDocument(
  * Keys are `Asc.c_oAscFileType` values; only formats this x2t build can
  * actually write are listed — doc/xls/ppt, csv, html, epub, and md all fail
  * in this wasm build (verified in x2tFormats.test.js), and docm/xlsm/pptm/
- * ppsm would silently strip macros, so they fall through to the stock path
- * like the PDF entries (513/521; users can still use Print -> Save as PDF,
- * which is fully client-side). A plain "Download" passes no options
- * (fileType 0) and falls back to the source format — but only when x2t can
- * actually write it; view-only sources (xlsm, fodt, …) defer to the stock
- * path rather than run a doomed conversion.
+ * ppsm would silently strip macros, so they fall through to the stock path.
+ * PDF/PDFA (513/521) never reach this table: they are handled client-side by
+ * rendering the live pages and building a PDF (see euroOfficePrint.js). A
+ * plain "Download" passes no options (fileType 0) and falls back to the source
+ * format — but only when x2t can actually write it; view-only sources (xlsm,
+ * fodt, …) defer to the stock path rather than run a doomed conversion.
  */
 const DOWNLOAD_AS_EXTS = {
   65: "docx", 67: "odt", 68: "rtf", 69: "txt", 76: "dotx",
@@ -817,10 +822,37 @@ export async function downloadEuroOfficeDocument(iframe, fileName, outExt, apiUr
 }
 
 /**
- * Patch `asc_DownloadAs` on the live editor instance so its File -> Download /
- * Download As menu entries produce real browser downloads. Unknown or absent
- * file types defer to the original implementation (which surfaces the
- * editor's own error). Installs once per editor instance.
+ * Report an action failure to the editor's own error UI (without its raw
+ * stack in production).
+ * @param {HTMLIFrameElement | null} iframe
+ * @param {any} api
+ * @param {string} action
+ * @param {unknown} err
+ */
+function reportEuroOfficeActionError(iframe, api, action, err) {
+  if (/** @type {any} */ (import.meta).env?.DEV) {
+    console.error(`[eurooffice] ${action} failed:`, err);
+  }
+  const asc = /** @type {any} */ (iframe?.contentWindow)?.Asc;
+  api?.sendEvent?.(
+    "asc_onError",
+    asc?.c_oAscError?.ID?.Unknown ?? 0,
+    asc?.c_oAscError?.Level?.NoCritical ?? 0,
+  );
+}
+
+/**
+ * Patch the editor's print and download paths on the live api instance.
+ *
+ * - File -> Download / Download As runs our browser pipeline
+ *   (`nativeGetFile` -> x2t -> blob download) for formats x2t can write.
+ * - File -> Print, quick print, print selection, and Ctrl+P render the live
+ *   pages client-side and hand them to the browser print dialog.
+ * - Print to PDF / Save as PDF (`asc_DownloadAs` with PDF/PDFA) renders the
+ *   same pages and downloads a locally built PDF.
+ *
+ * Unknown formats and view-only downloads defer to the stock implementation.
+ * Installs once per editor instance.
  * @param {HTMLIFrameElement | null} iframe
  * @param {string} fileName
  * @param {string} [apiUrl]
@@ -833,6 +865,14 @@ export function patchEuroOfficeDownloadAs(iframe, fileName, apiUrl) {
   api.__lunaDownloadPatched = true;
   api.asc_DownloadAs = (options) => {
     const ft = Number(options?.fileType) || 0;
+    if (isEuroOfficePdfFileType(ft)) {
+      try {
+        downloadEuroOfficePdf(iframe, fileName, options);
+      } catch (err) {
+        reportEuroOfficeActionError(iframe, api, "print to PDF", err);
+      }
+      return;
+    }
     const ext =
       DOWNLOAD_AS_EXTS[ft] ??
       (ft === 0 && OFFICE_SAVE_EXT.has(sourceExt) ? sourceExt : null);
@@ -841,16 +881,15 @@ export function patchEuroOfficeDownloadAs(iframe, fileName, apiUrl) {
       return;
     }
     downloadEuroOfficeDocument(iframe, fileName, ext, apiUrl).catch((err) => {
-      if (/** @type {any} */ (import.meta).env?.DEV) {
-        console.error("[eurooffice] download-as failed:", err);
-      }
-      const asc = /** @type {any} */ (iframe?.contentWindow)?.Asc;
-      api.sendEvent?.(
-        "asc_onError",
-        asc?.c_oAscError?.ID?.Unknown ?? 0,
-        asc?.c_oAscError?.Level?.NoCritical ?? 0,
-      );
+      reportEuroOfficeActionError(iframe, api, "download-as", err);
     });
+  };
+  api.asc_Print = (options) => {
+    try {
+      printEuroOfficePages(iframe, options, fileName);
+    } catch (err) {
+      reportEuroOfficeActionError(iframe, api, "print", err);
+    }
   };
 }
 
