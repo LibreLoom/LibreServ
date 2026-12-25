@@ -96,6 +96,13 @@ describe("LightboxMedia progressive reveal", () => {
     }
   });
 
+  it("keeps the photo frame on its own composited layer", () => {
+    const { container } = renderMedia();
+    const frame = container.querySelector('[data-slot="lightbox-media-frame"]');
+    expect(frame).not.toBeNull();
+    expect(/** @type {HTMLElement} */ (frame).style.transform).toBe("translate3d(0px, 0px, 0px)");
+  });
+
   it("thumbnail-only in lite mode — no full image request", () => {
     const { thumb, full } = renderMedia({ lite: true });
     expect(thumb).toBeInTheDocument();

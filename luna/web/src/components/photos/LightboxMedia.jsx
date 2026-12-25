@@ -471,10 +471,16 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interact
     >
       <div
         ref={thumbBoxRef}
+        data-slot="lightbox-media-frame"
         className="relative"
         style={{
           width: frame.w > 0 ? `${frame.w}px` : undefined,
           height: frame.h > 0 ? `${frame.h}px` : undefined,
+          // Keep the photo on its own composited layer while the details
+          // panel glides the stage's width: moving a cached image texture
+          // avoids the thin strips its trailing edge leaves inside the
+          // composited carousel track during the resize.
+          transform: "translate3d(0px, 0px, 0px)",
         }}
       >
         {(isVideo ? phase === "loading" && !failed && (skeleton || !thumbLoaded) : photo.thumb && skeleton) ? (
