@@ -25,6 +25,7 @@ import {
   withEuroOfficeDocsApiLock,
   downloadEuroOfficeDocument,
   patchEuroOfficeDownloadAs,
+  patchEuroOfficeImages,
   patchEuroOfficeReconnect,
   patchEuroOfficeSaveState,
   saveEuroOfficeDocument,
@@ -495,6 +496,7 @@ export default function EuroOfficeHost({
                     if (savedHistoryIdxRef.current == null) {
                       savedHistoryIdxRef.current = getEuroOfficeHistoryIndex(hostIframe);
                     }
+                    patchEuroOfficeImages(hostIframe);
                     const hostDoc = hostIframe?.contentDocument;
                     if (hostDoc && !hostDoc.getElementById("luna-hide-status-action")) {
                       const style = hostDoc.createElement("style");
@@ -917,6 +919,7 @@ export default function EuroOfficeHost({
           );
           const api = /** @type {any} */ (iframe?.contentWindow)?.Asc?.editor;
           if (!api) return false;
+          patchEuroOfficeImages(iframe);
           patchEuroOfficeReconnect(iframe);
           patchEuroOfficeSaveState(iframe);
           patchEuroOfficeDownloadAs(iframe, name, session?.api_url);

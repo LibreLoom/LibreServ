@@ -636,20 +636,16 @@ pub(crate) async fn upload_image_request(
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    let ext_hint = if content_type.is_empty() || content_type == "application/octet-stream" {
-        None
-    } else {
-        match images::image_ext_for_mime(&content_type) {
-            Some(ext) => Some(ext),
-            None => {
-                return json_error(
-                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                    "That file type can't be added as an image.",
-                )
-                .into_response();
-            }
-        }
-    };
+    if !content_type.is_empty()
+        && content_type != "application/octet-stream"
+        && images::image_ext_for_mime(&content_type).is_none()
+    {
+        return json_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "That file type can't be added as an image.",
+        )
+        .into_response();
+    }
     let body = match axum::body::to_bytes(req.into_body(), images::MAX_IMAGE_BYTES).await {
         Ok(body) => body,
         Err(_) => {
@@ -667,7 +663,7 @@ pub(crate) async fn upload_image_request(
         )
         .into_response();
     }
-    match images::store_image(&state.data_dir, key, &bundle_id, &body, ext_hint).await {
+    match images::store_image(&state.data_dir, key, &bundle_id, &body).await {
         Ok(stored) => {
             let mut map = serde_json::Map::new();
             map.insert(stored.path, json!(stored.url));

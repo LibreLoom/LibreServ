@@ -116,6 +116,121 @@ function cleanWork() {
   ensureDirs();
 }
 
+/**
+ * Read the ZIP central directory so we can prove the converted OOXML/ODF
+ * package still carries every media part its relationships reference. x2t
+ * exits 0 even when an image input was missing, writing a package with
+ * dangling `../media/...` relationships — never let that overwrite the file.
+ */
+function zipEntries(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let eocd = -1;
+  const floor = Math.max(0, bytes.length - 65557);
+  for (let i = bytes.length - 22; i >= floor; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) return null;
+  const count = view.getUint16(eocd + 10, true);
+  let off = view.getUint32(eocd + 16, true);
+  const entries = new Map();
+  for (let n = 0; n < count; n++) {
+    if (off + 46 > bytes.length || view.getUint32(off, true) !== 0x02014b50) {
+      return null;
+    }
+    const method = view.getUint16(off + 10, true);
+    const compSize = view.getUint32(off + 20, true);
+    const nameLen = view.getUint16(off + 28, true);
+    const extraLen = view.getUint16(off + 30, true);
+    const commentLen = view.getUint16(off + 32, true);
+    const localOff = view.getUint32(off + 42, true);
+    const name = new TextDecoder().decode(bytes.subarray(off + 46, off + 46 + nameLen));
+    entries.set(name, { method, compSize, localOff });
+    off += 46 + nameLen + extraLen + commentLen;
+  }
+  return entries;
+}
+
+async function readZipText(bytes, entry) {
+  if (!entry) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const lo = entry.localOff;
+  if (lo + 30 > bytes.length || view.getUint32(lo, true) !== 0x04034b50) return null;
+  const nameLen = view.getUint16(lo + 26, true);
+  const extraLen = view.getUint16(lo + 28, true);
+  const start = lo + 30 + nameLen + extraLen;
+  const raw = bytes.subarray(start, start + entry.compSize);
+  if (entry.method === 0) return new TextDecoder().decode(raw);
+  if (entry.method === 8) {
+    if (typeof DecompressionStream !== "function") return null;
+    try {
+      const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+      return await new Response(stream).text();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function resolveZipTarget(fromEntry, target) {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("/")) return null;
+  const base = fromEntry.split("/").slice(0, -2);
+  const parts = base.concat(target.split("/"));
+  const out = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") out.pop();
+    else out.push(part);
+  }
+  return out.join("/");
+}
+
+async function validateZipMedia(bytes) {
+  if (!(bytes.length > 4 && bytes[0] === 0x50 && bytes[1] === 0x4b)) {
+    // RTF / plain text have no package relationships or media parts.
+    return;
+  }
+  const entries = zipEntries(bytes);
+  if (!entries) {
+    throw new Error("the converted document is not a readable package");
+  }
+  const missing = new Set();
+  for (const [name, entry] of entries) {
+    if (!name.endsWith(".rels")) continue;
+    const text = await readZipText(bytes, entry);
+    if (text == null) {
+      throw new Error("the converted document's image links could not be checked");
+    }
+    const related = /<Relationship\b[^>]*\bTarget="([^"]+)"/g;
+    let match;
+    while ((match = related.exec(text))) {
+      const target = match[1];
+      if (!target.includes("media/")) continue;
+      const resolved = resolveZipTarget(name, target);
+      if (resolved && !entries.has(resolved)) missing.add(resolved);
+    }
+  }
+  const manifest = entries.get("META-INF/manifest.xml");
+  if (manifest) {
+    const text = await readZipText(bytes, manifest);
+    if (text == null) {
+      throw new Error("the converted document's image links could not be checked");
+    }
+    const entriesRe = /\bfull-path="([^"]+)"/g;
+    let match;
+    while ((match = entriesRe.exec(text))) {
+      const target = match[1];
+      if (target.startsWith("Pictures/") && !entries.has(target)) missing.add(target);
+    }
+  }
+  if (missing.size > 0) {
+    throw new Error(`the converted document is missing image data (${[...missing].join(", ")})`);
+  }
+}
+
 function convert(inputBytes, inName, outName, inputMedia) {
   cleanWork();
   const params =
@@ -194,6 +309,7 @@ self.onmessage = async (e) => {
         throw firstErr;
       }
     }
+    await validateZipMedia(res.out);
     const { out, media: outMedia } = res;
     const transfer = [out.buffer, ...Object.values(outMedia).map((m) => m.buffer)];
     self.postMessage({ id, ok: true, out, media: outMedia }, transfer);

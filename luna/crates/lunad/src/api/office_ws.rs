@@ -1267,7 +1267,7 @@ async fn handle_imgurls_command(
     cmd: &Value,
 ) -> PacketOutcome {
     use crate::office::images::{
-        ImageError, MAX_IMAGES_PER_REQUEST, decode_image_data_url, store_image,
+        ImageError, MAX_IMAGES_PER_REQUEST, decode_image_data_url, fetch_remote_image, store_image,
     };
 
     let error_frame = |code: i64| {
@@ -1293,11 +1293,15 @@ async fn handle_imgurls_command(
     for item in items {
         let result = match item.as_str() {
             Some(raw) if raw.starts_with("data:") => match decode_image_data_url(raw) {
-                Ok((bytes, ext)) => {
-                    store_image(&state.data_dir, key, &bundle_id, &bytes, Some(ext)).await
-                }
+                Ok((bytes, _ext)) => store_image(&state.data_dir, key, &bundle_id, &bytes).await,
                 Err(err) => Err(err),
             },
+            Some(raw) if raw.starts_with("http://") || raw.starts_with("https://") => {
+                match fetch_remote_image(raw.to_string()).await {
+                    Ok(bytes) => store_image(&state.data_dir, key, &bundle_id, &bytes).await,
+                    Err(err) => Err(err),
+                }
+            }
             _ => Err(ImageError::Unsupported),
         };
         match result {
@@ -2384,7 +2388,7 @@ mod tests {
                 "message": {
                     "id": "key-a",
                     "c": "imgurls",
-                    "data": ["https://example.com/not-fetched.png"],
+                    "data": ["ftp://example.com/not-fetched.png"],
                 },
             })),
             &mut client,

@@ -203,10 +203,21 @@ The socket speaks the subset of `DocsCoServer` the pack needs:
   the sdk would otherwise park in permanent view mode, since Luna doesn't
   implement the DS `refreshFile` callback.
 - `openDocument` with `message.c = "imgurls"` is the clipboard/URL image path:
-  lunad decodes `data:image/...` entries, stores them in the bundle's
-  `media/imageN.<ext>`, and answers the sender with a `documentOpen` frame of
+  lunad decodes `data:image/...` entries and fetches public `http(s)` URLs
+  (private/loopback targets and redirects to them are refused), converts
+  TIFF/BMP/WebP/GIF to PNG, rejects SVG and unidentifiable bytes, stores each
+  image in the bundle's `media/imageN.<ext>`, and answers the sender with a
+  `documentOpen` frame of
   `{type:"imgurls", status:"ok", data:{urls:[{path,url}], error}}` so the
-  editor's `LoadImage` spinner ends instead of waiting forever.
+  editor's `LoadImage` spinner ends instead of waiting forever. Failed
+  entries are rewritten client-side to an empty entry so the paste handler
+  skips them instead of inserting an invisible shape whose media name is
+  `error`.
+- The client rasterizes pasted/filed SVG (and other browser-decodable formats
+  x2t can't embed) to PNG before upload; raw SVG media crashes x2t on save.
+  The converter worker also validates every media target its output
+  relationships reference before returning it, so a save can't replace a
+  document with a package whose images are missing.
 - `binaryChanges` is advertised `false`, so ops travel as JSON/base64 strings;
   binary socket.io frames are counted off and dropped (none occur with this
   flag).

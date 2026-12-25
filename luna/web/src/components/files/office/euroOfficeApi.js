@@ -1170,6 +1170,238 @@ export function patchEuroOfficeDownloadAs(iframe, fileName, apiUrl) {
 }
 
 /**
+ * Make the editor's browser-side image pipeline safe for Luna's bundle
+ * storage:
+ *
+ * - SVG data URLs and SVG files are rasterized to PNG before upload. The
+ *   editor/model/x2t path expects raster media; raw SVG bytes can paste but
+ *   crash x2t when the document is saved.
+ * - Other browser-decodable formats the server doesn't keep as-is (WebP,
+ *   GIF, BMP, AVIF, HEIC when the browser can decode them) are rasterized to
+ *   PNG too, falling back to the original bytes when decoding fails.
+ * - `imgurls` failure placeholders (`{url:"error", path:"error"}`) become
+ *   empty entries and the URL table drops the `error` key, so the paste
+ *   handler skips the image instead of inserting an invisible shape whose
+ *   RasterImageId is literally `error`.
+ * - File-picker / drag-drop images go through the same conversion path.
+ *
+ * Installs once on the live `AscCommon` object.
+ * @param {HTMLIFrameElement | null} iframe the DocsAPI frame (same-origin)
+ */
+export function patchEuroOfficeImages(iframe) {
+  const w = /** @type {any} */ (iframe?.contentWindow);
+  const asc = w?.AscCommon;
+  if (!asc) return;
+
+  const docs = asc.g_oDocumentUrls;
+  const originalLocal = docs?.imagePath2Local;
+  if (typeof originalLocal === "function" && !originalLocal.__lunaImages) {
+    const imagePath2Local = function (/** @type {string} */ path) {
+      if (path === "error" || path == null) return "";
+      return originalLocal.call(docs, path);
+    };
+    imagePath2Local.__lunaImages = true;
+    docs.imagePath2Local = imagePath2Local;
+  }
+
+  const BuilderImages = asc.CBuilderImages;
+  const originalSetUrl = BuilderImages?.prototype?.SetUrl;
+  if (typeof originalSetUrl === "function" && !originalSetUrl.__lunaImages) {
+    /** @this {any} @param {string} url */
+    const SetUrl = function (url) {
+      if (url === "error" || url === "") return;
+      return originalSetUrl.call(this, url);
+    };
+    SetUrl.__lunaImages = true;
+    BuilderImages.prototype.SetUrl = SetUrl;
+  }
+
+  /** @type {(url: string) => boolean} */
+  const isSvgDataUrl = (url) =>
+    typeof url === "string" && /^data:image\/svg\+xml[;,]/i.test(url);
+
+  /** @type {(url: string) => boolean} */
+  const shouldRasterizeDataUrl = (url) =>
+    typeof url === "string" &&
+    /^data:image\/[^;,]+[;,]/.test(url) &&
+    !/^data:image\/(?:png|jpe?g|tiff?)[;,]/.test(url);
+
+  /** @param {string} url @returns {Promise<string>} */
+  const rasterizeDataUrl = (url) =>
+    new Promise((resolve, reject) => {
+      try {
+        const img = new w.Image();
+        img.onload = () => {
+          try {
+            const width = img.naturalWidth || img.width || 300;
+            const height = img.naturalHeight || img.height || 150;
+            const canvas = w.document.createElement("canvas");
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext("2d");
+            if (!ctx) {
+              reject(new Error("canvas unavailable"));
+              return;
+            }
+            ctx.drawImage(img, 0, 0, width, height);
+            resolve(canvas.toDataURL("image/png"));
+          } catch (err) {
+            reject(err);
+          }
+        };
+        img.onerror = () => reject(new Error("image decode failed"));
+        img.src = url;
+      } catch (err) {
+        reject(err);
+      }
+    });
+
+  const SAFE_IMAGE_MIME = /^image\/(?:png|jpe?g|tiff?)$/i;
+  const SAFE_IMAGE_NAME = /\.(?:png|jpe?g|tiff?)$/i;
+  const IMAGE_NAME =
+    /\.(?:png|jpe?g|tiff?|gif|webp|bmp|svg|avif|heic|heif|emf|wmf)$/i;
+
+  /** @param {any} file @returns {boolean} */
+  const isSvgFile = (file) =>
+    Boolean(
+      file &&
+        (file.type === "image/svg+xml" ||
+          /\.svg$/i.test(String(file.name || ""))),
+    );
+
+  /** @param {any} file @returns {boolean} */
+  const shouldRasterizeFile = (file) => {
+    if (!file) return false;
+    if (isSvgFile(file)) return true;
+    const type = String(file.type || "");
+    if (SAFE_IMAGE_MIME.test(type)) return false;
+    if (type.startsWith("image/")) return true;
+    if (!type && SAFE_IMAGE_NAME.test(String(file.name || ""))) return false;
+    return IMAGE_NAME.test(String(file.name || ""));
+  };
+
+  /** @param {File} file @returns {Promise<File | null>} */
+  const rasterizeFileToPng = (file) =>
+    new Promise((resolve) => {
+      /** @returns {File} */
+      const fallback = () => file;
+      try {
+        const reader = new w.FileReader();
+        reader.onload = () => {
+          rasterizeDataUrl(String(reader.result || ""))
+            .then((pngUrl) => {
+              try {
+                const base64 = pngUrl.split(",")[1] || "";
+                const binary = w.atob(base64);
+                const bytes = new Uint8Array(binary.length);
+                for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+                const name =
+                  String(file.name || "image").replace(/\.[^.]+$/, "") +
+                  ".png";
+                resolve(new w.File([bytes], name, { type: "image/png" }));
+              } catch {
+                resolve(fallback());
+              }
+            })
+            .catch(() => {
+              // The server rejects raw SVG (it crashes x2t on save) and
+              // converts/refuses the rest, so fall back to the original file.
+              resolve(fallback());
+            });
+        };
+        reader.onerror = () => resolve(fallback());
+        reader.readAsDataURL(file);
+      } catch {
+        resolve(fallback());
+      }
+    });
+
+  const originalSend = asc.sendImgUrls;
+  if (typeof originalSend === "function" && !originalSend.__lunaImages) {
+    /**
+     * @param {any} api
+     * @param {string[]} images
+     * @param {(data: any) => void} callback
+     * @param {boolean} [bNotShowError]
+     * @param {string} [token]
+     */
+    const wrappedSend = function (api, images, callback, bNotShowError, token) {
+      const safeCallback = (data) => {
+        let out = data;
+        if (Array.isArray(data)) {
+          out = data.map((entry) => {
+            if (entry && (entry.url === "error" || entry.path === "error")) {
+              return { path: "", url: "" };
+            }
+            return entry;
+          });
+          try {
+            const urls = w.AscCommon?.g_oDocumentUrls;
+            if (urls?.urls) delete urls.urls.error;
+            if (urls?.urlsReverse) delete urls.urlsReverse.error;
+          } catch {
+            // best-effort cleanup of the error placeholder mapping
+          }
+        }
+        return typeof callback === "function" ? callback(out) : undefined;
+      };
+      if (!Array.isArray(images)) {
+        return originalSend(api, images, safeCallback, bNotShowError, token);
+      }
+      const jobs = images.map((src) => {
+        if (!shouldRasterizeDataUrl(src)) return Promise.resolve(src);
+        return rasterizeDataUrl(src).then(
+          (pngUrl) => pngUrl,
+          () => (isSvgDataUrl(src) ? "" : src),
+        );
+      });
+      Promise.all(jobs).then((converted) => {
+        originalSend(api, converted, safeCallback, bNotShowError, token);
+      });
+    };
+    wrappedSend.__lunaImages = true;
+    asc.sendImgUrls = wrappedSend;
+  }
+
+  /**
+   * @param {Function} uploader
+   */
+  const wrapUploader = (uploader) => {
+    if (typeof uploader !== "function") return uploader;
+    /** @type {any} */
+    const wrapped = function (files, ...rest) {
+      const list = Array.isArray(files)
+        ? files
+        : files && typeof files[Symbol.iterator] === "function"
+          ? Array.from(files)
+          : files
+            ? [files]
+            : [];
+      if (!list.some(shouldRasterizeFile)) {
+        return uploader(files, ...rest);
+      }
+      Promise.all(
+        list.map((file) =>
+          shouldRasterizeFile(file) ? rasterizeFileToPng(file) : Promise.resolve(file),
+        ),
+      ).then((converted) => {
+        const good = converted.filter(Boolean);
+        return uploader(good, ...rest);
+      });
+    };
+    wrapped.__lunaImages = true;
+    return wrapped;
+  };
+
+  for (const name of ["UploadImageFiles", "UploadImageUrls"]) {
+    const uploader = /** @type {any} */ (asc)[name];
+    if (typeof uploader === "function" && !uploader.__lunaImages) {
+      /** @type {any} */ (asc)[name] = wrapUploader(uploader);
+    }
+  }
+}
+
+/**
  * Keep the sdk's own save transaction from parking the saver's editor.
  *
  * The sdk was built for a Document Server that elects one client to
