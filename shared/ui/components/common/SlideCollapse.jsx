@@ -35,8 +35,6 @@ export default function SlideCollapse({
   useEffect(() => {
     if (firstRun.current) {
       firstRun.current = false;
-      setMounted(show);
-      setOpen(show);
       return undefined;
     }
     if (show) {
@@ -49,7 +47,9 @@ export default function SlideCollapse({
     return () => clearTimeout(timer);
   }, [show]);
 
-  if (!mounted) return null;
+  // Render the closed wrapper in the same commit that flips `show` on, so the
+  // open rAF only has to switch its track; `mounted` alone keeps it through exit.
+  if (!show && !mounted) return null;
 
   const vertical = axis === "y";
   const size = open ? "1fr" : "0fr";
