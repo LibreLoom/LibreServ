@@ -145,6 +145,9 @@ describe("PhotoTimeline thumbnails", () => {
     expect(selectedBtn.className).toContain("border-2");
     expect(selectedBtn.className).toContain("hover:border-secondary");
     expect(selectedBtn.className).toContain("hover:not-focus-visible:ring-0");
+    expect(
+      selectedBtn.querySelector('[data-slot="photos-day-select-label"]')?.className,
+    ).toContain("m-flex-resize");
   });
 
   it("keeps Select day available while the day is collapsed", () => {
