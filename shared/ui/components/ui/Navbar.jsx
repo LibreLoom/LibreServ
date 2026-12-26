@@ -1,13 +1,14 @@
 import { LogOut, User } from "lucide-react";
 import { NavLink, useNavigate } from "react-router-dom";
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from "react";
 import { cn } from "../../lib/utils.js";
 import { ICON_SIZE } from "../../lib/ui-tokens.js";
 import { haptic } from "../../utils/haptics.js";
 import { lockBodyScroll } from "../../utils/bodyScrollLock.js";
 import { useShortcut, useShortcutsSheet } from "../../context/ShortcutsContext.jsx";
+import { motionIsInstant } from "../../lib/motionPreference.js";
 import { usePresence } from "../../motion/usePresence.js";
-import { M3_EXIT } from "../../motion/index.js";
+import { M3_EASING, M3_EXIT, M3_TIME } from "../../motion/index.js";
 
 const TRANSITION = {
   base: "m-state",
@@ -68,30 +69,97 @@ const mobileMenuItemClasses = cn(
 const FAB_SIZE = 60;
 // While a fullscreen editor is open the FAB may only live in the headerbar
 // strip at the top of the screen (editor-topbar h-10 / EuroOffice's
-// toolbar). Below this line — over the sidebar or document — it must not
+// toolbar). Below this line -- over the sidebar or document -- it must not
 // render.
 const EDITOR_HEADERBAR_HEIGHT = 48;
 
-function getSnapPosition(x, y, windowWidth, windowHeight) {
-  const snapMargin = 20;
-  const maxX = windowWidth - FAB_SIZE - snapMargin;
-  const maxY = windowHeight - FAB_SIZE - snapMargin;
+/** @typedef {"top-left" | "top-right" | "bottom-left" | "bottom-right"} FabCorner */
 
-  let targetX, targetY;
+const DEFAULT_CORNER = /** @type {FabCorner} */ ("bottom-right");
 
-  if (x < windowWidth / 2) {
-    targetX = snapMargin;
-  } else {
-    targetX = maxX;
+// Anchor each parked corner to its own viewport edges (`top`/`bottom` and
+// `left`/`right`) instead of pixel `top`/`left` offsets. On mobile browsers,
+// scrolling collapses and expands the address bar from the top; anchoring
+// bottom corners to `bottom` keeps the button pinned to the bottom edge
+// instead of drifting up and down as the viewport height changes.
+const CORNER_CLASSES = {
+  "top-left":
+    "top-[max(1.25rem,env(safe-area-inset-top,0px))] left-[max(1.25rem,env(safe-area-inset-left,0px))]",
+  "top-right":
+    "top-[max(1.25rem,env(safe-area-inset-top,0px))] right-[max(1.25rem,env(safe-area-inset-right,0px))]",
+  "bottom-left":
+    "bottom-[max(1.25rem,env(safe-area-inset-bottom,0px))] left-[max(1.25rem,env(safe-area-inset-left,0px))]",
+  "bottom-right":
+    "bottom-[max(1.25rem,env(safe-area-inset-bottom,0px))] right-[max(1.25rem,env(safe-area-inset-right,0px))]",
+};
+
+/**
+ * @param {unknown} value
+ * @returns {value is FabCorner}
+ */
+function isValidCorner(value) {
+  return (
+    value === "top-left" ||
+    value === "top-right" ||
+    value === "bottom-left" ||
+    value === "bottom-right"
+  );
+}
+
+/** @param {FabCorner} corner */
+function isTopCorner(corner) {
+  return corner === "top-left" || corner === "top-right";
+}
+
+/**
+ * @param {number} x
+ * @param {number} y
+ * @param {number} windowWidth
+ * @param {number} windowHeight
+ * @param {boolean} [forceTop]
+ * @returns {FabCorner}
+ */
+function getSnapCorner(x, y, windowWidth, windowHeight, forceTop = false) {
+  const horizontal = x + FAB_SIZE / 2 < windowWidth / 2 ? "left" : "right";
+  const vertical = forceTop || y + FAB_SIZE / 2 < windowHeight / 2 ? "top" : "bottom";
+  return /** @type {FabCorner} */ (`${vertical}-${horizontal}`);
+}
+
+/**
+ * Reads the saved corner from localStorage. Legacy `{ x, y }` pixel values
+ * from older builds map to their nearest corner so existing browsers keep
+ * their chosen spot without staying tied to `top`/`left`.
+ *
+ * @param {string | undefined} storageKey
+ * @returns {FabCorner}
+ */
+function readSavedCorner(storageKey) {
+  if (!storageKey) return DEFAULT_CORNER;
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return DEFAULT_CORNER;
+    if (isValidCorner(raw)) return raw;
+    const parsed = JSON.parse(raw);
+    if (isValidCorner(parsed)) return parsed;
+    if (isValidCorner(parsed?.corner)) return parsed.corner;
+    if (
+      typeof parsed?.x === "number" &&
+      typeof parsed?.y === "number" &&
+      Number.isFinite(parsed.x) &&
+      Number.isFinite(parsed.y)
+    ) {
+      return getSnapCorner(
+        parsed.x,
+        parsed.y,
+        window.innerWidth,
+        window.innerHeight,
+        parsed.y <= EDITOR_HEADERBAR_HEIGHT,
+      );
+    }
+  } catch {
+    // Ignore malformed storage values and fall back to the default corner.
   }
-
-  if (y < windowHeight / 2) {
-    targetY = snapMargin;
-  } else {
-    targetY = maxY;
-  }
-
-  return { x: targetX, y: targetY };
+  return DEFAULT_CORNER;
 }
 
 /** Alt+Shift+<position> jumps to that navbar item, so the keys follow what this user can see. */
@@ -145,12 +213,26 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
   const focusMenuItemRef = useRef(/** @type {"first" | "last" | null} */ (null));
   const mobileMenuId = "mobile-nav-menu";
 
-  const [position, setPosition] = useState({ x: null, y: null });
+  const [corner, setCorner] = useState(() => readSavedCorner(storageKey));
+  const [dragPosition, setDragPosition] = useState(
+    /** @type {{ x: number, y: number } | null} */ (null),
+  );
   const [isDragging, setIsDragging] = useState(false);
-  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
-  const [hasMoved, setHasMoved] = useState(false);
-  const animationFrameRef = useRef(null);
-  const pendingPositionRef = useRef(null);
+  const dragOriginRef = useRef({
+    buttonX: 0,
+    buttonY: 0,
+    pointerOffsetX: 0,
+    pointerOffsetY: 0,
+  });
+  const hasMovedRef = useRef(false);
+  const suppressClickRef = useRef(false);
+  const suppressClickTimerRef = useRef(/** @type {ReturnType<typeof setTimeout> | null} */ (null));
+  const dragPositionRef = useRef(dragPosition);
+  dragPositionRef.current = dragPosition;
+  const animationFrameRef = useRef(/** @type {number | null} */ (null));
+  const pendingPositionRef = useRef(/** @type {{ x: number, y: number } | null} */ (null));
+  const snapFromRef = useRef(/** @type {{ x: number, y: number } | null} */ (null));
+  const snapAnimationRef = useRef(/** @type {Animation | null} */ (null));
 
   // The app marks documentElement[data-<editorKey>] while a fullscreen
   // editor overlay is mounted; the FAB floats above that overlay, so it must
@@ -201,108 +283,60 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
   }, []);
 
   useEffect(() => {
-    const savedPosition = localStorage.getItem(storageKey);
-    if (savedPosition) {
-      const parsed = JSON.parse(savedPosition);
-      const windowWidth = window.innerWidth;
-      const windowHeight = window.innerHeight;
-
-      if (
-        parsed.x !== null &&
-        parsed.y !== null &&
-        parsed.x >= 0 &&
-        parsed.x <= windowWidth - FAB_SIZE &&
-        parsed.y >= 0 &&
-        parsed.y <= windowHeight - FAB_SIZE
-      ) {
-        // eslint-disable-next-line react-hooks/set-state-in-effect -- props/open seed draft UI state
-        setPosition(parsed);
-      } else {
-        localStorage.removeItem(storageKey);
-        setPosition({ x: null, y: null });
-      }
-    }
-  }, []);
-
-  useEffect(() => {
     const handleResize = () => {
       if (window.innerWidth >= 1024) {
         setIsMobileMenuOpen(false);
-      }
-
-      if (position.x !== null && position.y !== null) {
-        const windowWidth = window.innerWidth;
-        const windowHeight = window.innerHeight;
-
-        if (
-          position.x < 0 ||
-          position.x > windowWidth - FAB_SIZE ||
-          position.y < 0 ||
-          position.y > windowHeight - FAB_SIZE
-        ) {
-          localStorage.removeItem(storageKey);
-          setPosition({ x: null, y: null });
-        }
       }
     };
 
     window.addEventListener("resize", handleResize);
     return () => window.removeEventListener("resize", handleResize);
-  }, [position]);
+  }, []);
 
   const handleDragStart = (e) => {
     if (window.innerWidth >= 1024 || e.button !== 0) return;
 
-    // Pointer capture keeps the drag alive over iframes — the EuroOffice
+    // Pointer capture keeps the drag alive over iframes -- the EuroOffice
     // editor swallows document-level mouse/touch events otherwise.
     e.currentTarget.setPointerCapture?.(e.pointerId);
 
-    const clientX = e.clientX;
-    const clientY = e.clientY;
+    const rect = menuButtonRef.current?.getBoundingClientRect();
+    const buttonX = rect ? rect.left : 0;
+    const buttonY = rect ? rect.top : 0;
 
-    let currentX = position.x;
-    let currentY = position.y;
-
-    if (currentX === null || currentY === null) {
-      const rect = menuButtonRef.current?.getBoundingClientRect();
-      if (rect) {
-        currentX = rect.left;
-        currentY = rect.top;
-      }
+    snapAnimationRef.current?.cancel();
+    snapAnimationRef.current = null;
+    if (suppressClickTimerRef.current !== null) {
+      clearTimeout(suppressClickTimerRef.current);
+      suppressClickTimerRef.current = null;
     }
 
+    dragOriginRef.current = {
+      buttonX,
+      buttonY,
+      pointerOffsetX: e.clientX - buttonX,
+      pointerOffsetY: e.clientY - buttonY,
+    };
+    hasMovedRef.current = false;
+    suppressClickRef.current = false;
     setIsDragging(true);
-    setHasMoved(false);
-    setPosition({ x: currentX, y: currentY });
-    setDragStart({
-      x: clientX - currentX,
-      y: clientY - currentY,
-    });
   };
-
-  const positionRef = useRef(position);
-  positionRef.current = position;
-  const dragStartRef = useRef(dragStart);
-  dragStartRef.current = dragStart;
-  const hasMovedRef = useRef(hasMoved);
-  hasMovedRef.current = hasMoved;
 
   const handleDrag = (e) => {
     if (!isDragging || window.innerWidth >= 1024) return;
 
-    const clientX = e.clientX;
-    const clientY = e.clientY;
-
-    let newX = clientX - dragStartRef.current.x;
-    let newY = clientY - dragStartRef.current.y;
+    const { buttonX, buttonY, pointerOffsetX, pointerOffsetY } = dragOriginRef.current;
+    let newX = e.clientX - pointerOffsetX;
+    let newY = e.clientY - pointerOffsetY;
 
     const moveThreshold = 12;
-    const deltaX = Math.abs(newX - (positionRef.current.x ?? 0));
-    const deltaY = Math.abs(newY - (positionRef.current.y ?? 0));
+    const deltaX = Math.abs(newX - buttonX);
+    const deltaY = Math.abs(newY - buttonY);
 
     if (!hasMovedRef.current) {
       if (deltaX > moveThreshold || deltaY > moveThreshold) {
-        setHasMoved(true);
+        hasMovedRef.current = true;
+        suppressClickRef.current = true;
       } else {
         return;
       }
@@ -310,8 +344,8 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
 
     e.preventDefault();
 
-    newX = Math.max(0, Math.min(newX, window.innerWidth - FAB_SIZE));
-    newY = Math.max(0, Math.min(newY, window.innerHeight - FAB_SIZE));
+    newX = Math.max(0, Math.min(newX, Math.max(0, window.innerWidth - FAB_SIZE)));
+    newY = Math.max(0, Math.min(newY, Math.max(0, window.innerHeight - FAB_SIZE)));
     // While the editor is open the FAB is confined to the headerbar strip.
     if (editorOpenRef.current) {
       newY = Math.min(newY, EDITOR_HEADERBAR_HEIGHT);
@@ -322,7 +356,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
     if (!animationFrameRef.current) {
       animationFrameRef.current = requestAnimationFrame(() => {
         if (pendingPositionRef.current) {
-          setPosition(pendingPositionRef.current);
+          setDragPosition(pendingPositionRef.current);
           pendingPositionRef.current = null;
         }
         animationFrameRef.current = null;
@@ -338,26 +372,65 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
       animationFrameRef.current = null;
     }
 
+    const finalPosition = pendingPositionRef.current ?? dragPositionRef.current;
+    pendingPositionRef.current = null;
     setIsDragging(false);
 
-    if (!hasMovedRef.current) {
+    if (!hasMovedRef.current || !finalPosition) {
       return;
     }
 
-    const currentX = positionRef.current.x !== null ? positionRef.current.x : window.innerWidth - 80;
-    const currentY = positionRef.current.y !== null ? positionRef.current.y : window.innerHeight - 80;
+    // Clear click suppression after the synthetic post-drag click tick so a
+    // later keyboard activation or tap always opens the menu.
+    suppressClickTimerRef.current = setTimeout(() => {
+      suppressClickRef.current = false;
+      suppressClickTimerRef.current = null;
+    }, 0);
 
-    const snap = getSnapPosition(
-      currentX,
-      currentY,
+    const nextCorner = getSnapCorner(
+      finalPosition.x,
+      finalPosition.y,
       window.innerWidth,
       window.innerHeight,
+      editorOpenRef.current,
     );
 
+    snapFromRef.current = finalPosition;
     haptic("rigid");
-    setPosition(snap);
-    localStorage.setItem(storageKey, JSON.stringify(snap));
+    setCorner(nextCorner);
+    setDragPosition(null);
+    if (storageKey) {
+      try {
+        localStorage.setItem(storageKey, nextCorner);
+      } catch {
+        // Ignore storage quota or private-mode failures.
+      }
+    }
   };
+
+  // Glide smoothly on the compositor from the release point into the snapped
+  // corner, then leave the button anchored purely by its CSS edge classes.
+  useLayoutEffect(() => {
+    if (dragPosition !== null || !snapFromRef.current) return;
+    const from = snapFromRef.current;
+    snapFromRef.current = null;
+    const el = menuButtonRef.current;
+    if (!el || motionIsInstant()) return;
+
+    const rect = el.getBoundingClientRect();
+    const dx = from.x - rect.left;
+    const dy = from.y - rect.top;
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+
+    snapAnimationRef.current =
+      el.animate?.(
+        [
+          { translate: `${dx}px ${dy}px` },
+          { translate: "0 0" },
+        ],
+        { duration: M3_TIME.direct, easing: M3_EASING.spatialFast, fill: "none" },
+      ) ?? null;
+  }, [corner, dragPosition]);
 
   useEffect(() => {
     if (isDragging) {
@@ -382,6 +455,10 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
       if (animationFrameRef.current) {
         cancelAnimationFrame(animationFrameRef.current);
       }
+      if (suppressClickTimerRef.current !== null) {
+        clearTimeout(suppressClickTimerRef.current);
+      }
+      snapAnimationRef.current?.cancel();
     };
   }, []);
 
@@ -455,12 +532,12 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
   }, [isUserMenuOpen]);
 
   const getHamburgerStyle = () => {
-    if (position.x === null || position.y === null) {
+    if (!dragPosition) {
       return {};
     }
     return {
-      left: `${position.x}px`,
-      top: `${position.y}px`,
+      left: `${dragPosition.x}px`,
+      top: `${dragPosition.y}px`,
       right: "auto",
       bottom: "auto",
     };
@@ -510,12 +587,10 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
   };
 
   // In the fullscreen editor the FAB is suppressed unless it is parked in
-  // the headerbar strip — anything lower overlaps the sidebar/document.
+  // the headerbar strip -- anything lower overlaps the sidebar/document.
   // While an ancestor is inert it cannot receive clicks at all, so hide it
   // everywhere (even in the top strip).
-  const fabHidden =
-    ancestorInert ||
-    (editorOpen && !(position.y !== null && position.y <= EDITOR_HEADERBAR_HEIGHT));
+  const fabHidden = ancestorInert || (editorOpen && !isTopCorner(corner));
 
   const visibleNav = useMemo(
     () => items.filter((item) => !item.adminOnly || isAdmin),
@@ -676,13 +751,36 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
         ref={menuButtonRef}
         type="button"
         data-no-press-scale=""
-        className={cn("lg:hidden", "fixed", "bottom-5", "right-5", "flex", "flex-col", "justify-center", "items-center", "w-[60px]", "h-[60px]", "surface-secondary", "border-2", "border-accent", "rounded-full", "cursor-grab", "p-0", "z-[1001]", "touch-none", "select-none", isDragging ? "cursor-grabbing scale-105" : "m-indicator", isMobileMenuOpen ? "active" : "")}
+        className={cn(
+          "lg:hidden",
+          "fixed",
+          CORNER_CLASSES[corner],
+          "flex",
+          "flex-col",
+          "justify-center",
+          "items-center",
+          "w-[60px]",
+          "h-[60px]",
+          "surface-secondary",
+          "border-2",
+          "border-accent",
+          "rounded-full",
+          "cursor-grab",
+          "p-0",
+          "z-[1001]",
+          "touch-none",
+          "select-none",
+          dragPosition ? "cursor-grabbing scale-105" : "m-indicator",
+          isMobileMenuOpen ? "active" : "",
+        )}
         style={getHamburgerStyle()}
         onClick={() => {
-          if (!hasMovedRef.current) {
-            haptic("light");
-            setIsMobileMenuOpen(!isMobileMenuOpen);
+          if (suppressClickRef.current) {
+            suppressClickRef.current = false;
+            return;
           }
+          haptic("light");
+          setIsMobileMenuOpen((open) => !open);
         }}
         onPointerDown={handleDragStart}
         aria-label="Toggle menu"

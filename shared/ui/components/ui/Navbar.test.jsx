@@ -138,6 +138,89 @@ describe("Navbar mobile FAB vs fullscreen editor", () => {
     expect(fab.style.top).toBe("48px");
   });
 
+  it("anchors bottom-snapped corners with CSS bottom/left instead of inline pixel top/left", async () => {
+    renderNavbar();
+    const fab = await screen.findByLabelText("Toggle menu");
+    fab.getBoundingClientRect = () =>
+      /** @type {DOMRect} */ ({
+        left: 310,
+        top: 764,
+        right: 370,
+        bottom: 824,
+        width: 60,
+        height: 60,
+        x: 310,
+        y: 764,
+        toJSON: () => ({}),
+      });
+
+    fireEvent.pointerDown(fab, { pointerId: 1, button: 0, clientX: 340, clientY: 794 });
+    await act(async () => {
+      fireEvent.pointerMove(document, { pointerId: 1, clientX: 50, clientY: 790 });
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    await act(async () => {
+      fireEvent.pointerUp(document, { pointerId: 1, clientX: 50, clientY: 790 });
+    });
+
+    expect(window.localStorage.getItem("lunaHamburgerPosition")).toBe("bottom-left");
+    expect(fab.style.top).toBe("");
+    expect(fab.style.left).toBe("");
+    expect(fab.style.bottom).toBe("");
+    expect(fab.style.right).toBe("");
+    expect(fab.className).toContain("bottom-[max(1.25rem,env(safe-area-inset-bottom,0px))]");
+    expect(fab.className).toContain("left-[max(1.25rem,env(safe-area-inset-left,0px))]");
+
+    // Mobile browser address bars resize window.innerHeight on scroll; keep
+    // the saved corner instead of wiping storage or shifting off the edge.
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 740 });
+    await act(async () => {
+      fireEvent(window, new Event("resize"));
+    });
+    expect(window.localStorage.getItem("lunaHamburgerPosition")).toBe("bottom-left");
+    expect(fab.className).toContain("bottom-[max(1.25rem,env(safe-area-inset-bottom,0px))]");
+    expect(fab.className).toContain("left-[max(1.25rem,env(safe-area-inset-left,0px))]");
+  });
+
+  it("keeps edge anchoring intact on a plain tap without dragging", async () => {
+    renderNavbar();
+    const fab = await screen.findByLabelText("Toggle menu");
+    fab.getBoundingClientRect = () =>
+      /** @type {DOMRect} */ ({
+        left: 310,
+        top: 764,
+        right: 370,
+        bottom: 824,
+        width: 60,
+        height: 60,
+        x: 310,
+        y: 764,
+        toJSON: () => ({}),
+      });
+
+    fireEvent.pointerDown(fab, { pointerId: 1, button: 0, clientX: 340, clientY: 794 });
+    fireEvent.pointerUp(document, { pointerId: 1, clientX: 340, clientY: 794 });
+    fireEvent.click(fab);
+
+    expect(fab.style.top).toBe("");
+    expect(fab.style.left).toBe("");
+    expect(await screen.findByLabelText("Close navigation menu")).toBeInTheDocument();
+  });
+
+  it("migrates legacy pixel coordinates in localStorage into corner anchoring", async () => {
+    window.localStorage.setItem(
+      "lunaHamburgerPosition",
+      JSON.stringify({ x: 20, y: 760 }),
+    );
+    renderNavbar();
+
+    const fab = await screen.findByLabelText("Toggle menu");
+    expect(fab.style.top).toBe("");
+    expect(fab.style.left).toBe("");
+    expect(fab.className).toContain("bottom-[max(1.25rem,env(safe-area-inset-bottom,0px))]");
+    expect(fab.className).toContain("left-[max(1.25rem,env(safe-area-inset-left,0px))]");
+  });
+
   it("keeps the scrim's dim through the closing commit", async () => {
     renderNavbar();
     fireEvent.click(await screen.findByLabelText("Toggle menu"));
