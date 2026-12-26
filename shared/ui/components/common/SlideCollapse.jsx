@@ -14,9 +14,16 @@ export const SLIDE_COLLAPSE_MS = M3_TIME.collapse + 40;
  * finishes. `gap` must match the parent's flex gap; the negative margin hides
  * the gap that the collapsed item would otherwise still claim.
  *
- * @param {{ show: boolean, gap?: string, axis?: "x" | "y", children?: import("react").ReactNode }} props
+ * @param {{ show: boolean, gap?: string, axis?: "x" | "y", className?: string, children?: import("react").ReactNode, [key: string]: any }} props
  */
-export default function SlideCollapse({ show, gap = "0.5rem", axis = "x", children }) {
+export default function SlideCollapse({
+  show,
+  gap = "0.5rem",
+  axis = "x",
+  className = "",
+  children,
+  ...rest
+}) {
   const [mounted, setMounted] = useState(show);
   const [open, setOpen] = useState(show);
   const firstRun = useRef(true);
@@ -49,7 +56,8 @@ export default function SlideCollapse({ show, gap = "0.5rem", axis = "x", childr
 
   return (
     <div
-      className={vertical ? "m-slide grid" : "m-slide grid shrink-0"}
+      {...rest}
+      className={[vertical ? "m-slide grid" : "m-slide grid shrink-0", className].filter(Boolean).join(" ")}
       data-open={open ? "true" : "false"}
       style={
         vertical

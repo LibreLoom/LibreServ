@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import PhotoThumb from "./PhotoThumb.jsx";
 import PhotoTimeline, { groupByDay } from "./PhotoTimeline.jsx";
@@ -150,7 +150,7 @@ describe("PhotoTimeline thumbnails", () => {
     ).toContain("m-flex-resize");
   });
 
-  it("slides the collapsed count pill and the Select day button on the x axis", () => {
+  it("slides the collapsed count pill and the Select day button on the x axis", async () => {
     const photos = [
       { name: "p1.jpg", path: "p1.jpg", drive_id: "d1", taken_at: 1_700_000_000 },
       { name: "p2.jpg", path: "p2.jpg", drive_id: "d1", taken_at: 1_700_000_000 },
@@ -165,20 +165,25 @@ describe("PhotoTimeline thumbnails", () => {
     );
     const select = container.querySelector('[data-slot="photos-day-select"]');
     expect(select?.className).toContain("m-slide");
-    expect(select?.className).toContain("grid-cols-[1fr]");
     expect(select?.getAttribute("data-open")).toBe("true");
+    expect(/** @type {HTMLElement} */ (select).style.gridTemplateColumns).toBe("1fr");
 
     fireEvent.click(screen.getByRole("button", { name: /Collapse/i }));
+    await waitFor(() => {
+      expect(container.querySelector('[data-slot="photos-day-count"]')).not.toBeNull();
+    });
     const count = container.querySelector('[data-slot="photos-day-count"]');
+    await waitFor(() => {
+      expect(count?.getAttribute("data-open")).toBe("true");
+    });
     expect(count?.className).toContain("m-slide");
-    expect(count?.className).toContain("grid-cols-[1fr]");
+    expect(/** @type {HTMLElement} */ (count).style.gridTemplateColumns).toBe("1fr");
     expect(count?.textContent).toBe("2 photos");
-    expect(count?.getAttribute("data-open")).toBe("true");
 
     fireEvent.click(screen.getByRole("button", { name: /Expand/i }));
-    expect(count?.className).toContain("grid-cols-[0fr]");
-    expect(count?.className).toContain("opacity-0");
     expect(count?.getAttribute("data-open")).toBe("false");
+    expect(/** @type {HTMLElement} */ (count).style.gridTemplateColumns).toBe("0fr");
+    expect(/** @type {HTMLElement} */ (count).style.opacity).toBe("0");
   });
 
   it("keeps Select day available while the day is collapsed", () => {
