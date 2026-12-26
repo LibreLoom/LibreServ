@@ -154,11 +154,6 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
                 // border instead of an outer ring-2 (which adds 4px visually).
                 className={allSelected ? "border-2 border-transparent hover:border-secondary hover:not-focus-visible:ring-0" : ""}
                 surface="primary"
-                // The label wrapper glides between the two cached label widths with
-                // m-flex-resize (see PhotoTimeline's sizers). Keep the generic hook
-                // off: one day button measures the live grid, and 59 pending
-                // select-mode buttons would each pin a width at mount.
-                smoothResize={false}
                 aria-pressed={allSelected}
                 onClick={() => {
                   const dayPhotos = group.items.map(({ photo }) => photo);
@@ -166,18 +161,8 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
                   else onSelectDay?.(dayPhotos);
                 }}
               >
-                <span
-                  data-slot="photos-day-select-label"
-                  className="m-flex-resize inline-flex shrink-0 min-w-0 items-center justify-center gap-2 overflow-x-clip whitespace-nowrap"
-                  style={{
-                    width: allSelected
-                      ? "var(--photos-day-selected-w, auto)"
-                      : "var(--photos-day-select-w, auto)",
-                  }}
-                >
-                  {allSelected && <Check size={14} aria-hidden="true" />}
-                  {allSelected ? "Day selected" : "Select day"}
-                </span>
+                {allSelected && <Check size={14} aria-hidden="true" />}
+                {allSelected ? "Day selected" : "Select day"}
               </Button>
             </div>
           </SlideCollapse>
@@ -428,8 +413,6 @@ function PhotoTimeline({
 }) {
   const sentinel = useRef(null);
   const root = useRef(/** @type {HTMLDivElement | null} */ (null));
-  const daySelectSizer = useRef(/** @type {HTMLSpanElement | null} */ (null));
-  const daySelectedSizer = useRef(/** @type {HTMLSpanElement | null} */ (null));
   const dragSelecting = useRef(false);
   const [collapsed, setCollapsed] = useState(/** @type {Set<string>} */ (new Set()));
 
@@ -642,42 +625,6 @@ function PhotoTimeline({
     latest.current.onToggle?.(p, { range: true });
   }, []);
 
-  // Select day <-> Day selected swaps the button's label, so its natural width
-  // changes by a few pixels. Measuring the live button at click time would
-  // force a layout of the whole photo grid, so the two label widths are
-  // watched offscreen with ResizeObserver and written as custom properties on
-  // the timeline root. The memoized days read them from CSS without
-  // re-rendering, and their label wrapper glides between the cached widths
-  // with m-flex-resize.
-  useEffect(() => {
-    const rootEl = root.current;
-    const selectEl = daySelectSizer.current;
-    const selectedEl = daySelectedSizer.current;
-    if (!rootEl || !selectEl || !selectedEl || typeof ResizeObserver !== "function") {
-      return undefined;
-    }
-    let selectWidth = 0;
-    let selectedWidth = 0;
-    const apply = () => {
-      if (selectWidth > 0) rootEl.style.setProperty("--photos-day-select-w", `${selectWidth}px`);
-      if (selectedWidth > 0) {
-        rootEl.style.setProperty("--photos-day-selected-w", `${selectedWidth}px`);
-      }
-    };
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const width = entry.contentRect?.width;
-        if (typeof width !== "number") continue;
-        if (entry.target === selectEl) selectWidth = width;
-        else if (entry.target === selectedEl) selectedWidth = width;
-      }
-      apply();
-    });
-    observer.observe(selectEl);
-    observer.observe(selectedEl);
-    return () => observer.disconnect();
-  }, []);
-
   const gridClass = COL_CLASS[columns] || COL_CLASS[6];
 
   // A day grid off screen skips layout and stands in at an estimated height
@@ -710,24 +657,6 @@ function PhotoTimeline({
 
   return (
     <div ref={root} className={`relative space-y-6 ${COL_VARS[columns] || COL_VARS[6]}`} data-slot="photo-timeline">
-      {/* Invisible sizers carry the day button's exact label typography so
-          ResizeObserver can cache both natural widths without a forced layout
-          on click (the PhotosToolbar Select label does the same). */}
-      <div aria-hidden="true" className="pointer-events-none invisible absolute left-0 top-0 flex">
-        <span
-          ref={daySelectSizer}
-          className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-xs font-medium"
-        >
-          Select day
-        </span>
-        <span
-          ref={daySelectedSizer}
-          className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-xs font-medium"
-        >
-          <Check size={14} aria-hidden="true" />
-          Day selected
-        </span>
-      </div>
       {shownGroups.map((group) => (
         <DaySection
           key={group.key}
