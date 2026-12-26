@@ -11,6 +11,8 @@ import { photoSelectionKey } from "../../hooks/useMultiSelect.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useSpringExpand } from "@libreloom/ui/hooks/useSpringExpand.js";
 import SlideCollapse from "@libreloom/ui/components/common/SlideCollapse.jsx";
+import { M3_TIME, PRESENCE_SLACK_MS } from "@libreloom/ui/motion/index.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 
 /** @typedef {import("./PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
@@ -61,6 +63,65 @@ const COL_SIZES = {
   5: "(min-width: 768px) 20vw, (min-width: 640px) 25vw, 34vw",
   6: "(min-width: 1024px) 17vw, (min-width: 768px) 20vw, (min-width: 640px) 25vw, 34vw",
 };
+
+function daySelectContent(selected) {
+  return (
+    <>
+      {selected && <Check size={14} aria-hidden="true" />}
+      {selected ? "Day selected" : "Select day"}
+    </>
+  );
+}
+
+/**
+ * Crossfades "Select day" <-> "Day selected" on the same m-fade curve Button
+ * and the thumbnails use on this page. The active label stays in flow so
+ * Button's smoothResize still springs the button's own width from frame one;
+ * the outgoing label sits centered on top and fades out before unmounting.
+ */
+function DaySelectLabel({ allSelected }) {
+  const [fade, setFade] = useState(() => ({ current: allSelected, previous: null, open: true }));
+  if (fade.current !== allSelected) {
+    setFade({
+      current: allSelected,
+      previous: motionIsInstant() ? null : fade.current,
+      open: motionIsInstant(),
+    });
+  }
+
+  useEffect(() => {
+    if (fade.open) return undefined;
+    const frame = requestAnimationFrame(() => {
+      setFade((prev) => (prev.open ? prev : { ...prev, open: true }));
+    });
+    const timer = setTimeout(() => {
+      setFade((prev) => (prev.previous === null ? prev : { ...prev, previous: null }));
+    }, M3_TIME.feedback + PRESENCE_SLACK_MS);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  }, [fade.current, fade.open]);
+
+  return (
+    <span className="relative inline-flex items-center justify-center" data-slot="photos-day-select-label">
+      {fade.previous !== null && (
+        <span
+          aria-hidden="true"
+          data-leaving="true"
+          className={`pointer-events-none absolute inset-0 m-fade flex items-center justify-center gap-2 whitespace-nowrap ${fade.open ? "opacity-0" : "opacity-100"}`}
+        >
+          {daySelectContent(fade.previous)}
+        </span>
+      )}
+      <span
+        className={`m-fade inline-flex items-center justify-center gap-2 whitespace-nowrap ${fade.open ? "opacity-100" : "opacity-0"}`}
+      >
+        {daySelectContent(fade.current)}
+      </span>
+    </span>
+  );
+}
 
 /**
  * One day: sticky header plus its photo grid. Memoized with a custom check so
@@ -161,8 +222,7 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
                   else onSelectDay?.(dayPhotos);
                 }}
               >
-                {allSelected && <Check size={14} aria-hidden="true" />}
-                {allSelected ? "Day selected" : "Select day"}
+                <DaySelectLabel allSelected={allSelected} />
               </Button>
             </div>
           </SlideCollapse>

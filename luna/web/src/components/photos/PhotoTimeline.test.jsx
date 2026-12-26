@@ -183,6 +183,44 @@ describe("PhotoTimeline thumbnails", () => {
     expect(/** @type {HTMLElement} */ (count).style.opacity).toBe("0");
   });
 
+  it("crossfades the Select day label out and Day selected in on m-fade", async () => {
+    const photos = [
+      { name: "p1.jpg", path: "p1.jpg", drive_id: "d1", taken_at: 1_700_000_000 },
+    ];
+    const { container, rerender } = render(
+      <PhotoTimeline
+        photos={photos}
+        selectMode
+        onSelectDay={vi.fn()}
+        selectedKeys={new Set()}
+      />,
+    );
+
+    rerender(
+      <PhotoTimeline
+        photos={photos}
+        selectMode
+        onSelectDay={vi.fn()}
+        selectedKeys={new Set([photoSelectionKey(photos[0])])}
+      />,
+    );
+
+    const button = screen.getByRole("button", { name: /Day selected/i });
+    const leaving = container.querySelector('[data-leaving="true"]');
+    expect(leaving?.textContent).toBe("Select day");
+    expect(leaving?.getAttribute("aria-hidden")).toBe("true");
+    expect(leaving?.className).toContain("m-fade");
+    expect(leaving?.className).toContain("opacity-100");
+    const current = button.querySelector('[data-slot="photos-day-select-label"] > span:last-child');
+    expect(current?.className).toContain("m-fade");
+    expect(current?.className).toContain("opacity-0");
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-leaving="true"]')).toBeNull();
+    });
+    expect(button.textContent).toBe("Day selected");
+  });
+
   it("keeps Select day available while the day is collapsed", () => {
     const onSelectDay = vi.fn();
     const photos = [
