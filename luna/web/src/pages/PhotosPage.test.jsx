@@ -1709,7 +1709,7 @@ describe("PhotosPage", () => {
     });
   });
 
-  it("opens New album seeded with the photo when Add to album has no albums", async () => {
+  it("hides Add to album with no albums and opens New album seeded with the selection", async () => {
     const fetchMock = vi.fn(async (url, init = {}) => {
       const u = String(url);
       const method = (init.method || "GET").toUpperCase();
@@ -1774,12 +1774,13 @@ describe("PhotosPage", () => {
 
     renderPhotos();
     fireEvent.click(await screen.findByLabelText("one.jpg"));
-    fireEvent.click(await screen.findByRole("button", { name: /Add to album/i }));
 
-    expect(await screen.findByText(/No albums yet\. Create one to add this photo\./i)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /^Apply$/i })).not.toBeInTheDocument();
+    const newAlbumBtn = await screen.findByRole("button", { name: /^New album$/i });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /Add to album/i })).not.toBeInTheDocument();
+    });
+    fireEvent.click(newAlbumBtn);
 
-    fireEvent.click(screen.getByRole("button", { name: /^New album$/i }));
     const heading = await screen.findByRole("heading", { name: "New album" });
     expect(heading.closest(".fixed")?.className).toContain("z-[90]");
     expect(screen.getByText(/Adds 1 selected photo/i)).toBeInTheDocument();

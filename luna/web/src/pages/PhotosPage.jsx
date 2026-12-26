@@ -983,6 +983,9 @@ export default function PhotosPage() {
   }, [activeSegment]);
 
   const { selectMode, exit: exitPhotoSelection } = selection;
+  useEffect(() => {
+    if (selectMode) queryClient.prefetchQuery(albumsQuery);
+  }, [selectMode, queryClient]);
   // Mirror the mode for the thumb cells, which read it in their handlers
   // instead of taking it as a prop (a prop made all 60 re-render on entry).
   useEffect(() => {
@@ -2449,7 +2452,11 @@ export default function PhotosPage() {
           if (items.every((photo) => photo.favorited)) bulkUnfavorite.mutate(items);
           else bulkFavorite.mutate(items);
         }}
-        onAddToAlbum={() => setAlbumPick(selection.getSelectedItems())}
+        onAddToAlbum={
+          albumList.length > 0
+            ? () => setAlbumPick(selection.getSelectedItems())
+            : undefined
+        }
         onNewAlbum={() => {
           setShareAfterCreate(false);
           setNewAlbumSeed(selection.getSelectedItems());
