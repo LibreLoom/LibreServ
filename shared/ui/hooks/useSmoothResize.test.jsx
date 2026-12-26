@@ -40,7 +40,7 @@ function TestButton({ label }) {
 const flushProbes = () => act(async () => {});
 
 describe("useSmoothResize", () => {
-  it("assigns a pixel width to a content-sized element", async () => {
+  it("does not pin width on mount; pins it when the content changes", async () => {
     // jsdom has no layout engine (offsetWidth is always 0), which the hook
     // treats as "element hidden" and skips pinning. Mock a real size.
     const desc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
@@ -51,10 +51,12 @@ describe("useSmoothResize", () => {
       },
     });
     try {
-      const { container } = render(<TestButton label="User" />);
+      const { container, rerender } = render(<TestButton label="User" />);
       await flushProbes();
       const btn = container.querySelector("button");
-      expect(btn.style.width).toMatch(/^\d+px$/);
+      expect(btn.style.width).toBe("");
+      rerender(<TestButton label="User name" />);
+      expect(btn.style.width).toBe("60px");
     } finally {
       if (desc) Object.defineProperty(HTMLElement.prototype, "offsetWidth", desc);
     }
@@ -75,9 +77,11 @@ describe("useSmoothResize", () => {
       },
     });
     try {
-      const { container } = render(<TestButton label="Go Back" />);
+      const { container, rerender } = render(<TestButton label="Go Back" />);
       await flushProbes();
       const btn = container.querySelector("button");
+      expect(btn.style.width).toBe("");
+      rerender(<TestButton label="Go Back home" />);
       expect(btn.style.width).toBe("");
     } finally {
       if (desc) Object.defineProperty(HTMLElement.prototype, "offsetWidth", desc);
@@ -162,7 +166,7 @@ describe("useSmoothResize", () => {
       const { container, rerender } = render(<TestButton label="User" />);
       await flushProbes();
       const btn = container.querySelector("button");
-      expect(btn.style.width).toBe("28px");
+      expect(btn.style.width).toBe("");
       expect(animate).not.toHaveBeenCalled();
 
       rerender(<TestButton label="User name" />);
@@ -239,11 +243,11 @@ describe("useSmoothResize", () => {
     }
   });
 
-  it("measures every button of a page switch together, not one by one", async () => {
-    // Each first measurement reads, writes max-content, reads, then writes
-    // back. Done one by one, every read after a write forces a layout. All
-    // first measurements of a commit read first, then write, so reads and
-    // writes no longer alternate per button.
+  it("captures every mounting button together without pinning or reflowing it", async () => {
+    // Each first capture only reads the rendered width: one batched pass, no
+    // max-content swap, no width write. Done one by one, every read would
+    // force its own layout; this keeps a page that mounts many buttons to one
+    // read pass and no pinned widths until content actually changes.
     const log = [];
     const desc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
     Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
@@ -263,7 +267,7 @@ describe("useSmoothResize", () => {
       );
       expect(log).toEqual([]);
       await flushProbes();
-      expect(log).toEqual(["read", "read", "read", "measure", "measure", "measure"]);
+      expect(log).toEqual(["read", "read", "read"]);
     } finally {
       if (desc) Object.defineProperty(HTMLElement.prototype, "offsetWidth", desc);
     }

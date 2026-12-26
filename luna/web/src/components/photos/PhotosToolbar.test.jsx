@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import PhotosToolbar from "./PhotosToolbar.jsx";
@@ -175,71 +175,25 @@ describe("PhotosToolbar", () => {
     expect(wrapper).toHaveAttribute("aria-hidden", "true");
   });
 
-  it("glides the Select button between both label widths without a live measurement", () => {
-    /** @type {ResizeObserverCallback|null} */
-    let resizeCallback = null;
-    /** @type {Element[]} */
-    const observed = [];
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        /** @param {ResizeObserverCallback} callback */
-        constructor(callback) {
-          resizeCallback = callback;
-        }
-        /** @param {Element} element */
-        observe(element) {
-          observed.push(element);
-        }
-        unobserve() {}
-        disconnect() {}
-      }
-    );
-    try {
-      const props = {
-        segments: SEGMENTS,
-        segment: "library",
-        onSegmentChange: vi.fn(),
-        query: "",
-        onQueryChange: vi.fn(),
-        selectMode: false,
-        onSelectModeChange: vi.fn(),
-      };
-      const { container, rerender } = render(<PhotosToolbar {...props} />);
+  it("keeps the Select button mounted across label swaps without sizers", () => {
+    const props = {
+      segments: SEGMENTS,
+      segment: "library",
+      onSegmentChange: vi.fn(),
+      query: "",
+      onQueryChange: vi.fn(),
+      selectMode: false,
+      onSelectModeChange: vi.fn(),
+    };
+    const { container, rerender } = render(<PhotosToolbar {...props} />);
+    expect(container.querySelectorAll('[data-slot="photos-select-sizer"]')).toHaveLength(0);
 
-      const sizers = observed.filter(
-        (el) => el.getAttribute("data-slot") === "photos-select-sizer"
-      );
-      expect(sizers).toHaveLength(2);
-      const selectSizer = sizers.find((el) => el.textContent === "Select");
-      const cancelSizer = sizers.find((el) => el.textContent === "Cancel");
-      expect(selectSizer).toBeTruthy();
-      expect(cancelSizer).toBeTruthy();
+    const selectButton = screen.getByRole("button", { name: "Select" });
+    fireEvent.click(selectButton);
+    expect(props.onSelectModeChange).toHaveBeenCalledWith(true);
 
-      const label = container.querySelector('[data-slot="photos-select-label"]');
-      expect(label).toHaveClass("m-flex-resize");
-
-      act(() => {
-        resizeCallback?.(
-          /** @type {ResizeObserverEntry[]} */ ([
-            { target: selectSizer, contentRect: { width: 39 } },
-            { target: cancelSizer, contentRect: { width: 44.5 } },
-          ]),
-          /** @type {ResizeObserver} */ ({})
-        );
-      });
-      expect(label).toHaveStyle({ width: "39px" });
-
-      const selectButton = screen.getByRole("button", { name: "Select" });
-      fireEvent.click(selectButton);
-      expect(props.onSelectModeChange).toHaveBeenCalledWith(true);
-
-      rerender(<PhotosToolbar {...props} selectMode={true} />);
-      expect(screen.getByRole("button", { name: "Cancel" })).toBe(selectButton);
-      expect(label).toHaveStyle({ width: "44.5px" });
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    rerender(<PhotosToolbar {...props} selectMode={true} />);
+    expect(screen.getByRole("button", { name: "Cancel" })).toBe(selectButton);
   });
 
   it("closes the More menu when Escape key is pressed", async () => {

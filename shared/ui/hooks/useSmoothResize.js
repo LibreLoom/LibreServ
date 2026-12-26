@@ -7,23 +7,21 @@ import {
   startSpringAnimation,
 } from "../motion/index.js";
 
-// A page that mounts hundreds of buttons at once (a long form, a big table of
-// actions) used to measure each one on its own: write, read, write — and every
-// read forces a layout of the whole page, so the cost grew with the square of
-// the count (a 300-question form spent tens of seconds in layout). First
-// measurements are queued and done together in four passes, which costs two
-// layouts however many buttons mount. Even a page switch mounts a handful,
-// and measuring those one by one cost two layouts each (W3, W16). A first
-// measurement only pins the width the element already has, so deferring it by
-// a microtask (still before the frame paints) is invisible.
-let deferredProbes = /** @type {Array<{ read: () => void, hide: () => void, measure: () => void, apply: () => void }>} */ ([]);
+// A first capture only reads the rendered size the element already has: it
+// needs no max-content probe and pins no width. A page that mounts hundreds
+// of buttons at once (a long form, a big table of actions, the photo
+// timeline's day headers in select mode) would otherwise force two layouts
+// and a style/width write on every button just to show it. The natural size
+// is measured later, on the first content change that actually resizes the
+// element. First captures are queued and done together in two passes (reads,
+// then stores), which costs one layout however many buttons mount. A capture
+// runs in a microtask, still before the frame paints, so it is invisible.
+let deferredProbes = /** @type {Array<{ read: () => void, apply: () => void }>} */ ([]);
 
 function flushDeferredProbes() {
   const batch = deferredProbes;
   deferredProbes = [];
   batch.forEach((p) => p.read());
-  batch.forEach((p) => p.hide());
-  batch.forEach((p) => p.measure());
   batch.forEach((p) => p.apply());
 }
 
@@ -127,48 +125,31 @@ export function useSmoothResize(ref, options = {}) {
 
     if (!init.current) {
       let renderedW = 0;
-      let savedW0 = "";
-      let savedH0 = "";
-      let nextW0 = 0;
-      let nextH0 = 0;
+      let renderedH = 0;
       deferFirstProbe({
         read: () => {
           renderedW = el.offsetWidth;
-          savedW0 = el.style.width;
-          savedH0 = el.style.height;
-        },
-        hide: () => {
-          el.style.width = "max-content";
-          el.style.height = "auto";
-        },
-        measure: () => {
-          nextW0 = el.offsetWidth;
-          nextH0 = el.offsetHeight;
+          if (animateY) renderedH = el.offsetHeight;
         },
         apply: () => {
-          el.style.width = savedW0;
-          el.style.height = savedH0;
-          if (nextW0 === 0 && nextH0 === 0) {
+          const hidden =
+            (animateX ? renderedW === 0 : true) &&
+            (animateY ? renderedH === 0 : true);
+          if (hidden) {
             // Hidden: retry on a later render, like the inline path.
             init.current = false;
             lastContentSig.current = null;
             return;
           }
-          // A fresh element has no inline width yet, so a rendered width wider
-          // than its natural max-content width means the layout stretches it
-          // (grid cells, flex-grow): leave width to the layout, don't animate x.
-          layoutControlled.current = animateX && renderedW !== nextW0;
-          prevW.current = nextW0;
-          prevH.current = nextH0;
-          if (animateX && !layoutControlled.current) el.style.width = `${nextW0}px`;
-          if (animateY) el.style.height = `${nextH0}px`;
+          prevW.current = renderedW;
+          prevH.current = renderedH;
         },
       });
       init.current = true;
       return;
     }
-    // Content changed again before the queued first measurement ran: that
-    // measurement reads the element as it is then, so there is nothing to add.
+    // Content changed again before the queued first capture ran: that
+    // capture reads the element as it is then, so there is nothing to add.
     if (prevW.current == null) return;
 
     // Capture the current spring state before cancelling it for the probe, so
@@ -181,26 +162,43 @@ export function useSmoothResize(ref, options = {}) {
     const lastH = prevH.current;
     const savedW = el.style.width;
     const savedH = el.style.height;
+    // No width has been pinned yet on the first content change. Read the
+    // rendered width before probing so a grid/flex-stretched element (wider
+    // than its natural content) is left to the layout, not collapsed to a px
+    // width. After an animated change the inline width is our own pin.
+    const firstXProbe = animateX && !layoutControlled.current && savedW === "";
+    const renderedBefore = firstXProbe ? el.offsetWidth : 0;
 
-    // Measure natural dimensions
-    el.style.width = "max-content";
-    el.style.height = "auto";
-    const nextW = el.offsetWidth;
-    const nextH = el.offsetHeight;
+    // Measure natural dimensions.
+    if (animateX && !layoutControlled.current) el.style.width = "max-content";
+    if (animateY) el.style.height = "auto";
+    const nextW = animateX ? el.offsetWidth : lastW;
+    const nextH = animateY ? el.offsetHeight : lastH;
     el.style.width = savedW;
     el.style.height = savedH;
+
+    if (
+      firstXProbe &&
+      renderedBefore > nextW + 0.5
+    ) {
+      layoutControlled.current = true;
+    }
 
     // Element is hidden (e.g. `hidden sm:inline-flex` mounted at the wrong
     // breakpoint): there is no natural width to capture, and pinning 0px
     // would collapse it permanently when it later becomes visible.
-    if (nextW === 0 && nextH === 0) return;
+    const hidden =
+      (animateX ? nextW === 0 : true) &&
+      (animateY ? nextH === 0 : true);
+    if (hidden) return;
 
-    const wChanged = animateX && !layoutControlled.current && lastW !== nextW;
+    const animateWidth = animateX && !layoutControlled.current;
+    const wChanged = animateWidth && lastW !== nextW;
     const hChanged = animateY && lastH !== nextH;
 
     /** @type {Record<string, { from: number, to: number, velocity: number }>} */
     const tracks = {};
-    if (animateX && !layoutControlled.current) {
+    if (animateWidth) {
       const state = snapshot?.width;
       const from = state ? state.value : lastW;
       const velocity = state ? state.velocity : 0;
@@ -224,9 +222,9 @@ export function useSmoothResize(ref, options = {}) {
     // Pin the final size on the element immediately. The spring animation is
     // purely visual while it runs, so a cancelled or unsupported one still
     // leaves the element at its target size.
-    if (animateX && !layoutControlled.current) el.style.width = `${nextW}px`;
+    if (animateWidth) el.style.width = `${nextW}px`;
     if (animateY) el.style.height = `${nextH}px`;
-    prevW.current = nextW;
+    prevW.current = animateWidth ? nextW : renderedBefore || lastW;
     prevH.current = nextH;
 
     if (Object.keys(tracks).length > 0) startResize(tracks);
