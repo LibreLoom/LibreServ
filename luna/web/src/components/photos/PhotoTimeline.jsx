@@ -10,6 +10,8 @@ import { whenNearIdle } from "./nearViewport.js";
 import { photoSelectionKey } from "../../hooks/useMultiSelect.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useSpringExpand } from "@libreloom/ui/hooks/useSpringExpand.js";
+import { usePresence } from "@libreloom/ui/motion/usePresence.js";
+import { M3_TIME } from "@libreloom/ui/motion/index.js";
 
 /** @typedef {import("./PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
@@ -93,6 +95,10 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
   // Days can number in the hundreds and their grids settle off screen, so skip
   // the per-day content observer: only a toggle needs measurement.
   const { outerRef, innerRef } = useSpringExpand(!isCollapsed, { trackContent: false });
+  // Keep the day count pill mounted while it folds back out of the header,
+  // and the day-select button while it folds out when select mode ends.
+  const { present: countPresent } = usePresence(isCollapsed, { exit: M3_TIME.page });
+  const { present: selectPresent } = usePresence(showDaySelect, { exit: M3_TIME.page });
   return (
     <section
       aria-labelledby={`day-${group.key}`}
@@ -133,46 +139,79 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
             {group.label}
           </h2>
         )}
-        {isCollapsed && (
-          <Pill className="m-late shrink-0 font-mono">
-            {group.items.length} {group.items.length === 1 ? "photo" : "photos"}
-          </Pill>
-        )}
-        {showDaySelect && (
-          <Button
-            type="button"
-            size="sm"
-            variant={allSelected ? "secondary" : "outline"}
-            // outline has border-2, secondary doesn't — keep the 2px border
-            // box in both states and draw secondary's hover outline on that
-            // border instead of an outer ring-2 (which adds 4px visually).
-            className={`m-late ${allSelected ? "border-2 border-transparent hover:border-secondary hover:not-focus-visible:ring-0" : ""}`}
-            surface="primary"
-            // The label wrapper glides between the two cached label widths with
-            // m-flex-resize (see PhotoTimeline's sizers). Keep the generic hook
-            // off: one day button measures the live grid, and 59 pending
-            // select-mode buttons would each pin a width at mount.
-            smoothResize={false}
-            aria-pressed={allSelected}
-            onClick={() => {
-              const dayPhotos = group.items.map(({ photo }) => photo);
-              if (allSelected) onDeselectDay?.(dayPhotos);
-              else onSelectDay?.(dayPhotos);
-            }}
+        {/* The wrappers stay mounted so their 0fr -> 1fr track transitions
+            play when the pill/button arrives; the inner content is kept one
+            exit longer by usePresence so it folds away instead of snapping. */}
+        <div
+          data-slot="photos-day-count"
+          data-open={isCollapsed ? "true" : "false"}
+          aria-hidden={!isCollapsed}
+          inert={!isCollapsed}
+          className={`m-slide grid shrink-0 min-w-0 ${
+            isCollapsed
+              ? "grid-cols-[1fr] opacity-100"
+              : "grid-cols-[0fr] opacity-0 pointer-events-none"
+          }`}
+        >
+          <div className="min-w-0 overflow-x-clip">
+            {(isCollapsed || countPresent) && (
+              <Pill className="shrink-0 whitespace-nowrap font-mono">
+                {group.items.length} {group.items.length === 1 ? "photo" : "photos"}
+              </Pill>
+            )}
+          </div>
+        </div>
+        {hasSelectDay && (
+          <div
+            data-slot="photos-day-select"
+            data-open={showDaySelect ? "true" : "false"}
+            aria-hidden={!showDaySelect}
+            inert={!showDaySelect}
+            className={`m-slide grid shrink-0 min-w-0 ${
+              showDaySelect
+                ? "grid-cols-[1fr] opacity-100"
+                : "grid-cols-[0fr] opacity-0 pointer-events-none"
+            }`}
           >
-            <span
-              data-slot="photos-day-select-label"
-              className="m-flex-resize inline-flex shrink-0 min-w-0 items-center justify-center gap-2 overflow-x-clip whitespace-nowrap"
-              style={{
-                width: allSelected
-                  ? "var(--photos-day-selected-w, auto)"
-                  : "var(--photos-day-select-w, auto)",
-              }}
-            >
-              {allSelected && <Check size={14} aria-hidden="true" />}
-              {allSelected ? "Day selected" : "Select day"}
-            </span>
-          </Button>
+            <div className="min-w-0 overflow-x-clip px-1">
+              {(showDaySelect || selectPresent) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={allSelected ? "secondary" : "outline"}
+                  // outline has border-2, secondary doesn't — keep the 2px border
+                  // box in both states and draw secondary's hover outline on that
+                  // border instead of an outer ring-2 (which adds 4px visually).
+                  className={allSelected ? "border-2 border-transparent hover:border-secondary hover:not-focus-visible:ring-0" : ""}
+                  surface="primary"
+                  // The label wrapper glides between the two cached label widths with
+                  // m-flex-resize (see PhotoTimeline's sizers). Keep the generic hook
+                  // off: one day button measures the live grid, and 59 pending
+                  // select-mode buttons would each pin a width at mount.
+                  smoothResize={false}
+                  aria-pressed={allSelected}
+                  onClick={() => {
+                    const dayPhotos = group.items.map(({ photo }) => photo);
+                    if (allSelected) onDeselectDay?.(dayPhotos);
+                    else onSelectDay?.(dayPhotos);
+                  }}
+                >
+                  <span
+                    data-slot="photos-day-select-label"
+                    className="m-flex-resize inline-flex shrink-0 min-w-0 items-center justify-center gap-2 overflow-x-clip whitespace-nowrap"
+                    style={{
+                      width: allSelected
+                        ? "var(--photos-day-selected-w, auto)"
+                        : "var(--photos-day-select-w, auto)",
+                    }}
+                  >
+                    {allSelected && <Check size={14} aria-hidden="true" />}
+                    {allSelected ? "Day selected" : "Select day"}
+                  </span>
+                </Button>
+              )}
+            </div>
+          </div>
         )}
       </div>
       <div

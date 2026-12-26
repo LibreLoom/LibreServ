@@ -150,6 +150,37 @@ describe("PhotoTimeline thumbnails", () => {
     ).toContain("m-flex-resize");
   });
 
+  it("slides the collapsed count pill and the Select day button on the x axis", () => {
+    const photos = [
+      { name: "p1.jpg", path: "p1.jpg", drive_id: "d1", taken_at: 1_700_000_000 },
+      { name: "p2.jpg", path: "p2.jpg", drive_id: "d1", taken_at: 1_700_000_000 },
+    ];
+    const { container } = render(
+      <PhotoTimeline
+        photos={photos}
+        selectMode
+        onSelectDay={vi.fn()}
+        selectedKeys={new Set()}
+      />,
+    );
+    const select = container.querySelector('[data-slot="photos-day-select"]');
+    expect(select?.className).toContain("m-slide");
+    expect(select?.className).toContain("grid-cols-[1fr]");
+    expect(select?.getAttribute("data-open")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: /Collapse/i }));
+    const count = container.querySelector('[data-slot="photos-day-count"]');
+    expect(count?.className).toContain("m-slide");
+    expect(count?.className).toContain("grid-cols-[1fr]");
+    expect(count?.textContent).toBe("2 photos");
+    expect(count?.getAttribute("data-open")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: /Expand/i }));
+    expect(count?.className).toContain("grid-cols-[0fr]");
+    expect(count?.className).toContain("opacity-0");
+    expect(count?.getAttribute("data-open")).toBe("false");
+  });
+
   it("keeps Select day available while the day is collapsed", () => {
     const onSelectDay = vi.fn();
     const photos = [
