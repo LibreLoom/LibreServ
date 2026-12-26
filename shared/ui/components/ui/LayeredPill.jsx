@@ -81,11 +81,15 @@ export default function LayeredPill({
     mono && "font-mono",
   );
   const hasAction = actionLabel != null && actionLabel !== "";
+  const chipSurface = onPage ? "surface-primary" : "surface-secondary";
   const pill = (
     <div
       className={cn(
-        "inline-flex max-w-full items-center rounded-pill text-xs p-1",
-        onPage ? "surface-secondary" : "surface-primary",
+        "inline-flex max-w-full items-center rounded-pill text-xs",
+        // A single border keeps both curves concentric at fractional zoom.
+        hasAction
+          ? ["p-1", onPage ? "surface-secondary" : "surface-primary"]
+          : ["border-4 border-current", chipSurface],
         noWrap ? "flex-nowrap" : "flex-wrap",
         className,
       )}
@@ -93,7 +97,7 @@ export default function LayeredPill({
       <span
         className={cn(
           "flex items-center gap-1.5 whitespace-nowrap rounded-pill py-1 px-3",
-          onPage ? "surface-primary" : "surface-secondary",
+          chipSurface,
           noWrap && "min-w-0",
           mono && "font-mono",
         )}
