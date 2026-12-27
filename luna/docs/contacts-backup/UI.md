@@ -119,8 +119,10 @@ Left alone                                  3
 A card with a sentence and one text link, for a state the person can fix elsewhere.
 
 ```text
-Background use is off, so backups
-stop when Luna is closed.
+Background use is off, so Luna
+pauses backups when you leave
+this app. Allow background use to
+let them continue.
 Open Settings
 ```
 
@@ -151,7 +153,7 @@ The page mirrors Contacts:
 - The hero holds a photo and video count, the live state ("Up to date.", "Copying to Luna...", "Backup is off.", "Last backup failed.", "No photos or videos on this phone.") and one detail line (last backup, "Nothing to back up.", or the error). Running shows the same indeterminate bar as Contacts.
 - A missing-permission card owns the only action while Android hides the library.
 - The verbs are "back up": `Back up automatically`, `Back up now`. `Back up now` is hidden when the phone has no photos or videos.
-- The `Background upload` row leaves the controls card. When background use is off, a notice card appears: "Background use is off, so backups stop when Luna is closed." with `Open Settings`. The grant lives in Settings -> This phone, once for both features.
+- The `Background upload` row leaves the controls card. When background use is off, a notice card appears: "Background use is off, so Luna pauses backups when you leave this app. Allow background use to let them continue." with `Open Settings`. The grant lives in Settings -> This phone, once for both features.
 - The controls card holds the auto switch and a saved-destination line, "Saved to <chosen folder>".
 - The photo-access card is unchanged, and appears when only some photos and videos are allowed.
 
@@ -245,9 +247,12 @@ If the destination is set and the folder has no copy, the restore card says "No 
 [ Luna needs access to your contacts. ]
 
 +--------------------------------------+
-| Luna can't see your contacts.        |  card
-| Allow access so Luna can copy them.  |
-| [       Allow access       ]         |  filled
+| Luna can't read your contacts.       |  card
+| This phone is blocking Luna from     |
+| reading them. Tap Allow contacts,    |
+| then Allow on this phone's prompt    |
+| so Luna can save a copy on your Luna.|
+| [       Allow contacts       ]       |  filled
 +--------------------------------------+
 ```
 
@@ -289,7 +294,7 @@ This phone
 - The section header is a row: monospace 18sp title, status chip right.
 - 32dp between sections, 8dp between a header and its card.
 - The Contacts folder row stacks the path and the `Private` chip or the `Shared` chip below it. A long path ellipsizes, never pushes the chip off-screen.
-- The `This phone` rows show `Allowed` or `Not allowed` plus an outlined `Allow` button when missing. The action is here once, not on both backup pages.
+- The `This phone` rows show `Allowed` or `Not allowed` plus an outlined `Allow background use` or `Allow notifications` button when missing. The action is here once, not on both backup pages.
 - Sign out stays in the drawer.
 
 The settings page is the only place the two features are compared side by side, which is why the identical section shape matters. A person should be able to change the contacts folder by pattern, without reading.
@@ -318,21 +323,28 @@ Sign out                              link
 **Media permissions step**
 
 ```text
-Allow on this phone                  20sp mono
+Allow photo access                   20sp mono
+Luna needs these to copy your
+photos and videos to your Luna.
+After you tap the button, this
+phone will ask for your permission.
 
 +--------------------------------------+
 | Photos and videos        [Required]  |
-| Luna copies them to the folder       |
-| you chose.                           |
+| Lets Luna read your photos and       |
+| videos so it can copy them to your   |
+| Luna.                                |
 | ------------------------------------ |
-| Photo locations          [Optional]  |
-| Keeps where each photo was taken.    |
+| Where each photo was     [Optional]  |
+| taken                                |
+| Keeps the place each photo was       |
+| taken in the copy on Luna.           |
 +--------------------------------------+
-[           Allow access           ]  filled
+[     Allow photos and videos     ]    filled
           Skip media for now           link
 ```
 
-Only media's own permissions. Notifications and background use move to the shared step.
+Only media's own permissions. Notifications and background use move to the shared step. When only photo locations are missing, the button reads `Allow photo locations`.
 
 **Contacts fork**
 
@@ -386,16 +398,18 @@ The found-copy search runs when the contacts step opens. The step shows a single
 
 ```text
 This phone                           20sp mono
-Luna needs these to keep backups
-running.
+These phone settings let Luna
+finish backups and tell you when
+one stops. Both are optional.
 
 +--------------------------------------+
-| Notifications          [ Allow ]     |
-| Tells you when a backup stops.       |
+| Notifications    [Allow notifications]|
+| Sends a notice when a backup stops   |
+| so you can fix it.                   |
 | ------------------------------------ |
-| Background use         [ Allow ]     |
-| Lets backups run when Luna is        |
-| closed.                              |
+| Background use  [Allow background use]|
+| Lets Luna keep copying when you      |
+| leave this app.                      |
 +--------------------------------------+
 [            Continue            ]     filled
               Not now                  link
@@ -695,9 +709,9 @@ Check contrast for: ink on page, page on ink, a 12sp chip on both surfaces, a 13
 | `contacts_restore` | Restore contacts |
 | `contacts_saved_to` | Saved to %1$s - %2$s |
 | `contacts_shared` | Shared |
-| `contacts_permission_title` | Luna can't see your contacts. |
-| `contacts_permission_body` | Allow access so Luna can copy them. |
-| `contacts_permission_allow` | Allow access |
+| `contacts_permission_title` | Luna can't read your contacts. |
+| `contacts_permission_body` | This phone is blocking Luna from reading them. Tap Allow contacts, then Allow on this phone's prompt so Luna can save a copy on your Luna. |
+| `contacts_permission_allow` | Allow contacts |
 | `settings_status_on` | On |
 | `settings_status_off` | Off |
 | `settings_status_unset` | Not set up |
@@ -711,10 +725,10 @@ Check contrast for: ink on page, page on ink, a 12sp chip on both surfaces, a 13
 | `setup_not_now` | Not now |
 | `setup_backup_this_phone` | Back up this phone instead |
 | `setup_backup_this_phone_body` | Keep a copy of this phone's contacts on Luna. |
-| `setup_this_phone_body` | Luna needs these to keep backups running. |
+| `setup_this_phone_body` | These phone settings let Luna finish backups and tell you when one stops. Both are optional. |
 | `setup_shared_folder_warning` | Anyone with access to this folder can see your contacts. |
 | `setup_choose_another` | Choose another |
-| `notice_background_off` | Background use is off, so backups stop when Luna is closed. |
+| `notice_background_off` | Background use is off, so Luna pauses backups when you leave this app. Allow background use to let them continue. |
 | `notice_open_settings` | Open Settings |
 | `restore_choose_copy` | Choose a copy |
 | `restore_found_copies` | Luna found these copies. |
