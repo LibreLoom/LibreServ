@@ -373,6 +373,41 @@ describe("PhotosPage", () => {
     expect(screen.getByRole("radiogroup")).toBeInTheDocument();
   });
 
+  it("names the drive in a scan warning when it is still plugged in", async () => {
+    stubPhotosFetch({
+      drives: [{ id: "a", label: "Family", state: "as_is" }],
+      status: {
+        ...STATUS_OK,
+        last_error: 'Luna couldn\'t finish reading "Family". Open the drive\'s actions in Files and select Rescan, or unplug the drive and plug it in again.',
+      },
+    });
+    renderPhotos();
+    expect(await screen.findByText(/Open the drive's actions in Files and select Rescan\./)).toBeInTheDocument();
+    expect(screen.getByText("Family", { selector: '[data-slot="inline-pill"]' })).toBeInTheDocument();
+    expect(screen.queryByText(/unplug the drive and plug it in again/)).not.toBeInTheDocument();
+  });
+
+  it("does not mark indexing or an unplugged drive's scan error as a problem", async () => {
+    const scanError = 'Luna couldn\'t finish reading "Family". Open the drive\'s actions in Files and select Rescan.';
+    stubPhotosFetch({
+      drives: [{ id: "a", label: "Family", state: "as_is" }],
+      status: { ...STATUS_OK, busy: true, scanning: true, last_error: scanError },
+    });
+    renderPhotos();
+    await screen.findByLabelText("one.jpg");
+    expect(screen.queryByText(/couldn't finish reading/)).not.toBeInTheDocument();
+  });
+
+  it("ignores a scan error for an unplugged drive", async () => {
+    stubPhotosFetch({
+      drives: [{ id: "a", label: "Family", state: "missing" }],
+      status: { ...STATUS_OK, last_error: 'Luna couldn\'t finish reading "Family". Open the drive\'s actions in Files and select Rescan.' },
+    });
+    renderPhotos();
+    await screen.findByLabelText("one.jpg");
+    expect(screen.queryByText(/couldn't finish reading/)).not.toBeInTheDocument();
+  });
+
   it("points Admins to Files when there is nothing to look in", async () => {
     vi.stubGlobal(
       "fetch",

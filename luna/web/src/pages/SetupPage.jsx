@@ -5,7 +5,7 @@ import { ArrowRight, Check, ChevronLeft, Eye, EyeOff, Lock, RefreshCw, X } from 
 import PropTypes from "prop-types";
 import { LunaMark } from "@libreloom/ui/components/common/ProductMark.jsx";
 import { STARTUP_TIMEOUT_MS, getJson, postJson, ApiError } from "../lib/api";
-import { isValidDeviceToken, normalizeDeviceToken } from "../lib/deviceIdentity.js";
+import { formatDeviceTokenInput, isValidDeviceToken, normalizeDeviceToken } from "../lib/deviceIdentity.js";
 import {
   PASSWORD_POLICY_HINT,
   PASSWORD_FIELD_PLACEHOLDER,
@@ -80,8 +80,8 @@ const SLIDE_MS = M3_TIME.page;
 
 // ─── Card surface (standard secondary card) ─────────────────────────────────
 // All step content lives on the shared Card (surface secondary: inverted, high
-// contrast, text-primary). It resizes with its content in real time like every
-// other card — no height glide lagging behind the content.
+// contrast, text-primary). Its measured height glides when a step changes size,
+// so the card resizes smoothly instead of snapping as content comes and goes.
 //
 // The card itself does NOT fly in on mount — it stays in place. Step-to-step
 // transitions slide the INNER content in from the right (advancing) or left
@@ -121,6 +121,7 @@ function SetupCard({ children, className = "", header = null, loading = false, s
     <Card
       surface="secondary"
       padding={false}
+      noHeightAnim={false}
       className="relative w-full max-w-md overflow-hidden"
     >
       <div
@@ -275,7 +276,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
     username:         "",
     password:         "",
     confirm_password: "",
-    device_token:    deviceToken,
+    device_token:    formatDeviceTokenInput(deviceToken),
   });
   const [showPw, setShowPw]         = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -673,7 +674,12 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
                 autoComplete={currentAuthField.autoComplete}
                 placeholder={currentAuthField.placeholder}
                 value={form[currentAuthField.name]}
-                onChange={(e) => setField(currentAuthField.name, e.target.value)}
+                onChange={(e) => setField(
+                  currentAuthField.name,
+                  currentAuthField.name === "device_token"
+                    ? formatDeviceTokenInput(e.target.value)
+                    : e.target.value,
+                )}
                 disabled={submitting}
                 autoFocus
                 spellCheck={currentAuthField.name === "device_token" ? false : undefined}
@@ -1167,8 +1173,8 @@ export default function SetupPage() {
 
   // One persistent shell for the whole wizard. Because the SetupShell +
   // SetupCard (and thus the dot row in the header) survive step changes, the
-  // active dot's width smoothly transitions (m-dot) and the card resizes with
-  // its content as you move between steps — only the inner content remounts
+  // active dot's width smoothly transitions (m-dot) and the card glides to its
+  // new height as you move between steps — only the inner content remounts
   // and slides. Each step is content-only for this.
   return (
     <SetupShell>

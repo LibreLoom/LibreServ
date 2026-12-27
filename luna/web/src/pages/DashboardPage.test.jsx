@@ -250,6 +250,13 @@ describe("DashboardPage", () => {
       expect(document.body).not.toHaveTextContent(/What to do next|No subscription|Anywhere, free/i);
     });
 
+    it("uses the display name in the greeting when one is set", async () => {
+      stubDashboardFetch({ displayName: "Alex Rivera" });
+      renderDashboard();
+      const heading = await screen.findByRole("heading", { name: /Alex Rivera/i });
+      expect(heading).toHaveTextContent(/^.+, Alex Rivera$/);
+    });
+
     it("shows a warning pill to Admins when a system check warns", async () => {
       stubDashboardFetch({ systemChecks: WARNING_CHECKS });
       renderDashboard();

@@ -15,7 +15,8 @@ import { readRecentItems } from "../lib/recentItems.js";
 
 /**
  * @typedef {object} DashboardFetchOptions
- * @property {string} [username] Signed-in name. Default "max".
+ * @property {string} [username] Signed-in username. Default "max".
+ * @property {string} [displayName] Display name returned by /api/v1/auth/me.
  * @property {string} [role] "admin" or "user". Default "admin".
  * @property {string} [userId] Id returned by /api/v1/auth/me. Default "u1".
  * @property {Array<Record<string, any>>} [drives] Answer for /api/v1/drives.
@@ -86,6 +87,7 @@ function defaultHealth() {
 export function stubDashboardFetch(opts = {}) {
   const {
     username = "max",
+    displayName,
     role = "admin",
     userId = "u1",
     drives = [{ id: "d1", label: "Family photos", state: "as_is", device: "sda1", fs_type: "exfat" }],
@@ -126,7 +128,7 @@ export function stubDashboardFetch(opts = {}) {
       return jsonResponse({ ok: true });
     }
     if (path === "/api/v1/auth/me") {
-      return jsonResponse({ id: userId, username, role });
+      return jsonResponse({ id: userId, username, role, display_name: displayName ?? null });
     }
     if (path === "/api/v1/auth/status") {
       return jsonResponse({ has_admin: role === "admin", connect_active: connectActive });

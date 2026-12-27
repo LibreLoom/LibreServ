@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { ArrowLeft, ArrowRight, Eraser, Info, Plus } from "lucide-react";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
@@ -63,7 +64,7 @@ export default function InspectModal({
         <Button variant="outline" onClick={() => { setView("inspect"); setPassword(""); setAgain(""); setProblem(""); }}><ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" /> Back</Button>
       </div>
     </form> : <div className="space-y-4">
-      {!result && !error && <p role="status">Checking the drive…</p>}
+      {!result && !error && <div role="status" className="m-late flex items-center gap-3 surface-primary rounded-large-element px-4 py-4"><Spinner size="lg" decorative /><span className="text-sm">Checking the drive…</span></div>}
       {error && <InlineError>{error}</InlineError>}
       {result && <div className="m-late space-y-4">
         {!result.encrypted && !result.needs_setup && result.readable && <p className="text-sm">{describeInspectSummary(result)}</p>}

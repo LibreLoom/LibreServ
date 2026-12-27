@@ -58,7 +58,7 @@ export function buildBackupRows(driveList = [], cloudList = []) {
  * lunad holds it until its owner or an Admin resumes it.
  */
 export const PAUSED_FROM_DRIVE_HINT =
-  "Luna found this backup on a drive, not in its own records. Check it's one you want, then resume it.";
+  "Luna found this backup on a drive, but has no record of setting it up. Check that you want it, then select Resume.";
 
 /** lunad's reason while cloud backups wait for a Luna Connect device token. */
 const CONNECT_NOT_SET_UP =
@@ -266,8 +266,8 @@ export function backupHeadline(rows) {
     if (noCopy > 1) return `${noCopy} backups have no copy yet`;
     return "All backed up";
   }
-  if (count === 1) return "1 backup needs a look";
-  return `${count} backups need a look`;
+  if (count === 1) return "1 backup needs attention";
+  return `${count} backups need attention`;
 }
 
 /**
@@ -285,7 +285,7 @@ export function lastTestedLine(rows, now = Date.now()) {
   const ago = formatRecentAgo(Math.max(...checks) * 1000, now);
   // "2 days ago", or "on Mar 4" once it is a date.
   const when = ago === "Just now" ? "just now" : /ago$/.test(ago) ? ago : `on ${ago}`;
-  return `Copies last tested ${when}`;
+  return `Cloud backups last checked ${when}`;
 }
 
 /**

@@ -136,6 +136,22 @@ describe("FileBrowser", () => {
     expect(alert).not.toHaveTextContent(/unplugg/i);
   });
 
+  it("treats a busy drive's catch-all error as temporary instead of asking to unplug", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(
+        JSON.stringify({
+          error: "Luna couldn't use this drive. Make sure it is plugged in, or unplug it and plug it in again.",
+        }),
+        { status: 500, headers: { "Content-Type": "application/json" } },
+      )),
+    );
+    renderBrowser();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Luna is busy with this drive right now. Wait a moment, then try again.",
+    );
+  });
+
   it("still asks to replug when the drive itself is missing", async () => {
     vi.stubGlobal(
       "fetch",
@@ -1602,6 +1618,16 @@ describe("FileBrowser", () => {
     });
     expect(await screen.findByText("Shared items only")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("does not show a permission error for a drive that is already gone", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(
+      JSON.stringify({ error: "You don't have permission to open this." }),
+      { status: 403, headers: { "Content-Type": "application/json" } },
+    )));
+    renderBrowser({ multiSelect: false, driveGone: true });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/unplug it/i);
+    expect(screen.queryByText(/permission/i)).not.toBeInTheDocument();
   });
 
   it("keeps the plain-language error when a non-403 listing fails", async () => {

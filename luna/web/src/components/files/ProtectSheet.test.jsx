@@ -249,7 +249,7 @@ describe("ProtectSheet", () => {
       connect: { connect_active: false },
     });
     renderSheet();
-    expect(await screen.findByText(/Needs another drive/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Plug in another drive to turn this on/i)).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /In the cloud/i })).toBeInTheDocument();
     expect(screen.getByText(/Link this Luna to Luna Connect/)).toBeInTheDocument();
   });

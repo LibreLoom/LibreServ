@@ -86,6 +86,7 @@ describe("RemoteCategory", () => {
 
     expect(await screen.findByRole("heading", { name: "Pairing and address" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Luna Connect" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "What a Luna address is" })).toBeInTheDocument();
   });
 
   it("waits while Luna Connect finishes pairing", async () => {

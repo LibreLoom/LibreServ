@@ -617,6 +617,20 @@ describe("SetupPage", () => {
     expect(state.body.device_token).toBe("7K4M2Q9XR8N36T5W1PZH");
   });
 
+  it("auto-formats the device token as it is typed", async () => {
+    stubRegistration({
+      network: { ethernet_connected: true, has_default_route: true },
+      offLan: true,
+    });
+    renderSetup();
+
+    const token = await openDeviceTokenField();
+    fireEvent.change(token, { target: { value: "7k4m2q9x" } });
+    expect(token).toHaveValue("7K4M-2Q9X");
+    fireEvent.change(token, { target: { value: "7k4m-2q9x r8n3-6t5w-1pzh" } });
+    expect(token).toHaveValue("7K4M-2Q9X-R8N3-6T5W-1PZH");
+  });
+
   it("consumes the token fragment, removes it from the URL, and submits it", async () => {
     const { fetchMock, state } = stubRegistration({
       network: { ethernet_connected: true, has_default_route: true, ipv4: ["192.168.1.8"] },

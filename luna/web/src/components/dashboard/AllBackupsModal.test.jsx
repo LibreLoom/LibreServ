@@ -113,7 +113,7 @@ describe("AllBackupsModal", () => {
 
   it("filters to backups that need a look", async () => {
     renderModal();
-    await userEvent.click(await screen.findByRole("radio", { name: "Needs a look" }));
+    await userEvent.click(await screen.findByRole("radio", { name: "Needs attention" }));
     expect(screen.getByText("Photos")).toBeInTheDocument();
     expect(screen.queryByText("Music")).not.toBeInTheDocument();
     expect(screen.queryByText("Old docs")).not.toBeInTheDocument();
@@ -121,7 +121,7 @@ describe("AllBackupsModal", () => {
 
   it("says no issues were found when no backup needs a look", async () => {
     renderModal([backup({ id: "b", source_name: "Music", source_path: "Music", created_by: "u2" })]);
-    await userEvent.click(await screen.findByRole("radio", { name: "Needs a look" }));
+    await userEvent.click(await screen.findByRole("radio", { name: "Needs attention" }));
     expect(screen.getByText("No issues found")).toBeInTheDocument();
     expect(screen.getByText("No backup needs your attention right now.")).toBeInTheDocument();
     expect(screen.queryByText("Nothing matched")).not.toBeInTheDocument();
@@ -132,7 +132,7 @@ describe("AllBackupsModal", () => {
     await userEvent.click(await screen.findByRole("radio", { name: "Cloud" }));
     expect(screen.getByText("No cloud backups")).toBeInTheDocument();
     expect(
-      screen.getByText("Open a drive or folder, select Back up, then choose Back up to the cloud."),
+      screen.getByText("To make one, open Files, choose a drive or folder, then select Back up and Back up to the cloud."),
     ).toBeInTheDocument();
     expect(screen.queryByText("No backups yet")).not.toBeInTheDocument();
     expect(screen.queryByText("Nothing matched")).not.toBeInTheDocument();
@@ -145,7 +145,7 @@ describe("AllBackupsModal", () => {
     await userEvent.click(await screen.findByRole("radio", { name: "Drives" }));
     expect(screen.getByText("No drive backups")).toBeInTheDocument();
     expect(
-      screen.getByText("To back up a drive or folder to another drive, open its menu and select Back up."),
+      screen.getByText("Plug in another drive, then open Files, choose a drive or folder, and select Back up."),
     ).toBeInTheDocument();
     expect(screen.queryByText("No backups yet")).not.toBeInTheDocument();
     expect(screen.queryByText("Nothing matched")).not.toBeInTheDocument();
@@ -154,8 +154,8 @@ describe("AllBackupsModal", () => {
   it("says no backups yet only when there are no backups at all", async () => {
     renderModal([]);
     expect(screen.getByText("No backups yet")).toBeInTheDocument();
-    expect(screen.getByText("To back up a drive or folder, open its menu and select Back up.")).toBeInTheDocument();
-    await userEvent.click(await screen.findByRole("radio", { name: "Needs a look" }));
+    expect(screen.getByText("To make one, open Files, choose a drive or folder, then select Back up.")).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("radio", { name: "Needs attention" }));
     expect(screen.getByText("No backups yet")).toBeInTheDocument();
   });
 
@@ -166,7 +166,7 @@ describe("AllBackupsModal", () => {
       },
     });
     await screen.findByText("Private items");
-    await userEvent.click(await screen.findByRole("radio", { name: "Needs a look" }));
+    await userEvent.click(await screen.findByRole("radio", { name: "Needs attention" }));
     expect(screen.getByText("No issues found")).toBeInTheDocument();
     expect(screen.queryByText("No backups yet")).not.toBeInTheDocument();
   });
@@ -250,7 +250,7 @@ describe("AllBackupsModal", () => {
     });
     const maxGroup = (await screen.findByRole("heading", { name: "You" })).closest("section");
     expect(await within(maxGroup).findByText("Private items")).toBeInTheDocument();
-    expect(within(maxGroup).getByText("Needs a look")).toBeInTheDocument();
+    expect(within(maxGroup).getByText("Needs attention")).toBeInTheDocument();
     expect(within(maxGroup).getByText("Yours. To see each backup, open the private folder and select Back up.")).toBeInTheDocument();
 
     const anaGroup = screen.getByRole("heading", { name: "ana" }).closest("section");
@@ -346,7 +346,7 @@ describe("AllBackupsModal", () => {
     expect(screen.getByRole("button", { name: "Why this backup is paused" })).toBeInTheDocument();
     // It doesn't offer to run before it's resumed.
     expect(screen.queryByRole("button", { name: "Back up now" })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("radio", { name: "Needs a look" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Needs attention" }));
     expect(screen.getByText("Taxes")).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Resume Taxes" }));

@@ -124,7 +124,7 @@ describe("BackupsLine", () => {
         backup({ id: "b2", source_name: "Music", source_path: "Music" }),
       ]),
     );
-    expect(screen.getByText("1 backup needs a look")).toBeInTheDocument();
+    expect(screen.getByText("1 backup needs attention")).toBeInTheDocument();
     // Problems are Needs you's job: no reason, no per-backup rows, no reminder here.
     expect(screen.queryByText("The backup drive is full.")).not.toBeInTheDocument();
     expect(screen.queryByText("Photos")).not.toBeInTheDocument();
@@ -140,7 +140,7 @@ describe("BackupsLine", () => {
         backup({ id: "b2", source_name: "Music", source_path: "Music", state: "stale" }),
       ]),
     );
-    expect(screen.getByText("2 backups need a look")).toBeInTheDocument();
+    expect(screen.getByText("2 backups need attention")).toBeInTheDocument();
   });
 
   it("does not count stopped backups as needing a look", () => {
@@ -164,7 +164,7 @@ describe("BackupsLine", () => {
         ],
       ),
     );
-    expect(screen.getByText("Copies last tested 1 h ago")).toBeInTheDocument();
+    expect(screen.getByText("Cloud backups last checked 1 h ago")).toBeInTheDocument();
   });
 
   it("leaves out the last tested time when no cloud backup was checked yet", () => {

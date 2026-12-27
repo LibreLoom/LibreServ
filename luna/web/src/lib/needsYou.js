@@ -297,7 +297,7 @@ function noRouteItem() {
     tone: "problem",
     title: ["Luna can't reach the internet"],
     detail: "Check that your router or modem is online.",
-    action: { label: "Open system checks", href: "/settings#about" },
+    action: { label: "Open system checks", href: "/settings#about", state: { openSystemChecks: true } },
   };
 }
 

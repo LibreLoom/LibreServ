@@ -12,6 +12,7 @@ import useSettingsSearch from "../components/settings/useSettingsSearch.jsx";
 import { visibleCategories } from "../components/settings/settingsCategories";
 import { useAuth } from "../context/AuthContext";
 import { useDeviceTokenSet } from "../hooks/useConnectActive";
+import useNavigationIntent from "../hooks/useNavigationIntent.js";
 import usePageTitle from "../hooks/usePageTitle.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -73,6 +74,22 @@ export default function SettingsPage() {
   const [pendingHit, setPendingHit] = useState(
     /** @type {import("@libreloom/ui/lib/settingsSearch.js").SettingsHit | null} */ (null),
   );
+  // Warnings and failed checks on the dashboard ask to open straight to the
+  // System checks card, not the top of About.
+  const { pending: openSystemChecks, consume: consumeOpenSystemChecks } = useNavigationIntent("openSystemChecks");
+  const checksIntentKey = useRef("");
+  if (openSystemChecks && checksIntentKey.current !== location.key) {
+    checksIntentKey.current = location.key;
+    consumeOpenSystemChecks();
+    setPendingHit({
+      kind: "card",
+      categoryId: "about",
+      categoryLabel: "About",
+      title: "System checks",
+      cardTitle: "",
+      text: "",
+    });
+  }
   const [locationSelection, setLocationSelection] = useState({ key: location.key, category: hashCategory });
   if (locationSelection.key !== location.key || locationSelection.category !== hashCategory) {
     setLocationSelection({ key: location.key, category: hashCategory });

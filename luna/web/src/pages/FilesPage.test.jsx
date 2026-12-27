@@ -474,6 +474,32 @@ describe("FilesPage", () => {
     expect(screen.queryByRole("button", { name: "Add drive" })).not.toBeInTheDocument();
   });
 
+  it("shows a new drive that takes the device name of an unplugged drive", async () => {
+    stubDrivesApi({
+      fetch: (u) => {
+        if (u.endsWith("/drives")) {
+          return new Response(JSON.stringify([{
+            id: "d1", label: "Old stick", state: "missing", fs_type: "exfat",
+            device: "sdq", mounted: false,
+          }]), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (u.endsWith("/drives/detected")) {
+          return new Response(JSON.stringify([{
+            name: "sdq", model: "New stick", size_bytes: 500000000000,
+            removable: true, usb: true, mount_point: null, fs_type: "exfat",
+          }]), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (u.includes("/health")) {
+          return new Response(JSON.stringify(OK_HEALTH), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return null;
+      },
+    });
+    renderPage();
+    const unknown = await screen.findByRole("region", { name: "Unrecognized drives" });
+    expect(within(unknown).getByText("New stick")).toBeInTheDocument();
+  });
+
   it("keeps an unplugged locked drive in Locked drives without asking for a password", async () => {
     stubDrivesApi({
       fetch: (u) => {

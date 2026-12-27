@@ -1,6 +1,7 @@
 import { MapPin } from "lucide-react";
 import CopyableValue from "@libreloom/ui/components/ui/CopyableValue.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
+import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import useAccessAddresses from "../../../hooks/useAccessAddresses.js";
 
 /** Addresses that actually open this Luna right now. */
@@ -12,7 +13,19 @@ export default function AccessAddressesCard({ index = 2 }) {
   const noneReady = Boolean(addresses) && !publicUrl && local.length === 0;
 
   return (
-    <SettingsCard icon={MapPin} title="Where to open Luna" padding={false} index={index} noHeightAnim={false}>
+    <SettingsCard
+      icon={MapPin}
+      title="Where to open Luna"
+      headerActions={
+        <InfoHint
+          label="What a Luna address is"
+          content="A Luna address is the web address you open to reach this Luna. It works everywhere through Luna Connect, or only on your home network."
+        />
+      }
+      padding={false}
+      index={index}
+      noHeightAnim={false}
+    >
       <div className="px-5 py-4 space-y-5">
         {publicUrl ? (
           <section className="m-late space-y-2" aria-labelledby="access-everywhere-heading">
@@ -39,9 +52,14 @@ export default function AccessAddressesCard({ index = 2 }) {
           </section>
         ) : null}
         {lanBlocked ? (
-          <p className="m-late text-sm text-primary">
-            Local access is turned off while Luna Connect is connected.
-          </p>
+          <section className="m-late space-y-2" aria-labelledby="access-local-heading">
+            <h3 id="access-local-heading" className="font-mono text-sm text-primary">
+              On your local network
+            </h3>
+            <p className="text-sm text-primary">
+              Local access is off while Luna Connect is linked. Luna opens through its Luna Connect address, including while you are at home.
+            </p>
+          </section>
         ) : null}
         {noneReady ? (
           <p className="m-late text-sm text-primary">

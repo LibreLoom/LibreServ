@@ -494,7 +494,7 @@ export default function AccessCategory() {
   const [usageFor, setUsageFor] = useState(null);
   const [nowUnix] = useState(() => Math.floor(Date.now() / 1000));
 
-  // The dashboard's "Create an access token" button asks for the window straight away, once.
+  // The dashboard's and Devices settings' "Create an access token" links ask for the window straight away, once.
   const { pending: openCreateToken, consume: consumeOpenCreateToken } = useNavigationIntent("openCreateToken");
   useEffect(() => {
     if (!openCreateToken) return;
@@ -624,7 +624,6 @@ export default function AccessCategory() {
               copyLabel="Copy token"
               ariaLabel="Access token"
               surface="primary"
-              multiline
             />
             <div className="flex flex-wrap gap-2">
               <Button

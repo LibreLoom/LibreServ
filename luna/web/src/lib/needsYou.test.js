@@ -770,7 +770,7 @@ describe("Member view", () => {
       rank: 90,
       tone: "info",
       title: ["Check your recovery phrase"],
-      detail: "It's been a while. Make sure your recovery phrase still opens your cloud backups.",
+      detail: "Check that your recovery phrase still opens your cloud backups.",
       action: { label: "Check now", intent: "check-phrase" },
     });
   });

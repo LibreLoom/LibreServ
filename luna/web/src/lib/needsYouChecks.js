@@ -8,7 +8,7 @@ import { displayLabel } from "./healthChecks.js";
  *   tone: "problem" | "info",
  *   title: Array<string | { name: string }>,
  *   detail?: string | Array<string | { name: string }>,
- *   action?: { label: string, ariaLabel?: string, href?: string, intent?: "open-backup" | "check-phrase", payload?: any },
+ *   action?: { label: string, ariaLabel?: string, href?: string, state?: any, intent?: "open-backup" | "check-phrase", payload?: any },
  * }} NeedsYouItem
  */
 
@@ -103,7 +103,7 @@ export function buildSystemCheckItems({
       rank: 20,
       tone: "problem",
       title: [displayLabel(name, check)],
-      action: { label: "Open system checks", href: "/settings#about" },
+      action: { label: "Open system checks", href: "/settings#about", state: { openSystemChecks: true } },
     };
 
     if (DRIVE_READ_WRITE.test(name)) {

@@ -64,7 +64,7 @@ describe("AccessAddressesCard", () => {
     expect(screen.getByRole("heading", { name: "On your local network" })).toBeTruthy();
   });
 
-  it("hides local addresses while Connect is connected without the LAN override", async () => {
+  it("explains why local addresses are hidden while Connect is linked", async () => {
     renderCard(stubFetch({
       remote: { host: "kitchen.luna.servers.libreloom.org", url: "https://kitchen.luna.servers.libreloom.org" },
       local: [],
@@ -74,9 +74,20 @@ describe("AccessAddressesCard", () => {
     expect(
       await screen.findByDisplayValue("https://kitchen.luna.servers.libreloom.org"),
     ).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: "On your local network" })).toBeNull();
     expect(screen.queryByDisplayValue("http://luna.local")).toBeNull();
-    expect(screen.getByText("Local access is turned off while Luna Connect is connected.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "On your local network" })).toBeTruthy();
+    expect(screen.getByText(/Local access is off while Luna Connect is linked/)).toBeTruthy();
+  });
+
+  it("defines what a Luna address is", async () => {
+    renderCard(stubFetch({
+      remote: { host: "kitchen.luna.servers.libreloom.org", url: "https://kitchen.luna.servers.libreloom.org" },
+      local: [],
+      lan_blocked: false,
+    }));
+
+    await screen.findByDisplayValue("https://kitchen.luna.servers.libreloom.org");
+    expect(screen.getByRole("button", { name: "What a Luna address is" })).toBeTruthy();
   });
 
   it("omits the LAN section when no local address is available", async () => {

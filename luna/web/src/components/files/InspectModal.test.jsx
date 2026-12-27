@@ -18,6 +18,13 @@ function show(result, onAdopt = () => {}) {
   render(wrap(<InspectModal open drive={drive} result={result} error={null} adoptError={null} adopting={false} onClose={() => {}} onAdopt={onAdopt} />));
 }
 
+it("shows a spinner while checking the drive", () => {
+  show(null);
+  const status = screen.getByRole("status");
+  expect(status).toHaveTextContent("Checking the drive…");
+  expect(status.querySelector('[data-slot="spinner"]')).toBeInTheDocument();
+});
+
 it("asks an encrypted drive for its password, and never adds it as it is", () => {
   show({ encrypted: true, readable: false, writable: false, entries: [] });
   expect(screen.getByText(/protected with a password/)).toBeInTheDocument();

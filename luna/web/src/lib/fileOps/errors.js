@@ -3,6 +3,7 @@
 // can open it" warnings, the decision the person has to make.
 
 import { apiErrorMessage } from "../api.js";
+import { BUSY_DRIVE_MESSAGE, isBusyDriveError } from "../drives.js";
 import { failedText, text } from "./copy.js";
 
 /**
@@ -62,6 +63,9 @@ export function classifyError(err, kind, ctx = {}) {
     return { message: "", retryable: false, offline: false, aborted: true };
   }
   const status = typeof e.status === "number" ? e.status : undefined;
+  if (isBusyDriveError(err)) {
+    return { message: BUSY_DRIVE_MESSAGE, retryable: true, offline: false };
+  }
   const code = e.code || null;
   const message = apiErrorMessage(err, failedText(kind));
 

@@ -175,13 +175,14 @@ describe("CloudBackupCategory", () => {
     expect(screen.queryByText("Open Luna Connect")).toBeNull();
   });
 
-  it("with Connect off, an Admin sees the phrase card and pairing details, with no list", async () => {
+  it("with Connect off, says pairing is needed without repeating the pairing controls", async () => {
     const fetchMock = stubApi({ connected: false, state: "unbound" });
     renderCard();
-    expect(await screen.findByText(/Pair this Luna with its device token/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Open Device token/ })).toHaveAttribute("href", "/settings#about");
+    expect(await screen.findByText("Cloud backups start once this Luna is paired with Luna Connect.")).toBeInTheDocument();
     expect(screen.getByText("Recovery phrase")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Back up now" })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Open Device token/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Open Luna Connect/ })).toBeNull();
     const asked = fetchMock.mock.calls.map(([url]) => String(url));
     expect(asked).not.toContain("/api/v1/cloud/backups");
     expect(asked).toContain("/api/v1/connect/status");
@@ -191,74 +192,12 @@ describe("CloudBackupCategory", () => {
     ));
   });
 
-  it("sends an unbound Admin with a saved token to the Luna Connect website", async () => {
-    stubApi({ connected: false, state: "unbound", connectExtra: { device_token_set: true } });
-    renderCard();
-
-    expect(
-      await screen.findByText("Cloud backup needs Luna Connect. Pair this Luna on the Luna Connect website."),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Open Luna Connect/ })).toHaveAttribute(
-      "href",
-      "https://connect.luna.libreloom.org",
-    );
-    expect(screen.queryByRole("link", { name: /Open Device token/ })).toBeNull();
-  });
-
-  it("waits for the website when the link is gone but the device token is still saved", async () => {
-    stubApi({
-      connected: false,
-      state: "unbound",
-      connectExtra: { managed: true, device_token_set: true },
-    });
-    renderCard();
-
-    expect(
-      await screen.findByText("Waiting for this Luna to be linked again on the Luna Connect website."),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Open Luna Connect/ })).toHaveAttribute(
-      "href",
-      "https://connect.luna.libreloom.org",
-    );
-    expect(screen.queryByRole("link", { name: /Open Device token/ })).toBeNull();
-  });
-
-  it("says Luna Connect is waiting while a pairing window is open", async () => {
-    stubApi({ connected: false, state: "pairing" });
-    renderCard();
-
-    expect(
-      await screen.findByText("Luna Connect is waiting for Luna to finish pairing."),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /Open Device token/ })).toBeNull();
-    expect(screen.getByText("Recovery phrase")).toBeInTheDocument();
-  });
-
-  it("explains revoked recovery instead of asking to pair again", async () => {
+  it("with Connect off, leaves out the restore cards for a Member too", async () => {
+    mockRole = "member";
     stubApi({ connected: false, state: "revoked" });
     renderCard();
-
-    expect(await screen.findByText("Reconnect this Luna on the Luna Connect website to turn on cloud backup.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Open Luna Connect/ })).toHaveAttribute(
-      "href",
-      "https://connect.luna.libreloom.org",
-    );
-    expect(screen.queryByRole("link", { name: /Open Device token/ })).toBeNull();
-    expect(screen.queryByText(/Pair this Luna with its device token/)).toBeNull();
-  });
-
-  it("with Connect off, a Member is told an Admin can turn it on", async () => {
-    mockRole = "member";
-    stubApi({ connected: false, state: "unbound" });
-    renderCard();
-    expect(await screen.findByText("Cloud backup needs Luna Connect. An Admin can pair this Luna.")).toBeInTheDocument();
+    expect(await screen.findByText("Cloud backups start once this Luna is paired with Luna Connect.")).toBeInTheDocument();
     expect(screen.getByText("Recovery phrase")).toBeInTheDocument();
-  });
-
-  it("with Connect off, leaves out the restore cards", async () => {
-    stubApi({ connected: false, state: "unbound" });
-    renderCard();
-    await screen.findByText(/Cloud backup needs Luna Connect/);
     expect(screen.queryByText(/Bring back/i)).toBeNull();
   });
 
@@ -267,7 +206,7 @@ describe("CloudBackupCategory", () => {
     renderCard();
     expect(await screen.findByText(/Add a payment card for this Luna at Luna Connect/)).toBeInTheDocument();
     expect(screen.getByText("connect.luna.libreloom.org")).toBeInTheDocument();
-    expect(screen.getByText(/Nothing is backed up to the cloud yet/)).toBeInTheDocument();
+    expect(screen.getByText(/No cloud backups yet/)).toBeInTheDocument();
   });
 
   it("keeps listed backups visible and asks for a card when none is on file", async () => {
@@ -285,10 +224,11 @@ describe("CloudBackupCategory", () => {
     expect(await screen.findByText(/older copies from the last 7 days, 4 weeks, and 3 months/)).toBeInTheDocument();
   });
 
-  it("says nothing is backed up yet when connected with no backups", async () => {
+  it("says where to make a cloud backup when connected with none", async () => {
     stubApi({ connected: true, backups: [] });
     renderCard();
-    expect(await screen.findByText(/Nothing is backed up to the cloud yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/To make one, open Files, choose a drive or folder/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open Files" })).toHaveAttribute("href", "/files");
     expect(screen.getByRole("heading", { name: "Cloud backup" })).toBeInTheDocument();
   });
 

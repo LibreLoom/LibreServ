@@ -8,7 +8,7 @@ import PathText from "@libreloom/ui/components/common/PathText.jsx";
 import CopyableValue from "@libreloom/ui/components/ui/CopyableValue.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
-import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
+import { InfoHint, TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import { getJson } from "../../../lib/api";
 import { connectState, isConnectBound } from "../../../lib/connectState.js";
@@ -99,12 +99,18 @@ export default function RemoteCategory() {
               className="space-y-2"
               aria-labelledby="luna-connect-public-address-label"
             >
-              <h3
-                id="luna-connect-public-address-label"
-                className="font-mono text-sm text-primary"
-              >
-                Public address
-              </h3>
+              <div className="flex items-center gap-1">
+                <h3
+                  id="luna-connect-public-address-label"
+                  className="font-mono text-sm text-primary"
+                >
+                  Public address
+                </h3>
+                <InfoHint
+                  label="What a Luna address is"
+                  content="A Luna address is the web address you open to reach this Luna. This one works everywhere, including at home, and is the address the phone and computer apps use."
+                />
+              </div>
 
               {hardError ? (
                 <Callout tone="error">

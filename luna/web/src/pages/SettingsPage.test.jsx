@@ -90,12 +90,14 @@ function HashProbe() {
   return <output data-testid="hash">{location.hash}</output>;
 }
 
+/** @param {string | { pathname: string, hash?: string, state?: any }} [initialPath] */
 function renderPage(initialPath = "/settings", extra = null) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const entry = typeof initialPath === "string" ? initialPath : { ...initialPath };
   return render(
     <ToastProvider>
     <ShortcutsProvider>
-    <MemoryRouter initialEntries={[initialPath]}>
+    <MemoryRouter initialEntries={[entry]}>
       <ThemeProvider>
         <QueryClientProvider client={client}>
           <AuthProvider>
@@ -138,6 +140,15 @@ describe("SettingsPage", () => {
         key: (index) => [...store.keys()][index] ?? null,
       };
     }
+  });
+
+  it("opens straight to the System checks card when a dashboard warning asks for it", async () => {
+    stubFetch("admin");
+    renderPage({ pathname: "/settings", hash: "#about", state: { openSystemChecks: true } });
+    const heading = await screen.findByRole("heading", { name: "System checks" });
+    await waitFor(() => {
+      expect(heading.closest('[data-settings-item="card"]')).toHaveClass("ring-accent");
+    });
   });
 
   it("uses a category sidebar and opens Appearance by default", async () => {
@@ -199,6 +210,14 @@ describe("SettingsPage", () => {
     const tokenLinks = screen.getAllByRole("link", { name: /Create an access token in Security/i });
     expect(tokenLinks).toHaveLength(2);
     expect(tokenLinks[0]).toHaveAttribute("href", "/settings#security");
+  });
+
+  it("opens the new access token window directly from the Devices links", async () => {
+    stubFetch("admin");
+    renderPage("/settings#devices");
+    const link = await screen.findByRole("link", { name: /Create an access token in Security/i });
+    await userEvent.click(link);
+    expect(await screen.findByRole("dialog", { name: /New access token/i })).toBeTruthy();
   });
 
   it("opens Security from a /settings#security location", async () => {

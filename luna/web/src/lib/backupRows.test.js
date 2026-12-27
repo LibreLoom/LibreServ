@@ -204,9 +204,9 @@ describe("groupByCreator and backupHeadline", () => {
     expect(backupHeadline([drive({ last_ok_at: 1000 })])).toBe("All backed up");
     expect(backupHeadline([drive()])).toBe("1 backup has no copy yet");
     expect(backupHeadline([drive(), drive({ id: "d2" })])).toBe("2 backups have no copy yet");
-    expect(backupHeadline([drive({ state: "stale" })])).toBe("1 backup needs a look");
+    expect(backupHeadline([drive({ state: "stale" })])).toBe("1 backup needs attention");
     expect(backupHeadline([drive({ state: "stale" }), cloud({ check_problem: "x" })])).toBe(
-      "2 backups need a look",
+      "2 backups need attention",
     );
   });
 });
@@ -223,12 +223,12 @@ describe("lastTestedLine", () => {
       cloud({ last_checked_at: (NOW - 5 * DAY) / 1000 }),
       cloud({ id: "c2", last_checked_at: (NOW - 2 * DAY) / 1000 }),
     ];
-    expect(lastTestedLine(rows, NOW)).toBe("Copies last tested 2 days ago");
+    expect(lastTestedLine(rows, NOW)).toBe("Cloud backups last checked 2 days ago");
   });
 
   it("reads Just now as just now", () => {
     const rows = [drive(), cloud({ last_checked_at: NOW / 1000 - 10 })];
-    expect(lastTestedLine(rows, NOW)).toBe("Copies last tested just now");
+    expect(lastTestedLine(rows, NOW)).toBe("Cloud backups last checked just now");
   });
 });
 

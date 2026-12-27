@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MOCK_UNKNOWN_PSSD_NAME } from "./devMockDrives.js";
 import {
+  BUSY_DRIVE_MESSAGE,
+  isBusyDriveError,
   isEncryptedDrive,
   isLocked,
   isPresentDrive,
@@ -75,6 +77,34 @@ describe("notAddedDrives", () => {
   it("keeps every detected drive when none is added yet", () => {
     const detected = [{ name: "sdb" }, { name: "sdc" }];
     expect(notAddedDrives(detected, [])).toEqual(detected);
+  });
+
+  it("shows a new drive that reuses an unplugged drive's device name", () => {
+    const added = [{ device: "sdb", state: "missing" }];
+    const detected = [{ name: "sdb", model: "New stick" }];
+    expect(notAddedDrives(detected, added)).toEqual(detected);
+  });
+
+  it("still suppresses an ejected drive that is plugged in", () => {
+    const added = [{ device: "sdb", state: "ejected" }];
+    expect(notAddedDrives([{ name: "sdb" }], added)).toEqual([]);
+  });
+});
+
+describe("isBusyDriveError", () => {
+  it("recognizes a busy drive, including lunad's catch-all error", () => {
+    expect(isBusyDriveError({ status: 409, code: "drive_busy", message: "Busy" })).toBe(true);
+    expect(isBusyDriveError({
+      status: 500,
+      message: "Luna couldn't use this drive. Make sure it is plugged in, or unplug it and plug it in again.",
+    })).toBe(true);
+    expect(BUSY_DRIVE_MESSAGE).not.toMatch(/unplug/i);
+  });
+
+  it("leaves real unplugged and other errors alone", () => {
+    expect(isBusyDriveError({ status: 404, code: "unknown_drive", message: "Luna doesn't know this drive." })).toBe(false);
+    expect(isBusyDriveError({ status: 500, message: "Luna couldn't open this folder. Try again." })).toBe(false);
+    expect(isBusyDriveError(null)).toBe(false);
   });
 });
 

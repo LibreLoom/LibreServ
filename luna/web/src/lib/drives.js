@@ -6,6 +6,25 @@
 import { postJson } from "./api.js";
 import { isMockUnknownDrive } from "./devMockDrives.js";
 
+/** lunad's catch-all 500 when a drive's database or mount is briefly busy. */
+const BUSY_DRIVE_ERROR =
+  "Luna couldn't use this drive. Make sure it is plugged in, or unplug it and plug it in again.";
+export const BUSY_DRIVE_MESSAGE =
+  "Luna is busy with this drive right now. Wait a moment, then try again.";
+
+/**
+ * True for a drive that is temporarily busy (or being erased), including
+ * lunad's catch-all file-operation error that used to tell people to unplug.
+ * @param {any} error
+ */
+export function isBusyDriveError(error) {
+  const code = error?.code;
+  if (code === "drive_busy" || code === "drive_erasing") return true;
+  const message = String(error?.message || "");
+  if (message === BUSY_DRIVE_ERROR) return true;
+  return (error?.status === 409 || error?.status === 500) && /\bbusy\b/i.test(message);
+}
+
 /**
  * The drive is protected with a password and is closed right now. It is not
  * broken: it needs its password, and its mount is gone on purpose.
@@ -35,16 +54,21 @@ export function isWaitingForPassword(drive) {
 
 /**
  * Drives Luna has found but has not added. A device that already belongs to an
- * added drive is Luna's, whatever state that drive is in (for example an
- * ejected encrypted drive still plugged in), so it never enters the add-drive
- * flow or appears twice.
+ * added drive is Luna's, whether it is mounted or ejected (an ejected encrypted
+ * drive still plugged in never appears twice). A `missing` drive no longer
+ * claims its kernel name: once unplugged, Linux can reuse `sdb` for a new stick,
+ * and that new drive must show up right away instead of waiting for the
+ * unplugged drive's row to be removed.
  * @param {any[]} detected
  * @param {any[]} addedDrives
  * @returns {any[]}
  */
 export function notAddedDrives(detected, addedDrives) {
   const addedDevices = new Set(
-    (addedDrives || []).map((drive) => drive?.device).filter(Boolean),
+    (addedDrives || [])
+      .filter((drive) => drive?.state !== "missing")
+      .map((drive) => drive?.device)
+      .filter(Boolean),
   );
   return (detected || []).filter((drive) => !addedDevices.has(drive?.name));
 }

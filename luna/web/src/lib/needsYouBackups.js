@@ -13,9 +13,9 @@ import { PAUSED_FROM_DRIVE_HINT, backupWaitingReason, lastBackedUpLine, needsALo
 
 /** @typedef {import("./backupRows.js").BackupRow} BackupRow */
 
-const MISSING_SOURCE_DETAIL = "The folder or drive this backs up is not available right now.";
-const FALLBACK_DETAIL = "The last copy did not finish. Open it to see what went wrong.";
-const PHRASE_DETAIL = "It's been a while. Make sure your recovery phrase still opens your cloud backups.";
+const MISSING_SOURCE_DETAIL = "The folder or drive that this backup copies isn't available right now.";
+const FALLBACK_DETAIL = "The last backup didn't finish. Select Open to see why.";
+const PHRASE_DETAIL = "Check that your recovery phrase still opens your cloud backups.";
 
 /**
  * A viewer sees their own rows. An Admin also sees everyone's rows, except a private row
@@ -52,7 +52,7 @@ function backupTitle(row) {
   if (row.kind === "cloud" && row.state !== "in_progress" && row.source_missing) {
     return [{ name: row.source_name }, " backup can't find its original"];
   }
-  return [{ name: row.source_name }, " backup needs a look"];
+  return [{ name: row.source_name }, " backup needs attention"];
 }
 
 /** lunad's short "Drive full." reads as no drive at all, so spell out which kind. */

@@ -152,18 +152,18 @@ export default function DashboardPage() {
   }
 
   const greetingBase = greeting.endsWith(", ") ? greeting.slice(0, -2) : greeting;
-  const showUsername = user?.username;
+  const showName = user?.display_name || user?.username;
   const greetingTitle = (
     <span className="inline-flex flex-wrap items-center justify-center gap-2">
-      <span>{showUsername ? `${greetingBase},` : greetingBase}</span>
+      <span>{showName ? `${greetingBase},` : greetingBase}</span>
       <span
         className={cn(
           "m-rise",
-          showUsername ? "opacity-100 translate-y-0" : "opacity-0 translate-y-1",
+          showName ? "opacity-100 translate-y-0" : "opacity-0 translate-y-1",
         )}
-        aria-hidden={!showUsername}
+        aria-hidden={!showName}
       >
-        {showUsername ? user.username : ""}
+        {showName || ""}
       </span>
     </span>
   );

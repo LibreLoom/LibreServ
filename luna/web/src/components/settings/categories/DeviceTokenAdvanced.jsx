@@ -17,7 +17,7 @@ import { copyWithFeedback } from "@libreloom/ui/utils/clipboard.js";
 import { apiErrorMessage, deleteJson, getJson, postJson, putJson } from "../../../lib/api";
 import { connectState, isConnectBound } from "../../../lib/connectState.js";
 import { DEVICE_TOKEN_FOCUS } from "../../../lib/deviceTokenLink.js";
-import { formatDeviceToken, isValidDeviceToken, normalizeDeviceToken } from "../../../lib/deviceIdentity.js";
+import { formatDeviceToken, formatDeviceTokenInput, isValidDeviceToken, normalizeDeviceToken } from "../../../lib/deviceIdentity.js";
 import { useOptionalAuth } from "../../../context/AuthContext";
 import useNavigationIntent from "../../../hooks/useNavigationIntent.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -328,7 +328,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
               className="w-full rounded-pill surface-primary px-5 py-2 font-mono"
               value={tokenInput}
               onChange={(e) => {
-                setTokenInput(e.target.value.toUpperCase());
+                setTokenInput(formatDeviceTokenInput(e.target.value));
                 setError(null);
               }}
               placeholder="****-****-****-****-****"

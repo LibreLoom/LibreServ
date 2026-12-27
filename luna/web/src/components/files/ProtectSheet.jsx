@@ -436,7 +436,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
         title={
           <span className="inline-flex items-center gap-2">
             Back up
-            <InfoHint content="Luna keeps deleted files for 30 days on backup drives and in the cloud. The countdown pauses when Luna can’t reach the original." />
+            <InfoHint content="Luna keeps deleted files for 30 days on backup drives and in the cloud. That time pauses while Luna can't reach the original files." />
           </span>
         }
         onClose={onClose}
@@ -468,7 +468,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
           ) : (
             <>
               <p className="text-primary text-sm">
-                Copy this {thingLabel} to other drives plugged into Luna{cloudConnected ? " and to the cloud" : ""}, so you still have it if something goes wrong.
+                Copy this {thingLabel} to other drives plugged into Luna{cloudConnected ? " and to the cloud" : ""}, so you still have it if this drive stops working or is lost.
               </p>
               <p className="text-primary text-sm">
                 Private items inside aren't backed up here. Each owner backs up their own.
@@ -485,7 +485,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
             </DestinationHeader>
 
             {tooFewDrives && !blockedCreate && !hasBackups ? (
-              <Pill variant="default" className="self-start">Needs another drive</Pill>
+              <Pill variant="default" className="self-start">Plug in another drive to turn this on</Pill>
             ) : (
               <>
                 {matchingBackups.map((b) => (
@@ -645,14 +645,14 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
               >
                 {!cloudConnected ? (
                   <p className="text-sm">
-                    Link this Luna to Luna Connect. Then you can copy any folder or a whole drive off-site.
+                    Connect this Luna in <PathTrail steps={["Settings", "Luna Connect"]} />. Then you can back up a folder or a whole drive to the cloud.
                   </p>
                 ) : (
                   <>
                     <p className="text-sm">
                       {cloudBackup
                         ? `Luna copies changes from this ${thingLabel} to the cloud every 6 hours.`
-                        : `Copy the latest files from this ${thingLabel} off-site. After that, Luna copies changes every 6 hours.`}
+                        : `Copy the latest files from this ${thingLabel} to the cloud. After that, Luna copies changes every 6 hours.`}
                     </p>
                     {needsPayment && (
                       <p className="text-sm">

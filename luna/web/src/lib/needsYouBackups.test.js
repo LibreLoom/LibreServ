@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { buildBackupItems, buildPhraseItem, visibleBackupRows } from "./needsYouBackups.js";
 
-const MISSING = "The folder or drive this backs up is not available right now.";
-const FALLBACK = "The last copy did not finish. Open it to see what went wrong.";
-const PHRASE_DETAIL = "It's been a while. Make sure your recovery phrase still opens your cloud backups.";
+const MISSING = "The folder or drive that this backup copies isn't available right now.";
+const FALLBACK = "The last backup didn't finish. Select Open to see why.";
+const PHRASE_DETAIL = "Check that your recovery phrase still opens your cloud backups.";
 
 /** @returns {any} */
 function drive(overrides = {}) {
@@ -157,7 +157,7 @@ describe("buildBackupItems", () => {
       backupRows: [cloud({ check_problem: "The cloud copy could not be read." })],
       ...ADMIN,
     });
-    expect(item.title).toEqual([{ name: "Documents" }, " backup needs a look"]);
+    expect(item.title).toEqual([{ name: "Documents" }, " backup needs attention"]);
     expect(item.detail).toBe("The cloud copy could not be read.");
   });
 

@@ -216,6 +216,7 @@ export default function SystemHealthPill() {
             <div className="px-4 py-3 border-t border-primary/10">
               <Link
                 to="/settings#about"
+                state={{ openSystemChecks: true }}
                 className="text-sm link-accent-card"
                 onClick={close}
               >

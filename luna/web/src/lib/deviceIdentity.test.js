@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatDeviceToken, isValidDeviceToken, normalizeDeviceToken } from "./deviceIdentity.js";
+import { formatDeviceToken, formatDeviceTokenInput, isValidDeviceToken, normalizeDeviceToken } from "./deviceIdentity.js";
 
 describe("device token helpers", () => {
   it("groups a stored ungrouped device token", () => {
@@ -17,5 +17,14 @@ describe("device token helpers", () => {
     expect(isValidDeviceToken("7K4M-2Q9X-R8N3-6T5W-1PZH")).toBe(true);
     expect(isValidDeviceToken("7K4M2Q9XR8N36T5W1PZU")).toBe(false);
     expect(isValidDeviceToken("7K4M2Q9X")).toBe(false);
+  });
+
+  it("formats a device token as it is typed or pasted", () => {
+    expect(formatDeviceTokenInput("7k4m2q9x")).toBe("7K4M-2Q9X");
+    expect(formatDeviceTokenInput("7k4m-2q9x-r8n3-6t5w-1pzh")).toBe("7K4M-2Q9X-R8N3-6T5W-1PZH");
+    expect(formatDeviceTokenInput(" 7K4M_2Q9X r8n3!6t5w1pzh extra ")).toBe("7K4M-2Q9X-R8N3-6T5W-1PZH");
+    expect(formatDeviceTokenInput("7K4M-2Q9X-R8N3-6T5W-1PZH-EXTRA")).toBe("7K4M-2Q9X-R8N3-6T5W-1PZH");
+    expect(formatDeviceTokenInput("i0o1")).toBe("1001");
+    expect(formatDeviceTokenInput("")).toBe("");
   });
 });

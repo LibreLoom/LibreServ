@@ -23,7 +23,7 @@ export default function DevicesCategory() {
             </a>
           </Button>
           <Button asChild variant="outline">
-            <Link to="/settings#security">
+            <Link to="/settings#security" state={{ openCreateToken: true }}>
               <KeyRound size={ICON_SIZE.sm} aria-hidden="true" />
               Create an access token in Security
             </Link>
@@ -44,7 +44,7 @@ export default function DevicesCategory() {
             </a>
           </Button>
           <Button asChild variant="outline">
-            <Link to="/settings#security">
+            <Link to="/settings#security" state={{ openCreateToken: true }}>
               <KeyRound size={ICON_SIZE.sm} aria-hidden="true" />
               Create an access token in Security
             </Link>

@@ -30,7 +30,7 @@ const CONNECT_BACKUPS_URL = "https://connect.luna.libreloom.org/backups";
 
 const FILTERS = [
   { value: "all", label: "All" },
-  { value: "needs", label: "Needs a look" },
+  { value: "needs", label: "Needs attention" },
   { value: "cloud", label: "Cloud" },
   { value: "drives", label: "Drives" },
 ];
@@ -46,7 +46,7 @@ function emptyStateCopy(filter, hasAnyBackups) {
   if (!hasAnyBackups) {
     return {
       title: "No backups yet",
-      description: "To back up a drive or folder, open its menu and select Back up.",
+      description: "To make one, open Files, choose a drive or folder, then select Back up.",
     };
   }
   if (filter === "needs") {
@@ -58,18 +58,18 @@ function emptyStateCopy(filter, hasAnyBackups) {
   if (filter === "cloud") {
     return {
       title: "No cloud backups",
-      description: "Open a drive or folder, select Back up, then choose Back up to the cloud.",
+      description: "To make one, open Files, choose a drive or folder, then select Back up and Back up to the cloud.",
     };
   }
   if (filter === "drives") {
     return {
       title: "No drive backups",
-      description: "To back up a drive or folder to another drive, open its menu and select Back up.",
+      description: "Plug in another drive, then open Files, choose a drive or folder, and select Back up.",
     };
   }
   return {
     title: "No backups yet",
-    description: "To back up a drive or folder, open its menu and select Back up.",
+    description: "To make one, open Files, choose a drive or folder, then select Back up.",
   };
 }
 
@@ -179,10 +179,10 @@ function PrivateItemsRow({ owner, isYours, isAdmin, onRemove }) {
   let line = null;
   if (isYours) line = "Yours. To see each backup, open the private folder and select Back up.";
   else if (!owner.deleted) line = `Only ${owner.name} can open these items.`;
-  // The summary says only whether any of these backups needs a look, not how many.
+  // The summary says only whether any of these backups needs attention, not how many.
   const status =
     owner.needsLook > 0
-      ? { label: "Needs a look", variant: "warning" }
+      ? { label: "Needs attention", variant: "warning" }
       : { label: "All backed up", variant: "success" };
   return (
     <li>
@@ -273,7 +273,7 @@ export default function AllBackupsModal({ open, onClose, backups = [] }) {
         // The problem can come before the copy starts (busy, drive not connected) or partway.
         toast.addToast({
           type: "error",
-          message: backup.kind === "cloud" ? "Luna could not make the Cloud backup" : "Luna could not make the backup",
+          message: backup.kind === "cloud" ? "Luna couldn't make the cloud backup" : "Luna couldn't make the backup",
           description: res.problem,
         });
         return;

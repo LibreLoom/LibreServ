@@ -1,6 +1,6 @@
 import { memo, useCallback, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronRight, Cloud, CloudUpload, RefreshCw, Trash2 } from "lucide-react";
+import { Check, Cloud, CloudUpload, FolderOpen, RefreshCw, Trash2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -13,17 +13,12 @@ import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage, deleteJson, getJson, postJson } from "../../../lib/api";
-import { backupIsRunning, backupWaitingReason, connectLinkGone, LINK_AGAIN_REASON, withConnectLinkReason } from "../../../lib/backupRows.js";
-import { connectState } from "../../../lib/connectState.js";
-import { DEVICE_TOKEN_HREF, DEVICE_TOKEN_STATE } from "../../../lib/deviceTokenLink.js";
+import { backupIsRunning, backupWaitingReason, withConnectLinkReason } from "../../../lib/backupRows.js";
 import { formatBytes } from "../../../lib/formatBytes.js";
-import { useOptionalAuth } from "../../../context/AuthContext";
 import useConnectActive from "../../../hooks/useConnectActive";
 import BackupItem from "../../protect/BackupItem.jsx";
 import BackupStatusNotice from "../../common/BackupStatusNotice.jsx";
 import RecoveryPhraseCard from "../../cloud/RecoveryPhraseCard.jsx";
-
-const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
 
 /**
  * One cloud backup, memoized: a row only redraws when its own data, its own
@@ -131,8 +126,10 @@ const PhraseCard = memo(function PhraseCard() {
 });
 
 /**
- * Cloud backups are started from the shield (Back up) button on a drive or folder,
- * then Back up to the cloud. This card lists them and runs, checks, or deletes them.
+ * Pairing and the public address live in RemoteCategory above and are not
+ * repeated here. This card holds the recovery phrase and the cloud backups,
+ * which people start from Files -> Back up -> Back up to the cloud, and runs,
+ * checks, or deletes them.
  */
 export default function CloudBackupCategory() {
   const queryClient = useQueryClient();
@@ -144,21 +141,14 @@ export default function CloudBackupCategory() {
   // Keeping it per backup means one click never spins every button in the card.
   const [pending, setPending] = useState(/** @type {Record<string, string>} */ ({}));
 
-  const auth = useOptionalAuth();
-  const isAdmin = auth?.user?.role === "admin";
-  // The public status carries the state needed to explain the revoked
-  // Cloud backup hint; it never carries the device token.
+  // Pairing instructions and links live in RemoteCategory above; this card
+  // only needs to know whether cloud backups are available.
   const connected = useConnectActive();
   const connect = useQuery({
     queryKey: ["connect-status"],
     queryFn: () => getJson("/api/v1/connect/status", { cache: "no-store" }),
     retry: false,
   });
-  const state = connectState(connect.data);
-  // Connect still has this Luna's device token but no longer links it: only the website can
-  // relink it, so never send the person to enter a token they already have.
-  const linkGone = connectLinkGone(connect.data);
-  const tokenSet = Boolean(connect.data?.device_token_set);
   const cloudQuery = useQuery({
     queryKey: ["cloud-backups"],
     queryFn: () => getJson("/api/v1/cloud/backups"),
@@ -273,45 +263,16 @@ export default function CloudBackupCategory() {
           headerActions={
             <InfoHint
               label="What cloud backup means"
-              content="An off-site copy of your files, kept by Luna Connect. It keeps older copies from the last 7 days, 4 weeks, and 3 months."
+              content="A copy of your files kept by Luna Connect, away from this Luna. It keeps older copies from the last 7 days, 4 weeks, and 3 months."
             />
           }
         >
           {error && <PageNotice variant="error" className="mb-3">{error}</PageNotice>}
 
           {!connected ? (
-            <div className="m-late space-y-2">
-              <p className="text-primary text-sm">
-                {state === "loading"
-                  ? "Checking Luna Connect…"
-                  : state === "revoked"
-                    ? "Reconnect this Luna on the Luna Connect website to turn on cloud backup."
-                    : state === "pairing"
-                      ? "Luna Connect is waiting for Luna to finish pairing."
-                      : linkGone
-                        ? LINK_AGAIN_REASON
-                        : isAdmin
-                          ? tokenSet
-                            ? "Cloud backup needs Luna Connect. Pair this Luna on the Luna Connect website."
-                            : "Cloud backup needs Luna Connect. Pair this Luna with its device token."
-                          : "Cloud backup needs Luna Connect. An Admin can pair this Luna."}
-              </p>
-              {isAdmin && state !== "pairing" && (
-                <Button variant="outline" surface="secondary" size="sm" asChild>
-                  {state === "unbound" && !tokenSet ? (
-                    <Link to={DEVICE_TOKEN_HREF} state={DEVICE_TOKEN_STATE}>
-                      <span>Open Device token</span>
-                      <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
-                    </Link>
-                  ) : (
-                    <a href={LUNA_CONNECT_URL} target="_blank" rel="noopener noreferrer">
-                      <span>Open Luna Connect</span>
-                      <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
-                    </a>
-                  )}
-                </Button>
-              )}
-            </div>
+            <p className="m-late text-primary text-sm">
+              Cloud backups start once this Luna is paired with Luna Connect.
+            </p>
           ) : cloudQuery.isPending ? (
             <p className="m-late" role="status">Loading cloud backups…</p>
           ) : cloudQuery.isError ? (
@@ -327,8 +288,14 @@ export default function CloudBackupCategory() {
                 </p>
               )}
               <p className="text-primary text-sm">
-                Nothing is backed up to the cloud yet. Open a drive or folder, press the shield (Back up) button, then use Back up to the cloud.
+                No cloud backups yet. To make one, open Files, choose a drive or folder, then select Back up and Back up to the cloud.
               </p>
+              <Button variant="outline" surface="secondary" size="sm" asChild>
+                <Link to="/files">
+                  <FolderOpen size={ICON_SIZE.sm} aria-hidden="true" />
+                  Open Files
+                </Link>
+              </Button>
             </div>
           ) : (
             <div ref={listRef} className="m-late space-y-3">

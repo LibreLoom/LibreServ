@@ -48,6 +48,7 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
 import ToastContext from "@libreloom/ui/context/ToastContext.jsx";
 import { fileListKey, fileSourceScope, useFileSource } from "../../lib/fileSource.jsx";
+import { BUSY_DRIVE_MESSAGE, isBusyDriveError } from "../../lib/drives.js";
 import { canSeeLinks } from "../../lib/access.js";
 import { openFileSearch } from "../../lib/fileSearch.js";
 
@@ -75,7 +76,7 @@ function isFolderGone(error) {
     && !isMissingDriveDb(error);
 }
 
-function folderListingError(error) {
+function folderListingError(error, driveGone = false) {
   const message = String(error?.message || "");
   if (isMissingDriveDb(error)) {
     return (
@@ -87,12 +88,20 @@ function folderListingError(error) {
   // A missing folder was moved, renamed, or deleted — the drive is fine.
   // (Moved folders are followed before this shows; see useMovedLinkForwarding.)
   if (code === "not_found") return FOLDER_GONE_MESSAGE;
+  // A busy drive (or lunad's catch-all "couldn't use this drive" 500) is a
+  // momentary lock or I/O stall, not a reason to unplug: say so and offer retry.
+  if (isBusyDriveError(error)) return BUSY_DRIVE_MESSAGE;
   // Only lunad's own "unknown drive" answer (or a bare 404) means the drive is
   // gone. Other drive errors (locked, read-only, full) say what is wrong.
   const unplugged =
     code === "unknown_drive" ||
     (!code && error && "status" in error && error.status === 404);
-  if (unplugged) return UNPLUGGED_DRIVE_MESSAGE;
+  // lunad checks permissions before drive existence, so a drive that was just
+  // unplugged can answer 403. When we already know the drive is gone, that is
+  // an unplugged drive, never a permission problem.
+  if (unplugged || (driveGone && error && "status" in error && error.status === 403)) {
+    return UNPLUGGED_DRIVE_MESSAGE;
+  }
   return message || "Luna couldn't open this folder. Try again.";
 }
 import { filesFromFileList, takeDropped } from "../../lib/collectUploadFiles.js";
@@ -598,6 +607,7 @@ function createRowSlots() {
  * @param {{
  *   driveId: string,
  *   driveLabel?: string,
+ *   driveGone?: boolean,
  *   initialPath?: string,
  *   path?: string,
  *   pathFloor?: string,
@@ -649,6 +659,7 @@ function createRowSlots() {
 export default function FileBrowser({
   driveId,
   driveLabel = "Drive",
+  driveGone = false,
   initialPath = "",
   path: controlledPath,
   pathFloor = "",
@@ -774,6 +785,10 @@ export default function FileBrowser({
     // Keep the previous folder visible while the next listing loads so the list
     // card does not collapse empty and pop back in.
     placeholderData: (previous, query) => query?.queryKey[1] === listingScope ? previous : undefined,
+    // A busy drive is usually free again within a moment, so retry quietly
+    // before showing an error people would have to dismiss by hand.
+    retry: (failureCount, error) =>
+      isBusyDriveError(error) ? failureCount < 2 : failureCount < 3,
     // Poll while any file is still flushing from RAM to the drive so "Saving…"
     // clears without a manual refresh.
     refetchInterval: (query) => (anySaving(query.state.data) ? 750 : false),
@@ -1248,7 +1263,8 @@ export default function FileBrowser({
     return true;
   }, { label: "Upload a folder", group: "Files", enabled: keysOn && enableUploadDrop && canPickFolder });
   const listingForbidden = Boolean(
-    listing.isError
+    !driveGone
+      && listing.isError
       && forbiddenState
       && listing.error
       && "status" in listing.error
@@ -2720,7 +2736,7 @@ export default function FileBrowser({
               >
                 <TriangleAlert size={32} className="mb-3 text-error" aria-hidden="true" />
                 <p className="font-mono text-base" role="alert">
-                  {folderListingError(listing.error)}
+                  {folderListingError(listing.error, driveGone)}
                   {isFolderGone(listing.error) ? (
                     <>
                       {" Use "}

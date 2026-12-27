@@ -189,6 +189,13 @@ export default function DriveFileExplorer({
     const data = guest ? (propDrives || []) : (drivesQuery.data || propDrives || []);
     return data.filter(isPresentDrive);
   }, [guest, propDrives, drivesQuery.data]);
+  // Once lunad reports the drive as unplugged, a 403 from an in-flight request
+  // is a gone drive, not a permission wall (lunad checks permissions first).
+  const driveGone = useMemo(() => {
+    const rows = guest ? (propDrives || []) : (drivesQuery.data || propDrives || []);
+    const drive = rows.find((d) => d.id === driveId);
+    return Boolean(drive && (drive.state === "missing" || drive.state === "ejected"));
+  }, [guest, propDrives, drivesQuery.data, driveId]);
   const writableDrives = useMemo(() => availableDrives.filter(isWritableDrive), [availableDrives]);
 
   const access = useQuery({
@@ -1087,6 +1094,7 @@ export default function DriveFileExplorer({
       <MemoFileBrowser
         driveId={driveId}
         driveLabel={driveLabel}
+        driveGone={driveGone}
         path={path}
         pathFloor={pathFloor}
         forbiddenState={forbiddenState}
