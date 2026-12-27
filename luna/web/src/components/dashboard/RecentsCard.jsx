@@ -3,6 +3,7 @@ import { FileText, Folder, History } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+import useIsMdUp from "../../hooks/useIsMdUp.js";
 import {
   formatRecentAgo,
   recentItemHref,
@@ -12,6 +13,9 @@ import {
 
 /** The dashboard shows the same 15 most recent items the daemon keeps. */
 const MAX_RECENTS = 15;
+
+/** On phones (where Recents stacks above Drives), keep the section to 5 items. */
+const MAX_RECENTS_MOBILE = 5;
 
 /** Per-kind glyph, matching the icon the row would carry in Luna's file views. */
 const KIND_ICONS = {
@@ -24,7 +28,8 @@ const KIND_ICONS = {
  * one link that re-opens the item: a kind icon, its name, the location as a
  * pill (drive and containing folder are real names, not prose) and the time as
  * a quiet counter. Items come from the server-backed list the dashboard loads.
- * Renders nothing when there is nothing to resume.
+ * On narrow screens where Recents stacks above Drives, the list is capped at 5
+ * items instead of 15. Renders nothing when there is nothing to resume.
  *
  * The card is a surface-secondary panel and each row is a surface-primary link
  * on it, so the row's text inherits the row surface's own text color and sets
@@ -36,6 +41,8 @@ const KIND_ICONS = {
  * }} props
  */
 export default function RecentsCard({ items, drives = [] }) {
+  const isMdUp = useIsMdUp();
+
   if (!Array.isArray(items)) return null;
   // Drives are not recents; ignore any row an older server still sends.
   const visible = items.filter(
@@ -43,10 +50,12 @@ export default function RecentsCard({ items, drives = [] }) {
   );
   if (visible.length === 0) return null;
 
+  const limit = isMdUp ? MAX_RECENTS : MAX_RECENTS_MOBILE;
+
   return (
     <Card icon={History} title="Recents" noHeightAnim={false}>
       <ul className="space-y-3">
-        {visible.slice(0, MAX_RECENTS).map((item) => {
+        {visible.slice(0, limit).map((item) => {
           const KindIcon = KIND_ICONS[item.kind] || Folder;
           const liveLabel = drives.find((d) => d.id === item.driveId)?.label;
           const name = recentItemName(item, liveLabel);
