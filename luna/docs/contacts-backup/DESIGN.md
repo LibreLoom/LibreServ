@@ -56,7 +56,7 @@ The page mirrors Contacts: a photo and video count in the hero, the live state a
 | Running | "Copying to Luna..." | progress |
 | Off | "Backup is off." | auto toggle |
 | No contacts | "No contacts on this phone." | Restore card promoted |
-| Denied | "Contacts can't be backed up yet." | `Allow access` |
+| Denied | "Contacts can't be backed up yet." | `Allow contacts` |
 | Error | "Last backup failed." | the reason and the next step |
 
 The status card shows the phone's contact count as a display number when access is granted and the count is above zero. Zero is a text state, not a large 0; no count is shown without `READ_CONTACTS`.
@@ -93,17 +93,17 @@ Contacts backup                   [Off]
   [ Choose drive and folder ]
 
 This phone
-  Background use              Allowed / [Allow]
-  Notifications               Allowed / [Allow]
+  Background use              Allowed / [Allow background use]
+  Notifications               Allowed / [Allow notifications]
 ```
 
 The rule that keeps the two sections from feeling like two apps: **Settings answers where and how, the feature page answers whether and now.** The auto toggle and `Back up now` are never duplicated in Settings. Both sections use the same rows in the same order. Section headers carry an `On`, `Off` or `Not set up` chip ([UI.md](UI.md)).
 
-`This phone` owns the shared grants. Each backup page shows a quiet line when background use is off ("Background use is off, so backups stop when Luna is closed") that opens Settings. Sign out stays in the drawer.
+`This phone` owns the shared grants. Each backup page shows a quiet line when background use is off ("Background use is off, so Luna pauses backups when you leave this app. Allow background use to let them continue.") that opens Settings. Sign out stays in the drawer.
 
 ## First-time setup
 
-Sign-in is unchanged: paste an access token, or scan the QR code from Luna. The wizard after it becomes three optional steps.
+The sign-in screen offers two separate paths: **Scan a QR code**, or **Type an access token** into the Luna address and token fields. The wizard after it becomes three optional steps.
 
 ### 1. Media backup
 
@@ -119,10 +119,11 @@ Skip media for now
 Then the folder picker, then a permissions screen reduced to what media needs:
 
 ```text
-Allow on this phone
-Photos and videos    Required
-Photo locations      Optional
-[Allow access]
+Allow photo access
+Luna needs these to copy your photos and videos to your Luna. After you tap the button, this phone will ask for your permission.
+Photos and videos          Required
+Where each photo was taken Optional
+[Allow photos and videos]
 ```
 
 Skipping saves no drive, folder or photo permission. The Media backup page later shows its setup state.
@@ -149,8 +150,9 @@ The picker starts at the folder already saved for contacts, when there is one; o
 Shown when at least one feature is on:
 
 ```text
-Notifications     Tells you when a backup stops.        [Allow]
-Background use    Lets backups run when Luna is closed.  [Allow]
+These phone settings let Luna finish backups and tell you when one stops. Both are optional.
+Notifications     Sends a notice when a backup stops so you can fix it.   [Allow notifications]
+Background use    Lets Luna keep copying when you leave this app.         [Allow background use]
 [Continue]
 ```
 
@@ -373,7 +375,7 @@ The snapshot lives in a private folder:
 | Case | Behavior |
 | --- | --- |
 | No contacts on the phone | No upload; the page says so and promotes restore |
-| Permission denied | Card with `Allow access`; the worker reports the same reason |
+| Permission denied | Card with `Allow contacts`; the worker reports the same reason |
 | Drive unplugged or locked | Name the drive and the step that fixes it |
 | Folder deleted or moved | "Luna can't find the contacts folder. Check Settings." |
 | Several copies | Finder lists them with device, date, count and size |

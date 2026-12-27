@@ -374,10 +374,10 @@ first commits of the app's own content. Each was profiled before changing it.
 - **The photo timeline's day buttons stop pinning their width.** Entering
   select mode mounts one "Select day" button per day on screen; 59 of them
   each ran `useSmoothResize`'s first probe, which was 26 ms of reads and 10 ms
-  of layout in one commit. They swap between "Select day" and "Day selected" —
-  a width animation nobody watches — so the swap is instant. The same probes
-  accounted for the shift-click case in the file browser, where the same grid
-  is shown.
+  of layout in one commit. They swap between "Select day" and "Day selected";
+  the swap now uses Button's default width spring with an m-fade label
+  crossfade. The same probes accounted for the shift-click case in the file
+  browser, where the same grid is shown.
 - **The Responses tab paints in three steps, not two.** The table's chrome
   (headers and the "Show 15 more" control) paints with the tab, the fifteen
   rows join one painted frame later, and the summary cards one after that.

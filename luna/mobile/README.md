@@ -1,6 +1,6 @@
 # Luna Mobile (Android)
 
-Media and contacts backup for Luna. Sign in with an **access token** (paste,
+Media and contacts backup for Luna. Sign in with an **access token** (type it,
 or scan the QR code from Luna -> Settings -> Security). Photos and videos
 then back up in the background through Luna's resumable chunked upload API,
 and contacts become one vCard snapshot in a private folder.
@@ -35,8 +35,8 @@ included until that is allowed.
 
 Android's battery saver pauses apps. That stops backups. After sign-in,
 Luna asks Android to leave this app **Unrestricted** (Don't optimize). If that
-prompt is dismissed, open **Settings -> This phone** and tap **Allow** next to
-**Background use**.
+prompt is dismissed, open **Settings -> This phone** and tap **Allow background
+use** next to **Background use**.
 
 The backup workers also run as short **foreground data-sync** jobs while they
 copy, so Android does not kill the transfer.
