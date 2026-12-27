@@ -233,7 +233,13 @@ fn build_row(
     refresh: Rc<dyn Fn()>,
 ) -> adw::ActionRow {
     let title = sync_row_title(&pair);
-    let mut subtitle = human_remote_subtitle(&pair.remote_path);
+    let has_error = !progress.error.is_empty();
+    // Show the whole error in the row, not just in the status icon's tooltip.
+    let mut subtitle = if has_error {
+        plain_error(&progress.error)
+    } else {
+        human_remote_subtitle(&pair.remote_path)
+    };
     if progress.conflicts > 0 {
         subtitle += &format!(
             " · {}, kept both versions",
@@ -247,9 +253,15 @@ fn build_row(
     let row = adw::ActionRow::builder()
         .title(&title)
         .subtitle(&subtitle)
+        .use_markup(false)
         .build();
     row.set_title_lines(1);
-    row.set_subtitle_lines(1);
+    if has_error {
+        row.set_subtitle_lines(0);
+        row.set_subtitle_selectable(true);
+    } else {
+        row.set_subtitle_lines(1);
+    }
 
     // `pair.running` stays true while jobs are paused, so only live progress
     // may show the "in sync" state.

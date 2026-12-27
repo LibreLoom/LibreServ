@@ -658,6 +658,8 @@ fn sync_once(
     all.extend(remote_map.keys().cloned());
     all.extend(local_map.keys().cloned());
     all.extend(ledger.map.keys().cloned());
+    // Parent folders emptied by remote deletions, cleaned up after the walk.
+    let mut emptied_dirs: Vec<PathBuf> = Vec::new();
 
     for rel in all {
         if stop.load(Ordering::Relaxed) {
@@ -808,6 +810,9 @@ fn sync_once(
                 // a new upload.
                 set_current(progress, pair_id, &rel);
                 if quarantine_local(local_root, path, &rel).is_ok() {
+                    if let Some(parent) = path.parent() {
+                        emptied_dirs.push(parent.to_path_buf());
+                    }
                     ledger.remove(&rel);
                     bump(progress, pair_id, false, false);
                 }
@@ -863,6 +868,17 @@ fn sync_once(
             }
             (None, None, None) => {}
         }
+    }
+    // When a folder was removed on Luna, its files were set aside above;
+    // take away the empty local folders too, deepest first. `remove_dir` only
+    // succeeds on an empty directory, so anything newly created stays.
+    emptied_dirs.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    let trash = local_root.join(TRASH_DIR_NAME);
+    for dir in emptied_dirs {
+        if dir == local_root || dir.starts_with(&trash) {
+            continue;
+        }
+        let _ = std::fs::remove_dir(&dir);
     }
     let save_start = Instant::now();
     ledger.save_if_dirty(ledger_file);

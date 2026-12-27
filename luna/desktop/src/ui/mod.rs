@@ -386,7 +386,7 @@ fn build_ui(
                     stack.set_visible_child_name("auth_failed");
                 }
                 luna_desktop::RestoreOutcome::Failed(e) => {
-                    toast.add_toast(adw::Toast::new(&e));
+                    toast_error(&toast, e);
                     stack.set_visible_child_name("login");
                 }
             }
@@ -421,8 +421,38 @@ where
     });
 }
 
+/// Show an error the person can read all of.
+///
+/// `AdwToast`'s plain title is a single ellipsized line that disappears in five
+/// seconds, so Luna's longer explanations get cut off. A custom title with a
+/// wrapping, scrollable, selectable label keeps the whole message in view until
+/// it is dismissed.
 pub fn toast_error(toast: &adw::ToastOverlay, err: impl AsRef<str>) {
-    toast.add_toast(adw::Toast::new(err.as_ref()));
+    let label = gtk::Label::new(Some(err.as_ref().trim()));
+    label.add_css_class("heading");
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    label.set_max_width_chars(72);
+    label.set_selectable(true);
+    label.set_halign(gtk::Align::Start);
+    label.set_xalign(0.0);
+    label.set_margin_top(6);
+    label.set_margin_bottom(6);
+    label.set_margin_start(6);
+    label.set_margin_end(6);
+
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .max_content_height(180)
+        .propagate_natural_height(true)
+        .child(&label)
+        .build();
+    let item = adw::Toast::builder()
+        .custom_title(&scroll)
+        .timeout(0)
+        .build();
+    toast.add_toast(item);
 }
 
 /// Run `tick` when `widget` appears and then every `every` while it stays on

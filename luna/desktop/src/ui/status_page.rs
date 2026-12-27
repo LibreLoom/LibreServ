@@ -24,7 +24,7 @@ impl StatusPage {
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
 
         let blurb = gtk::Label::new(Some(
-            "Folder uploads and syncs that are copying files or need your attention.",
+            "Backups and syncs that are copying files or need your attention.",
         ));
         blurb.set_wrap(true);
         blurb.set_halign(gtk::Align::Start);
@@ -118,7 +118,7 @@ impl StatusPage {
                                 continue;
                             };
                             let name = if job.name.is_empty() {
-                                "Folder upload"
+                                "Backup"
                             } else {
                                 job.name.as_str()
                             };
@@ -136,9 +136,11 @@ impl StatusPage {
                                 let row = adw::ActionRow::builder()
                                     .title(name)
                                     .subtitle(&error_text)
+                                    .use_markup(false)
                                     .build();
                                 row.set_title_lines(1);
-                                row.set_subtitle_lines(2);
+                                row.set_subtitle_lines(0);
+                                row.set_subtitle_selectable(true);
                                 let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
                                 icon.set_icon_size(gtk::IconSize::Normal);
                                 row.add_prefix(&icon);
@@ -191,9 +193,11 @@ impl StatusPage {
                                 let row = adw::ActionRow::builder()
                                     .title(name)
                                     .subtitle(&error_text)
+                                    .use_markup(false)
                                     .build();
                                 row.set_title_lines(1);
-                                row.set_subtitle_lines(2);
+                                row.set_subtitle_lines(0);
+                                row.set_subtitle_selectable(true);
                                 let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
                                 icon.set_icon_size(gtk::IconSize::Normal);
                                 row.add_prefix(&icon);
@@ -240,7 +244,7 @@ impl StatusPage {
 
                         if !any {
                             if let Some(text) = mismatch {
-                                empty.set_title("Uploads and sync are paused");
+                                empty.set_title("Backups and sync are paused");
                                 empty.set_description(Some(text));
                                 empty.set_icon_name(Some("dialog-warning-symbolic"));
                             } else if no_drives {

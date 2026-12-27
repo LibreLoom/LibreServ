@@ -157,7 +157,7 @@ pub fn sync_local_basename(remote_path: &str, drive_label: &str) -> String {
     }
 }
 
-/// A saved folder upload, kept whole so a sync can be checked against both
+/// A saved backup, kept whole so a sync can be checked against both
 /// sides of it.
 #[derive(Debug, Clone)]
 pub struct ExistingBackup {
@@ -219,11 +219,10 @@ fn synced_local_path(local: &Path, pair_remote: &LunaRef, remote: &LunaRef) -> O
     None
 }
 
-/// Check a new folder upload. Only two things are refused: another upload
-/// writing into the same Luna folder (they would overwrite each other), and
-/// an upload into a folder a sync copies back down over the uploaded files
-/// (an endless copy loop). Overlap anywhere else is duplication, which is
-/// allowed.
+/// Check a new backup. Only two things are refused: another backup writing
+/// into the same Luna folder (they would overwrite each other), and a backup
+/// into a folder a sync copies back down over the backed-up files (an endless
+/// copy loop). Overlap anywhere else is duplication, which is allowed.
 pub fn check_backup_against(
     sources: &[PathBuf],
     dest: &LunaRef,
@@ -235,7 +234,7 @@ pub fn check_backup_against(
         };
         if sources.iter().any(|src| local_paths_overlap(src, &mapped)) {
             return Err(
-                "This upload would copy a synced folder back into itself. Choose another folder on Luna, or stop that sync first."
+                "This backup would copy a synced folder back into itself. Choose another folder on Luna, or stop that sync first."
                     .into(),
             );
         }
@@ -246,13 +245,13 @@ pub fn check_backup_against(
         }
         if other.dest.path == dest.path {
             return Err(
-                "Another folder upload already writes to this Luna folder. Two uploads in one place would overwrite each other's files."
+                "Another backup already writes to this Luna folder. Two backups in one place would overwrite each other's files."
                     .into(),
             );
         }
         if paths_overlap(&other.dest.path, &dest.path) {
             return Err(
-                "This Luna folder sits inside another folder upload's folder (or the other way around). Two uploads in one place would overwrite each other's files."
+                "This Luna folder sits inside another backup's folder (or the other way around). Two backups in one place would overwrite each other's files."
                     .into(),
             );
         }
@@ -262,7 +261,7 @@ pub fn check_backup_against(
 
 /// Check a new sync. Two syncs sharing a local folder (or one inside the
 /// other) would fight over the same files, and a sync that would pull a
-/// folder upload down over the files it uploads would loop. Other overlap is
+/// backup down over the files it uploads would loop. Other overlap is
 /// duplication, which is allowed.
 pub fn check_sync_against(
     local: &Path,
@@ -279,7 +278,7 @@ pub fn check_sync_against(
             .any(|src| local_paths_overlap(&mapped, src))
         {
             return Err(
-                "This sync would put a folder upload back inside itself. Choose another folder on this computer or on Luna, or stop that folder upload first."
+                "This sync would put a backup back inside itself. Choose another folder on this computer or on Luna, or stop that backup first."
                     .into(),
             );
         }
@@ -437,7 +436,7 @@ mod tests {
                 &existing,
             )
             .unwrap_err();
-            assert!(err.contains("Two uploads in one place"), "{dest}: {err}");
+            assert!(err.contains("Two backups in one place"), "{dest}: {err}");
         }
         // Same path on another drive is a separate place.
         check_backup_against(
@@ -498,10 +497,7 @@ mod tests {
                 &existing,
             )
             .unwrap_err();
-            assert!(
-                err.contains("folder upload back inside itself"),
-                "{remote}: {err}"
-            );
+            assert!(err.contains("backup back inside itself"), "{remote}: {err}");
         }
     }
 

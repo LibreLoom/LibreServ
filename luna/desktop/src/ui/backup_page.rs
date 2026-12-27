@@ -38,7 +38,7 @@ impl BackupPage {
         blurb.set_halign(gtk::Align::Start);
         blurb.add_css_class("dim-label");
 
-        let new_btn = gtk::Button::with_label("New folder upload");
+        let new_btn = gtk::Button::with_label("New backup");
         new_btn.add_css_class("pill");
         new_btn.add_css_class("suggested-action");
 
@@ -55,7 +55,7 @@ impl BackupPage {
 
         let empty = adw::StatusPage::builder()
             .icon_name("folder-download-symbolic")
-            .title("No folder uploads yet")
+            .title("No backups yet")
             .description("Create one to copy folders from this computer onto Luna.")
             .vexpand(true)
             .build();
@@ -196,7 +196,7 @@ fn make_refresh(
                         ));
                     } else {
                         empty.set_icon_name(Some("folder-download-symbolic"));
-                        empty.set_title("No folder uploads yet");
+                        empty.set_title("No backups yet");
                         empty.set_description(Some(
                             "Create one to copy folders from this computer onto Luna.",
                         ));
@@ -218,12 +218,19 @@ fn build_job_row(
     refresh: Rc<dyn Fn()>,
 ) -> adw::ActionRow {
     let title = if job.name.is_empty() {
-        "Folder upload".to_string()
+        "Backup".to_string()
     } else {
         job.name.clone()
     };
     let n = job.sources.len();
-    let mut subtitle = format!("{} folder{}", n, if n == 1 { "" } else { "s" });
+    // Put the error in the row itself, not only in the status icon's tooltip:
+    // long Luna messages need to be readable and copyable.
+    let has_error = !progress.error.is_empty();
+    let mut subtitle = if has_error {
+        plain_error(&progress.error)
+    } else {
+        format!("{} folder{}", n, if n == 1 { "" } else { "s" })
+    };
     if progress.failed > 0 {
         subtitle += &format!(
             " · {} couldn't copy yet",
@@ -233,15 +240,21 @@ fn build_job_row(
                 format!("{} files", progress.failed)
             }
         );
-    } else if progress.last_ok_unix > 0 {
+    } else if !has_error && progress.last_ok_unix > 0 {
         subtitle += &format!(" · Last copy {}", when_label(progress.last_ok_unix));
     }
     let row = adw::ActionRow::builder()
         .title(&title)
         .subtitle(&subtitle)
+        .use_markup(false)
         .build();
     row.set_title_lines(1);
-    row.set_subtitle_lines(2);
+    if has_error {
+        row.set_subtitle_lines(0);
+        row.set_subtitle_selectable(true);
+    } else {
+        row.set_subtitle_lines(2);
+    }
 
     // `job.running` stays true while jobs are paused (Luna off or a version
     // mismatch), so only live progress may show the "watching" state.
@@ -375,7 +388,7 @@ fn plain_error(raw: &str) -> String {
     t.to_string()
 }
 
-/// The "Folders to upload" list: one row per folder, then an "Add folder" row.
+/// The "Folders to back up" list: one row per folder, then an "Add folder" row.
 fn redraw_sources(
     list: &gtk::ListBox,
     sources: &Rc<RefCell<Vec<String>>>,
@@ -513,10 +526,10 @@ fn confirm_large_upload(
     on_start: impl Fn() + 'static,
 ) {
     let dialog = adw::AlertDialog::new(
-        Some("This upload is large"),
+        Some("This backup is large"),
         Some(&large_upload_body(estimate)),
     );
-    dialog.add_responses(&[("cancel", "Cancel"), ("start", "Start upload")]);
+    dialog.add_responses(&[("cancel", "Cancel"), ("start", "Start backup")]);
     dialog.set_response_appearance("start", adw::ResponseAppearance::Suggested);
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
@@ -588,9 +601,9 @@ fn open_editor(
     let form = FormDialog::new(
         parent,
         if job.id.is_empty() {
-            "New folder upload"
+            "New backup"
         } else {
-            "Edit folder upload"
+            "Edit backup"
         },
         "Save",
     );
@@ -624,7 +637,7 @@ fn open_editor(
 
     let sources_group = adw::PreferencesGroup::builder()
         .title("On this computer")
-        .description("Folders to upload")
+        .description("Folders to back up")
         .build();
     let sources_list = gtk::ListBox::new();
     sources_list.add_css_class("boxed-list");
@@ -641,7 +654,7 @@ fn open_editor(
         let parent_w = parent.clone().upcast::<gtk::Widget>();
         move |add_row| {
             let picker = gtk::FileDialog::builder()
-                .title("Choose a folder to upload")
+                .title("Choose a folder to back up")
                 .build();
             let window = parent_w.root().and_downcast::<gtk::Window>();
             let sources = sources.clone();
@@ -672,7 +685,7 @@ fn open_editor(
     dest_group.add(&destination_row(
         &form,
         state.clone(),
-        "Upload to",
+        "Back up to",
         drive_id.clone(),
         remote_path.clone(),
         on_change.clone(),

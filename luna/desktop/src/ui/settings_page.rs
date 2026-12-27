@@ -19,7 +19,7 @@ impl SettingsPage {
         let group = adw::PreferencesGroup::new();
         group.set_title("This computer");
         group.set_description(Some(&format!(
-            "{} can start in the background when you sign in, so uploads and sync continue.",
+            "{} can start in the background when you sign in, so backups and sync continue.",
             luna_desktop::product_name()
         )));
 
@@ -64,7 +64,7 @@ impl SettingsPage {
         let quit_group = adw::PreferencesGroup::new();
         quit_group.set_title("Quit");
         quit_group.set_description(Some(
-            "Closing the window keeps Luna Desktop running, so uploads and sync continue. Quit stops uploads and sync until Luna Desktop starts again.",
+            "Closing the window keeps Luna Desktop running, so backups and sync continue. Quit stops backups and sync until Luna Desktop starts again.",
         ));
         let quit_row = adw::ActionRow::builder()
             .title(&format!("Quit {}", luna_desktop::product_name()))

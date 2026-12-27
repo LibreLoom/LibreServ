@@ -130,6 +130,7 @@ impl LoginView {
 
         let status = gtk::Label::new(None);
         status.set_wrap(true);
+        status.set_selectable(true);
         status.set_halign(gtk::Align::Start);
         status.add_css_class("error");
         status.set_visible(false);

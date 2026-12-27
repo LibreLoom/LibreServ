@@ -1,6 +1,7 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use adw::prelude::*;
 
@@ -8,6 +9,7 @@ use luna_desktop::AppState;
 
 use super::adaptive::{configure_prompt_dialog, horizontal_scroll, make_action_row};
 use super::spawn_blocking;
+use super::tick_while_mapped;
 use super::toast_error;
 
 /// Opens the create-folder dialog; the flag makes the new folder private.
@@ -41,10 +43,22 @@ impl FolderBrowser {
         empty_lbl.add_css_class("dim-label");
         empty_lbl.set_visible(false);
         empty_lbl.set_margin_top(24);
+        let loading_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        loading_box.set_halign(gtk::Align::Center);
+        loading_box.set_margin_top(24);
+        loading_box.set_margin_bottom(12);
+        let loading_spinner = gtk::Spinner::new();
+        loading_spinner.set_spinning(true);
+        let loading_lbl = gtk::Label::new(Some("Loading folders…"));
+        loading_lbl.add_css_class("dim-label");
+        loading_box.append(&loading_spinner);
+        loading_box.append(&loading_lbl);
+        loading_box.set_visible(false);
         let list_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         list_box.set_margin_bottom(2);
         list_box.append(&folder_list);
         list_box.append(&empty_lbl);
+        list_box.append(&loading_box);
         // The list scrolls on its own so the buttons below stay in view.
         let list_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -128,19 +142,26 @@ impl FolderBrowser {
         update_selected();
 
         let reload_folders: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+        let reload_seq = Rc::new(Cell::new(0u64));
 
-        let do_reload = {
+        // `show_loading` is true on navigation and false on background polls,
+        // so a refresh can notice deletions on Luna without flickering.
+        let reload_with: Rc<dyn Fn(bool)> = Rc::new({
             let state = state.clone();
             let toast = toast.clone();
             let drive_id = drive_id.clone();
             let browse_path = browse_path.clone();
             let folder_list = folder_list.clone();
             let empty_lbl = empty_lbl.clone();
+            let loading_box = loading_box.clone();
             let path_bar = path_bar.clone();
             let update_selected = update_selected.clone();
             let reload_folders = reload_folders.clone();
             let refresh_use_btn = refresh_use_btn.clone();
-            Rc::new(move || {
+            let reload_seq = reload_seq.clone();
+            move |show_loading: bool| {
+                let seq = reload_seq.get() + 1;
+                reload_seq.set(seq);
                 refresh_use_btn();
                 let d = drive_id.borrow().clone();
                 if d.is_empty() {
@@ -150,63 +171,81 @@ impl FolderBrowser {
                     while let Some(c) = path_bar.first_child() {
                         path_bar.remove(&c);
                     }
+                    loading_box.set_visible(false);
+                    empty_lbl.set_visible(false);
+                    folder_list.set_visible(false);
                     return;
                 }
                 let path = browse_path.borrow().clone();
-                while let Some(c) = path_bar.first_child() {
-                    path_bar.remove(&c);
-                }
-                let root_btn = gtk::Button::with_label("Drive root");
-                root_btn.add_css_class("flat");
-                root_btn.connect_clicked({
-                    let browse_path = browse_path.clone();
-                    let reload = reload_folders.clone();
-                    let refresh_use_btn = refresh_use_btn.clone();
-                    move |_| {
-                        *browse_path.borrow_mut() = String::new();
-                        refresh_use_btn();
-                        if let Some(f) = reload.borrow().as_ref() {
-                            f();
-                        }
+                if show_loading {
+                    while let Some(c) = path_bar.first_child() {
+                        path_bar.remove(&c);
                     }
-                });
-                path_bar.append(&root_btn);
-                let crumbs: Vec<String> = path
-                    .split('/')
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-                    .collect();
-                for (i, c) in crumbs.iter().enumerate() {
-                    path_bar.append(&gtk::Label::new(Some("/")));
-                    let btn = gtk::Button::with_label(c);
-                    btn.add_css_class("flat");
-                    let next = crumbs[..=i].join("/");
-                    btn.connect_clicked({
+                    let root_btn = gtk::Button::with_label("Drive root");
+                    root_btn.add_css_class("flat");
+                    root_btn.connect_clicked({
                         let browse_path = browse_path.clone();
                         let reload = reload_folders.clone();
                         let refresh_use_btn = refresh_use_btn.clone();
                         move |_| {
-                            *browse_path.borrow_mut() = next.clone();
+                            *browse_path.borrow_mut() = String::new();
                             refresh_use_btn();
                             if let Some(f) = reload.borrow().as_ref() {
                                 f();
                             }
                         }
                     });
-                    path_bar.append(&btn);
+                    path_bar.append(&root_btn);
+                    let crumbs: Vec<String> = path
+                        .split('/')
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .collect();
+                    for (i, c) in crumbs.iter().enumerate() {
+                        path_bar.append(&gtk::Label::new(Some("/")));
+                        let btn = gtk::Button::with_label(c);
+                        btn.add_css_class("flat");
+                        let next = crumbs[..=i].join("/");
+                        btn.connect_clicked({
+                            let browse_path = browse_path.clone();
+                            let reload = reload_folders.clone();
+                            let refresh_use_btn = refresh_use_btn.clone();
+                            move |_| {
+                                *browse_path.borrow_mut() = next.clone();
+                                refresh_use_btn();
+                                if let Some(f) = reload.borrow().as_ref() {
+                                    f();
+                                }
+                            }
+                        });
+                        path_bar.append(&btn);
+                    }
+                    while let Some(row) = folder_list.row_at_index(0) {
+                        folder_list.remove(&row);
+                    }
+                    folder_list.set_visible(false);
+                    empty_lbl.set_visible(false);
+                    loading_box.set_visible(true);
                 }
 
                 let state = state.clone();
                 let toast = toast.clone();
                 let folder_list = folder_list.clone();
                 let empty_lbl = empty_lbl.clone();
+                let loading_box = loading_box.clone();
                 let browse_path = browse_path.clone();
                 let update_selected = update_selected.clone();
                 let reload_folders = reload_folders.clone();
+                let reload_seq = reload_seq.clone();
                 let drive = d.clone();
                 spawn_blocking(
                     move || luna_desktop::list_files(&state, &drive, &path),
                     move |result| {
+                        // A newer navigation or check superseded this one.
+                        if seq != reload_seq.get() {
+                            return;
+                        }
+                        loading_box.set_visible(false);
                         while let Some(row) = folder_list.row_at_index(0) {
                             folder_list.remove(&row);
                         }
@@ -276,20 +315,32 @@ impl FolderBrowser {
                                     .use_markup(false)
                                     .build();
                                 row.set_title_lines(1);
-                                row.set_subtitle_lines(3);
+                                row.set_subtitle_lines(0);
+                                row.set_subtitle_selectable(true);
                                 let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
                                 icon.set_icon_size(gtk::IconSize::Normal);
                                 row.add_prefix(&icon);
                                 folder_list.append(&row);
-                                toast_error(&toast, reason);
+                                // A background poll must not pile up toasts
+                                // when Luna stays unreachable.
+                                if show_loading {
+                                    toast_error(&toast, reason);
+                                }
                             }
                         }
                     },
                 );
-            })
-        };
+            }
+        });
+        let do_reload: Rc<dyn Fn()> = Rc::new({
+            let reload_with = reload_with.clone();
+            move || reload_with(true)
+        });
         *reload_folders.borrow_mut() = Some(do_reload.clone());
 
+        let loading_drives = gtk::Label::new(Some("Loading drives…"));
+        loading_drives.add_css_class("dim-label");
+        drive_box.append(&loading_drives);
         {
             let state = state.clone();
             let toast = toast.clone();
@@ -297,85 +348,92 @@ impl FolderBrowser {
             let drive_id = drive_id.clone();
             let do_reload = do_reload.clone();
             let update_selected = update_selected.clone();
+            let loading_drives = loading_drives.clone();
             spawn_blocking(
                 move || luna_desktop::list_drives(&state),
-                move |result| match result {
-                    Ok(drives) => {
-                        if drives.is_empty() {
-                            let empty_label = gtk::Label::new(Some(
-                                "No drives on Luna that you can use. Make sure a drive is plugged in to Luna, or ask an Admin for access.",
-                            ));
-                            empty_label.set_wrap(true);
-                            empty_label.add_css_class("dim-label");
-                            drive_box.append(&empty_label);
-                        }
-                        // Start on the first drive Luna can use right now, not
-                        // on one that is locked or being erased.
-                        let auto_id = drives
-                            .iter()
-                            .find(|d| d.unavailable.is_none())
-                            .or(drives.first())
-                            .map(|d| d.id.clone());
-                        let mut auto_btn: Option<gtk::ToggleButton> = None;
-                        for d in drives {
-                            let text = match &d.unavailable {
-                                Some(why) => format!("{} ({why})", d.label),
-                                None => d.label.clone(),
-                            };
-                            let btn = gtk::ToggleButton::with_label(&text);
-                            if auto_id.as_deref() == Some(d.id.as_str()) {
-                                auto_btn = Some(btn.clone());
+                move |result| {
+                    drive_box.remove(&loading_drives);
+                    match result {
+                        Ok(drives) => {
+                            if drives.is_empty() {
+                                let empty_label = gtk::Label::new(Some(
+                                    "No drives on Luna that you can use. Make sure a drive is plugged in to Luna, or ask an Admin for access.",
+                                ));
+                                empty_label.set_wrap(true);
+                                empty_label.add_css_class("dim-label");
+                                drive_box.append(&empty_label);
                             }
-                            btn.add_css_class("pill");
-                            if *drive_id.borrow() == d.id {
-                                btn.set_active(true);
-                            }
-                            btn.connect_toggled({
-                                let drive_id = drive_id.clone();
-                                let drive_label = drive_label.clone();
-                                let label = d.label.clone();
-                                let id = d.id.clone();
-                                let do_reload = do_reload.clone();
-                                let update_selected = update_selected.clone();
-                                let drive_box = drive_box.clone();
-                                move |b| {
-                                    if !b.is_active() {
-                                        return;
-                                    }
-                                    let mut child = drive_box.first_child();
-                                    while let Some(c) = child {
-                                        if let Ok(tb) = c.clone().downcast::<gtk::ToggleButton>() {
-                                            if tb != *b {
-                                                tb.set_active(false);
-                                            }
-                                        }
-                                        child = c.next_sibling();
-                                    }
-                                    *drive_id.borrow_mut() = id.clone();
-                                    *drive_label.borrow_mut() = label.clone();
-                                    update_selected();
-                                    do_reload();
+                            // Start on the first drive Luna can use right now, not
+                            // on one that is locked or being erased.
+                            let auto_id = drives
+                                .iter()
+                                .find(|d| d.unavailable.is_none())
+                                .or(drives.first())
+                                .map(|d| d.id.clone());
+                            let mut auto_btn: Option<gtk::ToggleButton> = None;
+                            for d in drives {
+                                let text = match &d.unavailable {
+                                    Some(why) => format!("{} ({why})", d.label),
+                                    None => d.label.clone(),
+                                };
+                                let btn = gtk::ToggleButton::with_label(&text);
+                                if auto_id.as_deref() == Some(d.id.as_str()) {
+                                    auto_btn = Some(btn.clone());
                                 }
-                            });
-                            drive_box.append(&btn);
-                        }
-                        if drive_id.borrow().is_empty() {
-                            if let Some(tb) = auto_btn {
-                                tb.set_active(true);
+                                btn.add_css_class("pill");
+                                if *drive_id.borrow() == d.id {
+                                    btn.set_active(true);
+                                }
+                                btn.connect_toggled({
+                                    let drive_id = drive_id.clone();
+                                    let drive_label = drive_label.clone();
+                                    let label = d.label.clone();
+                                    let id = d.id.clone();
+                                    let do_reload = do_reload.clone();
+                                    let update_selected = update_selected.clone();
+                                    let drive_box = drive_box.clone();
+                                    move |b| {
+                                        if !b.is_active() {
+                                            return;
+                                        }
+                                        let mut child = drive_box.first_child();
+                                        while let Some(c) = child {
+                                            if let Ok(tb) =
+                                                c.clone().downcast::<gtk::ToggleButton>()
+                                            {
+                                                if tb != *b {
+                                                    tb.set_active(false);
+                                                }
+                                            }
+                                            child = c.next_sibling();
+                                        }
+                                        *drive_id.borrow_mut() = id.clone();
+                                        *drive_label.borrow_mut() = label.clone();
+                                        update_selected();
+                                        do_reload();
+                                    }
+                                });
+                                drive_box.append(&btn);
                             }
-                        } else {
-                            do_reload();
+                            if drive_id.borrow().is_empty() {
+                                if let Some(tb) = auto_btn {
+                                    tb.set_active(true);
+                                }
+                            } else {
+                                do_reload();
+                            }
                         }
-                    }
-                    Err(e) => {
-                        // Not "no drives": Luna couldn't be asked. Say why.
-                        let err_label = gtk::Label::new(Some(
-                            format!("Couldn't load the drives on Luna. {e}").as_str(),
-                        ));
-                        err_label.set_wrap(true);
-                        err_label.add_css_class("dim-label");
-                        drive_box.append(&err_label);
-                        toast_error(&toast, e);
+                        Err(e) => {
+                            // Not "no drives": Luna couldn't be asked. Say why.
+                            let err_label = gtk::Label::new(Some(
+                                format!("Couldn't load the drives on Luna. {e}").as_str(),
+                            ));
+                            err_label.set_wrap(true);
+                            err_label.set_selectable(true);
+                            err_label.add_css_class("dim-label");
+                            drive_box.append(&err_label);
+                            toast_error(&toast, e);
+                        }
                     }
                 },
             );
@@ -526,6 +584,13 @@ impl FolderBrowser {
             move |btn| open_create(btn, false)
         });
         create_private_btn.connect_clicked(move |btn| open_create(btn, true));
+
+        // Folders can be removed on Luna while this browser is open. Check
+        // again quietly while it is on screen so those deletions show up.
+        tick_while_mapped(&root, Duration::from_secs(15), {
+            let reload_with = reload_with.clone();
+            Rc::new(move || reload_with(false))
+        });
 
         Self {
             root: root.upcast(),
