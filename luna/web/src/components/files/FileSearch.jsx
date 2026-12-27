@@ -1,7 +1,7 @@
 import { Fragment, lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { Check, File as FileIcon, Folder, RefreshCw, Search, Trash2, X } from "lucide-react";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
@@ -75,8 +75,8 @@ const OVERLAY_EXIT_MS = M3_EXIT.dialog + PRESENCE_SLACK_MS;
 
 const KIND_OPTIONS = [
   { value: "all", label: "All" },
-  { value: "dir", label: "Folders" },
-  { value: "file", label: "Files" },
+  { value: "dir", label: "Folders", icon: Folder },
+  { value: "file", label: "Files", icon: FileIcon },
 ];
 
 function folderOf(path) {
