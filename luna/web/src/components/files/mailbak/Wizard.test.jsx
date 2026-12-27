@@ -99,7 +99,7 @@ describe("Wizard", () => {
     mocks.checkAddress.mockResolvedValue(CHECK);
     renderWizard();
 
-    expect(screen.getByText("Step 1 of 6: Email address")).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Step 1 of 6: Email address" })).toBeTruthy();
     expect(screen.getByText("Which email account?")).toBeTruthy();
     expect(nextButton()).toBeDisabled();
 
@@ -127,7 +127,7 @@ describe("Wizard", () => {
     await waitFor(() => expect(nextButton()).toBeEnabled());
     fireEvent.click(nextButton());
 
-    expect(await screen.findByText("Step 2 of 6: Sign in")).toBeTruthy();
+    expect(await screen.findByRole("group", { name: "Step 2 of 6: Sign in" })).toBeTruthy();
     expect(screen.getByText("Add an app password")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("App password"), {
       target: { value: "app-pass" },
@@ -136,21 +136,21 @@ describe("Wizard", () => {
     fireEvent.click(nextButton());
 
     expect(await screen.findByText("Reached the server")).toBeTruthy();
-    expect(screen.getByText("Step 3 of 6: Test")).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Step 3 of 6: Test" })).toBeTruthy();
     await waitFor(() => expect(nextButton()).toBeEnabled());
     fireEvent.click(nextButton());
 
-    expect(await screen.findByText("Step 4 of 6: Folders")).toBeTruthy();
+    expect(await screen.findByRole("group", { name: "Step 4 of 6: Folders" })).toBeTruthy();
     expect(await screen.findByText("Inbox")).toBeTruthy();
     expect(screen.getByText("Archive")).toBeTruthy();
     await waitFor(() => expect(nextButton()).toBeEnabled());
     fireEvent.click(nextButton());
 
-    expect(await screen.findByText("Step 5 of 6: Schedule")).toBeTruthy();
+    expect(await screen.findByRole("group", { name: "Step 5 of 6: Schedule" })).toBeTruthy();
     await waitFor(() => expect(nextButton()).toBeEnabled());
     fireEvent.click(nextButton());
 
-    expect(await screen.findByText("Step 6 of 6: Start")).toBeTruthy();
+    expect(await screen.findByRole("group", { name: "Step 6 of 6: Start" })).toBeTruthy();
     expect(screen.getByText("Ready to start")).toBeTruthy();
     expect(screen.getByText("maria@chenfamily.example")).toBeTruthy();
     expect(screen.getByText("Every hour")).toBeTruthy();
@@ -190,27 +190,27 @@ describe("Wizard", () => {
     await waitFor(() => expect(nextButton()).toBeEnabled());
     fireEvent.click(nextButton());
 
-    await screen.findByText("Step 2 of 6: Sign in");
+    await screen.findByRole("group", { name: "Step 2 of 6: Sign in" });
     fireEvent.change(screen.getByLabelText("App password"), {
       target: { value: "app-pass" },
     });
     await waitFor(() => expect(nextButton()).toBeEnabled());
     fireEvent.click(nextButton());
 
-    await screen.findByText("Step 3 of 6: Test");
+    await screen.findByRole("group", { name: "Step 3 of 6: Test" });
     await waitFor(() => expect(nextButton()).toBeEnabled());
     fireEvent.click(nextButton());
 
-    await screen.findByText("Step 4 of 6: Folders");
+    await screen.findByRole("group", { name: "Step 4 of 6: Folders" });
     await screen.findByText("Inbox");
     await waitFor(() => expect(nextButton()).toBeEnabled());
     fireEvent.click(nextButton());
 
-    await screen.findByText("Step 5 of 6: Schedule");
+    await screen.findByRole("group", { name: "Step 5 of 6: Schedule" });
     await waitFor(() => expect(nextButton()).toBeEnabled());
     fireEvent.click(nextButton());
 
-    await screen.findByText("Step 6 of 6: Start");
+    await screen.findByRole("group", { name: "Step 6 of 6: Start" });
     expect(screen.getByText(/Mail will show up in search and Photos\./)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
 
@@ -261,7 +261,7 @@ describe("Wizard", () => {
     await waitFor(() => expect(nextButton()).toBeEnabled());
     fireEvent.click(nextButton());
 
-    await screen.findByText("Step 2 of 6: Sign in");
+    await screen.findByRole("group", { name: "Step 2 of 6: Sign in" });
     fireEvent.change(screen.getByLabelText("App password"), {
       target: { value: "wrong" },
     });
@@ -272,7 +272,7 @@ describe("Wizard", () => {
     expect(screen.getByText("Sign in failed")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    expect(await screen.findByText("Step 2 of 6: Sign in")).toBeTruthy();
+    expect(await screen.findByRole("group", { name: "Step 2 of 6: Sign in" })).toBeTruthy();
   });
 
   it("resumes at the saved step with its draft", async () => {
@@ -292,7 +292,7 @@ describe("Wizard", () => {
       },
     });
 
-    expect(await screen.findByText("Step 4 of 6: Folders")).toBeTruthy();
+    expect(await screen.findByRole("group", { name: "Step 4 of 6: Folders" })).toBeTruthy();
     expect(screen.getByText("Inbox")).toBeTruthy();
     expect(screen.getByText("Archive")).toBeTruthy();
     expect(mocks.checkAddress).not.toHaveBeenCalled();
@@ -311,7 +311,7 @@ describe("Wizard", () => {
     await waitFor(() => expect(nextButton()).toBeEnabled());
     fireEvent.click(nextButton());
 
-    await screen.findByText("Step 2 of 6: Sign in");
+    await screen.findByRole("group", { name: "Step 2 of 6: Sign in" });
     await waitFor(() => expect(mocks.saveSetupProgress).toHaveBeenCalledTimes(1));
     const [fileArg, firstBody] = mocks.saveSetupProgress.mock.calls[0];
     expect(fileArg).toEqual(FILE);
@@ -330,7 +330,7 @@ describe("Wizard", () => {
     await waitFor(() => expect(nextButton()).toBeEnabled());
     fireEvent.click(nextButton());
 
-    await screen.findByText("Step 3 of 6: Test");
+    await screen.findByRole("group", { name: "Step 3 of 6: Test" });
     await waitFor(() => expect(mocks.saveSetupProgress).toHaveBeenCalledTimes(2));
     const secondBody = mocks.saveSetupProgress.mock.calls[1][1];
     expect(secondBody.current_step).toBe("test");
@@ -357,6 +357,6 @@ describe("Wizard", () => {
     expect(
       await screen.findByText("Setup progress is too large to save."),
     ).toBeTruthy();
-    expect(screen.getByText("Step 1 of 6: Email address")).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Step 1 of 6: Email address" })).toBeTruthy();
   });
 });

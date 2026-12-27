@@ -27,6 +27,7 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import useSetupProgress from "../hooks/useSetupProgress";
 import StepTransition from "@libreloom/ui/components/common/StepTransition.jsx";
+import StepDots from "@libreloom/ui/components/common/StepDots.jsx";
 import { M3_TIME } from "@libreloom/ui/motion/index.js";
 import { useMotionInstant } from "@libreloom/ui/hooks/useMotionPreference.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -168,7 +169,7 @@ SetupCard.propTypes = {
 // The shared indicator across both products: a plain row of dots — active is
 // a wider pill (smoothly stretched, no entrance cascade,
 // no breathe) — plus Sol's "N / M" step counter on the right.
-// Shown on every step, including Welcome.
+// Shown on every step, including Welcome. Rendered by the shared StepDots.
 const VISIBLE_STEPS = [
   { id: STEP.WELCOME,    label: "Welcome" },
   { id: STEP.PREFLIGHT,  label: "System check" },
@@ -176,34 +177,6 @@ const VISIBLE_STEPS = [
   { id: STEP.NAME,       label: "Name" },
   { id: STEP.DONE,       label: "Done" },
 ];
-
-function StepDots({ current }) {
-  const idx = VISIBLE_STEPS.findIndex((s) => s.id === current);
-  if (idx < 0) return null;
-  return (
-    <div className="flex items-center gap-2 mb-8">
-      {VISIBLE_STEPS.map((s, i) => (
-        <div
-          key={s.id}
-          className={cn(
-            "m-dot rounded-full",
-            i === idx
-              ? "w-5 h-2 surface-primary"
-              : i < idx
-                ? "w-2 h-2 bg-primary/40"
-                : "w-2 h-2 bg-primary/15"
-          )}
-          title={s.label}
-          aria-label={s.label}
-        />
-      ))}
-      <span className="ml-auto text-[11px] font-mono text-primary">
-        {idx + 1} / {VISIBLE_STEPS.length}
-      </span>
-    </div>
-  );
-}
-StepDots.propTypes = { current: PropTypes.string.isRequired };
 
 // ─── Logo mark ────────────────────────────────────────────────────────────────
 // Takes the card's text color, so it inverts with the setup card in both themes.
@@ -1200,7 +1173,7 @@ export default function SetupPage() {
   return (
     <SetupShell>
       <SetupCard
-        header={<StepDots current={shownStep} />}
+        header={<StepDots steps={VISIBLE_STEPS} current={shownStep} className="mb-8" />}
         loading={loading}
         stepKey={shownStep}
         direction={transition.direction}

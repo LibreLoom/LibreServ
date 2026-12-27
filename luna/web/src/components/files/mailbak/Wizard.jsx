@@ -7,11 +7,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import StepTransition from "@libreloom/ui/components/common/StepTransition.jsx";
+import StepDots from "@libreloom/ui/components/common/StepDots.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
-import { cn } from "@libreloom/ui/lib/utils.js";
 import { apiErrorMessage } from "../../../lib/api.js";
 import { saveSetupProgress, setupFinish } from "./api.js";
 import { invalidateAll, setupProgressKey } from "./queries.js";
@@ -40,6 +40,8 @@ const STEP_NAMES = {
   schedule: "Schedule",
   start: "Start",
 };
+
+const STEP_LABELS = STEPS.map((step) => STEP_NAMES[step]);
 
 const SCHEDULE_LABELS = {
   "15m": "Every 15 minutes",
@@ -324,23 +326,7 @@ export default function Wizard({ file, canWrite, initialProgress, onDone }) {
     <div className="flex flex-1 items-center justify-center p-4">
       <Card className="w-full max-w-[560px]" late noHeightAnim={false}>
         <div className="space-y-4">
-          <div className="flex items-center gap-3">
-            <span className="flex-1 font-mono text-sm">
-              Step {stepIndex + 1} of 6: {STEP_NAMES[step]}
-            </span>
-            <div className="flex items-center gap-1" aria-hidden="true">
-              {STEPS.map((entry, index) => (
-                <span
-                  key={entry}
-                  className={cn(
-                    "h-2 rounded-pill border border-primary/30",
-                    index === stepIndex ? "w-6 border-primary" : "w-2",
-                    index < stepIndex && "surface-primary border-transparent",
-                  )}
-                />
-              ))}
-            </div>
-          </div>
+          <StepDots steps={STEP_LABELS} current={stepIndex} />
 
           <StepTransition step={step} order={STEPS} className="space-y-3">
             <h3 className="font-mono text-base">{headingFor(step, draft.signin, testFailed)}</h3>

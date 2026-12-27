@@ -19,6 +19,7 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import useLabelErrorState from "@libreloom/ui/hooks/useLabelErrorState.js";
 import PasswordStrengthChecklist from "@libreloom/ui/components/common/PasswordStrengthChecklist.jsx";
+import StepDots from "@libreloom/ui/components/common/StepDots.jsx";
 import { meetsPasswordPolicy, passwordChecks } from "@libreloom/ui/lib/passwordPolicy.js";
 import usePasswordBreachCheck from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
 import { checkPasswordBreach } from "../lib/passwordCheck.js";
@@ -122,33 +123,6 @@ const VISIBLE_STEPS = [
   { id: STEP.MFA,               label: "MFA" },
   { id: STEP.COMPLETE,          label: "Done" },
 ];
-
-function StepDots({ current }) {
-  const idx = VISIBLE_STEPS.findIndex((s) => s.id === current);
-  if (idx < 0) return null;
-  return (
-    <div className="flex items-center gap-2 mb-8">
-      {VISIBLE_STEPS.map((s, i) => (
-        <div
-          key={s.id}
-          className={cn(
-            "rounded-full motion-safe:transition-all motion-safe:duration-300",
-            i === idx
-              ? "w-5 h-2 surface-primary"
-              : i < idx
-                ? "w-2 h-2 bg-primary/40"
-                : "w-2 h-2 bg-primary/15"
-          )}
-          aria-label={s.label}
-        />
-      ))}
-      <span className="ml-auto text-[11px] font-mono tracking-wider text-primary/30 animate-in fade-in duration-300">
-        {idx + 1} / {VISIBLE_STEPS.length}
-      </span>
-    </div>
-  );
-}
-StepDots.propTypes = { current: PropTypes.string.isRequired };
 
 // ─── Step transition (directional slide within the card) ───────────────────
 // SetupPage provides { key, direction } via StepTransitionContext (imported
@@ -1296,7 +1270,7 @@ export default function SetupPage() {
   return (
     <StepTransitionProvider stepKey={step} direction={animationDirection}>
       <SetupShell>
-        <SetupCard header={step === STEP.WELCOME ? null : <StepDots current={step} />}>
+        <SetupCard header={step === STEP.WELCOME ? null : <StepDots steps={VISIBLE_STEPS} current={step} className="mb-8" />}>
           {renderedStep}
         </SetupCard>
       </SetupShell>
