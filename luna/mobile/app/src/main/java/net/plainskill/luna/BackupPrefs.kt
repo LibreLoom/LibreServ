@@ -166,6 +166,7 @@ object BackupPrefs {
         driveLabel: String? = null,
         displayName: String = username,
     ) {
+        BackupProgress.clear()
         val p = prefs(context)
             ?: throw IllegalStateException("This phone couldn't store the sign-in safely. Media backup can't start.")
         p.edit()
@@ -376,6 +377,7 @@ object BackupPrefs {
     }
 
     fun clearSession(context: Context) {
+        BackupProgress.clear()
         // Only the signed-in person's values: the migration marker and the
         // uploaded-item log belong to this install, not the session.
         val p = prefs(context)

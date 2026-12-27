@@ -114,6 +114,14 @@
                 android:textColor="@color/luna_ink"
                 android:textSize="20sp" />
 
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingBottom="16dp"
+                android:text="@string/setup_perm_body"
+                android:textColor="@color/luna_ink"
+                android:textSize="15sp" />
+
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -400,7 +408,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
-                        android:text="@string/settings_allow"
+                        android:text="@string/settings_notifications_allow"
                         android:visibility="gone" />
                 </LinearLayout>
 
@@ -451,7 +459,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
-                        android:text="@string/settings_allow"
+                        android:text="@string/settings_background_allow"
                         android:visibility="gone" />
                 </LinearLayout>
             </LinearLayout>

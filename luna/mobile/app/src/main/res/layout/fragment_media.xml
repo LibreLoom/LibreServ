@@ -139,7 +139,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:paddingTop="8dp"
-                android:text="@string/photos_selected_body"
+                android:text="@string/photo_access_body"
                 android:textColor="@color/luna_ink"
                 android:textSize="14sp" />
 

@@ -28,6 +28,12 @@ object BackupProgress {
     @Volatile
     private var contacts: Snapshot = idleSnapshot("Up to date.")
 
+    /** Forget a previous session's status; a new sign-in starts with no backup history. */
+    fun clear() {
+        media = idleSnapshot("No backup is running.")
+        contacts = idleSnapshot("Up to date.")
+    }
+
     fun snapshot(feature: BackupFeature): Snapshot = when (feature) {
         BackupFeature.MEDIA -> media
         BackupFeature.CONTACTS -> contacts

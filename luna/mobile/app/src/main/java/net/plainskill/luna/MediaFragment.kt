@@ -179,6 +179,12 @@ class MediaFragment : Fragment() {
                 state.setText(R.string.media_state_failed)
                 detail.text = snap.lastError
             }
+            // A saved destination is not a backup. Until a run starts, say so
+            // instead of claiming everything is up to date.
+            BackupPrefs.lastBackupAt(ctx, BackupFeature.MEDIA) == 0L && snap.updatedAtMs == 0L -> {
+                state.setText(R.string.media_state_not_set_up)
+                detail.setText(R.string.media_state_detail_not_set_up)
+            }
             !enabled -> {
                 state.setText(R.string.media_state_off)
                 detail.text = lastBackupDetail(ctx)

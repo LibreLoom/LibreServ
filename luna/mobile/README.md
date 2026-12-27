@@ -10,9 +10,13 @@ the Ethernet cable and the address on the screen (or luna.local).
 
 ## Sign-in
 
-Create an access token in Luna (browser) -> Settings -> Security.
-Paste it into the phone app, or tap **Show as QR code** on Luna and **Scan QR
-code** on the phone, then confirm to sign in.
+The sign-in screen offers two separate paths: **Scan a QR code**, or **Type an
+access token** into the address and token fields.
+
+For the QR code, open Luna (browser) -> Settings -> Security, tap **Show as QR
+code**, then tap **Scan QR code** on the phone and confirm to sign in. For
+typing, create an access token in Luna -> Settings -> Security, then type your
+Luna address and the token into the phone app.
 
 ## Photos, videos, and locations
 

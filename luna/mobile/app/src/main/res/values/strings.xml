@@ -1,6 +1,11 @@
 <resources>
     <string name="app_name">Luna</string>
-    <string name="login_subtitle">Sign in with an access token from Luna (Settings -> Security -> New access token). Paste the token here, or tap Scan QR code.</string>
+    <string name="login_subtitle">Sign in to back up your phone to your Luna.</string>
+    <string name="login_qr_title">Scan a QR code</string>
+    <string name="login_qr_body">On your Luna, open Settings -> Security and tap Show as QR code. Point this phone\'s camera at the code.</string>
+    <string name="login_or">or</string>
+    <string name="login_manual_title">Type an access token</string>
+    <string name="login_manual_body">Create an access token in Luna -> Settings -> Security. Type your Luna address and the token below.</string>
     <string name="luna_address_label">Luna address</string>
     <string name="luna_address_hint">kitchen.luna.servers.libreloom.org</string>
     <string name="access_token_label">Access token</string>
@@ -19,6 +24,7 @@
     <string name="backup_now">Back up now</string>
     <string name="photo_access_title">Only some photos and videos</string>
     <string name="photo_access_allow">Allow all photos and videos</string>
+    <string name="photo_access_body">This phone lets Luna copy only the photos and videos you picked. Tap Allow all photos and videos, then Allow on this phone\'s prompt to back up new ones too.</string>
     <string name="media_count_label">photos and videos on this phone</string>
     <string name="media_count_label_one">photo or video on this phone</string>
     <string name="media_state_idle">Up to date.</string>
@@ -35,9 +41,9 @@
     <string name="media_last_backup_fmt">Last backup %1$s</string>
     <string name="media_last_backup_none">No backup yet.</string>
     <string name="media_saved_to">Saved to %1$s</string>
-    <string name="media_permission_title">Luna can\'t see your photos and videos.</string>
-    <string name="media_permission_body">Allow access so Luna can copy them.</string>
-    <string name="media_permission_allow">Allow access</string>
+    <string name="media_permission_title">Luna can\'t read your photos and videos.</string>
+    <string name="media_permission_body">This phone is blocking Luna from reading them. Tap Allow photos and videos, then Allow on this phone\'s prompt so Luna can copy them to your Luna.</string>
+    <string name="media_permission_allow">Allow photos and videos</string>
     <string name="media_setup">Set up media backup</string>
 
     <!-- Contacts backup page -->
@@ -66,9 +72,9 @@
     <string name="contacts_saved_to">Saved to %1$s - %2$s</string>
     <string name="contacts_private">Private</string>
     <string name="contacts_shared">Shared</string>
-    <string name="contacts_permission_title">Luna can\'t see your contacts.</string>
-    <string name="contacts_permission_body">Allow access so Luna can copy them.</string>
-    <string name="contacts_permission_allow">Allow access</string>
+    <string name="contacts_permission_title">Luna can\'t read your contacts.</string>
+    <string name="contacts_permission_body">This phone is blocking Luna from reading them. Tap Allow contacts, then Allow on this phone\'s prompt so Luna can save a copy on your Luna.</string>
+    <string name="contacts_permission_allow">Allow contacts</string>
     <string name="contacts_unnamed">Unnamed contact</string>
 
     <!-- Settings -->
@@ -82,7 +88,8 @@
     <string name="settings_notifications">Notifications</string>
     <string name="settings_allowed">Allowed</string>
     <string name="settings_not_allowed">Not allowed</string>
-    <string name="settings_allow">Allow</string>
+    <string name="settings_background_allow">Allow background use</string>
+    <string name="settings_notifications_allow">Allow notifications</string>
     <string name="settings_choose_drive_folder">Choose drive and folder</string>
     <string name="require_wifi">Wi-Fi only</string>
     <string name="require_wifi_help">Wait for Wi-Fi so mobile data isn\'t used.</string>
@@ -105,15 +112,17 @@
     <string name="loading_drives">Loading drives from Luna…</string>
 
     <!-- Setup: media permissions -->
-    <string name="setup_perm_title">Allow on this phone</string>
+    <string name="setup_perm_title">Allow photo access</string>
+    <string name="setup_perm_body">Luna needs these to copy your photos and videos to your Luna. After you tap the button, this phone will ask for your permission.</string>
     <string name="perm_required">Required</string>
     <string name="perm_optional">Optional</string>
     <string name="perm_photos_title">Photos and videos</string>
-    <string name="perm_photos_body">Luna copies them to the folder you chose.</string>
-    <string name="photos_selected_body">Luna copies just the ones you picked. New photos are not copied until you allow all.</string>
-    <string name="perm_location_title">Photo locations</string>
-    <string name="perm_location_body">Keeps where each photo was taken.</string>
-    <string name="perm_continue">Allow access</string>
+    <string name="perm_photos_body">Lets Luna read your photos and videos so it can copy them to your Luna.</string>
+    <string name="photos_selected_body">This phone lets Luna copy only the photos and videos you picked. Tap Allow all photos and videos to back up new ones too.</string>
+    <string name="perm_location_title">Where each photo was taken</string>
+    <string name="perm_location_body">Keeps the place each photo was taken in the copy on Luna.</string>
+    <string name="perm_continue">Allow photos and videos</string>
+    <string name="perm_location_allow">Allow photo locations</string>
     <string name="asking_permissions">This phone is asking for access…</string>
     <string name="checking_folder">Checking that Luna can save here…</string>
 
@@ -130,16 +139,16 @@
     <string name="setup_backup_this_phone">Back up this phone instead</string>
     <string name="setup_backup_this_phone_body">Keep a copy of this phone\'s contacts on Luna.</string>
     <string name="setup_this_phone_title">This phone</string>
-    <string name="setup_this_phone_body">Luna needs these to keep backups running.</string>
-    <string name="setup_this_phone_notify_body">Tells you when a backup stops.</string>
-    <string name="setup_this_phone_background_body">Lets backups run when Luna is closed.</string>
+    <string name="setup_this_phone_body">These phone settings let Luna finish backups and tell you when one stops. Both are optional.</string>
+    <string name="setup_this_phone_notify_body">Sends a notice when a backup stops so you can fix it.</string>
+    <string name="setup_this_phone_background_body">Lets Luna keep copying when you leave this app.</string>
     <string name="setup_where_to_save">Where to save</string>
     <string name="setup_shared_folder_warning">Anyone with access to this folder can see your contacts.</string>
     <string name="setup_choose_another">Choose another</string>
     <string name="setup_looking">Looking for a copy on Luna...</string>
 
     <!-- Shared notices -->
-    <string name="notice_background_off">Background use is off, so backups stop when Luna is closed.</string>
+    <string name="notice_background_off">Background use is off, so Luna pauses backups when you leave this app. Allow background use to let them continue.</string>
     <string name="notice_open_settings">Open Settings</string>
 
     <!-- Restore -->

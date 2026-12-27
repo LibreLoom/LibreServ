@@ -23,6 +23,11 @@ object WorkScheduler {
     private const val MEDIA_NOW = "luna-photo-backup-now"
     private const val CONTACTS = "luna-contacts-backup"
     private const val CONTACTS_NOW = "luna-contacts-backup-now"
+    // WorkManager runs a periodic worker as soon as its constraints are met
+    // unless it has an initial delay. Finishing setup must not start a backup
+    // right away. UPDATE keeps the original enqueue time on later calls, so
+    // opening the app or changing a setting does not restart the delay.
+    private const val FIRST_BACKUP_DELAY_HOURS = 6L
 
     fun sync(context: Context) = schedule(context)
 
@@ -48,9 +53,11 @@ object WorkScheduler {
             .build()
         val request = when (feature) {
             BackupFeature.MEDIA -> PeriodicWorkRequestBuilder<PhotoBackupWorker>(6, TimeUnit.HOURS)
+                .setInitialDelay(FIRST_BACKUP_DELAY_HOURS, TimeUnit.HOURS)
                 .setConstraints(constraints)
                 .build()
             BackupFeature.CONTACTS -> PeriodicWorkRequestBuilder<ContactsBackupWorker>(6, TimeUnit.HOURS)
+                .setInitialDelay(FIRST_BACKUP_DELAY_HOURS, TimeUnit.HOURS)
                 .setConstraints(constraints)
                 .build()
         }

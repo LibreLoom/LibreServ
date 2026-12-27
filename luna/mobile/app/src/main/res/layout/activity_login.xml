@@ -9,7 +9,6 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:gravity="center_vertical"
         android:padding="24dp">
 
         <TextView
@@ -29,71 +28,134 @@
             android:textColor="@color/luna_ink"
             android:textSize="15sp" />
 
-        <TextView
-            android:layout_width="wrap_content"
+        <!-- QR code path: everything needed to scan, in its own card. -->
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingBottom="4dp"
-            android:labelFor="@id/baseUrl"
-            android:text="@string/luna_address_label"
+            android:background="@drawable/luna_card"
+            android:orientation="vertical"
+            android:padding="20dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityHeading="true"
+                android:fontFamily="monospace"
+                android:text="@string/login_qr_title"
+                android:textColor="@color/luna_ink"
+                android:textSize="18sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="8dp"
+                android:text="@string/login_qr_body"
+                android:textColor="@color/luna_ink"
+                android:textSize="14sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/scanQrButton"
+                style="@style/Widget.Luna.Button.Outline"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/scan_qr" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_horizontal"
+            android:paddingTop="16dp"
+            android:paddingBottom="16dp"
+            android:text="@string/login_or"
             android:textColor="@color/luna_ink"
             android:textSize="14sp" />
 
-        <EditText
-            android:id="@+id/baseUrl"
+        <!-- Manual path: type the Luna address and access token. -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="12dp"
-            android:autofillHints="username"
-            android:background="@drawable/luna_field"
-            android:hint="@string/luna_address_hint"
-            android:inputType="textUri"
-            android:padding="16dp"
-            android:textColor="@color/luna_ink"
-            android:textColorHint="@color/luna_hint" />
+            android:background="@drawable/luna_card"
+            android:orientation="vertical"
+            android:padding="20dp">
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:paddingBottom="4dp"
-            android:labelFor="@id/accessToken"
-            android:text="@string/access_token_label"
-            android:textColor="@color/luna_ink"
-            android:textSize="14sp" />
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityHeading="true"
+                android:fontFamily="monospace"
+                android:text="@string/login_manual_title"
+                android:textColor="@color/luna_ink"
+                android:textSize="18sp" />
 
-        <EditText
-            android:id="@+id/accessToken"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="12dp"
-            android:autofillHints="password"
-            android:background="@drawable/luna_field"
-            android:hint="@string/access_token_hint"
-            android:inputType="textPassword"
-            android:padding="16dp"
-            android:textColor="@color/luna_ink"
-            android:textColorHint="@color/luna_hint" />
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="8dp"
+                android:paddingBottom="12dp"
+                android:text="@string/login_manual_body"
+                android:textColor="@color/luna_ink"
+                android:textSize="14sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingBottom="4dp"
+                android:labelFor="@id/baseUrl"
+                android:text="@string/luna_address_label"
+                android:textColor="@color/luna_ink"
+                android:textSize="14sp" />
+
+            <EditText
+                android:id="@+id/baseUrl"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:autofillHints="username"
+                android:background="@drawable/luna_field"
+                android:hint="@string/luna_address_hint"
+                android:inputType="textUri"
+                android:padding="16dp"
+                android:textColor="@color/luna_ink"
+                android:textColorHint="@color/luna_hint" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingBottom="4dp"
+                android:labelFor="@id/accessToken"
+                android:text="@string/access_token_label"
+                android:textColor="@color/luna_ink"
+                android:textSize="14sp" />
+
+            <EditText
+                android:id="@+id/accessToken"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:autofillHints="password"
+                android:background="@drawable/luna_field"
+                android:hint="@string/access_token_hint"
+                android:inputType="textPassword"
+                android:padding="16dp"
+                android:textColor="@color/luna_ink"
+                android:textColorHint="@color/luna_hint" />
+
+            <com.google.android.material.button.MaterialButton
+                style="@style/Widget.Luna.Button"
+                android:id="@+id/signInButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/sign_in" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/loginStatus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingBottom="16dp"
+            android:paddingTop="16dp"
             android:textColor="@color/luna_ink"
             android:textSize="14sp" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/scanQrButton"
-            style="@style/Widget.Luna.Button.Outline"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="8dp"
-            android:text="@string/scan_qr" />
-
-        <com.google.android.material.button.MaterialButton
-            style="@style/Widget.Luna.Button"
-            android:id="@+id/signInButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/sign_in" />
     </LinearLayout>
 </ScrollView>

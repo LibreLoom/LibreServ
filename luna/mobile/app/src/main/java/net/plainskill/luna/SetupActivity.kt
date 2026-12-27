@@ -386,6 +386,9 @@ class SetupActivity : AppCompatActivity() {
         bindPhotoRow()
         val photosMissing = !BackupConfig.hasFullPhotoAccess(this)
         val locationMissing = BackupConfig.isMissingMediaLocation(this)
+        grantButton.setText(
+            if (photosMissing) R.string.perm_continue else R.string.perm_location_allow,
+        )
         findViewById<View>(R.id.permPhotosRow).visibility =
             if (photosMissing) View.VISIBLE else View.GONE
         findViewById<View>(R.id.permLocationDivider).visibility =
@@ -509,7 +512,8 @@ class SetupActivity : AppCompatActivity() {
     private fun completeContactsTarget(target: BackupTarget) {
         contactsTarget = target
         BackupPrefs.setTarget(this, BackupFeature.CONTACTS, target, enabled = true)
-        WorkScheduler.schedule(this, BackupFeature.CONTACTS)
+        // Scheduling waits for finishSetup / finishFeatureSetup so choosing a
+        // contacts folder mid-wizard never starts a backup on its own.
         if (BackupConfig.hasContactsAccess(this)) {
             afterContacts()
         } else {
