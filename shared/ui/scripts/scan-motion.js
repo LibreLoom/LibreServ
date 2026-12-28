@@ -53,6 +53,7 @@ const CONTRACT = [
   ["--m3-duration-swap", /--m3-duration-swap:\s*var\(--m3-duration-spatial-fast\);/, "status word swaps share fast spatial"],
   [".m-state transition-none", /\.m-state,[\s\S]{0,120}?transition:\s*none;/, "hover and state colour changes must be instant"],
   [".m-press scale-only", /\.m-press\s*{\s*transition:\s*scale\s/, "press may only animate scale"],
+  ["press + late composition", /:is\(\.m-press[^)]*\):is\(\.m-late[^)]*\)[\s\S]{0,240}?transition:\s*scale/, "a control that arrives late must keep its press spring"],
 ];
 const CLASS_TOKEN = /(?:[a-z0-9-]+:)*[a-z0-9[\]().,#%_/-]+/gi;
 

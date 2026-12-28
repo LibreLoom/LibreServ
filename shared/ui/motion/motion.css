@@ -152,6 +152,14 @@
       stroke var(--m3-duration-effects-fast) var(--m3-spring-effects-fast),
       opacity var(--m3-duration-effects-fast) var(--m3-spring-effects-fast);
   }
+  /* A pressed surface that also arrives late or fades in keeps both: the later
+     single-recipe `transition` shorthand would otherwise replace `scale` with
+     opacity/translate, so the press snapped instead of springing. */
+  :is(.m-press, .m-press-row, .m-press-card, .m-press-photo):is(.m-late, .m-late-down, .m-fade) {
+    transition: scale var(--m3-duration-press) var(--m3-spring-spatial-fast),
+      opacity var(--m3-duration-effects-default) var(--m3-spring-effects-default),
+      translate var(--m3-duration-spatial-fast) var(--m3-spring-spatial-fast);
+  }
 
   .m-press-row {
     transition: scale var(--m3-duration-press) var(--m3-spring-spatial-fast);
