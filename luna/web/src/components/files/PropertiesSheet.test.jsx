@@ -105,6 +105,7 @@ describe("PropertiesSheet folder exclusions", () => {
     expect(photos).toBeChecked();
     const search = screen.getByRole("switch", { name: "Exclude contents from Search" });
     expect(search).not.toBeChecked();
+    expect(screen.queryByText("Includes subfolders.")).toBeNull();
   });
 
   it("can exclude a folder from Search", async () => {

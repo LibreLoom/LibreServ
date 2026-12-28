@@ -37,6 +37,9 @@ const toggleTrackVariants = cva(
  * @property {import('react').ReactNode} [badge]
  * @property {"primary"|"secondary"} [surface]
  * @property {string} [className]
+ * @property {string} [labelClassName]
+ * @property {string} [ariaLabel]
+ * @property {string} [describedBy]
  */
 
 /** @param {ToggleProps} props */
@@ -51,6 +54,9 @@ export default function Toggle({
   badge,
   surface = "secondary",
   className = "",
+  labelClassName = "",
+  ariaLabel,
+  describedBy,
 }) {
   const IconOn = iconOn;
   const IconOff = iconOff;
@@ -70,7 +76,7 @@ export default function Toggle({
         <div className="flex-1 min-w-0 pr-4">
           {label && (
             <div className="flex items-center gap-2">
-              <span className={cn("text-base", labelText)}>{label}</span>
+              <span className={cn("text-base", labelText, labelClassName)}>{label}</span>
               {badge}
             </div>
           )}
@@ -93,8 +99,8 @@ export default function Toggle({
         data-no-press-scale=""
         role="switch"
         aria-checked={checked}
-        aria-label={label || "Toggle"}
-        aria-describedby={description ? descriptionId : undefined}
+        aria-label={ariaLabel || label || "Toggle"}
+        aria-describedby={describedBy || (description ? descriptionId : undefined)}
       >
         <span
           data-slot="switch-thumb"
@@ -125,4 +131,7 @@ Toggle.propTypes = {
   badge: PropTypes.node,
   surface: PropTypes.oneOf(["primary", "secondary"]),
   className: PropTypes.string,
+  labelClassName: PropTypes.string,
+  ariaLabel: PropTypes.string,
+  describedBy: PropTypes.string,
 };

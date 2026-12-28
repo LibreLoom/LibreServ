@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
@@ -164,12 +165,15 @@ function locationLabel(driveLabel, rel) {
   return [driveLabel, ...segments].join(" / ");
 }
 
-/** A layered panel inside the sheet — primary surface on the secondary card. */
+/**
+ * A layered panel inside the sheet — primary surface on the secondary card.
+ * @param {{ title?: string, children: import('react').ReactNode }} props
+ */
 function Section({ title = "", children }) {
   return (
     <section className="rounded-large-element surface-primary p-4">
       {title ? (
-        <h3 className="mb-1 flex items-center gap-2 text-xs font-mono text-secondary">
+        <h3 className="mb-3 flex items-center gap-2 text-xs font-mono text-secondary">
           {title}
         </h3>
       ) : null}
@@ -223,6 +227,7 @@ DetailRow.propTypes = {
  * and `.noindex` files in the folder, so they survive a move to another drive.
  */
 function FolderExclusionRows({ driveId, path }) {
+  const inheritedId = useId();
   const queryClient = useQueryClient();
   const { addToast } = useToast();
   const key = ["folder-exclusions", driveId, path];
@@ -276,33 +281,39 @@ function FolderExclusionRows({ driveId, path }) {
   const allOut = allOwn || allInherited;
   const pending = change.isPending;
   return (
-    <Section title="Search and Photos">
-      <div className="space-y-3">
-        <Toggle
-          surface="primary"
+    <Section title="Exclude content from">
+      <div className="flex gap-2">
+        <ExclusionTile
+          iconOff={Images}
+          iconOn={EyeOff}
+          label="Photos"
+          ariaLabel="Exclude contents from Photos"
           checked={photosOut}
           onChange={(next) => change.mutate({ excluded: next, scope: "photos" })}
           disabled={pending || photosInherited}
-          iconOn={EyeOff}
-          iconOff={Images}
-          label="Exclude contents from Photos"
-          description={photosInherited ? "A folder above is excluded from Photos." : "Includes subfolders."}
+          describedBy={photosInherited ? `${inheritedId}-photos` : undefined}
         />
-        <Toggle
-          surface="primary"
+        <ExclusionTile
+          iconOff={Search}
+          iconOn={SearchX}
+          label="Search"
+          ariaLabel="Exclude contents from Search"
           checked={allOut}
           onChange={(next) => change.mutate({ excluded: next, scope: "search" })}
           disabled={pending || allInherited}
-          iconOn={SearchX}
-          iconOff={Search}
-          label="Exclude contents from Search"
-          description={
-            allInherited
-              ? "A folder above is excluded from Search."
-              : "Includes subfolders."
-          }
+          describedBy={allInherited ? `${inheritedId}-search` : undefined}
         />
       </div>
+      {photosInherited || allInherited ? (
+        <div className="mt-2 space-y-1 text-xs text-secondary">
+          {photosInherited ? (
+            <p id={`${inheritedId}-photos`}>A folder above is excluded from Photos.</p>
+          ) : null}
+          {allInherited ? (
+            <p id={`${inheritedId}-search`}>A folder above is excluded from Search.</p>
+          ) : null}
+        </div>
+      ) : null}
       {change.isError ? (
         <PageNotice variant="error" className="mt-2">
           {apiErrorMessage(change.error, "Luna couldn't change this folder. Try again.")}
@@ -311,6 +322,62 @@ function FolderExclusionRows({ driveId, path }) {
     </Section>
   );
 }
+
+/**
+ * One exclusion tile — state icon and label beside the switch, on an inset panel.
+ * The two glyphs share one slot and cross-fade like CopyGlyph, so nothing moves.
+ */
+function ExclusionTile({
+  iconOff: IconOff,
+  iconOn: IconOn,
+  label,
+  ariaLabel,
+  checked,
+  onChange,
+  disabled,
+  describedBy,
+}) {
+  return (
+    <div className="flex flex-1 items-center gap-2 rounded-large-element surface-secondary px-3 py-2">
+      <span
+        className="relative inline-flex size-4 shrink-0 items-center justify-center"
+        aria-hidden="true"
+      >
+        <IconOff
+          size={ICON_SIZE.md}
+          className={checked ? "m-tick absolute scale-50 opacity-0" : "m-tick absolute scale-100 opacity-100"}
+        />
+        <IconOn
+          size={ICON_SIZE.md}
+          className="m-check absolute"
+          data-checked={checked ? "true" : "false"}
+        />
+      </span>
+      <Toggle
+        surface="secondary"
+        className="flex-1"
+        label={label}
+        labelClassName="text-xs"
+        ariaLabel={ariaLabel}
+        describedBy={describedBy}
+        checked={checked}
+        onChange={onChange}
+        disabled={disabled}
+      />
+    </div>
+  );
+}
+
+ExclusionTile.propTypes = {
+  iconOff: PropTypes.elementType.isRequired,
+  iconOn: PropTypes.elementType.isRequired,
+  label: PropTypes.string.isRequired,
+  ariaLabel: PropTypes.string.isRequired,
+  checked: PropTypes.bool.isRequired,
+  onChange: PropTypes.func.isRequired,
+  disabled: PropTypes.bool,
+  describedBy: PropTypes.string,
+};
 
 FolderExclusionRows.propTypes = {
   driveId: PropTypes.string.isRequired,
