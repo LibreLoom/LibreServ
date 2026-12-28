@@ -137,6 +137,7 @@ class SetupActivity : AppCompatActivity() {
             finish()
             return
         }
+        syncSessionOnStart()
         setContentView(R.layout.activity_setup)
         bindViews()
         mediaTarget = BackupPrefs.target(this, BackupFeature.MEDIA)
@@ -233,6 +234,26 @@ class SetupActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (currentStep == thisPhoneStep) bindThisPhone()
+    }
+
+    /** App start asks Luna to rotate the credential; the server enforces its spacing. */
+    private fun syncSessionOnStart() {
+        val app = applicationContext
+        thread {
+            val nonce = BackupPrefs.sessionNonce(app)
+            val rotation = TokenRotator.rotateIfDue(app, force = true)
+            if (rotation.outcome == TokenRotator.Outcome.REUSE) {
+                BackupPrefs.signOutForReconnect(app, nonce)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) returnToSignIn()
+                }
+            }
+        }
+    }
+
+    private fun returnToSignIn() {
+        startActivity(Intent(this, LoginActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        finish()
     }
 
     private fun bindViews() {
@@ -559,6 +580,11 @@ class SetupActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isFinishing) return@runOnUiThread
                 searchingCopies = false
+                if (!BackupPrefs.signedIn(this)) {
+                    BackupPrefs.signOutForReconnect(applicationContext)
+                    returnToSignIn()
+                    return@runOnUiThread
+                }
                 bindContactsFork(found)
             }
         }
@@ -662,6 +688,11 @@ class SetupActivity : AppCompatActivity() {
                 if (isFinishing) return@runOnUiThread
                 finishing = false
                 thisPhoneContinue.isEnabled = true
+                if (!BackupPrefs.signedIn(this)) {
+                    BackupPrefs.signOutForReconnect(applicationContext)
+                    returnToSignIn()
+                    return@runOnUiThread
+                }
                 if (failure != null) {
                     thisPhoneStatus.text = failure
                     return@runOnUiThread
@@ -713,8 +744,7 @@ class SetupActivity : AppCompatActivity() {
         WorkScheduler.cancel(this)
         ContactsRestoreProgress.clear()
         BackupPrefs.clearSession(this)
-        startActivity(Intent(this, LoginActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
-        finish()
+        returnToSignIn()
     }
 
     companion object {

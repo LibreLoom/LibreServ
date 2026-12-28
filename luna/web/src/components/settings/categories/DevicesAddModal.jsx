@@ -39,24 +39,28 @@ export default function DevicesAddModal({
   const queryClient = useQueryClient();
   const { addToast } = useToast();
   const { address, pending: addressPending } = useLunaAddress();
-  const [issued, setIssued] = useState(/** @type {{ id: string, code: string, flow: string } | null} */ (null));
+  const [issued, setIssued] = useState(/** @type {{ id: string, code: string, flow: string, name: string, priorIds: string[] } | null} */ (null));
   const [error, setError] = useState(/** @type {string | null} */ (null));
+  const [errorScope, setErrorScope] = useState(/** @type {"general" | "other"} */ ("general"));
   const [otherName, setOtherName] = useState(reconnectName);
   const [files, setFiles] = useState(true);
   const [manageOtherApps, setManageOtherApps] = useState(false);
   const closedForIssue = useRef("");
 
   const createCode = useMutation({
-    mutationFn: (/** @type {{ body: object, flow: string }} */ { body }) =>
+    mutationFn: (/** @type {{ body: object, flow: string, priorIds: string[], name: string }} */ { body }) =>
       postJson("/api/v1/device-tokens", body),
-    onSuccess: (data, { flow }) => {
+    onSuccess: (data, { flow, priorIds, name }) => {
       const code = data?.token || "";
       if (!data?.id || !code) {
+        setErrorScope("general");
         setError("Luna did not send a code. Try again.");
         return;
       }
-      rememberDeviceCode(data.id, code);
-      onIssued?.(data, code);
+      if (flow === "phone") {
+        rememberDeviceCode(data.id, code);
+        onIssued?.(data, code);
+      }
       queryClient.invalidateQueries({ queryKey: ["device-tokens"] });
       addToast({ type: "success", message: "Code created." });
       setError(null);
@@ -65,9 +69,10 @@ export default function DevicesAddModal({
         onClose();
         return;
       }
-      setIssued({ id: data.id, code, flow });
+      setIssued({ id: data.id, code, flow, name, priorIds });
     },
-    onError: (err) => {
+    onError: (err, variables) => {
+      setErrorScope(variables?.flow === "other" ? "other" : "general");
       setError(apiErrorMessage(err, "Couldn't create a code. Try again."));
     },
   });
@@ -87,54 +92,69 @@ export default function DevicesAddModal({
     },
   });
 
-  // The phone finished signing in while the code was still on screen.
+  // The app redeemed the code and rotated the row to a new id in the same
+  // chain. Match it by name against the ids that existed before we asked.
+  const completed = issued && devices.some((device) =>
+    device
+    && !issued.priorIds.includes(device.id)
+    && device.name === issued.name
+    && !device.connecting
+    && !device.needs_reconnect) ? issued : null;
+
   useEffect(() => {
-    if (!open || !issued || closedForIssue.current === issued.id) return;
-    const current = devices.find((device) => device?.id === issued.id);
-    if (current && !current.connecting && !current.needs_reconnect) {
-      closedForIssue.current = issued.id;
-      addToast({ type: "success", message: "Device added." });
-      onClose();
-    }
-  }, [open, issued, devices, addToast, onClose]);
+    if (!open || !completed || closedForIssue.current === completed.id) return;
+    closedForIssue.current = completed.id;
+    forgetDeviceCode(completed.id);
+    onDiscarded?.(completed.id);
+    addToast({ type: "success", message: "Device added." });
+    onClose();
+  }, [open, completed, addToast, onClose, onDiscarded]);
 
   const busy = createCode.isPending;
   const canceling = cancelCode.isPending;
   const creatingFlow = busy ? createCode.variables?.flow : "";
 
+  /** @param {Record<string, any>} body @param {string} flow */
+  function startFlow(body, flow) {
+    const priorIds = devices
+      .map((device) => device?.id)
+      .filter(Boolean);
+    createCode.mutate({ body, flow, priorIds, name: String(body.name) });
+  }
+
   function startPhone() {
     setError(null);
-    createCode.mutate({
-      body: { name: reconnectName || "Phone", enroll: true },
-      flow: "phone",
-    });
+    startFlow({ name: reconnectName || "Phone", enroll: true }, "phone");
   }
 
   function startComputer() {
     setError(null);
-    createCode.mutate({
-      body: { name: reconnectName || "Luna Desktop", enroll: true },
-      flow: "computer",
-    });
+    startFlow({ name: reconnectName || "Luna Desktop", enroll: true }, "computer");
   }
 
   function startOther() {
     const name = validName(otherName);
     if (!name) {
+      setErrorScope("other");
       setError(BAD_NAME);
       return;
     }
     setError(null);
-    createCode.mutate({
-      body: {
-        name,
-        enroll: true,
-        files,
-        manage_other_apps: manageOtherApps,
-      },
-      flow: "other",
-    });
+    startFlow({
+      name,
+      enroll: true,
+      files,
+      manage_other_apps: manageOtherApps,
+    }, "other");
   }
+
+  function cancelIssued() {
+    if (!issued || completed || cancelCode.isPending) return;
+    cancelCode.mutate(issued.id);
+  }
+
+  const cancelDisabled = busy || Boolean(completed);
+  const showTopError = Boolean(error) && !(errorScope === "other" && !issued);
 
   return (
     <ModalCard
@@ -157,9 +177,9 @@ export default function DevicesAddModal({
           <div className="flex justify-end">
             <Button
               variant="outline"
-              onClick={() => cancelCode.mutate(issued.id)}
+              onClick={cancelIssued}
               loading={canceling}
-              disabled={busy}
+              disabled={cancelDisabled}
             >
               <X size={ICON_SIZE.sm} aria-hidden="true" />
               Cancel
@@ -168,7 +188,7 @@ export default function DevicesAddModal({
         </div>
       ) : (
         <div className="space-y-4">
-          {error ? <PageNotice variant="error">{error}</PageNotice> : null}
+          {showTopError && error ? <PageNotice variant="error">{error}</PageNotice> : null}
 
           <section className="rounded-large-element surface-primary p-4 space-y-3">
             <div className="flex items-center gap-2">
@@ -219,12 +239,16 @@ export default function DevicesAddModal({
                   className="w-full rounded-pill surface-primary border-2 border-secondary/30 px-5 py-2 text-sm outline-none focus:border-accent"
                   placeholder="Backup script, camera, notes app"
                   value={otherName}
-                  maxLength={80}
                   onChange={(event) => {
                     setOtherName(event.target.value);
                     setError(null);
                   }}
                 />
+                {error && errorScope === "other" ? (
+                  <div className="mt-2">
+                    <PageNotice variant="error">{error}</PageNotice>
+                  </div>
+                ) : null}
               </div>
               <Toggle
                 label="Files"
@@ -262,6 +286,7 @@ DevicesAddModal.propTypes = {
   reconnectName: PropTypes.string,
   devices: PropTypes.arrayOf(PropTypes.shape({
     id: PropTypes.string,
+    name: PropTypes.string,
     connecting: PropTypes.bool,
     needs_reconnect: PropTypes.bool,
   })),

@@ -59,13 +59,31 @@ const tokenJson = (t) => ({
   manage_other_apps: Boolean(t.manage_other_apps),
   connecting: t.enrolled_at != null,
   needs_reconnect: Boolean(t.needs_reconnect),
-  last_location: t.last_location ?? null,
+  last_location: t.last_location ?? "",
 });
 const mineOf = (world, user) => world.tokens.filter((t) => (t.user_id ?? "u1") === user.id);
-const visibleOf = (world, user) =>
-  mineOf(world, user).filter((t) => t.needs_reconnect || !t.revoked_at);
 const chainOf = (t) => t.chain_id ?? t.id;
-get("/api/v1/device-tokens", ({ world, user }) => visibleOf(world, user).map(tokenJson));
+get("/api/v1/device-tokens", ({ world, user }) => {
+  const sorted = mineOf(world, user)
+    .map((row, index) => ({ row, index }))
+    .sort((a, b) =>
+      Number(b.row.created_at || 0) - Number(a.row.created_at || 0)
+      || b.index - a.index);
+  const chains = new Map();
+  for (const { row } of sorted) {
+    const chain = chainOf(row);
+    const existing = chains.get(chain);
+    if (!existing) {
+      chains.set(chain, { latest: row, created_at: Number(row.created_at || 0) });
+    } else {
+      existing.created_at = Math.min(existing.created_at, Number(row.created_at || 0));
+    }
+  }
+  return [...chains.values()]
+    .filter(({ latest }) => !(latest.revoked_at != null && !latest.needs_reconnect))
+    .sort((a, b) => b.created_at - a.created_at)
+    .map(({ latest, created_at }) => tokenJson({ ...latest, created_at }));
+});
 post("/api/v1/device-tokens", ({ world, user, body }) => {
   const name = String(body.name || "").trim();
   if (!name || Array.from(name).length > 80) {
@@ -100,28 +118,46 @@ post("/api/v1/device-tokens", ({ world, user, body }) => {
   world.tokenUsage[id] = [];
   return { ...tokenJson(created), token: created.token };
 });
-get("/api/v1/device-tokens/:id/usage", ({ world, user, params }) => {
-  if (!mineOf(world, user).some((t) => t.id === params.id)) {
-    return fail(404, "Luna doesn't know this device.");
-  }
-  return (world.tokenUsage?.[params.id] ?? [])
+get("/api/v1/device-tokens/:id/usage", ({ world, user, params, query }) => {
+  const found = mineOf(world, user).find((t) => t.id === params.id);
+  if (!found) return fail(404, "Luna can't find that device.");
+  const chain = chainOf(found);
+  const offsetRaw = Number.parseInt(String(query?.tz_offset_minutes ?? "0"), 10);
+  const offsetMinutes = Number.isFinite(offsetRaw)
+    ? Math.min(840, Math.max(-840, offsetRaw))
+    : 0;
+  const offsetSecs = offsetMinutes * 60;
+  const rows = mineOf(world, user)
+    .filter((t) => chainOf(t) === chain)
+    .flatMap((t) => world.tokenUsage?.[t.id] ?? [])
     .filter((u) => u?.category && String(u.category).trim())
     .slice()
-    .sort((a, b) => Number(b.used_at || 0) - Number(a.used_at || 0))
-    .slice(0, 5)
-    .map((u) => ({
-      category: u.category,
-      location: u.location || "an unknown location",
-      used_at: u.used_at,
-    }));
+    .sort((a, b) => Number(b.used_at || 0) - Number(a.used_at || 0));
+  const seen = new Set();
+  const out = [];
+  for (const row of rows) {
+    const usedAt = Number(row.used_at || 0);
+    const day = Math.floor((usedAt - offsetSecs) / 86400);
+    const key = `${day}\u0000${row.category}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      category: row.category,
+      location: row.location || "an unknown location",
+      used_at: row.used_at,
+    });
+    if (out.length >= 5) break;
+  }
+  return out;
 });
 del("/api/v1/device-tokens/:id", ({ world, user, params }) => {
   const found = mineOf(world, user).find((t) => t.id === params.id);
-  if (!found) return fail(404, "Luna doesn't know this device.");
+  if (!found) return fail(404, "Luna can't find that device.");
   const chain = chainOf(found);
-  for (const t of world.tokens) {
+  for (const t of mineOf(world, user)) {
     if (chainOf(t) !== chain) continue;
-    t.revoked_at = nowSec();
+    if (t.revoked_at == null) t.revoked_at = nowSec();
+    t.rotated_at = null;
     t.needs_reconnect = false;
   }
   return empty();

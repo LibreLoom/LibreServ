@@ -52,3 +52,19 @@ export function forgetDeviceCode(id) {
     // Nothing to clear.
   }
 }
+
+/** @param {Set<string> | string[]} keepIds Forget every saved code except those still connecting. */
+export function forgetDeviceCodesExcept(keepIds) {
+  const store = storage();
+  if (!store) return;
+  const keep = keepIds instanceof Set ? keepIds : new Set(keepIds || []);
+  try {
+    for (let index = store.length - 1; index >= 0; index -= 1) {
+      const key = store.key(index);
+      if (!key || !key.startsWith(PREFIX)) continue;
+      if (!keep.has(key.slice(PREFIX.length))) store.removeItem(key);
+    }
+  } catch {
+    // Nothing to clear.
+  }
+}

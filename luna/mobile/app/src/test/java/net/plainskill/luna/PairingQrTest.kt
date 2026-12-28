@@ -32,4 +32,35 @@ class PairingQrTest {
         assertNull(PairingQr.decode(""))
         assertNull(PairingQr.decode(null))
     }
+
+    @Test
+    fun rejectsPrefixHosts() {
+        assertNull(PairingQr.decode("luna://pairing?url=http://luna.local&token=x"))
+        assertNull(PairingQr.decode("luna:pairing?url=http://luna.local&token=x"))
+        assertNull(PairingQr.decode("luna://pairx/foo?url=http://luna.local&token=x"))
+    }
+
+    @Test
+    fun acceptsBothSchemeFormsAndAttachesAnExtraToken() {
+        val expected = Pairing("http://luna.local", "extra")
+        assertEquals(
+            expected,
+            PairingQr.decode(
+                PairingQr.attachToken("luna://pair?url=http%3A%2F%2Fluna.local", "extra"),
+            ),
+        )
+        assertEquals(
+            expected,
+            PairingQr.decode(
+                PairingQr.attachToken("luna:pair?url=http%3A%2F%2Fluna.local", "extra"),
+            ),
+        )
+        // A URI that already carries a token keeps it.
+        assertEquals(
+            "luna://pair?url=http%3A%2F%2Fluna.local&token=original",
+            PairingQr.attachToken("luna://pair?url=http%3A%2F%2Fluna.local&token=original", "extra"),
+        )
+        // A non-pairing URI is left alone.
+        assertEquals("luna://pairing?url=x", PairingQr.attachToken("luna://pairing?url=x", "extra"))
+    }
 }

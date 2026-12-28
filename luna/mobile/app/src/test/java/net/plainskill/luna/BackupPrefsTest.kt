@@ -232,6 +232,35 @@ class BackupPrefsTest {
     }
 
     @Test
+    fun aRotatedTokenOnlySavesIntoItsOwnActiveSession() {
+        BackupPrefs.saveSession(context, "http://luna.local", "first", "max")
+        val firstNonce = BackupPrefs.sessionNonce(context)
+        assertTrue(firstNonce != null)
+
+        assertFalse(BackupPrefs.saveRotatedToken(context, "wrong", at = 10L, expectedNonce = "other"))
+        assertEquals("first", BackupPrefs.token(context))
+        assertTrue(BackupPrefs.saveRotatedToken(context, "second", at = 10L, expectedNonce = firstNonce))
+        assertEquals("second", BackupPrefs.token(context))
+        assertEquals(10L, BackupPrefs.tokenRotatedAt(context))
+
+        BackupPrefs.clearSession(context)
+        assertFalse(BackupPrefs.saveRotatedToken(context, "late", at = 20L, expectedNonce = firstNonce))
+        assertNull(BackupPrefs.token(context))
+
+        BackupPrefs.saveSession(context, "http://luna.local", "new-session", "max")
+        assertFalse(BackupPrefs.saveRotatedToken(context, "stale", at = 30L, expectedNonce = firstNonce))
+        assertEquals("new-session", BackupPrefs.token(context))
+
+        BackupPrefs.signOutForReconnect(context, firstNonce)
+        assertEquals("new-session", BackupPrefs.token(context))
+        assertFalse(BackupPrefs.needsReconnect(context))
+
+        BackupPrefs.signOutForReconnect(context, BackupPrefs.sessionNonce(context))
+        assertFalse(BackupPrefs.signedIn(context))
+        assertTrue(BackupPrefs.needsReconnect(context))
+    }
+
+    @Test
     fun contactsRememberTheirUploadStateWithoutTouchingMedia() {
         BackupPrefs.setTarget(context, BackupFeature.CONTACTS, BackupTarget("d1", "Kitchen", "Phone/Contacts", true))
         BackupPrefs.markContactsExported(context, "fingerprint", 123L)

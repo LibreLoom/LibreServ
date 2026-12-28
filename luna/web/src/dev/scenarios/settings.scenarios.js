@@ -180,7 +180,7 @@ export default [
         name: "Phone",
         created_at: at(5 * DAY),
         last_used_at: at(HOUR),
-        enrolled_at: at(5 * DAY),
+        enrolled_at: null,
         files: true,
         manage_other_apps: false,
         needs_reconnect: false,
@@ -237,11 +237,11 @@ export default [
     url: "/settings#devices",
     seed: (w) => {
       w.tokens = [
-        { id: "t1", name: "Kitchen Mac", created_at: at(30 * DAY), last_used_at: at(20 * 60), enrolled_at: at(30 * DAY), files: true, manage_other_apps: false, needs_reconnect: false, last_location: "Mumbai, India" },
-        { id: "t2", name: "Sam's phone", created_at: at(2 * DAY), last_used_at: at(DAY), enrolled_at: at(2 * DAY), files: true, manage_other_apps: false, needs_reconnect: false, last_location: "your home network" },
-        { id: "t3", name: "Old phone", created_at: at(10 * DAY), last_used_at: at(5 * DAY), enrolled_at: at(10 * DAY), files: true, manage_other_apps: false, needs_reconnect: true, last_location: "Mumbai, India" },
+        { id: "t1", name: "Kitchen Mac", created_at: at(30 * DAY), last_used_at: at(20 * 60), enrolled_at: null, files: true, manage_other_apps: false, needs_reconnect: false, last_location: "Mumbai, India" },
+        { id: "t2", name: "Sam's phone", created_at: at(2 * DAY), last_used_at: at(DAY), enrolled_at: null, files: true, manage_other_apps: false, needs_reconnect: false, last_location: "your home network" },
+        { id: "t3", name: "Old phone", created_at: at(10 * DAY), last_used_at: at(5 * DAY), enrolled_at: null, revoked_at: at(DAY), files: true, manage_other_apps: false, needs_reconnect: true, last_location: "Mumbai, India" },
         { id: "t4", name: "Connecting phone", created_at: at(60), last_used_at: 0, enrolled_at: at(60), files: true, manage_other_apps: false, needs_reconnect: false, last_location: "" },
-        { id: "t5", name: "A device with a very long name that someone typed without thinking about the layout", created_at: at(DAY), last_used_at: at(2 * HOUR), enrolled_at: at(DAY), files: true, manage_other_apps: true, needs_reconnect: false, last_location: "an unknown location" },
+        { id: "t5", name: "A device with a very long name that someone typed without thinking about the layout", created_at: at(DAY), last_used_at: at(2 * HOUR), enrolled_at: null, files: true, manage_other_apps: true, needs_reconnect: false, last_location: "an unknown location" },
       ];
       w.tokenUsage = {
         t1: [
@@ -274,7 +274,7 @@ export default [
         name: "Phone",
         created_at: at(DAY),
         last_used_at: 0,
-        enrolled_at: at(DAY),
+        enrolled_at: null,
         files: true,
         manage_other_apps: false,
         needs_reconnect: false,

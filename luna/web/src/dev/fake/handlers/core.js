@@ -50,6 +50,15 @@ const badPassword = (pw) => {
 const USERNAME_RULE = "Usernames are 3-32 letters, numbers, dots, dashes, or underscores.";
 const badUsername = (name) => (/^[a-z0-9._-]{3,32}$/.test(String(name ?? "").trim().toLowerCase()) ? null : fail(400, USERNAME_RULE));
 const userJson = (u) => ({ id: u.id, username: u.username, display_name: u.display_name, role: u.role });
+/** Revoke every chain that person owns, and clear rotation markers so none revives as Reconnect. */
+function revokeUserDeviceTokens(world, userId) {
+  for (const token of world.tokens || []) {
+    if ((token.user_id ?? "u1") !== userId) continue;
+    if (token.revoked_at == null) token.revoked_at = nowS();
+    token.rotated_at = null;
+    token.needs_reconnect = false;
+  }
+}
 
 // ── Auth ────────────────────────────────────────────────────────────────────
 get("/api/v1/auth/me", ({ user, world }) => (user ? { ...userJson(user), phrase_set: Boolean(world.phrase?.set) } : null), { public: true });
@@ -112,7 +121,7 @@ post("/api/v1/auth/register", ({ world, user, body }) => {
   return userJson(created);
 }, { public: true });
 
-patch("/api/v1/auth/me", ({ user, body }) => {
+patch("/api/v1/auth/me", ({ world, user, body }) => {
   if (body.display_name !== undefined) {
     const name = String(body.display_name).trim();
     if (!name || name.length > 80) return fail(400, "Names are 1-80 characters.");
@@ -125,16 +134,22 @@ patch("/api/v1/auth/me", ({ user, body }) => {
     changedPassword = true;
   }
   if (body.display_name !== undefined) user.display_name = String(body.display_name).trim();
-  return { ok: true, ...userJson(user), signed_out: changedPassword, message: changedPassword ? "Password changed. Every browser and app is now signed out." : "Saved." };
+  if (changedPassword) {
+    // Like lunad: every session and device token from the old password stops working.
+    revokeUserDeviceTokens(world, user.id);
+    world.sessionUserId = null;
+  }
+  return { ok: true, ...userJson(user), signed_out: changedPassword, message: changedPassword ? "Password changed. Every browser and device is now signed out." : "Saved." };
 });
 post("/api/v1/auth/revoke-sessions", ({ world, user }) => {
   if (!user) return fail(401, "Sign in to Luna first.");
   world.sessionUserId = null;
   return { ok: true, message: "Every browser is signed out. Sign in again on this one if you still need it." };
 });
-post("/api/v1/auth/revoke-devices", ({ world }) => {
-  world.tokens = [];
-  return { ok: true, message: "Every app and device is signed out. Each one needs a new code." };
+post("/api/v1/auth/revoke-devices", ({ world, user }) => {
+  if (!user) return fail(401, "Sign in to Luna first.");
+  revokeUserDeviceTokens(world, user.id);
+  return { ok: true, message: "Every app is signed out. Your devices no longer work." };
 });
 
 // ── Setup ───────────────────────────────────────────────────────────────────

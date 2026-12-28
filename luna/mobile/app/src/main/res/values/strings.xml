@@ -249,7 +249,7 @@
     <string name="open_folder_mark">›</string>
     <string name="tap_a_folder">Tap a folder to open it, or tap Use this folder to choose the folder you are in.</string>
     <string name="folder_empty">No folders here. You can still use this folder, or create a new one.</string>
-    <string name="sign_in_again">This app needs to sign in again. Tap Sign out, then sign in with a code from Luna -> Settings -> Devices.</string>
+    <string name="sign_in_again">This app needs to sign in again.</string>
 
     <!-- Location prompt for people who set up before it existed -->
     <string name="location_prompt_title">Keep photo locations</string>

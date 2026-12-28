@@ -9,9 +9,10 @@ class TokenRotateWorker(context: Context, params: WorkerParameters) : CoroutineW
 
     override suspend fun doWork(): Result {
         val context = applicationContext
+        val nonce = BackupPrefs.sessionNonce(context)
         return when (TokenRotator.rotateIfDue(context, force = false).outcome) {
             TokenRotator.Outcome.REUSE -> {
-                BackupPrefs.signOutForReconnect(context)
+                BackupPrefs.signOutForReconnect(context, nonce)
                 Result.success()
             }
             TokenRotator.Outcome.FAILED -> Result.retry()

@@ -259,3 +259,56 @@ describe("fake POST /api/v1/drives/:name/release", () => {
     expect((await released.json()).error).toBe("Only an Admin can manage drives.");
   });
 });
+
+describe("fake device revocation on auth changes", () => {
+  const requestJson = (method, path, body) => window.fetch(path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+  it("a password change signs out the caller's devices and browsers only", async () => {
+    const world = startFake((w) => {
+      w.tokens = [
+        { id: "t1", user_id: "u1", name: "Kitchen Mac", chain_id: "c1", created_at: 1, revoked_at: null, rotated_at: 2, needs_reconnect: true },
+        { id: "t2", user_id: "u2", name: "Sam's phone", chain_id: "c2", created_at: 1, revoked_at: null },
+      ];
+    });
+
+    const response = await requestJson("PATCH", "/api/v1/auth/me", {
+      current_password: "hunter22hunter1",
+      new_password: "hunter22hunter2",
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      message: "Password changed. Every browser and device is now signed out.",
+      signed_out: true,
+    });
+    expect(world.tokens[0].revoked_at).toBeTruthy();
+    expect(world.tokens[0].rotated_at).toBeNull();
+    expect(world.tokens[0].needs_reconnect).toBe(false);
+    expect(world.tokens[1].revoked_at).toBeNull();
+    expect(world.sessionUserId).toBeNull();
+  });
+
+  it("revoke-devices clears only the caller's chains", async () => {
+    const world = startFake((w) => {
+      w.tokens = [
+        { id: "t1", user_id: "u1", name: "Kitchen Mac", chain_id: "c1", created_at: 1, revoked_at: null },
+        { id: "t2", user_id: "u2", name: "Sam's phone", chain_id: "c2", created_at: 1, revoked_at: null },
+      ];
+    });
+
+    const response = await postJson("/api/v1/auth/revoke-devices");
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true,
+      message: "Every app is signed out. Your devices no longer work.",
+    });
+    expect(world.tokens[0].revoked_at).toBeTruthy();
+    expect(world.tokens[1].revoked_at).toBeNull();
+    expect(world.tokens).toHaveLength(2);
+  });
+});

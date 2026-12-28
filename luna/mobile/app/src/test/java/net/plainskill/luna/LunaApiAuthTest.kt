@@ -13,6 +13,9 @@ import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Code redemption and credential rotation against a real loopback HTTP server.
@@ -37,8 +40,10 @@ class LunaApiAuthTest {
     private val replies = HashMap<String, Reply>()
     private val rotatedBack: MutableList<String> = CopyOnWriteArrayList()
     private val reconnectCalls = ArrayList<Int>()
-    private var savedRotated: ((String) -> Unit)? = null
-    private var savedReconnect: (() -> Unit)? = null
+    private var savedRotated: ((String, String?) -> Unit)? = null
+    private var savedReconnect: ((String?) -> Unit)? = null
+    private var savedNonce: (() -> String?)? = null
+    private var savedActiveToken: (() -> String?)? = null
     private val base get() = "http://127.0.0.1:${server.localPort}"
 
     private fun readLine(input: InputStream): String? {
@@ -55,8 +60,13 @@ class LunaApiAuthTest {
     fun start() {
         savedRotated = LunaApi.onTokenRotated
         savedReconnect = LunaApi.onReconnectNeeded
-        LunaApi.onTokenRotated = { rotatedBack += it }
-        LunaApi.onReconnectNeeded = { reconnectCalls += 1 }
+        savedNonce = LunaApi.sessionNonce
+        savedActiveToken = LunaApi.activeToken
+        LunaApi.onTokenRotated = { token, _ -> rotatedBack += token }
+        LunaApi.onReconnectNeeded = { _ -> reconnectCalls += 1 }
+        LunaApi.sessionNonce = null
+        LunaApi.activeToken = null
+        LunaApi.clearRotations()
         server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         Thread {
             while (!server.isClosed) {
@@ -101,6 +111,9 @@ class LunaApiAuthTest {
     fun stop() {
         LunaApi.onTokenRotated = savedRotated
         LunaApi.onReconnectNeeded = savedReconnect
+        LunaApi.sessionNonce = savedNonce
+        LunaApi.activeToken = savedActiveToken
+        LunaApi.clearRotations()
         server.close()
     }
 
@@ -145,8 +158,58 @@ class LunaApiAuthTest {
         val e = apiError { LunaApi.redeemCode(base, "bad-code") }
         assertEquals(401, e.code)
         assertFalse(e.reuseDetected)
-        assertTrue(e.message!!.contains("code didn't work"))
+        assertEquals(
+            "That code didn't work. Get a new code in Luna -> Settings -> Devices.",
+            e.message,
+        )
         assertTrue(reconnectCalls.isEmpty())
+    }
+
+    @Test
+    fun aNullAuthMeAnswerDuringRedemptionIsABadCodeNotAReconnect() {
+        replies["GET /api/v1/auth/me"] = Reply(200, "null")
+        val e = apiError { LunaApi.redeemCode(base, "bad-code") }
+        assertEquals(401, e.code)
+        assertFalse(e.reuseDetected)
+        assertEquals(
+            "That code didn't work. Get a new code in Luna -> Settings -> Devices.",
+            e.message,
+        )
+        assertTrue(reconnectCalls.isEmpty())
+    }
+
+    @Test
+    fun authMeNullForASavedCredentialIsUnauthorizedAndTriggersReconnect() {
+        replies["GET /api/v1/auth/me"] = Reply(200, "null")
+        val e = apiError { LunaApi.authMe(base, "stale-token") }
+        assertEquals(401, e.code)
+        assertFalse(e.reuseDetected)
+        assertEquals("This app needs to sign in again.", e.message)
+        assertEquals(1, reconnectCalls.size)
+    }
+
+    @Test
+    fun rotateTokenNullForASavedCredentialIsUnauthorizedAndTriggersReconnect() {
+        replies["GET /api/v1/auth/me"] = Reply(200, "null")
+        val e = apiError { LunaApi.rotateToken(base, "stale-token") }
+        assertEquals(401, e.code)
+        assertFalse(e.reuseDetected)
+        assertEquals("This app needs to sign in again.", e.message)
+        assertEquals(1, reconnectCalls.size)
+        assertEquals("1", seen.single().headers["x-luna-rotate-token"])
+    }
+
+    @Test
+    fun aSignInFirst401StillTriggersReconnect() {
+        replies["GET /api/v1/drives"] = Reply(
+            401,
+            """{"error":"Sign in to Luna first."}""",
+        )
+        val e = apiError { LunaApi.listDrives(base, "unknown-token") }
+        assertEquals(401, e.code)
+        assertFalse(e.reuseDetected)
+        assertEquals("This app needs to sign in again.", e.message)
+        assertEquals(1, reconnectCalls.size)
     }
 
     @Test
@@ -220,5 +283,51 @@ class LunaApiAuthTest {
         assertTrue(e.reuseDetected)
         assertEquals("This app needs to sign in again.", e.message)
         assertEquals(1, reconnectCalls.size)
+        assertEquals("1", seen.single().headers["x-luna-rotate-token"])
+    }
+
+    @Test
+    fun aRotationHeaderOnAnErrorResponseIsStillSavedAndUsed() {
+        replies["GET /api/v1/drives"] = Reply(
+            403,
+            """{"error":"Not allowed."}""",
+            mapOf("X-Luna-Token-Rotation" to "after-error"),
+        )
+        val e = apiError { LunaApi.listDrives(base, "old-token") }
+        assertEquals(403, e.code)
+        assertEquals(listOf("after-error"), rotatedBack)
+
+        replies["GET /api/v1/drives"] = Reply(200, "[]")
+        LunaApi.listDrives(base, "old-token")
+        assertEquals("Bearer after-error", seen[1].headers["authorization"])
+    }
+
+    @Test
+    fun anHttpsAddressUsesTlsInsteadOfTheCleartextSocketPath() {
+        val tls = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val firstByte = AtomicInteger(-1)
+        val accepted = CountDownLatch(1)
+        Thread {
+            try {
+                tls.accept().use { sock ->
+                    firstByte.set(sock.getInputStream().read())
+                    accepted.countDown()
+                }
+            } catch (_: Exception) {
+            }
+        }.apply { isDaemon = true }.start()
+        try {
+            try {
+                LunaApi.checkCompat("https://127.0.0.1:${tls.localPort}")
+                fail("expected a TLS failure against a plain socket")
+            } catch (_: Exception) {
+            }
+            assertTrue(accepted.await(5, TimeUnit.SECONDS))
+            // 0x16 is a TLS handshake record. The cleartext socket path would
+            // have sent a plain "GET" instead.
+            assertEquals(0x16, firstByte.get())
+        } finally {
+            tls.close()
+        }
     }
 }

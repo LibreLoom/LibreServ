@@ -56,7 +56,7 @@ async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::re
     let copy = copy_endpoints(&id, &req);
     let handler = match dav_handler_for(&state, &id, user, copy) {
         Ok(handler) => handler,
-        Err(err) => return err.into_response(),
+        Err(err) => return with_rotation(err.into_response(), rotation.as_deref()),
     };
     // dav-server drives its sync filesystem trait inline; on two worker
     // threads a slow drive walk would stall the whole API. block_in_place
@@ -74,23 +74,39 @@ async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::re
     })
     .await;
     let Ok(resp) = joined else {
-        return json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Luna couldn't finish that file transfer. Try again.",
-        )
-        .into_response();
+        return with_rotation(
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna couldn't finish that file transfer. Try again.",
+            )
+            .into_response(),
+            rotation.as_deref(),
+        );
     };
     let (mut parts, body) = resp.into_parts();
     harden_dav_download(&method, &leaf, &mut parts.headers);
+    with_rotation(
+        axum::response::Response::from_parts(parts, axum::body::Body::new(body)),
+        rotation.as_deref(),
+    )
+}
+
+/// Attach a freshly rotated token even when the request fails after auth.
+/// Without this, a 403/404/500 on the rotation request leaves the client using
+/// the revoked predecessor, and its next call looks like token theft.
+fn with_rotation(
+    mut response: axum::response::Response,
+    rotation: Option<&str>,
+) -> axum::response::Response {
     if let Some(token) = rotation
-        && let Ok(value) = header::HeaderValue::from_str(&token)
+        && let Ok(value) = header::HeaderValue::from_str(token)
     {
-        parts.headers.insert(
+        response.headers_mut().insert(
             header::HeaderName::from_static(crate::auth::TOKEN_ROTATION_HEADER),
             value,
         );
     }
-    axum::response::Response::from_parts(parts, axum::body::Body::new(body))
+    response
 }
 
 /// Last path segment of a DAV request, used as the download's suggested name.
@@ -174,20 +190,14 @@ fn require_dav_user(
         Ok(Some((user, Some(token_ctx)))) => {
             let rotation = token_ctx.rotated_token.clone();
             if !token_ctx.can_access_files() {
-                let mut response = json_error(
-                    StatusCode::FORBIDDEN,
-                    "This app is not allowed to access your files.",
-                )
-                .into_response();
-                if let Some(token) = rotation
-                    && let Ok(value) = header::HeaderValue::from_str(&token)
-                {
-                    response.headers_mut().insert(
-                        header::HeaderName::from_static(crate::auth::TOKEN_ROTATION_HEADER),
-                        value,
-                    );
-                }
-                return Err(Box::new(response));
+                return Err(Box::new(with_rotation(
+                    json_error(
+                        StatusCode::FORBIDDEN,
+                        "This app is not allowed to access your files.",
+                    )
+                    .into_response(),
+                    rotation.as_deref(),
+                )));
             }
             let addr = req
                 .extensions()
@@ -1280,5 +1290,47 @@ mod tests {
                 .len(),
             300_000
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dav_error_responses_still_carry_the_rotation_header() {
+        let mount = tempfile::tempdir().unwrap();
+        let (_dir, app, state) = test_app(mount.path());
+        let token = setup_admin_and_token(&app).await;
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                "UPDATE device_tokens SET created_at = created_at - ?2 WHERE token_hash = ?1",
+                rusqlite::params![crate::auth::hash_device_token(&token), 25 * 3600],
+            )
+            .unwrap();
+        }
+        let res = call(
+            &app,
+            req(
+                Method::from_bytes(b"PROPFIND").unwrap(),
+                "/dav/no-such-drive/",
+                Some(&basic("max", &token)),
+            ),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let rotated = res
+            .headers()
+            .get(crate::auth::TOKEN_ROTATION_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .expect("a DAV error after rotation must hand back the replacement")
+            .to_string();
+        assert_ne!(rotated, token);
+        let ok = call(
+            &app,
+            req(
+                Method::from_bytes(b"PROPFIND").unwrap(),
+                "/dav/photos/",
+                Some(&basic("max", &rotated)),
+            ),
+        )
+        .await;
+        assert_eq!(ok.status(), StatusCode::MULTI_STATUS);
     }
 }

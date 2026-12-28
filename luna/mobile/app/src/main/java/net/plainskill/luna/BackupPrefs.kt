@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import java.util.UUID
 
 /** The two independent backups. Each owns its target, switches and status. */
 enum class BackupFeature(val key: String) {
@@ -134,18 +135,37 @@ object BackupPrefs {
 
     fun token(context: Context): String? = prefs(context)?.getString("token", null)
 
-    /** Swap the credential in place after a rotation, keeping setup and sign-in state. */
-    fun updateToken(context: Context, token: String) {
-        prefs(context)?.edit()?.putString("token", token)?.apply()
+    /** Changes on every sign-in and sign-out, so late responses cannot touch a newer session. */
+    fun sessionNonce(context: Context): String? = prefs(context)?.getString("session_nonce", null)
+
+    /**
+     * Swap the credential in place after a rotation, keeping setup and sign-in
+     * state. The token and timestamp are written in one synchronous commit so a
+     * process kill can't leave the old credential behind as the only one saved.
+     * Returns false when the session ended or another sign-in replaced it.
+     */
+    fun saveRotatedToken(
+        context: Context,
+        token: String,
+        at: Long = System.currentTimeMillis(),
+        expectedNonce: String? = sessionNonce(context),
+    ): Boolean {
+        if (token.isBlank()) return false
+        return synchronized(sessionLock) {
+            val p = prefs(context) ?: return@synchronized false
+            val current = p.getString("token", null)
+            if (current.isNullOrBlank()) return@synchronized false
+            if (p.getString("session_nonce", null) != expectedNonce) return@synchronized false
+            p.edit()
+                .putString("token", token)
+                .putLong("token_rotated_at", at)
+                .commit()
+        }
     }
 
     /** When this phone last received a fresh credential (or finished sign-in). */
     fun tokenRotatedAt(context: Context): Long =
         prefs(context)?.getLong("token_rotated_at", 0L) ?: 0L
-
-    fun markTokenRotated(context: Context, at: Long = System.currentTimeMillis()) {
-        prefs(context)?.edit()?.putLong("token_rotated_at", at)?.apply()
-    }
 
     /** The last sign-in was rejected as already rotated; the app asks to sign in again. */
     fun needsReconnect(context: Context): Boolean =
@@ -189,33 +209,37 @@ object BackupPrefs {
         displayName: String = username,
     ) {
         BackupProgress.clear()
-        val p = prefs(context)
-            ?: throw IllegalStateException("This phone couldn't store the sign-in safely. Media backup can't start.")
-        p.edit()
-            .putString("base_url", baseUrl)
-            .putString("token", token)
-            .putString("username", username)
-            .putString("display_name", displayName.ifBlank { username })
-            .putBoolean("needs_reconnect", false)
-            .putLong("token_rotated_at", System.currentTimeMillis())
-            .putBoolean("wizard_done", false)
-            // Signing in starts setup again, but the old folder is a useful
-            // first choice on the drive screen.
-            .putBoolean("media.configured", false)
-            .putBoolean("contacts.configured", false)
-            .putBoolean("media.enabled", true)
-            .putBoolean("contacts.enabled", true)
-            .putLong("media.last_backup_at", 0L)
-            .putLong("contacts.last_backup_at", 0L)
-            .remove("contacts.fingerprint")
-            .remove("contacts.last_export_at")
-            .remove("contacts.upload_hash")
-            .remove("contacts.restoring_at")
-            .apply {
-                if (driveId != null) putString("media.drive_id", driveId)
-                if (driveLabel != null) putString("media.drive_label", driveLabel)
-            }
-            .apply()
+        synchronized(sessionLock) {
+            val p = prefs(context)
+                ?: throw IllegalStateException("This phone couldn't store the sign-in safely. Media backup can't start.")
+            p.edit()
+                .putString("base_url", baseUrl)
+                .putString("token", token)
+                .putString("session_nonce", UUID.randomUUID().toString())
+                .putString("username", username)
+                .putString("display_name", displayName.ifBlank { username })
+                .putBoolean("needs_reconnect", false)
+                .putLong("token_rotated_at", System.currentTimeMillis())
+                .putBoolean("wizard_done", false)
+                // Signing in starts setup again, but the old folder is a useful
+                // first choice on the drive screen.
+                .putBoolean("media.configured", false)
+                .putBoolean("contacts.configured", false)
+                .putBoolean("media.enabled", true)
+                .putBoolean("contacts.enabled", true)
+                .putLong("media.last_backup_at", 0L)
+                .putLong("contacts.last_backup_at", 0L)
+                .remove("contacts.fingerprint")
+                .remove("contacts.last_export_at")
+                .remove("contacts.upload_hash")
+                .remove("contacts.restoring_at")
+                .apply {
+                    if (driveId != null) putString("media.drive_id", driveId)
+                    if (driveLabel != null) putString("media.drive_label", driveLabel)
+                }
+                .apply()
+        }
+        LunaApi.clearRotations()
     }
 
     fun setDisplayName(context: Context, displayName: String) {
@@ -400,7 +424,14 @@ object BackupPrefs {
         prefs(context)?.edit()?.putBoolean("asked_battery", asked)?.apply()
     }
 
+    private val sessionLock = Any()
+
     fun clearSession(context: Context) {
+        synchronized(sessionLock) { clearSessionLocked(context) }
+        LunaApi.clearRotations()
+    }
+
+    private fun clearSessionLocked(context: Context) {
         BackupProgress.clear()
         // Only the signed-in person's values: the migration marker and the
         // uploaded-item log belong to this install, not the session.
@@ -411,10 +442,21 @@ object BackupPrefs {
         uploadedLog(context).clear()
     }
 
-    /** Forget the rejected credential but remember the app must ask to sign in again. */
-    fun signOutForReconnect(context: Context) {
-        clearSession(context)
-        setNeedsReconnect(context, true)
+    /**
+     * Forget the rejected credential but remember the app must ask to sign in
+     * again. Only the session identified by [expectedNonce] is cleared.
+     */
+    fun signOutForReconnect(context: Context, expectedNonce: String? = sessionNonce(context)) {
+        val cleared = synchronized(sessionLock) {
+            if (sessionNonce(context) != expectedNonce) {
+                false
+            } else {
+                clearSessionLocked(context)
+                prefs(context)?.edit()?.putBoolean("needs_reconnect", true)?.apply()
+                true
+            }
+        }
+        if (cleared) LunaApi.clearRotations()
     }
 
     /**

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -36,34 +37,47 @@ class TokenRotatorTest {
 
     private fun signIn() {
         BackupPrefs.saveSession(context, "http://luna.local", "tok", "max")
-        BackupPrefs.markTokenRotated(context, 0L)
+        BackupPrefs.saveRotatedToken(context, "tok", at = 0L)
     }
 
     @Test
-    fun rotatesOnAppStartOnlyAfterTheHourSpacing() {
+    fun appStartAlwaysAsksLunaToRotateEvenWithinTheHour() {
         signIn()
         val calls = ArrayList<String>()
         TokenRotator.rotate = { _, token -> calls += token; "new-tok" }
         TokenRotator.clock = { TokenRotator.MIN_SPACING_MS - 1L }
-        assertEquals(
-            TokenRotator.Outcome.TOO_SOON,
-            TokenRotator.rotateIfDue(context, force = true).outcome,
-        )
-        assertTrue(calls.isEmpty())
-
-        TokenRotator.clock = { TokenRotator.MIN_SPACING_MS + 1000L }
         assertEquals(
             TokenRotator.Outcome.ROTATED,
             TokenRotator.rotateIfDue(context, force = true).outcome,
         )
         assertEquals(listOf("tok"), calls)
         assertEquals("new-tok", BackupPrefs.token(context))
-        assertEquals(TokenRotator.MIN_SPACING_MS + 1000L, BackupPrefs.tokenRotatedAt(context))
+        assertEquals(TokenRotator.MIN_SPACING_MS - 1L, BackupPrefs.tokenRotatedAt(context))
+    }
+
+    @Test
+    fun appStartLeavesTheCredentialAloneWhenLunaDeclinesToRotate() {
+        signIn()
+        val calls = ArrayList<String>()
+        TokenRotator.rotate = { _, token -> calls += token; null }
+        TokenRotator.clock = { TokenRotator.MIN_SPACING_MS - 1L }
+        assertEquals(
+            TokenRotator.Outcome.NOT_DUE,
+            TokenRotator.rotateIfDue(context, force = true).outcome,
+        )
+        assertEquals(listOf("tok"), calls)
+        assertEquals("tok", BackupPrefs.token(context))
+        assertEquals(0L, BackupPrefs.tokenRotatedAt(context))
     }
 
     @Test
     fun thePeriodicRotationWaitsTwentyFourHoursWithoutAForce() {
         signIn()
+        TokenRotator.clock = { TokenRotator.MIN_SPACING_MS - 1L }
+        assertEquals(
+            TokenRotator.Outcome.TOO_SOON,
+            TokenRotator.rotateIfDue(context, force = false).outcome,
+        )
         TokenRotator.clock = { TokenRotator.ROTATE_INTERVAL_MS - 1L }
         assertEquals(
             TokenRotator.Outcome.NOT_DUE,
@@ -103,6 +117,7 @@ class TokenRotatorTest {
         val result = TokenRotator.rotateIfDue(context, force = true)
         assertEquals(TokenRotator.Outcome.REUSE, result.outcome)
         assertTrue(BackupPrefs.needsReconnect(context))
+        assertFalse(BackupPrefs.signedIn(context))
     }
 
     @Test
@@ -117,19 +132,43 @@ class TokenRotatorTest {
     }
 
     @Test
-    fun skipsRotationWhileABackupIsRunning() {
+    fun thePeriodicRotationSkipsWhileABackupIsRunning() {
         signIn()
-        TokenRotator.clock = { TokenRotator.MIN_SPACING_MS + 1L }
+        TokenRotator.clock = { TokenRotator.ROTATE_INTERVAL_MS + 1L }
         BackupProgress.set(true, "Copying media to Luna")
         assertEquals(
             TokenRotator.Outcome.BUSY,
-            TokenRotator.rotateIfDue(context, force = true).outcome,
+            TokenRotator.rotateIfDue(context, force = false).outcome,
         )
         BackupProgress.idle()
         assertEquals(
             TokenRotator.Outcome.ROTATED,
+            TokenRotator.rotateIfDue(context, force = false).outcome,
+        )
+    }
+
+    @Test
+    fun appStartRotationStillRunsWhileABackupIsRunning() {
+        signIn()
+        TokenRotator.clock = { 5_000L }
+        BackupProgress.set(true, "Copying media to Luna")
+        assertEquals(
+            TokenRotator.Outcome.ROTATED,
             TokenRotator.rotateIfDue(context, force = true).outcome,
         )
+    }
+
+    @Test
+    fun aRotationFinishingAfterLogoutDoesNotRestoreTheCredential() {
+        signIn()
+        TokenRotator.clock = { 5_000L }
+        TokenRotator.rotate = { _, _ ->
+            BackupPrefs.clearSession(context)
+            "late-tok"
+        }
+        val result = TokenRotator.rotateIfDue(context, force = true)
+        assertEquals(TokenRotator.Outcome.NOT_SIGNED_IN, result.outcome)
+        assertFalse(BackupPrefs.signedIn(context))
     }
 
     @Test

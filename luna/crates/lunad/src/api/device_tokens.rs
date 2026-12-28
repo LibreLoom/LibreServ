@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get};
 use axum::{Json, Router};
@@ -22,6 +22,14 @@ struct CreateBody {
     enroll: bool,
     files: Option<bool>,
     manage_other_apps: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct UsageQuery {
+    /// Minutes west of UTC, as given by `Date.prototype.getTimezoneOffset`.
+    /// Grouping days in the browser's timezone keeps the "Today" labels true.
+    #[serde(default)]
+    tz_offset_minutes: i32,
 }
 
 pub fn router() -> Router<AppState> {
@@ -62,6 +70,8 @@ async fn list(
     Extension(user): Extension<auth::CurrentUser>,
 ) -> Result<Json<Vec<Value>>, (StatusCode, Json<Value>)> {
     let conn = state.db.lock().map_err(failed(LOAD_FAILED))?;
+    db::delete_expired_user_enrollments(&conn, &user.id, db::now_unix())
+        .map_err(failed(LOAD_FAILED))?;
     let rows = db::list_device_tokens_for_user(&conn, &user.id).map_err(failed(LOAD_FAILED))?;
     let mut chains: Vec<(db::DeviceTokenRow, i64)> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
@@ -158,6 +168,7 @@ async fn usage(
     State(state): State<AppState>,
     Extension(user): Extension<auth::CurrentUser>,
     Path(id): Path<String>,
+    Query(query): Query<UsageQuery>,
 ) -> Result<Json<Vec<Value>>, (StatusCode, Json<Value>)> {
     let conn = state.db.lock().map_err(failed(LOAD_FAILED))?;
     let Some(row) = db::get_device_token_by_id(&conn, &id).map_err(failed(LOAD_FAILED))? else {
@@ -169,10 +180,11 @@ async fn usage(
     let rows = db::list_coarse_device_token_usage(&conn, &row.chain_id).map_err(failed(
         "Luna could not load this device's activity. Try again.",
     ))?;
+    let offset_secs = (query.tz_offset_minutes.clamp(-840, 840) as i64) * 60;
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for row in rows {
-        let day = row.used_at.div_euclid(86_400);
+        let day = (row.used_at - offset_secs).div_euclid(86_400);
         if !seen.insert((day, row.category.clone())) {
             continue;
         }
@@ -207,7 +219,7 @@ async fn remove(
     }
     let tx = conn.unchecked_transaction().map_err(failed(SAVE_FAILED))?;
     db::revoke_device_chain(&tx, &row.chain_id, db::now_unix()).map_err(failed(SAVE_FAILED))?;
-    db::clear_device_chain_reconnect(&tx, &row.chain_id).map_err(failed(SAVE_FAILED))?;
+    db::clear_chain_rotation_markers(&tx, &row.chain_id).map_err(failed(SAVE_FAILED))?;
     tx.commit().map_err(failed(SAVE_FAILED))?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -361,6 +373,19 @@ mod tests {
             Method::POST,
             "/api/v1/device-tokens",
             Some(json!({ "name": name })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    async fn mint_enroll(h: &Harness, name: &str) -> Value {
+        let (status, _, body) = browser(
+            h,
+            &h.jamie_session,
+            Method::POST,
+            "/api/v1/device-tokens",
+            Some(json!({ "name": name, "enroll": true })),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -605,7 +630,8 @@ mod tests {
         assert_eq!(list[0]["connecting"], false);
         assert_eq!(list[0]["needs_reconnect"], false);
 
-        // Presenting the redeemed code again revokes the whole chain.
+        // Presenting the redeemed code again after the grace window revokes the chain.
+        crate::auth::forget_rotated_predecessor(&hash_device_token(&code));
         let (status, body) = send(&h, Method::GET, "/api/v1/users/directory", &code, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_eq!(body["error"], "This app needs to sign in again.");
@@ -645,7 +671,9 @@ mod tests {
             .unwrap()
             .to_string();
 
-        // Reuse the replaced token: 401 exact copy, chain dead, latest row visible.
+        // Reuse the replaced token after the grace window: 401 exact copy,
+        // chain dead, latest row visible.
+        crate::auth::forget_rotated_predecessor(&hash_device_token(&old));
         let (status, _, body) = send_with(
             &h,
             Method::GET,
@@ -1115,5 +1143,241 @@ mod tests {
         h.state.auth.revoke_all_device_tokens(&h.jamie_id).unwrap();
         let (status, _) = send(&h, Method::GET, "/api/v1/users/directory", &token, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn a_concurrent_predecessor_receives_the_replacement_without_revoking_the_chain() {
+        let h = harness();
+        let created = mint(&h, "Phone").await;
+        let old = created["token"].as_str().unwrap().to_string();
+        age_token(&h, &old, 25 * 3600);
+
+        let (status, headers, _) = send_with(
+            &h,
+            Method::GET,
+            "/api/v1/users/directory",
+            Cred::Bearer(&old),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let new_token = headers
+            .get(crate::auth::TOKEN_ROTATION_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .to_string();
+
+        // A parallel in-flight request with the predecessor, or a retry after
+        // a dropped response, must not be treated as theft.
+        let (status, headers, _) = send_with(
+            &h,
+            Method::GET,
+            "/api/v1/users/directory",
+            Cred::Bearer(&old),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers
+                .get(crate::auth::TOKEN_ROTATION_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some(new_token.as_str())
+        );
+        let (_, _, list) = browser(
+            &h,
+            &h.jamie_session,
+            Method::GET,
+            "/api/v1/device-tokens",
+            None,
+        )
+        .await;
+        assert_eq!(list[0]["needs_reconnect"], false);
+    }
+
+    #[tokio::test]
+    async fn explicit_disconnect_is_not_revived_by_a_stale_rotated_token() {
+        let h = harness();
+        let created = mint(&h, "Kitchen Mac").await;
+        let (id, old) = (
+            created["id"].as_str().unwrap().to_string(),
+            created["token"].as_str().unwrap().to_string(),
+        );
+        age_token(&h, &old, 25 * 3600);
+        let (status, _, _) = send_with(
+            &h,
+            Method::GET,
+            "/api/v1/users/directory",
+            Cred::Bearer(&old),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, _, _) = browser(
+            &h,
+            &h.jamie_session,
+            Method::DELETE,
+            &format!("/api/v1/device-tokens/{id}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        crate::auth::forget_rotated_predecessor(&hash_device_token(&old));
+        let (status, body) = send(&h, Method::GET, "/api/v1/users/directory", &old, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_ne!(body["error"], "This app needs to sign in again.");
+        let (_, _, list) = browser(
+            &h,
+            &h.jamie_session,
+            Method::GET,
+            "/api/v1/device-tokens",
+            None,
+        )
+        .await;
+        assert_eq!(list, json!([]));
+    }
+
+    #[tokio::test]
+    async fn files_only_tokens_cannot_manage_devices_or_change_account_settings() {
+        let h = harness();
+        let (status, _, files_only) = browser(
+            &h,
+            &h.jamie_session,
+            Method::POST,
+            "/api/v1/device-tokens",
+            Some(json!({ "name": "Files only", "files": true, "manage_other_apps": false })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let files_token = files_only["token"].as_str().unwrap().to_string();
+
+        for (method, uri, body) in [
+            (Method::POST, "/api/v1/auth/revoke-devices", Some(json!({}))),
+            (
+                Method::PATCH,
+                "/api/v1/auth/me",
+                Some(json!({ "display_name": "Hacked" })),
+            ),
+            (
+                Method::POST,
+                "/api/v1/auth/register",
+                Some(json!({ "username": "evil", "password": "hunter22hunter1" })),
+            ),
+            (Method::POST, "/api/v1/setup", Some(json!({}))),
+        ] {
+            let (status, _, result) = send_with(
+                &h,
+                method.clone(),
+                uri,
+                Cred::Bearer(&files_token),
+                &[],
+                body,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {result}");
+        }
+        let (status, _, _) = send_with(
+            &h,
+            Method::GET,
+            "/api/v1/users/directory",
+            Cred::Bearer(&files_token),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, _, manager) = browser(
+            &h,
+            &h.jamie_session,
+            Method::POST,
+            "/api/v1/device-tokens",
+            Some(json!({ "name": "Manager", "files": false, "manage_other_apps": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let manager_token = manager["token"].as_str().unwrap().to_string();
+        let (status, _, result) = send_with(
+            &h,
+            Method::POST,
+            "/api/v1/auth/revoke-devices",
+            Cred::Bearer(&manager_token),
+            &[],
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        let (status, _, _) = send_with(
+            &h,
+            Method::GET,
+            "/api/v1/users/directory",
+            Cred::Bearer(&manager_token),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn expired_enrollments_leave_the_list_without_waiting_for_hourly_cleanup() {
+        let h = harness();
+        let created = mint_enroll(&h, "Phone").await;
+        let code = created["token"].as_str().unwrap().to_string();
+        age_token(&h, &code, 16 * 60);
+        let (_, _, list) = browser(
+            &h,
+            &h.jamie_session,
+            Method::GET,
+            "/api/v1/device-tokens",
+            None,
+        )
+        .await;
+        assert_eq!(list, json!([]));
+    }
+
+    #[tokio::test]
+    async fn usage_groups_days_in_the_browsers_timezone() {
+        let h = harness();
+        let created = mint(&h, "Phone").await;
+        let id = created["id"].as_str().unwrap().to_string();
+        let midnight = db::now_unix().div_euclid(86_400) * 86_400;
+        {
+            let conn = h.state.db.lock().unwrap();
+            for used_at in [midnight - 30 * 60, midnight + 30 * 60] {
+                conn.execute(
+                    "INSERT INTO device_token_usage (token_id, action, detail, category, location, client, origin, used_at)
+                     VALUES (?1, 'Photos', 'Uploaded photos', 'Backed up photos', 'Mumbai, India', '', '', ?2)",
+                    rusqlite::params![id, used_at],
+                )
+                .unwrap();
+            }
+        }
+        // UTC+5:30 (JS getTimezoneOffset() = -330): both timestamps are the
+        // same local day, so they collapse into one entry.
+        let (status, _, rows) = browser(
+            &h,
+            &h.jamie_session,
+            Method::GET,
+            &format!("/api/v1/device-tokens/{id}/usage?tz_offset_minutes=-330"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        // In UTC they are adjacent days and stay separate.
+        let (_, _, utc_rows) = browser(
+            &h,
+            &h.jamie_session,
+            Method::GET,
+            &format!("/api/v1/device-tokens/{id}/usage"),
+            None,
+        )
+        .await;
+        assert_eq!(utc_rows.as_array().unwrap().len(), 2);
     }
 }

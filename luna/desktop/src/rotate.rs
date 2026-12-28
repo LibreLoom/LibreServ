@@ -9,7 +9,7 @@
 //! Requests hold a small lock while they start and read the response headers,
 //! so two worker threads never keep using a token the other just rotated.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::session;
@@ -24,6 +24,9 @@ pub const SIGNED_OUT_MESSAGE: &str = "This app needs to sign in again.";
 
 /// The active signed-in token for this process.
 pub struct ActiveSession {
+    /// Generation of this installed session. A response from an older session
+    /// must never write its token back to the saved session.
+    id: u64,
     base_url: String,
     username: Mutex<String>,
     token: Mutex<String>,
@@ -76,9 +79,19 @@ impl ActiveSession {
             *slot = new_token.to_string();
             self.username.lock().map(|g| g.clone()).unwrap_or_default()
         };
-        if !username.is_empty() {
+        // A response that lands after logout (or after a new sign-in) must
+        // not resurrect the old session on disk.
+        if !username.is_empty() && self.is_current() {
             let _ = session::save_token(&self.base_url, &username, new_token);
         }
+    }
+
+    fn is_current(&self) -> bool {
+        ACTIVE
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|active| active.id))
+            == Some(self.id)
     }
 
     /// Record that Luna refused the token and queue the Reconnect screen.
@@ -97,6 +110,14 @@ impl ActiveSession {
 
 static ACTIVE: Mutex<Option<Arc<ActiveSession>>> = Mutex::new(None);
 static REQUEST_LOCK: Mutex<()> = Mutex::new(());
+/// Bumped only when a new session is installed, so a delayed logout cleanup
+/// can tell whether a fresh sign-in has taken over in the meantime.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// The installed-session generation. It changes only when `install` runs.
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::SeqCst)
+}
 
 /// Hold this around starting an authenticated request and reading its
 /// response headers, then drop it before reading a streaming body.
@@ -110,7 +131,9 @@ fn same_base(a: &str, b: &str) -> bool {
 
 /// Make `session` the active session for this process.
 pub fn install(base_url: &str, username: &str, token: &str) -> Arc<ActiveSession> {
+    let id = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let active = Arc::new(ActiveSession {
+        id,
         base_url: base_url.trim_end_matches('/').to_string(),
         username: Mutex::new(username.to_string()),
         token: Mutex::new(token.to_string()),
@@ -217,6 +240,25 @@ mod tests {
         active.apply_rotation("old-tok", "older-tok");
         assert_eq!(active.token(), "new-tok");
         clear();
+        unsafe { std::env::remove_var("LUNA_DESKTOP_DATA") };
+    }
+
+    #[test]
+    fn rotation_after_clear_does_not_resurrect_the_saved_session() {
+        let _g = session::test_env::lock();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("LUNA_DESKTOP_DATA", dir.path()) };
+        let base = "http://luna.test";
+        session::save(&SessionData {
+            base_url: base.into(),
+            username: "max".into(),
+            token: "old-tok".into(),
+        })
+        .unwrap();
+        let active = install(base, "max", "old-tok");
+        clear();
+        active.apply_rotation("old-tok", "new-tok");
+        assert_eq!(session::load().unwrap().token, "old-tok");
         unsafe { std::env::remove_var("LUNA_DESKTOP_DATA") };
     }
 

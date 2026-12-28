@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mint (or reuse) a Luna device code for companion rapid-dev.
+# Mint a fresh Luna sign-in code for companion rapid-dev.
 # Writes into $LUNA_DEV_TOKEN_DIR:
 #   url, token, username
 #
@@ -10,7 +10,7 @@
 #   LUNA_DEV_PASS / LUNA_DESKTOP_DEV_PASS   (default: a random password
 #                        generated once per workspace, kept 0600 in
 #                        $LUNA_DEV_PASS_FILE or luna/dev/dev-password)
-#   LUNA_DEV_TOKEN_NAME                    label stored on the token
+#   LUNA_DEV_TOKEN_NAME                    label stored on the device
 set -euo pipefail
 
 LUNA_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,8 +19,7 @@ URL="${LUNA_URL:-${LUNA_DESKTOP_URL:-http://127.0.0.1:${LUNA_PORT:-8090}}}"
 USER="${LUNA_DEV_USER:-${LUNA_DESKTOP_DEV_USER:-desktop}}"
 TOKEN_NAME="${LUNA_DEV_TOKEN_NAME:-Luna companion (dev)}"
 COOKIE_JAR="$(mktemp)"
-HDR="$(mktemp)"
-trap 'rm -f "$COOKIE_JAR" "$HDR"' EXIT
+trap 'rm -f "$COOKIE_JAR"' EXIT
 
 mkdir -p "$DEV_DIR"
 
@@ -30,7 +29,11 @@ mkdir -p "$DEV_DIR"
 # dev account; the account is stable across runs without a committed
 # default credential.
 PASS="${LUNA_DEV_PASS:-${LUNA_DESKTOP_DEV_PASS:-}}"
-if [ -z "$PASS" ]; then
+PASS_FROM_ENV=""
+PASS_FILE=""
+if [ -n "$PASS" ]; then
+  PASS_FROM_ENV=1
+else
   PASS_FILE="${LUNA_DEV_PASS_FILE:-$LUNA_ROOT/dev/dev-password}"
   if [ -f "$PASS_FILE" ]; then
     PASS="$(tr -d '\n' <"$PASS_FILE")"
@@ -49,31 +52,16 @@ if ! curl -fsS -o /dev/null --connect-timeout 2 "$URL/health"; then
   exit 1
 fi
 
-# Reuse a still-valid cached token when possible.
-if [ -f "$DEV_DIR/token" ] && [ -f "$DEV_DIR/url" ] && [ "$(cat "$DEV_DIR/url")" = "$URL" ]; then
-  TOK="$(tr -d '\n' <"$DEV_DIR/token")"
-  ME="$(curl -fsS -D "$HDR" -H "Authorization: Bearer $TOK" "$URL/api/v1/auth/me" || true)"
-  if echo "$ME" | grep -q '"username"'; then
-    ROTATED="$(tr -d '\r\n' <"$HDR" | awk 'tolower($1)=="x-luna-token-rotation:" {print $2}' | tail -1)"
-    if [ -n "$ROTATED" ]; then
-      printf '%s\n' "$ROTATED" >"$DEV_DIR/token"
-      chmod 600 "$DEV_DIR/token"
-    fi
-    echo "$ME" | python3 -c 'import sys,json; u=json.load(sys.stdin); print(u.get("username",""))' >"$DEV_DIR/username"
-    echo "==> Reusing cached device code for $(cat "$DEV_DIR/username")"
-    echo "$URL" >"$DEV_DIR/url"
-    exit 0
-  fi
-fi
-
+# Always mint a fresh code: a cached enrollment code that a companion already
+# redeemed is a revoked predecessor, and probing it would revoke that device.
 try_login() {
-  curl -fsS -c "$COOKIE_JAR" -b "$COOKIE_JAR" -D "$HDR" \
+  curl -fsS -c "$COOKIE_JAR" -b "$COOKIE_JAR" \
     -X POST "$URL/api/v1/auth/login" \
     -H 'Content-Type: application/json' \
     -d "{\"username\":\"$USER\",\"password\":\"$PASS\"}" >/dev/null
 }
 
-echo "==> Signing in as $USER to mint a device code"
+echo "==> Signing in as $USER to mint a sign-in code"
 if ! try_login; then
   # A fresh dev daemon has no users yet — on LAN/loopback the first
   # registration is open, so create the account and retry once.
@@ -85,9 +73,13 @@ if ! try_login; then
     :
   else
     echo "Could not sign in as $USER." >&2
-    echo "If that Luna already has accounts, set LUNA_DEV_PASS (or" >&2
-    echo "LUNA_DESKTOP_DEV_PASS) to the account's password. This workspace's" >&2
-    echo "generated dev password is in ${LUNA_DEV_PASS_FILE:-$LUNA_ROOT/dev/dev-password}." >&2
+    if [ -n "${PASS_FROM_ENV:-}" ]; then
+      echo "The password from LUNA_DEV_PASS / LUNA_DESKTOP_DEV_PASS was refused." >&2
+    else
+      echo "If that Luna already has accounts, set LUNA_DEV_PASS (or" >&2
+      echo "LUNA_DESKTOP_DEV_PASS) to the account's password. This workspace's" >&2
+      echo "generated dev password is in ${PASS_FILE:-$LUNA_ROOT/dev/dev-password}." >&2
+    fi
     exit 1
   fi
 fi
@@ -110,6 +102,6 @@ printf '%s\n' "$TOKEN" >"$DEV_DIR/token"
 printf '%s\n' "$USER" >"$DEV_DIR/username"
 chmod 600 "$DEV_DIR/token"
 
-echo "==> Wrote device code to $DEV_DIR/token"
+echo "==> Wrote sign-in code to $DEV_DIR/token"
 echo "    User: $USER"
 echo "    URL:  $URL"

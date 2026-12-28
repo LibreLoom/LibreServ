@@ -78,7 +78,7 @@ Two terminals:
 cd luna && make daemon-dev          # http://127.0.0.1:8090
 # (or: make dev-daemon for a one-shot process without cargo-watch)
 
-# Terminal B — Desktop app (watch + inspector + auto connect)
+# Terminal B - Desktop app (watch + inspector + auto connect)
 cd luna && make desktop-dev
 ```
 

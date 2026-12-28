@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -25,13 +25,13 @@ function json(body, status = 200) {
   });
 }
 
-/** @param {{ onCreate?: (body: any) => Response }} [options] */
-function stubApi({ onCreate } = {}) {
+/** @param {{ onCreate?: (body: any) => Response, addresses?: any }} [options] */
+function stubApi({ onCreate, addresses } = {}) {
   const fetchMock = vi.fn(async (url, init = {}) => {
     const path = String(url);
     const method = init.method || "GET";
     if (path === "/api/v1/network/addresses") {
-      return json({
+      return json(addresses || {
         remote: null,
         local: [{ host: "luna.local", url: "http://luna.local" }],
         lan_blocked: false,
@@ -53,7 +53,7 @@ function stubApi({ onCreate } = {}) {
         ...(body.enroll ? { token: "code-123" } : {}),
       });
     }
-    if (path === "/api/v1/device-tokens/t1" && method === "DELETE") {
+    if (method === "DELETE" && path.startsWith("/api/v1/device-tokens/")) {
       return new Response(null, { status: 204 });
     }
     return json({}, 404);
@@ -68,15 +68,22 @@ function renderModal(props = {}) {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const onClose = props.onClose || vi.fn();
-  return render(
+  const ui = (next) => (
     <ToastProvider>
       <QueryClientProvider client={client}>
         <MemoryRouter>
-          <DevicesAddModal open onClose={onClose} {...props} />
+          <DevicesAddModal open onClose={onClose} {...next} />
         </MemoryRouter>
       </QueryClientProvider>
-    </ToastProvider>,
+    </ToastProvider>
   );
+  let current = props;
+  const result = render(ui(current));
+  function rerenderModal(next = {}) {
+    current = { ...current, ...next };
+    result.rerender(ui(current));
+  }
+  return { ...result, rerenderModal, onClose };
 }
 
 async function enabledButton(name) {
@@ -139,6 +146,19 @@ describe("DevicesAddModal", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalled());
   });
 
+  it("shows the address for manual entry when the QR cannot be drawn", async () => {
+    stubApi();
+    toCanvas.mockRejectedValueOnce(new Error("no canvas"));
+    const user = userEvent.setup();
+    renderModal();
+
+    await user.click(await enabledButton(/Show a code to scan with the Luna app\./));
+
+    expect(await screen.findByText("Could not draw the QR code. Copy the code instead.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Luna address")).toHaveValue(window.location.origin);
+    expect(screen.getByLabelText("Code")).toHaveValue("code-123");
+  });
+
   it("hands a computer code to Luna Desktop through luna://pair", async () => {
     const fetchMock = stubApi();
     const onClose = vi.fn();
@@ -159,8 +179,9 @@ describe("DevicesAddModal", () => {
 
   it("creates an advanced code for another app with its chosen scopes", async () => {
     const fetchMock = stubApi();
+    const onIssued = vi.fn();
     const user = userEvent.setup();
-    renderModal();
+    renderModal({ onIssued });
 
     await user.click(await screen.findByRole("button", { name: "Advanced" }));
     expect(screen.getByRole("button", { name: "Advanced" })).toHaveAttribute("aria-expanded", "true");
@@ -188,6 +209,7 @@ describe("DevicesAddModal", () => {
       files: true,
       manage_other_apps: true,
     });
+    expect(onIssued).not.toHaveBeenCalled();
   });
 
   it("refuses a blank name inside the dialog", async () => {
@@ -212,5 +234,135 @@ describe("DevicesAddModal", () => {
     await user.click(await enabledButton(/Show a code to scan with the Luna app\./));
     expect(await screen.findByText("Couldn't make the code.")).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Add a device" })).toBeInTheDocument();
+  });
+
+  it("uses the remote address when LAN access is blocked", async () => {
+    stubApi({
+      addresses: {
+        remote: { host: "kitchen.luna.servers.libreloom.org", url: "https://kitchen.luna.servers.libreloom.org" },
+        local: [],
+        lan_blocked: true,
+      },
+    });
+    const user = userEvent.setup();
+    renderModal();
+
+    await user.click(await enabledButton(/Show a code to scan with the Luna app\./));
+    await waitFor(() => expect(toCanvas).toHaveBeenCalled());
+    const [, payload] = toCanvas.mock.calls[0];
+    expect(payload).toBe(encodePairing("https://kitchen.luna.servers.libreloom.org", "code-123"));
+  });
+
+  it("closes when a redeemed code rotates to a new id and does not cancel the connected chain", async () => {
+    const fetchMock = stubApi({
+      onCreate: (body) => json({
+        id: "t-issued",
+        name: body.name,
+        created_at: 1,
+        last_used_at: 0,
+        files: true,
+        manage_other_apps: false,
+        connecting: true,
+        needs_reconnect: false,
+        last_location: "",
+        token: "code-123",
+      }),
+    });
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    const { rerenderModal } = renderModal({ devices: [], onClose });
+
+    await user.click(await enabledButton(/Show a code to scan with the Luna app\./));
+    expect(await screen.findByText("This code works for 15 minutes.")).toBeInTheDocument();
+
+    rerenderModal({
+      devices: [{ id: "t-issued", name: "Phone", connecting: true, needs_reconnect: false }],
+    });
+    rerenderModal({
+      devices: [{ id: "t-rotated", name: "Phone", connecting: false, needs_reconnect: false }],
+    });
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(fetchMock.mock.calls.some(
+      ([url, init]) => String(url).startsWith("/api/v1/device-tokens/") && init?.method === "DELETE",
+    )).toBe(false);
+  });
+
+  it("closes a reconnect flow when its rotated row appears and never cancels it", async () => {
+    const fetchMock = stubApi({
+      onCreate: (body) => json({
+        id: "t-issued",
+        name: body.name,
+        created_at: 1,
+        last_used_at: 0,
+        files: true,
+        manage_other_apps: false,
+        connecting: true,
+        needs_reconnect: false,
+        last_location: "",
+        token: "code-123",
+      }),
+    });
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    const { rerenderModal } = renderModal({
+      devices: [{ id: "t-broken", name: "Old phone", connecting: false, needs_reconnect: true }],
+      reconnectName: "Old phone",
+      onClose,
+    });
+
+    await user.click(await enabledButton(/Show a code to scan with the Luna app\./));
+    expect(await screen.findByText("This code works for 15 minutes.")).toBeInTheDocument();
+
+    rerenderModal({
+      devices: [
+        { id: "t-issued", name: "Old phone", connecting: true, needs_reconnect: false },
+        { id: "t-broken", name: "Old phone", connecting: false, needs_reconnect: true },
+      ],
+    });
+    rerenderModal({
+      devices: [{ id: "t-rotated", name: "Old phone", connecting: false, needs_reconnect: false }],
+    });
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(fetchMock.mock.calls.some(
+      ([url, init]) => String(url).startsWith("/api/v1/device-tokens/") && init?.method === "DELETE",
+    )).toBe(false);
+  });
+
+  it("does not persist injected codes for computer or advanced flows", async () => {
+    stubApi();
+    const onIssued = vi.fn();
+    const user = userEvent.setup();
+    renderModal({ onIssued });
+
+    await user.click(await enabledButton(/Log into Luna Desktop/));
+    await waitFor(() => expect(openPairingLink).toHaveBeenCalled());
+    expect(onIssued).not.toHaveBeenCalled();
+  });
+
+  it("shows the advanced validation error and API error beside the name field", async () => {
+    const fetchMock = stubApi({ onCreate: () => json({ error: "Couldn't make the code." }, 500) });
+    const user = userEvent.setup();
+    renderModal();
+
+    await user.click(await enabledButton("Advanced"));
+    const name = screen.getByLabelText("Name");
+    await user.click(await enabledButton("Create code"));
+    expect(within(name.parentElement).getByText("Give this device a name between 1 and 80 characters.")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(
+      ([url, init]) => String(url) === "/api/v1/device-tokens" && init?.method === "POST",
+    )).toBe(false);
+
+    fireEvent.change(name, { target: { value: "a".repeat(81) } });
+    await user.click(await enabledButton("Create code"));
+    expect(within(name.parentElement).getByText("Give this device a name between 1 and 80 characters.")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(
+      ([url, init]) => String(url) === "/api/v1/device-tokens" && init?.method === "POST",
+    )).toBe(false);
+
+    fireEvent.change(name, { target: { value: "Kitchen script" } });
+    await user.click(await enabledButton("Create code"));
+    expect(await within(name.parentElement).findByText("Couldn't make the code.")).toBeInTheDocument();
   });
 });

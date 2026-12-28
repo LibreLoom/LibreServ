@@ -78,12 +78,18 @@ class ShellActivity : AppCompatActivity() {
     private fun syncSessionOnStart() {
         val ctx = applicationContext
         thread {
+            val nonce = BackupPrefs.sessionNonce(ctx)
             val rotation = TokenRotator.rotateIfDue(ctx, force = true)
             if (rotation.outcome == TokenRotator.Outcome.REUSE) {
-                BackupPrefs.signOutForReconnect(ctx)
+                BackupPrefs.signOutForReconnect(ctx, nonce)
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) returnToLogin()
                 }
+                return@thread
+            }
+            if (rotation.outcome == TokenRotator.Outcome.NOT_SIGNED_IN ||
+                BackupPrefs.sessionNonce(ctx) != nonce
+            ) {
                 return@thread
             }
             val url = BackupPrefs.baseUrl(ctx) ?: return@thread
@@ -96,7 +102,7 @@ class ShellActivity : AppCompatActivity() {
                 }
             } catch (e: LunaApi.ApiException) {
                 if (e.unauthorized) {
-                    BackupPrefs.signOutForReconnect(ctx)
+                    BackupPrefs.signOutForReconnect(ctx, nonce)
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) returnToLogin()
                     }

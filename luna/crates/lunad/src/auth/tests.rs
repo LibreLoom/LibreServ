@@ -743,6 +743,8 @@ fn an_enrollment_code_rotates_on_first_use_and_reuse_breaks_the_chain() {
     assert_ne!(rotated, code);
     assert!(!ctx.token_id.is_empty());
 
+    // Simulate a reuse after the short in-flight/grace window.
+    crate::auth::forget_rotated_predecessor(&hash_device_token(code));
     let mut headers = HeaderMap::new();
     headers.insert(
         axum::http::header::AUTHORIZATION,

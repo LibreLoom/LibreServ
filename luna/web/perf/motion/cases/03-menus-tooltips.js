@@ -268,16 +268,15 @@ export default [
     id: "03/tooltip-action",
     group: "03",
     covers: ["m-tooltip"],
-    scenario: { id: "settings/tokens-many", url: "/settings#devices" },
+    scenario: { id: "settings/devices-list", url: "/settings#devices" },
     ms: 900,
     async setup(page) {
       await wide(page);
-      await page.evaluate(() => {
-        const pane = document.querySelector(".settings-scroll-clearance.flex-1");
-        if (pane) pane.scrollTop = 520;
-      });
+      const button = page.locator('button[aria-label^="Show activity for"]').first();
+      await button.waitFor();
+      await button.evaluate((el) => el.scrollIntoView({ block: "center" }));
       await page.waitForTimeout(200);
-      const box = await page.locator('button[aria-label^="Show activity for"]').first().boundingBox();
+      const box = await button.boundingBox();
       if (!box) throw new Error("device activity button not visible");
       // Park the pointer on the row, clear of the button, so the move is real.
       await page.mouse.move(box.x - 40, box.y + box.height / 2);

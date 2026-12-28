@@ -1065,8 +1065,10 @@ pub fn revoke_device_tokens_for_user(conn: &Connection, user_id: &str) -> anyhow
          WHERE user_id = ?1 AND revoked_at IS NULL",
         params![user_id, now_unix()],
     )?;
+    // Clear rotation markers too: an explicitly revoked chain must never be
+    // resurrected as a Reconnect row by a stale predecessor token.
     conn.execute(
-        "UPDATE device_tokens SET needs_reconnect = 0 WHERE user_id = ?1",
+        "UPDATE device_tokens SET rotated_at = NULL, needs_reconnect = 0 WHERE user_id = ?1",
         params![user_id],
     )?;
     Ok(())
@@ -3052,6 +3054,26 @@ pub fn clear_device_chain_reconnect(conn: &Connection, chain_id: &str) -> anyhow
     Ok(())
 }
 
+/// After an explicit disconnect, drop rotation markers so a stale predecessor
+/// cannot later revive the chain as a Reconnect row.
+pub fn clear_chain_rotation_markers(conn: &Connection, chain_id: &str) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE device_tokens SET rotated_at = NULL, needs_reconnect = 0 WHERE chain_id = ?1",
+        params![chain_id],
+    )?;
+    Ok(())
+}
+
+/// True while a chain still has a live link (used by the short rotation grace).
+pub fn device_chain_has_active_link(conn: &Connection, chain_id: &str) -> anyhow::Result<bool> {
+    let active: i64 = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM device_tokens WHERE chain_id = ?1 AND revoked_at IS NULL)",
+        params![chain_id],
+        |row| row.get(0),
+    )?;
+    Ok(active != 0)
+}
+
 /// A rotated token was presented again: revoke the whole chain and flag the
 /// newest link so the app stays visible with Reconnect.
 pub fn mark_device_chain_needs_reconnect(
@@ -3071,6 +3093,30 @@ pub fn mark_device_chain_needs_reconnect(
              ORDER BY created_at DESC, rowid DESC LIMIT 1
          )",
         params![chain_id],
+    )?;
+    Ok(())
+}
+
+/// Lazily clear expired enrollment codes for one user when their device list
+/// is read, so the UI stops showing "Connecting..." at the 15-minute mark
+/// instead of waiting for the next hourly cleanup beat.
+pub fn delete_expired_user_enrollments(
+    conn: &Connection,
+    user_id: &str,
+    now: i64,
+) -> anyhow::Result<()> {
+    let cutoff = now - ENROLLMENT_TTL_SECS;
+    conn.execute(
+        "DELETE FROM device_token_usage WHERE token_id IN (
+             SELECT id FROM device_tokens
+             WHERE user_id = ?1 AND enrolled_at IS NOT NULL AND revoked_at IS NULL AND enrolled_at <= ?2
+         )",
+        params![user_id, cutoff],
+    )?;
+    conn.execute(
+        "DELETE FROM device_tokens
+         WHERE user_id = ?1 AND enrolled_at IS NOT NULL AND revoked_at IS NULL AND enrolled_at <= ?2",
+        params![user_id, cutoff],
     )?;
     Ok(())
 }

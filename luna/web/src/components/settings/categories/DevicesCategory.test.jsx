@@ -34,7 +34,7 @@ function stubFetch({ devices = [], usage = {} } = {}) {
       });
     }
     if (path === "/api/v1/device-tokens" && method === "GET") return json(devices);
-    const usageMatch = path.match(/^\/api\/v1\/device-tokens\/([^/]+)\/usage$/);
+    const usageMatch = path.match(/^\/api\/v1\/device-tokens\/([^/]+)\/usage(?:\?.*)?$/);
     if (usageMatch && method === "GET") return json(usage[usageMatch[1]] ?? []);
     if (path.startsWith("/api/v1/device-tokens/") && method === "DELETE") {
       return new Response(null, { status: 204 });
@@ -47,6 +47,13 @@ function stubFetch({ devices = [], usage = {} } = {}) {
 
 function todayAt(hours, minutes) {
   const date = new Date();
+  date.setHours(hours, minutes, 0, 0);
+  return Math.floor(date.getTime() / 1000);
+}
+
+function yesterdayAt(hours, minutes) {
+  const date = new Date();
+  date.setDate(date.getDate() - 1);
   date.setHours(hours, minutes, 0, 0);
   return Math.floor(date.getTime() / 1000);
 }
@@ -136,6 +143,26 @@ describe("DevicesCategory", () => {
     });
   });
 
+  it("shows Connecting... and Cancel without a phone QR for a handoff or advanced code", async () => {
+    stubFetch({
+      devices: [{
+        id: "t-pending",
+        name: "Luna Desktop",
+        last_used_at: 0,
+        last_location: "",
+        connecting: true,
+        needs_reconnect: false,
+      }],
+    });
+    renderDevices();
+
+    expect(await screen.findByText("Connecting...")).toBeInTheDocument();
+    expect(screen.getByText("If it didn't connect, cancel and add it again.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(screen.queryByText("This code works for 15 minutes.")).toBeNull();
+    expect(screen.queryByLabelText("QR code for Luna address and code")).toBeNull();
+  });
+
   it("shows a broken device's sign-in message and opens Reconnect", async () => {
     stubFetch({
       devices: [{
@@ -157,9 +184,10 @@ describe("DevicesCategory", () => {
     expect(within(dialog).getByLabelText("Name")).toHaveValue("Old phone");
   });
 
-  it("shows at most five coarse activity entries grouped by day", async () => {
+  it("shows at most five coarse activity entries, dropping unknown categories before the cap", async () => {
     const at = todayAt(14, 20);
-    stubFetch({
+    const yesterday = yesterdayAt(14, 20);
+    const fetchMock = stubFetch({
       devices: [{
         id: "t1",
         name: "Kitchen Mac",
@@ -173,10 +201,10 @@ describe("DevicesCategory", () => {
           { category: "Backed up photos", location: "Mumbai, India", used_at: at },
           { category: "Backed up files", location: "your home network", used_at: at - 60 },
           { category: "Opened files", location: "Mumbai, India", used_at: at - 120 },
-          { category: "Set up another app", location: "Mumbai, India", used_at: at - 180 },
-          { category: "Backed up photos", location: "Mumbai, India", used_at: at - 240 },
-          { category: "Backed up files", location: "Mumbai, India", used_at: at - 300 },
-          { category: "Drives check", location: "Mumbai, India", used_at: at - 360 },
+          { category: "Backed up photos", location: "Mumbai, India", used_at: at - 180 },
+          { category: "Set up another app", location: "Mumbai, India", used_at: yesterday },
+          { category: "Backed up files", location: "Mumbai, India", used_at: yesterday - 86400 },
+          { category: "Drives check", location: "Mumbai, India", used_at: at + 60 },
         ],
       },
     });
@@ -188,9 +216,14 @@ describe("DevicesCategory", () => {
 
     expect(await screen.findByText("Today at 14:20: Backed up photos, from Mumbai, India")).toBeInTheDocument();
     expect(screen.getByText("Today at 14:19: Backed up files, from your home network")).toBeInTheDocument();
-    expect(screen.getAllByText(/^Today at \d\d:\d\d:/)).toHaveLength(5);
+    expect(screen.getByText("Yesterday at 14:20: Set up another app, from Mumbai, India")).toBeInTheDocument();
+    expect(screen.getAllByText(/^(?:Today|Yesterday) at \d\d:\d\d:/)).toHaveLength(5);
     expect(screen.queryByText(/Drives check/)).toBeNull();
     expect(screen.getByRole("button", { name: "Hide activity for Kitchen Mac" })).toHaveAttribute("aria-expanded", "true");
+    const usageCall = fetchMock.mock.calls.find(
+      ([url, init]) => String(url).startsWith("/api/v1/device-tokens/t1/usage") && (init?.method || "GET") === "GET",
+    );
+    expect(String(usageCall[0])).toContain("tz_offset_minutes=");
   });
 
   it("asks before disconnecting a device", async () => {

@@ -6,7 +6,7 @@
 #   in:  /luna/os (read-only, this directory's parent), LUNAD_BIN and
 #        LUNA_CONSOLE_BIN (paths inside the container)
 #   out: the rootfs tree at ROOTFS (default /rootfs, a podman volume)
-#   env: ARCH ALPINE_VERSION CLOUDFLARED_VERSION LUNA_CACHE_DIR (optional cache)
+#   env: ARCH ALPINE_VERSION CLOUDFLARED_VERSION DBIP_VERSION DBIP_SHA256 LUNA_CACHE_DIR (optional cache)
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="${ROOT:-$(cd "$HERE/../.." && pwd)}"

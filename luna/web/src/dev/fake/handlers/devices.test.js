@@ -40,7 +40,7 @@ describe("fake device tokens", () => {
           name: "Kitchen Mac",
           created_at: 10,
           last_used_at: 20,
-          enrolled_at: 10,
+          enrolled_at: null,
           files: true,
           manage_other_apps: false,
           needs_reconnect: false,
@@ -53,7 +53,7 @@ describe("fake device tokens", () => {
           name: "Old phone",
           created_at: 5,
           last_used_at: 6,
-          enrolled_at: 5,
+          enrolled_at: null,
           files: true,
           manage_other_apps: true,
           needs_reconnect: true,
@@ -100,7 +100,7 @@ describe("fake device tokens", () => {
         name: "Phone",
         created_at: 10,
         last_used_at: 20,
-        enrolled_at: 10,
+        enrolled_at: null,
         needs_reconnect: true,
         revoked_at: 30,
       }];
@@ -138,18 +138,21 @@ describe("fake device tokens", () => {
     });
   });
 
-  it("returns at most five sorted coarse usage entries without an empty category", async () => {
+  it("returns at most five sorted coarse usage entries grouped by day and category", async () => {
+    const DAY = 86400;
+    const base = 100 * DAY;
     startFake((w) => {
       w.tokens = [{ id: "t1", user_id: "u1", name: "Kitchen Mac", created_at: 1, last_used_at: 2 }];
       w.tokenUsage = {
         t1: [
-          { category: "Backed up photos", location: "Mumbai, India", used_at: 1 },
-          { category: "", location: "Mumbai, India", used_at: 2 },
-          { category: "Backed up files", location: "your home network", used_at: 5 },
-          { category: "Opened files", location: "Mumbai, India", used_at: 4 },
-          { category: "Set up another app", location: "Mumbai, India", used_at: 3 },
-          { category: "Backed up photos", location: "Mumbai, India", used_at: 2 },
-          { category: "Backed up files", location: "Mumbai, India", used_at: 0 },
+          { category: "", location: "Mumbai, India", used_at: base + 500 },
+          { category: "Set up another app", location: "Mumbai, India", used_at: base + 400 },
+          { category: "Opened files", location: "Mumbai, India", used_at: base + 300 },
+          { category: "Backed up files", location: "your home network", used_at: base + 200 },
+          { category: "Backed up photos", location: "Mumbai, India", used_at: base + 100 },
+          { category: "Backed up photos", location: "Mumbai, India", used_at: base + 50 },
+          { category: "Backed up photos", location: "Mumbai, India", used_at: base - DAY + 900 },
+          { category: "Backed up files", location: "Mumbai, India", used_at: base - 2 * DAY + 900 },
         ],
       };
     });
@@ -158,11 +161,71 @@ describe("fake device tokens", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual([
-      { category: "Backed up files", location: "your home network", used_at: 5 },
-      { category: "Opened files", location: "Mumbai, India", used_at: 4 },
-      { category: "Set up another app", location: "Mumbai, India", used_at: 3 },
-      { category: "Backed up photos", location: "Mumbai, India", used_at: 2 },
-      { category: "Backed up photos", location: "Mumbai, India", used_at: 1 },
+      { category: "Set up another app", location: "Mumbai, India", used_at: base + 400 },
+      { category: "Opened files", location: "Mumbai, India", used_at: base + 300 },
+      { category: "Backed up files", location: "your home network", used_at: base + 200 },
+      { category: "Backed up photos", location: "Mumbai, India", used_at: base + 100 },
+      { category: "Backed up photos", location: "Mumbai, India", used_at: base - DAY + 900 },
+    ]);
+  });
+
+  it("groups usage days with the browser's timezone offset", async () => {
+    const DAY = 86400;
+    const base = 100 * DAY;
+    startFake((w) => {
+      w.tokens = [{ id: "t1", user_id: "u1", name: "Kitchen Mac", created_at: 1, last_used_at: 2 }];
+      w.tokenUsage = {
+        t1: [
+          { category: "Backed up photos", location: "Mumbai, India", used_at: base + DAY - 1800 },
+          { category: "Backed up photos", location: "Mumbai, India", used_at: base + DAY + 1800 },
+        ],
+      };
+    });
+
+    const utc = await jsonRequest("GET", "/api/v1/device-tokens/t1/usage");
+    expect(await utc.json()).toHaveLength(2);
+
+    const shifted = await jsonRequest("GET", "/api/v1/device-tokens/t1/usage?tz_offset_minutes=-60");
+    expect(await shifted.json()).toEqual([
+      { category: "Backed up photos", location: "Mumbai, India", used_at: base + DAY + 1800 },
+    ]);
+  });
+
+  it("collapses a chain to its latest row with the earliest created_at, newest chain first", async () => {
+    startFake((w) => {
+      w.tokens = [
+        { id: "t1", user_id: "u1", name: "Kitchen Mac", chain_id: "chain-1", created_at: 1, last_used_at: 2 },
+        { id: "t2", user_id: "u1", name: "Kitchen Mac", chain_id: "chain-1", created_at: 5, last_used_at: 6 },
+        { id: "t3", user_id: "u1", name: "Sam's phone", chain_id: "chain-2", created_at: 3, last_used_at: 4 },
+      ];
+    });
+
+    const response = await jsonRequest("GET", "/api/v1/device-tokens");
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([
+      {
+        id: "t3",
+        name: "Sam's phone",
+        created_at: 3,
+        last_used_at: 4,
+        files: true,
+        manage_other_apps: false,
+        connecting: false,
+        needs_reconnect: false,
+        last_location: "",
+      },
+      {
+        id: "t2",
+        name: "Kitchen Mac",
+        created_at: 1,
+        last_used_at: 6,
+        files: true,
+        manage_other_apps: false,
+        connecting: false,
+        needs_reconnect: false,
+        last_location: "",
+      },
     ]);
   });
 

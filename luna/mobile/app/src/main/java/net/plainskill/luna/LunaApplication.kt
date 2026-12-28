@@ -5,14 +5,16 @@ import android.app.Application
 class LunaApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        LunaApi.sessionNonce = { BackupPrefs.sessionNonce(this) }
+        LunaApi.activeToken = { BackupPrefs.token(this) }
         // Every authenticated response that carries X-Luna-Token-Rotation
         // updates the saved credential, whichever screen or worker made it.
-        LunaApi.onTokenRotated = { token ->
-            BackupPrefs.updateToken(this, token)
-            BackupPrefs.markTokenRotated(this)
+        // A response from an ended session is ignored.
+        LunaApi.onTokenRotated = { token, nonce ->
+            BackupPrefs.saveRotatedToken(this, token, expectedNonce = nonce)
         }
-        LunaApi.onReconnectNeeded = {
-            BackupPrefs.signOutForReconnect(this)
+        LunaApi.onReconnectNeeded = { nonce ->
+            BackupPrefs.signOutForReconnect(this, nonce)
         }
     }
 }

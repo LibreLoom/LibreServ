@@ -143,10 +143,7 @@ object BackupConfig {
         val token = BackupPrefs.token(context)
         val target = BackupPrefs.target(context, feature)
         if (url.isNullOrBlank() || token.isNullOrBlank()) {
-            return Result(
-                false,
-                "This app needs to sign in again. Tap Sign out, then sign in with a code from Luna -> Settings -> Devices.",
-            )
+            return Result(false, "This app needs to sign in again.")
         }
         if (target == null) {
             return Result(

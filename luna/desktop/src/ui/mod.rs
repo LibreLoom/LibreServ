@@ -144,7 +144,7 @@ pub fn run() -> glib::ExitCode {
 
     // Single instance: if Luna is already running (even with its window hidden
     // or via start-on-boot), ask it to show its window (or hand over the
-    // pairing URI) and exit — two copies would race over the same backups,
+    // pairing URI) and exit - two copies would race over the same backups,
     // syncs, and ledgers.
     let (instance_tx, instance_rx) = std::sync::mpsc::channel::<InstanceEvent>();
     let instance = match instance::claim(instance_tx, launch_uri.as_deref()) {
@@ -405,28 +405,46 @@ fn build_ui(
     *login_slot.borrow_mut() = Some(login.clone());
     stack_rc.add_named(login.root(), Some("login"));
 
-    // Deliver a pairing handoff to the receiver screen, signing out any old
-    // session first so its jobs stop before the new token is tried. While the
-    // saved-session check is still running, hold the URI until it lands.
-    {
+    // Signing out stops jobs and forgets the in-memory session at once, then
+    // removes the saved token off the GTK main thread.
+    let sign_out_async: Rc<dyn Fn()> = {
         let state = state.clone();
+        Rc::new(move || {
+            let generation = luna_desktop::logout_local(&state);
+            spawn_blocking(move || luna_desktop::finish_logout(generation), |_| {});
+        })
+    };
+
+    // Deliver a pairing handoff to the receiver screen, signing out any old
+    // session first so its jobs stop before the new token is tried. A
+    // malformed link never signs anyone out. While the saved-session check is
+    // still running, hold the URI until it lands.
+    {
         let stack = stack_rc.clone();
         let login = login.clone();
         let win = window.clone();
+        let toast = toast_rc.clone();
         let pending_pair = pending_pair.clone();
+        let sign_out_async = sign_out_async.clone();
         let sink: Rc<dyn Fn(String)> = Rc::new(move |uri: String| {
             if stack.visible_child_name().as_deref() == Some("boot") {
                 *pending_pair.borrow_mut() = Some(uri);
                 return;
             }
-            let signed_in = state.session.lock().map(|s| s.is_some()).unwrap_or(false);
-            if signed_in {
-                let _ = luna_desktop::logout(&state);
-            } else {
-                luna_desktop::rotate::clear();
-            }
             win.set_visible(true);
             win.present();
+            if luna_desktop::pairing::decode(&uri).is_none() {
+                if stack.visible_child_name().as_deref() == Some("login") {
+                    login.offer_pair(&uri);
+                } else {
+                    toast_error(
+                        &toast,
+                        "That didn't include a Luna address and code. Try again in Luna.",
+                    );
+                }
+                return;
+            }
+            sign_out_async();
             stack.set_visible_child_name("login");
             login.offer_pair(&uri);
         });
@@ -436,13 +454,13 @@ fn build_ui(
     // A background request refused with a 401 moves the whole app to the
     // signed-out screen with the exact Reconnect message.
     {
-        let state = state.clone();
         let stack = stack_rc.clone();
         let login = login.clone();
         let win = window.clone();
+        let sign_out_async = sign_out_async.clone();
         glib::timeout_add_seconds_local(1, move || {
             if let Some(base_url) = luna_desktop::rotate::take_reauth_signal() {
-                let _ = luna_desktop::logout(&state);
+                sign_out_async();
                 login.show_reconnect(&base_url);
                 stack.set_visible_child_name("login");
                 win.set_visible(true);
@@ -468,14 +486,29 @@ fn build_ui(
         let pending_pair = pending_pair.clone();
         let pair_sink = pair_sink.clone();
         move |outcome: luna_desktop::RestoreOutcome| {
+            let pending = pending_pair.borrow_mut().take();
+            let pending_valid = pending
+                .as_deref()
+                .is_some_and(|uri| luna_desktop::pairing::decode(uri).is_some());
             // An injected dev token (auto sign-in) may already have shown the
-            // shell before this restore lands — never yank it back to login.
+            // shell before this restore lands - never yank it back to login.
             // Check the screen, not the session: a successful restore fills
             // the session itself, and checking that kept a signed-in app on
-            // "Checking your sign-in…" with its syncs and backups never started.
+            // "Checking your sign-in..." with its syncs and backups never started.
+            let mut showing_shell = false;
             if stack.visible_child_name().as_deref() == Some("boot") {
                 match outcome {
-                    luna_desktop::RestoreOutcome::Restored(info) => show_shell(info),
+                    luna_desktop::RestoreOutcome::Restored(info) => {
+                        if pending_valid {
+                            // A pending pairing replaces the saved sign-in:
+                            // do not build the shell or start its jobs first.
+                            login.reset();
+                            stack.set_visible_child_name("login");
+                        } else {
+                            show_shell(info);
+                            showing_shell = true;
+                        }
+                    }
                     luna_desktop::RestoreOutcome::NoSession => {
                         login.reset();
                         stack.set_visible_child_name("login");
@@ -490,8 +523,17 @@ fn build_ui(
                     }
                 }
             }
-            let pending = pending_pair.borrow_mut().take();
             if let Some(uri) = pending {
+                if !pending_valid
+                    && (showing_shell || stack.visible_child_name().as_deref() == Some("shell"))
+                {
+                    // A malformed link must not sign out a working session.
+                    toast_error(
+                        &toast,
+                        "That didn't include a Luna address and code. Try again in Luna.",
+                    );
+                    return;
+                }
                 let sink = pair_sink.borrow().as_ref().cloned();
                 if let Some(sink) = sink {
                     sink(uri);

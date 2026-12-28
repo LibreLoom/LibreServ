@@ -16,8 +16,6 @@ import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
-import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
 import kotlin.concurrent.thread
 
 class LoginActivity : AppCompatActivity() {
@@ -110,16 +108,12 @@ class LoginActivity : AppCompatActivity() {
 
     private fun applyPairing(intent: Intent?) {
         if (intent == null) return
-        var data = intent.data?.toString()
         // The code can arrive as an intent extra instead of the URI, so dev
         // tooling doesn't put it where logcat would print it.
-        val extraCode = intent.getStringExtra(EXTRA_PAIR_TOKEN)
-        if (data != null && !extraCode.isNullOrBlank() &&
-            data.lowercase().startsWith("luna://pair") && !data.contains("token=")
-        ) {
-            data = "$data&token=" +
-                URLEncoder.encode(extraCode, StandardCharsets.UTF_8.name())
-        }
+        val data = PairingQr.attachToken(
+            intent.data?.toString(),
+            intent.getStringExtra(EXTRA_PAIR_TOKEN),
+        )
         val pairing = data?.let { PairingQr.decode(it) } ?: return
         offerPairing(pairing, fromQr = false)
     }

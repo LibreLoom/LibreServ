@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mobile wrapper around the shared companion token helper.
+# Mobile wrapper around the shared companion sign-in code helper.
 # Code is minted against the host-reachable Luna URL (not the emulator alias).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

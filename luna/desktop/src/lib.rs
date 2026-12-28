@@ -355,14 +355,21 @@ pub fn login(state: &AppState, base_url: &str, code: &str) -> Result<SessionInfo
         username: redeemed.username.clone(),
         token: redeemed.token,
     };
-    session::save(&data).map_err(|_| "Couldn't save your sign-in on this computer.".to_string())?;
-    rotate::install(&data.base_url, &data.username, &data.token);
-    *state
-        .session
-        .lock()
-        .map_err(|_| "Luna Desktop hit a problem. Quit it and open it again.".to_string())? =
-        Some(data.clone());
-    set_compat(state, Some(found));
+    // Serialize saving and installing against logout cleanup: either the new
+    // session is installed first (so delayed cleanup leaves it alone) or the
+    // old cleanup finishes first.
+    {
+        let _guard = rotate::request_lock();
+        session::save(&data)
+            .map_err(|_| "Couldn't save your sign-in on this computer.".to_string())?;
+        rotate::install(&data.base_url, &data.username, &data.token);
+        *state
+            .session
+            .lock()
+            .map_err(|_| "Luna Desktop hit a problem. Quit it and open it again.".to_string())? =
+            Some(data.clone());
+        set_compat(state, Some(found));
+    }
     Ok(SessionInfo {
         base_url: data.base_url,
         username: data.username,
@@ -370,24 +377,33 @@ pub fn login(state: &AppState, base_url: &str, code: &str) -> Result<SessionInfo
     })
 }
 
-pub fn logout(state: &AppState) -> Result<(), String> {
-    if let Ok(mut handles) = state.backup_handles.lock() {
-        for (_, h) in handles.drain() {
-            h.stop();
-        }
-    }
-    if let Ok(mut handles) = state.sync_handles.lock() {
-        for (_, h) in handles.drain() {
-            h.stop();
-        }
-    }
+/// Stop all jobs and forget the sign-in in memory and in rotation state.
+/// Does no keyring or disk I/O, so it is safe on the GTK main thread. The
+/// returned generation is passed to [`finish_logout`] off the UI thread.
+pub fn logout_local(state: &AppState) -> u64 {
+    pause_all_jobs(state);
     if let Ok(mut s) = state.session.lock() {
         *s = None;
     }
     set_compat(state, None);
     rotate::clear();
-    session::clear();
+    rotate::generation()
+}
+
+/// Delete saved credentials after [`logout_local`], unless a newer sign-in has
+/// been installed since. Runs keyring and filesystem I/O, so call it on a
+/// blocking thread.
+pub fn finish_logout(generation: u64) -> Result<(), String> {
+    let _guard = rotate::request_lock();
+    if rotate::generation() == generation {
+        session::clear();
+    }
     Ok(())
+}
+
+pub fn logout(state: &AppState) -> Result<(), String> {
+    let generation = logout_local(state);
+    finish_logout(generation)
 }
 
 pub fn list_drives(state: &AppState) -> Result<Vec<luna::Drive>, String> {
@@ -660,6 +676,18 @@ mod tests {
     use session::test_env;
 
     fn spawn_drives_server(status: u16) -> (String, thread::JoinHandle<()>, Arc<AtomicBool>) {
+        let body = if status == 200 {
+            r#"{"id":"u1","username":"max","role":"admin"}"#
+        } else {
+            "null"
+        };
+        spawn_drives_server_with(status, body)
+    }
+
+    fn spawn_drives_server_with(
+        auth_status: u16,
+        auth_body: &'static str,
+    ) -> (String, thread::JoinHandle<()>, Arc<AtomicBool>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let stop = Arc::new(AtomicBool::new(false));
@@ -674,16 +702,9 @@ mod tests {
                 let n = s.read(&mut buf).unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let (code, body) = if req.contains("/api/v1/auth/me") {
-                    (
-                        status,
-                        if status == 200 {
-                            r#"{"id":"u1","username":"max","role":"admin"}"#.to_string()
-                        } else {
-                            "null".to_string()
-                        },
-                    )
+                    (auth_status, auth_body.to_string())
                 } else if req.contains("/api/v1/drives") {
-                    (status, "[]".to_string())
+                    (200, "[]".to_string())
                 } else {
                     (404, "{}".to_string())
                 };
@@ -781,7 +802,39 @@ mod tests {
     }
 
     #[test]
-    fn restore_session_auth_failed_clears_token_keeps_url() {
+    fn restore_session_auth_failed_on_null_clears_token_keeps_url() {
+        let _g = test_env::lock();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("LUNA_DESKTOP_DATA", dir.path()) };
+        rotate::clear();
+
+        // lunad returns 200 with body null for an unknown or revoked token.
+        let (base, handle, stop) = spawn_drives_server_with(200, "null");
+        session::save(&session::SessionData {
+            base_url: base.clone(),
+            username: "max".into(),
+            token: "bad-token".into(),
+        })
+        .unwrap();
+
+        let state = AppState::default();
+        let outcome = restore_session(&state);
+        assert_eq!(
+            outcome,
+            RestoreOutcome::AuthFailed {
+                base_url: base.clone()
+            }
+        );
+        assert!(session::load().is_none());
+        assert!(state.session.lock().unwrap().is_none());
+
+        stop.store(true, Ordering::Relaxed);
+        drop(handle);
+        unsafe { std::env::remove_var("LUNA_DESKTOP_DATA") };
+    }
+
+    #[test]
+    fn restore_session_auth_failed_on_401_clears_token_keeps_url() {
         let _g = test_env::lock();
         let dir = tempfile::tempdir().unwrap();
         unsafe { std::env::set_var("LUNA_DESKTOP_DATA", dir.path()) };
@@ -791,7 +844,7 @@ mod tests {
         session::save(&session::SessionData {
             base_url: base.clone(),
             username: "max".into(),
-            token: "bad-token".into(),
+            token: "reused-token".into(),
         })
         .unwrap();
 

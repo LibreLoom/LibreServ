@@ -30,8 +30,6 @@ class FolderPickerActivity : AppCompatActivity() {
     private lateinit var newPrivateFolder: MaterialButton
     private lateinit var useFolder: MaterialButton
 
-    private lateinit var baseUrl: String
-    private lateinit var token: String
     private var driveId: String = ""
     private var driveLabel: String = ""
     private var path: String = ""
@@ -42,10 +40,18 @@ class FolderPickerActivity : AppCompatActivity() {
     private var folders: List<LunaApi.FileEntry> = emptyList()
     private var busy = false
 
+    private fun currentBaseUrl(): String? = BackupPrefs.baseUrl(this)
+
+    private fun currentToken(): String? = BackupPrefs.token(this)
+
+    private fun returnToSignIn() {
+        BackupPrefs.signOutForReconnect(applicationContext)
+        startActivity(Intent(this, LoginActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        finish()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        baseUrl = intent.getStringExtra(EXTRA_URL).orEmpty()
-        token = intent.getStringExtra(EXTRA_TOKEN).orEmpty()
         driveId = intent.getStringExtra(EXTRA_DRIVE_ID).orEmpty()
         driveLabel = intent.getStringExtra(EXTRA_DRIVE_LABEL).orEmpty()
         path = intent.getStringExtra(EXTRA_START_PATH).orEmpty()
@@ -53,7 +59,7 @@ class FolderPickerActivity : AppCompatActivity() {
         pickForRestore = intent.getBooleanExtra(EXTRA_PICK_FOR_RESTORE, false)
         customTitle = intent.getStringExtra(EXTRA_TITLE)
 
-        if (baseUrl.isBlank() || token.isBlank()) {
+        if (currentBaseUrl().isNullOrBlank() || currentToken().isNullOrBlank()) {
             setResult(Activity.RESULT_CANCELED)
             finish()
             return
@@ -189,8 +195,16 @@ class FolderPickerActivity : AppCompatActivity() {
         )
         val dest = LunaApi.joinPath(path, name)
         thread {
+            val url = currentBaseUrl()
+            val token = currentToken()
+            if (url.isNullOrBlank() || token.isNullOrBlank()) {
+                runOnUiThread {
+                    if (!isFinishing) returnToSignIn()
+                }
+                return@thread
+            }
             try {
-                LunaApi.mkdir(baseUrl, token, driveId, dest, isPrivate)
+                LunaApi.mkdir(url, token, driveId, dest, isPrivate)
                 runOnUiThread {
                     if (isFinishing) return@runOnUiThread
                     path = dest
@@ -227,23 +241,29 @@ class FolderPickerActivity : AppCompatActivity() {
         val chosenLabel = driveLabel
         val chosenPath = path
         thread {
+            val url = currentBaseUrl()
+            val token = currentToken()
+            if (url.isNullOrBlank() || token.isNullOrBlank()) {
+                runOnUiThread {
+                    if (!isFinishing) returnToSignIn()
+                }
+                return@thread
+            }
             // A restore only reads from the folder; the write check belongs to
             // choosing a backup destination, not to picking a copy.
             val result = if (pickForRestore) {
                 BackupConfig.Result(true, "")
             } else {
-                BackupConfig.test(baseUrl, token, chosenDrive, chosenPath)
+                BackupConfig.test(url, token, chosenDrive, chosenPath)
             }
-            val isPrivate = resolvePrivacy(chosenDrive, chosenPath)
+            val isPrivate = if (result.ok) resolvePrivacy(url, token, chosenDrive, chosenPath) else false
             runOnUiThread {
                 if (isFinishing) return@runOnUiThread
+                if (!BackupPrefs.signedIn(this)) {
+                    returnToSignIn()
+                    return@runOnUiThread
+                }
                 if (!result.ok) {
-                    if (!BackupPrefs.signedIn(this)) {
-                        BackupPrefs.signOutForReconnect(applicationContext)
-                        startActivity(Intent(this, LoginActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
-                        finish()
-                        return@runOnUiThread
-                    }
                     setBusy(false)
                     status.text = result.message
                     return@runOnUiThread
@@ -262,12 +282,12 @@ class FolderPickerActivity : AppCompatActivity() {
     }
 
     /** Whether the chosen folder is private, from the listing of its parent. */
-    private fun resolvePrivacy(drive: String, folder: String): Boolean {
+    private fun resolvePrivacy(url: String, token: String, drive: String, folder: String): Boolean {
         if (folder.isEmpty()) return false
         return try {
             val parent = LunaApi.parentPath(folder)
             val name = folder.substringAfterLast('/')
-            LunaApi.listFiles(baseUrl, token, drive, parent)
+            LunaApi.listFiles(url, token, drive, parent)
                 .firstOrNull { it.name == name }
                 ?.let { it.isPrivate || it.inPrivate } == true
         } catch (_: Exception) {
@@ -279,8 +299,16 @@ class FolderPickerActivity : AppCompatActivity() {
         setBusy(true)
         status.text = getString(R.string.loading_drives)
         thread {
+            val url = currentBaseUrl()
+            val token = currentToken()
+            if (url.isNullOrBlank() || token.isNullOrBlank()) {
+                runOnUiThread {
+                    if (!isFinishing) returnToSignIn()
+                }
+                return@thread
+            }
             try {
-                val listDrives = LunaApi.listDrives(baseUrl, token)
+                val listDrives = LunaApi.listDrives(url, token)
                 runOnUiThread {
                     if (isFinishing) return@runOnUiThread
                     drives = listDrives
@@ -311,8 +339,16 @@ class FolderPickerActivity : AppCompatActivity() {
         bindPath()
         status.text = getString(R.string.loading_folders)
         thread {
+            val url = currentBaseUrl()
+            val token = currentToken()
+            if (url.isNullOrBlank() || token.isNullOrBlank()) {
+                runOnUiThread {
+                    if (!isFinishing) returnToSignIn()
+                }
+                return@thread
+            }
             try {
-                val entries = LunaApi.listFiles(baseUrl, token, driveId, path)
+                val entries = LunaApi.listFiles(url, token, driveId, path)
                     .filter { it.isDir }
                     .sortedWith { a, b -> a.name.lowercase(Locale.US).compareTo(b.name.lowercase(Locale.US)) }
                 runOnUiThread {
@@ -377,8 +413,6 @@ class FolderPickerActivity : AppCompatActivity() {
     }
 
     companion object {
-        const val EXTRA_URL = "url"
-        const val EXTRA_TOKEN = "token"
         const val EXTRA_DRIVE_ID = "drive_id"
         const val EXTRA_DRIVE_LABEL = "drive_label"
         const val EXTRA_START_PATH = "start_path"
@@ -400,8 +434,6 @@ class FolderPickerActivity : AppCompatActivity() {
             title: String? = null,
         ): Intent {
             return Intent(activity, FolderPickerActivity::class.java)
-                .putExtra(EXTRA_URL, BackupPrefs.baseUrl(activity))
-                .putExtra(EXTRA_TOKEN, BackupPrefs.token(activity))
                 .putExtra(EXTRA_DRIVE_ID, driveId.orEmpty())
                 .putExtra(EXTRA_DRIVE_LABEL, driveLabel.orEmpty())
                 .putExtra(EXTRA_START_PATH, startPath)

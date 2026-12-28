@@ -5,8 +5,9 @@ import android.content.Context
 /**
  * Keeps an issued device credential fresh: Luna rotates it on the first request
  * after 24 hours, and on an app-start request carrying `X-Luna-Rotate-Token: 1`
- * after the one-hour minimum spacing. The server enforces the spacing; the
- * stored timestamp keeps the phone from asking more often than needed.
+ * after the one-hour minimum spacing. App starts always send the request and
+ * the server enforces the spacing; only the periodic 24-hour worker uses the
+ * stored timestamp and backup state to skip a call locally.
  */
 object TokenRotator {
     const val MIN_SPACING_MS = 60 * 60 * 1000L
@@ -32,29 +33,33 @@ object TokenRotator {
     fun rotateIfDue(context: Context, force: Boolean = false): Result {
         val baseUrl = BackupPrefs.baseUrl(context) ?: return Result(Outcome.NOT_SIGNED_IN)
         val token = BackupPrefs.token(context) ?: return Result(Outcome.NOT_SIGNED_IN)
-        if (BackupProgress.snapshot.running ||
-            BackupProgress.snapshot(BackupFeature.CONTACTS).running ||
-            BackupPrefs.contactsRestoring(context)
-        ) {
-            return Result(Outcome.BUSY)
-        }
+        val nonce = BackupPrefs.sessionNonce(context)
         val last = BackupPrefs.tokenRotatedAt(context)
         val now = clock()
         val elapsed = now - last
-        if (elapsed < MIN_SPACING_MS) return Result(Outcome.TOO_SOON)
-        if (!force && elapsed < ROTATE_INTERVAL_MS) return Result(Outcome.NOT_DUE)
+        // The server enforces the one-hour spacing. App-start requests always
+        // ask; only the periodic 24-hour worker uses local spacing and busy checks.
+        if (!force) {
+            if (BackupProgress.snapshot.running ||
+                BackupProgress.snapshot(BackupFeature.CONTACTS).running ||
+                BackupPrefs.contactsRestoring(context)
+            ) {
+                return Result(Outcome.BUSY)
+            }
+            if (elapsed < MIN_SPACING_MS) return Result(Outcome.TOO_SOON)
+            if (elapsed < ROTATE_INTERVAL_MS) return Result(Outcome.NOT_DUE)
+        }
         return try {
             val fresh = rotate(baseUrl, token)
-            if (fresh.isNullOrBlank()) {
-                Result(Outcome.NOT_DUE)
-            } else {
-                BackupPrefs.updateToken(context, fresh)
-                BackupPrefs.markTokenRotated(context, now)
-                Result(Outcome.ROTATED)
+            when {
+                fresh.isNullOrBlank() -> Result(Outcome.NOT_DUE)
+                BackupPrefs.saveRotatedToken(context, fresh, at = now, expectedNonce = nonce) ->
+                    Result(Outcome.ROTATED)
+                else -> Result(Outcome.NOT_SIGNED_IN)
             }
         } catch (e: LunaApi.ApiException) {
             if (e.reuseDetected || e.unauthorized) {
-                BackupPrefs.setNeedsReconnect(context, true)
+                BackupPrefs.signOutForReconnect(context, nonce)
                 Result(Outcome.REUSE, e)
             } else {
                 Result(Outcome.FAILED, e)

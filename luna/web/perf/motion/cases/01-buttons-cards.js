@@ -80,7 +80,7 @@ export default [
     id: "ui/card-button-press",
     group: "ui",
     covers: ["m-press-card"],
-    scenario: { id: "settings/tokens-many", url: "/settings#devices" },
+    scenario: { id: "settings/devices-list", url: "/settings#devices" },
     ms: 500,
     async trigger(page) {
       // A sidebar category card: the widest CardButton on a dense page.

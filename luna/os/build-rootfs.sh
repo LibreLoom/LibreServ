@@ -56,4 +56,6 @@ podman run --rm --security-opt label=disable --memory "$LUNA_BUILD_MEMORY" \
 	-e LUNA_CONSOLE_BIN="/in/console/$(basename "$CONSOLE_BIN")" \
 	${ALPINE_VERSION:+-e ALPINE_VERSION="$ALPINE_VERSION"} \
 	${CLOUDFLARED_VERSION:+-e CLOUDFLARED_VERSION="$CLOUDFLARED_VERSION"} \
+	${DBIP_VERSION:+-e DBIP_VERSION="$DBIP_VERSION"} \
+	${DBIP_SHA256:+-e DBIP_SHA256="$DBIP_SHA256"} \
 	"$IMAGE" sh /luna/os/build/rootfs.sh

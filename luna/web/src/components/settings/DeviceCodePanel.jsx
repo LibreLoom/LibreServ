@@ -59,7 +59,7 @@ export default function DeviceCodePanel({
         </div>
       ) : null}
 
-      {showAddress ? (
+      {showAddress || failed ? (
         <div className="space-y-1">
           <p className="font-mono text-sm text-secondary">Luna address</p>
           {pendingAddress ? (

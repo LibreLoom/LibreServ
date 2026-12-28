@@ -12,13 +12,12 @@ internal object HttpIo {
     data class Response(
         val code: Int,
         val body: ByteArray,
-        val setCookie: String?,
         /** Lowercase header names to their values. */
         val headers: Map<String, String> = emptyMap(),
     )
 
     /** Response status and headers, before the body is read. */
-    data class Head(val code: Int, val headers: Map<String, String>, val setCookie: String?)
+    data class Head(val code: Int, val headers: Map<String, String>)
 
     fun readResponse(input: InputStream): Response {
         val head = readHead(input)
@@ -29,7 +28,7 @@ internal object HttpIo {
             length != null -> if (length <= 0) ByteArray(0) else readExactly(input, length)
             else -> readLimited(input, 1024 * 1024)
         }
-        return Response(head.code, body, head.setCookie, head.headers)
+        return Response(head.code, body, head.headers)
     }
 
     /** Reads the status line and headers; the body is still on the stream. */
@@ -40,11 +39,7 @@ internal object HttpIo {
             ?.split(' ')
             ?.getOrNull(1)
             ?.toIntOrNull() ?: 0
-        val setCookie = head.lineSequence()
-            .firstOrNull { it.startsWith("Set-Cookie:", ignoreCase = true) }
-            ?.substringAfter(':')
-            ?.trim()
-        return Head(status, headerMap(head), setCookie)
+        return Head(status, headerMap(head))
     }
 
     /**

@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, History, Laptop, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { Download, History, Laptop, Plus, RefreshCw, Trash2, TriangleAlert, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
@@ -13,7 +13,7 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { useSpringExpand } from "@libreloom/ui/hooks/useSpringExpand.js";
 import { apiErrorMessage, deleteJson, getJson } from "../../../lib/api.js";
 import { DESKTOP_APP_DOWNLOAD_URL, MOBILE_APP_DOWNLOAD_URL } from "../../../lib/appDownloads.js";
-import { forgetDeviceCode, readDeviceCode } from "../../../lib/deviceCodes.js";
+import { forgetDeviceCode, forgetDeviceCodesExcept, readDeviceCode } from "../../../lib/deviceCodes.js";
 import { formatTimeOfDay } from "../../../lib/timeFormat.js";
 import { useTimeFormat } from "../../../hooks/useTimeFormat.jsx";
 import useNavigationIntent from "../../../hooks/useNavigationIntent.js";
@@ -126,7 +126,7 @@ function DeviceRow({
   const { outerRef, innerRef } = useSpringExpand(activityOpen, { trackContent: true });
   const usage = useQuery({
     queryKey: ["device-token-usage", device.id],
-    queryFn: () => getJson(`/api/v1/device-tokens/${device.id}/usage`),
+    queryFn: () => getJson(`/api/v1/device-tokens/${device.id}/usage?tz_offset_minutes=${new Date().getTimezoneOffset()}`),
     enabled: activityOpen,
   });
   const connecting = Boolean(device.connecting);
@@ -230,7 +230,10 @@ function DeviceRow({
       ) : null}
 
       {connecting && !code ? (
-        <div className="mt-2 flex justify-end">
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-secondary text-xs">
+            If it didn&apos;t connect, cancel and add it again.
+          </p>
           <Button
             variant="outline"
             size="sm"
@@ -332,6 +335,31 @@ export default function DevicesCategory() {
   const pendingDisconnectId = disconnect.isPending ? disconnect.variables?.id : "";
   const pendingDisconnectIsPending = Boolean(disconnect.isPending && disconnect.variables?.pending);
 
+  const seenConnecting = useRef(new Set());
+  useEffect(() => {
+    if (!Array.isArray(devices.data)) return;
+    const live = new Set(
+      devices.data
+        .filter((device) => device?.connecting && device?.id)
+        .map((device) => device.id),
+    );
+    const stale = [...seenConnecting.current].filter((id) => !live.has(id));
+    for (const id of live) seenConnecting.current.add(id);
+    for (const id of stale) {
+      seenConnecting.current.delete(id);
+      forgetDeviceCode(id);
+    }
+    if (stale.length > 0) {
+      setCodes((current) => {
+        if (!stale.some((id) => id in current)) return current;
+        const next = { ...current };
+        for (const id of stale) delete next[id];
+        return next;
+      });
+    }
+    forgetDeviceCodesExcept(new Set([...live, ...Object.keys(codes)]));
+  }, [devices.data, codes]);
+
   function openAdd(device = null) {
     setReconnectDevice(device);
     setAddKey((key) => key + 1);
@@ -408,7 +436,7 @@ export default function DevicesCategory() {
           ) : (
             <ul className="m-late divide-y divide-primary/10">
               {list.map((device) => {
-                const code = codes[device.id] || (device.connecting ? readDeviceCode(device.id) : "");
+                const code = device.connecting ? (codes[device.id] || readDeviceCode(device.id)) : "";
                 return (
                   <DeviceRow
                     key={device.id}
@@ -438,6 +466,8 @@ export default function DevicesCategory() {
 
       <ConfirmModal
         open={disconnectTarget != null}
+        variant="danger"
+        icon={TriangleAlert}
         title={`Disconnect ${disconnectTarget?.name || "this device"}?`}
         message="It won't be able to access Luna until you add it again."
         confirmLabel="Disconnect"

@@ -69,7 +69,7 @@ Generated from `src/dev/scenarios/*.scenarios.js`. Start a case with the
 | Encryption | `encryption/locked-file-page` | `/files/d1` | Open a locked drive straight from a link |
 | Encryption | `encryption/locked-member` | `/files` | A Member whose shared drive is locked |
 | Encryption | `encryption/locked-member-dashboard` | `/` | Dashboard for a Member: drive locked |
-| Encryption | `encryption/locked-section` | `/files` | An added locked drive and an unrecognized one |
+| Encryption | `encryption/locked-section` | `/files` | An added locked drive and a password-protected one Luna hasn't added |
 | Encryption | `encryption/member-cannot-manage` | `/files` | A Member can't lock or change protection |
 | Encryption | `encryption/paused-backups` | `/files` | Backups list while a drive is locked |
 | Encryption | `encryption/protect-plain-drive` | `/files` | Protect a plain drive with a password |
@@ -287,6 +287,10 @@ Generated from `src/dev/scenarios/*.scenarios.js`. Start a case with the
 | Settings: About | `settings/updates-from-new-source` | `/settings#about` | Updates after changing the update source |
 | Settings: Appearance | `settings/appearance` | `/settings#appearance` | Appearance, light and dark |
 | Settings: Appearance | `settings/appearance-phone` | `/settings#appearance` | Appearance on a phone |
+| Settings: Devices | `settings/devices-create-fails` | `/settings#devices` | Adding an app with a blank name |
+| Settings: Devices | `settings/devices-empty` | `/settings#devices` | No devices yet |
+| Settings: Devices | `settings/devices-list` | `/settings#devices` | Devices: connected, connecting, needs sign in, long name |
+| Settings: Devices | `settings/devices-load-fails` | `/settings#devices` | Devices can't load |
 | Settings: Luna Connect | `settings/cloud-backups` | `/settings#luna_connect` | Cloud backups: ok, source missing, check problem |
 | Settings: Luna Connect | `settings/cloud-no-card` | `/settings#luna_connect` | Connect on but no payment card |
 | Settings: Luna Connect | `settings/cloud-run-fails` | `/settings#luna_connect` | Running a cloud backup fails |
@@ -309,10 +313,6 @@ Generated from `src/dev/scenarios/*.scenarios.js`. Start a case with the
 | Settings: Security | `settings/security-account` | `/settings#security` | Change name and password |
 | Settings: Security | `settings/security-member` | `/settings#security` | Member in Security |
 | Settings: Security | `settings/security-sessions` | `/settings#security` | Sign out of every browser / app |
-| Settings: Security | `settings/tokens-create-fails` | `/settings#security` | Creating a token with a blank name |
-| Settings: Security | `settings/tokens-load-fails` | `/settings#security` | Tokens can't load |
-| Settings: Security | `settings/tokens-many` | `/settings#security` | Tokens: fresh, old, expired, long name |
-| Settings: Security | `settings/tokens-none` | `/settings#security` | No access tokens yet |
 | Settings: Users | `settings/users-delete-fails` | `/settings#users` | Removing a person fails |
 | Settings: Users | `settings/users-last-admin` | `/settings#users` | Your own row is not editable |
 | Settings: Users | `settings/users-load-fails` | `/settings#users` | User list can't load |

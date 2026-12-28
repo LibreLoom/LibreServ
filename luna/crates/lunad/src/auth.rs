@@ -4,7 +4,8 @@
 //! paths are limited to health, login/register-when-empty, setup state, and
 //! the SPA shell.
 
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
@@ -96,6 +97,44 @@ pub const TOKEN_ROTATION_HEADER: &str = "x-luna-token-rotation";
 pub const TOKEN_ROTATE_REQUEST_HEADER: &str = "x-luna-rotate-token";
 pub const TOKEN_REUSED_MESSAGE: &str = "This app needs to sign in again.";
 
+/// Concurrent in-flight requests and retries after a dropped response may still
+/// carry the just-rotated predecessor. Hand back its replacement for this short
+/// window instead of treating normal concurrency as token theft.
+const ROTATION_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+
+type RotationGrace = HashMap<String, (String, std::time::Instant)>;
+
+fn rotation_grace() -> &'static Mutex<RotationGrace> {
+    static GRACE: OnceLock<Mutex<RotationGrace>> = OnceLock::new();
+    GRACE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn remember_rotated_predecessor(old_hash: &str, new_token: &str) {
+    if let Ok(mut grace) = rotation_grace().lock() {
+        if grace.len() >= 1024 {
+            grace.retain(|_, (_, at)| at.elapsed() < ROTATION_GRACE);
+        }
+        grace.insert(
+            old_hash.to_string(),
+            (new_token.to_string(), std::time::Instant::now()),
+        );
+    }
+}
+
+fn rotated_predecessor(old_hash: &str) -> Option<String> {
+    let grace = rotation_grace().lock().ok()?;
+    let (token, at) = grace.get(old_hash)?;
+    (at.elapsed() < ROTATION_GRACE).then(|| token.clone())
+}
+
+/// Simulate a reuse after the grace window without sleeping 60 seconds.
+#[cfg(test)]
+pub fn forget_rotated_predecessor(old_hash: &str) {
+    if let Ok(mut grace) = rotation_grace().lock() {
+        grace.remove(old_hash);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceTokenContext {
     pub token_id: String,
@@ -105,6 +144,9 @@ pub struct DeviceTokenContext {
     /// Fresh token to hand back in `X-Luna-Token-Rotation` when this request
     /// redeemed an enrollment code or rotated the token.
     pub rotated_token: Option<String>,
+    /// This request was the first use of an enrollment code, so its coarse
+    /// activity is "Set up another app".
+    pub enrolled_redeemed: bool,
 }
 
 impl DeviceTokenContext {
@@ -439,6 +481,34 @@ impl AuthService {
         };
         if active.revoked_at.is_some() {
             if active.rotated_at.is_some() {
+                // A request already in flight, or a retry after its rotation
+                // response was lost, can present the predecessor briefly.
+                // Give it the replacement instead of revoking the chain.
+                if let Some(new_token) = rotated_predecessor(&token_hash)
+                    && db::device_chain_has_active_link(&tx, &active.chain_id)
+                        .map_err(AuthError::Db)?
+                {
+                    let Some(user) = db::get_user(&tx, &active.user_id).map_err(AuthError::Db)?
+                    else {
+                        return Ok(None);
+                    };
+                    tx.commit().map_err(|e| AuthError::Db(e.into()))?;
+                    return Ok(Some((
+                        CurrentUser {
+                            id: user.id,
+                            username: user.username,
+                            role: user.role,
+                        },
+                        DeviceTokenContext {
+                            token_id: active.id,
+                            chain_id: active.chain_id,
+                            scopes: active.scopes,
+                            last_used_at: active.last_used_at,
+                            rotated_token: Some(new_token),
+                            enrolled_redeemed: false,
+                        },
+                    )));
+                }
                 db::mark_device_chain_needs_reconnect(&tx, &active.chain_id, now)
                     .map_err(AuthError::Db)?;
                 tx.commit().map_err(|e| AuthError::Db(e.into()))?;
@@ -447,6 +517,7 @@ impl AuthService {
             return Ok(None);
         }
         let mut rotated_token = None;
+        let mut enrolled_redeemed = false;
         if let Some(enrolled_at) = active.enrolled_at {
             if now.saturating_sub(enrolled_at) >= db::ENROLLMENT_TTL_SECS {
                 db::delete_device_token(&tx, &active.id).map_err(AuthError::Db)?;
@@ -454,6 +525,7 @@ impl AuthService {
                 return Ok(None);
             }
             rotated_token = Some(self.rotate_link(&tx, &mut active, now)?);
+            enrolled_redeemed = true;
         } else {
             let age = now.saturating_sub(active.created_at);
             let due = age >= db::TOKEN_ROTATION_AGE_SECS
@@ -478,6 +550,7 @@ impl AuthService {
                 scopes: active.scopes,
                 last_used_at: active.last_used_at,
                 rotated_token,
+                enrolled_redeemed,
             },
         )))
     }
@@ -488,6 +561,7 @@ impl AuthService {
         active: &mut db::DeviceTokenRow,
         now: i64,
     ) -> Result<String, AuthError> {
+        let old_hash = active.token_hash.clone();
         let new_token =
             generate_device_token().map_err(|e| AuthError::Db(anyhow::anyhow!(e.to_string())))?;
         let new_id = Uuid::new_v4().to_string();
@@ -497,6 +571,7 @@ impl AuthService {
             .map_err(AuthError::Db)?
             .ok_or_else(|| AuthError::Db(anyhow::anyhow!("new device token missing")))?;
         *active = next;
+        remember_rotated_predecessor(&old_hash, &new_token);
         Ok(new_token)
     }
 
@@ -1238,7 +1313,12 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
             let trusted_ip = addr
                 .as_ref()
                 .map(|a| crate::api::auth::client_ip(a, req.headers()));
-            let (action, detail, category) = categorize_api_request(&method, &path);
+            let (mut action, mut detail, mut category) = categorize_api_request(&method, &path);
+            if token_ctx.enrolled_redeemed {
+                action = "Devices";
+                detail = "Added an app";
+                category = "Set up another app";
+            }
 
             // The global database lock is a std mutex: take it on a blocking thread so a slow
             // write never holds one of the daemon's two async workers. The request does not
@@ -1328,10 +1408,25 @@ fn device_token_scope_error(
         }
         return Ok(());
     }
-    let account_action = path == "/api/v1/auth/me"
-        || path == "/api/v1/auth/revoke-sessions"
-        || path == "/api/v1/auth/revoke-devices";
-    if (!is_public || account_action) && !ctx.can_access_files() {
+    // Signing out every device is a device-management action.
+    if path == "/api/v1/auth/revoke-devices" {
+        if !ctx.can_manage_other_apps() {
+            return Err("This app is not allowed to manage other apps.");
+        }
+        return Ok(());
+    }
+    // Account, setup and Connect pairing mutations belong to the browser.
+    // A device token must never create users, change the password, or alter
+    // setup/Connect configuration, whatever its scopes are.
+    let browser_only_mutation =
+        !matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD)
+            && (path.starts_with("/api/v1/auth/")
+                || path.starts_with("/api/v1/setup")
+                || path == "/api/v1/connect/device-token");
+    if browser_only_mutation {
+        return Err("This app is not allowed to change account settings.");
+    }
+    if (!is_public || path == "/api/v1/auth/revoke-sessions") && !ctx.can_access_files() {
         return Err("This app is not allowed to access your files.");
     }
     Ok(())

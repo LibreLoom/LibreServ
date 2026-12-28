@@ -145,24 +145,31 @@ pub fn plain_connect_error(err: &ureq::Error) -> String {
 
 /// Run one authenticated request. Reads `X-Luna-Token-Rotation` on every
 /// response, persists a rotated token, and turns a 401 into the exact
-/// signed-out message without retrying in a loop.
-fn send_authed<F>(base_url: &str, token: &str, mut call: F) -> Result<Resp, String>
+/// signed-out message without retrying in a loop. Refuses to send anything
+/// once there is no active signed-in session.
+fn send_authed<F>(base_url: &str, _token: &str, mut call: F) -> Result<Resp, String>
 where
     F: FnMut(&str, &str) -> Result<Resp, ureq::Error>,
 {
     let base = base_url.trim_end_matches('/');
     for attempt in 0..=1 {
         let guard = rotate::request_lock();
-        if rotate::is_signed_out(base) {
+        let Some(active) = rotate::active_for(base) else {
+            return Err(rotate::SIGNED_OUT_MESSAGE.to_string());
+        };
+        if active.is_signed_out() {
             return Err(rotate::SIGNED_OUT_MESSAGE.to_string());
         }
-        let token_now = rotate::current_token(base, token.trim());
+        let token_now = active.token();
+        if token_now.is_empty() {
+            return Err(rotate::SIGNED_OUT_MESSAGE.to_string());
+        }
         let resp = call(base, &token_now).map_err(|e| plain_connect_error(&e))?;
         if let Some(new_token) = rotate::rotation_header(resp.headers()) {
             rotate::apply_response_rotation(base, &token_now, &new_token);
         }
         if resp.status().as_u16() == 401 {
-            let latest = rotate::current_token(base, &token_now);
+            let latest = active.token();
             if attempt == 0 && latest != token_now {
                 // Another request rotated the token while this one was in
                 // flight: try once with the replacement instead of treating
@@ -189,6 +196,10 @@ pub struct AuthMe {
     pub token: String,
 }
 
+/// The one message for a code that Luna would not redeem.
+pub const BAD_CODE_MESSAGE: &str =
+    "That code didn't work. Get a new code in Luna -> Settings -> Devices.";
+
 /// Redeem an enrollment code for an ordinary device token. The first request
 /// with a code rotates it; the replacement comes back in
 /// `X-Luna-Token-Rotation` and is returned as `token`.
@@ -207,32 +218,28 @@ pub fn redeem_code(base_url: &str, code: &str) -> Result<AuthMe, String> {
     let token = rotate::rotation_header(resp.headers()).unwrap_or_else(|| code.to_string());
     let status = resp.status().as_u16();
     if status == 401 {
-        let (said, _) = error_body(&mut resp);
-        return Err(said.unwrap_or_else(|| {
-            "That code didn't work. Get a new code in Luna -> Settings -> Devices.".into()
-        }));
+        // A revision or reused code is still a code problem on this screen.
+        return Err(BAD_CODE_MESSAGE.into());
     }
     if !(200..300).contains(&status) {
         let (said, _) = error_body(&mut resp);
         return Err(said.unwrap_or_else(|| "Luna couldn't check that code. Try again.".into()));
     }
-    read_auth_me(&mut resp, token)
+    parse_auth_me(&mut resp, token).map_err(|_| BAD_CODE_MESSAGE.to_string())
 }
 
-fn read_auth_me(resp: &mut Resp, token: String) -> Result<AuthMe, String> {
-    let value: serde_json::Value = resp
-        .body_mut()
-        .read_json()
-        .map_err(|_| "Luna sent a sign-in reply this app can't read. Try again.".to_string())?;
-    let bad_code =
-        || "That code didn't work. Get a new code in Luna -> Settings -> Devices.".to_string();
+/// Parse an `/auth/me` success body. `None` covers JSON Luna didn't send, a
+/// `null` body for an unknown or revoked token, and a body with no username.
+fn parse_auth_me(resp: &mut Resp, token: String) -> Result<AuthMe, ()> {
+    let value: serde_json::Value = resp.body_mut().read_json().map_err(|_| ())?;
     if value.is_null() {
-        return Err(bad_code());
+        return Err(());
     }
     let username = value
         .get("username")
         .and_then(|v| v.as_str())
-        .ok_or_else(bad_code)?
+        .filter(|s| !s.is_empty())
+        .ok_or(())?
         .to_string();
     let id = value
         .get("id")
@@ -282,7 +289,10 @@ fn auth_me_inner(
     if !resp.status().is_success() {
         return Err("Luna couldn't check your sign-in. Try again.".into());
     }
-    let auth = read_auth_me(&mut resp, String::new())?;
+    // A saved token that is unknown, revoked, or answered with an unreadable
+    // body is no longer a live sign-in: ask the person to reconnect.
+    let auth = parse_auth_me(&mut resp, String::new())
+        .map_err(|_| rotate::SIGNED_OUT_MESSAGE.to_string())?;
     Ok((auth.username, auth.id, auth.display_name))
 }
 
@@ -884,6 +894,53 @@ mod tests {
     }
 
     #[test]
+    fn auth_me_null_or_unreadable_body_means_signed_out() {
+        let _g = crate::session::test_env::lock();
+        for body in ["null", "{}", "not json"] {
+            rotate::clear();
+            let base = canned_server(200, body);
+            rotate::install(&base, "max", "tok");
+            let err = auth_me(&base, "tok").unwrap_err();
+            assert_eq!(err, rotate::SIGNED_OUT_MESSAGE, "body {body}");
+            assert!(is_auth_failure(&err));
+        }
+        rotate::clear();
+    }
+
+    #[test]
+    fn authed_requests_refuse_when_no_session_is_installed() {
+        let _g = crate::session::test_env::lock();
+        rotate::clear();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let accepted2 = accepted.clone();
+        let handle = std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                if stop2.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                accepted2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]",
+                );
+            }
+        });
+        let err = list_drives(&base, "captured-old-token").unwrap_err();
+        assert_eq!(err, rotate::SIGNED_OUT_MESSAGE);
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::net::TcpStream::connect(base.trim_start_matches("http://"));
+        drop(handle);
+    }
+
+    #[test]
     fn rotation_header_replaces_and_persists_the_token() {
         let _g = crate::session::test_env::lock();
         let dir = tempfile::tempdir().unwrap();
@@ -937,7 +994,7 @@ mod tests {
     }
 
     #[test]
-    fn a_401_returns_the_exact_reconnect_message_and_stops_sending() {
+    fn rotation_header_on_error_response_is_persisted() {
         let _g = crate::session::test_env::lock();
         let dir = tempfile::tempdir().unwrap();
         unsafe { std::env::set_var("LUNA_DESKTOP_DATA", dir.path()) };
@@ -948,10 +1005,70 @@ mod tests {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop2 = stop.clone();
         let handle = std::thread::spawn(move || {
+            let mut seen = 0;
             for mut s in listener.incoming().flatten() {
                 if stop2.load(std::sync::atomic::Ordering::Relaxed) {
                     break;
                 }
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                seen += 1;
+                let (status, body, extra) = if seen == 1 {
+                    assert!(req.contains("authorization: bearer old-tok"));
+                    (
+                        "409 Conflict",
+                        r#"{"error":"busy"}"#,
+                        "X-Luna-Token-Rotation: new-tok\r\n",
+                    )
+                } else {
+                    assert!(req.contains("authorization: bearer new-tok"));
+                    ("200 OK", "[]", "")
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        crate::session::save(&crate::session::SessionData {
+            base_url: base.clone(),
+            username: "max".into(),
+            token: "old-tok".into(),
+        })
+        .unwrap();
+        rotate::install(&base, "max", "old-tok");
+        let err = list_drives(&base, "old-tok").unwrap_err();
+        assert_eq!(err, "busy");
+        assert_eq!(crate::session::load().unwrap().token, "new-tok");
+        list_drives(&base, "old-tok").unwrap();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        drop(handle);
+        rotate::clear();
+        unsafe { std::env::remove_var("LUNA_DESKTOP_DATA") };
+    }
+
+    #[test]
+    fn a_401_returns_the_exact_reconnect_message_and_stops_sending() {
+        let _g = crate::session::test_env::lock();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("LUNA_DESKTOP_DATA", dir.path()) };
+        rotate::clear();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let accepted2 = accepted.clone();
+        let handle = std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                if stop2.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                accepted2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let mut buf = [0u8; 4096];
                 let _ = s.read(&mut buf);
                 let body = r#"{"error":"This app needs to sign in again."}"#;
@@ -966,12 +1083,15 @@ mod tests {
         rotate::install(&base, "max", "tok");
         let err = list_drives(&base, "tok").unwrap_err();
         assert_eq!(err, rotate::SIGNED_OUT_MESSAGE);
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert!(rotate::active_for(&base).unwrap().is_signed_out());
         assert_eq!(rotate::take_reauth_signal().as_deref(), Some(base.as_str()));
         // No more requests go out until a fresh code is connected.
         let err = list_drives(&base, "tok").unwrap_err();
         assert_eq!(err, rotate::SIGNED_OUT_MESSAGE);
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::Relaxed), 1);
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::net::TcpStream::connect(base.trim_start_matches("http://"));
         drop(handle);
         rotate::clear();
         unsafe { std::env::remove_var("LUNA_DESKTOP_DATA") };
@@ -979,10 +1099,13 @@ mod tests {
 
     #[test]
     fn redeem_code_and_drive_list_speak_the_luna_api() {
+        let _g = crate::session::test_env::lock();
+        rotate::clear();
         let (base, handle, stop) = spawn_server();
         let redeemed = redeem_code(&base, "device-tok-456").unwrap();
         assert_eq!(redeemed.username, "max");
         assert_eq!(redeemed.token, "device-tok-456");
+        rotate::install(&base, "max", &redeemed.token);
         let drives = list_drives(&base, &redeemed.token).unwrap();
         assert_eq!(drives.len(), 2);
         assert_eq!(drives[0].id, "a");
@@ -991,11 +1114,15 @@ mod tests {
         assert_eq!(drives[1].unavailable.as_deref(), Some("locked"));
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         drop(handle);
+        rotate::clear();
     }
 
     #[test]
     fn code_auth_me_and_drives() {
+        let _g = crate::session::test_env::lock();
+        rotate::clear();
         let (base, handle, stop) = spawn_server();
+        rotate::install(&base, "max", "device-tok-456");
         let (username, id, _) = auth_me(&base, "device-tok-456").unwrap();
         assert_eq!(username, "max");
         assert_eq!(id, "u1");
@@ -1003,33 +1130,45 @@ mod tests {
         assert_eq!(drives[0].label, "Photos Drive");
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         drop(handle);
+        rotate::clear();
     }
 
     #[test]
     fn list_files_reports_a_missing_drive_database() {
+        let _g = crate::session::test_env::lock();
+        rotate::clear();
         let (base, handle, stop) = spawn_server();
+        rotate::install(&base, "max", "device-tok-456");
         let err = list_files(&base, "device-tok-456", "a", "missing-db").unwrap_err();
         assert!(err.contains("can't write its database"), "{err}");
         assert!(err.contains("your files are still on it."), "{err}");
         assert!(!err.to_ascii_lowercase().contains("unplug"), "{err}");
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         drop(handle);
+        rotate::clear();
     }
 
     #[test]
     fn list_files_and_mkdir_speak_api() {
+        let _g = crate::session::test_env::lock();
+        rotate::clear();
         let (base, handle, stop) = spawn_server();
         let redeemed = redeem_code(&base, "device-tok-456").unwrap();
+        rotate::install(&base, "max", &redeemed.token);
         let files = list_files(&base, &redeemed.token, "a", "").unwrap();
         assert_eq!(files[0].name, "Family");
         mkdir(&base, &redeemed.token, "a", "Family/New", false).unwrap();
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         drop(handle);
+        rotate::clear();
     }
 
     #[test]
     fn upload_file_sends_overwrite_query_when_replacing() {
+        let _g = crate::session::test_env::lock();
+        rotate::clear();
         let (base, handle, stop) = spawn_server();
+        rotate::install(&base, "max", "device-tok-456");
         let dir = tempfile::tempdir().unwrap();
         let local = dir.path().join("note.txt");
         std::fs::write(&local, b"hi\n").unwrap();
@@ -1048,6 +1187,7 @@ mod tests {
         assert_eq!(modified, Some(1));
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         drop(handle);
+        rotate::clear();
     }
 
     /// Answers every request with one canned reply.
@@ -1095,10 +1235,22 @@ mod tests {
         r#"{"error":"This drive is being erased. Wait for it to finish.","code":"drive_erasing"}"#;
 
     #[test]
-    fn a_bad_code_gets_a_plain_message_and_a_lockout_uses_lunas_sentence() {
-        let base = canned_server(401, r#"{"error":"That username or password is wrong."}"#);
+    fn a_bad_code_gets_the_code_message_and_a_lockout_uses_lunas_sentence() {
+        // A reused rotated token comes back 401 with the reconnect sentence;
+        // redeeming a code must still show the code-specific message.
+        let base = canned_server(401, r#"{"error":"This app needs to sign in again."}"#);
         let err = redeem_code(&base, "nope").unwrap_err();
-        assert!(err.contains("That username or password is wrong."), "{err}");
+        assert_eq!(err, BAD_CODE_MESSAGE);
+
+        // Unknown or revoked tokens answer 200 with null.
+        let base = canned_server(200, "null");
+        let err = redeem_code(&base, "nope").unwrap_err();
+        assert_eq!(err, BAD_CODE_MESSAGE);
+
+        // A success body without a username is not a usable sign-in.
+        let base = canned_server(200, r#"{"id":"u1"}"#);
+        let err = redeem_code(&base, "nope").unwrap_err();
+        assert_eq!(err, BAD_CODE_MESSAGE);
 
         let base = canned_server(
             429,
@@ -1110,8 +1262,11 @@ mod tests {
 
     #[test]
     fn a_busy_drive_is_not_reported_as_a_taken_name() {
+        let _g = crate::session::test_env::lock();
+        rotate::clear();
         // 409 also means "this drive is being erased". Luna's sentence says which.
         let base = canned_server(409, ERASING);
+        rotate::install(&base, "max", "t");
         let dir = tempfile::tempdir().unwrap();
         let local = dir.path().join("note.txt");
         std::fs::write(&local, b"hi\n").unwrap();
@@ -1124,31 +1279,41 @@ mod tests {
         assert!(!err.contains("already here"), "{err}");
         let err = mkdir(&base, "t", "a", "New", false).unwrap_err();
         assert!(err.contains("being erased"), "{err}");
+        rotate::clear();
     }
 
     #[test]
     fn a_refused_name_shows_lunas_reason() {
+        let _g = crate::session::test_env::lock();
+        rotate::clear();
         let base = canned_server(
             400,
             r#"{"error":"This drive can't store a name with a colon. Rename it and try again.","code":"bad_name"}"#,
         );
+        rotate::install(&base, "max", "t");
         let err = auth_get(&base, "t", "/api/v1/drives").unwrap_err();
         assert!(err.contains("colon"), "{err}");
+        rotate::clear();
     }
 
     #[test]
     fn removing_a_file_that_is_already_gone_is_fine_but_a_missing_drive_is_not() {
+        let _g = crate::session::test_env::lock();
+        rotate::clear();
         let gone = canned_server(
             404,
             r#"{"error":"Luna can't find that file or folder.","code":"not_found"}"#,
         );
+        rotate::install(&gone, "max", "t");
         delete_path(&gone, "t", "a", "x.txt").unwrap();
         let no_drive = canned_server(
             404,
             r#"{"error":"Luna can't find this drive. Make sure it is plugged in.","code":"unknown_drive"}"#,
         );
+        rotate::install(&no_drive, "max", "t");
         let err = delete_path(&no_drive, "t", "a", "x.txt").unwrap_err();
         assert!(err.contains("can't find this drive"), "{err}");
+        rotate::clear();
     }
 
     #[test]
@@ -1206,6 +1371,8 @@ mod tests {
 
     #[test]
     fn walk_remote_files_lists_nested_files_and_skips_odd_entries() {
+        let _g = crate::session::test_env::lock();
+        rotate::clear();
         let base = listing_server(vec![
             (
                 "Root",
@@ -1220,6 +1387,7 @@ mod tests {
                 r#"[{"name":"y.txt","kind":"file","size":"big","modified":9,"private":true}]"#,
             ),
         ]);
+        rotate::install(&base, "max", "t");
         let mut files = walk_remote_files(&base, "t", "d", "Root").unwrap();
         files.sort_by(|a, b| a.0.cmp(&b.0));
         let got: Vec<_> = files
@@ -1228,20 +1396,27 @@ mod tests {
             .collect();
         // A size that isn't a number reads as 0, as before the typed parse.
         assert_eq!(got, vec![("A/y.txt", 0, 9, true), ("x.txt", 3, 5, false)]);
+        rotate::clear();
     }
 
     #[test]
     fn walk_remote_files_refuses_a_listing_with_an_unsafe_name() {
+        let _g = crate::session::test_env::lock();
+        rotate::clear();
         let base = listing_server(vec![(
             "Root",
             r#"[{"name":"a/b","kind":"dir","size":0,"modified":1}]"#,
         )]);
+        rotate::install(&base, "max", "t");
         let err = walk_remote_files(&base, "t", "d", "Root").unwrap_err();
         assert!(err.contains("can't store"), "unexpected error: {err}");
+        rotate::clear();
     }
 
     #[test]
     fn walk_remote_files_until_stops_between_folders() {
+        let _g = crate::session::test_env::lock();
+        rotate::clear();
         let base = listing_server(vec![
             (
                 "Root",
@@ -1252,6 +1427,7 @@ mod tests {
                 r#"[{"name":"y.txt","kind":"file","size":1,"modified":1}]"#,
             ),
         ]);
+        rotate::install(&base, "max", "t");
         let mut asked = 0;
         let got = walk_remote_files_until(&base, "t", "d", "Root", &mut || {
             asked += 1;
@@ -1260,5 +1436,6 @@ mod tests {
         .unwrap();
         assert!(got.is_none());
         assert_eq!(asked, 1);
+        rotate::clear();
     }
 }
