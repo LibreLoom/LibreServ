@@ -125,7 +125,7 @@ function SetupCard({ children, className = "", header = null, loading = false, s
       className="relative w-full max-w-md overflow-hidden"
     >
       <div
-        className={cn("px-10 py-10", loading && "invisible")}
+        className={cn("p-8", loading && "invisible")}
         aria-hidden={loading || undefined}
         inert={loading || undefined}
       >
