@@ -108,6 +108,24 @@ describe("Toaster", () => {
     expect(toast()).not.toBeInTheDocument();
   });
 
+  it("slides the expand button out while hover opens a truncated message", () => {
+    const scrollHeight = vi
+      .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+      .mockReturnValue(96);
+    try {
+      setup({ duration: 0, message: "A long message that wraps past two lines and needs the expand affordance." });
+      const toggleSlot = () => toast().querySelector('[data-slot="toast-expand-toggle"]');
+      expect(toggleSlot()).toHaveAttribute("data-open", "true");
+      expect(toggleSlot()).toHaveClass("m-slide");
+
+      fireEvent.pointerOver(toast(), { pointerType: "mouse" });
+      expect(toggleSlot()).toHaveAttribute("data-open", "false");
+      expect(toast().querySelector(".m-clamp")).toHaveAttribute("data-open", "true");
+    } finally {
+      scrollHeight.mockRestore();
+    }
+  });
+
   it("pauses while the tab is hidden and resumes when it is shown again", () => {
     const hiddenDescriptor = Object.getOwnPropertyDescriptor(document, "hidden");
     const setHidden = (value) =>

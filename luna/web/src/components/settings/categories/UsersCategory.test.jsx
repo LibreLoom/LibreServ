@@ -344,9 +344,9 @@ describe("UsersCategory", () => {
     });
   });
 
-  // When Luna could not reach the breach service, the password went unchecked.
-  // The Admin has to hear that instead of the change passing silently.
-  it("says when a new password could not be checked against known breaches", async () => {
+  // When Luna could not reach the breach service, the password went unchecked,
+  // but no warning toast is raised for it.
+  it("does not raise a toast when a new password could not be checked against known breaches", async () => {
     stubFetch({
       createResponse: {
         id: "3",
@@ -368,9 +368,10 @@ describe("UsersCategory", () => {
     await user.type(within(dialog).getByLabelText(/^Password/i), "hunter22hunter1");
     await user.click(within(dialog).getByRole("button", { name: /^Add user$/i }));
 
+    expect(await screen.findByText("User added.")).toBeInTheDocument();
     expect(
-      await screen.findByText(/couldn't check this password against known data breaches/i),
-    ).toBeInTheDocument();
+      screen.queryByText(/couldn't check this password against known data breaches/i),
+    ).toBeNull();
   });
 
   it("opens the add user dialog from a full-width button below the table", async () => {

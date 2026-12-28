@@ -91,15 +91,8 @@ function EditUserBody({ target, onClose }) {
 
   const save = useMutation({
     mutationFn: () => patchJson(`/api/v1/users/${target.id}`, changes),
-    onSuccess: (data) => {
-      // A password Luna could not check against known breaches is reported,
-      // not silently accepted.
-      addToast({
-        type: data?.warning ? "info" : "success",
-        message: `Saved changes to ${nameClean}.`,
-        description: data?.warning || undefined,
-        duration: data?.warning ? 10000 : undefined,
-      });
+    onSuccess: () => {
+      addToast({ type: "success", message: `Saved changes to ${nameClean}.` });
       queryClient.invalidateQueries({ queryKey: ["users"] });
       onClose();
     },

@@ -59,14 +59,10 @@ function ProfileCard() {
       current_password: currentPassword,
       new_password: newPassword,
     }),
-    onSuccess: (data) => {
-      // When the breach service could not answer, Luna allowed the password
-      // unchecked and says so — the person should hear it, not guess it.
+    onSuccess: () => {
       addToast({
-        type: data?.warning ? "info" : "success",
+        type: "success",
         message: "Password changed. Every browser, app, and device is now signed out.",
-        description: data?.warning || undefined,
-        duration: data?.warning ? 10000 : undefined,
       });
       // Sign-in replaces this page in place, so the URL stays on Settings.
       endSession?.();

@@ -3,6 +3,7 @@ import PropTypes from "prop-types";
 import { memo, useState, useRef, useEffect, useLayoutEffect } from "react";
 import { useToast, useToastList } from "../../context/ToastContext";
 import { useDocumentVisible } from "../../hooks/useDocumentVisible.js";
+import SlideCollapse from "./SlideCollapse.jsx";
 import { cn } from "../../lib/utils.js";
 import { ICON_SIZE } from "../../lib/ui-tokens.js";
 import { motionIsInstant } from "../../lib/motionPreference.js";
@@ -80,6 +81,10 @@ function ToastView({ toast, onDismiss, onPause, onResume }) {
 
   // Compact by default; springs open on hover/click when the message overflows.
   const expanded = clickedOpen || (mouseHovering && isTruncated);
+  // Hover already opens the message, so the expand button slides out of the
+  // row while hover holds it open. A click or keyboard toggle keeps the button
+  // so it can close the message again.
+  const hoverExpanded = mouseHovering && isTruncated && !clickedOpen;
   // Hover is a desktop affordance; touch users pause by holding the toast, and
   // keyboard users by focusing anything inside it. A hidden tab pauses too.
   const paused =
@@ -342,24 +347,26 @@ function ToastView({ toast, onDismiss, onPause, onResume }) {
 
       <div className="flex flex-shrink-0 items-center">
         {isTruncated && (
-          <button
-            type="button"
-            aria-label={expanded ? "Show less" : "Show more"}
-            aria-expanded={expanded}
-            onClick={toggleExpanded}
-            className={cn(
-              "flex h-8 w-8 items-center justify-center rounded-pill",
-              "m-state m-press hover:bg-primary/10",
-              "focus-visible:ring-2 focus-visible:ring-accent no-focus-outline",
-            )}
-          >
-            <ChevronDown
-              size={ICON_SIZE.sm}
-              className="m-chevron"
-              data-open={expanded ? "true" : "false"}
-              aria-hidden="true"
-            />
-          </button>
+          <SlideCollapse show={!hoverExpanded} gap="0" data-slot="toast-expand-toggle">
+            <button
+              type="button"
+              aria-label={expanded ? "Show less" : "Show more"}
+              aria-expanded={expanded}
+              onClick={toggleExpanded}
+              className={cn(
+                "flex h-8 w-8 items-center justify-center rounded-pill",
+                "m-state m-press hover:bg-primary/10",
+                "focus-visible:ring-2 focus-visible:ring-accent no-focus-outline",
+              )}
+            >
+              <ChevronDown
+                size={ICON_SIZE.sm}
+                className="m-chevron"
+                data-open={expanded ? "true" : "false"}
+                aria-hidden="true"
+              />
+            </button>
+          </SlideCollapse>
         )}
         <button
           type="button"

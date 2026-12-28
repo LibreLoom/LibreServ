@@ -24,7 +24,6 @@ import {
   stripSetupTokenFromHash,
 } from "../lib/setupTokenParam.js";
 import { useAuth } from "../context/AuthContext";
-import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import useSetupProgress from "../hooks/useSetupProgress";
 import StepTransition from "@libreloom/ui/components/common/StepTransition.jsx";
 import StepDots from "@libreloom/ui/components/common/StepDots.jsx";
@@ -306,7 +305,6 @@ SetupError.propTypes = { error: PropTypes.any, className: PropTypes.string };
 
 function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet = null, onRetryDeviceToken }) {
   const { user, register, login } = useAuth();
-  const { addToast } = useToast();
   const navigate = useNavigate();
   const [form, setForm] = useState({
     display_name:     "",
@@ -479,14 +477,8 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
     let registered = false;
     try {
       const displayName = form.display_name.trim() || form.username.trim();
-      const created = await register(form.username.trim(), displayName, pw, offLan ? normalizeDeviceToken(form.device_token) || undefined : undefined);
+      await register(form.username.trim(), displayName, pw, offLan ? normalizeDeviceToken(form.device_token) || undefined : undefined);
       registered = true;
-      // Luna could not check the password against known breaches (no
-      // internet, or the breach service is down). The account is created —
-      // say so, so the first password is not an unchecked one by accident.
-      if (created?.warning) {
-        addToast({ type: "info", message: created.warning, duration: 10000 });
-      }
       await login(form.username.trim(), pw);
       onContinue();
     } catch (err) {
