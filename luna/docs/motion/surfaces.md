@@ -30,6 +30,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Surface | Change | Recipe |
 | --- | --- | --- |
 | Navbar menus (`Navbar.jsx`) | Open/close | `m-menu` + `usePresence` |
+| Mobile menu button (`Navbar.jsx`) | Drag, release, snap to corner | Inline `left`/`top` while dragging; on release parks on CSS edge classes and glides with a `translate` WAAPI animation (`M3_TIME.direct`, spatial fast), instant when motion is off |
 | Mobile navigation sheet | Open/close | `m-sheet` + `m-scrim` |
 | User menu | Open/close | `m-menu` |
 | File search (`FileSearch.jsx`) | Open/close | `m-dialog` + `m-scrim`, first-frame hold |
