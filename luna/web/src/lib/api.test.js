@@ -248,6 +248,15 @@ describe("apiErrorMessage", () => {
       "This is too large for Luna to accept.",
     );
   });
+
+  it("gives a status code and a next step for a 500 with no message, but keeps the caller's action name", () => {
+    expect(new ApiError(500).message).toBe(
+      "Luna had a problem and could not finish this (error 500). Wait a moment, then try again.",
+    );
+    expect(apiErrorMessage(new ApiError(500), "Luna couldn't create your account. Try again.")).toBe(
+      "Luna couldn't create your account. Try again.",
+    );
+  });
 });
 
 describe("apiFetch cancel", () => {

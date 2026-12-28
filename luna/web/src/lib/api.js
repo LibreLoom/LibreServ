@@ -40,7 +40,7 @@ export function statusMessage(status) {
   if (status === 413) return "This is too large for Luna to accept.";
   if (status === 429) return "Luna got too many requests. Wait a moment, then try again.";
   if (status === 502 || status === 503) return "Luna is not answering right now. Wait a moment, then try again.";
-  if (status >= 500) return "Luna had a problem and could not finish this. Try again.";
+  if (status >= 500) return `Luna had a problem and could not finish this (error ${status}). Wait a moment, then try again.`;
   return `Luna could not finish this request (error ${status}). Try again.`;
 }
 

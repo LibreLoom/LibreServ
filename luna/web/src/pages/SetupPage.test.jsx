@@ -737,4 +737,57 @@ describe("SetupPage", () => {
       expect(document.activeElement).toBe(goDashboardButton);
     });
   });
+
+  it("names account creation and offers status detail when Luna answers with a bare 500", async () => {
+    const base = stubFetch({
+      setup: { name: "Luna", setup_completed: false, current_step: "account", step_data: { preflight_passed: true } },
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      if (String(url).includes("/auth/register") && (init?.method || "GET").toUpperCase() === "POST") {
+        return new Response("", { status: 500 });
+      }
+      return base(url, init);
+    }));
+
+    renderSetup();
+    await screen.findByRole("heading", { name: /Create your account/i });
+    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
+    fireEvent.change(screen.getByLabelText(/Pick a username/i), { target: { value: "alex" } });
+    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
+    fireEvent.change(screen.getByLabelText(/Choose a password/i), { target: { value: "SecurePass123!" } });
+    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
+    fireEvent.change(await screen.findByLabelText(/Confirm your password/i), { target: { value: "SecurePass123!" } });
+    fireEvent.click(screen.getByRole("button", { name: /Create account/i }));
+
+    expect(await screen.findByText(
+      "Luna couldn't create your account. Your answers are still here, so try again in a moment.",
+    )).toBeTruthy();
+    expect(screen.queryByText(/Luna had a problem and could not finish this/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "More about this error" }));
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip.textContent).toContain("Luna answered with status 500 while creating your account.");
+  });
+
+  it("names saving progress and offers status detail when the progress write returns a bare 500", async () => {
+    const base = stubFetch();
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      if (String(url).endsWith("/api/v1/setup") && (init?.method || "GET").toUpperCase() === "POST") {
+        return new Response("", { status: 500 });
+      }
+      return base(url, init);
+    }));
+
+    renderSetup();
+    fireEvent.click(await screen.findByRole("button", { name: /Begin setup/i }));
+
+    expect(await screen.findByText(
+      "Luna couldn't save your setup progress. You're still on the same step, so try again in a moment.",
+    )).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Welcome." })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "More about this error" }));
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip.textContent).toContain("Luna answered with status 500 while saving your setup progress.");
+  });
 });

@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { ArrowRight, Check, ChevronLeft, Eye, EyeOff, Lock, RefreshCw, X } from "lucide-react";
 import PropTypes from "prop-types";
 import { LunaMark } from "@libreloom/ui/components/common/ProductMark.jsx";
-import { STARTUP_TIMEOUT_MS, getJson, postJson, ApiError } from "../lib/api";
+import { STARTUP_TIMEOUT_MS, apiErrorMessage, getJson, postJson, ApiError } from "../lib/api";
 import { formatDeviceTokenInput, isValidDeviceToken, normalizeDeviceToken } from "../lib/deviceIdentity.js";
 import {
   PASSWORD_POLICY_HINT,
@@ -42,6 +42,7 @@ import PasswordStrengthChecklist from "@libreloom/ui/components/common/PasswordS
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
+import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import usePasswordBreachCheck, { BREACHED_PASSWORD_MESSAGE } from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
 import { checkPasswordBreach } from "../lib/passwordCheck.js";
@@ -263,6 +264,42 @@ FormField.propTypes = {
   loading:  PropTypes.bool,
 };
 
+// ─── Setup errors ─────────────────────────────────────────────────────────────
+// A setup failure names the action that failed and what to do next instead of
+// showing Luna's status-only sentence with no context. When Luna answered with
+// a status but no message of her own, the code sits behind an InfoHint so the
+// card stays plain and the detail is there if the person needs to report it.
+
+/**
+ * @param {unknown} err
+ * @param {string} fallback Names the failed action and the next step.
+ * @param {string} action Lowercase phrase describing what was being done.
+ */
+function setupError(err, fallback, action) {
+  if (typeof err === "string") return { message: err };
+  return { message: apiErrorMessage(err, fallback), raw: err, action };
+}
+
+/** @param {{ error?: any, className?: string }} _ */
+function SetupError({ error, className = "" }) {
+  if (!error) return null;
+  const { message, raw, action } = typeof error === "string" ? { message: error } : error;
+  const detail = raw instanceof ApiError && raw.generic && raw.status
+    ? <>
+        Luna answered with status <InlinePill>{raw.status}</InlinePill>
+        {raw.code ? <> and code <InlinePill>{raw.code}</InlinePill></> : null} while {action}.
+        {" "}Try again in a moment, or restart Luna if it keeps failing.
+      </>
+    : null;
+  return (
+    <InlineError className={className}>
+      {message}
+      {detail ? <InfoHint content={detail} label="More about this error" className="ml-1" /> : null}
+    </InlineError>
+  );
+}
+SetupError.propTypes = { error: PropTypes.any, className: PropTypes.string };
+
 // ─── STEP: Account ────────────────────────────────────────────────────────────
 // Focus is sent immediately to the visible text entry box on mount and
 // on every substep transition.
@@ -439,9 +476,11 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
     setSubmitting(true);
     setFieldError(null);
     setFormError(null);
+    let registered = false;
     try {
       const displayName = form.display_name.trim() || form.username.trim();
       const created = await register(form.username.trim(), displayName, pw, offLan ? normalizeDeviceToken(form.device_token) || undefined : undefined);
+      registered = true;
       // Luna could not check the password against known breaches (no
       // internet, or the breach service is down). The account is created —
       // say so, so the first password is not an unchecked one by accident.
@@ -451,29 +490,34 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
       await login(form.username.trim(), pw);
       onContinue();
     } catch (err) {
-      const message = err?.message || "Couldn't create your account. Try again.";
+      // Attribute Luna's own words to a field. The shown message adds what
+      // failed and what to do next when she answered with only a status code.
+      const said = err?.message || "";
+      const failure = registered
+        ? setupError(err, "Your account was created, but Luna couldn't sign you in. Try again in a moment.", "signing you in")
+        : setupError(err, "Luna couldn't create your account. Your answers are still here, so try again in a moment.", "creating your account");
       // Luna refused the device token — reveal the field so it can be corrected.
-      if (offLan && /token/i.test(message)) {
-        setFieldError(message);
+      if (offLan && /token/i.test(said)) {
+        setFieldError(failure);
         setTokenRefused(true);
         authSubAnimatedRef.current = true;
         setAuthSubDir("right");
         setAuthSubStep(authFields.length - (showDeviceTokenField ? 1 : 0));
       } else {
-        const lower = message.toLowerCase();
+        const lower = said.toLowerCase();
         if (lower.includes("username") || lower.includes("user name")) {
-          setFieldError(message);
+          setFieldError(failure);
           jumpToField("username");
         } else if (lower.includes("password")) {
-          setFieldError(message);
+          setFieldError(failure);
           jumpToField("password");
         } else if (lower.includes("name") && !lower.includes("user")) {
-          setFieldError(message);
+          setFieldError(failure);
           jumpToField("display_name");
         } else {
           // Not attributed to any field: show it without shaking the
           // confirm field the user is left on.
-          setFormError(message);
+          setFormError(failure);
         }
       }
       setSubmitting(false);
@@ -619,7 +663,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
       </div>
 
       <form onSubmit={handleSubSubmit} className="text-left">
-        <ShakeTarget shake={fieldError}>
+        <ShakeTarget shake={fieldError?.message || fieldError}>
           <StepTransition
             key={`register-${authSubStep}`}
             step={`register-${authSubStep}`}
@@ -722,10 +766,10 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
         </ShakeTarget>
 
         {fieldError && fieldError !== currentAuthField.inlineError && (
-          <InlineError className="mt-6">{fieldError}</InlineError>
+          <SetupError error={fieldError} className="mt-6" />
         )}
 
-        {formError && <InlineError className="mt-6">{formError}</InlineError>}
+        <SetupError error={formError} className="mt-6" />
 
         <div className="flex items-center gap-3 mt-8">
           {authSubStep > 0 && (
@@ -791,7 +835,7 @@ function NameStep({ initialName, onFinish }) {
     try {
       await onFinish(trimmed);
     } catch (err) {
-      setError(err?.message || "Luna couldn't save your name. Try again.");
+      setError(setupError(err, "Luna couldn't finish setup. Your name is still here, so try again in a moment.", "finishing setup"));
       setSaving(false);
     }
   };
@@ -827,7 +871,7 @@ function NameStep({ initialName, onFinish }) {
           </div>
 
           {/* Inline error */}
-          {error && <InlineError>{error}</InlineError>}
+          <SetupError error={error} />
 
           {/* Submit */}
           <div className="pt-2">
@@ -1086,23 +1130,18 @@ export default function SetupPage() {
       setAdvancing(true);
       try {
         await saveProgress(nextStep, data);
-      } catch (err) {
+      } catch {
         // One retry covers a blip. If it fails again, say what Luna actually
-        // said: a 4xx here is a real refusal (bad step, full disk), not a
-        // connection problem, and "check your connection" would be a lie.
+        // said: a refusal from Luna is not a lost connection, and "check your
+        // connection" would be a lie.
         try {
           await saveProgress(nextStep, data);
         } catch (retryErr) {
-          const status = retryErr?.status ?? err?.status;
-          const said = retryErr?.message || err?.message;
-          // No status means the request never reached Luna.
-          setSaveError(
-            status && status >= 400 && status < 500 && said
-              ? said
-              : status
-                ? "Luna couldn't save your setup progress. Try again."
-                : "Luna couldn't save your setup progress. Check your connection and try again.",
-          );
+          setSaveError(setupError(
+            retryErr,
+            "Luna couldn't save your setup progress. You're still on the same step, so try again in a moment.",
+            "saving your setup progress",
+          ));
           return;
         }
       } finally {
@@ -1184,7 +1223,7 @@ export default function SetupPage() {
         stepKey={shownStep}
         direction={transition.direction}
       >
-        {saveError && <InlineError className="mb-6">{saveError}</InlineError>}
+        <SetupError error={saveError} className="mb-6" />
         {renderedStep}
       </SetupCard>
     </SetupShell>
