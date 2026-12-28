@@ -8,7 +8,7 @@ enum class PairingChoice {
     /** Signed in somewhere else: confirm the switch before re-pointing backups. */
     CONFIRM_SWITCH,
 
-    /** Signed out: confirm before signing in with the address and access token. */
+    /** Signed out: confirm before signing in with the address and code. */
     CONFIRM_CONNECT,
 }
 

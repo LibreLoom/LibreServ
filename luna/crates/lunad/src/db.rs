@@ -119,11 +119,17 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
             user_id TEXT NOT NULL,
             name TEXT NOT NULL,
             token_hash TEXT NOT NULL UNIQUE,
+            scopes INTEGER NOT NULL DEFAULT 1,
+            chain_id TEXT NOT NULL,
             created_at INTEGER NOT NULL,
             last_used_at INTEGER NOT NULL DEFAULT 0,
             revoked_at INTEGER,
-            expires_at INTEGER
+            enrolled_at INTEGER,
+            rotated_at INTEGER,
+            needs_reconnect INTEGER NOT NULL DEFAULT 0
         );
+        CREATE INDEX IF NOT EXISTS device_tokens_chain ON device_tokens(chain_id);
+        CREATE INDEX IF NOT EXISTS device_tokens_user ON device_tokens(user_id);
         CREATE TABLE IF NOT EXISTS device_token_usage (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             token_id TEXT NOT NULL,
@@ -131,6 +137,8 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
             detail TEXT NOT NULL DEFAULT '',
             client TEXT NOT NULL DEFAULT '',
             origin TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT '',
+            location TEXT NOT NULL DEFAULT '',
             used_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS device_token_usage_token
@@ -311,7 +319,6 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
         "deleted_at",
         "INTEGER NOT NULL DEFAULT 0",
     )?;
-    ensure_column(&conn, "device_tokens", "expires_at", "INTEGER")?;
     ensure_column(
         &conn,
         "user_keys",
@@ -324,18 +331,6 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
     let _ = conn.execute_batch("DROP TABLE IF EXISTS grants; DROP TABLE IF EXISTS shares;");
     // Links minted before raw-token storage can't be re-shown — '' stays empty.
     ensure_column(&conn, "access_links", "token", "TEXT NOT NULL DEFAULT ''")?;
-    ensure_column(
-        &conn,
-        "device_token_usage",
-        "client",
-        "TEXT NOT NULL DEFAULT ''",
-    )?;
-    ensure_column(
-        &conn,
-        "device_token_usage",
-        "origin",
-        "TEXT NOT NULL DEFAULT ''",
-    )?;
     // CAP_SHARE split: members who held "full" were subtree managers under
     // the old model — keep their manage rights. View/upload grants never
     // carried share-management, so they gain nothing.
@@ -1066,8 +1061,13 @@ pub fn bump_user_token_version(conn: &Connection, user_id: &str) -> anyhow::Resu
 
 pub fn revoke_device_tokens_for_user(conn: &Connection, user_id: &str) -> anyhow::Result<()> {
     conn.execute(
-        "UPDATE device_tokens SET revoked_at = ?2 WHERE user_id = ?1 AND revoked_at IS NULL",
+        "UPDATE device_tokens SET revoked_at = ?2, needs_reconnect = 0
+         WHERE user_id = ?1 AND revoked_at IS NULL",
         params![user_id, now_unix()],
+    )?;
+    conn.execute(
+        "UPDATE device_tokens SET needs_reconnect = 0 WHERE user_id = ?1",
+        params![user_id],
     )?;
     Ok(())
 }
@@ -2859,30 +2859,81 @@ pub fn delete_upload(conn: &Connection, id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Scope bit for file and data access. Default on for every issued token.
+pub const SCOPE_FILES: i64 = 1;
+/// Scope bit for managing other apps and devices.
+pub const SCOPE_TOKENS_MANAGE: i64 = 2;
+/// Every scope a browser session holds.
+pub const SCOPE_ALL: i64 = SCOPE_FILES | SCOPE_TOKENS_MANAGE;
+
+/// A fresh enrollment code stops working after 15 minutes.
+pub const ENROLLMENT_TTL_SECS: i64 = 15 * 60;
+/// Device tokens rotate automatically after 24 hours.
+pub const TOKEN_ROTATION_AGE_SECS: i64 = 24 * 60 * 60;
+/// Rotation never happens more often than once an hour.
+pub const TOKEN_ROTATION_MIN_SPACING_SECS: i64 = 60 * 60;
+/// Tokens idle for 90 days are cleaned up.
+pub const TOKEN_IDLE_TTL_SECS: i64 = 90 * 24 * 60 * 60;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceTokenRow {
     pub id: String,
     pub user_id: String,
     pub name: String,
     pub token_hash: String,
+    pub scopes: i64,
+    pub chain_id: String,
     pub created_at: i64,
     pub last_used_at: i64,
     pub revoked_at: Option<i64>,
-    pub expires_at: Option<i64>,
+    pub enrolled_at: Option<i64>,
+    pub rotated_at: Option<i64>,
+    pub needs_reconnect: bool,
 }
 
+fn device_token_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceTokenRow> {
+    Ok(DeviceTokenRow {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        name: row.get(2)?,
+        token_hash: row.get(3)?,
+        scopes: row.get(4)?,
+        chain_id: row.get(5)?,
+        created_at: row.get(6)?,
+        last_used_at: row.get(7)?,
+        revoked_at: row.get::<_, Option<i64>>(8)?,
+        enrolled_at: row.get::<_, Option<i64>>(9)?,
+        rotated_at: row.get::<_, Option<i64>>(10)?,
+        needs_reconnect: row.get::<_, i64>(11)? != 0,
+    })
+}
+
+const DEVICE_TOKEN_COLUMNS: &str = "id, user_id, name, token_hash, scopes, chain_id, created_at, last_used_at, revoked_at, enrolled_at, rotated_at, needs_reconnect";
+
+#[allow(clippy::too_many_arguments)]
 pub fn insert_device_token(
     conn: &Connection,
     id: &str,
     user_id: &str,
     name: &str,
     token_hash: &str,
-    expires_at: Option<i64>,
+    scopes: i64,
+    chain_id: &str,
+    enrolled_at: Option<i64>,
 ) -> anyhow::Result<()> {
     conn.execute(
-        "INSERT INTO device_tokens (id, user_id, name, token_hash, created_at, last_used_at, revoked_at, expires_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, 0, NULL, ?6)",
-        params![id, user_id, name, token_hash, now_unix(), expires_at],
+        "INSERT INTO device_tokens (id, user_id, name, token_hash, scopes, chain_id, created_at, last_used_at, revoked_at, enrolled_at, rotated_at, needs_reconnect)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, NULL, ?8, NULL, 0)",
+        params![
+            id,
+            user_id,
+            name,
+            token_hash,
+            scopes,
+            chain_id,
+            now_unix(),
+            enrolled_at
+        ],
     )?;
     Ok(())
 }
@@ -2891,46 +2942,175 @@ pub fn get_device_token_by_hash(
     conn: &Connection,
     token_hash: &str,
 ) -> anyhow::Result<Option<DeviceTokenRow>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT id, user_id, name, token_hash, created_at, last_used_at, revoked_at, expires_at
-         FROM device_tokens WHERE token_hash = ?1",
-    )?;
-    let mut rows = stmt.query_map(params![token_hash], |row| {
-        Ok(DeviceTokenRow {
-            id: row.get(0)?,
-            user_id: row.get(1)?,
-            name: row.get(2)?,
-            token_hash: row.get(3)?,
-            created_at: row.get(4)?,
-            last_used_at: row.get(5)?,
-            revoked_at: row.get::<_, Option<i64>>(6)?,
-            expires_at: row.get::<_, Option<i64>>(7)?,
-        })
-    })?;
-    Ok(rows.next().transpose()?)
+    Ok(conn
+        .query_row(
+            &format!("SELECT {DEVICE_TOKEN_COLUMNS} FROM device_tokens WHERE token_hash = ?1"),
+            params![token_hash],
+            device_token_row,
+        )
+        .optional()?)
+}
+
+pub fn get_device_token_by_id(
+    conn: &Connection,
+    id: &str,
+) -> anyhow::Result<Option<DeviceTokenRow>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {DEVICE_TOKEN_COLUMNS} FROM device_tokens WHERE id = ?1"),
+            params![id],
+            device_token_row,
+        )
+        .optional()?)
 }
 
 pub fn list_device_tokens_for_user(
     conn: &Connection,
     user_id: &str,
 ) -> anyhow::Result<Vec<DeviceTokenRow>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT id, user_id, name, token_hash, created_at, last_used_at, revoked_at, expires_at
-         FROM device_tokens WHERE user_id = ?1 ORDER BY created_at DESC",
-    )?;
-    let rows = stmt.query_map(params![user_id], |row| {
-        Ok(DeviceTokenRow {
-            id: row.get(0)?,
-            user_id: row.get(1)?,
-            name: row.get(2)?,
-            token_hash: row.get(3)?,
-            created_at: row.get(4)?,
-            last_used_at: row.get(5)?,
-            revoked_at: row.get::<_, Option<i64>>(6)?,
-            expires_at: row.get::<_, Option<i64>>(7)?,
-        })
-    })?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {DEVICE_TOKEN_COLUMNS} FROM device_tokens
+         WHERE user_id = ?1 ORDER BY created_at DESC, rowid DESC"
+    ))?;
+    let rows = stmt.query_map(params![user_id], device_token_row)?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Clear the broken state left on old devices with the same name when an app
+/// is enrolled again.
+pub fn clear_needs_reconnect_for_user_name(
+    conn: &Connection,
+    user_id: &str,
+    name: &str,
+) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE device_tokens SET needs_reconnect = 0
+         WHERE user_id = ?1 AND name = ?2 AND needs_reconnect != 0",
+        params![user_id, name],
+    )?;
+    Ok(())
+}
+
+/// Atomically revoke the presented link with `rotated_at` and insert its
+/// replacement in the same chain.
+pub fn rotate_device_token(
+    conn: &Connection,
+    old: &DeviceTokenRow,
+    new_id: &str,
+    new_token_hash: &str,
+    now: i64,
+) -> anyhow::Result<()> {
+    let changed = conn.execute(
+        "UPDATE device_tokens SET revoked_at = ?2, rotated_at = ?2
+         WHERE id = ?1 AND revoked_at IS NULL",
+        params![old.id, now],
+    )?;
+    if changed != 1 {
+        anyhow::bail!("device token is no longer active");
+    }
+    conn.execute(
+        "INSERT INTO device_tokens (id, user_id, name, token_hash, scopes, chain_id, created_at, last_used_at, revoked_at, enrolled_at, rotated_at, needs_reconnect)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, NULL, NULL, NULL, 0)",
+        params![
+            new_id,
+            &old.user_id,
+            &old.name,
+            new_token_hash,
+            old.scopes,
+            &old.chain_id,
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+/// Delete one link and its diagnostics (used for an expired enrollment).
+pub fn delete_device_token(conn: &Connection, id: &str) -> anyhow::Result<()> {
+    conn.execute(
+        "DELETE FROM device_token_usage WHERE token_id = ?1",
+        params![id],
+    )?;
+    conn.execute("DELETE FROM device_tokens WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+/// Revoke every still-active link in a chain.
+pub fn revoke_device_chain(conn: &Connection, chain_id: &str, now: i64) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE device_tokens SET revoked_at = ?2
+         WHERE chain_id = ?1 AND revoked_at IS NULL",
+        params![chain_id, now],
+    )?;
+    Ok(())
+}
+
+pub fn clear_device_chain_reconnect(conn: &Connection, chain_id: &str) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE device_tokens SET needs_reconnect = 0 WHERE chain_id = ?1",
+        params![chain_id],
+    )?;
+    Ok(())
+}
+
+/// A rotated token was presented again: revoke the whole chain and flag the
+/// newest link so the app stays visible with Reconnect.
+pub fn mark_device_chain_needs_reconnect(
+    conn: &Connection,
+    chain_id: &str,
+    now: i64,
+) -> anyhow::Result<()> {
+    revoke_device_chain(conn, chain_id, now)?;
+    conn.execute(
+        "UPDATE device_tokens SET needs_reconnect = 0 WHERE chain_id = ?1",
+        params![chain_id],
+    )?;
+    conn.execute(
+        "UPDATE device_tokens SET needs_reconnect = 1
+         WHERE id = (
+             SELECT id FROM device_tokens WHERE chain_id = ?1
+             ORDER BY created_at DESC, rowid DESC LIMIT 1
+         )",
+        params![chain_id],
+    )?;
+    Ok(())
+}
+
+/// Startup and hourly cleanup: drop unredeemed enrollment codes older than 15
+/// minutes and remove token chains idle for 90 days.
+pub fn cleanup_device_tokens(conn: &Connection, now: i64) -> anyhow::Result<()> {
+    let enrollment_cutoff = now - ENROLLMENT_TTL_SECS;
+    conn.execute(
+        "DELETE FROM device_token_usage WHERE token_id IN (
+             SELECT id FROM device_tokens
+             WHERE enrolled_at IS NOT NULL AND revoked_at IS NULL AND enrolled_at <= ?1
+         )",
+        params![enrollment_cutoff],
+    )?;
+    conn.execute(
+        "DELETE FROM device_tokens
+         WHERE enrolled_at IS NOT NULL AND revoked_at IS NULL AND enrolled_at <= ?1",
+        params![enrollment_cutoff],
+    )?;
+    let cutoff = now - TOKEN_IDLE_TTL_SECS;
+    conn.execute(
+        "DELETE FROM device_token_usage WHERE token_id IN (
+             SELECT id FROM device_tokens WHERE chain_id IN (
+                 SELECT chain_id FROM device_tokens
+                 GROUP BY chain_id
+                 HAVING MAX(CASE WHEN last_used_at > created_at THEN last_used_at ELSE created_at END) < ?1
+             )
+         )",
+        params![cutoff],
+    )?;
+    conn.execute(
+        "DELETE FROM device_tokens WHERE chain_id IN (
+             SELECT chain_id FROM device_tokens
+             GROUP BY chain_id
+             HAVING MAX(CASE WHEN last_used_at > created_at THEN last_used_at ELSE created_at END) < ?1
+         )",
+        params![cutoff],
+    )?;
+    Ok(())
 }
 
 pub fn touch_device_token(conn: &Connection, id: &str) -> anyhow::Result<()> {
@@ -2947,30 +3127,51 @@ pub const DEVICE_TOKEN_TOUCH_MIN_SECS: i64 = 10 * 60;
 pub const DEVICE_TOKEN_USAGE_MERGE_WINDOW_SECS: i64 = 15 * 60;
 pub const DEVICE_TOKEN_USAGE_KEEP: i64 = 50;
 
+/// One diagnostics record for a device token request, including the coarse
+/// category and place shown on the Devices page.
+pub struct DeviceTokenActivity<'a> {
+    pub action: &'a str,
+    pub detail: &'a str,
+    pub category: &'a str,
+    pub location: &'a str,
+    pub client: &'a str,
+    pub origin: &'a str,
+}
+
 pub fn note_device_token_activity(
     conn: &Connection,
     token_id: &str,
     last_used_at: i64,
 ) -> anyhow::Result<()> {
-    note_device_token_activity_rich(conn, token_id, last_used_at, "API access", "", "", "")
+    note_device_token_activity_rich(
+        conn,
+        token_id,
+        last_used_at,
+        &DeviceTokenActivity {
+            action: "App",
+            detail: "",
+            category: "",
+            location: "",
+            client: "",
+            origin: "",
+        },
+    )
 }
 
 pub fn note_device_token_activity_rich(
     conn: &Connection,
     token_id: &str,
     last_used_at: i64,
-    action: &str,
-    detail: &str,
-    client: &str,
-    origin: &str,
+    activity: &DeviceTokenActivity<'_>,
 ) -> anyhow::Result<()> {
     let now = now_unix();
     if now.saturating_sub(last_used_at) >= DEVICE_TOKEN_TOUCH_MIN_SECS {
         touch_device_token(conn, token_id)?;
     }
-    let latest: Option<(i64, String, String, String, i64)> = conn
+    let latest: Option<(i64, String, String, String, String, String, i64)> = conn
         .query_row(
-            "SELECT id, action, client, origin, used_at FROM device_token_usage
+            "SELECT id, action, client, origin, category, location, used_at
+             FROM device_token_usage
              WHERE token_id = ?1
              ORDER BY used_at DESC, id DESC LIMIT 1",
             params![token_id],
@@ -2981,32 +3182,53 @@ pub fn note_device_token_activity_rich(
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
                 ))
             },
         )
         .ok();
 
-    if let Some((id, prev_action, prev_client, prev_origin, prev_used_at)) = latest
-        && prev_action == action
-        && prev_client == client
-        && prev_origin == origin
+    if let Some((
+        id,
+        prev_action,
+        prev_client,
+        prev_origin,
+        prev_category,
+        prev_location,
+        prev_used_at,
+    )) = latest
+        && prev_action == activity.action
+        && prev_client == activity.client
+        && prev_origin == activity.origin
+        && prev_category == activity.category
+        && prev_location == activity.location
         && now.saturating_sub(prev_used_at) < DEVICE_TOKEN_USAGE_MERGE_WINDOW_SECS
     {
-        if !detail.is_empty() {
-            conn.execute(
-                "UPDATE device_token_usage SET used_at = ?2, detail = ?3 WHERE id = ?1",
-                params![id, now, detail],
-            )?;
-        } else {
-            conn.execute(
-                "UPDATE device_token_usage SET used_at = ?2 WHERE id = ?1",
-                params![id, now],
-            )?;
-        }
+        conn.execute(
+            "UPDATE device_token_usage SET used_at = ?2, detail = ?3, category = ?4, location = ?5
+             WHERE id = ?1",
+            params![
+                id,
+                now,
+                activity.detail,
+                activity.category,
+                activity.location
+            ],
+        )?;
         return Ok(());
     }
 
-    insert_device_token_usage(conn, token_id, action, detail, client, origin)?;
+    insert_device_token_usage(
+        conn,
+        token_id,
+        activity.action,
+        activity.detail,
+        activity.category,
+        activity.location,
+        activity.client,
+        activity.origin,
+    )?;
     prune_device_token_usage(conn, token_id, DEVICE_TOKEN_USAGE_KEEP)?;
     Ok(())
 }
@@ -3025,20 +3247,42 @@ pub struct DeviceTokenUsageRow {
     pub detail: String,
     pub client: String,
     pub origin: String,
+    pub category: String,
+    pub location: String,
     pub used_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoarseDeviceTokenUsageRow {
+    pub category: String,
+    pub location: String,
+    pub used_at: i64,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn insert_device_token_usage(
     conn: &Connection,
     token_id: &str,
     action: &str,
     detail: &str,
+    category: &str,
+    location: &str,
     client: &str,
     origin: &str,
 ) -> anyhow::Result<()> {
     conn.execute(
-        "INSERT INTO device_token_usage (token_id, action, detail, client, origin, used_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![token_id, action, detail, client, origin, now_unix()],
+        "INSERT INTO device_token_usage (token_id, action, detail, client, origin, category, location, used_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            token_id,
+            action,
+            detail,
+            client,
+            origin,
+            category,
+            location,
+            now_unix()
+        ],
     )?;
     Ok(())
 }
@@ -3064,7 +3308,8 @@ pub fn list_device_token_usage(
     limit: i64,
 ) -> anyhow::Result<Vec<DeviceTokenUsageRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT action, detail, client, origin, used_at FROM device_token_usage
+        "SELECT action, detail, client, origin, category, location, used_at
+         FROM device_token_usage
          WHERE token_id = ?1 ORDER BY used_at DESC, id DESC LIMIT ?2",
     )?;
     let rows = stmt.query_map(params![token_id, limit], |row| {
@@ -3073,10 +3318,51 @@ pub fn list_device_token_usage(
             detail: row.get(1)?,
             client: row.get(2)?,
             origin: row.get(3)?,
-            used_at: row.get(4)?,
+            category: row.get(4)?,
+            location: row.get(5)?,
+            used_at: row.get(6)?,
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Every coarse activity row for a device chain, newest first.
+pub fn list_coarse_device_token_usage(
+    conn: &Connection,
+    chain_id: &str,
+) -> anyhow::Result<Vec<CoarseDeviceTokenUsageRow>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT u.category, u.location, u.used_at
+         FROM device_token_usage u
+         JOIN device_tokens dt ON dt.id = u.token_id
+         WHERE dt.chain_id = ?1 AND u.category != ''
+         ORDER BY u.used_at DESC, u.id DESC",
+    )?;
+    let rows = stmt.query_map(params![chain_id], |row| {
+        Ok(CoarseDeviceTokenUsageRow {
+            category: row.get(0)?,
+            location: row.get(1)?,
+            used_at: row.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn latest_device_token_location(
+    conn: &Connection,
+    chain_id: &str,
+) -> anyhow::Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT u.location
+             FROM device_token_usage u
+             JOIN device_tokens dt ON dt.id = u.token_id
+             WHERE dt.chain_id = ?1 AND u.location != ''
+             ORDER BY u.used_at DESC, u.id DESC LIMIT 1",
+            params![chain_id],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 pub fn rate_limit_allow(
@@ -3399,59 +3685,200 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(&dir.path().join("luna.db")).unwrap();
         insert_user(&conn, "u1", "admin", "Admin", "hash", "admin").unwrap();
-        insert_device_token(&conn, "dt1", "u1", "MacBook", "hash1", None).unwrap();
+        insert_device_token(
+            &conn,
+            "dt1",
+            "u1",
+            "MacBook",
+            "hash1",
+            SCOPE_FILES,
+            "chain-1",
+            None,
+        )
+        .unwrap();
 
         // First event
         note_device_token_activity_rich(
             &conn,
             "dt1",
             0,
-            "WebDAV folder",
-            "Browsed folder",
-            "macOS Finder",
-            "Home network (192.168.1.50)",
+            &DeviceTokenActivity {
+                action: "WebDAV",
+                detail: "Opened files",
+                category: "Opened files",
+                location: "your home network",
+                client: "macOS Finder",
+                origin: "Home network (192.168.1.50)",
+            },
         )
         .unwrap();
 
         let usage = list_device_token_usage(&conn, "dt1", 10).unwrap();
         assert_eq!(usage.len(), 1);
-        assert_eq!(usage[0].action, "WebDAV folder");
-        assert_eq!(usage[0].detail, "Browsed folder");
+        assert_eq!(usage[0].action, "WebDAV");
+        assert_eq!(usage[0].detail, "Opened files");
+        assert_eq!(usage[0].category, "Opened files");
+        assert_eq!(usage[0].location, "your home network");
         assert_eq!(usage[0].client, "macOS Finder");
         assert_eq!(usage[0].origin, "Home network (192.168.1.50)");
 
-        // Repeat same action/client/origin within 15 min window -> merged into 1 row
+        // Repeat same action/client/origin/category/location within 15 min
+        // window -> merged into 1 row, keeping the latest detail.
         note_device_token_activity_rich(
             &conn,
             "dt1",
             now_unix(),
-            "WebDAV folder",
-            "Modified files",
-            "macOS Finder",
-            "Home network (192.168.1.50)",
+            &DeviceTokenActivity {
+                action: "WebDAV",
+                detail: "Changed files from the backup folder",
+                category: "Opened files",
+                location: "your home network",
+                client: "macOS Finder",
+                origin: "Home network (192.168.1.50)",
+            },
         )
         .unwrap();
 
         let usage_after = list_device_token_usage(&conn, "dt1", 10).unwrap();
         assert_eq!(usage_after.len(), 1);
-        assert_eq!(usage_after[0].detail, "Modified files");
+        assert_eq!(
+            usage_after[0].detail,
+            "Changed files from the backup folder"
+        );
 
         // Different action -> new row
         note_device_token_activity_rich(
             &conn,
             "dt1",
             now_unix(),
-            "File upload",
-            "Uploaded 2 files",
-            "macOS Finder",
-            "Home network (192.168.1.50)",
+            &DeviceTokenActivity {
+                action: "Uploads",
+                detail: "Uploaded 2 files",
+                category: "Backed up files",
+                location: "your home network",
+                client: "macOS Finder",
+                origin: "Home network (192.168.1.50)",
+            },
         )
         .unwrap();
 
         let usage_multi = list_device_token_usage(&conn, "dt1", 10).unwrap();
         assert_eq!(usage_multi.len(), 2);
-        assert_eq!(usage_multi[0].action, "File upload");
-        assert_eq!(usage_multi[1].action, "WebDAV folder");
+        assert_eq!(usage_multi[0].action, "Uploads");
+        assert_eq!(usage_multi[1].action, "WebDAV");
+    }
+
+    #[test]
+    fn cleanup_removes_expired_enrollments_and_idle_chains() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(&dir.path().join("luna.db")).unwrap();
+        insert_user(&conn, "u1", "admin", "Admin", "hash", "admin").unwrap();
+        let now = now_unix();
+        insert_device_token(
+            &conn,
+            "enroll-old",
+            "u1",
+            "Old code",
+            "h1",
+            SCOPE_FILES,
+            "c-enroll-old",
+            Some(now - ENROLLMENT_TTL_SECS - 1),
+        )
+        .unwrap();
+        insert_device_token(
+            &conn,
+            "enroll-fresh",
+            "u1",
+            "Fresh code",
+            "h2",
+            SCOPE_FILES,
+            "c-enroll-fresh",
+            Some(now - 60),
+        )
+        .unwrap();
+        insert_device_token(
+            &conn,
+            "idle",
+            "u1",
+            "Old",
+            "h3",
+            SCOPE_FILES,
+            "c-idle",
+            None,
+        )
+        .unwrap();
+        insert_device_token(
+            &conn,
+            "used",
+            "u1",
+            "Used",
+            "h4",
+            SCOPE_FILES,
+            "c-used",
+            None,
+        )
+        .unwrap();
+        insert_device_token(
+            &conn,
+            "rotated-latest",
+            "u1",
+            "Rotated",
+            "h5",
+            SCOPE_FILES,
+            "c-rotated",
+            None,
+        )
+        .unwrap();
+        insert_device_token(
+            &conn,
+            "rotated-old",
+            "u1",
+            "Rotated",
+            "h6",
+            SCOPE_FILES,
+            "c-rotated",
+            None,
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE device_tokens SET created_at = ?1, last_used_at = 0 WHERE id = 'idle'",
+            params![now - TOKEN_IDLE_TTL_SECS - 10],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE device_tokens SET created_at = ?1, last_used_at = ?2 WHERE id = 'used'",
+            params![now - TOKEN_IDLE_TTL_SECS - 10, now - 3600],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE device_tokens SET created_at = ?1 WHERE id = 'rotated-old'",
+            params![now - TOKEN_IDLE_TTL_SECS - 10],
+        )
+        .unwrap();
+        cleanup_device_tokens(&conn, now).unwrap();
+        assert!(
+            get_device_token_by_id(&conn, "enroll-old")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            get_device_token_by_id(&conn, "enroll-fresh")
+                .unwrap()
+                .is_some()
+        );
+        assert!(get_device_token_by_id(&conn, "idle").unwrap().is_none());
+        assert!(get_device_token_by_id(&conn, "used").unwrap().is_some());
+        // A chain with any recent link activity stays whole.
+        assert!(
+            get_device_token_by_id(&conn, "rotated-old")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            get_device_token_by_id(&conn, "rotated-latest")
+                .unwrap()
+                .is_some()
+        );
     }
 
     fn new_protection<'a>(id: &'a str, drive: &'a str, path: &'a str) -> NewProtection<'a> {

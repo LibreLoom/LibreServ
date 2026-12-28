@@ -1,5 +1,6 @@
 package net.plainskill.luna
 
+import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -391,6 +392,12 @@ class ContactsFragment : Fragment() {
             requireActivity().runOnUiThread {
                 if (!isAdded) return@runOnUiThread
                 if (!result.ok) {
+                    if (!BackupPrefs.signedIn(ctx)) {
+                        BackupPrefs.signOutForReconnect(ctx)
+                        startActivity(Intent(requireActivity(), LoginActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+                        requireActivity().finish()
+                        return@runOnUiThread
+                    }
                     BackupProgress.fail(BackupFeature.CONTACTS, result.message)
                     bind()
                     return@runOnUiThread

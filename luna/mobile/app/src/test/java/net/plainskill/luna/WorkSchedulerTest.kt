@@ -178,4 +178,17 @@ class WorkSchedulerTest {
         assertTrue(contactsNow().isEmpty())
         assertFalse(BackupProgress.snapshot(BackupFeature.CONTACTS).running)
     }
+
+    @Test
+    fun rotationIsScheduledOnlyWhileSignedIn() {
+        WorkScheduler.schedule(context)
+        assertTrue(wm.getWorkInfosForUniqueWork(TokenRotateWorker.WORK).get().none { !it.state.isFinished })
+        BackupPrefs.saveSession(context, "http://luna.local", "tok", "max")
+        WorkScheduler.schedule(context)
+        val rotate = wm.getWorkInfosForUniqueWork(TokenRotateWorker.WORK).get().filter { !it.state.isFinished }
+        assertEquals(1, rotate.size)
+        assertEquals(NetworkType.CONNECTED, rotate.single().constraints.requiredNetworkType)
+        WorkScheduler.cancel(context)
+        assertTrue(wm.getWorkInfosForUniqueWork(TokenRotateWorker.WORK).get().none { !it.state.isFinished })
+    }
 }

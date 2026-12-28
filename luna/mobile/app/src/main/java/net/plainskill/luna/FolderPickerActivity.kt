@@ -200,6 +200,7 @@ class FolderPickerActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 runOnUiThread {
                     if (isFinishing) return@runOnUiThread
+                    if (returnToSignInOnAuthError(e)) return@runOnUiThread
                     setBusy(false)
                     status.text = LunaApi.describeError(e)
                 }
@@ -237,6 +238,12 @@ class FolderPickerActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isFinishing) return@runOnUiThread
                 if (!result.ok) {
+                    if (!BackupPrefs.signedIn(this)) {
+                        BackupPrefs.signOutForReconnect(applicationContext)
+                        startActivity(Intent(this, LoginActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+                        finish()
+                        return@runOnUiThread
+                    }
                     setBusy(false)
                     status.text = result.message
                     return@runOnUiThread
@@ -289,6 +296,7 @@ class FolderPickerActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 runOnUiThread {
                     if (isFinishing) return@runOnUiThread
+                    if (returnToSignInOnAuthError(e)) return@runOnUiThread
                     drives = emptyList()
                     bindDriveChoices()
                     status.text = LunaApi.describeError(e)
@@ -321,6 +329,7 @@ class FolderPickerActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 runOnUiThread {
                     if (isFinishing) return@runOnUiThread
+                    if (returnToSignInOnAuthError(e)) return@runOnUiThread
                     folders = emptyList()
                     bindRows(emptyList())
                     status.text = LunaApi.describeError(e)

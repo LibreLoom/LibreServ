@@ -1,20 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import AccessCategory from "./AccessCategory.jsx";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 
-function stubFetch(tokens = []) {
+function stubFetch() {
   vi.stubGlobal("fetch", vi.fn(async (url, init) => {
     const u = String(url);
     const method = init?.method || "GET";
-    if (u.includes("/device-tokens") && method === "GET") {
-      return new Response(JSON.stringify(tokens), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
     if (u.includes("/auth/revoke-sessions") && method === "POST") {
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
@@ -36,11 +30,11 @@ function renderAccess(entry = "/settings#security") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <MemoryRouter initialEntries={[entry]}>
-    <ToastProvider>
-    <QueryClientProvider client={client}>
-      <AccessCategory />
-    </QueryClientProvider>
-    </ToastProvider>
+      <ToastProvider>
+        <QueryClientProvider client={client}>
+          <AccessCategory />
+        </QueryClientProvider>
+      </ToastProvider>
     </MemoryRouter>,
   );
 }
@@ -54,17 +48,21 @@ describe("AccessCategory", () => {
     vi.unstubAllGlobals();
   });
 
-  it("opens the new access token window when the dashboard asks for it", async () => {
-    renderAccess({ pathname: "/settings", hash: "#security", state: { openCreateToken: true } });
-    expect(await screen.findByRole("dialog")).toBeTruthy();
-  });
-
-  it("shows browser sign-out without bulk app revoke", async () => {
+  it("shows browser sign-out and no app token management", async () => {
     renderAccess();
     expect(await screen.findByRole("heading", { name: "Browsers" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Sign out of Luna in every browser/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign out all apps" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Apps and access tokens" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /New access token/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Revoke app access/i })).toBeNull();
     expect(screen.queryByText(/Luna cannot show a list of every browser/i)).toBeNull();
+  });
+
+  it("uses apps and devices wording on the sign-out rows", async () => {
+    renderAccess();
+    expect(await screen.findByText(/Apps and devices keep working\./)).toBeTruthy();
+    expect(screen.getByText(/Each one then needs a new code/i)).toBeTruthy();
   });
 
   it("signs out every app through revoke-devices", async () => {
@@ -76,152 +74,5 @@ describe("AccessCategory", () => {
       const calls = /** @type {any} */ (fetch).mock.calls;
       expect(calls.some(([u, init]) => String(u).includes("/auth/revoke-devices") && init?.method === "POST")).toBe(true);
     });
-  });
-
-  it("shows apps and access tokens section", async () => {
-    renderAccess();
-    expect(await screen.findByRole("heading", { name: "Apps and access tokens" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /New access token/i })).toBeTruthy();
-    expect(screen.getByText(/phone app, Luna Desktop, or script/i)).toBeTruthy();
-  });
-
-  it("lists existing tokens with revoke-token action", async () => {
-    stubFetch([{ id: "t1", name: "Kitchen Mac", last_used_at: null }]);
-    renderAccess();
-    expect(await screen.findByText("Kitchen Mac")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Revoke token/i })).toBeTruthy();
-  });
-
-  it("opens token creation in a modal from the token list", async () => {
-    stubFetch([{ id: "t1", name: "Kitchen Mac", last_used_at: null }]);
-    const { userEvent } = await import("@testing-library/user-event");
-    const user = userEvent.setup();
-    renderAccess();
-    expect(await screen.findByText("Kitchen Mac")).toBeTruthy();
-    expect(screen.queryByLabelText(/Name this app/i)).toBeNull();
-
-    await user.click(screen.getByRole("button", { name: /New access token/i }));
-    const dialog = await screen.findByRole("dialog", { name: /New access token/i });
-    const input = within(dialog).getByLabelText(/Name this app/i);
-    await waitFor(() => expect(input).toHaveFocus());
-    expect(within(dialog).getByRole("button", { name: /Create access token/i })).toBeDisabled();
-  });
-
-  it("token list items animate height on expand/collapse", async () => {
-    stubFetch([{ id: "t1", name: "Kitchen Mac", last_used_at: null }]);
-    const { container } = renderAccess();
-    expect(await screen.findByText("Kitchen Mac")).toBeTruthy();
-
-    const item = container.querySelector("ul.divide-y > li");
-    expect(item).toBeTruthy();
-    // Measured-height pattern: the row clips, the shared hook glides its height
-    // with a Web Animation (no CSS transition classes on the row).
-    expect(item.className).toMatch(/overflow-hidden/);
-    expect(item.children.length).toBe(1);
-  });
-
-  it("toggles usage log without removing revoke", async () => {
-    let usageCalls = 0;
-    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
-      const u = String(url);
-      const method = init?.method || "GET";
-      if (u.includes("/device-tokens/") && u.includes("/usage") && method === "GET") {
-        usageCalls += 1;
-        return new Response(JSON.stringify([{ action: "list", detail: "Photos", used_at: 1 }]), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (u.includes("/device-tokens") && method === "GET") {
-        return new Response(JSON.stringify([{ id: "t1", name: "Kitchen Mac", last_used_at: null }]), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return new Response("{}", { status: 404 });
-    }));
-
-    const { userEvent } = await import("@testing-library/user-event");
-    const user = userEvent.setup();
-    renderAccess();
-    expect(await screen.findByText("Kitchen Mac")).toBeTruthy();
-
-    await user.click(screen.getByRole("button", { name: /Usage log/i }));
-    expect(await screen.findByText(/list: Photos/i)).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Hide usage log/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Revoke token/i })).toBeTruthy();
-    expect(usageCalls).toBeGreaterThan(0);
-
-    await user.click(screen.getByRole("button", { name: /Hide usage log/i }));
-    expect(screen.queryByText(/list: Photos/i)).toBeNull();
-    expect(screen.getByRole("button", { name: /Usage log/i })).toBeTruthy();
-  });
-
-  it("displays client app and origin in usage log", async () => {
-    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
-      const u = String(url);
-      const method = init?.method || "GET";
-      if (u.includes("/device-tokens/") && u.includes("/usage") && method === "GET") {
-        return new Response(JSON.stringify([{
-          action: "WebDAV folder",
-          detail: "Browsed folder",
-          client: "macOS Finder",
-          origin: "Home network (192.168.1.50)",
-          used_at: Math.floor(Date.now() / 1000),
-        }]), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (u.includes("/device-tokens") && method === "GET") {
-        return new Response(JSON.stringify([{ id: "t1", name: "Kitchen Mac", last_used_at: null }]), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return new Response("{}", { status: 404 });
-    }));
-
-    const { userEvent } = await import("@testing-library/user-event");
-    const user = userEvent.setup();
-    renderAccess();
-    expect(await screen.findByText("Kitchen Mac")).toBeTruthy();
-
-    await user.click(screen.getByRole("button", { name: /Usage log/i }));
-    expect(await screen.findByText(/WebDAV folder: Browsed folder/i)).toBeTruthy();
-    expect(screen.getByText("macOS Finder")).toBeTruthy();
-    expect(screen.getByText("Home network (192.168.1.50)")).toBeTruthy();
-  });
-
-  it("offers a QR code after creating an access token", async () => {
-    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
-      const u = String(url);
-      const method = init?.method || "GET";
-      if (u.includes("/device-tokens") && method === "POST") {
-        return new Response(JSON.stringify({ id: "t2", token: "secret-token" }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (u.includes("/device-tokens") && method === "GET") {
-        return new Response(JSON.stringify([]), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return new Response("{}", { status: 404 });
-    }));
-
-    const { userEvent } = await import("@testing-library/user-event");
-    const user = userEvent.setup();
-    renderAccess();
-    await user.click(await screen.findByRole("button", { name: /New access token/i }));
-    await user.type(await screen.findByLabelText(/Name this app/i), "Sam's phone");
-    await user.click(screen.getByRole("button", { name: /Create access token/i }));
-
-    expect(await screen.findByRole("button", { name: /Show as QR code/i })).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: /Show as QR code/i }));
-    expect(await screen.findByRole("heading", { name: /Show as QR code/i })).toBeTruthy();
-    expect(screen.getByText(/tap Scan QR code/i)).toBeTruthy();
   });
 });

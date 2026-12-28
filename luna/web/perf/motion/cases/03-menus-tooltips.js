@@ -242,7 +242,7 @@ export default [
     id: "03/tooltip-in-scroller",
     group: "03",
     covers: ["m-tooltip"],
-    scenario: { id: "settings/tokens-many", url: "/settings#security" },
+    scenario: { id: "settings/security-account", url: "/settings#security" },
     ms: 600,
     async setup(page) {
       await wide(page);
@@ -268,7 +268,7 @@ export default [
     id: "03/tooltip-action",
     group: "03",
     covers: ["m-tooltip"],
-    scenario: { id: "settings/tokens-many", url: "/settings#security" },
+    scenario: { id: "settings/tokens-many", url: "/settings#devices" },
     ms: 900,
     async setup(page) {
       await wide(page);
@@ -277,13 +277,13 @@ export default [
         if (pane) pane.scrollTop = 520;
       });
       await page.waitForTimeout(200);
-      const box = await page.locator('button[aria-label^="Show usage log"]').first().boundingBox();
-      if (!box) throw new Error("token action button not visible");
+      const box = await page.locator('button[aria-label^="Show activity for"]').first().boundingBox();
+      if (!box) throw new Error("device activity button not visible");
       // Park the pointer on the row, clear of the button, so the move is real.
       await page.mouse.move(box.x - 40, box.y + box.height / 2);
     },
     async trigger(page) {
-      const button = page.locator('button[aria-label^="Show usage log"]').first();
+      const button = page.locator('button[aria-label^="Show activity for"]').first();
       const box = await button.boundingBox();
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 5 });
     },

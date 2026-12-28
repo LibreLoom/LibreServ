@@ -337,6 +337,11 @@ skip_wait:
   WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LunaDesktop" "NoModify" 1
   WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LunaDesktop" "NoRepair" 1
 
+  ; luna://pair handoff from the browser's Devices page.
+  WriteRegStr HKCU "Software\\Classes\\luna" "" "URL:Luna Desktop"
+  WriteRegStr HKCU "Software\\Classes\\luna" "URL Protocol" ""
+  WriteRegStr HKCU "Software\\Classes\\luna\\shell\\open\\command" "" '"\$INSTDIR\\luna-desktop.exe" "%1"'
+
   ; A silent install is an in-app update: bring the app back up afterwards so
   ; backup and sync carry on.
   IfSilent 0 no_relaunch
@@ -349,6 +354,7 @@ Section "Uninstall"
   RMDir "\$SMPROGRAMS\\Luna Desktop"
   Delete "\$DESKTOP\\Luna Desktop.lnk"
   DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LunaDesktop"
+  DeleteRegKey HKCU "Software\\Classes\\luna"
   DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "Luna Desktop"
   RMDir /r "\$INSTDIR"
 SectionEnd

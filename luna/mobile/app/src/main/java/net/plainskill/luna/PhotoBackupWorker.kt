@@ -179,9 +179,9 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
             Result.failure()
         } catch (e: LunaApi.ApiException) {
             val message = LunaApi.describeError(e)
+            if (e.unauthorized) BackupPrefs.signOutForReconnect(context)
             BackupProgress.fail(message)
             if (e.unauthorized) {
-                BackupPrefs.clearSession(context)
                 notifier.clearProgress()
                 notifier.showStopped(message)
                 Result.failure()

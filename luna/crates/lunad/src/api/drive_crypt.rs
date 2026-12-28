@@ -696,8 +696,8 @@ mod tests {
         }
         Harness {
             id,
-            admin: state.auth.issue(&admin).unwrap(),
-            member: state.auth.issue(&member).unwrap(),
+            admin: state.auth.issue_device_token(&admin).unwrap(),
+            member: state.auth.issue_device_token(&member).unwrap(),
             _dir: dir,
             state,
             mounter,
@@ -841,7 +841,7 @@ mod tests {
             .auth
             .register("Sam", "Sam", "hunter22hunter1", "user")
             .unwrap();
-        let token = h.state.auth.issue(&stranger).unwrap();
+        let token = h.state.auth.issue_device_token(&stranger).unwrap();
         let (status, _) = call(
             &h,
             "POST",

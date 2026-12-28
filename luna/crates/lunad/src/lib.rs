@@ -57,6 +57,7 @@ pub mod db;
 pub mod dev_mock;
 pub mod drives;
 pub mod files;
+pub mod geoip;
 pub mod hibp;
 pub mod jobs;
 pub mod mailbak;

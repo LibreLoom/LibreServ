@@ -1575,7 +1575,7 @@ mod tests {
             assert_ne!(status, 200);
             let token = state
                 .auth
-                .issue(&state.auth.user(id).unwrap().unwrap())
+                .issue_device_token(&state.auth.user(id).unwrap().unwrap())
                 .unwrap();
             let app = crate::files::dav::router().with_state(state.clone());
             let res = app

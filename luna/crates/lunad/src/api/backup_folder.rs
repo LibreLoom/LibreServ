@@ -1336,8 +1336,8 @@ mod tests {
             .with_state(state.clone());
         Fixture {
             _dir: dir,
-            admin_token: auth.issue(&admin).unwrap(),
-            member_token: auth.issue(&member).unwrap(),
+            admin_token: auth.issue_device_token(&admin).unwrap(),
+            member_token: auth.issue_device_token(&member).unwrap(),
             member_id: member.id.clone(),
             router,
             src_root,

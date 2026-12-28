@@ -6,6 +6,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ASSEMBLER="$ROOT/os/build/rootfs.sh"
 FRAGS="$ROOT/os/lib/build-rootfs.d"
 CF_BAKE="$ROOT/os/lib/cloudflared-bake.sh"
+DBIP_BAKE="$ROOT/os/lib/dbip-bake.sh"
 # Assemble frags into a temp script so static asserts scan the real body.
 BUILD="$(mktemp)"
 TAIL_CASE="$(mktemp -d)"
@@ -138,6 +139,14 @@ assert_file_lacks "$CF_BAKE" '/latest/download' \
 	"cloudflared-bake must never fetch unpinned /latest/"
 assert_file_has "$CF_BAKE" 'lunad can also install on demand' \
 	"cloudflared-bake must mention on-demand install"
+assert_file_has "$BUILD" 'luna_dbip_bake_city "$ROOTFS/usr/share/luna/geoip/city.mmdb"' \
+	"rootfs must bake the DB-IP Lite City database for local device locations"
+assert_file_has "$DBIP_BAKE" 'download.db-ip.com/free/dbip-city-lite-' \
+	"dbip-bake must download the pinned DB-IP Lite City archive"
+assert_file_has "$DBIP_BAKE" 'does not match its pinned SHA-256' \
+	"dbip-bake must fail clearly on a checksum mismatch"
+assert_file_has "$ROOT/os/build/validate-rootfs.sh" 'usr/share/luna/geoip/city.mmdb' \
+	"image validation must require the baked GeoIP database"
 assert_file_has "$BUILD" 'PATH=/usr/local/sbin:/usr/local/bin' \
 	"lunad OpenRC service must include /usr/local/bin in PATH for cloudflared"
 assert_file_has "$BUILD" 'tty1::respawn:/usr/local/bin/luna-console' \
@@ -311,6 +320,52 @@ STUB
 	luna_cloudflared_download "$T/out3" 2>/dev/null || { echo "FAIL: a bad cache entry must fall back to a download" >&2; exit 1; }
 	cmp -s "$T/out3" "$T/good" || { echo "FAIL: output after a bad cache must be the verified binary" >&2; exit 1; }
 	cmp -s "$cached" "$T/good" || { echo "FAIL: a bad cache entry must be replaced" >&2; exit 1; }
+)
+
+# DB-IP Lite City is verified on download and on every cache hit; a bad cache
+# entry is deleted, and the decompressed .mmdb is only kept after a match.
+(
+	T="$(mktemp -d)"
+	trap 'rm -rf "$T"' EXIT
+	mkdir "$T/bin" "$T/cache"
+	printf 'mmdb-city-test\n' | gzip -9 -n -c > "$T/good"
+	echo evil > "$T/evil"
+	cat > "$T/bin/curl" <<STUB
+#!/bin/sh
+echo hit >> "$T/curl-calls"
+while [ \$# -gt 0 ]; do [ "\$1" = -o ] && out="\$2"; shift; done
+cp "$T/\$(cat "$T/serve")" "\$out"
+STUB
+	chmod +x "$T/bin/curl"
+	(
+		export PATH="$T/bin:$PATH" LUNA_CACHE_DIR="$T/cache"
+		export DBIP_VERSION=test-2026-12
+		export DBIP_SHA256="$(sha256sum "$T/good" | cut -d' ' -f1)"
+		# shellcheck source=lib/dbip-bake.sh
+		. "$DBIP_BAKE"
+		cached="$T/cache/dbip-city-lite-${DBIP_VERSION}.mmdb.gz"
+
+		echo evil > "$T/serve"
+		if luna_dbip_bake_city "$T/out" 2>/dev/null; then
+			echo "FAIL: DB-IP download with a wrong SHA-256 must fail" >&2; exit 1
+		fi
+		{ [ ! -e "$T/out" ] && [ ! -e "$cached" ]; } || { echo "FAIL: a mismatching DB-IP download must not be kept or cached" >&2; exit 1; }
+
+		echo good > "$T/serve"
+		luna_dbip_bake_city "$T/out" 2>/dev/null || { echo "FAIL: matching DB-IP download must succeed" >&2; exit 1; }
+		[ -s "$cached" ] || { echo "FAIL: verified DB-IP download must be cached" >&2; exit 1; }
+		printf 'mmdb-city-test\n' > "$T/want"
+		cmp -s "$T/out" "$T/want" || { echo "FAIL: DB-IP archive must decompress to the mmdb file" >&2; exit 1; }
+
+		: > "$T/curl-calls"
+		luna_dbip_bake_city "$T/out2" 2>/dev/null || { echo "FAIL: good DB-IP cache hit must succeed" >&2; exit 1; }
+		[ ! -s "$T/curl-calls" ] || { echo "FAIL: a good DB-IP cache hit must not download" >&2; exit 1; }
+
+		cp "$T/evil" "$cached"
+		luna_dbip_bake_city "$T/out3" 2>/dev/null || { echo "FAIL: a bad DB-IP cache entry must fall back to a download" >&2; exit 1; }
+		cmp -s "$T/out3" "$T/want" || { echo "FAIL: output after a bad DB-IP cache must be the verified mmdb" >&2; exit 1; }
+		cmp -s "$cached" "$T/good" || { echo "FAIL: a bad DB-IP cache entry must be replaced" >&2; exit 1; }
+	)
 )
 
 # DNS on a read-only root: udhcpc writes /run/resolv.conf (tmpfs), /etc/resolv.conf

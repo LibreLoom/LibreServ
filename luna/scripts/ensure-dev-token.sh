@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mint (or reuse) a Luna access token for companion rapid-dev.
+# Mint (or reuse) a Luna device code for companion rapid-dev.
 # Writes into $LUNA_DEV_TOKEN_DIR:
 #   url, token, username
 #
@@ -52,10 +52,15 @@ fi
 # Reuse a still-valid cached token when possible.
 if [ -f "$DEV_DIR/token" ] && [ -f "$DEV_DIR/url" ] && [ "$(cat "$DEV_DIR/url")" = "$URL" ]; then
   TOK="$(tr -d '\n' <"$DEV_DIR/token")"
-  ME="$(curl -fsS -H "Authorization: Bearer $TOK" "$URL/api/v1/auth/me" || true)"
+  ME="$(curl -fsS -D "$HDR" -H "Authorization: Bearer $TOK" "$URL/api/v1/auth/me" || true)"
   if echo "$ME" | grep -q '"username"'; then
+    ROTATED="$(tr -d '\r\n' <"$HDR" | awk 'tolower($1)=="x-luna-token-rotation:" {print $2}' | tail -1)"
+    if [ -n "$ROTATED" ]; then
+      printf '%s\n' "$ROTATED" >"$DEV_DIR/token"
+      chmod 600 "$DEV_DIR/token"
+    fi
     echo "$ME" | python3 -c 'import sys,json; u=json.load(sys.stdin); print(u.get("username",""))' >"$DEV_DIR/username"
-    echo "==> Reusing cached access token for $(cat "$DEV_DIR/username")"
+    echo "==> Reusing cached device code for $(cat "$DEV_DIR/username")"
     echo "$URL" >"$DEV_DIR/url"
     exit 0
   fi
@@ -68,7 +73,7 @@ try_login() {
     -d "{\"username\":\"$USER\",\"password\":\"$PASS\"}" >/dev/null
 }
 
-echo "==> Signing in as $USER to mint an access token"
+echo "==> Signing in as $USER to mint a device code"
 if ! try_login; then
   # A fresh dev daemon has no users yet — on LAN/loopback the first
   # registration is open, so create the account and retry once.
@@ -97,7 +102,7 @@ TOK_JSON="$(curl -fsS -c "$COOKIE_JAR" -b "$COOKIE_JAR" \
   -X POST "$URL/api/v1/device-tokens" \
   -H 'Content-Type: application/json' \
   -H "X-CSRF-Token: $CSRF" \
-  -d "{\"name\":\"$TOKEN_NAME\"}")"
+  -d "{\"name\":\"$TOKEN_NAME\",\"enroll\":true}")"
 
 TOKEN="$(printf '%s' "$TOK_JSON" | python3 -c 'import sys,json; print(json.load(sys.stdin)["token"])')"
 printf '%s\n' "$URL" >"$DEV_DIR/url"
@@ -105,6 +110,6 @@ printf '%s\n' "$TOKEN" >"$DEV_DIR/token"
 printf '%s\n' "$USER" >"$DEV_DIR/username"
 chmod 600 "$DEV_DIR/token"
 
-echo "==> Wrote access token to $DEV_DIR/token"
+echo "==> Wrote device code to $DEV_DIR/token"
 echo "    User: $USER"
 echo "    URL:  $URL"

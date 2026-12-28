@@ -1062,7 +1062,7 @@ mod tests {
             .auth
             .register("Max", "Max", "hunter22hunter1", "admin")
             .unwrap();
-        let token = state.auth.issue(&admin).unwrap();
+        let token = state.auth.issue_device_token(&admin).unwrap();
         (state, token)
     }
 
@@ -1190,8 +1190,8 @@ mod tests {
             )
             .unwrap();
         }
-        let admin_token = state.auth.issue(&admin).unwrap();
-        let member_token = state.auth.issue(&member).unwrap();
+        let admin_token = state.auth.issue_device_token(&admin).unwrap();
+        let member_token = state.auth.issue_device_token(&member).unwrap();
         (dir, state, admin_token, member_token, member.id)
     }
 
@@ -1371,8 +1371,8 @@ mod tests {
             .register("Jamie", "Jamie", "hunter22hunter1", "user")
             .unwrap();
         let (admin, member) = (
-            state.auth.issue(&admin).unwrap(),
-            state.auth.issue(&member).unwrap(),
+            state.auth.issue_device_token(&admin).unwrap(),
+            state.auth.issue_device_token(&member).unwrap(),
         );
         let router = axum::Router::new()
             .merge(super::router())

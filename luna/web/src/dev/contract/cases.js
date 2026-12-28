@@ -156,7 +156,7 @@ export const CASES = {
   "GET /api/v1/private/orphans": plain("/api/v1/private/orphans"),
   "GET /api/v1/private/ownerless": plain("/api/v1/private/ownerless"),
 
-  // Access tokens
+  // Devices
   "GET /api/v1/device-tokens": plain("/api/v1/device-tokens"),
   "GET /api/v1/device-tokens/:id/usage": { url: (w) => { const t = (w.tokens || []).find((x) => x?.id); return t ? `/api/v1/device-tokens/${q(t.id)}/usage` : null; } },
 

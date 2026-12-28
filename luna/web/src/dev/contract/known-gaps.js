@@ -39,6 +39,22 @@ const MAILBAK_ROUTES = [
 
 /** @type {{ key: string, path: string, reason: string }[]} */
 export const KNOWN_GAPS = [
+  // Devices moved from access tokens to bearer-token codes with rotation,
+  // reconnect state, and coarse activity. The fixture is rewritten by a full
+  // ./ci run -p luna.
+  { key: "GET /api/v1/device-tokens", path: "$.expires_at", reason: "Access tokens became devices; expires_at is gone." },
+  { key: "GET /api/v1/device-tokens", path: "$.revoked", reason: "Access tokens became devices; revoked rows surface through needs_reconnect." },
+  { key: "GET /api/v1/device-tokens", path: "$.files", reason: "Devices report their files scope." },
+  { key: "GET /api/v1/device-tokens", path: "$.manage_other_apps", reason: "Devices report their manage-other-apps scope." },
+  { key: "GET /api/v1/device-tokens", path: "$.connecting", reason: "Devices report a pending enrollment." },
+  { key: "GET /api/v1/device-tokens", path: "$.needs_reconnect", reason: "Devices report a broken chain that needs sign-in." },
+  { key: "GET /api/v1/device-tokens", path: "$.last_location", reason: "Devices report the last coarse location." },
+  { key: "GET /api/v1/device-tokens/{}/usage", path: "$.action", reason: "Usage is coarse activity now, without action." },
+  { key: "GET /api/v1/device-tokens/{}/usage", path: "$.detail", reason: "Usage is coarse activity now, without detail." },
+  { key: "GET /api/v1/device-tokens/{}/usage", path: "$.client", reason: "Usage is coarse activity now, without client." },
+  { key: "GET /api/v1/device-tokens/{}/usage", path: "$.origin", reason: "Usage is coarse activity now, without origin." },
+  { key: "GET /api/v1/device-tokens/{}/usage", path: "$.category", reason: "Coarse activity reports a category." },
+  { key: "GET /api/v1/device-tokens/{}/usage", path: "$.location", reason: "Coarse activity reports a location." },
   {
     key: "GET /api/v1/connect/status",
     path: "$.connect_error",

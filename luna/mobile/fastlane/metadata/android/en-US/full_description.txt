@@ -4,9 +4,10 @@ automatically, in the background.
 
 How it works:
 
-1. On your Luna, open Settings -> Security and create an access token.
-2. In this app, paste the token. Or tap "Show as QR code" on your Luna and
-   scan the code here. The app does not ask for your password.
+1. On your Luna, open Settings -> Devices and tap "Show a code to scan with
+   the Luna app".
+2. In this app, scan the code and confirm. You can also type the address and
+   code under Advanced. The app does not ask for your password.
 3. Your photos and videos upload to your Luna automatically. Contacts become
    one file in a private folder. If an upload stops, the next one skips the
    parts it already finished.

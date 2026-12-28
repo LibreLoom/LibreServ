@@ -62,8 +62,8 @@ class ContactsRestoreWorker(context: Context, params: WorkerParameters) : Corout
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: LunaApi.ApiException) {
-            if (e.unauthorized) BackupPrefs.clearSession(applicationContext)
             val message = LunaApi.describeError(e)
+            if (e.unauthorized) BackupPrefs.signOutForReconnect(applicationContext)
             ContactsRestoreProgress.fail(message)
             cancelNotification()
             showFailed(message)

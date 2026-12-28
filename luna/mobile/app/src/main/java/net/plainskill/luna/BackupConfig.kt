@@ -145,7 +145,7 @@ object BackupConfig {
         if (url.isNullOrBlank() || token.isNullOrBlank()) {
             return Result(
                 false,
-                "You are not signed in. Tap Sign out, then sign in with an access token from Luna -> Settings -> Security.",
+                "This app needs to sign in again. Tap Sign out, then sign in with a code from Luna -> Settings -> Devices.",
             )
         }
         if (target == null) {

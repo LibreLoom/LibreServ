@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import PropTypes from "prop-types";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Download, KeyRound, Laptop, Smartphone, X } from "lucide-react";
+import { Download, Laptop, Plus, Smartphone, X } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import PathTrail from "@libreloom/ui/components/common/PathTrail.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -24,26 +24,25 @@ function readDismissed() {
 }
 
 /**
- * Tells people the Luna apps exist and sends them to Settings -> Security. It shows on the
- * dashboard after setup, because an app signs in with an access token that only exists once
- * the account does. It goes away for good when it is dismissed or when the person already has
- * an access token (they found the apps themselves).
+ * Tells people the Luna apps exist and sends them to Settings -> Devices. It
+ * shows on the dashboard after setup, because an app is added from the signed-in
+ * browser. It goes away for good when dismissed or when a device is already added.
  */
 export default function DevicesCard() {
   const [dismissed, setDismissed] = useState(readDismissed);
   // Unfold only after the card has had a frame at zero height, so the sections
   // below it ease down instead of jumping.
   const [arrived, setArrived] = useState(false);
-  const tokens = useQuery({
+  const devices = useQuery({
     queryKey: ["device-tokens"],
     queryFn: () => getJson("/api/v1/device-tokens"),
     enabled: !dismissed,
   });
 
-  const list = Array.isArray(tokens.data) ? tokens.data : tokens.data?.tokens;
-  const hasToken = Array.isArray(list) && list.some((token) => !token.revoked);
-  // Wait for the answer so the card never flashes at someone who already has a token.
-  const show = !dismissed && !tokens.isLoading && !tokens.isError && !hasToken;
+  const list = Array.isArray(devices.data) ? devices.data : [];
+  const hasDevice = list.length > 0;
+  // Wait for the answer so the card never flashes at someone who already added a device.
+  const show = !dismissed && !devices.isLoading && !devices.isError && !hasDevice;
   const { present } = usePresence(show, { exit: M3_TIME.resize });
   const open = show && arrived;
   const { outerRef, innerRef } = useSpringExpand(open);
@@ -80,7 +79,7 @@ export default function DevicesCard() {
       <Card icon={Smartphone} title="Luna apps">
         <div className="space-y-4">
           <p className="text-primary text-sm">
-            Back up your phone and computer to Luna. Each app signs in with an access token you create here or in <PathTrail steps={["Settings", "Security"]} />.
+            Back up your phone and computer to Luna. Add a device in <PathTrail steps={["Settings", "Devices"]} />.
           </p>
           <div className="grid gap-3 sm:grid-cols-2">
             <AppRow
@@ -100,7 +99,10 @@ export default function DevicesCard() {
           </div>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="primary" asChild>
-              <Link to="/settings#security" state={{ openCreateToken: true }}><KeyRound size={ICON_SIZE.sm} aria-hidden="true" /> Create an access token</Link>
+              <Link to="/settings#devices" state={{ openAddDevice: true }}>
+                <Plus size={ICON_SIZE.sm} aria-hidden="true" />
+                Add a device
+              </Link>
             </Button>
             <Button size="sm" variant="outline" onClick={dismiss}>
               <X size={ICON_SIZE.sm} aria-hidden="true" />

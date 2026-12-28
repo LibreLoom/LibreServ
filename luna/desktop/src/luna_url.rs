@@ -5,7 +5,7 @@
 //! 2. Repair common scheme typos (`HTTP://`, `http:/`, `https//`, `http:host`, …).
 //! 3. If no scheme: use `http` for localhost / loopback / private LAN / `.local` (and
 //!    `.lan` / `.home`); use `https` for public hosts. An explicit `http://` on
-//!    a public host is upgraded to `https` — the access token never goes out
+//!    a public host is upgraded to `https` so the token never goes out
 //!    in the clear.
 //! 4. Lowercase the host; keep an explicit port when present.
 //! 5. Drop path, query, and fragment — companions talk to the Luna origin only.
@@ -34,8 +34,8 @@ pub fn normalize_luna_base_url(raw: &str) -> Result<String, String> {
     }
 
     let scheme = match scheme {
-        // Explicit http:// on a public host would send the access token in
-        // the clear — upgrade it to https. Loopback/LAN keep http by design.
+        // Explicit http:// on a public host would send the token in the
+        // clear, so upgrade it to https. Loopback/LAN keep http by design.
         Some("http") if !allows_cleartext(host.trim_matches(|c| c == '[' || c == ']')) => "https",
         Some(s) => s,
         None => default_scheme_for_host(&host),

@@ -88,6 +88,15 @@ pub fn save(session: &SessionData) -> anyhow::Result<()> {
     write_file(&file_session)
 }
 
+/// Replace the stored token after rotation, keeping the same sign-in.
+pub fn save_token(base_url: &str, username: &str, token: &str) -> anyhow::Result<()> {
+    save(&SessionData {
+        base_url: base_url.to_string(),
+        username: username.to_string(),
+        token: token.to_string(),
+    })
+}
+
 pub fn clear() {
     if let Ok(bytes) = fs::read(session_path())
         && let Ok(session) = serde_json::from_slice::<SessionData>(&bytes)
@@ -155,6 +164,8 @@ mod tests {
         };
         save(&s).unwrap();
         assert_eq!(load().unwrap(), s);
+        save_token("http://luna.local", "max", "rotated-tok").unwrap();
+        assert_eq!(load().unwrap().token, "rotated-tok");
         clear();
         assert!(load().is_none());
         unsafe { std::env::remove_var("LUNA_DESKTOP_DATA") };

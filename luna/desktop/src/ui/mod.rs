@@ -1,5 +1,4 @@
 mod adaptive;
-mod auth_failed;
 mod backup_page;
 mod folder_browser;
 mod form_dialog;
@@ -15,13 +14,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use adw::prelude::*;
+use gtk::gio;
 use gtk::glib;
 
 use luna_desktop::AppState;
 use luna_desktop::instance::{self, InstanceEvent};
 use luna_desktop::tray::{TrayCmd, TrayHandle, spawn_tray};
 
-use auth_failed::AuthFailedView;
 use login::LoginView;
 use window::ShellView;
 
@@ -140,19 +139,22 @@ pub fn run() -> glib::ExitCode {
 
     let mut args: Vec<String> = std::env::args().collect();
     let background = args.iter().any(|a| a == "--background" || a == "-b");
-    args.retain(|a| a != "--background" && a != "-b");
+    let launch_uri = args.iter().find(|a| a.starts_with("luna://")).cloned();
+    args.retain(|a| a != "--background" && a != "-b" && !a.starts_with("luna://"));
 
     // Single instance: if Luna is already running (even with its window hidden
-    // or via start-on-boot), ask it to show its window and exit — two copies
-    // would race over the same backups, syncs, and ledgers.
+    // or via start-on-boot), ask it to show its window (or hand over the
+    // pairing URI) and exit — two copies would race over the same backups,
+    // syncs, and ledgers.
     let (instance_tx, instance_rx) = std::sync::mpsc::channel::<InstanceEvent>();
-    let instance = match instance::claim(instance_tx) {
+    let instance = match instance::claim(instance_tx, launch_uri.as_deref()) {
         Ok(i) => i,
         Err(()) => return glib::ExitCode::SUCCESS,
     };
 
     let app = adw::Application::builder()
         .application_id("org.libreloom.LunaDesktop")
+        .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
 
     let state = Arc::new(AppState::default());
@@ -165,13 +167,51 @@ pub fn run() -> glib::ExitCode {
     let boot = Rc::new(Boot::default());
     let notices: Rc<RefCell<Option<Rc<notices::Notices>>>> = Rc::new(RefCell::new(None));
 
+    // A `luna://pair` code can arrive from the first launch (argv), another
+    // process (single-instance socket), or GApplication open.
+    let pending_pair: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(launch_uri));
+    let pair_sink: Rc<RefCell<Option<Rc<dyn Fn(String)>>>> = Rc::new(RefCell::new(None));
+    let deliver_pair: Rc<dyn Fn(String)> = {
+        let pending_pair = pending_pair.clone();
+        let pair_sink = pair_sink.clone();
+        Rc::new(move |uri| {
+            if let Some(sink) = pair_sink.borrow().as_ref() {
+                sink(uri);
+            } else {
+                *pending_pair.borrow_mut() = Some(uri);
+            }
+        })
+    };
+
     app.connect_startup(|_| load_app_css());
+
+    app.connect_open({
+        let window_slot = window_slot.clone();
+        let deliver_pair = deliver_pair.clone();
+        move |app, files, _| {
+            let pair = files
+                .iter()
+                .map(|f| f.uri())
+                .find(|uri| uri.starts_with("luna://"));
+            if let Some(win) = window_slot.borrow().as_ref() {
+                win.set_visible(true);
+                win.present();
+            } else {
+                app.activate();
+            }
+            if let Some(uri) = pair {
+                deliver_pair(uri.to_string());
+            }
+        }
+    });
 
     app.connect_activate({
         let state = state.clone();
         let window_slot = window_slot.clone();
         let keep_alive = keep_alive.clone();
         let instance_slot = instance_slot.clone();
+        let pending_pair = pending_pair.clone();
+        let pair_sink = pair_sink.clone();
         move |app| {
             if let Some(win) = window_slot.borrow().as_ref() {
                 win.set_visible(true);
@@ -226,7 +266,14 @@ pub fn run() -> glib::ExitCode {
             let Some(notices) = notices.borrow().clone() else {
                 return;
             };
-            let win = build_ui(app, state.clone(), &boot, &notices);
+            let win = build_ui(
+                app,
+                state.clone(),
+                &boot,
+                &notices,
+                pending_pair.clone(),
+                pair_sink.clone(),
+            );
             *window_slot.borrow_mut() = Some(win.clone());
 
             // Closing the window keeps backup/sync running. With a tray the
@@ -260,10 +307,12 @@ pub fn run() -> glib::ExitCode {
         }
     });
 
-    // A relaunch of luna-desktop asks the running copy to show its window.
+    // A relaunch of luna-desktop asks the running copy to show its window or
+    // hand over a pairing URI.
     {
         let window_slot = window_slot.clone();
         let app = app.clone();
+        let deliver_pair = deliver_pair.clone();
         glib::timeout_add_local(std::time::Duration::from_millis(150), move || {
             while let Ok(ev) = instance_rx.try_recv() {
                 match ev {
@@ -274,6 +323,15 @@ pub fn run() -> glib::ExitCode {
                         } else {
                             app.activate();
                         }
+                    }
+                    InstanceEvent::Pair(uri) => {
+                        if let Some(w) = window_slot.borrow().as_ref() {
+                            w.set_visible(true);
+                            w.present();
+                        } else {
+                            app.activate();
+                        }
+                        deliver_pair(uri);
                     }
                 }
             }
@@ -289,6 +347,8 @@ fn build_ui(
     state: Arc<AppState>,
     boot: &Rc<Boot>,
     notices: &Rc<notices::Notices>,
+    pending_pair: Rc<RefCell<Option<String>>>,
+    pair_sink: Rc<RefCell<Option<Rc<dyn Fn(String)>>>>,
 ) -> adw::ApplicationWindow {
     let window = adw::ApplicationWindow::builder()
         .application(app)
@@ -310,18 +370,24 @@ fn build_ui(
     window.set_content(Some(&column));
     let stack_rc = Rc::new(stack);
 
+    let login_slot: Rc<RefCell<Option<Rc<LoginView>>>> = Rc::new(RefCell::new(None));
     let show_shell = {
         let stack = stack_rc.clone();
         let toast = toast_rc.clone();
         let win = window.clone();
         let state = state.clone();
+        let login_slot = login_slot.clone();
         Rc::new(move |info: luna_desktop::SessionInfo| {
             if let Some(child) = stack.child_by_name("shell") {
                 stack.remove(&child);
             }
             let shell = ShellView::new(state.clone(), info.clone(), toast.clone(), {
                 let stack = stack.clone();
+                let login_slot = login_slot.clone();
                 Rc::new(move || {
+                    if let Some(login) = login_slot.borrow().as_ref() {
+                        login.reset();
+                    }
                     stack.set_visible_child_name("login");
                 })
             });
@@ -336,24 +402,55 @@ fn build_ui(
         toast_rc.clone(),
         show_shell.clone(),
     ));
+    *login_slot.borrow_mut() = Some(login.clone());
     stack_rc.add_named(login.root(), Some("login"));
 
-    let reconfigure_url: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-
-    let show_login_for_reconfigure = {
+    // Deliver a pairing handoff to the receiver screen, signing out any old
+    // session first so its jobs stop before the new token is tried. While the
+    // saved-session check is still running, hold the URI until it lands.
+    {
+        let state = state.clone();
         let stack = stack_rc.clone();
         let login = login.clone();
-        let reconfigure_url = reconfigure_url.clone();
-        Rc::new(move || {
-            if let Some(url) = reconfigure_url.borrow_mut().take() {
-                login.prepare_reconfigure(&url);
+        let win = window.clone();
+        let pending_pair = pending_pair.clone();
+        let sink: Rc<dyn Fn(String)> = Rc::new(move |uri: String| {
+            if stack.visible_child_name().as_deref() == Some("boot") {
+                *pending_pair.borrow_mut() = Some(uri);
+                return;
             }
+            let signed_in = state.session.lock().map(|s| s.is_some()).unwrap_or(false);
+            if signed_in {
+                let _ = luna_desktop::logout(&state);
+            } else {
+                luna_desktop::rotate::clear();
+            }
+            win.set_visible(true);
+            win.present();
             stack.set_visible_child_name("login");
-        })
-    };
+            login.offer_pair(&uri);
+        });
+        *pair_sink.borrow_mut() = Some(sink);
+    }
 
-    let auth_failed = AuthFailedView::new(show_login_for_reconfigure.clone());
-    stack_rc.add_named(auth_failed.root(), Some("auth_failed"));
+    // A background request refused with a 401 moves the whole app to the
+    // signed-out screen with the exact Reconnect message.
+    {
+        let state = state.clone();
+        let stack = stack_rc.clone();
+        let login = login.clone();
+        let win = window.clone();
+        glib::timeout_add_seconds_local(1, move || {
+            if let Some(base_url) = luna_desktop::rotate::take_reauth_signal() {
+                let _ = luna_desktop::logout(&state);
+                login.show_reconnect(&base_url);
+                stack.set_visible_child_name("login");
+                win.set_visible(true);
+                win.present();
+            }
+            glib::ControlFlow::Continue
+        });
+    }
 
     let boot_label = gtk::Label::new(Some("Checking your sign-in…"));
     boot_label.add_css_class("title-2");
@@ -367,27 +464,37 @@ fn build_ui(
     let show_outcome = {
         let stack = stack_rc.clone();
         let toast = toast_rc.clone();
+        let login = login.clone();
+        let pending_pair = pending_pair.clone();
+        let pair_sink = pair_sink.clone();
         move |outcome: luna_desktop::RestoreOutcome| {
             // An injected dev token (auto sign-in) may already have shown the
             // shell before this restore lands — never yank it back to login.
             // Check the screen, not the session: a successful restore fills
             // the session itself, and checking that kept a signed-in app on
             // "Checking your sign-in…" with its syncs and backups never started.
-            if stack.visible_child_name().as_deref() != Some("boot") {
-                return;
+            if stack.visible_child_name().as_deref() == Some("boot") {
+                match outcome {
+                    luna_desktop::RestoreOutcome::Restored(info) => show_shell(info),
+                    luna_desktop::RestoreOutcome::NoSession => {
+                        login.reset();
+                        stack.set_visible_child_name("login");
+                    }
+                    luna_desktop::RestoreOutcome::AuthFailed { base_url } => {
+                        login.show_reconnect(&base_url);
+                        stack.set_visible_child_name("login");
+                    }
+                    luna_desktop::RestoreOutcome::Failed(e) => {
+                        toast_error(&toast, e);
+                        stack.set_visible_child_name("login");
+                    }
+                }
             }
-            match outcome {
-                luna_desktop::RestoreOutcome::Restored(info) => show_shell(info),
-                luna_desktop::RestoreOutcome::NoSession => {
-                    stack.set_visible_child_name("login");
-                }
-                luna_desktop::RestoreOutcome::AuthFailed { base_url } => {
-                    *reconfigure_url.borrow_mut() = Some(base_url);
-                    stack.set_visible_child_name("auth_failed");
-                }
-                luna_desktop::RestoreOutcome::Failed(e) => {
-                    toast_error(&toast, e);
-                    stack.set_visible_child_name("login");
+            let pending = pending_pair.borrow_mut().take();
+            if let Some(uri) = pending {
+                let sink = pair_sink.borrow().as_ref().cloned();
+                if let Some(sink) = sink {
+                    sink(uri);
                 }
             }
         }

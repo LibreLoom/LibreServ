@@ -338,7 +338,7 @@ mod tests {
         let user = auth
             .register("Max", "Max", "hunter22hunter1", "user")
             .unwrap();
-        let token = auth.issue(&user).unwrap();
+        let token = auth.issue_device_token(&user).unwrap();
         let router = axum::Router::new()
             .merge(super::router())
             .layer(axum::middleware::from_fn_with_state(
@@ -460,7 +460,7 @@ mod tests {
             .auth
             .register("Mia", "Mia", "hunter22hunter1", "user")
             .unwrap();
-        let member_token = state.auth.issue(&member).unwrap();
+        let member_token = state.auth.issue_device_token(&member).unwrap();
         let response = router
             .clone()
             .oneshot(req(
@@ -667,7 +667,7 @@ mod tests {
             .register("Mia", "Mia", "hunter22hunter1", "user")
             .unwrap();
         assert_eq!(member.role, "user");
-        let member_token = state.auth.issue(&member).unwrap();
+        let member_token = state.auth.issue_device_token(&member).unwrap();
 
         let response = router
             .clone()

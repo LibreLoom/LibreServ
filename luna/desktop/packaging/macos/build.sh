@@ -102,6 +102,14 @@ cat >"$APP/Contents/Info.plist" <<PLIST
 	<key>NSSupportsAutomaticGraphicsSwitching</key><true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Luna Desktop connects to your Luna on your local network to back up and sync files.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key><string>${BUNDLE_ID}</string>
+			<key>CFBundleURLSchemes</key>
+			<array><string>luna</string></array>
+		</dict>
+	</array>
 </dict>
 </plist>
 PLIST

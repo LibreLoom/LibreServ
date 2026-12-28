@@ -1,17 +1,19 @@
 <resources>
     <string name="app_name">Luna</string>
     <string name="login_subtitle">Sign in to back up your phone to your Luna.</string>
-    <string name="login_qr_title">Scan a QR code</string>
-    <string name="login_qr_body">On your Luna, open Settings -> Security and tap Show as QR code. Point this phone\'s camera at the code.</string>
-    <string name="login_or">or</string>
-    <string name="login_manual_title">Type an access token</string>
-    <string name="login_manual_body">Create an access token in Luna -> Settings -> Security. Type your Luna address and the token below.</string>
+    <string name="login_title">Sign in to Luna</string>
+    <string name="login_body">On your Luna, open Settings -> Devices and tap Show a code to scan with the Luna app. Then scan it here.</string>
+    <string name="login_reuse">This app needs to sign in again.</string>
+    <string name="connecting">Connecting...</string>
+    <string name="advanced">Advanced</string>
+    <string name="code_label">Code</string>
+    <string name="code_hint">Code</string>
+    <string name="code_empty">Type the code from Luna -> Settings -> Devices.</string>
     <string name="luna_address_label">Luna address</string>
     <string name="luna_address_hint">kitchen.luna.servers.libreloom.org</string>
-    <string name="access_token_label">Access token</string>
-    <string name="access_token_hint">Access token</string>
     <string name="scan_qr">Scan QR code</string>
-    <string name="sign_in">Sign in</string>
+    <string name="reconnect">Reconnect</string>
+    <string name="log_in">Log in</string>
     <string name="sign_out">Sign out</string>
 
     <!-- Navigation -->
@@ -247,7 +249,7 @@
     <string name="open_folder_mark">›</string>
     <string name="tap_a_folder">Tap a folder to open it, or tap Use this folder to choose the folder you are in.</string>
     <string name="folder_empty">No folders here. You can still use this folder, or create a new one.</string>
-    <string name="sign_in_again">You are not signed in. Tap Sign out, then sign in with an access token from Luna -> Settings -> Security.</string>
+    <string name="sign_in_again">This app needs to sign in again. Tap Sign out, then sign in with a code from Luna -> Settings -> Devices.</string>
 
     <!-- Location prompt for people who set up before it existed -->
     <string name="location_prompt_title">Keep photo locations</string>

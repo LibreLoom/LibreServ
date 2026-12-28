@@ -8,15 +8,36 @@ import java.net.Socket
 import java.net.URL
 
 /**
- * Minimal Luna HTTP client for backups and restores. Sign-in is a pasted (or
- * scanned) access token, same as Luna Desktop. Uploads use the chunked
- * protocol: create -> PUT ranges -> complete.
+ * Minimal Luna HTTP client for backups and restores. Sign-in uses a code from
+ * Luna -> Settings -> Devices, which rotates on first use and periodically
+ * afterwards. Uploads use the chunked protocol: create -> PUT ranges -> complete.
  */
 object LunaApi {
     // Luna accepts at least 8 MiB per chunk (lunad's MIN_UPLOAD_CHUNK_BYTES, same as the
     // web app); bigger chunks mean fewer round trips per photo.
     const val CHUNK_SIZE = 8 * 1024 * 1024
+    private const val REUSE_MESSAGE = "This app needs to sign in again."
+    private const val ROTATE_RESPONSE_HEADER = "X-Luna-Token-Rotation"
+    private const val ROTATE_REQUEST_HEADER = "X-Luna-Rotate-Token"
     private val deadlineMs = ThreadLocal<Long?>()
+
+    /**
+     * Called with every fresh credential Luna returns in
+     * `X-Luna-Token-Rotation`. The application installs this so all call sites
+     * persist rotation without passing a Context through every API method.
+     */
+    @Volatile
+    var onTokenRotated: ((String) -> Unit)? = null
+
+    /** Called when Luna rejects a rotated credential so the app asks to sign in again. */
+    @Volatile
+    var onReconnectNeeded: (() -> Unit)? = null
+
+    // Serialize requests so two calls cannot reuse the token the other just
+    // rotated away. Calls made with an already-replaced token are mapped to
+    // the newest one before they leave the phone.
+    private val requestLock = Any()
+    private val rotations = HashMap<String, MutableMap<String, String>>()
 
     fun <T> withDeadline(ms: Long, block: () -> T): T {
         val previous = deadlineMs.get()
@@ -42,6 +63,8 @@ object LunaApi {
         message: String,
         /** Luna's machine-readable reason (`"bad_name"`, `"drive_locked"`), when it sent one. */
         val reason: String? = null,
+        /** Luna refused a rotated token; the app must sign in again. */
+        val reuseDetected: Boolean = false,
     ) : Exception(message) {
         val unauthorized get() = code == 401
 
@@ -53,6 +76,9 @@ object LunaApi {
 
     /** [displayName] is what the app shows; the username when the person has no display name. */
     data class UserInfo(val id: String, val username: String, val displayName: String)
+
+    /** The signed-in person and the credential to keep after redeeming a code. */
+    data class AuthResult(val user: UserInfo, val token: String)
     /**
      * [unavailable] says in a few words why Luna can't use this drive for files
      * right now (null when it can). An older Luna sends no flags, and a missing
@@ -110,20 +136,64 @@ object LunaApi {
     fun authMe(baseUrl: String, token: String): UserInfo {
         val result = exchange(baseUrl, "/api/v1/auth/me", "GET", token, null, null)
         if (result.code == 401) {
-            throw ApiException(401, badTokenMessage())
+            throw unauthorized(result)
         }
         if (result.code !in 200..299) {
             throw ApiException(
                 result.code,
-                "Luna couldn't check that access token. Check the Luna address, then try again.",
+                "Luna couldn't confirm your sign-in. Check the Luna address, then try again.",
             )
         }
         return parseUser(String(result.body, Charsets.UTF_8))
     }
 
+    /**
+     * Redeem a sign-in code through `GET /api/v1/auth/me`. An enrollment code
+     * answers with the first ordinary credential in `X-Luna-Token-Rotation`;
+     * a static token has no rotation header and stays as entered.
+     */
+    fun redeemCode(baseUrl: String, code: String): AuthResult {
+        val result = exchange(baseUrl, "/api/v1/auth/me", "GET", code, null, null, persistRotation = false)
+        if (result.code == 401) {
+            throw ApiException(401, badCodeMessage())
+        }
+        if (result.code !in 200..299) {
+            throw ApiException(
+                result.code,
+                "Luna couldn't confirm your sign-in. Check the Luna address, then try again.",
+            )
+        }
+        val user = parseUser(String(result.body, Charsets.UTF_8))
+        val rotated = result.rotatedToken?.trim().orEmpty()
+        return AuthResult(user, rotated.ifEmpty { code })
+    }
+
+    /**
+     * Ask Luna to rotate the current credential. Sends `X-Luna-Rotate-Token: 1`;
+     * Luna enforces its own minimum one-hour spacing and returns the new token
+     * in `X-Luna-Token-Rotation` when it rotated.
+     */
+    fun rotateToken(baseUrl: String, token: String): String? {
+        val result = exchange(
+            baseUrl,
+            "/api/v1/auth/me",
+            "GET",
+            token,
+            null,
+            mapOf(ROTATE_REQUEST_HEADER to "1"),
+        )
+        if (result.code == 401) {
+            throw unauthorized(result, badCodeMessage())
+        }
+        if (result.code !in 200..299) {
+            throw failureFor(result)
+        }
+        return result.rotatedToken?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     fun listDrives(baseUrl: String, token: String): List<Drive> {
         val result = exchange(baseUrl, "/api/v1/drives", "GET", token, null, null)
-        if (result.code == 401) throw ApiException(401, badTokenMessage())
+        if (result.code == 401) throw unauthorized(result)
         if (result.code !in 200..299) {
             throw ApiException(
                 result.code,
@@ -200,7 +270,7 @@ object LunaApi {
         val encPath = java.net.URLEncoder.encode(path, Charsets.UTF_8.name()).replace("+", "%20")
         val encId = java.net.URLEncoder.encode(driveId, Charsets.UTF_8.name()).replace("+", "%20")
         val result = exchange(baseUrl, "/api/v1/drives/$encId/files?path=$encPath", "GET", token, null, null)
-        if (result.code == 401) throw ApiException(401, badTokenMessage())
+        if (result.code == 401) throw unauthorized(result)
         if (result.code == 403) {
             throw ApiException(
                 403,
@@ -249,7 +319,7 @@ object LunaApi {
             null,
             null,
         )
-        if (result.code == 401) throw ApiException(401, badTokenMessage())
+        if (result.code == 401) throw unauthorized(result)
         if (result.code == 404) {
             throw ApiException(
                 404,
@@ -307,7 +377,7 @@ object LunaApi {
             null,
             null,
         )
-        if (result.code == 401) throw ApiException(401, badTokenMessage())
+        if (result.code == 401) throw unauthorized(result)
         if (result.code == 404) {
             throw ApiException(404, "Luna can't find that file anymore.", "not_found")
         }
@@ -327,43 +397,54 @@ object LunaApi {
      * Downloads a file straight to [dest], a buffer at a time, so a large
      * address book never sits in memory. Returns the byte count.
      */
-    fun downloadContent(baseUrl: String, token: String, driveId: String, path: String, dest: java.io.File): Long {
-        val encPath = java.net.URLEncoder.encode(path, Charsets.UTF_8.name()).replace("+", "%20")
-        val encId = java.net.URLEncoder.encode(driveId, Charsets.UTF_8.name()).replace("+", "%20")
-        val url = URL(baseUrl.trimEnd('/') + "/api/v1/drives/$encId/files/content?path=$encPath")
-        val headers = linkedMapOf(
-            "Accept" to "application/octet-stream",
-            "Authorization" to "Bearer $token",
-        )
-        dest.parentFile?.mkdirs()
-        try {
-            if (url.protocol == "http" && PrivateLan.allowsCleartext(url.host)) {
-                return downloadSocket(url, headers, dest)
-            }
-            val conn = url.openConnection() as HttpURLConnection
+    fun downloadContent(baseUrl: String, token: String, driveId: String, path: String, dest: java.io.File): Long =
+        synchronized(requestLock) {
+            val encPath = java.net.URLEncoder.encode(path, Charsets.UTF_8.name()).replace("+", "%20")
+            val encId = java.net.URLEncoder.encode(driveId, Charsets.UTF_8.name()).replace("+", "%20")
+            val url = URL(baseUrl.trimEnd('/') + "/api/v1/drives/$encId/files/content?path=$encPath")
+            val usedToken = resolveTokenLocked(baseUrl, token)
+            val headers = linkedMapOf(
+                "Accept" to "application/octet-stream",
+                "Authorization" to "Bearer $usedToken",
+            )
+            dest.parentFile?.mkdirs()
             try {
-                conn.connectTimeout = remainingTimeoutMs(15000)
-                conn.readTimeout = remainingTimeoutMs(120000)
-                conn.requestMethod = "GET"
-                headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    val text = conn.errorStream?.use { String(it.readBytes(), Charsets.UTF_8) }.orEmpty()
-                    throw ApiException(code, downloadError(code, text))
+                if (url.protocol == "http" && PrivateLan.allowsCleartext(url.host)) {
+                    downloadSocket(url, headers, dest, baseUrl, usedToken)
+                } else {
+                    val conn = url.openConnection() as HttpURLConnection
+                    try {
+                        conn.connectTimeout = remainingTimeoutMs(15000)
+                        conn.readTimeout = remainingTimeoutMs(120000)
+                        conn.requestMethod = "GET"
+                        headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+                        val code = conn.responseCode
+                        val rotated = conn.getHeaderField(ROTATE_RESPONSE_HEADER)?.trim().orEmpty()
+                        if (rotated.isNotEmpty()) observeRotationLocked(baseUrl, usedToken, rotated)
+                        if (code !in 200..299) {
+                            val text = conn.errorStream?.use { String(it.readBytes(), Charsets.UTF_8) }.orEmpty()
+                            throw downloadFailed(code, text)
+                        }
+                        conn.inputStream.use { input ->
+                            dest.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
                 }
-                conn.inputStream.use { input ->
-                    dest.outputStream().use { out -> return input.copyTo(out, 64 * 1024) }
-                }
-            } finally {
-                conn.disconnect()
+            } catch (e: Exception) {
+                dest.delete()
+                throw e
             }
-        } catch (e: Exception) {
-            dest.delete()
-            throw e
         }
-    }
 
-    private fun downloadSocket(url: URL, headers: Map<String, String>, dest: java.io.File): Long {
+    private fun downloadSocket(
+        url: URL,
+        headers: Map<String, String>,
+        dest: java.io.File,
+        baseUrl: String,
+        usedToken: String,
+    ): Long {
         val port = if (url.port == -1) 80 else url.port
         Socket().use { sock ->
             sock.connect(InetSocketAddress(url.host, port), remainingTimeoutMs(15000))
@@ -379,27 +460,36 @@ object LunaApi {
             }
             val input = java.io.BufferedInputStream(sock.getInputStream())
             val head = HttpIo.readHead(input)
+            val rotated = head.headers["x-luna-token-rotation"]?.trim().orEmpty()
+            if (rotated.isNotEmpty()) observeRotationLocked(baseUrl, usedToken, rotated)
             if (head.code !in 200..299) {
                 val text = input.readBytes().toString(Charsets.UTF_8)
-                throw ApiException(head.code, downloadError(head.code, text))
+                throw downloadFailed(head.code, text)
             }
-            dest.outputStream().use { return HttpIo.copyBody(input, head, it) }
+            return dest.outputStream().use { HttpIo.copyBody(input, head, it) }
         }
     }
 
-    private fun downloadError(code: Int, body: String): String {
-        val text = try {
-            JSONObject(body).optString("error")
+    private fun downloadFailed(code: Int, body: String): ApiException {
+        val server = try {
+            JSONObject(body).optString("error").trim()
         } catch (_: Exception) {
             ""
         }
-        return when {
+        val reuse = code == 401 && (
+            server.contains("sign in again", ignoreCase = true) ||
+                body.contains("sign in again", ignoreCase = true)
+            )
+        if (reuse) onReconnectNeeded?.invoke()
+        val message = when {
+            reuse -> REUSE_MESSAGE
             code == 401 -> badTokenMessage()
-            text.isNotBlank() -> text
+            server.isNotBlank() -> server
             code == 403 -> "Luna won't let you read that file. Choose another copy."
             code == 404 -> "Luna can't find that file anymore."
             else -> "Luna couldn't download that file. Try again."
         }
+        return ApiException(code, message, null, reuse)
     }
 
     /**
@@ -416,7 +506,7 @@ object LunaApi {
             post(baseUrl, "/api/v1/drives/$encId/files/mkdir", body.toString(), token)
         } catch (e: ApiException) {
             throw when (e.code) {
-                401 -> ApiException(401, badTokenMessage())
+                401 -> e
                 403 -> ApiException(
                     403,
                     "Luna won't create a folder here. Choose another folder.",
@@ -482,7 +572,7 @@ object LunaApi {
             createUpload(baseUrl, token, driveId, destPath, probeName, 1)
         } catch (e: ApiException) {
             throw when (e.code) {
-                401 -> ApiException(401, badTokenMessage())
+                401 -> e
                 403 -> ApiException(
                     403,
                     "Luna won't save files in this folder. Choose another folder.",
@@ -553,7 +643,7 @@ object LunaApi {
             post(baseUrl, "/api/v1/uploads", body.toString(), token)
         } catch (e: ApiException) {
             throw when (e.code) {
-                401 -> ApiException(401, badTokenMessage())
+                401 -> e
                 403 -> ApiException(
                     403,
                     // Luna doesn't say whether this is a private folder, a
@@ -580,7 +670,7 @@ object LunaApi {
             "Content-Range" to "bytes $start-${start + data.size - 1}/$total",
         )
         val result = exchange(baseUrl, "/api/v1/uploads/$uploadId", "PUT", token, data, extra)
-        if (result.code !in 200..299) throw ApiException(result.code, result.errorText(), result.errorReason())
+        if (result.code !in 200..299) throw failureFor(result)
     }
 
     fun completeUpload(baseUrl: String, token: String, uploadId: String) {
@@ -616,19 +706,69 @@ object LunaApi {
         return off
     }
 
-    private fun badTokenMessage() =
-        "That access token didn't work. Create a new one in Luna -> Settings -> Security."
+    private fun badTokenMessage() = REUSE_MESSAGE
+
+    private fun badCodeMessage() =
+        "That code didn't work. Check it in Luna -> Settings -> Devices."
 
     /** Shown when Luna's reply has no plain `error` sentence to pass on. */
     private fun genericError(code: Int) = "Luna answered with an error (code $code). Try again."
 
-    private data class HttpResult(val code: Int, val body: ByteArray, val setCookie: String? = null) {
-        /** Luna's own `error` sentence, never a raw body (it may be HTML from a proxy). */
-        fun errorText(): String {
+    private fun failureFor(result: HttpResult, fallback401: String = badTokenMessage()): ApiException {
+        if (result.code == 401) return unauthorized(result, fallback401)
+        return ApiException(result.code, result.errorText(), result.errorReason())
+    }
+
+    private fun unauthorized(result: HttpResult, fallback: String = badTokenMessage()): ApiException {
+        val server = result.serverError().orEmpty()
+        val raw = String(result.body, Charsets.UTF_8)
+        val reuse = server.contains("sign in again", ignoreCase = true) ||
+            raw.contains("sign in again", ignoreCase = true)
+        if (reuse) onReconnectNeeded?.invoke()
+        return ApiException(
+            401,
+            if (reuse) REUSE_MESSAGE else fallback,
+            result.errorReason(),
+            reuse,
+        )
+    }
+
+    private fun resolveTokenLocked(baseUrl: String, token: String): String {
+        val map = rotations[baseUrl.trimEnd('/')] ?: return token
+        var current = token
+        val seen = HashSet<String>()
+        while (seen.add(current)) {
+            val next = map[current] ?: break
+            current = next
+        }
+        return current
+    }
+
+    private fun observeRotationLocked(baseUrl: String, usedToken: String, rotated: String) {
+        val next = rotated.trim()
+        if (next.isEmpty() || next == usedToken) return
+        val map = rotations.getOrPut(baseUrl.trimEnd('/')) { HashMap() }
+        val oldKeys = map.entries.filter { it.value == usedToken }.map { it.key }
+        for (key in oldKeys) map[key] = next
+        map[usedToken] = next
+        onTokenRotated?.invoke(next)
+    }
+
+    private data class HttpResult(
+        val code: Int,
+        val body: ByteArray,
+        val setCookie: String? = null,
+        val rotatedToken: String? = null,
+    ) {
+        /** Luna's raw `error` sentence when it sent its own JSON, else null. */
+        fun serverError(): String? {
             val text = String(body, Charsets.UTF_8)
             val error = try { JSONObject(text).optString("error") } catch (_: Exception) { "" }
-            return error.ifBlank { LunaApi.genericError(code) }
+            return error.trim().takeIf { it.isNotEmpty() }
         }
+
+        /** Luna's own `error` sentence, never a raw body (it may be HTML from a proxy). */
+        fun errorText(): String = serverError() ?: LunaApi.genericError(code)
 
         /** Luna's `code` for the failure, when the body is Luna's own JSON. */
         fun errorReason(): String? =
@@ -643,43 +783,52 @@ object LunaApi {
         body: ByteArray?,
         extraHeaders: Map<String, String>?,
         cookie: String? = null,
-    ): HttpResult {
+        persistRotation: Boolean = true,
+    ): HttpResult = synchronized(requestLock) {
         val url = URL(baseUrl.trimEnd('/') + path)
+        val usedToken = token?.let { resolveTokenLocked(baseUrl, it) }
         val headers = linkedMapOf(
             "Accept" to "application/json",
         )
-        if (token != null) headers["Authorization"] = "Bearer $token"
+        if (usedToken != null) headers["Authorization"] = "Bearer $usedToken"
         if (cookie != null) headers["Cookie"] = cookie
         extraHeaders?.forEach { (k, v) -> headers[k] = v }
-        if (url.protocol == "http" && PrivateLan.allowsCleartext(url.host)) {
-            return socketHttp(url, method, headers, body)
-        }
-        val conn = url.openConnection() as HttpURLConnection
-        try {
-            conn.connectTimeout = remainingTimeoutMs(15000)
-            conn.readTimeout = remainingTimeoutMs(60000)
-            conn.requestMethod = method
-            headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-            if (body != null) {
-                conn.doOutput = true
-                conn.setFixedLengthStreamingMode(body.size)
-                conn.outputStream.use { it.write(body) }
+        val result = if (url.protocol == "http" && PrivateLan.allowsCleartext(url.host)) {
+            socketHttp(url, method, headers, body)
+        } else {
+            val conn = url.openConnection() as HttpURLConnection
+            try {
+                conn.connectTimeout = remainingTimeoutMs(15000)
+                conn.readTimeout = remainingTimeoutMs(60000)
+                conn.requestMethod = method
+                headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+                if (body != null) {
+                    conn.doOutput = true
+                    conn.setFixedLengthStreamingMode(body.size)
+                    conn.outputStream.use { it.write(body) }
+                }
+                val code = conn.responseCode
+                val rotated = conn.getHeaderField(ROTATE_RESPONSE_HEADER)?.trim()?.takeIf { it.isNotEmpty() }
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                // Reading the body to the end and closing it hands the connection back
+                // to the keep-alive pool, so the next chunk skips a new TLS handshake.
+                val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+                val setCookie = conn.headerFields?.entries
+                    ?.firstOrNull { it.key.equals("Set-Cookie", ignoreCase = true) }
+                    ?.value
+                    ?.firstOrNull()
+                HttpResult(code, bytes, setCookie, rotated)
+            } catch (e: Exception) {
+                // A half-read connection must not go back to the pool.
+                conn.disconnect()
+                throw e
             }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            // Reading the body to the end and closing it hands the connection back
-            // to the keep-alive pool, so the next chunk skips a new TLS handshake.
-            val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
-            val setCookie = conn.headerFields?.entries
-                ?.firstOrNull { it.key.equals("Set-Cookie", ignoreCase = true) }
-                ?.value
-                ?.firstOrNull()
-            return HttpResult(code, bytes, setCookie)
-        } catch (e: Exception) {
-            // A half-read connection must not go back to the pool.
-            conn.disconnect()
-            throw e
         }
+        val rotated = result.rotatedToken?.trim()?.takeIf { it.isNotEmpty() }
+        if (rotated != null && usedToken != null && persistRotation) {
+            observeRotationLocked(baseUrl, usedToken, rotated)
+        }
+        result.copy(rotatedToken = rotated)
     }
 
     private fun socketHttp(
@@ -705,7 +854,8 @@ object LunaApi {
             // Buffered: the header parser reads one byte at a time. The same stream
             // reads the body, so nothing buffered past the headers is lost.
             val parsed = HttpIo.readResponse(java.io.BufferedInputStream(sock.getInputStream()))
-            return HttpResult(parsed.code, parsed.body, parsed.setCookie)
+            val rotated = parsed.headers["x-luna-token-rotation"]?.trim()?.takeIf { it.isNotEmpty() }
+            return HttpResult(parsed.code, parsed.body, parsed.setCookie, rotated)
         }
     }
 
@@ -719,7 +869,7 @@ object LunaApi {
         val bytes = if (body.isEmpty()) null else body.toByteArray(Charsets.UTF_8)
         val extra = mapOf("Content-Type" to "application/json")
         val result = exchange(baseUrl, path, "POST", bearer, bytes, extra, cookie)
-        if (result.code !in 200..299) throw ApiException(result.code, result.errorText(), result.errorReason())
+        if (result.code !in 200..299) throw failureFor(result)
         val text = String(result.body, Charsets.UTF_8)
         return if (text.isBlank()) JSONObject() else JSONObject(text)
     }

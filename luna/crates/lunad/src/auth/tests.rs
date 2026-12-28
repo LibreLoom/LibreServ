@@ -629,6 +629,8 @@ fn device_token_round_trips_and_revokes() {
             &max.id,
             "My phone",
             &hash_device_token(raw_token),
+            crate::db::SCOPE_FILES,
+            "chain-dt1",
             None,
         )
         .unwrap();
@@ -666,6 +668,8 @@ fn bumping_token_version_invalidates_browser_sessions_only() {
             &max.id,
             "Phone",
             &hash_device_token(device_raw),
+            crate::db::SCOPE_FILES,
+            "chain-dt-keep",
             None,
         )
         .unwrap();
@@ -676,6 +680,111 @@ fn bumping_token_version_invalidates_browser_sessions_only() {
 
     let (_, session2) = auth.login("max", "hunter22hunter1").unwrap();
     assert!(auth.verify(&session2).is_ok());
+}
+
+#[test]
+fn a_session_jwt_is_not_accepted_as_bearer_or_basic_auth() {
+    let (_dir, auth) = service();
+    let max = auth
+        .register("Max", "Max", "hunter22hunter1", "user")
+        .unwrap();
+    let session = auth.issue(&max).unwrap();
+
+    let mut bearer = HeaderMap::new();
+    bearer.insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Bearer {session}").parse().unwrap(),
+    );
+    assert!(auth.resolve_auth_from_headers(&bearer).unwrap().is_none());
+
+    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("max:{session}"));
+    let mut basic = HeaderMap::new();
+    basic.insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Basic {encoded}").parse().unwrap(),
+    );
+    assert!(auth.resolve_auth_from_headers(&basic).unwrap().is_none());
+
+    // The same JWT works in the session cookie.
+    let mut cookie = HeaderMap::new();
+    cookie.insert(
+        axum::http::header::COOKIE,
+        format!("luna_session={session}").parse().unwrap(),
+    );
+    let resolved = auth.resolve_auth_from_headers(&cookie).unwrap().unwrap();
+    assert_eq!(resolved.0.id, max.id);
+    assert!(resolved.1.is_none());
+}
+
+#[test]
+fn an_enrollment_code_rotates_on_first_use_and_reuse_breaks_the_chain() {
+    let (_dir, auth) = service();
+    let max = auth
+        .register("Max", "Max", "hunter22hunter1", "user")
+        .unwrap();
+    let code = "enrollment-code-value";
+    {
+        let conn = auth.db.lock().unwrap();
+        crate::db::insert_device_token(
+            &conn,
+            "enroll-1",
+            &max.id,
+            "Kitchen Mac",
+            &hash_device_token(code),
+            crate::db::SCOPE_FILES,
+            "chain-enroll",
+            Some(crate::db::now_unix()),
+        )
+        .unwrap();
+    }
+    let (who, ctx) = auth.verify_device_token_ctx(code).unwrap().unwrap();
+    assert_eq!(who.id, max.id);
+    let rotated = ctx.rotated_token.clone().expect("replacement token");
+    assert_ne!(rotated, code);
+    assert!(!ctx.token_id.is_empty());
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Bearer {code}").parse().unwrap(),
+    );
+    let err = auth.resolve_auth_from_headers(&headers).unwrap_err();
+    assert!(matches!(err, AuthError::TokenReused), "{err:?}");
+    let conn = auth.db.lock().unwrap();
+    let latest = crate::db::get_device_token_by_hash(&conn, &hash_device_token(&rotated))
+        .unwrap()
+        .unwrap();
+    assert!(latest.revoked_at.is_some());
+    assert!(latest.needs_reconnect);
+}
+
+#[test]
+fn lazy_enrollment_expires_after_fifteen_minutes() {
+    let (_dir, auth) = service();
+    let max = auth
+        .register("Max", "Max", "hunter22hunter1", "user")
+        .unwrap();
+    let code = "expired-code-value";
+    let conn = auth.db.lock().unwrap();
+    crate::db::insert_device_token(
+        &conn,
+        "enroll-old",
+        &max.id,
+        "Old code",
+        &hash_device_token(code),
+        crate::db::SCOPE_FILES,
+        "chain-old",
+        Some(crate::db::now_unix() - crate::db::ENROLLMENT_TTL_SECS - 1),
+    )
+    .unwrap();
+    drop(conn);
+    assert!(auth.verify_device_token_ctx(code).unwrap().is_none());
+    let conn = auth.db.lock().unwrap();
+    assert!(
+        crate::db::get_device_token_by_id(&conn, "enroll-old")
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

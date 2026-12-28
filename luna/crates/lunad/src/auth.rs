@@ -92,10 +92,28 @@ impl CurrentUser {
     }
 }
 
+pub const TOKEN_ROTATION_HEADER: &str = "x-luna-token-rotation";
+pub const TOKEN_ROTATE_REQUEST_HEADER: &str = "x-luna-rotate-token";
+pub const TOKEN_REUSED_MESSAGE: &str = "This app needs to sign in again.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceTokenContext {
     pub token_id: String,
+    pub chain_id: String,
+    pub scopes: i64,
     pub last_used_at: i64,
+    /// Fresh token to hand back in `X-Luna-Token-Rotation` when this request
+    /// redeemed an enrollment code or rotated the token.
+    pub rotated_token: Option<String>,
+}
+
+impl DeviceTokenContext {
+    pub fn can_access_files(&self) -> bool {
+        self.scopes & db::SCOPE_FILES != 0
+    }
+    pub fn can_manage_other_apps(&self) -> bool {
+        self.scopes & db::SCOPE_TOKENS_MANAGE != 0
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -112,6 +130,8 @@ pub enum AuthError {
     Forbidden,
     #[error("Sign in to Luna first.")]
     Unauthenticated,
+    #[error("This app needs to sign in again.")]
+    TokenReused,
     #[error("{0}")]
     Db(#[source] anyhow::Error),
     #[error("{0}")]
@@ -350,22 +370,33 @@ impl AuthService {
         })
     }
 
-    /// Resolve a request's credentials (Bearer/Basic token or session cookie)
-    /// to a current user. Returns `Ok(None)` when no usable credential is
-    /// present or the credential is unknown.
+    /// Resolve a request's credentials to a current user.
+    ///
+    /// `Authorization` (Bearer or WebDAV Basic) accepts device tokens only,
+    /// never session JWTs. Cookies carry browser sessions and are checked only
+    /// when no `Authorization` header is present.
     pub fn resolve_auth_from_headers(
         &self,
         headers: &HeaderMap,
     ) -> Result<Option<(CurrentUser, Option<DeviceTokenContext>)>, AuthError> {
-        // A browser can hold two same-name cookies from different domains
-        // and sends the older one first, so a planted parent-domain cookie
-        // must not mask the real host-only one: try each in turn.
-        for raw in tokens_from_headers(headers) {
+        if let Some(raw) = authorization_token(headers) {
+            let rotate_requested = headers
+                .get(TOKEN_ROTATE_REQUEST_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.trim() == "1");
+            return self
+                .resolve_device_token(&raw, rotate_requested)
+                .map(|opt| opt.map(|(user, ctx)| (user, Some(ctx))));
+        }
+        if headers.get(axum::http::header::AUTHORIZATION).is_some() {
+            return Ok(None);
+        }
+        // A browser can hold two same-name cookies from different domains and
+        // sends the older one first, so a planted parent-domain cookie must not
+        // mask the real host-only one: try each in turn.
+        for raw in session_cookie_tokens(headers) {
             if let Ok(user) = self.verify(&raw) {
                 return Ok(Some((user, None)));
-            }
-            if let Ok(Some((user, dt_ctx))) = self.verify_device_token_ctx(&raw) {
-                return Ok(Some((user, Some(dt_ctx))));
             }
         }
         Ok(None)
@@ -379,48 +410,100 @@ impl AuthService {
             .map(|opt| opt.map(|(u, _)| u))
     }
 
-    /// Resolve a device token context without immediately recording generic activity.
+    /// Resolve a device token context without header-driven rotation.
     pub fn verify_device_token_ctx(
         &self,
         token: &str,
+    ) -> Result<Option<(CurrentUser, DeviceTokenContext)>, AuthError> {
+        self.resolve_device_token(token, false)
+    }
+
+    fn resolve_device_token(
+        &self,
+        token: &str,
+        rotate_requested: bool,
     ) -> Result<Option<(CurrentUser, DeviceTokenContext)>, AuthError> {
         let token_hash = hash_device_token(token);
         let conn = self
             .db
             .lock()
             .map_err(|_| AuthError::Db(anyhow::anyhow!("db busy")))?;
-        let Some(dt) = db::get_device_token_by_hash(&conn, &token_hash).map_err(AuthError::Db)?
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| AuthError::Db(e.into()))?;
+        let now = db::now_unix();
+        let Some(mut active) =
+            db::get_device_token_by_hash(&tx, &token_hash).map_err(AuthError::Db)?
         else {
             return Ok(None);
         };
-        if dt.revoked_at.is_some() {
+        if active.revoked_at.is_some() {
+            if active.rotated_at.is_some() {
+                db::mark_device_chain_needs_reconnect(&tx, &active.chain_id, now)
+                    .map_err(AuthError::Db)?;
+                tx.commit().map_err(|e| AuthError::Db(e.into()))?;
+                return Err(AuthError::TokenReused);
+            }
             return Ok(None);
         }
-        if let Some(exp) = dt.expires_at
-            && crate::db::now_unix() > exp
-        {
-            return Ok(None);
+        let mut rotated_token = None;
+        if let Some(enrolled_at) = active.enrolled_at {
+            if now.saturating_sub(enrolled_at) >= db::ENROLLMENT_TTL_SECS {
+                db::delete_device_token(&tx, &active.id).map_err(AuthError::Db)?;
+                tx.commit().map_err(|e| AuthError::Db(e.into()))?;
+                return Ok(None);
+            }
+            rotated_token = Some(self.rotate_link(&tx, &mut active, now)?);
+        } else {
+            let age = now.saturating_sub(active.created_at);
+            let due = age >= db::TOKEN_ROTATION_AGE_SECS
+                || (rotate_requested && age >= db::TOKEN_ROTATION_MIN_SPACING_SECS);
+            if due {
+                rotated_token = Some(self.rotate_link(&tx, &mut active, now)?);
+            }
         }
-        let Some(user) = db::get_user(&conn, &dt.user_id).map_err(AuthError::Db)? else {
+        let Some(user) = db::get_user(&tx, &active.user_id).map_err(AuthError::Db)? else {
             return Ok(None);
         };
+        tx.commit().map_err(|e| AuthError::Db(e.into()))?;
         Ok(Some((
             CurrentUser {
-                id: user.id.clone(),
-                username: user.username.clone(),
-                role: user.role.clone(),
+                id: user.id,
+                username: user.username,
+                role: user.role,
             },
             DeviceTokenContext {
-                token_id: dt.id,
-                last_used_at: dt.last_used_at,
+                token_id: active.id,
+                chain_id: active.chain_id,
+                scopes: active.scopes,
+                last_used_at: active.last_used_at,
+                rotated_token,
             },
         )))
     }
 
+    fn rotate_link(
+        &self,
+        conn: &Connection,
+        active: &mut db::DeviceTokenRow,
+        now: i64,
+    ) -> Result<String, AuthError> {
+        let new_token =
+            generate_device_token().map_err(|e| AuthError::Db(anyhow::anyhow!(e.to_string())))?;
+        let new_id = Uuid::new_v4().to_string();
+        db::rotate_device_token(conn, active, &new_id, &hash_device_token(&new_token), now)
+            .map_err(AuthError::Db)?;
+        let next = db::get_device_token_by_id(conn, &new_id)
+            .map_err(AuthError::Db)?
+            .ok_or_else(|| AuthError::Db(anyhow::anyhow!("new device token missing")))?;
+        *active = next;
+        Ok(new_token)
+    }
+
     /// Resolve a device token (from `Authorization: Bearer <token>`). Device
-    /// tokens share the same surface as session JWTs but are stored by their
-    /// blake3 hash in SQLite and can be revoked without touching the user's
-    /// password. Returns None when the token is unknown.
+    /// tokens are stored by their blake3 hash in SQLite and can be revoked
+    /// without touching the user's password. Returns None when the token is
+    /// unknown.
     pub fn verify_device_token(
         &self,
         token: &str,
@@ -432,6 +515,38 @@ impl AuthService {
             let _ = db::note_device_token_activity(&conn, &dt_ctx.token_id, dt_ctx.last_used_at);
         }
         Ok(res.map(|(user, dt_ctx)| (user, dt_ctx.token_id)))
+    }
+
+    #[cfg(test)]
+    pub fn issue_device_token(&self, user: &UserRow) -> Result<String, AuthError> {
+        self.issue_device_token_with_scopes(user, db::SCOPE_ALL)
+    }
+
+    #[cfg(test)]
+    pub fn issue_device_token_with_scopes(
+        &self,
+        user: &UserRow,
+        scopes: i64,
+    ) -> Result<String, AuthError> {
+        let raw = generate_device_token()?;
+        let id = Uuid::new_v4().to_string();
+        let chain_id = Uuid::new_v4().to_string();
+        let conn = self
+            .db
+            .lock()
+            .map_err(|_| AuthError::Db(anyhow::anyhow!("db busy")))?;
+        db::insert_device_token(
+            &conn,
+            &id,
+            &user.id,
+            "Test app",
+            &hash_device_token(&raw),
+            scopes,
+            &chain_id,
+            None,
+        )
+        .map_err(AuthError::Db)?;
+        Ok(raw)
     }
 
     pub fn issue(&self, user: &UserRow) -> Result<String, AuthError> {
@@ -824,42 +939,36 @@ pub fn token_from_headers(headers: &HeaderMap) -> Option<String> {
     tokens_from_headers(headers).into_iter().next()
 }
 
-/// Every credential the request carries, in the order the browser sent them.
-/// `Authorization` is one credential (a browser cannot set it); the cookie
-/// header may repeat `luna_session`, and each repeat is a candidate.
-fn tokens_from_headers(headers: &HeaderMap) -> Vec<String> {
-    if let Some(auth) = headers
+/// The device token carried by `Authorization`: `Bearer <token>` or WebDAV
+/// `Basic` where the password is a device token (or the username when the
+/// password is empty). Session JWTs are never accepted here.
+fn authorization_token(headers: &HeaderMap) -> Option<String> {
+    let auth = headers
         .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-    {
-        if let Some(token) = auth.strip_prefix("Bearer ") {
-            return vec![token.to_string()];
-        }
-        // WebDAV clients (Finder, Explorer, davfs2, gio) use HTTP Basic.
-        // Password is a session JWT or device token — never the household
-        // password. If the password is empty, the username may be the token.
-        if let Some(encoded) = auth.strip_prefix("Basic ") {
-            let Some(decoded) = base64::engine::general_purpose::STANDARD
-                .decode(encoded.trim())
-                .ok()
-            else {
-                return Vec::new();
-            };
-            let Some(text) = std::str::from_utf8(&decoded).ok() else {
-                return Vec::new();
-            };
-            let Some((user, password)) = text.split_once(':') else {
-                return Vec::new();
-            };
-            if !password.is_empty() {
-                return vec![password.to_string()];
-            }
-            if !user.is_empty() {
-                return vec![user.to_string()];
-            }
-        }
-        return Vec::new();
+        .and_then(|v| v.to_str().ok())?;
+    if let Some(token) = auth.strip_prefix("Bearer ") {
+        return Some(token.to_string());
     }
+    // WebDAV clients (Finder, Explorer, davfs2, gio) use HTTP Basic. Password
+    // is a device token, never the household password or a session JWT. If
+    // the password is empty, the username may be the device token.
+    let encoded = auth.strip_prefix("Basic ")?;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .ok()?;
+    let text = std::str::from_utf8(&decoded).ok()?;
+    let (user, password) = text.split_once(':')?;
+    if !password.is_empty() {
+        return Some(password.to_string());
+    }
+    if !user.is_empty() {
+        return Some(user.to_string());
+    }
+    None
+}
+
+/// Every session cookie the request carries, in send order.
+fn session_cookie_tokens(headers: &HeaderMap) -> Vec<String> {
     let Some(cookie) = headers
         .get(axum::http::header::COOKIE)
         .and_then(|v| v.to_str().ok())
@@ -873,6 +982,16 @@ fn tokens_from_headers(headers: &HeaderMap) -> Vec<String> {
             (name == SESSION_COOKIE).then(|| value.to_string())
         })
         .collect()
+}
+
+/// Every credential the request carries, in the order the browser sent them.
+/// An `Authorization` header is one credential (a browser cannot set it); the
+/// cookie header may repeat `luna_session`, and each repeat is a candidate.
+fn tokens_from_headers(headers: &HeaderMap) -> Vec<String> {
+    if headers.get(axum::http::header::AUTHORIZATION).is_some() {
+        return authorization_token(headers).into_iter().collect();
+    }
+    session_cookie_tokens(headers)
 }
 
 /// True while the first-run setup wizard is still open (`setup_completed` is
@@ -1097,19 +1216,29 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
         return pre_setup_refusal();
     }
 
-    // Prefer the session JWT; fall back to a device token so the mobile and
-    // desktop clients can authenticate with a revocable, long-lived token.
-    if let Ok(Some((user, device_token_ctx))) = state.auth.resolve_auth_from_headers(req.headers())
-    {
-        req.extensions_mut().insert(user);
-        if let Some(token_ctx) = device_token_ctx {
+    let mut token_rotation: Option<String> = None;
+    match state.auth.resolve_auth_from_headers(req.headers()) {
+        Ok(Some((user, Some(token_ctx)))) => {
+            req.extensions_mut().insert(user);
+            token_rotation = token_ctx.rotated_token.clone();
+            if let Err(message) = device_token_scope_error(&token_ctx, &method, &path, is_public) {
+                return with_token_rotation(
+                    json_error(StatusCode::FORBIDDEN, message).into_response(),
+                    token_rotation.as_deref(),
+                );
+            }
+            req.extensions_mut().insert(token_ctx.clone());
             let client = client_app_name(req.headers());
             let addr = req
                 .extensions()
                 .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
                 .map(|c| c.0);
-            let origin = client_origin_label(addr.as_ref(), req.headers(), state.connect.wan_ip());
-            let (action, detail) = categorize_api_request(&method, &path);
+            let wan = state.connect.wan_ip();
+            let origin = client_origin_label(addr.as_ref(), req.headers(), wan);
+            let trusted_ip = addr
+                .as_ref()
+                .map(|a| crate::api::auth::client_ip(a, req.headers()));
+            let (action, detail, category) = categorize_api_request(&method, &path);
 
             // The global database lock is a std mutex: take it on a blocking thread so a slow
             // write never holds one of the daemon's two async workers. The request does not
@@ -1117,26 +1246,48 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
             // chunk of a photo backup) is not written again: the merged row would only
             // move its time by those seconds.
             let key = format!(
-                "{}\u{1f}{action}\u{1f}{detail}\u{1f}{client}\u{1f}{origin}",
+                "{}\u{1f}{action}\u{1f}{detail}\u{1f}{category}\u{1f}{client}\u{1f}{origin}",
                 token_ctx.token_id
             );
             if token_activity_due(&key, std::time::Instant::now()) {
                 let st = state.clone();
+                let token_id = token_ctx.token_id.clone();
+                let last_used_at = token_ctx.last_used_at;
+                let action = action.to_string();
+                let detail = detail.to_string();
+                let category = category.to_string();
                 drop(tokio::task::spawn_blocking(move || {
+                    let location = trusted_ip.map_or_else(
+                        || crate::geoip::UNKNOWN_LOCATION.to_string(),
+                        |ip| crate::geoip::location_for(ip, wan, Some(&st.data_dir)),
+                    );
                     if let Ok(conn) = st.db.lock() {
+                        let activity = crate::db::DeviceTokenActivity {
+                            action: &action,
+                            detail: &detail,
+                            category: &category,
+                            location: &location,
+                            client: &client,
+                            origin: &origin,
+                        };
                         let _ = crate::db::note_device_token_activity_rich(
                             &conn,
-                            &token_ctx.token_id,
-                            token_ctx.last_used_at,
-                            &action,
-                            &detail,
-                            &client,
-                            &origin,
+                            &token_id,
+                            last_used_at,
+                            &activity,
                         );
                     }
                 }));
             }
         }
+        Ok(Some((user, None))) => {
+            req.extensions_mut().insert(user);
+        }
+        Ok(None) => {}
+        Err(AuthError::TokenReused) => {
+            return json_error(StatusCode::UNAUTHORIZED, TOKEN_REUSED_MESSAGE).into_response();
+        }
+        Err(_) => {}
     }
 
     if is_public || req.extensions().get::<CurrentUser>().is_some() {
@@ -1145,9 +1296,57 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
         let response = next.run(req).await;
         #[cfg(test)]
         let response = crate::api::contract::observe(contract_key, response).await;
+        let response = with_token_rotation(response, token_rotation.as_deref());
         return maybe_attach_csrf(response, issue_csrf, secure);
     }
     json_error(StatusCode::UNAUTHORIZED, "Sign in to Luna first.").into_response()
+}
+
+/// Scope rules for a device token. `/api/v1/auth/me` is always allowed as an
+/// identity check; device-token mutations and file/data endpoints are scoped.
+fn device_token_scope_error(
+    ctx: &DeviceTokenContext,
+    method: &axum::http::Method,
+    path: &str,
+    is_public: bool,
+) -> Result<(), &'static str> {
+    if path == "/api/v1/auth/me"
+        && matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD)
+    {
+        return Ok(());
+    }
+    if path == "/api/v1/device-tokens" || path.starts_with("/api/v1/device-tokens/") {
+        let mutation = matches!(
+            *method,
+            axum::http::Method::POST
+                | axum::http::Method::PUT
+                | axum::http::Method::PATCH
+                | axum::http::Method::DELETE
+        );
+        if mutation && !ctx.can_manage_other_apps() {
+            return Err("This app is not allowed to manage other apps.");
+        }
+        return Ok(());
+    }
+    let account_action = path == "/api/v1/auth/me"
+        || path == "/api/v1/auth/revoke-sessions"
+        || path == "/api/v1/auth/revoke-devices";
+    if (!is_public || account_action) && !ctx.can_access_files() {
+        return Err("This app is not allowed to access your files.");
+    }
+    Ok(())
+}
+
+fn with_token_rotation(mut response: Response, token: Option<&str>) -> Response {
+    if let Some(token) = token
+        && let Ok(value) = axum::http::HeaderValue::from_str(token)
+    {
+        response.headers_mut().insert(
+            axum::http::header::HeaderName::from_static(TOKEN_ROTATION_HEADER),
+            value,
+        );
+    }
+    response
 }
 
 /// How long the same device-token activity is not re-recorded. Far below the
@@ -1311,35 +1510,67 @@ pub fn client_origin_label(
     }
 }
 
-pub fn categorize_api_request(method: &axum::http::Method, path: &str) -> (String, String) {
-    if path.starts_with("/api/v1/uploads") {
-        return ("File upload".to_string(), "Uploaded files".to_string());
-    }
-    if path.starts_with("/api/v1/photos") {
-        if *method == axum::http::Method::POST || *method == axum::http::Method::PUT {
-            return ("Photos".to_string(), "Uploaded photos".to_string());
-        }
-        return ("Photos".to_string(), "Browsed photos".to_string());
-    }
-    if path.starts_with("/api/v1/files") {
-        if path.ends_with("/content") || path.ends_with("/download") {
-            return ("File download".to_string(), "Downloaded file".to_string());
-        }
-        if *method == axum::http::Method::POST || *method == axum::http::Method::PUT {
-            return ("File upload".to_string(), "Uploaded file".to_string());
+/// Detailed diagnostics plus the coarse category shown on Devices. The
+/// category is one of the four user-facing activity labels or empty.
+pub fn categorize_api_request(
+    method: &axum::http::Method,
+    path: &str,
+) -> (&'static str, &'static str, &'static str) {
+    let write = matches!(
+        *method,
+        axum::http::Method::POST
+            | axum::http::Method::PUT
+            | axum::http::Method::PATCH
+            | axum::http::Method::DELETE
+    );
+    if path == "/api/v1/device-tokens" || path.starts_with("/api/v1/device-tokens/") {
+        if *method == axum::http::Method::POST {
+            return ("Devices", "Added an app", "Set up another app");
         }
         if *method == axum::http::Method::DELETE {
-            return ("File changes".to_string(), "Deleted file".to_string());
+            return ("Devices", "Disconnected an app", "");
         }
-        return ("Files".to_string(), "Browsed files".to_string());
+        return ("Devices", "Viewed devices", "");
+    }
+    if path.starts_with("/api/v1/uploads") {
+        return ("Uploads", "Uploaded files", "Backed up files");
+    }
+    if path.starts_with("/api/v1/photos") {
+        if write {
+            if *method == axum::http::Method::DELETE {
+                return ("Photos", "Changed photos", "");
+            }
+            return ("Photos", "Uploaded photos", "Backed up photos");
+        }
+        return ("Photos", "Viewed photos", "Opened files");
+    }
+    let drive_files = path.starts_with("/api/v1/files")
+        || (path.starts_with("/api/v1/drives/") && path.contains("/files"));
+    if drive_files {
+        if write {
+            return ("Files", "Changed files", "Backed up files");
+        }
+        return ("Files", "Opened files", "Opened files");
+    }
+    if path.starts_with("/api/v1/backups")
+        || path.starts_with("/api/v1/cloud/backups")
+        || path.starts_with("/api/v1/private-backups")
+    {
+        if write {
+            return ("Backups", "Updated a backup", "Backed up files");
+        }
+        return ("Backups", "Viewed backups", "");
     }
     if path.starts_with("/api/v1/search") {
-        return ("Search".to_string(), "Searched files".to_string());
+        return ("Files", "Searched files", "");
     }
     if path.starts_with("/api/v1/drives") {
-        return ("Drives check".to_string(), "Checked drives".to_string());
+        return ("Drives", "Viewed drives", "");
     }
-    ("API access".to_string(), "".to_string())
+    if write {
+        return ("App", "Changed settings", "");
+    }
+    ("App", "Used the app", "")
 }
 
 /// The user's effective capability bits on `drive_id`/`path`.
@@ -2234,6 +2465,13 @@ pub(crate) fn normalize_username(username: &str) -> Result<String, AuthError> {
         return Err(AuthError::BadUsername);
     }
     Ok(username)
+}
+
+/// A fresh 256-bit device token / enrollment code, base64url without padding.
+pub(crate) fn generate_device_token() -> Result<String, AuthError> {
+    let mut raw = [0u8; 32];
+    getrandom::getrandom(&mut raw).map_err(|e| AuthError::Token(e.to_string()))?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
 }
 
 pub(crate) fn hash_device_token(input: &str) -> String {

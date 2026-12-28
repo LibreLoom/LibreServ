@@ -24,6 +24,8 @@ export LC_ALL=C
 . "$OSDIR/lib/alpine-image.sh"
 # shellcheck source=../lib/cloudflared-bake.sh
 . "$OSDIR/lib/cloudflared-bake.sh"
+# shellcheck source=../lib/dbip-bake.sh
+. "$OSDIR/lib/dbip-bake.sh"
 # shellcheck source=../lib/disk.sh
 . "$OSDIR/lib/disk.sh"
 
@@ -32,6 +34,8 @@ export LC_ALL=C
 	printf 'alpine_image=%s\n' "$ALPINE_IMAGE"
 	printf 'alpine_version=%s\n' "${ALPINE_VERSION:-v3.24}"
 	printf 'cloudflared=%s\n' "$CLOUDFLARED_VERSION"
+	printf 'dbip=%s\n' "$DBIP_VERSION"
+	printf 'dbip_sha256=%s\n' "$DBIP_SHA256"
 	printf 'slot_mib=%s\n' "${SIZE_MB:-$LUNA_SLOT_SIZE_MIB}"
 	printf 'refresh=%s\n' "${LUNA_OS_REFRESH:-}"
 	# Dev wrappers see the full checkout. Release jobs mount only os/; their
@@ -44,7 +48,7 @@ export LC_ALL=C
 	fi
 	cd "$OSDIR"
 	for f in build/Containerfile.os build/rootfs.sh build/image.sh build/validate-rootfs.sh build/kernel-build.sh clip/luna-clip.cpp lib/alpine-image.sh \
-		lib/cloudflared-bake.sh lib/disk.sh lib/build-rootfs.d/*.frag; do
+		lib/cloudflared-bake.sh lib/dbip-bake.sh lib/disk.sh lib/build-rootfs.d/*.frag; do
 		printf 'file=%s %s\n' "$f" "$(sha256sum < "$f" | awk '{print $1}')"
 	done
 } | sha256sum | awk '{print $1}'

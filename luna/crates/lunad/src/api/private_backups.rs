@@ -364,9 +364,9 @@ mod tests {
             ))
             .with_state(state.clone());
         Fixture {
-            admin_token: auth.issue(&admin).unwrap(),
-            owner_token: auth.issue(&owner).unwrap(),
-            stranger_token: auth.issue(&stranger).unwrap(),
+            admin_token: auth.issue_device_token(&admin).unwrap(),
+            owner_token: auth.issue_device_token(&owner).unwrap(),
+            stranger_token: auth.issue_device_token(&stranger).unwrap(),
             owner_id: owner.id.clone(),
             stranger_id: stranger.id.clone(),
             _dir: dir,

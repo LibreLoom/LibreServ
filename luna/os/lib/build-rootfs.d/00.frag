@@ -113,4 +113,20 @@ printf 'RESOLV_CONF=/run/resolv.conf\n' >> "$ROOTFS/etc/udhcpc/udhcpc.conf"
 rm -f "$ROOTFS/etc/resolv.conf"
 ln -s /run/resolv.conf "$ROOTFS/etc/resolv.conf"
 
+# GeoIP: DB-IP Lite City (CC BY 4.0, see docs/THIRD_PARTY_DBIP.md) is baked
+# into the read-only image so lunad resolves coarse locations locally with no
+# network dependency. The monthly archive is pinned by URL and SHA-256 (see
+# lib/dbip-bake.sh); any checksum mismatch fails the build instead of shipping
+# an unverified database.
+# shellcheck source=lib/dbip-bake.sh
+. "$ROOT/os/lib/dbip-bake.sh"
+luna_dbip_bake_city "$ROOTFS/usr/share/luna/geoip/city.mmdb" \
+    || { echo "error: pinned DB-IP City bake failed" >&2; exit 1; }
+cat > "$ROOTFS/usr/share/luna/geoip/ATTRIBUTION.txt" <<'GEOIP'
+IP Geolocation by DB-IP (https://db-ip.com), IP to City Lite database.
+Licensed under Creative Commons Attribution 4.0 International (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/
+GEOIP
+chmod 0644 "$ROOTFS/usr/share/luna/geoip/ATTRIBUTION.txt"
+
 # tty1 luna-console for status + shell login (root / luna). Device token state and IP help are

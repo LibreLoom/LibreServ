@@ -402,6 +402,7 @@ class RestoreActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (isFinishing) return@runOnUiThread
                     searching = false
+                    if (returnToSignInOnAuthError(e)) return@runOnUiThread
                     showList(emptyList(), LunaApi.describeError(e))
                 }
                 return@thread
@@ -470,6 +471,7 @@ class RestoreActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 runOnUiThread {
                     if (isFinishing) return@runOnUiThread
+                    if (returnToSignInOnAuthError(e)) return@runOnUiThread
                     showList(emptyList(), LunaApi.describeError(e))
                 }
                 return@thread

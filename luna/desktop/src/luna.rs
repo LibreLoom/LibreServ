@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::dest::LunaRef;
+use crate::rotate;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Drive {
@@ -83,8 +84,8 @@ fn error_body(resp: &mut Resp) -> (Option<String>, Option<String>) {
 }
 
 /// A successful reply, or what Luna said went wrong: its own sentence when it
-/// sent one, otherwise a plain line for the status. A 401 always means the
-/// access token is no longer accepted.
+/// sent one, otherwise a plain line for the status. A 401 means this app's
+/// token is no longer accepted.
 fn checked(mut resp: Resp) -> Result<Resp, String> {
     let status = resp.status().as_u16();
     if (200..300).contains(&status) {
@@ -100,16 +101,13 @@ fn checked(mut resp: Resp) -> Result<Resp, String> {
 /// Whether an API error means stored credentials are no longer valid.
 pub fn is_auth_failure(err: &str) -> bool {
     let t = err.trim();
-    t == "unauthorized" || t.contains("didn't work") || t.contains("access token didn't work")
+    t == "unauthorized" || t == rotate::SIGNED_OUT_MESSAGE || t.contains("sign in again")
 }
 
 /// A plain line for an HTTP status, for when Luna's reply carries no sentence.
 pub fn plain_status(status: u16) -> String {
     match status {
-        // Every signed-in call uses an access token, so a 401 means Luna no
-        // longer accepts it. Keep "didn't work": `is_auth_failure` keys off it.
-        401 => "That access token didn't work. Create a new one in Luna -> Settings -> Security."
-            .into(),
+        401 => rotate::SIGNED_OUT_MESSAGE.into(),
         403 => "You don't have permission to do that on Luna.".into(),
         404 => "Luna couldn't find this drive, folder, or file. Make sure the drive is plugged in to Luna.".into(),
         409 => "A file with this name is already here. Rename it or choose another.".into(),
@@ -145,115 +143,147 @@ pub fn plain_connect_error(err: &ureq::Error) -> String {
     }
 }
 
-pub fn login(base_url: &str, username: &str, password: &str) -> Result<String, String> {
-    let cookies = session_login_cookies(base_url, username, password)?;
-    let token = create_access_token(base_url, &cookies, crate::product_name())?;
-    let _ = drop_session_cookie(base_url, &cookies);
-    Ok(token)
+/// Run one authenticated request. Reads `X-Luna-Token-Rotation` on every
+/// response, persists a rotated token, and turns a 401 into the exact
+/// signed-out message without retrying in a loop.
+fn send_authed<F>(base_url: &str, token: &str, mut call: F) -> Result<Resp, String>
+where
+    F: FnMut(&str, &str) -> Result<Resp, ureq::Error>,
+{
+    let base = base_url.trim_end_matches('/');
+    for attempt in 0..=1 {
+        let guard = rotate::request_lock();
+        if rotate::is_signed_out(base) {
+            return Err(rotate::SIGNED_OUT_MESSAGE.to_string());
+        }
+        let token_now = rotate::current_token(base, token.trim());
+        let resp = call(base, &token_now).map_err(|e| plain_connect_error(&e))?;
+        if let Some(new_token) = rotate::rotation_header(resp.headers()) {
+            rotate::apply_response_rotation(base, &token_now, &new_token);
+        }
+        if resp.status().as_u16() == 401 {
+            let latest = rotate::current_token(base, &token_now);
+            if attempt == 0 && latest != token_now {
+                // Another request rotated the token while this one was in
+                // flight: try once with the replacement instead of treating
+                // the race as a revoked token.
+                drop(resp);
+                drop(guard);
+                continue;
+            }
+            rotate::note_signed_out(base, &token_now);
+            return Err(rotate::SIGNED_OUT_MESSAGE.to_string());
+        }
+        drop(guard);
+        return Ok(resp);
+    }
+    Err(rotate::SIGNED_OUT_MESSAGE.to_string())
 }
 
-struct SessionCookies {
-    /// Full Cookie header value: `luna_session=…; luna_csrf=…`
-    cookie_header: String,
-    csrf: Option<String>,
+/// What `GET /api/v1/auth/me` says about the signed-in account.
+#[derive(Debug)]
+pub struct AuthMe {
+    pub username: String,
+    pub id: String,
+    pub display_name: String,
+    pub token: String,
 }
 
-fn session_login_cookies(
-    base_url: &str,
-    username: &str,
-    password: &str,
-) -> Result<SessionCookies, String> {
-    let body = serde_json::json!({ "username": username, "password": password });
+/// Redeem an enrollment code for an ordinary device token. The first request
+/// with a code rotates it; the replacement comes back in
+/// `X-Luna-Token-Rotation` and is returned as `token`.
+pub fn redeem_code(base_url: &str, code: &str) -> Result<AuthMe, String> {
+    let base = base_url.trim_end_matches('/');
+    let code = code.trim();
+    if code.is_empty() {
+        return Err("Enter the code from Luna.".into());
+    }
+    let _guard = rotate::request_lock();
     let mut resp = lenient_agent()
-        .post(&format!(
-            "{}/api/v1/auth/login",
-            base_url.trim_end_matches('/')
-        ))
-        .send_json(body)
+        .get(&format!("{base}/api/v1/auth/me"))
+        .header("Authorization", &format!("Bearer {code}"))
+        .call()
         .map_err(|e| plain_connect_error(&e))?;
+    let token = rotate::rotation_header(resp.headers()).unwrap_or_else(|| code.to_string());
     let status = resp.status().as_u16();
     if status == 401 {
-        return Err("That username or password didn't work. Check them and try again.".into());
-    }
-    if !resp.status().is_success() {
-        // Luna says why in its own words (too many tries, a blocked request).
         let (said, _) = error_body(&mut resp);
         return Err(said.unwrap_or_else(|| {
-            "Luna couldn't sign you in. Check the address and try again.".into()
+            "That code didn't work. Get a new code in Luna -> Settings -> Devices.".into()
         }));
     }
-    let mut session = None;
-    let mut csrf = None;
-    for value in resp.headers().get_all("set-cookie") {
-        let Ok(raw) = value.to_str() else { continue };
-        let pair = raw.split(';').next().unwrap_or("").trim();
-        if let Some(rest) = pair.strip_prefix("luna_session=") {
-            session = Some(format!("luna_session={rest}"));
-        } else if let Some(rest) = pair.strip_prefix("luna_csrf=") {
-            csrf = Some(rest.to_string());
-        }
+    if !(200..300).contains(&status) {
+        let (said, _) = error_body(&mut resp);
+        return Err(said.unwrap_or_else(|| "Luna couldn't check that code. Try again.".into()));
     }
-    let session =
-        session.ok_or_else(|| "Luna did not start a sign-in session. Try again.".to_string())?;
-    let cookie_header = match &csrf {
-        Some(token) => format!("{session}; luna_csrf={token}"),
-        None => session,
-    };
-    Ok(SessionCookies {
-        cookie_header,
-        csrf,
-    })
+    read_auth_me(&mut resp, token)
 }
 
-fn create_access_token(
-    base_url: &str,
-    cookies: &SessionCookies,
-    name: &str,
-) -> Result<String, String> {
-    let body = serde_json::json!({ "name": name });
-    let mut req = lenient_agent()
-        .post(&format!(
-            "{}/api/v1/device-tokens",
-            base_url.trim_end_matches('/')
-        ))
-        .header("Cookie", &cookies.cookie_header);
-    if let Some(csrf) = &cookies.csrf {
-        req = req.header("X-CSRF-Token", csrf);
-    }
-    let mut resp = req.send_json(body).map_err(|e| plain_connect_error(&e))?;
-    if !resp.status().is_success() {
-        let (said, _) = error_body(&mut resp);
-        return Err(said.unwrap_or_else(|| {
-            if resp.status() == 403 {
-                "Luna blocked the sign-in request. Check the address and try again.".into()
-            } else {
-                "Luna did not return an access token. Try again.".into()
-            }
-        }));
-    }
+fn read_auth_me(resp: &mut Resp, token: String) -> Result<AuthMe, String> {
     let value: serde_json::Value = resp
         .body_mut()
         .read_json()
-        .map_err(|_| "Luna did not return an access token.".to_string())?;
-    value
-        .get("token")
-        .and_then(|t| t.as_str())
-        .map(String::from)
-        .ok_or_else(|| "Luna did not return an access token.".to_string())
+        .map_err(|_| "Luna sent a sign-in reply this app can't read. Try again.".to_string())?;
+    let bad_code =
+        || "That code didn't work. Get a new code in Luna -> Settings -> Devices.".to_string();
+    if value.is_null() {
+        return Err(bad_code());
+    }
+    let username = value
+        .get("username")
+        .and_then(|v| v.as_str())
+        .ok_or_else(bad_code)?
+        .to_string();
+    let id = value
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let display_name = value
+        .get("display_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or(&username)
+        .to_string();
+    Ok(AuthMe {
+        username,
+        id,
+        display_name,
+        token,
+    })
 }
 
-fn drop_session_cookie(base_url: &str, cookies: &SessionCookies) -> Result<(), String> {
-    let mut req = agent()
-        .post(&format!(
-            "{}/api/v1/auth/logout",
-            base_url.trim_end_matches('/')
-        ))
-        .header("Cookie", &cookies.cookie_header);
-    if let Some(csrf) = &cookies.csrf {
-        req = req.header("X-CSRF-Token", csrf);
+/// Check the saved token (on app start, asking Luna to rotate it when the
+/// one-hour minimum has passed).
+pub fn auth_me_on_start(base_url: &str, token: &str) -> Result<(String, String, String), String> {
+    auth_me_inner(base_url, token, true)
+}
+
+/// Check a token without asking for a rotation.
+pub fn auth_me(base_url: &str, token: &str) -> Result<(String, String, String), String> {
+    auth_me_inner(base_url, token, false)
+}
+
+fn auth_me_inner(
+    base_url: &str,
+    token: &str,
+    rotate_on_start: bool,
+) -> Result<(String, String, String), String> {
+    let mut resp = send_authed(base_url, token, |base, tok| {
+        let mut req = lenient_agent()
+            .get(&format!("{base}/api/v1/auth/me"))
+            .header("Authorization", &format!("Bearer {tok}"));
+        if rotate_on_start {
+            req = req.header(rotate::ROTATE_REQUEST_HEADER, rotate::ROTATE_REQUEST_VALUE);
+        }
+        req.call()
+    })?;
+    if !resp.status().is_success() {
+        return Err("Luna couldn't check your sign-in. Try again.".into());
     }
-    req.send_empty().map_err(|e| plain_connect_error(&e))?;
-    Ok(())
+    let auth = read_auth_me(&mut resp, String::new())?;
+    Ok((auth.username, auth.id, auth.display_name))
 }
 
 fn auth_get(
@@ -261,11 +291,12 @@ fn auth_get(
     token: &str,
     path: &str,
 ) -> Result<ureq::http::Response<ureq::Body>, String> {
-    let resp = lenient_agent()
-        .get(&format!("{}{path}", base_url.trim_end_matches('/')))
-        .header("Authorization", &format!("Bearer {token}"))
-        .call()
-        .map_err(|e| plain_connect_error(&e))?;
+    let resp = send_authed(base_url, token, |base, tok| {
+        lenient_agent()
+            .get(&format!("{base}{path}"))
+            .header("Authorization", &format!("Bearer {tok}"))
+            .call()
+    })?;
     checked(resp)
 }
 
@@ -290,58 +321,8 @@ pub fn health_api(base_url: &str) -> Result<Option<crate::compat::ApiInfo>, Stri
     }
 }
 
-/// Who this access token belongs to: username, id, and display name (the
-/// username when the account has no display name). Used when signing in with
-/// a pasted token.
-pub fn auth_me(base_url: &str, token: &str) -> Result<(String, String, String), String> {
-    let mut resp = auth_get(base_url, token, "/api/v1/auth/me")?;
-    if resp.status() == 401 {
-        return Err(
-            "That access token didn't work. Create a new one in Luna -> Settings -> Security."
-                .into(),
-        );
-    }
-    if !resp.status().is_success() {
-        return Err("Luna couldn't check that access token. Try again.".into());
-    }
-    let value: serde_json::Value = resp
-        .body_mut()
-        .read_json()
-        .map_err(|_| "Luna sent a sign-in reply this app can't read. Try again.".to_string())?;
-    if value.is_null() {
-        return Err(
-            "That access token didn't work. Create a new one in Luna -> Settings -> Security."
-                .into(),
-        );
-    }
-    let username = value
-        .get("username")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            "That access token didn't work. Create a new one in Luna -> Settings -> Security."
-                .to_string()
-        })?
-        .to_string();
-    let id = value
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let display_name = value
-        .get("display_name")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .unwrap_or(&username)
-        .to_string();
-    Ok((username, id, display_name))
-}
-
 pub fn list_drives(base_url: &str, token: &str) -> Result<Vec<Drive>, String> {
     let mut resp = auth_get(base_url, token, "/api/v1/drives")?;
-    if resp.status() == 401 {
-        return Err("unauthorized".into());
-    }
     if !resp.status().is_success() {
         return Err("Luna couldn't list your drives. Try again.".into());
     }
@@ -388,21 +369,13 @@ pub fn list_files(
     // Keep 4xx/5xx bodies. The default agent turns those into StatusCode
     // errors and drops the JSON, so a missing drive database would read as
     // a generic connection failure instead of the remove-and-add message.
-    let mut resp = agent()
-        .get(&format!(
-            "{}/api/v1/drives/{drive_id}/files?path={enc}",
-            base_url.trim_end_matches('/')
-        ))
-        .config()
-        .http_status_as_error(false)
-        .build()
-        .header("Authorization", &format!("Bearer {token}"))
-        .call()
-        .map_err(|e| plain_connect_error(&e))?;
+    let mut resp = send_authed(base_url, token, |base, tok| {
+        lenient_agent()
+            .get(&format!("{base}/api/v1/drives/{drive_id}/files?path={enc}"))
+            .header("Authorization", &format!("Bearer {tok}"))
+            .call()
+    })?;
     let status = resp.status().as_u16();
-    if status == 401 {
-        return Err("unauthorized".into());
-    }
     if !(200..300).contains(&status) {
         // Luna's own message names the real cause (missing drive database,
         // locked drive, unknown path), so prefer it over a guess.
@@ -469,24 +442,20 @@ pub fn stat_file(
     path: &str,
 ) -> Result<Option<FileEntry>, String> {
     let enc = urlencoding_path(path);
-    let mut resp = agent()
-        .get(&format!(
-            "{}/api/v1/drives/{drive_id}/files/stat?path={enc}",
-            base_url.trim_end_matches('/')
-        ))
-        .config()
-        .http_status_as_error(false)
-        .build()
-        .header("Authorization", &format!("Bearer {token}"))
-        .call()
-        .map_err(|e| plain_connect_error(&e))?;
+    let mut resp = send_authed(base_url, token, |base, tok| {
+        lenient_agent()
+            .get(&format!(
+                "{base}/api/v1/drives/{drive_id}/files/stat?path={enc}"
+            ))
+            .header("Authorization", &format!("Bearer {tok}"))
+            .call()
+    })?;
     match resp.status().as_u16() {
         200 => resp
             .body_mut()
             .read_json::<FileEntry>()
             .map(Some)
             .map_err(|_| "Luna sent file details this app can't read. Try again.".to_string()),
-        401 => Err("unauthorized".into()),
         404 => Ok(None),
         _ => Err("Luna couldn't check that file. Try again.".into()),
     }
@@ -505,20 +474,15 @@ pub fn mkdir(
     if private {
         body["private"] = serde_json::Value::Bool(true);
     }
-    let mut resp = lenient_agent()
-        .post(&format!(
-            "{}/api/v1/drives/{drive_id}/files/mkdir",
-            base_url.trim_end_matches('/')
-        ))
-        .header("Authorization", &format!("Bearer {token}"))
-        .send_json(body)
-        .map_err(|e| plain_connect_error(&e))?;
+    let mut resp = send_authed(base_url, token, |base, tok| {
+        lenient_agent()
+            .post(&format!("{base}/api/v1/drives/{drive_id}/files/mkdir"))
+            .header("Authorization", &format!("Bearer {tok}"))
+            .send_json(body.clone())
+    })?;
     let status = resp.status().as_u16();
     if (200..300).contains(&status) {
         return Ok(());
-    }
-    if status == 401 {
-        return Err("unauthorized".into());
     }
     // A 409 here can be a taken name or a drive that is busy being erased, so
     // Luna's own sentence is the only truthful one.
@@ -533,20 +497,15 @@ pub fn mkdir(
 
 pub fn delete_path(base_url: &str, token: &str, drive_id: &str, path: &str) -> Result<(), String> {
     let enc = urlencoding_path(path);
-    let mut resp = lenient_agent()
-        .delete(&format!(
-            "{}/api/v1/drives/{drive_id}/files?path={enc}",
-            base_url.trim_end_matches('/')
-        ))
-        .header("Authorization", &format!("Bearer {token}"))
-        .call()
-        .map_err(|e| plain_connect_error(&e))?;
+    let mut resp = send_authed(base_url, token, |base, tok| {
+        lenient_agent()
+            .delete(&format!("{base}/api/v1/drives/{drive_id}/files?path={enc}"))
+            .header("Authorization", &format!("Bearer {tok}"))
+            .call()
+    })?;
     let status = resp.status().as_u16();
     if (200..300).contains(&status) {
         return Ok(());
-    }
-    if status == 401 {
-        return Err("unauthorized".into());
     }
     let (said, code) = error_body(&mut resp);
     // The file being gone already is the goal. A drive that is missing is not.
@@ -569,9 +528,6 @@ pub fn download_file(
         token,
         &format!("/api/v1/drives/{drive_id}/files/content?path={enc}&download=1"),
     )?;
-    if resp.status() == 401 {
-        return Err("unauthorized".into());
-    }
     if !resp.status().is_success() {
         return Err("Luna couldn't download that file. Try again.".into());
     }
@@ -644,14 +600,12 @@ pub fn upload_file(
     if overwrite {
         body["on_conflict"] = serde_json::Value::from("overwrite");
     }
-    let created = lenient_agent()
-        .post(&format!(
-            "{}/api/v1/uploads",
-            base_url.trim_end_matches('/')
-        ))
-        .header("Authorization", &format!("Bearer {token}"))
-        .send_json(body)
-        .map_err(|e| plain_connect_error(&e))?;
+    let created = send_authed(base_url, token, |base, tok| {
+        lenient_agent()
+            .post(&format!("{base}/api/v1/uploads"))
+            .header("Authorization", &format!("Bearer {tok}"))
+            .send_json(body.clone())
+    })?;
     let mut created = checked(created)?;
     let created_val: serde_json::Value = created
         .body_mut()
@@ -660,7 +614,8 @@ pub fn upload_file(
     let upload_id = created_val
         .get("upload_id")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| "Luna couldn't start the upload. Try again.".to_string())?;
+        .ok_or_else(|| "Luna couldn't start the upload. Try again.".to_string())?
+        .to_string();
 
     let mut file = std::fs::File::open(local)
         .map_err(|_| "Couldn't open that file on this computer.".to_string())?;
@@ -674,36 +629,29 @@ pub fn upload_file(
             break;
         }
         let end = start + n as u64 - 1;
-        let resp = lenient_agent()
-            .put(&format!(
-                "{}/api/v1/uploads/{upload_id}",
-                base_url.trim_end_matches('/')
-            ))
-            .header("Authorization", &format!("Bearer {token}"))
-            .header("Content-Range", &format!("bytes {start}-{end}/{size}"))
-            .header("Content-Type", "application/octet-stream")
-            .send(&buf[..n])
-            .map_err(|e| plain_connect_error(&e))?;
+        let resp = send_authed(base_url, token, |base, tok| {
+            lenient_agent()
+                .put(&format!("{base}/api/v1/uploads/{upload_id}"))
+                .header("Authorization", &format!("Bearer {tok}"))
+                .header("Content-Range", &format!("bytes {start}-{end}/{size}"))
+                .header("Content-Type", "application/octet-stream")
+                .send(&buf[..n])
+        })?;
         checked(resp)?;
         start += n as u64;
     }
 
-    let complete_url = if overwrite {
-        format!(
-            "{}/api/v1/uploads/{upload_id}/complete?overwrite=1",
-            base_url.trim_end_matches('/')
-        )
-    } else {
-        format!(
-            "{}/api/v1/uploads/{upload_id}/complete",
-            base_url.trim_end_matches('/')
-        )
-    };
-    let complete = lenient_agent()
-        .post(&complete_url)
-        .header("Authorization", &format!("Bearer {token}"))
-        .send_empty()
-        .map_err(|e| plain_connect_error(&e))?;
+    let complete = send_authed(base_url, token, |base, tok| {
+        let url = if overwrite {
+            format!("{base}/api/v1/uploads/{upload_id}/complete?overwrite=1")
+        } else {
+            format!("{base}/api/v1/uploads/{upload_id}/complete")
+        };
+        lenient_agent()
+            .post(&url)
+            .header("Authorization", &format!("Bearer {tok}"))
+            .send_empty()
+    })?;
     let mut complete = checked(complete)?;
     Ok(complete
         .body_mut()
@@ -858,50 +806,15 @@ mod tests {
                     }
                 }
                 let req = String::from_utf8_lossy(&raw);
-                let extra = if req.contains("/api/v1/auth/login") {
-                    "Set-Cookie: luna_session=sess-cookie; Path=/\r\nSet-Cookie: luna_csrf=csrf-tok; Path=/\r\n"
-                } else {
-                    ""
-                };
-                let (status, body) = if req.contains("/api/v1/auth/login") {
-                    (
-                        200,
-                        r#"{"ok":true,"id":"u1","username":"max","display_name":"Max","role":"admin"}"#
-                            .to_string(),
-                    )
-                } else if req.contains("/api/v1/auth/me") {
+                let (status, body) = if req.contains("/api/v1/auth/me") {
                     assert!(
                         req.to_ascii_lowercase()
                             .contains("authorization: bearer device-tok-456"),
-                        "auth/me must send Bearer access token"
+                        "auth/me must send Bearer code/token"
                     );
                     (
                         200,
                         r#"{"id":"u1","username":"max","role":"admin"}"#.to_string(),
-                    )
-                } else if req.contains("/api/v1/auth/logout") {
-                    assert!(
-                        req.to_ascii_lowercase().contains("x-csrf-token: csrf-tok"),
-                        "logout must send CSRF"
-                    );
-                    (200, r#"{"ok":true}"#.to_string())
-                } else if req.contains("/api/v1/device-tokens") {
-                    assert!(
-                        req.to_ascii_lowercase()
-                            .contains("cookie: luna_session=sess-cookie"),
-                        "device-token mint must reuse the login session cookie"
-                    );
-                    assert!(
-                        req.to_ascii_lowercase().contains("x-csrf-token: csrf-tok"),
-                        "device-token mint must send CSRF"
-                    );
-                    assert!(
-                        req.to_ascii_lowercase().contains("luna_csrf=csrf-tok"),
-                        "device-token mint must include csrf cookie"
-                    );
-                    (
-                        200,
-                        r#"{"id":"dt-1","name":"Luna Desktop","token":"device-tok-456","revoked":false}"#.to_string(),
                     )
                 } else if req.contains("/api/v1/drives") && !req.contains("/files") {
                     (200, r#"[{"id":"a","label":"Photos Drive","state":"as_is","fs_type":"ext4","device":"sda","mount_point":"/x","mounted":true,"locked":false,"encrypted":false,"writable":true,"caps":"rwx"},{"id":"b","label":"Vault","state":"as_is","fs_type":"ext4","device":"sdb","mount_point":"/y","mounted":true,"locked":true,"encrypted":true,"writable":true,"caps":"rwx"}]"#.to_string())
@@ -951,7 +864,7 @@ mod tests {
                     (404, "{}".to_string())
                 };
                 let resp = format!(
-                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n{}",
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 );
@@ -964,23 +877,113 @@ mod tests {
     #[test]
     fn is_auth_failure_recognizes_credential_errors() {
         assert!(is_auth_failure("unauthorized"));
-        assert!(is_auth_failure(
-            "That access token didn't work. Create a new one in Luna -> Settings -> Security."
-        ));
-        assert!(is_auth_failure(
-            "That username or password didn't work. Check them and try again."
-        ));
+        assert!(is_auth_failure(rotate::SIGNED_OUT_MESSAGE));
         assert!(!is_auth_failure(
             "Luna couldn't be reached. Check the address and that Luna is on, then try again."
         ));
     }
 
     #[test]
-    fn login_and_drive_list_speak_the_luna_api() {
+    fn rotation_header_replaces_and_persists_the_token() {
+        let _g = crate::session::test_env::lock();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("LUNA_DESKTOP_DATA", dir.path()) };
+        rotate::clear();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let handle = std::thread::spawn(move || {
+            let mut seen = 0;
+            for mut s in listener.incoming().flatten() {
+                if stop2.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                seen += 1;
+                let body = "[]";
+                let extra = if seen == 1 {
+                    assert!(req.contains("authorization: bearer old-tok"));
+                    "X-Luna-Token-Rotation: new-tok\r\n"
+                } else {
+                    assert!(req.contains("authorization: bearer new-tok"));
+                    ""
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        crate::session::save(&crate::session::SessionData {
+            base_url: base.clone(),
+            username: "max".into(),
+            token: "old-tok".into(),
+        })
+        .unwrap();
+        rotate::install(&base, "max", "old-tok");
+        list_drives(&base, "old-tok").unwrap();
+        assert_eq!(crate::session::load().unwrap().token, "new-tok");
+        list_drives(&base, "old-tok").unwrap();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        drop(handle);
+        rotate::clear();
+        unsafe { std::env::remove_var("LUNA_DESKTOP_DATA") };
+    }
+
+    #[test]
+    fn a_401_returns_the_exact_reconnect_message_and_stops_sending() {
+        let _g = crate::session::test_env::lock();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("LUNA_DESKTOP_DATA", dir.path()) };
+        rotate::clear();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let handle = std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                if stop2.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let body = r#"{"error":"This app needs to sign in again."}"#;
+                let resp = format!(
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        rotate::install(&base, "max", "tok");
+        let err = list_drives(&base, "tok").unwrap_err();
+        assert_eq!(err, rotate::SIGNED_OUT_MESSAGE);
+        assert!(rotate::active_for(&base).unwrap().is_signed_out());
+        assert_eq!(rotate::take_reauth_signal().as_deref(), Some(base.as_str()));
+        // No more requests go out until a fresh code is connected.
+        let err = list_drives(&base, "tok").unwrap_err();
+        assert_eq!(err, rotate::SIGNED_OUT_MESSAGE);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        drop(handle);
+        rotate::clear();
+        unsafe { std::env::remove_var("LUNA_DESKTOP_DATA") };
+    }
+
+    #[test]
+    fn redeem_code_and_drive_list_speak_the_luna_api() {
         let (base, handle, stop) = spawn_server();
-        let token = login(&base, "max", "hunter22hunter").unwrap();
-        assert_eq!(token, "device-tok-456");
-        let drives = list_drives(&base, &token).unwrap();
+        let redeemed = redeem_code(&base, "device-tok-456").unwrap();
+        assert_eq!(redeemed.username, "max");
+        assert_eq!(redeemed.token, "device-tok-456");
+        let drives = list_drives(&base, &redeemed.token).unwrap();
         assert_eq!(drives.len(), 2);
         assert_eq!(drives[0].id, "a");
         assert_eq!(drives[0].unavailable, None);
@@ -991,7 +994,7 @@ mod tests {
     }
 
     #[test]
-    fn access_token_auth_me_and_drives() {
+    fn code_auth_me_and_drives() {
         let (base, handle, stop) = spawn_server();
         let (username, id, _) = auth_me(&base, "device-tok-456").unwrap();
         assert_eq!(username, "max");
@@ -1016,10 +1019,10 @@ mod tests {
     #[test]
     fn list_files_and_mkdir_speak_api() {
         let (base, handle, stop) = spawn_server();
-        let token = login(&base, "max", "hunter22hunter").unwrap();
-        let files = list_files(&base, &token, "a", "").unwrap();
+        let redeemed = redeem_code(&base, "device-tok-456").unwrap();
+        let files = list_files(&base, &redeemed.token, "a", "").unwrap();
         assert_eq!(files[0].name, "Family");
-        mkdir(&base, &token, "a", "Family/New", false).unwrap();
+        mkdir(&base, &redeemed.token, "a", "Family/New", false).unwrap();
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         drop(handle);
     }
@@ -1092,17 +1095,16 @@ mod tests {
         r#"{"error":"This drive is being erased. Wait for it to finish.","code":"drive_erasing"}"#;
 
     #[test]
-    fn a_wrong_password_says_so_and_a_lockout_uses_lunas_sentence() {
+    fn a_bad_code_gets_a_plain_message_and_a_lockout_uses_lunas_sentence() {
         let base = canned_server(401, r#"{"error":"That username or password is wrong."}"#);
-        let err = login(&base, "max", "nope").unwrap_err();
-        assert!(err.contains("username or password"), "{err}");
-        assert!(!err.contains("access token"), "{err}");
+        let err = redeem_code(&base, "nope").unwrap_err();
+        assert!(err.contains("That username or password is wrong."), "{err}");
 
         let base = canned_server(
             429,
             r#"{"error":"Too many tries. Wait a few minutes and try again."}"#,
         );
-        let err = login(&base, "max", "nope").unwrap_err();
+        let err = redeem_code(&base, "nope").unwrap_err();
         assert_eq!(err, "Too many tries. Wait a few minutes and try again.");
     }
 

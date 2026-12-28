@@ -1,22 +1,23 @@
 # Luna Mobile (Android)
 
-Media and contacts backup for Luna. Sign in with an **access token** (type it,
-or scan the QR code from Luna -> Settings -> Security). Photos and videos
-then back up in the background through Luna's resumable chunked upload API,
-and contacts become one vCard snapshot in a private folder.
+Media and contacts backup for Luna. Sign in with a **code** (scan the QR code
+from Luna -> Settings -> Devices, or type the address and code under Advanced).
+Photos and videos then back up in the background through Luna's resumable
+chunked upload API, and contacts become one vCard snapshot in a private folder.
 
 This app backs up media to your Luna. First-time Luna setup uses
 the Ethernet cable and the address on the screen (or luna.local).
 
 ## Sign-in
 
-The sign-in screen offers two separate paths: **Scan a QR code**, or **Type an
-access token** into the address and token fields.
+The first-run sign-in screen is a receiver: tap **Scan QR code** and point the
+camera at the code shown on Luna. To type the address and code instead, open
+**Advanced**.
 
-For the QR code, open Luna (browser) -> Settings -> Security, tap **Show as QR
-code**, then tap **Scan QR code** on the phone and confirm to sign in. For
-typing, create an access token in Luna -> Settings -> Security, then type your
-Luna address and the token into the phone app.
+On your Luna in a browser, open Settings -> Devices and tap **Show a code to
+scan with the Luna app**. Then scan it on the phone and confirm. The code is
+redeemed for an ordinary credential that rotates on first use and every 24
+hours (or on app start after the one-hour minimum spacing).
 
 ## Photos, videos, and locations
 
@@ -75,7 +76,7 @@ cd luna && make mobile-dev
 What `make mobile-dev` does:
 
 1. Checks `adb` for an emulator or phone
-2. Mints (or reuses) an access token for user `desktop`, signing in with the random per-workspace password in `luna/dev/dev-password`
+2. Mints (or reuses) a sign-in code for user `desktop`, signing in with the random per-workspace password in `luna/dev/dev-password`
 3. `installDebug`, then opens `luna://pair`; tap **Connect** in the confirmation to sign in
 4. Watches `app/src` — save a file to rebuild, reinstall, and relaunch
 
@@ -84,12 +85,12 @@ Useful env vars:
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `LUNA_MOBILE_URL` | emulator `http://10.0.2.2:8090`, else LAN IP | Luna address **inside** the app |
-| `LUNA_MOBILE_HOST_URL` | `http://127.0.0.1:8090` | Luna address used to mint the token on the host |
+| `LUNA_MOBILE_HOST_URL` | `http://127.0.0.1:8090` | Luna address used to mint the code on the host |
 | `LUNA_MOBILE_REPAIR` | `0` | Set `1` (or `make mobile-dev-repair`) to force a fresh pair/sign-in |
-| `LUNA_DESKTOP_DEV_USER` | `desktop` | User used to mint the token |
+| `LUNA_DESKTOP_DEV_USER` | `desktop` | User used to mint the code |
 | `LUNA_DESKTOP_DEV_PASS` | random, per workspace | Password for that user (stored in `luna/dev/dev-password`) |
 
-Token cache lives in `mobile/.dev/` (gitignored). Emulators reach the host as `10.0.2.2`. Physical phones need a LAN URL, e.g. `LUNA_MOBILE_URL=http://192.168.1.20:8090`.
+Code cache lives in `mobile/.dev/` (gitignored). Emulators reach the host as `10.0.2.2`. Physical phones need a LAN URL, e.g. `LUNA_MOBILE_URL=http://192.168.1.20:8090`.
 
 ## Build
 ```sh

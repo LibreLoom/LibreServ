@@ -165,9 +165,9 @@ mod tests {
             crate::notices::publish_drive_repair(&conn, "d1", &mount).unwrap();
         }
         let tokens = [
-            state.auth.issue(&admin).unwrap(),
-            state.auth.issue(&member).unwrap(),
-            state.auth.issue(&outsider).unwrap(),
+            state.auth.issue_device_token(&admin).unwrap(),
+            state.auth.issue_device_token(&member).unwrap(),
+            state.auth.issue_device_token(&outsider).unwrap(),
         ];
         (state, tokens)
     }

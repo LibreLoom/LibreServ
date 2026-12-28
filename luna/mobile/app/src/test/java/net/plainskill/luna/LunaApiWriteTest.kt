@@ -131,7 +131,7 @@ class LunaApiWriteTest {
     @Test
     fun mkdirExplainsEachFailureInPlainWords() {
         val expected = mapOf(
-            401 to "That access token didn't work",
+            401 to "This app needs to sign in again.",
             403 to "won't create a folder here",
             409 to "A folder with this name is already here",
             404 to "Luna can't find the parent folder",

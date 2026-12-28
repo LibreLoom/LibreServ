@@ -171,10 +171,10 @@ class ContactsBackupWorker(context: Context, params: WorkerParameters) : Corouti
             return Result.failure()
         } catch (e: LunaApi.ApiException) {
             val message = LunaApi.describeError(e)
+            if (e.unauthorized) BackupPrefs.signOutForReconnect(context)
             BackupProgress.fail(BackupFeature.CONTACTS, message)
             clearForeground()
             if (e.unauthorized) {
-                BackupPrefs.clearSession(context)
                 showStopped(message)
                 Result.failure()
             } else if (runAttemptCount < 3) {

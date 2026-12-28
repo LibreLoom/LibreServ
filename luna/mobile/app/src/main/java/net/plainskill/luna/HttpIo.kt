@@ -9,7 +9,13 @@ import java.io.InputStream
  * LAN Luna keeps connections open; `readBytes()` would sit there until timeout.
  */
 internal object HttpIo {
-    data class Response(val code: Int, val body: ByteArray, val setCookie: String?)
+    data class Response(
+        val code: Int,
+        val body: ByteArray,
+        val setCookie: String?,
+        /** Lowercase header names to their values. */
+        val headers: Map<String, String> = emptyMap(),
+    )
 
     /** Response status and headers, before the body is read. */
     data class Head(val code: Int, val headers: Map<String, String>, val setCookie: String?)
@@ -23,7 +29,7 @@ internal object HttpIo {
             length != null -> if (length <= 0) ByteArray(0) else readExactly(input, length)
             else -> readLimited(input, 1024 * 1024)
         }
-        return Response(head.code, body, head.setCookie)
+        return Response(head.code, body, head.setCookie, head.headers)
     }
 
     /** Reads the status line and headers; the body is still on the stream. */

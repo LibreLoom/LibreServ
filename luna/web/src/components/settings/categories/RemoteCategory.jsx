@@ -108,7 +108,7 @@ export default function RemoteCategory() {
                 </h3>
                 <InfoHint
                   label="What a Luna address is"
-                  content="A Luna address is the web address you open to reach this Luna. This one works everywhere, including at home, and is the address the phone and computer apps use."
+                  content="A Luna address is the web address you open to access this Luna. This one works everywhere, including at home, and is the address the phone and computer apps use."
                 />
               </div>
 

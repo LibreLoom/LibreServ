@@ -26,17 +26,17 @@ describe("DevicesCard", () => {
     getJson.mockReset();
   });
 
-  it("offers both downloads and token creation when the person has no access token", async () => {
+  it("offers both downloads and Add a device when the person has no devices", async () => {
     getJson.mockResolvedValue([]);
     renderCard();
     expect(await screen.findByRole("link", { name: "Download for Android" })).toHaveAttribute("href", MOBILE_APP_DOWNLOAD_URL);
     expect(screen.getByRole("link", { name: "Download Luna Desktop" })).toHaveAttribute("href", DESKTOP_APP_DOWNLOAD_URL);
-    expect(screen.getByRole("link", { name: "Create an access token" })).toHaveAttribute("href", "/settings#security");
-    expect(document.querySelector('[data-slot="path-trail"]')).toHaveTextContent("SettingsSecurity");
+    expect(screen.getByRole("link", { name: "Add a device" })).toHaveAttribute("href", "/settings#devices");
+    expect(document.querySelector('[data-slot="path-trail"]')).toHaveTextContent("SettingsDevices");
   });
 
-  it("stays away once an access token exists", async () => {
-    getJson.mockResolvedValue([{ id: "1", name: "Phone", revoked: false }]);
+  it("stays away once a device exists", async () => {
+    getJson.mockResolvedValue([{ id: "1", name: "Phone", connecting: false, needs_reconnect: false }]);
     const { container } = renderCard();
     await waitFor(() => expect(getJson).toHaveBeenCalled());
     await waitFor(() => expect(container).toBeEmptyDOMElement());

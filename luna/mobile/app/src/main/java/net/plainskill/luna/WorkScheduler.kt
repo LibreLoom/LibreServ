@@ -34,6 +34,23 @@ object WorkScheduler {
     fun schedule(context: Context) {
         schedule(context, BackupFeature.MEDIA)
         schedule(context, BackupFeature.CONTACTS)
+        scheduleRotate(context)
+    }
+
+    /** One daily rotation check while signed in; nothing runs after sign-out. */
+    fun scheduleRotate(context: Context) {
+        val wm = WorkManager.getInstance(context)
+        if (!BackupPrefs.signedIn(context)) {
+            wm.cancelUniqueWork(TokenRotateWorker.WORK)
+            return
+        }
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val request = PeriodicWorkRequestBuilder<TokenRotateWorker>(24, TimeUnit.HOURS)
+            .setConstraints(constraints)
+            .build()
+        wm.enqueueUniquePeriodicWork(TokenRotateWorker.WORK, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
 
     fun schedule(context: Context, feature: BackupFeature) {
@@ -102,6 +119,7 @@ object WorkScheduler {
         wm.cancelUniqueWork(CONTACTS)
         wm.cancelUniqueWork(CONTACTS_NOW)
         wm.cancelUniqueWork(ContactsRestoreWorker.WORK)
+        wm.cancelUniqueWork(TokenRotateWorker.WORK)
     }
 
     fun cancel(context: Context, feature: BackupFeature) {

@@ -24,6 +24,7 @@ include_dir.workspace = true
 luna-core = { path = "../luna-core" }
 luna-feed = { path = "../luna-feed" }
 mail-parser.workspace = true
+maxminddb = "0.34.1"
 mime_guess.workspace = true
 notify.workspace = true
 rand_core.workspace = true

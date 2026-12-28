@@ -6,8 +6,7 @@
 //! outside that drive — and members only see folders granted to them.
 //!
 //! Clients authenticate with a session cookie, `Authorization: Bearer <token>`,
-//! or HTTP Basic where the password is a session JWT or a device token (the
-//! same long-lived access token apps mint after login). The household
+//! or HTTP Basic where the password is a device token code. The household
 //! password is not accepted here. Access matches the signed-in user: admins
 //! see the whole drive; members see their grants (read or write).
 
@@ -48,9 +47,9 @@ async fn handle_dav_wild(
 }
 
 async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::response::Response {
-    let user = match require_dav_user(&state, &req) {
-        Ok(user) => user,
-        Err(err) => return err.into_response(),
+    let (user, rotation) = match require_dav_user(&state, &req) {
+        Ok(res) => res,
+        Err(response) => return *response,
     };
     // A COPY of a folder arrives as plain creates; naming its source and
     // destination lets private folders inside it copy as private.
@@ -83,6 +82,14 @@ async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::re
     };
     let (mut parts, body) = resp.into_parts();
     harden_dav_download(&method, &leaf, &mut parts.headers);
+    if let Some(token) = rotation
+        && let Ok(value) = header::HeaderValue::from_str(&token)
+    {
+        parts.headers.insert(
+            header::HeaderName::from_static(crate::auth::TOKEN_ROTATION_HEADER),
+            value,
+        );
+    }
     axum::response::Response::from_parts(parts, axum::body::Body::new(body))
 }
 
@@ -161,10 +168,27 @@ fn browser_active_type(content_type: &str) -> bool {
 fn require_dav_user(
     state: &AppState,
     req: &Request,
-) -> Result<CurrentUser, (StatusCode, axum::Json<serde_json::Value>)> {
-    if let Ok(Some((user, device_token_ctx))) = state.auth.resolve_auth_from_headers(req.headers())
-    {
-        if let Some(token_ctx) = device_token_ctx {
+) -> Result<(CurrentUser, Option<String>), Box<axum::response::Response>> {
+    match state.auth.resolve_auth_from_headers(req.headers()) {
+        Ok(Some((user, None))) => return Ok((user, None)),
+        Ok(Some((user, Some(token_ctx)))) => {
+            let rotation = token_ctx.rotated_token.clone();
+            if !token_ctx.can_access_files() {
+                let mut response = json_error(
+                    StatusCode::FORBIDDEN,
+                    "This app is not allowed to access your files.",
+                )
+                .into_response();
+                if let Some(token) = rotation
+                    && let Ok(value) = header::HeaderValue::from_str(&token)
+                {
+                    response.headers_mut().insert(
+                        header::HeaderName::from_static(crate::auth::TOKEN_ROTATION_HEADER),
+                        value,
+                    );
+                }
+                return Err(Box::new(response));
+            }
             let addr = req
                 .extensions()
                 .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
@@ -177,27 +201,58 @@ fn require_dav_user(
             let peer_is_loopback = addr.is_some_and(|a| a.ip().is_loopback());
             crate::auth::strip_untrusted_forwarding_headers(&mut headers, peer_is_loopback);
             let client = crate::auth::client_app_name(&headers);
-            let origin =
-                crate::auth::client_origin_label(addr.as_ref(), &headers, state.connect.wan_ip());
-            let detail = match *req.method() {
-                axum::http::Method::PUT | axum::http::Method::DELETE | axum::http::Method::POST => {
-                    "Modified files"
-                }
-                _ => "Browsed folder",
+            let wan = state.connect.wan_ip();
+            let origin = crate::auth::client_origin_label(addr.as_ref(), &headers, wan);
+            let trusted_ip = addr
+                .as_ref()
+                .map(|a| crate::api::auth::client_ip(a, &headers));
+            let location = trusted_ip.map_or_else(
+                || crate::geoip::UNKNOWN_LOCATION.to_string(),
+                |ip| crate::geoip::location_for(ip, wan, Some(&state.data_dir)),
+            );
+            let write = matches!(
+                req.method().as_str(),
+                "PUT"
+                    | "DELETE"
+                    | "POST"
+                    | "MKCOL"
+                    | "MOVE"
+                    | "COPY"
+                    | "PATCH"
+                    | "PROPPATCH"
+                    | "LOCK"
+                    | "UNLOCK"
+            );
+            let (action, detail, category) = if write {
+                ("WebDAV", "Changed files", "Backed up files")
+            } else {
+                ("WebDAV", "Opened files", "Opened files")
             };
             if let Ok(conn) = state.db.lock() {
+                let activity = crate::db::DeviceTokenActivity {
+                    action,
+                    detail,
+                    category,
+                    location: &location,
+                    client: &client,
+                    origin: &origin,
+                };
                 let _ = crate::db::note_device_token_activity_rich(
                     &conn,
                     &token_ctx.token_id,
                     token_ctx.last_used_at,
-                    "WebDAV folder",
-                    detail,
-                    &client,
-                    &origin,
+                    &activity,
                 );
             }
+            return Ok((user, rotation));
         }
-        return Ok(user);
+        Err(crate::auth::AuthError::TokenReused) => {
+            return Err(Box::new(
+                json_error(StatusCode::UNAUTHORIZED, crate::auth::TOKEN_REUSED_MESSAGE)
+                    .into_response(),
+            ));
+        }
+        _ => {}
     }
     // Failed Basic (household password, unknown token, empty) is rate-limited
     // so a WebDAV prompt cannot hammer guesses. Missing credentials just 401.
@@ -208,15 +263,21 @@ fn require_dav_user(
             .map(|ci| crate::api::auth::client_ip(&ci.0, req.headers()).to_string())
             .unwrap_or_else(|| "unknown".to_string());
         if !state.dav_limiter.allow(&ip) {
-            return Err(json_error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Too many tries. Wait a few minutes and try again.",
+            return Err(Box::new(
+                json_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Too many tries. Wait a few minutes and try again.",
+                )
+                .into_response(),
             ));
         }
     }
-    Err(json_error(
-        StatusCode::UNAUTHORIZED,
-        "Your Luna password does not work here. Enter your Luna username, and enter an access token from Settings -> Security as the password.",
+    Err(Box::new(
+        json_error(
+            StatusCode::UNAUTHORIZED,
+            "Your Luna password does not work here. Enter your Luna username, and enter a code from Settings -> Devices as the password.",
+        )
+        .into_response(),
     ))
 }
 
@@ -626,8 +687,8 @@ mod tests {
             .unwrap();
         let text = String::from_utf8(body.to_vec()).unwrap();
         assert!(
-            text.contains("access token"),
-            "plain-language token hint: {text}"
+            text.contains("code from Settings -> Devices"),
+            "plain-language code hint: {text}"
         );
     }
 
@@ -926,18 +987,18 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         http.extensions_mut().insert(ConnectInfo(lan));
-        let user = match require_dav_user(&state, &http) {
-            Ok(user) => user,
+        let (user, _) = match require_dav_user(&state, &http) {
+            Ok(res) => res,
             Err(_) => panic!("a device token must authenticate over WebDAV"),
         };
         assert_eq!(user.role, "admin");
 
         let conn = state.db.lock().unwrap();
-        let origin: String = conn
+        let (origin, location, category): (String, String, String) = conn
             .query_row(
-                "SELECT origin FROM device_token_usage ORDER BY id DESC LIMIT 1",
+                "SELECT origin, location, category FROM device_token_usage ORDER BY id DESC LIMIT 1",
                 [],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap();
         assert!(
@@ -948,6 +1009,11 @@ mod tests {
             !origin.contains("Connect"),
             "a written header must not claim the tunnel: {origin}"
         );
+        assert_eq!(
+            location, "your home network",
+            "location comes from the trusted client address, not forwarded headers"
+        );
+        assert_eq!(category, "Opened files");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

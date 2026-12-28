@@ -134,7 +134,7 @@ post("/api/v1/auth/revoke-sessions", ({ world, user }) => {
 });
 post("/api/v1/auth/revoke-devices", ({ world }) => {
   world.tokens = [];
-  return { ok: true, message: "Every app is signed out. Your access tokens no longer work." };
+  return { ok: true, message: "Every app and device is signed out. Each one needs a new code." };
 });
 
 // ── Setup ───────────────────────────────────────────────────────────────────

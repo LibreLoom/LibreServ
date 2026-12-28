@@ -20,9 +20,11 @@ use std::time::Duration;
 
 use crate::session;
 
-/// Raised on the primary when another launch asks for the window.
+/// Raised on the primary when another launch asks for the window or hands
+/// over a `luna://pair` code.
 pub enum InstanceEvent {
     Show,
+    Pair(String),
 }
 
 pub struct Instance {
@@ -45,10 +47,11 @@ impl Drop for Instance {
 /// Try to become the single running instance.
 ///
 /// `Ok(instance)` — this process is the primary; a background thread is
-/// listening and forwards `InstanceEvent::Show` on `events`. `Err(())` — a
-/// primary already exists (we asked it to show its window) or the guard could
-/// not be established; the caller should exit rather than run a duplicate.
-pub fn claim(events: Sender<InstanceEvent>) -> Result<Instance, ()> {
+/// listening and forwards `InstanceEvent` on `events`. `Err(())` — a primary
+/// already exists (we told it to show its window and, when given, handed over
+/// a pairing URI) or the guard could not be established; the caller should
+/// exit rather than run a duplicate.
+pub fn claim(events: Sender<InstanceEvent>, pairing_uri: Option<&str>) -> Result<Instance, ()> {
     let dir = session::data_dir();
     if std::fs::create_dir_all(&dir).is_err() {
         // No data dir means no ledgers either — still refuse to double-run
@@ -69,7 +72,7 @@ pub fn claim(events: Sender<InstanceEvent>) -> Result<Instance, ()> {
     match lock.try_lock() {
         Ok(()) => {}
         Err(_) => {
-            signal_existing(&dir);
+            signal_existing(&dir, pairing_uri);
             return Err(());
         }
     }
@@ -89,9 +92,13 @@ pub fn claim(events: Sender<InstanceEvent>) -> Result<Instance, ()> {
     std::thread::spawn(move || {
         for conn in listener.incoming().flatten() {
             let mut conn = conn;
-            let mut buf = [0u8; 16];
+            let mut buf = [0u8; 8192];
             let n = conn.read(&mut buf).unwrap_or(0);
-            if buf[..n].starts_with(b"show") {
+            let text = String::from_utf8_lossy(&buf[..n]);
+            let msg = text.trim();
+            if let Some(uri) = msg.strip_prefix("pair ") {
+                let _ = events.send(InstanceEvent::Pair(uri.to_string()));
+            } else if msg.starts_with("show") {
                 let _ = events.send(InstanceEvent::Show);
             }
         }
@@ -123,10 +130,15 @@ fn write_port_file(path: &Path, port: u16) {
     let _ = file.write_all(port.to_string().as_bytes());
 }
 
-/// Ask the existing primary to show its window. Best-effort: the port file
-/// may be stale or briefly unwritten during startup, so retry a few times.
-fn signal_existing(dir: &Path) {
+/// Ask the existing primary to show its window (and hand over a pairing URI
+/// when this launch carried one). Best-effort: the port file may be stale or
+/// briefly unwritten during startup, so retry a few times.
+fn signal_existing(dir: &Path, pairing_uri: Option<&str>) {
     let port_path = dir.join("luna-desktop.port");
+    let message = match pairing_uri {
+        Some(uri) => format!("pair {uri}"),
+        None => "show".to_string(),
+    };
     for _ in 0..10 {
         let Ok(text) = std::fs::read_to_string(&port_path) else {
             std::thread::sleep(Duration::from_millis(100));
@@ -136,7 +148,7 @@ fn signal_existing(dir: &Path) {
             return;
         };
         if let Ok(mut conn) = TcpStream::connect(("127.0.0.1", port))
-            && conn.write_all(b"show").is_ok()
+            && conn.write_all(message.as_bytes()).is_ok()
         {
             return;
         }
@@ -156,20 +168,32 @@ mod tests {
         unsafe { std::env::set_var("LUNA_DESKTOP_DATA", dir.path()) };
 
         let (tx, rx) = channel();
-        let primary = claim(tx).expect("first claim is primary");
+        let primary = claim(tx, None).expect("first claim is primary");
         assert!(dir.path().join("luna-desktop.port").exists());
 
         // A second claim must fail and wake the primary.
-        assert!(claim(channel().0).is_err());
+        assert!(claim(channel().0, None).is_err());
         let ev = rx
             .recv_timeout(Duration::from_secs(5))
             .expect("primary got the show request");
         assert!(matches!(ev, InstanceEvent::Show));
 
+        // A pairing launch hands its URI to the primary.
+        assert!(claim(channel().0, Some("luna://pair?url=http://x&token=c")).is_err());
+        let ev = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("primary got the pairing URI");
+        match ev {
+            InstanceEvent::Pair(uri) => {
+                assert_eq!(uri, "luna://pair?url=http://x&token=c");
+            }
+            InstanceEvent::Show => panic!("expected a pairing URI"),
+        }
+
         // After the primary exits the lock is free again.
         drop(primary);
         let (tx2, _rx2) = channel();
-        assert!(claim(tx2).is_ok());
+        assert!(claim(tx2, None).is_ok());
         unsafe { std::env::remove_var("LUNA_DESKTOP_DATA") };
     }
 }

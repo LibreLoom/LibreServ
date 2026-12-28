@@ -749,20 +749,52 @@ fn parses_client_origin_label() {
 
 #[test]
 fn categorizes_api_requests() {
-    let (action, detail) = categorize_api_request(&Method::POST, "/api/v1/uploads/chunk");
-    assert_eq!(action, "File upload");
+    let (action, detail, category) = categorize_api_request(&Method::POST, "/api/v1/uploads/chunk");
+    assert_eq!(action, "Uploads");
     assert_eq!(detail, "Uploaded files");
+    assert_eq!(category, "Backed up files");
 
-    let (action, detail) = categorize_api_request(&Method::GET, "/api/v1/files/d1/content");
-    assert_eq!(action, "File download");
-    assert_eq!(detail, "Downloaded file");
+    let (action, detail, category) =
+        categorize_api_request(&Method::GET, "/api/v1/files/d1/content");
+    assert_eq!(action, "Files");
+    assert_eq!(detail, "Opened files");
+    assert_eq!(category, "Opened files");
 
-    let (action, detail) = categorize_api_request(&Method::GET, "/api/v1/photos/d1");
-    assert_eq!(action, "Photos");
-    assert_eq!(detail, "Browsed photos");
+    let (_, _, category) = categorize_api_request(&Method::GET, "/api/v1/photos/d1");
+    assert_eq!(category, "Opened files");
+    let (_, _, category) = categorize_api_request(&Method::POST, "/api/v1/photos/d1");
+    assert_eq!(category, "Backed up photos");
 
-    let (action, _) = categorize_api_request(&Method::GET, "/api/v1/search");
-    assert_eq!(action, "Search");
+    let (action, _, category) = categorize_api_request(&Method::GET, "/api/v1/search");
+    assert_ne!(action, "Search");
+    assert_eq!(category, "");
+
+    let (_, _, category) = categorize_api_request(&Method::POST, "/api/v1/device-tokens");
+    assert_eq!(category, "Set up another app");
+
+    for (method, path) in [
+        (Method::GET, "/api/v1/drives"),
+        (Method::GET, "/api/v1/search"),
+        (Method::GET, "/api/v1/unknown"),
+    ] {
+        let (action, detail, category) = categorize_api_request(&method, path);
+        for banned in [
+            "Drives check",
+            "Search",
+            "API access",
+            "Browsed folder",
+            "Downloaded file",
+            "Checked drives",
+        ] {
+            assert_ne!(action, banned, "{path}");
+            assert_ne!(detail, banned, "{path}");
+            assert_ne!(category, banned, "{path}");
+        }
+        assert!(matches!(
+            category,
+            "" | "Backed up photos" | "Backed up files" | "Opened files" | "Set up another app"
+        ));
+    }
 }
 
 /// The refusal every closed route gives before Luna has its first account.

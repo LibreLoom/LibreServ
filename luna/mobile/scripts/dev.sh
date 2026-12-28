@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rapid-dev loop for Luna Android:
 #   - requires an emulator or device on adb
-#   - mints a Luna access token
+#   - mints a Luna sign-in code
 #   - installDebug + relaunch on every save under app/src
 #   - first launch (or LUNA_MOBILE_REPAIR=1) opens luna://pair; confirming signs in
 set -euo pipefail
@@ -68,8 +68,8 @@ export LUNA_MOBILE_HOST_URL="$HOST_URL"
 bash "$ROOT/scripts/ensure-dev-token.sh"
 
 TOKEN="$(tr -d '\n' <"$ROOT/.dev/token")"
-# The token goes in an intent extra, not the luna://pair URI — `am start`
-# logs the data URI to logcat, so a token in the URI would leak there.
+# The code goes in an intent extra, not the luna://pair URI: `am start`
+# logs the data URI to logcat, so a code in the URI would leak there.
 PAIR_URI="$(DEVICE_URL="$DEVICE_URL" python3 - <<'PY'
 from urllib.parse import quote
 import os

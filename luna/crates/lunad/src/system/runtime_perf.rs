@@ -369,7 +369,17 @@ fn runtime_perf_numbers() {
     {
         let conn = db.lock().unwrap();
         crate::db::insert_user(&conn, "u1", "admin", "Admin", "hash", "admin").unwrap();
-        crate::db::insert_device_token(&conn, "dt1", "u1", "phone", "deadbeef", None).unwrap();
+        crate::db::insert_device_token(
+            &conn,
+            "dt1",
+            "u1",
+            "phone",
+            "deadbeef",
+            crate::db::SCOPE_FILES,
+            "chain-dt1",
+            None,
+        )
+        .unwrap();
         for _ in 0..20 {
             crate::db::note_device_token_activity(&conn, "dt1", 0).unwrap();
         }

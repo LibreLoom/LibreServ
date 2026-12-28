@@ -171,12 +171,21 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
     // resumable state behind. Runs after the migration above so rows that
     // just moved into drive microdbs are swept too.
     lunad::files::uploads::sweep_orphans(&state.db);
+    // Expired enrollment codes and tokens idle for 90 days are cleared at
+    // startup and on the hourly beat.
+    lunad::api::device_tokens::cleanup_expired_tokens(&state);
     // Luna is left on for weeks: an upload someone abandoned must not hold a
     // drive's space until the next restart.
     {
         let db = state.db.clone();
         lunad::clock::every(std::time::Duration::from_secs(60 * 60), false, move || {
             lunad::files::uploads::sweep_orphans(&db)
+        });
+    }
+    {
+        let state = state.clone();
+        lunad::clock::every(std::time::Duration::from_secs(60 * 60), false, move || {
+            lunad::api::device_tokens::cleanup_expired_tokens(&state);
         });
     }
 

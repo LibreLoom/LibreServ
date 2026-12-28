@@ -285,8 +285,8 @@ mod tests {
                 .register("Jamie", "Jamie", PASSWORD, "user")
                 .unwrap();
             (
-                Some(state.auth.issue(&a).unwrap()),
-                Some(state.auth.issue(&m).unwrap()),
+                Some(state.auth.issue_device_token(&a).unwrap()),
+                Some(state.auth.issue_device_token(&m).unwrap()),
             )
         } else {
             (None, None)

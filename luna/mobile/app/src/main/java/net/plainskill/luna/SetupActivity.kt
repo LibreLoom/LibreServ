@@ -325,6 +325,7 @@ class SetupActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 runOnUiThread {
                     if (isFinishing) return@runOnUiThread
+                    if (returnToSignInOnAuthError(e)) return@runOnUiThread
                     driveStatus.text = LunaApi.describeError(e)
                     driveContinue.text = getString(R.string.check_again)
                     driveContinue.isEnabled = true

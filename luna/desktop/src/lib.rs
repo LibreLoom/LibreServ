@@ -66,7 +66,9 @@ pub mod dest;
 pub mod instance;
 pub mod luna;
 pub mod luna_url;
+pub mod pairing;
 pub mod paths;
+pub mod rotate;
 pub mod session;
 pub mod sync;
 pub mod tray;
@@ -169,7 +171,7 @@ fn require_session(state: &AppState) -> Result<session::SessionData, String> {
         .lock()
         .map_err(|_| "Luna Desktop hit a problem. Quit it and open it again.".to_string())?
         .clone()
-        .ok_or_else(|| "Sign in first.".to_string())
+        .ok_or_else(|| "Connect to Luna first.".to_string())
 }
 
 /// Ask Luna whether this app and it work together. `Err` means Luna couldn't
@@ -278,7 +280,7 @@ pub struct SessionInfo {
 pub enum RestoreOutcome {
     Restored(SessionInfo),
     NoSession,
-    /// Saved token no longer works; session cleared, Luna address kept for reconfigure.
+    /// Saved token no longer works; session cleared, Luna address kept for reconnect.
     AuthFailed {
         base_url: String,
     },
@@ -287,13 +289,20 @@ pub enum RestoreOutcome {
 
 pub fn restore_session(state: &AppState) -> RestoreOutcome {
     let Some(saved) = session::load() else {
+        rotate::clear();
         return RestoreOutcome::NoSession;
     };
-    match luna::auth_me(&saved.base_url, &saved.token) {
+    let active = rotate::install(&saved.base_url, &saved.username, &saved.token);
+    match luna::auth_me_on_start(&saved.base_url, &saved.token) {
         Ok((username, _, display_name)) => {
+            active.set_username(&username);
             set_compat(state, ask_compat(&saved.base_url).ok());
             let mut session_data = saved.clone();
             session_data.username = username.clone();
+            session_data.token = rotate::current_token(&saved.base_url, &saved.token);
+            if session_data.token != saved.token || session_data.username != saved.username {
+                let _ = session::save(&session_data);
+            }
             if let Ok(mut slot) = state.session.lock() {
                 *slot = Some(session_data);
             }
@@ -305,6 +314,7 @@ pub fn restore_session(state: &AppState) -> RestoreOutcome {
         }
         Err(e) if luna::is_auth_failure(&e) => {
             let base_url = saved.base_url;
+            rotate::clear();
             session::clear();
             if let Ok(mut slot) = state.session.lock() {
                 *slot = None;
@@ -327,23 +337,26 @@ pub fn restore_session(state: &AppState) -> RestoreOutcome {
     }
 }
 
-pub fn login(state: &AppState, base_url: &str, access_token: &str) -> Result<SessionInfo, String> {
+/// Sign in with a code started in Luna's Devices page (or typed under
+/// Advanced). The first authenticated request redeems and rotates it.
+pub fn login(state: &AppState, base_url: &str, code: &str) -> Result<SessionInfo, String> {
     let base_url = normalize_luna_base_url(base_url)?;
-    let token = access_token.trim().to_string();
-    if token.is_empty() {
-        return Err("Paste an access token from Luna -> Settings -> Security.".into());
+    let code = code.trim();
+    if code.is_empty() {
+        return Err("Enter the code from Luna.".into());
     }
     let found = ask_compat(&base_url)?;
     if let Some(msg) = compat::message(found) {
         return Err(msg.to_string());
     }
-    let (username, _, display_name) = luna::auth_me(&base_url, &token)?;
+    let redeemed = luna::redeem_code(&base_url, code)?;
     let data = session::SessionData {
         base_url: base_url.clone(),
-        username: username.clone(),
-        token,
+        username: redeemed.username.clone(),
+        token: redeemed.token,
     };
     session::save(&data).map_err(|_| "Couldn't save your sign-in on this computer.".to_string())?;
+    rotate::install(&data.base_url, &data.username, &data.token);
     *state
         .session
         .lock()
@@ -353,7 +366,7 @@ pub fn login(state: &AppState, base_url: &str, access_token: &str) -> Result<Ses
     Ok(SessionInfo {
         base_url: data.base_url,
         username: data.username,
-        display_name,
+        display_name: redeemed.display_name,
     })
 }
 
@@ -372,6 +385,7 @@ pub fn logout(state: &AppState) -> Result<(), String> {
         *s = None;
     }
     set_compat(state, None);
+    rotate::clear();
     session::clear();
     Ok(())
 }
@@ -723,9 +737,10 @@ mod tests {
         let _g = test_env::lock();
         let dir = tempfile::tempdir().unwrap();
         unsafe { std::env::set_var("LUNA_DESKTOP_DATA", dir.path()) };
+        rotate::clear();
         let (base, stop) = spawn_health_server(r#"{"status":"ok"}"#);
         let state = AppState::default();
-        let err = login(&state, &base, "token").unwrap_err();
+        let err = login(&state, &base, "code").unwrap_err();
         assert_eq!(
             err,
             "This Luna is too old for this app. An Admin can update Luna in Settings -> About -> System updates."
@@ -770,6 +785,7 @@ mod tests {
         let _g = test_env::lock();
         let dir = tempfile::tempdir().unwrap();
         unsafe { std::env::set_var("LUNA_DESKTOP_DATA", dir.path()) };
+        rotate::clear();
 
         let (base, handle, stop) = spawn_drives_server(401);
         session::save(&session::SessionData {
@@ -800,6 +816,7 @@ mod tests {
         let _g = test_env::lock();
         let dir = tempfile::tempdir().unwrap();
         unsafe { std::env::set_var("LUNA_DESKTOP_DATA", dir.path()) };
+        rotate::clear();
 
         let (base, handle, stop) = spawn_drives_server(200);
         session::save(&session::SessionData {
@@ -820,9 +837,85 @@ mod tests {
             })
         );
         assert!(session::load().is_some());
+        assert!(rotate::active_for(&base).is_some());
 
         stop.store(true, Ordering::Relaxed);
         drop(handle);
+        rotate::clear();
+        unsafe { std::env::remove_var("LUNA_DESKTOP_DATA") };
+    }
+
+    #[test]
+    fn restore_session_asks_for_rotation_and_persists_the_new_token() {
+        let _g = test_env::lock();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("LUNA_DESKTOP_DATA", dir.path()) };
+        rotate::clear();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let handle = thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                if stop2.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if let Some(path) = req.strip_prefix("GET ") {
+                    if path.starts_with("/api/v1/auth/me") {
+                        assert!(
+                            req.to_ascii_lowercase().contains("x-luna-rotate-token: 1"),
+                            "app start must ask Luna to rotate the token"
+                        );
+                        let body = r#"{"id":"u1","username":"max"}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Luna-Token-Rotation: rotated-token\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        continue;
+                    }
+                    if path.starts_with("/api/v1/health") {
+                        let body = r#"{"status":"ok","api":{"version":2,"oldest_supported":1}}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        continue;
+                    }
+                }
+                let body = "{}";
+                let resp = format!(
+                    "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        session::save(&session::SessionData {
+            base_url: base.clone(),
+            username: "max".into(),
+            token: "old-token".into(),
+        })
+        .unwrap();
+
+        let state = AppState::default();
+        let outcome = restore_session(&state);
+        assert!(matches!(outcome, RestoreOutcome::Restored(_)));
+        assert_eq!(session::load().unwrap().token, "rotated-token");
+        assert_eq!(rotate::current_token(&base, "old-token"), "rotated-token");
+
+        stop.store(true, Ordering::Relaxed);
+        drop(handle);
+        rotate::clear();
         unsafe { std::env::remove_var("LUNA_DESKTOP_DATA") };
     }
 
@@ -831,6 +924,7 @@ mod tests {
         let _g = test_env::lock();
         let dir = tempfile::tempdir().unwrap();
         unsafe { std::env::set_var("LUNA_DESKTOP_DATA", dir.path()) };
+        rotate::clear();
 
         // Mock server returns 500 (internal error, e.g. drive or database failure, NOT 401)
         let (base, handle, stop) = spawn_drives_server(500);
@@ -856,6 +950,7 @@ mod tests {
 
         stop.store(true, Ordering::Relaxed);
         drop(handle);
+        rotate::clear();
         unsafe { std::env::remove_var("LUNA_DESKTOP_DATA") };
     }
 }

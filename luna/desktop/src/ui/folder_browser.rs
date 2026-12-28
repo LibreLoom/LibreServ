@@ -304,8 +304,8 @@ impl FolderBrowser {
                                 // `e` names the real cause (Luna's own
                                 // message, or why Luna couldn't be reached),
                                 // except the bare 401 marker from list_files.
-                                let reason = if e.trim() == "unauthorized" {
-                                    "Luna no longer accepts this access token. Sign out, then sign in with a new one.".to_string()
+                                let reason = if luna_desktop::luna::is_auth_failure(&e) {
+                                    luna_desktop::rotate::SIGNED_OUT_MESSAGE.to_string()
                                 } else {
                                     e
                                 };

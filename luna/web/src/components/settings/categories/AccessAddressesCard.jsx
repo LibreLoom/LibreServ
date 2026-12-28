@@ -19,7 +19,7 @@ export default function AccessAddressesCard({ index = 2 }) {
       headerActions={
         <InfoHint
           label="What a Luna address is"
-          content="A Luna address is the web address you open to reach this Luna. It works everywhere through Luna Connect, or only on your home network."
+          content="A Luna address is the web address you open to access this Luna. It works everywhere through Luna Connect, or only on your home network."
         />
       }
       padding={false}

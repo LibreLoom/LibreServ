@@ -517,8 +517,8 @@ mod tests {
             ))
             .with_state(state.clone());
         Fixture {
-            admin_token: auth.issue(&admin).unwrap(),
-            member_token: auth.issue(&member).unwrap(),
+            admin_token: auth.issue_device_token(&admin).unwrap(),
+            member_token: auth.issue_device_token(&member).unwrap(),
             admin_id: admin.id.clone(),
             member_id: member.id.clone(),
             _dir: dir,

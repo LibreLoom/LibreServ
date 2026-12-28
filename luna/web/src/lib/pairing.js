@@ -1,11 +1,12 @@
 /**
- * Phone pairing payload. Luna web shows this as a QR code; the Android app
- * scans it (or opens a luna://pair link) and fills address + access token.
+ * Pairing payload. Luna web shows this as a QR code for a phone, or hands it
+ * to Luna Desktop as a luna://pair link. The `token` wire parameter carries
+ * the one-time code so existing companion apps keep working.
  */
 
 /**
  * @param {string} url Luna address (e.g. http://luna.local)
- * @param {string} token Access token (shown once)
+ * @param {string} token One-time code (shown once)
  * @returns {string}
  */
 export function encodePairing(url, token) {
@@ -50,4 +51,9 @@ export function decodePairing(raw) {
 /** @param {unknown} url */
 function trimUrl(url) {
   return String(url || "").trim().replace(/\/+$/, "");
+}
+
+/** Hand a pairing payload to the desktop app. @param {string} url */
+export function openPairingLink(url) {
+  if (typeof window !== "undefined") window.location.assign(url);
 }

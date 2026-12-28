@@ -6,14 +6,14 @@ import org.junit.Test
 
 class PairingQrTest {
     @Test
-    fun roundTripsAddressAndToken() {
-        val encoded = PairingQr.encode("http://luna.local/", "tok-abc")
-        assertEquals("luna://pair?url=http%3A%2F%2Fluna.local&token=tok-abc", encoded)
-        assertEquals(Pairing("http://luna.local", "tok-abc"), PairingQr.decode(encoded))
+    fun roundTripsAddressAndCode() {
+        val encoded = PairingQr.encode("http://luna.local/", "code-abc")
+        assertEquals("luna://pair?url=http%3A%2F%2Fluna.local&token=code-abc", encoded)
+        assertEquals(Pairing("http://luna.local", "code-abc"), PairingQr.decode(encoded))
     }
 
     @Test
-    fun encodesReservedCharacters() {
+    fun encodesReservedCodeCharacters() {
         val encoded = PairingQr.encode("http://192.168.1.20:8090", "a+b/c=&x")
         assertEquals(Pairing("http://192.168.1.20:8090", "a+b/c=&x"), PairingQr.decode(encoded))
     }

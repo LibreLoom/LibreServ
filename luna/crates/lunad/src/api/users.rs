@@ -614,8 +614,8 @@ mod tests {
         let member = auth
             .register("Jamie", "Jamie", "hunter22hunter1", "user")
             .unwrap();
-        let admin_token = auth.issue(&admin).unwrap();
-        let member_token = auth.issue(&member).unwrap();
+        let admin_token = auth.issue_device_token(&admin).unwrap();
+        let member_token = auth.issue_device_token(&member).unwrap();
         (dir, state, admin_token, member_token)
     }
 
@@ -1123,7 +1123,7 @@ mod tests {
             .auth
             .register("Sam", "Sam", "hunter22hunter1", "admin")
             .unwrap();
-        h.state.auth.issue(&sam).unwrap()
+        h.state.auth.issue_device_token(&sam).unwrap()
     }
 
     #[tokio::test]

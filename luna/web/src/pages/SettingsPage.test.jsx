@@ -174,16 +174,17 @@ describe("SettingsPage", () => {
 
     await user.click(screen.getByRole("button", { name: /^Security$/i }));
     expect(await screen.findByRole("button", { name: /Sign out of Luna in every browser/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign out all apps" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Apps and access tokens" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /New access token/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Revoke app access/i })).toBeNull();
-    expect(screen.getByRole("button", { name: /New access token/i })).toBeTruthy();
-    expect(screen.getByText(/phone app, Luna Desktop, or script/i)).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: /^About$/i }));
     expect(await screen.findByRole("button", { name: /Check for updates/i })).toBeTruthy();
     expect(screen.getByText(/Luna only installs updates when you tell it to/i)).toBeTruthy();
   });
 
-  it("splits Devices into Mobile app and Luna Desktop cards", async () => {
+  it("shows one Devices category with downloads, Add a device, and the idle note", async () => {
     stubFetch("admin");
     const user = userEvent.setup();
     renderPage();
@@ -191,33 +192,20 @@ describe("SettingsPage", () => {
 
     await user.click(screen.getByRole("button", { name: /^Devices$/i }));
     expect(await screen.findByRole("heading", { level: 1, name: "Devices" })).toBeTruthy();
-    expect(await screen.findByRole("heading", { level: 2, name: "Mobile app" })).toBeTruthy();
-    expect(screen.getByRole("heading", { level: 2, name: "Luna Desktop" })).toBeTruthy();
-    expect(screen.queryByRole("heading", { level: 2, name: "Desktop App" })).toBeNull();
-    expect(screen.queryByRole("heading", { level: 2, name: "Devices" })).toBeNull();
-    expect(
-      screen.getByText("Back up your photos from your phone onto your Luna."),
-    ).toBeTruthy();
-    expect(
-      screen.getByText(
-        /Back up folders to your Luna, and keep a Luna folder in sync with your computer\. The Linux download also works on Linux phones\./,
-      ),
-    ).toBeTruthy();
-    expect(screen.queryByText(/copies new photos from the phone/i)).toBeNull();
-    expect(screen.queryByText(/no iPhone app yet/i)).toBeNull();
+    expect(await screen.findByText("Back up photos and contacts from your phone, and backup & sync files with your computer.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add a device" })).toBeTruthy();
+    expect(screen.getByText("It stays active until you disconnect it, or until 90 days pass without it being used.")).toBeTruthy();
     expect(screen.getByRole("link", { name: /Download the Luna app for Android/i })).toBeTruthy();
     expect(screen.getByRole("link", { name: /Download Luna Desktop/i })).toBeTruthy();
-    const tokenLinks = screen.getAllByRole("link", { name: /Create an access token in Security/i });
-    expect(tokenLinks).toHaveLength(2);
-    expect(tokenLinks[0]).toHaveAttribute("href", "/settings#security");
+    expect(screen.queryByRole("heading", { level: 2, name: "Mobile app" })).toBeNull();
+    expect(screen.queryByRole("heading", { level: 2, name: "Luna Desktop" })).toBeNull();
+    expect(screen.queryByText(/Create an access token in Security/i)).toBeNull();
   });
 
-  it("opens the new access token window directly from the Devices links", async () => {
+  it("opens Add a device directly from a Devices link with intent", async () => {
     stubFetch("admin");
-    renderPage("/settings#devices");
-    const link = await screen.findByRole("link", { name: /Create an access token in Security/i });
-    await userEvent.click(link);
-    expect(await screen.findByRole("dialog", { name: /New access token/i })).toBeTruthy();
+    renderPage({ pathname: "/settings", hash: "#devices", state: { openAddDevice: true } });
+    expect(await screen.findByRole("dialog", { name: "Add a device" })).toBeTruthy();
   });
 
   it("opens Security from a /settings#security location", async () => {
@@ -225,8 +213,9 @@ describe("SettingsPage", () => {
     renderPage("/settings#security");
 
     expect(await screen.findByRole("heading", { level: 1, name: "Security" })).toBeTruthy();
-    expect(await screen.findByRole("button", { name: /New access token/i })).toBeTruthy();
-    expect(screen.getByText(/phone app, Luna Desktop, or script/i)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Sign out of Luna in every browser/i })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Apps and access tokens" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /New access token/i })).toBeNull();
     expect(screen.queryByRole("heading", { level: 1, name: "Devices" })).toBeNull();
   });
 
@@ -263,20 +252,6 @@ describe("SettingsPage", () => {
     expect(screen.queryByRole("button", { name: /^Back$/i })).toBeNull();
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /^Security$/i })).toHaveAttribute("aria-current", "page"));
-  });
-
-  it("switches to Security when the Devices access-token link is clicked", async () => {
-    stubFetch("admin");
-    const user = userEvent.setup();
-    renderPage("/settings#devices");
-
-    expect(await screen.findByRole("heading", { level: 1, name: "Devices" })).toBeTruthy();
-    const tokenLinks = await screen.findAllByRole("link", { name: /Create an access token in Security/i });
-    await user.click(tokenLinks[0]);
-
-    expect(await screen.findByRole("heading", { level: 1, name: "Security" })).toBeTruthy();
-    expect(await screen.findByRole("button", { name: /New access token/i })).toBeTruthy();
-    expect(screen.queryByRole("heading", { level: 1, name: "Devices" })).toBeNull();
   });
 
   it("hides admin-only categories from a member, with Luna Connect and cloud backup merged", async () => {

@@ -133,6 +133,28 @@ object BackupPrefs {
     }
 
     fun token(context: Context): String? = prefs(context)?.getString("token", null)
+
+    /** Swap the credential in place after a rotation, keeping setup and sign-in state. */
+    fun updateToken(context: Context, token: String) {
+        prefs(context)?.edit()?.putString("token", token)?.apply()
+    }
+
+    /** When this phone last received a fresh credential (or finished sign-in). */
+    fun tokenRotatedAt(context: Context): Long =
+        prefs(context)?.getLong("token_rotated_at", 0L) ?: 0L
+
+    fun markTokenRotated(context: Context, at: Long = System.currentTimeMillis()) {
+        prefs(context)?.edit()?.putLong("token_rotated_at", at)?.apply()
+    }
+
+    /** The last sign-in was rejected as already rotated; the app asks to sign in again. */
+    fun needsReconnect(context: Context): Boolean =
+        prefs(context)?.getBoolean("needs_reconnect", false) ?: false
+
+    fun setNeedsReconnect(context: Context, needs: Boolean) {
+        prefs(context)?.edit()?.putBoolean("needs_reconnect", needs)?.apply()
+    }
+
     fun username(context: Context): String? = prefs(context)?.getString("username", null)
 
     /** What the app shows for this person; the username when none is saved. */
@@ -174,6 +196,8 @@ object BackupPrefs {
             .putString("token", token)
             .putString("username", username)
             .putString("display_name", displayName.ifBlank { username })
+            .putBoolean("needs_reconnect", false)
+            .putLong("token_rotated_at", System.currentTimeMillis())
             .putBoolean("wizard_done", false)
             // Signing in starts setup again, but the old folder is a useful
             // first choice on the drive screen.
@@ -385,6 +409,12 @@ object BackupPrefs {
         p?.edit()?.clear()?.apply()
         if (keepMarker) p?.edit()?.putBoolean("prefs_v2", true)?.apply()
         uploadedLog(context).clear()
+    }
+
+    /** Forget the rejected credential but remember the app must ask to sign in again. */
+    fun signOutForReconnect(context: Context) {
+        clearSession(context)
+        setNeedsReconnect(context, true)
     }
 
     /**

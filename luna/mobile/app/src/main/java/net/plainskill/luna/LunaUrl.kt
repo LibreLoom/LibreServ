@@ -8,8 +8,8 @@ package net.plainskill.luna
  * 2. Repair common scheme typos (`HTTP://`, `http:/`, `https//`, `http:host`, …).
  * 3. If no scheme: use `http` for localhost / loopback / private LAN / `.local`
  *    (and `.lan` / `.home`); use `https` for public hosts. An explicit `http://`
- *    on a public host is upgraded to `https` — the access token never goes out
- *    in the clear.
+ *    on a public host is upgraded to `https` so the sign-in code and device
+ *    credential never go out in the clear.
  * 4. Lowercase the host; keep an explicit port when present.
  * 5. Drop path, query, and fragment — companions talk to the Luna origin only.
  * 6. No trailing slash.
@@ -40,8 +40,8 @@ object LunaUrl {
         if (host.isEmpty()) return null
 
         val scheme = when {
-            // Explicit http:// on a public host would send the access token in
-            // the clear — upgrade it to https. Loopback/LAN keep http by design.
+            // Explicit http:// on a public host would send the credential in
+            // the clear, so upgrade it to https. Loopback/LAN keep http by design.
             schemeHint == "http" && !PrivateLan.allowsCleartext(host.trim('[', ']')) -> "https"
             schemeHint != null -> schemeHint
             else -> defaultSchemeForHost(host)

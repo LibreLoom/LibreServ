@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rapid-dev loop for Luna Desktop (GTK):
-#   - ensures Luna is up and an access token is ready
-#   - prefills login (and auto-signs in by default)
+#   - ensures Luna is up and a device code is ready
+#   - prefills the receiver's Advanced fields (and connects by default)
 #   - cargo-watch rebuild+restart on save
 #   - GTK Inspector via GTK_DEBUG=interactive
 set -euo pipefail
@@ -24,13 +24,13 @@ fi
 bash "$ROOT/scripts/ensure-dev-token.sh"
 
 export LUNA_DESKTOP_URL="$(tr -d '\n' <"$ROOT/.dev/url")"
-export LUNA_DESKTOP_TOKEN="$(tr -d '\n' <"$ROOT/.dev/token")"
-# Auto sign-in so you land in Backup immediately. Set to 0 to test the login UI.
+export LUNA_DESKTOP_CODE="$(tr -d '\n' <"$ROOT/.dev/token")"
+# Auto connect so you land in Backup immediately. Set to 0 to test the receiver screen.
 export LUNA_DESKTOP_AUTO_LOGIN="${LUNA_DESKTOP_AUTO_LOGIN:-1}"
 export GTK_DEBUG="${GTK_DEBUG:-interactive}"
 export RUST_BACKTRACE="${RUST_BACKTRACE:-1}"
 
-# Fresh sign-in each run so the minted token is what we exercise.
+# Fresh sign-in each run so the minted code is what we exercise.
 rm -f "${LUNA_DESKTOP_DATA:-$HOME/.local/share/luna-desktop}/session.json"
 
 echo "==> Luna Desktop rapid-dev"

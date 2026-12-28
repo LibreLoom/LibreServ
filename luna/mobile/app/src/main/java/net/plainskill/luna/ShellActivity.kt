@@ -51,7 +51,7 @@ class ShellActivity : AppCompatActivity() {
 
         toolbar.setNavigationOnClickListener { drawer.openDrawer(GravityCompat.START) }
         accountLabel.text = BackupPrefs.displayName(this) ?: ""
-        refreshDisplayName()
+        syncSessionOnStart()
 
         navMedia.setOnClickListener { requestPage(PAGE_MEDIA) }
         navContacts.setOnClickListener { requestPage(PAGE_CONTACTS) }
@@ -71,20 +71,47 @@ class ShellActivity : AppCompatActivity() {
     }
 
     /**
-     * Sessions saved before the app stored a display name show the username.
-     * Ask Luna once in the background so the drawer catches up without a new sign-in.
+     * App start asks Luna to rotate the credential (the server enforces the
+     * one-hour spacing), then catches up a display name saved before this app
+     * stored one. A token Luna calls revoked sends the app back to sign-in.
      */
-    private fun refreshDisplayName() {
-        val url = BackupPrefs.baseUrl(this) ?: return
-        val token = BackupPrefs.token(this) ?: return
+    private fun syncSessionOnStart() {
         val ctx = applicationContext
         thread {
-            val name = runCatching { LunaApi.authMe(url, token).displayName }.getOrNull() ?: return@thread
-            BackupPrefs.setDisplayName(ctx, name)
-            runOnUiThread {
-                if (!isFinishing && !isDestroyed) accountLabel.text = name
+            val rotation = TokenRotator.rotateIfDue(ctx, force = true)
+            if (rotation.outcome == TokenRotator.Outcome.REUSE) {
+                BackupPrefs.signOutForReconnect(ctx)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) returnToLogin()
+                }
+                return@thread
+            }
+            val url = BackupPrefs.baseUrl(ctx) ?: return@thread
+            val token = BackupPrefs.token(ctx) ?: return@thread
+            try {
+                val name = LunaApi.authMe(url, token).displayName
+                BackupPrefs.setDisplayName(ctx, name)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) accountLabel.text = name
+                }
+            } catch (e: LunaApi.ApiException) {
+                if (e.unauthorized) {
+                    BackupPrefs.signOutForReconnect(ctx)
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) returnToLogin()
+                    }
+                }
+            } catch (_: Exception) {
+                // Keep the saved name while Luna is offline.
             }
         }
+    }
+
+    private fun returnToLogin() {
+        WorkScheduler.cancel(this)
+        ContactsRestoreProgress.clear()
+        startActivity(Intent(this, LoginActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        finish()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -191,8 +218,7 @@ class ShellActivity : AppCompatActivity() {
         WorkScheduler.cancel(this)
         ContactsRestoreProgress.clear()
         BackupPrefs.clearSession(this)
-        startActivity(Intent(this, LoginActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
-        finish()
+        returnToLogin()
     }
 
     companion object {

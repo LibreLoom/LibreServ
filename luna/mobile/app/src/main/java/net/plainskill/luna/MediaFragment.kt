@@ -1,6 +1,7 @@
 package net.plainskill.luna
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -253,6 +254,12 @@ class MediaFragment : Fragment() {
             requireActivity().runOnUiThread {
                 if (!isAdded) return@runOnUiThread
                 if (!result.ok) {
+                    if (!BackupPrefs.signedIn(ctx)) {
+                        BackupPrefs.signOutForReconnect(ctx)
+                        startActivity(Intent(requireActivity(), LoginActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+                        requireActivity().finish()
+                        return@runOnUiThread
+                    }
                     BackupProgress.fail(result.message)
                     bind()
                     return@runOnUiThread

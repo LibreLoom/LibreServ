@@ -1,6 +1,7 @@
 package net.plainskill.luna
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -266,6 +267,12 @@ class SettingsFragment : Fragment() {
             if (!isAdded) return@thread
             requireActivity().runOnUiThread {
                 if (!isAdded) return@runOnUiThread
+                if (!result.ok && !BackupPrefs.signedIn(app)) {
+                    BackupPrefs.signOutForReconnect(app)
+                    startActivity(Intent(requireActivity(), LoginActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+                    requireActivity().finish()
+                    return@runOnUiThread
+                }
                 status.text = result.message
             }
         }

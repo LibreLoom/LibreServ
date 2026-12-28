@@ -6,16 +6,16 @@ import java.nio.charset.StandardCharsets
 
 /**
  * Phone pairing payload shared with Luna web. The QR (or a `luna://pair`
- * link) carries the Luna address and the access token so the login screen
- * can fill both fields.
+ * handoff) carries the Luna address and the sign-in code so the login screen
+ * can connect.
  */
-data class Pairing(val url: String, val token: String)
+data class Pairing(val url: String, val code: String)
 
 object PairingQr {
-    fun encode(url: String, token: String): String {
+    fun encode(url: String, code: String): String {
         val cleanUrl = trimUrl(url)
-        val cleanToken = token.trim()
-        return "luna://pair?url=${enc(cleanUrl)}&token=${enc(cleanToken)}"
+        val cleanCode = code.trim()
+        return "luna://pair?url=${enc(cleanUrl)}&token=${enc(cleanCode)}"
     }
 
     fun decode(raw: String?): Pairing? {
@@ -23,8 +23,8 @@ object PairingQr {
         if (text.isEmpty()) return null
         if (text.startsWith("{")) {
             val url = trimUrl(JsonFields.string(text, "url") ?: "")
-            val token = (JsonFields.string(text, "token") ?: "").trim()
-            return if (url.isEmpty() || token.isEmpty()) null else Pairing(url, token)
+            val code = (JsonFields.string(text, "token") ?: "").trim()
+            return if (url.isEmpty() || code.isEmpty()) null else Pairing(url, code)
         }
         val lower = text.lowercase()
         if (!lower.startsWith("luna://pair") && !lower.startsWith("luna:pair")) {
@@ -41,9 +41,9 @@ object PairingQr {
             params[key] = value
         }
         val url = trimUrl(params["url"] ?: "")
-        val token = (params["token"] ?: "").trim()
-        if (url.isEmpty() || token.isEmpty()) return null
-        return Pairing(url, token)
+        val code = (params["token"] ?: "").trim()
+        if (url.isEmpty() || code.isEmpty()) return null
+        return Pairing(url, code)
     }
 
     private fun trimUrl(url: String): String =

@@ -316,7 +316,8 @@ class PhotoBackupWorkerTest {
         driveReply = 401 to "{}"
         assertEquals(ListenableWorker.Result.failure(), run())
         assertFalse("the dead token is forgotten", BackupPrefs.signedIn(context))
-        assertTrue(BackupProgress.snapshot.lastError.contains("access token didn't work"))
+        assertTrue("the app asks to sign in again", BackupPrefs.needsReconnect(context))
+        assertEquals("This app needs to sign in again.", BackupProgress.snapshot.lastError)
     }
 
     @Test

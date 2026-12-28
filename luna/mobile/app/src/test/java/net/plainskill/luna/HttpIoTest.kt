@@ -33,6 +33,19 @@ class HttpIoTest {
     }
 
     @Test
+    fun keepsResponseHeadersLowercased() {
+        val raw = (
+            "HTTP/1.1 200 OK\r\n" +
+                "X-Luna-Token-Rotation: fresh-token\r\n" +
+                "Content-Length: 2\r\n" +
+                "\r\n" +
+                "OK"
+            ).toByteArray(Charsets.ISO_8859_1)
+        val parsed = HttpIo.readResponse(ByteArrayInputStream(raw))
+        assertEquals("fresh-token", parsed.headers["x-luna-token-rotation"])
+    }
+
+    @Test
     fun readsErrorStatus() {
         val raw = (
             "HTTP/1.1 403 Forbidden\r\n" +

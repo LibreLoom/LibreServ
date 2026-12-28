@@ -384,9 +384,8 @@ fn sync_status_icon(
 fn plain_error(raw: &str) -> String {
     let t = raw.trim();
     // The other messages are already plain and name the real cause.
-    if t == "unauthorized" {
-        return "Luna no longer accepts this access token. Sign out, then sign in with a new one."
-            .into();
+    if luna_desktop::luna::is_auth_failure(t) {
+        return luna_desktop::rotate::SIGNED_OUT_MESSAGE.into();
     }
     t.to_string()
 }

@@ -1,6 +1,6 @@
-// Settings and setup extras: access tokens, Luna Connect pairing, cloud
-// identity and recovery phrase.
-import { del, fail, get, post, put } from "../engine.js";
+// Settings and setup extras: devices, Luna Connect pairing, cloud identity and
+// recovery phrase.
+import { del, empty, fail, get, post, put } from "../engine.js";
 import { isAdmin } from "../policy.js";
 import { nextId } from "../world.js";
 import { SIG_PUBLIC_LEN } from "@libreloom/ui/lib/cloud/backupCrypto.js";
@@ -49,34 +49,82 @@ function clearConnectLink(world) {
   world.connectActive = false;
 }
 
-// ── Access tokens (api/device_tokens.rs): each person sees their own ────────
-const tokenJson = (t) => ({ id: t.id, name: t.name, created_at: t.created_at, last_used_at: t.last_used_at ?? 0, expires_at: t.expires_at ?? null, revoked: Boolean(t.revoked) });
+// ── Devices (api/device_tokens.rs): each person sees their own ───────────────
+const tokenJson = (t) => ({
+  id: t.id,
+  name: t.name,
+  created_at: t.created_at,
+  last_used_at: t.last_used_at ?? 0,
+  files: t.files !== false,
+  manage_other_apps: Boolean(t.manage_other_apps),
+  connecting: t.enrolled_at != null,
+  needs_reconnect: Boolean(t.needs_reconnect),
+  last_location: t.last_location ?? null,
+});
 const mineOf = (world, user) => world.tokens.filter((t) => (t.user_id ?? "u1") === user.id);
-get("/api/v1/device-tokens", ({ world, user }) => mineOf(world, user).map(tokenJson));
+const visibleOf = (world, user) =>
+  mineOf(world, user).filter((t) => t.needs_reconnect || !t.revoked_at);
+const chainOf = (t) => t.chain_id ?? t.id;
+get("/api/v1/device-tokens", ({ world, user }) => visibleOf(world, user).map(tokenJson));
 post("/api/v1/device-tokens", ({ world, user, body }) => {
   const name = String(body.name || "").trim();
-  if (!name || name.length > 80) return fail(400, "Give this access token a name between 1 and 80 characters.");
+  if (!name || Array.from(name).length > 80) {
+    return fail(400, "Give this device a name between 1 and 80 characters.");
+  }
+  // A fresh enrollment with the same name replaces a broken row.
+  if (body.enroll) {
+    for (const t of mineOf(world, user)) {
+      if (t.name === name) t.needs_reconnect = false;
+    }
+  }
+  const id = nextId("t");
   const created = {
-    id: nextId("t"),
+    id,
     user_id: user.id,
     name,
+    token_hash: `hash_${id}`,
+    chain_id: `c_${id}`,
     created_at: nowSec(),
     last_used_at: 0,
-    expires_at: body.expires_in_days ? nowSec() + Number(body.expires_in_days) * 86400 : null,
+    revoked_at: null,
+    enrolled_at: body.enroll ? nowSec() : null,
+    rotated_at: null,
+    needs_reconnect: false,
+    files: body.files !== false,
+    manage_other_apps: Boolean(body.manage_other_apps),
+    last_location: "",
+    token: `lt_${String(id).replace(/[^a-z0-9]/gi, "")}${"ab12".repeat(4)}`,
   };
   world.tokens.push(created);
   world.tokenUsage ??= {};
-  world.tokenUsage[created.id] = [];
-  return { ...tokenJson(created), token: `lt_${"ab12".repeat(10)}` };
+  world.tokenUsage[id] = [];
+  return { ...tokenJson(created), token: created.token };
 });
 get("/api/v1/device-tokens/:id/usage", ({ world, user, params }) => {
-  if (!mineOf(world, user).some((t) => t.id === params.id)) return fail(404, "Luna doesn't know this access token.");
-  return (world.tokenUsage?.[params.id] ?? []).map((u) => ({ client: "", origin: "", ...u }));
+  if (!mineOf(world, user).some((t) => t.id === params.id)) {
+    return fail(404, "Luna doesn't know this device.");
+  }
+  return (world.tokenUsage?.[params.id] ?? [])
+    .filter((u) => u?.category && String(u.category).trim())
+    .slice()
+    .sort((a, b) => Number(b.used_at || 0) - Number(a.used_at || 0))
+    .slice(0, 5)
+    .map((u) => ({
+      category: u.category,
+      location: u.location || "an unknown location",
+      used_at: u.used_at,
+    }));
 });
 del("/api/v1/device-tokens/:id", ({ world, user, params }) => {
-  if (!mineOf(world, user).some((t) => t.id === params.id)) return fail(404, "Luna doesn't know this access token.");
-  world.tokens = world.tokens.filter((t) => t.id !== params.id);
-  return { ok: true };
+  const found = mineOf(world, user).find((t) => t.id === params.id);
+  if (!found) return fail(404, "Luna doesn't know this device.");
+  const chain = chainOf(found);
+  for (const t of world.tokens) {
+    if (chainOf(t) !== chain) continue;
+    t.revoked_at = nowSec();
+    t.needs_reconnect = false;
+  }
+  return empty();
 });
 
 // ── Luna Connect device token (local file only; never sent to Connect) ─────

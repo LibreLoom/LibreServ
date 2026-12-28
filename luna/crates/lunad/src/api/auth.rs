@@ -232,7 +232,7 @@ async fn update_me(
         "role": user.role,
         "signed_out": changed_password,
         "message": if changed_password {
-            "Password changed. Every browser and app is now signed out."
+            "Password changed. Every browser and device is now signed out."
         } else {
             "Saved."
         },
@@ -462,13 +462,15 @@ async fn revoke_devices(
             "Sign in to Luna first.",
         ));
     };
-    state
-        .auth
-        .revoke_all_device_tokens(&user.id)
-        .map_err(|e| map_auth_err(e, "Luna could not sign out every app. Try again."))?;
+    state.auth.revoke_all_device_tokens(&user.id).map_err(|e| {
+        map_auth_err(
+            e,
+            "Luna could not sign out every app and device. Try again.",
+        )
+    })?;
     Ok(Json(json!({
         "ok": true,
-        "message": "Every app is signed out. Your access tokens no longer work.",
+        "message": "Every app is signed out. Your devices no longer work.",
     })))
 }
 

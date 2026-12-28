@@ -349,7 +349,7 @@ mod tests {
             .auth
             .register("Max", "Max", "hunter22hunter1", "admin")
             .unwrap();
-        let token = state.auth.issue(&admin).unwrap();
+        let token = state.auth.issue_device_token(&admin).unwrap();
         Harness {
             admin_id: admin.id.clone(),
             _dir: dir,
@@ -446,7 +446,7 @@ mod tests {
             .auth
             .register("Sam", "Sam", "hunter22hunter1", "member")
             .unwrap();
-        let token = h.state.auth.issue(&member).unwrap();
+        let token = h.state.auth.issue_device_token(&member).unwrap();
         for (method, uri, body) in [
             (
                 "POST",

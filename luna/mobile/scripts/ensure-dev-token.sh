@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Mobile wrapper around the shared companion token helper.
-# Token is minted against the host-reachable Luna URL (not the emulator alias).
+# Code is minted against the host-reachable Luna URL (not the emulator alias).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LUNA_ROOT="$(cd "$ROOT/.." && pwd)"

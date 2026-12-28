@@ -5,7 +5,7 @@ Luna) and **Sync** (two-way keep a Luna folder and a local folder up to date).
 
 ## What it does
 
-1. **Sign in** once with an **access token** from Luna (Settings -> Security -> New access token). Luna Desktop remembers it on this computer.
+1. **Connect** once from Luna: open Luna in a browser, go to Settings -> Devices, and choose **Log into Luna Desktop**. Luna Desktop receives the code and remembers it on this computer.
    Your Luna password is not stored.
 2. **Backup** — pick folders on this computer and a folder on Luna (create one
    if you need). You can run several backup jobs to different destinations.
@@ -78,15 +78,15 @@ Two terminals:
 cd luna && make daemon-dev          # http://127.0.0.1:8090
 # (or: make dev-daemon for a one-shot process without cargo-watch)
 
-# Terminal B — Desktop app (watch + inspector + auto sign-in)
+# Terminal B — Desktop app (watch + inspector + auto connect)
 cd luna && make desktop-dev
 ```
 
 What `make desktop-dev` does:
 
 1. Checks Luna is up on `:8090`
-2. Mints (or reuses) an access token for user `desktop`, signing in with the random per-workspace password in `luna/dev/dev-password`
-3. Prefills login and **auto-signs in** so you land on Backup
+2. Mints (or reuses) a device code for user `desktop`, signing in with the random per-workspace password in `luna/dev/dev-password`
+3. Prefills the receiver's Advanced fields and **auto-connects** so you land on Backup
 4. Runs `cargo watch -x run` — save a file under `desktop/src/` to rebuild/restart
 5. Opens **GTK Inspector** (`GTK_DEBUG=interactive`)
 
@@ -94,18 +94,19 @@ Useful env vars:
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `LUNA_DESKTOP_AUTO_LOGIN` | `1` | Set `0` to exercise the login UI |
+| `LUNA_DESKTOP_AUTO_LOGIN` | `1` | Set `0` to exercise the receiver screen |
 | `LUNA_DESKTOP_URL` | _(empty)_ | Optional Luna address prefill (dev). No built-in default. |
-| `LUNA_DESKTOP_DEV_USER` | `desktop` | User used to mint the token |
+| `LUNA_DESKTOP_CODE` | _(empty)_ | Optional code prefill (dev), also read from `LUNA_DESKTOP_TOKEN` |
+| `LUNA_DESKTOP_DEV_USER` | `desktop` | User used to mint the code |
 | `LUNA_DESKTOP_DEV_PASS` | random, per workspace | Password for that user (stored in `luna/dev/dev-password`) |
 | `GTK_DEBUG` | `interactive` | Set empty to hide the inspector |
 
 ```sh
-# Test the login form without auto sign-in
+# Test the receiver screen without auto-connect
 make desktop-dev-login
 ```
 
-Token cache lives in `desktop/.dev/` (gitignored).
+Dev code cache lives in `desktop/.dev/` (gitignored).
 
 Or from `luna/desktop`:
 
@@ -122,5 +123,5 @@ bash packaging/appimage/build.sh
 cd desktop && cargo test
 ```
 
-Fake Luna HTTP coverage includes login, drive list, folder list, and mkdir.
+Fake Luna HTTP coverage includes code sign-in, token rotation, drive list, folder list, and mkdir.
 Autostart writes an XDG `.desktop` file under `$XDG_CONFIG_HOME/autostart` (enabled by default on first run).

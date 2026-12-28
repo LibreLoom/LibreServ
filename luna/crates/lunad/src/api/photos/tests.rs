@@ -99,7 +99,7 @@ async fn status_includes_phase_and_compat_busy_fields() {
     let user = auth
         .register("Gale", "Gale", "hunter22hunter1", "admin")
         .unwrap();
-    let token = auth.issue(&user).unwrap();
+    let token = auth.issue_device_token(&user).unwrap();
     let router = axum::Router::new()
         .merge(super::router())
         .layer(axum::middleware::from_fn_with_state(
@@ -152,7 +152,7 @@ async fn status_names_the_failing_drive_in_last_error() {
     let user = auth
         .register("Err", "Err", "hunter22hunter1", "admin")
         .unwrap();
-    let token = auth.issue(&user).unwrap();
+    let token = auth.issue_device_token(&user).unwrap();
     state.photos.debug_set_error(
         "d-photos",
         "Luna couldn't finish looking through {drive}. Open the drive's actions in Files and select Rescan, or unplug the drive and plug it in again.",
@@ -505,7 +505,7 @@ async fn member_album_id_without_home_is_rejected() {
         .register("Member", "Member", "hunter22hunter1", "user")
         .unwrap();
     assert_eq!(member.role, "user");
-    let token = auth.issue(&member).unwrap();
+    let token = auth.issue_device_token(&member).unwrap();
     let router = axum::Router::new()
         .merge(super::router())
         .layer(axum::middleware::from_fn_with_state(
@@ -651,8 +651,8 @@ async fn album_fixture() -> AlbumFixture {
         _dir: dir,
         state,
         router,
-        admin_token: auth.issue(&admin).unwrap(),
-        member_token: auth.issue(&member).unwrap(),
+        admin_token: auth.issue_device_token(&admin).unwrap(),
+        member_token: auth.issue_device_token(&member).unwrap(),
         admin_id: admin.id.clone(),
         member_id: member.id.clone(),
         album,
@@ -753,7 +753,7 @@ async fn add_items_rejects_fake_media_and_needs_share() {
     let viewer = auth
         .register("Viewer", "Viewer", "hunter22hunter1", "user")
         .unwrap();
-    let viewer_token = auth.issue(&viewer).unwrap();
+    let viewer_token = auth.issue_device_token(&viewer).unwrap();
     {
         let conn = f.state.db.lock().unwrap();
         let admin = crate::db::list_users(&conn).unwrap()[0].id.clone();
@@ -1003,7 +1003,7 @@ async fn cover_route_404s_once_the_caller_loses_the_photo() {
     let viewer = auth
         .register("Viewer", "Viewer", "hunter22hunter1", "user")
         .unwrap();
-    let viewer_token = auth.issue(&viewer).unwrap();
+    let viewer_token = auth.issue_device_token(&viewer).unwrap();
     {
         let conn = f.state.db.lock().unwrap();
         // The viewer can see the folder the cover lives in…
@@ -1245,7 +1245,7 @@ async fn deleting_a_photo_removes_its_cached_previews() {
     let admin = auth
         .register("Admin", "Admin", "hunter22hunter1", "admin")
         .unwrap();
-    let token = auth.issue(&admin).unwrap();
+    let token = auth.issue_device_token(&admin).unwrap();
     let router = axum::Router::new()
         .merge(crate::api::router())
         .layer(axum::middleware::from_fn_with_state(

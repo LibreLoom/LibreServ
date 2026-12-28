@@ -310,9 +310,8 @@ fn count_files(n: u64) -> String {
 fn plain_status_error(raw: &str) -> String {
     let t = raw.trim();
     // The other messages are already plain and name the real cause.
-    if t == "unauthorized" {
-        "Luna no longer accepts this access token. Sign out, then sign in with a new one."
-            .to_string()
+    if luna_desktop::luna::is_auth_failure(t) {
+        luna_desktop::rotate::SIGNED_OUT_MESSAGE.to_string()
     } else {
         t.to_string()
     }

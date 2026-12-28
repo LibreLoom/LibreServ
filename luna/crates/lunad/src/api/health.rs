@@ -257,7 +257,7 @@ mod tests {
         let user = auth
             .register("Max", "Max", "hunter22hunter1", "admin")
             .unwrap();
-        let token = auth.issue(&user).unwrap();
+        let token = auth.issue_device_token(&user).unwrap();
         let router = axum::Router::new()
             .merge(super::router())
             .layer(axum::middleware::from_fn_with_state(
@@ -303,7 +303,7 @@ mod tests {
         let user = auth
             .register("Max", "Max", "hunter22hunter1", "admin")
             .unwrap();
-        let token = auth.issue(&user).unwrap();
+        let token = auth.issue_device_token(&user).unwrap();
 
         let tools_dir = dir.path().join("tools");
         std::fs::create_dir_all(&tools_dir).unwrap();
@@ -499,7 +499,7 @@ mod tests {
         let member = auth
             .register("Jamie", "Jamie", "hunter22hunter1", "user")
             .unwrap();
-        let token = auth.issue(&member).unwrap();
+        let token = auth.issue_device_token(&member).unwrap();
         let router = axum::Router::new()
             .merge(super::router())
             .layer(axum::middleware::from_fn_with_state(
@@ -530,7 +530,7 @@ mod tests {
         let user = auth
             .register("Max", "Max", "hunter22hunter1", "admin")
             .unwrap();
-        let token = auth.issue(&user).unwrap();
+        let token = auth.issue_device_token(&user).unwrap();
         let router = axum::Router::new()
             .merge(super::router())
             .layer(axum::middleware::from_fn_with_state(
@@ -661,7 +661,7 @@ mod tests {
         let user = auth
             .register("Max", "Max", "hunter22hunter1", "admin")
             .unwrap();
-        let token = auth.issue(&user).unwrap();
+        let token = auth.issue_device_token(&user).unwrap();
         let router = axum::Router::new()
             .merge(super::router())
             .layer(axum::middleware::from_fn_with_state(
@@ -713,7 +713,7 @@ mod tests {
         let member = auth
             .register("Jamie", "Jamie", "hunter22hunter1", "user")
             .unwrap();
-        let token = auth.issue(&member).unwrap();
+        let token = auth.issue_device_token(&member).unwrap();
         let router = axum::Router::new()
             .merge(super::router())
             .layer(axum::middleware::from_fn_with_state(
