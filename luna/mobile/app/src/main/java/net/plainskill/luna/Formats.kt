@@ -36,7 +36,7 @@ object Formats {
         return SimpleDateFormat(pattern, Locale.getDefault()).format(date)
     }
 
-    /** `today, 09:14`, `yesterday, 18:02`, or `3 March, 18:02`. */
+    /** `today, 09:14`, `yesterday, 18:02`, or `3 March 2026, 18:02`. */
     fun relative(epochMillis: Long): String {
         if (epochMillis <= 0L) return ""
         val date = Date(epochMillis)
@@ -51,8 +51,6 @@ object Formats {
         return when {
             sameDay -> "today, $time"
             wasYesterday -> "yesterday, $time"
-            now.get(Calendar.YEAR) == then.get(Calendar.YEAR) ->
-                SimpleDateFormat("d MMMM, HH:mm", Locale.getDefault()).format(date)
             else -> SimpleDateFormat("d MMMM yyyy, HH:mm", Locale.getDefault()).format(date)
         }
     }
