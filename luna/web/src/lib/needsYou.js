@@ -119,7 +119,7 @@ function connectPausedItem(input) {
  * only when a backup the viewer can see really is waiting on a locked drive.
  * An Admin goes to the drive's card, which has the password prompt and the
  * protection sheet; a Member goes to the drive, which asks for the password.
- * @param {{ drives?: Array<{ id: string, label: string, encrypted?: boolean, locked?: boolean }>, backupRows?: import("./backupRows.js").BackupRow[], isAdmin: boolean, userId: string }} input
+ * @param {{ drives?: Array<{ id: string, label: string, state?: string, encrypted?: boolean, locked?: boolean, formatting?: boolean }>, backupRows?: import("./backupRows.js").BackupRow[], isAdmin: boolean, userId: string }} input
  * @returns {NeedsYouItem | null}
  */
 function buildLockedItem({ drives, backupRows, isAdmin, userId }) {

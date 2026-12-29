@@ -30,7 +30,7 @@ const START_ERRORS = {
   drive_changed: "This isn't the drive that was shown, or it changed. Look at the drive again.",
   preview_stale: "Something on this drive changed since you looked. Look at the drive again.",
   missing_tool: "This Luna is missing a program it needs for this erase.",
-  mock_encryption: "This test drive can't be protected with a password.",
+  mock_encryption: "This is a test drive made from a folder. A folder can't be protected with a password.",
   system_disk: "That's the drive Luna runs from. Luna won't erase it.",
 };
 

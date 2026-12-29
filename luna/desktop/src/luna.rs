@@ -10,15 +10,86 @@ use serde::{Deserialize, Serialize};
 use crate::dest::LunaRef;
 use crate::rotate;
 
+/// Luna's one message for a locked drive, matching `files::DRIVE_LOCKED_MSG`
+/// on the daemon. Every consumer shows this state the same way.
+pub const DRIVE_LOCKED_MESSAGE: &str =
+    "This drive is locked. Enter its password to open its files.";
+
+/// Why a drive cannot hold files right now. A native state, not a free-form
+/// `unavailable` string: each variant has one badge and one helpful next step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DriveState {
+    Ready,
+    Locked,
+    Erasing,
+    Disconnected,
+    ReadOnly,
+}
+
+impl Default for DriveState {
+    fn default() -> Self {
+        Self::Ready
+    }
+}
+
+impl DriveState {
+    /// Short suffix shown on the drive pill, or `None` when it is usable.
+    pub fn badge(self) -> Option<&'static str> {
+        match self {
+            Self::Ready => None,
+            Self::Locked => Some("locked"),
+            Self::Erasing => Some("being erased"),
+            Self::Disconnected => Some("not plugged in"),
+            Self::ReadOnly => Some("read only for you"),
+        }
+    }
+
+    /// Heading for the state notice shown in place of a folder listing.
+    pub fn title(self) -> Option<&'static str> {
+        match self {
+            Self::Ready => None,
+            Self::Locked => Some("This drive is locked"),
+            Self::Erasing => Some("Luna is erasing this drive"),
+            Self::Disconnected => Some("This drive is not plugged in"),
+            Self::ReadOnly => Some("You can't save to this drive"),
+        }
+    }
+
+    /// What to do next, in plain words. `label` names the drive.
+    pub fn help(self, label: &str) -> Option<String> {
+        match self {
+            Self::Ready => None,
+            Self::Locked => Some(format!(
+                "Enter the password for {label} on Luna's Files page."
+            )),
+            Self::Erasing => Some("Wait for Luna to finish erasing it.".into()),
+            Self::Disconnected => Some(format!("Plug {label} in to Luna.")),
+            Self::ReadOnly => Some("Ask an Admin for Write access to it.".into()),
+        }
+    }
+
+    pub fn is_usable(self) -> bool {
+        matches!(self, Self::Ready)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Drive {
     pub id: String,
     pub label: String,
-    /// Why Luna can't use this drive for files right now, in a few words
-    /// (`None` when it can). An older Luna sends none of the flags, so a
-    /// missing flag never reads as a problem.
+    /// An older Luna sends none of the flags, so missing flags read as `Ready`.
     #[serde(default)]
-    pub unavailable: Option<String>,
+    pub state: DriveState,
+}
+
+impl Drive {
+    pub fn badge(&self) -> Option<&'static str> {
+        self.state.badge()
+    }
+
+    pub fn help(&self) -> Option<String> {
+        self.state.help(&self.label)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,6 +154,18 @@ fn error_body(resp: &mut Resp) -> (Option<String>, Option<String>) {
     (field("error"), field("code"))
 }
 
+/// Luna's own sentence on a failed reply, or a plain fallback for the status.
+/// A 423 is always the same locked-drive state, so it always carries the one
+/// contract sentence even when a reply has no JSON body.
+fn failure_message(resp: &mut Resp, fallback: impl FnOnce(u16) -> String) -> String {
+    let status = resp.status().as_u16();
+    let (said, code) = error_body(resp);
+    if status == 423 || code.as_deref() == Some("drive_locked") {
+        return DRIVE_LOCKED_MESSAGE.to_string();
+    }
+    said.unwrap_or_else(|| fallback(status))
+}
+
 /// A successful reply, or what Luna said went wrong: its own sentence when it
 /// sent one, otherwise a plain line for the status. A 401 means this app's
 /// token is no longer accepted.
@@ -94,8 +177,12 @@ fn checked(mut resp: Resp) -> Result<Resp, String> {
     if status == 401 {
         return Err(plain_status(401));
     }
-    let (said, _) = error_body(&mut resp);
-    Err(said.unwrap_or_else(|| plain_status(status)))
+    Err(failure_message(&mut resp, plain_status))
+}
+
+/// Whether an API failure means the drive locked while this app was using it.
+pub fn is_drive_locked_message(err: &str) -> bool {
+    err.trim() == DRIVE_LOCKED_MESSAGE
 }
 
 /// Whether an API error means stored credentials are no longer valid.
@@ -113,8 +200,7 @@ pub fn plain_status(status: u16) -> String {
         409 => "A file with this name is already here. Rename it or choose another.".into(),
         413 => "Luna doesn't have enough free memory for this upload right now. Try again later."
             .into(),
-        423 => "This drive is locked. Open Luna in a browser and enter the drive's password."
-            .into(),
+        423 => DRIVE_LOCKED_MESSAGE.into(),
         429 => "Too many tries. Wait a few minutes and try again.".into(),
         507 => "This drive on Luna is full. Free up some space and try again.".into(),
         code if code >= 500 => "Luna had a problem and couldn't finish this. Try again.".into(),
@@ -346,26 +432,26 @@ pub fn list_drives(base_url: &str, token: &str) -> Result<Vec<Drive>, String> {
             Some(Drive {
                 id: v.get("id")?.as_str()?.to_string(),
                 label: v.get("label")?.as_str()?.to_string(),
-                unavailable: drive_unavailable(&v),
+                state: drive_state(&v),
             })
         })
         .collect())
 }
 
-/// Why a drive can't hold files right now, from the flags Luna reports on
+/// Which state a drive is in, from the flags Luna reports on
 /// `GET /api/v1/drives`. A flag Luna doesn't send never counts against a drive.
-fn drive_unavailable(drive: &serde_json::Value) -> Option<String> {
+fn drive_state(drive: &serde_json::Value) -> DriveState {
     let flag = |name: &str, want: bool| drive.get(name).and_then(|v| v.as_bool()) == Some(want);
     if flag("locked", true) {
-        Some("locked".to_string())
+        DriveState::Locked
     } else if flag("formatting", true) {
-        Some("being erased".to_string())
+        DriveState::Erasing
     } else if flag("mounted", false) {
-        Some("not plugged in".to_string())
+        DriveState::Disconnected
     } else if flag("writable", false) {
-        Some("read only for you".to_string())
+        DriveState::ReadOnly
     } else {
-        None
+        DriveState::Ready
     }
 }
 
@@ -389,25 +475,13 @@ pub fn list_files(
     if !(200..300).contains(&status) {
         // Luna's own message names the real cause (missing drive database,
         // locked drive, unknown path), so prefer it over a guess.
-        let parsed: Option<serde_json::Value> = resp.body_mut().read_json().ok();
-        if let Some(msg) = parsed
-            .as_ref()
-            .and_then(|v| v.get("error"))
-            .and_then(|e| e.as_str())
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-        {
-            return Err(msg.to_string());
+        return Err(failure_message(&mut resp, |status| {
+            match status {
+            403 => "You don't have permission to view this folder.".into(),
+            404 => "Luna couldn't find this drive or folder. Make sure the drive is plugged in to Luna.".into(),
+            _ => "Luna couldn't open that folder. Try again.".into(),
         }
-        if status == 403 {
-            return Err("You don't have permission to view this folder.".into());
-        }
-        if status == 404 {
-            return Err(
-                "Luna couldn't find this drive or folder. Make sure the drive is plugged in to Luna.".into(),
-            );
-        }
-        return Err("Luna couldn't open that folder. Try again.".into());
+        }));
     }
     // Only the fields sync reads, each still optional and loosely typed, so
     // an odd entry is skipped as before; parsing straight into this skips a
@@ -467,7 +541,9 @@ pub fn stat_file(
             .map(Some)
             .map_err(|_| "Luna sent file details this app can't read. Try again.".to_string()),
         404 => Ok(None),
-        _ => Err("Luna couldn't check that file. Try again.".into()),
+        _ => Err(failure_message(&mut resp, |_| {
+            "Luna couldn't check that file. Try again.".into()
+        })),
     }
 }
 
@@ -494,10 +570,9 @@ pub fn mkdir(
     if (200..300).contains(&status) {
         return Ok(());
     }
-    // A 409 here can be a taken name or a drive that is busy being erased, so
-    // Luna's own sentence is the only truthful one.
-    let (said, _) = error_body(&mut resp);
-    Err(said.unwrap_or_else(|| match status {
+    // A 409 here can be a taken name or a drive that is busy being erased, and
+    // a 423 means the drive locked: Luna's own sentence is the only truthful one.
+    Err(failure_message(&mut resp, |status| match status {
         403 => "You don't have permission to create a folder here.".into(),
         404 => "Luna can't find the parent folder. Open it and try again.".into(),
         409 => "A folder with this name is already here. Choose another name.".into(),
@@ -521,6 +596,9 @@ pub fn delete_path(base_url: &str, token: &str, drive_id: &str, path: &str) -> R
     // The file being gone already is the goal. A drive that is missing is not.
     if status == 404 && code.as_deref() != Some("unknown_drive") {
         return Ok(());
+    }
+    if status == 423 || code.as_deref() == Some("drive_locked") {
+        return Err(DRIVE_LOCKED_MESSAGE.into());
     }
     Err(said.unwrap_or_else(|| "Luna couldn't remove that file. Try again.".into()))
 }
@@ -1109,9 +1187,14 @@ mod tests {
         let drives = list_drives(&base, &redeemed.token).unwrap();
         assert_eq!(drives.len(), 2);
         assert_eq!(drives[0].id, "a");
-        assert_eq!(drives[0].unavailable, None);
-        // A locked drive is listed, but marked so nobody picks it by mistake.
-        assert_eq!(drives[1].unavailable.as_deref(), Some("locked"));
+        assert_eq!(drives[0].state, DriveState::Ready);
+        // A locked drive is listed as a real state, with the step that fixes it.
+        assert_eq!(drives[1].state, DriveState::Locked);
+        assert_eq!(drives[1].badge(), Some("locked"));
+        assert_eq!(
+            drives[1].help().as_deref(),
+            Some("Enter the password for Vault on Luna's Files page.")
+        );
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         drop(handle);
         rotate::clear();
@@ -1318,26 +1401,77 @@ mod tests {
 
     #[test]
     fn drive_flags_decide_whether_a_drive_can_hold_files() {
-        let reason = |v: &str| drive_unavailable(&serde_json::from_str(v).unwrap());
-        assert_eq!(reason(r#"{"locked":true}"#).as_deref(), Some("locked"));
+        let state = |v: &str| drive_state(&serde_json::from_str(v).unwrap());
+        assert_eq!(state(r#"{"locked":true}"#), DriveState::Locked);
+        assert_eq!(state(r#"{"formatting":true}"#), DriveState::Erasing);
+        assert_eq!(state(r#"{"mounted":false}"#), DriveState::Disconnected);
+        assert_eq!(state(r#"{"writable":false}"#), DriveState::ReadOnly);
         assert_eq!(
-            reason(r#"{"formatting":true}"#).as_deref(),
-            Some("being erased")
-        );
-        assert_eq!(
-            reason(r#"{"mounted":false}"#).as_deref(),
-            Some("not plugged in")
-        );
-        assert_eq!(
-            reason(r#"{"writable":false}"#).as_deref(),
-            Some("read only for you")
-        );
-        assert_eq!(
-            reason(r#"{"mounted":true,"locked":false,"writable":true}"#),
-            None
+            state(r#"{"mounted":true,"locked":false,"writable":true}"#),
+            DriveState::Ready
         );
         // An older Luna that sends no flags is never held against a drive.
-        assert_eq!(reason(r#"{"id":"a","label":"x"}"#), None);
+        assert_eq!(state(r#"{"id":"a","label":"x"}"#), DriveState::Ready);
+        for (s, badge, title) in [
+            (DriveState::Ready, None, None),
+            (
+                DriveState::Locked,
+                Some("locked"),
+                Some("This drive is locked"),
+            ),
+            (
+                DriveState::Erasing,
+                Some("being erased"),
+                Some("Luna is erasing this drive"),
+            ),
+            (
+                DriveState::Disconnected,
+                Some("not plugged in"),
+                Some("This drive is not plugged in"),
+            ),
+            (
+                DriveState::ReadOnly,
+                Some("read only for you"),
+                Some("You can't save to this drive"),
+            ),
+        ] {
+            assert_eq!(s.badge(), badge);
+            assert_eq!(s.title(), title);
+            assert_eq!(s.is_usable(), s == DriveState::Ready);
+            assert_eq!(s.help("Vault").is_some(), badge.is_some());
+        }
+    }
+
+    #[test]
+    fn a_423_mid_session_always_reports_the_locked_state() {
+        let _g = crate::session::test_env::lock();
+        rotate::clear();
+        let base = canned_server(
+            423,
+            r#"{"error":"This drive is locked. Enter its password to open its files.","code":"drive_locked"}"#,
+        );
+        rotate::install(&base, "max", "t");
+        for err in [
+            list_files(&base, "t", "vault", "").unwrap_err(),
+            stat_file(&base, "t", "vault", "x.txt").unwrap_err(),
+            mkdir(&base, "t", "vault", "New", false).unwrap_err(),
+            delete_path(&base, "t", "vault", "x.txt").unwrap_err(),
+        ] {
+            assert_eq!(err, DRIVE_LOCKED_MESSAGE);
+            assert!(is_drive_locked_message(&err));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("note.txt");
+        std::fs::write(&local, b"hi\n").unwrap();
+        let dest = LunaRef {
+            drive_id: "vault".into(),
+            path: String::new(),
+        };
+        assert_eq!(
+            upload_file(&base, "t", &dest, &local, "note.txt", false).unwrap_err(),
+            DRIVE_LOCKED_MESSAGE
+        );
+        rotate::clear();
     }
 
     /// Serves folder listings by `path=` query, one request per connection.

@@ -121,18 +121,18 @@ export function viewerSamples(world, driveId = "d1") {
 // ── Tree queries ────────────────────────────────────────────────────────────
 export const driveRow = (world, id) => world.drives.find((d) => d.id === id);
 
-/** files::drive_root: a drive Luna can read from (not missing, not ejected, mounted). */
+/** files::drive_root: a drive Luna can read from (not missing, not ejected, not locked, mounted). */
 export function driveUsable(world, id) {
   const d = driveRow(world, id);
   const s = world.summaries[id];
-  return Boolean(d) && d.mounted !== false && d.state !== "missing" && d.state !== "ejected" && !(s && s.mounted === false);
+  return Boolean(d) && !d.locked && d.mounted !== false && d.state !== "missing" && d.state !== "ejected" && !(s && s.mounted === false);
 }
 
-/** Is the drive plugged in and mounted (listable)? */
+/** Is the drive plugged in and mounted (listable)? A locked drive has no mount at all. */
 export function driveReady(world, id) {
   const d = driveRow(world, id);
   const s = world.summaries[id];
-  return Boolean(d) && (d.state === "as_is" || d.state === "readonly") && !(s && s.mounted === false);
+  return Boolean(d) && !d.locked && (d.state === "as_is" || d.state === "readonly") && !(s && s.mounted === false);
 }
 
 export const descendants = (fs, path) => Object.keys(fs.nodes).filter((p) => p === path || under(p, path));

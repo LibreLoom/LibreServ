@@ -323,18 +323,20 @@ class SetupActivity : AppCompatActivity() {
                     drives = list
                     if (selectedDrive == null) {
                         selectedDrive = list.firstOrNull {
-                            it.unavailable == null && it.id == mediaTarget?.driveId
-                        } ?: list.firstOrNull { it.unavailable == null }
+                            it.isUsable && it.id == mediaTarget?.driveId
+                        } ?: list.firstOrNull { it.isUsable }
                     }
                     bindDriveRows()
                     if (list.isEmpty()) {
                         driveStatus.setText(R.string.no_drives)
                         driveContinue.text = getString(R.string.check_again)
                         driveContinue.isEnabled = true
-                    } else if (list.none { it.unavailable == null }) {
-                        // Every drive is locked or unplugged: name the fix and
-                        // let the person check again after plugging one in.
-                        driveStatus.text = list.first().unavailableHelp ?: getString(R.string.no_drives)
+                    } else if (list.none { it.isUsable }) {
+                        // Every drive is locked, erasing or unplugged: name the
+                        // state and the fix, and let them check again.
+                        val locked = list.firstOrNull { it.state == LunaApi.DriveState.LOCKED }
+                        driveStatus.text = (locked ?: list.first()).unavailableHelp
+                            ?: getString(R.string.no_drives)
                         driveContinue.text = getString(R.string.check_again)
                         driveContinue.isEnabled = true
                     } else {
@@ -367,8 +369,8 @@ class SetupActivity : AppCompatActivity() {
             row.id = View.generateViewId()
             row.text = drive.displayName
             row.tag = drive.id
-            row.isEnabled = drive.unavailable == null
-            row.isChecked = selectedDrive?.id == drive.id && drive.unavailable == null
+            row.isEnabled = drive.isUsable
+            row.isChecked = selectedDrive?.id == drive.id && drive.isUsable
             driveList.addView(row)
         }
         driveList.setOnCheckedChangeListener { group, checkedId ->

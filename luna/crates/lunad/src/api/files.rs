@@ -523,6 +523,7 @@ fn resolve_entry_sync(
             "Luna's index is busy. Try again.",
         )
     })?;
+    check_drive_open(&conn, &user, &id)?;
     // The old path is still here: nothing to forward.
     if files::stat(&conn, &id, &rel).is_ok() {
         return Err(not_found());
@@ -592,7 +593,12 @@ fn get_recents_sync(
         drives.iter().map(|d| d.id.clone()).collect();
     let ready_drives: std::collections::HashSet<String> = drives
         .into_iter()
-        .filter(|d| (d.state == "as_is" || d.state == "readonly") && !d.mount_point.is_empty())
+        .filter(|d| {
+            (d.state == "as_is" || d.state == "readonly")
+                && !d.mount_point.is_empty()
+                && !d.locked
+                && !crate::drives::crypt::vault::drive_is_locking(&d.id)
+        })
         .map(|d| d.id)
         .collect();
 
@@ -740,6 +746,7 @@ async fn record_recent(
         // Opening a drive root is not a recent item — there is nothing to save.
         return Ok(Json(json!({ "ok": true })));
     }
+    check_drive_open(&conn, &user, &body.drive_id)?;
     if !crate::auth::can_inspect_path(&user, &conn, &body.drive_id, &path) {
         return Err(json_error(
             StatusCode::FORBIDDEN,
@@ -2289,6 +2296,7 @@ fn check_no_foreign_private(
             "Luna's index is busy. Try again.",
         )
     })?;
+    check_drive_open(&conn, user, drive_id)?;
     let held = files::private_held(&conn, drive_id, path);
     if !held.is_empty() {
         return Err(holds_private_body(&conn, user, &held));
@@ -2387,6 +2395,7 @@ fn check_trash_list(
             "Luna's index is busy. Try again.",
         )
     })?;
+    check_drive_open(&conn, user, drive_id)?;
     if crate::auth::has_write_on_drive(user, &conn, drive_id) {
         Ok(())
     } else {
@@ -2416,6 +2425,7 @@ fn check_trash_item(
             "Luna's index is busy. Try again.",
         )
     })?;
+    check_drive_open(&conn, user, drive_id)?;
     // A private item in the trash answers to its owner alone, Admin or not.
     if crate::auth::inside_private(&conn, drive_id, &trash_rel) {
         return if crate::auth::has_cap(user, &conn, drive_id, &trash_rel, crate::access::CAP_EDIT) {
@@ -2472,6 +2482,7 @@ fn check_inspect(
             "Luna's index is busy. Try again.",
         )
     })?;
+    check_drive_open(&conn, user, drive_id)?;
     if crate::auth::can_inspect_path(user, &conn, drive_id, path) {
         Ok(())
     } else {
@@ -2495,6 +2506,7 @@ fn check_access(
             "Luna's index is busy. Try again.",
         )
     })?;
+    check_drive_open(&conn, user, drive_id)?;
     if crate::auth::has_cap(user, &conn, drive_id, path, cap) {
         Ok(())
     } else if cap == crate::access::CAP_UPLOAD {
@@ -2522,6 +2534,29 @@ fn drive_row(state: &AppState, id: &str) -> Result<crate::db::DriveRow, FilesErr
         || FilesError::UnknownDrive,
         |conn| files::drive_root(conn, id),
     )
+}
+
+/// A locked drive is a native state, not a permission error. Before checking
+/// grants on a path, refuse with the same 423 `drive_locked` for anyone who can
+/// see the drive: a Member with Read access must not be told "you don't have
+/// permission" for a drive that just needs its password. Someone with no access
+/// to the drive at all still gets their usual 403.
+fn check_drive_open(
+    conn: &rusqlite::Connection,
+    user: &crate::auth::CurrentUser,
+    drive_id: &str,
+) -> Result<(), ApiError> {
+    match files::drive_root(conn, drive_id) {
+        Ok(_) | Err(FilesError::UnknownDrive | FilesError::MissingDriveDb) => Ok(()),
+        Err(e @ (FilesError::Locked | FilesError::Erasing)) => {
+            if crate::auth::has_drive_access(user, conn, drive_id) {
+                Err(map_files_err(e))
+            } else {
+                Ok(())
+            }
+        }
+        Err(_) => Ok(()),
+    }
 }
 
 /// [`crate::db::with_db`] on a background thread, so a slow drive stalls this
@@ -2694,6 +2729,133 @@ fn parse_range_start(content_range: &str) -> Option<u64> {
     let rest = content_range.strip_prefix("bytes ")?;
     let (start, _) = rest.split_once('-')?;
     start.parse().ok()
+}
+
+#[cfg(test)]
+mod locked_drive_tests {
+    use super::*;
+    use crate::drives::DriveManager;
+    use crate::drives::mount::shared_mock;
+
+    fn state_with_locked_drive() -> (
+        tempfile::TempDir,
+        AppState,
+        crate::auth::CurrentUser,
+        crate::auth::CurrentUser,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        crate::db::upsert_drive(&conn, "d1", "Vault", "as_is", "ext4", "sdb", "").unwrap();
+        crate::db::set_drive_encrypted(&conn, "d1", true).unwrap();
+        crate::db::set_drive_locked(&conn, "d1", true).unwrap();
+        let member = crate::auth::CurrentUser {
+            id: "u1".into(),
+            username: "Sam".into(),
+            role: "member".into(),
+        };
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g1".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "d1".into(),
+                path: String::new(),
+                album_id: String::new(),
+                user_id: member.id.clone(),
+                caps: crate::access::CAP_VIEW | crate::access::CAP_EDIT | crate::access::CAP_UPLOAD,
+                created_by: "admin".into(),
+            },
+        )
+        .unwrap();
+        let admin = crate::auth::CurrentUser {
+            id: "u2".into(),
+            username: "Max".into(),
+            role: "admin".into(),
+        };
+        let manager = std::sync::Arc::new(DriveManager::new(shared_mock(), dir.path()));
+        let state = AppState::new(conn, manager, dir.path());
+        (dir, state, member, admin)
+    }
+
+    fn assert_423(result: Result<(), ApiError>) {
+        let (status, body) = result.unwrap_err();
+        assert_eq!(status, StatusCode::LOCKED);
+        assert_eq!(body.0["code"], "drive_locked");
+        assert_eq!(body.0["error"], files::DRIVE_LOCKED_MSG);
+    }
+
+    #[test]
+    fn every_file_gate_answers_423_for_a_locked_drive() {
+        let (_dir, state, member, admin) = state_with_locked_drive();
+        for user in [&member, &admin] {
+            assert_423(check_inspect(&state, user, "d1", ""));
+            assert_423(check_access(
+                &state,
+                user,
+                "d1",
+                "",
+                crate::access::CAP_VIEW,
+            ));
+            assert_423(check_access(
+                &state,
+                user,
+                "d1",
+                "a.txt",
+                crate::access::CAP_EDIT,
+            ));
+            assert_423(check_access(
+                &state,
+                user,
+                "d1",
+                "",
+                crate::access::CAP_UPLOAD,
+            ));
+            assert_423(check_trash_list(&state, user, "d1"));
+            assert_423(check_trash_item(&state, user, "d1", ".luna-trash/a.txt"));
+            assert_423(check_no_foreign_private(&state, user, "d1", ""));
+            assert_423(check_drive_open(&state.db.lock().unwrap(), user, "d1"));
+        }
+    }
+
+    #[test]
+    fn a_user_without_access_still_gets_403_on_a_locked_drive() {
+        let (_dir, state, _member, _admin) = state_with_locked_drive();
+        let stranger = crate::auth::CurrentUser {
+            id: "u3".into(),
+            username: "Lee".into(),
+            role: "member".into(),
+        };
+        let (status, _) = check_inspect(&state, &stranger, "d1", "").unwrap_err();
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn locking_a_drive_keeps_its_recent_items_instead_of_deleting_them() {
+        let (_dir, state, member, _admin) = state_with_locked_drive();
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO user_recents (user_id, drive_id, path, kind, accessed_at)
+                 VALUES (?1, 'd1', 'Notes', 'dir', 100)",
+                [&member.id],
+            )
+            .unwrap();
+        }
+        let Json(items) = get_recents_sync(state.clone(), member.clone()).unwrap();
+        assert!(items.is_empty(), "recents are hidden while locked");
+
+        let count: i64 = state
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM user_recents WHERE drive_id = 'd1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1, "a locked drive is only temporarily unavailable");
+    }
 }
 
 #[cfg(test)]

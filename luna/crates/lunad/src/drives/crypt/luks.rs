@@ -252,10 +252,13 @@ fn keyslots(bin: &Path, device: &str) -> Result<Vec<String>, ToolError> {
     parse_keyslots(&out.stdout).ok_or_else(unreadable)
 }
 
-/// Keyslot numbers out of `luksDump --dump-json-metadata`.
+/// Keyslot numbers out of `luksDump --dump-json-metadata`. A header with no
+/// active keyslot is unreadable here: it is not a wrong password, and must not
+/// count as a wrong try.
 pub fn parse_keyslots(json: &[u8]) -> Option<Vec<String>> {
     let metadata: serde_json::Value = serde_json::from_slice(json).ok()?;
-    Some(metadata["keyslots"].as_object()?.keys().cloned().collect())
+    let slots: Vec<String> = metadata["keyslots"].as_object()?.keys().cloned().collect();
+    (!slots.is_empty()).then_some(slots)
 }
 
 /// The lowest keyslot number not in use (LUKS2 has 32).
@@ -288,6 +291,13 @@ fn kill_slot(device: &str, slot: &str, password: &str) -> Result<(), ToolError> 
         "Luna couldn't remove the old password.",
         |_| {},
     )
+}
+
+/// cryptsetup's wording when a mapping disappeared between `is_open` and
+/// `luksClose`: the key is out of the kernel either way.
+fn close_says_already_gone(said: &str) -> bool {
+    let lower = said.to_ascii_lowercase();
+    lower.contains("not active") || lower.contains("does not exist or access denied")
 }
 
 impl Luks for CommandLuks {
@@ -337,7 +347,7 @@ impl Luks for CommandLuks {
         }
         let said = String::from_utf8_lossy(&out.stderr);
         // Already gone is success: the key is out of the kernel either way.
-        if said.to_ascii_lowercase().contains("not active") {
+        if close_says_already_gone(&said) {
             return Ok(());
         }
         tracing::warn!(said = %first_line(&said), "cryptsetup could not close a drive");
@@ -463,14 +473,26 @@ impl SecretFile {
         })
     }
 
-    /// Make the child see this file as descriptor `target`.
+    /// Make the child see this file as descriptor `target`. `pre_exec` replaces
+    /// the closure `sandbox::hardened` installed, so reapply its hardening here:
+    /// without it, the child holding the new password could dump core.
     fn pass_to(&self, cmd: &mut Command, target: i32) {
         use std::os::unix::process::CommandExt;
         let fd = self.fd;
-        // SAFETY: only async-signal-safe calls (`dup2`) run between fork and exec.
+        // SAFETY: only async-signal-safe calls (`dup2`, `prctl`, `setrlimit`)
+        // run between fork and exec.
         unsafe {
             cmd.pre_exec(move || {
-                if libc::dup2(fd, target) < 0 {
+                if libc::dup2(fd, target) < 0
+                    || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let zero = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::setrlimit(libc::RLIMIT_CORE, &zero) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
                 Ok(())
@@ -687,6 +709,45 @@ mod tests {
         assert_eq!(slots, vec!["0", "3"]);
         assert!(parse_keyslots(b"not json").is_none());
         assert!(parse_keyslots(br#"{"tokens":{}}"#).is_none());
+        assert!(parse_keyslots(br#"{"keyslots":{}}"#).is_none());
+    }
+
+    #[test]
+    fn a_vanished_mapper_is_not_a_lock_failure() {
+        assert!(close_says_already_gone(
+            "Device luna-vault-x is not active."
+        ));
+        assert!(close_says_already_gone(
+            "Device luna-vault-x does not exist or access denied."
+        ));
+        assert!(!close_says_already_gone("Device /dev/sdb1 is busy."));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_password_change_keeps_hardening_and_passes_the_key_in_a_memory_fd() {
+        let Some(sh) = sandbox::which("sh") else {
+            return;
+        };
+        let secret = "correct horse battery staple";
+        let key = SecretFile::new(secret).unwrap();
+        let mut cmd = sandbox::hardened(&sh);
+        cmd.args([
+            "-c",
+            "grep NoNewPrivs /proc/self/status; cat /proc/self/fd/40",
+        ])
+        .stderr(Stdio::piped());
+        key.pass_to(&mut cmd, 40);
+        let out = sandbox::output_limited(&mut cmd, Duration::from_secs(10)).unwrap();
+        drop(key);
+        assert!(out.status.success());
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            said.lines()
+                .any(|l| l.starts_with("NoNewPrivs:") && l.contains('1')),
+            "{said}"
+        );
+        assert!(said.contains(secret), "{said}");
     }
 
     #[test]

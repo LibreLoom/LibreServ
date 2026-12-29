@@ -38,6 +38,7 @@ export function statusMessage(status) {
   if (status === 404) return "Luna could not find this. It may have been moved or deleted.";
   if (status === 408 || status === 504) return "Luna took too long to answer. Try again.";
   if (status === 413) return "This is too large for Luna to accept.";
+  if (status === 423) return "This drive is locked. Enter its password to open its files.";
   if (status === 429) return "Luna got too many requests. Wait a moment, then try again.";
   if (status === 502 || status === 503) return "Luna is not answering right now. Wait a moment, then try again.";
   if (status >= 500) return `Luna had a problem and could not finish this (error ${status}). Wait a moment, then try again.`;
@@ -45,7 +46,7 @@ export function statusMessage(status) {
 }
 
 /** Statuses whose `statusMessage` names a real cause, so it beats a caller's generic fallback. */
-const STATUS_WITH_CAUSE = new Set([403, 404, 408, 413, 429, 502, 503, 504]);
+const STATUS_WITH_CAUSE = new Set([403, 404, 408, 413, 423, 429, 502, 503, 504]);
 
 /**
  * True when `statusMessage(status)` names a real cause (not found, too large, busy),

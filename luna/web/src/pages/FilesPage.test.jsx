@@ -500,6 +500,53 @@ describe("FilesPage", () => {
     expect(within(unknown).getByText("New stick")).toBeInTheDocument();
   });
 
+  it("offers a member an unlock prompt only for a locked drive that is here", async () => {
+    const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    stubDrivesApi({
+      fetch: (u) => {
+        if (u.endsWith("/auth/me") || u.endsWith("/api/v1/auth/me")) return json({ id: "2", role: "user", username: "sam" });
+        if (u.endsWith("/me/access")) return json([
+          { id: "g1", kind: "path", drive_id: "d1", drive_label: "Vault", path: "", caps: "view" },
+          { id: "g2", kind: "path", drive_id: "d2", drive_label: "Away", path: "", caps: "view" },
+        ]);
+        if (u.endsWith("/drives")) return json([
+          { id: "d1", label: "Vault", state: "as_is", encrypted: true, locked: true, mounted: false },
+          { id: "d2", label: "Away", state: "missing", encrypted: true, locked: true, mounted: false },
+        ]);
+        return null;
+      },
+    });
+    renderPage();
+    expect(await screen.findByText("This drive is locked. Enter its password to open your files.")).toBeInTheDocument();
+    expect(screen.getByText("This drive is unplugged. Plug it in to open your files.")).toBeInTheDocument();
+    expect(screen.getAllByLabelText("Drive password")).toHaveLength(1);
+    expect(screen.queryAllByRole("link", { name: "Browse files" })).toHaveLength(0);
+  });
+
+  it("opens the encryption sheet from a locked drive's actions", async () => {
+    const { default: userEvent } = await import("@testing-library/user-event");
+    const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    stubDrivesApi({
+      fetch: (u) => {
+        if (u.endsWith("/drives")) return json([{
+          id: "d2", label: "SanDisk Cruzer", state: "as_is", fs_type: "crypto_LUKS",
+          device: "sdc", mounted: false, encrypted: true, locked: true,
+        }]);
+        if (u.endsWith("/drives/d2/encryption")) return json({
+          drive_id: "d2", label: "SanDisk Cruzer", encrypted: true, locked: true,
+          unlocked: false, present: true, status: "locked", can_protect: false,
+        });
+        return null;
+      },
+    });
+    renderPage();
+    const user = userEvent.setup();
+    await clickDriveAction(user, "Encryption");
+    const dialog = await screen.findByRole("dialog", { name: "Encryption" });
+    expect(within(dialog).getByText("Protected · Locked")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Drive password")).toBeInTheDocument();
+  });
+
   it("keeps an unplugged locked drive in Locked drives without asking for a password", async () => {
     stubDrivesApi({
       fetch: (u) => {

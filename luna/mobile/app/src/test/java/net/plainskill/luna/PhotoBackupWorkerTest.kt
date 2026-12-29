@@ -302,7 +302,7 @@ class PhotoBackupWorkerTest {
         signInReady()
         grantPhotos()
         driveReply = 200 to "[{\"id\":\"d1\",\"label\":\"Vault\",\"locked\":true,\"mounted\":false}]"
-        assertEquals(ListenableWorker.Result.retry(), run())
+        assertEquals(ListenableWorker.Result.failure(), run())
         assertTrue(requests.none { it.startsWith("POST /api/v1/uploads") })
         val note = BackupProgress.snapshot.lastError
         assertTrue(note, note.contains("Vault is locked"))

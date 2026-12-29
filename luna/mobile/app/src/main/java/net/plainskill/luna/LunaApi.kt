@@ -16,6 +16,8 @@ object LunaApi {
     // Luna accepts at least 8 MiB per chunk (lunad's MIN_UPLOAD_CHUNK_BYTES, same as the
     // web app); bigger chunks mean fewer round trips per photo.
     const val CHUNK_SIZE = 8 * 1024 * 1024
+    /** Luna's one message for a locked drive, matching `files::DRIVE_LOCKED_MSG`. */
+    const val DRIVE_LOCKED_MSG = "This drive is locked. Enter its password to open its files."
     private const val REUSE_MESSAGE = "This app needs to sign in again."
     private const val ROTATE_RESPONSE_HEADER = "X-Luna-Token-Rotation"
     private const val ROTATE_REQUEST_HEADER = "X-Luna-Rotate-Token"
@@ -96,6 +98,9 @@ object LunaApi {
     ) : Exception(message) {
         val unauthorized get() = code == 401
 
+        /** The drive locked while this app was using it; only its password fixes this. */
+        val driveLocked get() = code == 423 || reason == "drive_locked"
+
         /** Luna can never store this one file on this drive, so retrying it is pointless. */
         val fileRefused get() = code == 400 && reason in REFUSED_FILE_REASONS
     }
@@ -107,26 +112,41 @@ object LunaApi {
 
     /** The signed-in person and the credential to keep after redeeming a code. */
     data class AuthResult(val user: UserInfo, val token: String)
+
+    /** A native drive state, so every screen shows the same badge and next step. */
+    enum class DriveState(val badge: String?) {
+        READY(null),
+        LOCKED("locked"),
+        ERASING("being erased"),
+        DISCONNECTED("not plugged in"),
+        READ_ONLY("read only for you");
+
+        val isUsable: Boolean get() = this == READY
+    }
+
     /**
-     * [unavailable] says in a few words why Luna can't use this drive for files
-     * right now (null when it can). An older Luna sends no flags, and a missing
-     * flag never counts against a drive.
+     * An older Luna sends no flags, so a missing flag reads as [DriveState.READY].
      */
-    data class Drive(val id: String, val label: String, val unavailable: String? = null) {
+    data class Drive(val id: String, val label: String, val state: DriveState = DriveState.READY) {
+        /** Short suffix for the list, or null when the drive is usable. */
+        val unavailable: String? get() = state.badge
+
+        val isUsable: Boolean get() = state.isUsable
+
         /** The name to show in a list: the label, plus why it can't be used. */
-        val displayName: String get() = if (unavailable == null) label else "$label ($unavailable)"
+        val displayName: String get() = if (isUsable) label else "$label ($unavailable)"
 
         /**
          * What to tell the person when Luna can't use this drive, with the
          * step that actually fixes it. Null when the drive is usable.
          */
-        val unavailableHelp: String? get() = when (unavailable) {
-            "locked" -> "The drive $label is locked. Enter its password in Luna's Files page, then tap Back up now."
-            "being erased" -> "Luna is erasing the drive $label. Wait for it to finish, then tap Back up now."
-            "not plugged in" -> "$label is not plugged in. Plug it in, then tap Back up now."
+        val unavailableHelp: String? get() = when (state) {
+            DriveState.READY -> null
+            DriveState.LOCKED -> "The drive $label is locked. Enter its password in Luna's Files page, then tap Back up now."
+            DriveState.ERASING -> "Luna is erasing the drive $label. Wait for it to finish, then tap Back up now."
+            DriveState.DISCONNECTED -> "$label is not plugged in. Plug it in, then tap Back up now."
             // Luna sets this flag for members only; an Admin can always write.
-            "read only for you" -> "You can't save to $label. Ask an Admin for Write on it."
-            else -> null
+            DriveState.READ_ONLY -> "You can't save to $label. Ask an Admin for Write on it."
         }
     }
     data class FileEntry(
@@ -266,17 +286,24 @@ object LunaApi {
                     404,
                     "Luna no longer shows the drive you picked. Make sure it is plugged in, or ask an Admin for access to it.",
                 )
-            // A locked, unplugged or erasing drive answers the upload with a
-            // generic "no permission" refusal. Say what is really wrong first.
-            match.unavailableHelp?.let { throw ApiException(409, it, "drive_unavailable") }
+            // Say what is really wrong before asking Luna to accept bytes.
+            // A locked drive is a state (423 drive_locked), not a permission
+            // problem or a missing drive.
+            match.unavailableHelp?.let {
+                throw ApiException(
+                    if (match.state == DriveState.LOCKED) 423 else 409,
+                    it,
+                    if (match.state == DriveState.LOCKED) "drive_locked" else "drive_unavailable",
+                )
+            }
             return match.id
         }
         // Start on a drive Luna can use right now, not one that is locked or unplugged.
-        val usable = drives.firstOrNull { it.unavailable == null }
+        val usable = drives.firstOrNull { it.isUsable }
             ?: throw ApiException(
-                409,
-                drives[0].unavailableHelp ?: "Luna can't use any of its drives right now. Try again.",
-                "drive_unavailable",
+                if (drives.firstOrNull()?.state == DriveState.LOCKED) 423 else 409,
+                drives.first().unavailableHelp ?: "Luna can't use any of its drives right now. Try again.",
+                if (drives.first().state == DriveState.LOCKED) "drive_locked" else "drive_unavailable",
             )
         return usable.id
     }
@@ -296,13 +323,13 @@ object LunaApi {
         return UserInfo(JsonFields.string(trimmed, "id").orEmpty(), username, displayName)
     }
 
-    /** Why a drive can't hold files right now, from the flags on `GET /api/v1/drives`. */
-    internal fun unavailableReason(drive: String): String? = when {
-        JsonFields.bool(drive, "locked") == true -> "locked"
-        JsonFields.bool(drive, "formatting") == true -> "being erased"
-        JsonFields.bool(drive, "mounted") == false -> "not plugged in"
-        JsonFields.bool(drive, "writable") == false -> "read only for you"
-        else -> null
+    /** The drive's state, from the flags on `GET /api/v1/drives`. */
+    internal fun driveState(drive: String): DriveState = when {
+        JsonFields.bool(drive, "locked") == true -> DriveState.LOCKED
+        JsonFields.bool(drive, "formatting") == true -> DriveState.ERASING
+        JsonFields.bool(drive, "mounted") == false -> DriveState.DISCONNECTED
+        JsonFields.bool(drive, "writable") == false -> DriveState.READ_ONLY
+        else -> DriveState.READY
     }
 
     fun parseDrives(body: String): List<Drive> {
@@ -311,7 +338,7 @@ object LunaApi {
             val id = JsonFields.string(obj, "id").orEmpty()
             if (id.isEmpty()) continue
             val label = JsonFields.string(obj, "label").orEmpty().ifEmpty { id }
-            out.add(Drive(id, label, unavailableReason(obj)))
+            out.add(Drive(id, label, driveState(obj)))
         }
         return out
     }
@@ -321,6 +348,7 @@ object LunaApi {
         val encId = java.net.URLEncoder.encode(driveId, Charsets.UTF_8.name()).replace("+", "%20")
         val result = exchange(baseUrl, "/api/v1/drives/$encId/files?path=$encPath", "GET", token, null, null)
         if (result.code == 401) throw unauthorized(result)
+        if (result.code == 423) throw lockedResult()
         if (result.code == 403) {
             throw ApiException(
                 403,
@@ -428,6 +456,7 @@ object LunaApi {
             null,
         )
         if (result.code == 401) throw unauthorized(result)
+        if (result.code == 423) throw lockedResult()
         if (result.code == 404) {
             throw ApiException(404, "Luna can't find that file anymore.", "not_found")
         }
@@ -529,6 +558,11 @@ object LunaApi {
         } catch (_: Exception) {
             ""
         }
+        val reason = try {
+            JSONObject(body).optString("code").trim().takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
         val reuse = code == 401 && (
             server.contains("sign in again", ignoreCase = true) ||
                 body.contains("sign in again", ignoreCase = true)
@@ -538,12 +572,20 @@ object LunaApi {
         val message = when {
             reuse -> REUSE_MESSAGE
             code == 401 -> badTokenMessage()
+            code == 423 || reason == "drive_locked" -> DRIVE_LOCKED_MSG
             server.isNotBlank() -> server
             code == 403 -> "Luna won't let you read that file. Choose another copy."
             code == 404 -> "Luna can't find that file anymore."
             else -> "Luna couldn't download that file. Try again."
         }
-        return ApiException(code, message, null, reuse, stale, visibleSession(session))
+        return ApiException(
+            code,
+            message,
+            if (code == 423 || reason == "drive_locked") "drive_locked" else reason,
+            reuse,
+            stale,
+            visibleSession(session),
+        )
     }
 
     /**
@@ -559,19 +601,20 @@ object LunaApi {
         try {
             post(baseUrl, "/api/v1/drives/$encId/files/mkdir", body.toString(), token)
         } catch (e: ApiException) {
-            throw when (e.code) {
-                401 -> e
-                403 -> ApiException(
+            throw when {
+                e.code == 401 -> e
+                e.driveLocked -> ApiException(423, DRIVE_LOCKED_MSG, "drive_locked")
+                e.code == 403 -> ApiException(
                     403,
                     "Luna won't create a folder here. Choose another folder.",
                 )
                 // A 409 is a taken name, or a drive that is being erased: Luna's code says which.
-                409 -> if (e.reason == "drive_erasing" && !e.message.isNullOrBlank()) {
+                e.code == 409 -> if (e.reason == "drive_erasing" && !e.message.isNullOrBlank()) {
                     ApiException(409, e.message!!, e.reason)
                 } else {
                     ApiException(409, "A folder with this name is already here. Choose another name.")
                 }
-                404 -> ApiException(404, "Luna can't find the parent folder. Tap Up one folder, then try again.")
+                e.code == 404 -> ApiException(404, "Luna can't find the parent folder. Tap Up one folder, then try again.")
                 else -> ApiException(
                     e.code,
                     "Luna couldn't create that folder. Check the name, then try again.",
@@ -626,13 +669,15 @@ object LunaApi {
         val id = try {
             createUpload(baseUrl, token, driveId, destPath, probeName, 1)
         } catch (e: ApiException) {
-            throw when (e.code) {
-                401 -> e
-                403 -> ApiException(
+            throw when {
+                e.code == 401 -> e
+                // A locked drive is a state, not a failed folder test.
+                e.driveLocked -> ApiException(423, DRIVE_LOCKED_MSG, "drive_locked")
+                e.code == 403 -> ApiException(
                     403,
                     "Luna won't save files in this folder. Choose another folder.",
                 )
-                404 -> ApiException(
+                e.code == 404 -> ApiException(
                     404,
                     "Luna can't find that folder anymore. Pick the folder again.",
                 )
@@ -698,13 +743,11 @@ object LunaApi {
         val json = try {
             post(baseUrl, "/api/v1/uploads", body.toString(), token)
         } catch (e: ApiException) {
-            throw when (e.code) {
-                401 -> e
-                403 -> ApiException(
+            throw when {
+                e.code == 401 -> e
+                e.driveLocked -> ApiException(423, DRIVE_LOCKED_MSG, "drive_locked")
+                e.code == 403 -> ApiException(
                     403,
-                    // Luna doesn't say whether this is a private folder, a
-                    // missing grant or a drive that isn't open. Don't blame a
-                    // role; give a step that works for everyone.
                     "Luna won't save in this folder. Choose a folder you can save to in this app's Settings.",
                 )
                 else -> ApiException(
@@ -772,8 +815,12 @@ object LunaApi {
 
     private fun failureFor(result: HttpResult): ApiException {
         if (result.code == 401) return unauthorized(result)
+        if (result.code == 423 || result.errorReason() == "drive_locked") return lockedResult()
         return ApiException(result.code, result.errorText(), result.errorReason())
     }
+
+    /** The one 423 drive_locked answer for every API call. */
+    private fun lockedResult(): ApiException = ApiException(423, DRIVE_LOCKED_MSG, "drive_locked")
 
     /**
      * Every 401 on an authenticated request means the saved credential is no

@@ -1,5 +1,5 @@
-import { useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, ArrowRight, HardDrive, Lock, RefreshCw, Trash2 } from "lucide-react";
 import Page from "@libreloom/ui/components/ui/Page.jsx";
@@ -21,6 +21,7 @@ import usePageTitle from "../hooks/usePageTitle.js";
 import { useAuth } from "../context/AuthContext";
 import { CAP, hasCapOnDrive, memberWritableRoots } from "../lib/shareTree.js";
 import { isPresentDrive, isUnopenable, isWaitingForPassword } from "../lib/drives.js";
+import { DRIVE_POLL_MS } from "../hooks/detectedDrives.js";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import UnlockPrompt from "../components/drives/UnlockPrompt.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -40,7 +41,14 @@ export default function FilePage() {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
 
-  const drives = useQuery({ queryKey: ["drives"], queryFn: getDrives });
+  const queryClient = useQueryClient();
+  // Keep pace with the Files page so a lock from another tab or sheet turns
+  // this page into the unlock card instead of a file error.
+  const drives = useQuery({
+    queryKey: ["drives"],
+    queryFn: getDrives,
+    refetchInterval: DRIVE_POLL_MS,
+  });
   const drive = (drives.data || []).find((d) => d.id === id);
   const access = useQuery({
     queryKey: ["my-access"],
@@ -56,9 +64,25 @@ export default function FilePage() {
   // file task store sends the jobs and shows how they go.
   const moveFilesMutation = useDriveMove({ driveId: id, driveLabel: drive?.label });
 
-  const unopenable = drive != null && isUnopenable(drive);
+  const unopenable = drive != null && (isUnopenable(drive) || drive.state === "failed");
   const locked = drive != null && isWaitingForPassword(drive);
-  const browsable = drive != null && drive.state !== "missing" && !unopenable && !locked;
+  // A locked, ejected, unplugged or failed drive has its own state; the file
+  // explorer never mounts for it and never answers 423 as a generic error.
+  const browsable = drive != null && isPresentDrive(drive) && !unopenable && !locked;
+
+  // If a child query hits 423 drive_locked before the poll catches up, refresh
+  // the drive list once so the native unlock card takes over.
+  const seenLockErrors = useRef(/** @type {WeakSet<object>} */ (new WeakSet()));
+  useEffect(() => {
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated") return;
+      const error = /** @type {any} */ (event.query.state.error);
+      if (!error || (error.code !== "drive_locked" && error.status !== 423)) return;
+      if (typeof error !== "object" || seenLockErrors.current.has(error)) return;
+      seenLockErrors.current.add(error);
+      queryClient.invalidateQueries({ queryKey: ["drives"] });
+    });
+  }, [queryClient]);
   // Only an Admin sees a drive's health; a failing or worn drive still browses.
   const health = useDriveHealth(drive ?? { id: id ?? "" }, isAdmin && drive != null);
   const healthCopy = health.data ? describeDriveHealth(health.data) : null;
@@ -70,7 +94,7 @@ export default function FilePage() {
     path,
     viewerPath,
     selectPath,
-    enabled: Boolean(drive) && drive.state !== "missing",
+    enabled: browsable,
   });
 
   // Same conditions the explorer used for the in-list strip: only when the
@@ -98,8 +122,7 @@ export default function FilePage() {
       }));
   }, [isAdmin, userId, drives.data, access.data]);
 
-  const showDriveMenu = drive != null
-    && drive.state !== "missing"
+  const showDriveMenu = browsable
     && (isAdmin ? presentDriveCount > 1 : (memberDests?.length || 0) > 0);
 
   // Trigger shows the browsed place: admins get the drive label, members
@@ -193,6 +216,29 @@ export default function FilePage() {
                 ? "Plug it in, then unlock it with its password. If it is already plugged in, unplug it and plug it in again."
                 : "Plug it in to open its files. If it is already plugged in, unplug it and plug it in again.")
               : "This drive is unplugged. Ask an Admin, or wait until it's plugged back in."
+          }
+          action={
+            <Button size="sm" variant="primary" asChild>
+              <Link to="/files">
+                {isAdmin ? <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /> : <ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" />}
+                {isAdmin ? "Go to Files" : "Back to Files"}
+              </Link>
+            </Button>
+          }
+        />
+      )}
+
+      {drive && drive.state === "ejected" && (
+        <EmptyState
+          className="mt-4"
+          icon={HardDrive}
+          title="Drive ejected"
+          description={
+            isAdmin
+              ? (drive.encrypted
+                ? "To use its files again, unplug it and plug it back in, then unlock it with its password."
+                : "To use its files again, unplug it and plug it back in.")
+              : "This drive is ejected. Ask an Admin to plug it back in."
           }
           action={
             <Button size="sm" variant="primary" asChild>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import PropTypes from "prop-types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
@@ -9,6 +9,7 @@ import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
+import { haptic } from "@libreloom/ui/utils/haptics.js";
 import FormInput from "../common/forms/FormInput.jsx";
 import NewPasswordFields from "./NewPasswordFields.jsx";
 import UnlockPrompt from "./UnlockPrompt.jsx";
@@ -43,14 +44,19 @@ const NO_RECOVERY = "There is no way to get this password back. If you forget it
 export default function DriveEncryptionSheet({ open = true, drive, onClose, onProtect, onRemove }) {
   return (
     <ModalCard open={open && drive != null} onClose={onClose} title="Encryption">
-      {({ close }) => drive && <SheetBody drive={drive} close={close} onProtect={onProtect} onRemove={onRemove} />}
+      {({ close }) => drive && (
+        <SheetBody key={drive.id} drive={drive} close={close} onProtect={onProtect} onRemove={onRemove} />
+      )}
     </ModalCard>
   );
 }
 
 /** What the drive is, in a word, from what lunad says. */
-function stateOf(drive, status) {
-  if (!drive.encrypted) return { pill: "Not protected", variant: "default" };
+function stateOf(drive, status, encrypted) {
+  if (status === "formatting") return { pill: "Being erased", variant: "warning" };
+  if (!encrypted) return { pill: "Not protected", variant: "default" };
+  if (status === "unplugged") return { pill: "Protected · Unplugged", variant: "warning" };
+  if (status === "unavailable") return { pill: "Protected · Unavailable", variant: "warning" };
   if (status === "locked" || (status == null && drive.locked)) return { pill: "Protected · Locked", variant: "info" };
   return { pill: "Protected · Unlocked", variant: "success" };
 }
@@ -64,6 +70,7 @@ function SheetBody({ drive, close, onProtect, onRemove }) {
   const [again, setAgain] = useState("");
   const [current, setCurrent] = useState("");
   const [currentError, setCurrentError] = useState("");
+  const [currentLockedOut, setCurrentLockedOut] = useState(false);
   const [mismatch, setMismatch] = useState("");
 
   const encryption = useQuery({
@@ -71,11 +78,15 @@ function SheetBody({ drive, close, onProtect, onRemove }) {
     queryFn: () => getJson(`/api/v1/drives/${drive.id}/encryption`),
     refetchInterval: 5000,
   });
+  // The live answer wins over the snapshot from the drive list: the drive may
+  // have been locked, unlocked, unplugged or erased while this sheet was open.
   const status = encryption.data?.status ?? null;
+  const encrypted = encryption.data?.encrypted ?? Boolean(drive.encrypted);
+  const label = encryption.data?.label || drive.label;
   const plugged = status !== "unplugged";
   const erasing = status === "formatting";
   const locked = status === "locked" || (status == null && Boolean(drive.encrypted && drive.locked));
-  const state = stateOf(drive, status);
+  const state = stateOf(drive, status, encrypted);
   // Offer protection only when lunad says this drive can take a password.
   // Until it answers, keep the offer (the erase window checks again).
   const canProtect = encryption.data?.can_protect !== false;
@@ -108,8 +119,14 @@ function SheetBody({ drive, close, onProtect, onRemove }) {
       const code = /** @type {any} */ (err)?.code;
       const message = apiErrorMessage(err, "Luna couldn't change the password. Try again.");
       // The wrong current password belongs under its field; anything else is about the whole sheet.
-      if (code === "wrong_password" || code === "too_many_tries") setCurrentError(message);
-      else setError(message);
+      if (code === "wrong_password" || code === "too_many_tries") {
+        if (code === "too_many_tries") {
+          // A lock-out is about the wait, not the text in the field: no shake.
+          haptic("error");
+          setCurrentLockedOut(true);
+        }
+        setCurrentError(message);
+      } else setError(message);
     },
   });
 
@@ -117,6 +134,7 @@ function SheetBody({ drive, close, onProtect, onRemove }) {
     setView("home");
     setError("");
     setCurrentError("");
+    setCurrentLockedOut(false);
     setMismatch("");
     setPassword("");
     setAgain("");
@@ -129,8 +147,21 @@ function SheetBody({ drive, close, onProtect, onRemove }) {
     return !problem;
   }
 
-  const busyLine = !plugged ? "Plug it in to change its protection." : erasing ? "Luna is erasing this drive right now. Try again when it finishes." : "";
-  const actionsOff = Boolean(busyLine);
+  const busyLine = !plugged
+    ? "Plug it in to change its protection."
+    : erasing
+      ? "Luna is erasing this drive right now. Try again when it finishes."
+      : "";
+  // "Unavailable" explains itself in the status panel above, with no second line.
+  const actionsOff = Boolean(busyLine) || status === "unavailable";
+
+  // An unplug or an erase that starts while a sub-view is open invalidates what
+  // the form was about to do: return home instead of letting a stale submit fly.
+  useEffect(() => {
+    if (view === "home" || !actionsOff) return;
+    goHome();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- resets only when the drive stops accepting actions
+  }, [view, actionsOff]);
 
   if (view === "protect") {
     return (
@@ -138,18 +169,18 @@ function SheetBody({ drive, close, onProtect, onRemove }) {
         className="space-y-4"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!checkNewPassword()) return;
+          if (actionsOff || !checkNewPassword()) return;
           const chosen = password;
           // The password leaves this sheet only to go to the erase window.
           close();
           onProtect(drive, chosen);
         }}
       >
-        <p className="text-sm">Next, Luna shows what&apos;s on <InlinePill>{drive.label}</InlinePill>, then erases it and sets it up with this password.</p>
+        <p className="text-sm">Next, Luna shows what&apos;s on <InlinePill>{label}</InlinePill>, then erases it and sets it up with this password.</p>
         <Callout tone="warning">{NO_RECOVERY}</Callout>
         <NewPasswordFields idPrefix={`protect-${drive.id}`} password={password} again={again} onPassword={(v) => { setPassword(v); setMismatch(""); }} onAgain={(v) => { setAgain(v); setMismatch(""); }} error={mismatch} />
         <div className="flex flex-wrap gap-3">
-          <Button type="submit">Continue <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /></Button>
+          <Button type="submit" disabled={actionsOff}>Continue <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /></Button>
           <Button variant="outline" onClick={goHome}><ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" /> Back</Button>
         </div>
       </form>
@@ -164,17 +195,18 @@ function SheetBody({ drive, close, onProtect, onRemove }) {
           e.preventDefault();
           setError("");
           setCurrentError("");
+          if (actionsOff || currentLockedOut) return;
           if (!current) { setCurrentError("Enter the current password."); return; }
           if (!checkNewPassword()) return;
           change.mutate();
         }}
       >
-        <FormInput label="Current password" name={`current-${drive.id}`} type="password" icon="password" autoComplete="current-password" value={current} onChange={(e) => { setCurrent(e.target.value); setCurrentError(""); }} error={currentError} loading={change.isPending} className="mb-0" />
-        <NewPasswordFields idPrefix={`change-${drive.id}`} label="New password" password={password} again={again} onPassword={(v) => { setPassword(v); setMismatch(""); }} onAgain={(v) => { setAgain(v); setMismatch(""); }} error={mismatch} />
+        <FormInput label="Current password" name={`current-${drive.id}`} type="password" icon="password" autoComplete="current-password" value={current} onChange={(e) => { setCurrent(e.target.value); setCurrentError(""); setCurrentLockedOut(false); }} error={currentError} shakeEnabled={!currentLockedOut} loading={change.isPending} className="mb-0" />
+        <NewPasswordFields idPrefix={`change-${drive.id}`} label="New password" password={password} again={again} onPassword={(v) => { setPassword(v); setMismatch(""); }} onAgain={(v) => { setAgain(v); setMismatch(""); }} error={mismatch} loading={change.isPending} />
         <Callout tone="warning">{NO_RECOVERY}</Callout>
         {error && <InlineError>{error}</InlineError>}
         <div className="flex flex-wrap gap-3">
-          <Button type="submit" loading={change.isPending}><KeyRound size={ICON_SIZE.sm} aria-hidden="true" /> Change password</Button>
+          <Button type="submit" loading={change.isPending} disabled={currentLockedOut}><KeyRound size={ICON_SIZE.sm} aria-hidden="true" /> Change password</Button>
           <Button variant="outline" onClick={goHome}><ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" /> Back</Button>
         </div>
       </form>
@@ -184,10 +216,10 @@ function SheetBody({ drive, close, onProtect, onRemove }) {
   if (view === "remove") {
     return (
       <div className="space-y-4">
-        <Callout tone="warning">Removing protection erases everything on <InlinePill>{drive.label}</InlinePill>. Luna then sets it up again without a password. This can&apos;t be undone.</Callout>
+        <Callout tone="warning">Removing protection erases everything on <InlinePill>{label}</InlinePill> and sets the drive up without a password. This can&apos;t be undone.</Callout>
         <p className="text-sm">Next, Luna shows what&apos;s on the drive so you can check it&apos;s the right one.</p>
         <div className="flex flex-wrap gap-3">
-          <Button variant="accent" onClick={() => { close(); onRemove(drive); }}><Eraser size={ICON_SIZE.sm} aria-hidden="true" /> Remove protection and erase</Button>
+          <Button variant="accent" disabled={actionsOff} onClick={() => { close(); onRemove(drive); }}><Eraser size={ICON_SIZE.sm} aria-hidden="true" /> Remove protection and erase</Button>
           <Button variant="outline" onClick={goHome}><ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" /> Back</Button>
         </div>
       </div>
@@ -198,21 +230,23 @@ function SheetBody({ drive, close, onProtect, onRemove }) {
     <div className="space-y-4">
       <div className="surface-primary rounded-large-element p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="font-mono text-base">{drive.label}</p>
+          <InlinePill>{label}</InlinePill>
           <Pill variant={/** @type {any} */ (state.variant)}>{state.pill}</Pill>
         </div>
         <p className="text-sm">
-          {!drive.encrypted
+          {!encrypted
             ? "Its files can be read by anyone who plugs it into a computer."
-            : locked
-              ? "Its files are unavailable, and backups that use it wait, until someone enters the password."
-              : "Its files are open for everyone with access. Lock it to close them until someone enters the password."}
-          {!drive.encrypted && <> <InfoHint surface="primary" content="A protected drive keeps its files encrypted (scrambled). Nobody can read them on another computer, or on Luna while the drive is locked, without the password." /></>}
+            : status === "unavailable"
+              ? "Luna can't open its files right now. Unplug it, wait a few seconds, and plug it back in."
+              : locked
+                ? "Its files are unavailable, and backups that use it wait, until someone enters the password."
+                : "Its files are open for everyone with access. Lock it to close them until someone enters the password."}
+          {!encrypted && <> <InfoHint surface="primary" content="A protected drive keeps its files encrypted (scrambled). Nobody can read them on another computer, or on Luna while the drive is locked, without the password." /></>}
         </p>
         {busyLine && <p className="text-sm">{busyLine}</p>}
       </div>
 
-      {drive.encrypted && locked && plugged && !erasing && (
+      {encrypted && locked && plugged && !erasing && (
         <div>
           <p className="text-sm mb-3">Enter the password to open it.</p>
           <UnlockPrompt driveId={drive.id} />
@@ -222,7 +256,7 @@ function SheetBody({ drive, close, onProtect, onRemove }) {
       {error && <InlineError>{error}</InlineError>}
 
       <div className="flex flex-wrap gap-3">
-        {!drive.encrypted ? (
+        {!encrypted ? (
           canProtect && <Button disabled={actionsOff} onClick={() => setView("protect")}><Lock size={ICON_SIZE.sm} aria-hidden="true" /> Protect with a password</Button>
         ) : (
           <>
@@ -232,8 +266,8 @@ function SheetBody({ drive, close, onProtect, onRemove }) {
           </>
         )}
       </div>
-      {!drive.encrypted && !canProtect && cantProtectReason && <p className="text-sm">{cantProtectReason}</p>}
-      {!drive.encrypted && canProtect && !actionsOff && <p className="text-xs">Protecting it erases the drive. Luna shows you what&apos;s on it first.</p>}
+      {!encrypted && !canProtect && cantProtectReason && <p className="text-sm">{cantProtectReason}</p>}
+      {!encrypted && canProtect && !actionsOff && <p className="text-xs">Protecting it erases the drive. Luna shows you what&apos;s on it first.</p>}
     </div>
   );
 }

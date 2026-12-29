@@ -185,16 +185,16 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
         } catch (e: LunaApi.ApiException) {
             val message = LunaApi.describeError(e)
             BackupProgress.fail(message)
-            if (e.unauthorized) {
-                notifier.clearProgress()
+            notifier.clearProgress()
+            if (e.unauthorized || e.driveLocked) {
+                // A locked drive needs its password, not three failed retries.
                 notifier.showStopped(message)
                 Result.failure()
+            } else if (runAttemptCount < 3) {
+                Result.retry()
             } else {
-                notifier.clearProgress()
-                if (runAttemptCount < 3) Result.retry() else {
-                    notifier.showStopped(message)
-                    Result.failure()
-                }
+                notifier.showStopped(message)
+                Result.failure()
             }
         } catch (e: Exception) {
             val message = LunaApi.describeError(e)

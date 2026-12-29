@@ -3122,3 +3122,62 @@ mod restore_folder_tests {
         create(&conn, &id, "a:b.txt").unwrap();
     }
 }
+
+#[cfg(test)]
+mod drive_root_lock_tests {
+    use super::*;
+
+    #[test]
+    fn a_locked_drive_answers_locked_even_with_a_stale_mount_point() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        db::upsert_drive(
+            &conn,
+            "d1",
+            "Vault",
+            "as_is",
+            "ext4",
+            "sdz",
+            "/some/stale/path",
+        )
+        .unwrap();
+        db::set_drive_encrypted(&conn, "d1", true).unwrap();
+        db::set_drive_locked(&conn, "d1", true).unwrap();
+
+        assert!(matches!(
+            drive_root(&conn, "d1").unwrap_err(),
+            FilesError::Locked
+        ));
+        let (status, body) = crate::api::files::map_files_err(FilesError::Locked);
+        assert_eq!(status, axum::http::StatusCode::LOCKED);
+        assert_eq!(body.0["code"], "drive_locked");
+        assert_eq!(body.0["error"], DRIVE_LOCKED_MSG);
+    }
+
+    #[test]
+    fn a_drive_being_locked_answers_locked_until_the_row_is_updated() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        let mount = dir.path().join("mount");
+        std::fs::create_dir_all(&mount).unwrap();
+        db::upsert_drive(
+            &conn,
+            "d1",
+            "Vault",
+            "as_is",
+            "ext4",
+            "sdz",
+            mount.to_str().unwrap(),
+        )
+        .unwrap();
+        db::set_drive_encrypted(&conn, "d1", true).unwrap();
+
+        let _guard = crate::drives::crypt::vault::LockingDriveGuard::new("d1");
+        assert!(matches!(
+            drive_root(&conn, "d1").unwrap_err(),
+            FilesError::Locked
+        ));
+        drop(_guard);
+        assert!(drive_root(&conn, "d1").is_ok());
+    }
+}

@@ -48,8 +48,8 @@ struct DetectedDriveJson {
     usb: bool,
     mount_point: Option<String>,
     fs_type: Option<String>,
-    /// The drive is LUKS-encrypted and not open. It belongs with the other
-    /// locked drives whether or not Luna has registered it yet.
+    /// The drive holds a LUKS container: its files are behind a password,
+    /// whether or not Luna has registered it yet.
     encrypted: bool,
     /// The system mounted it read-only (e.g. a locked SD card).
     read_only: bool,
@@ -72,7 +72,8 @@ struct InspectEntryJson {
 #[derive(Serialize)]
 struct PeekJson {
     readable: bool,
-    /// The drive is encrypted, which Luna can't open.
+    /// The drive is protected with a password, so Luna can't list its files
+    /// without unlocking it.
     encrypted: bool,
     fs_type: Option<String>,
     /// The drive was set up by a Luna before.
@@ -101,7 +102,8 @@ struct InspectionJson {
     needs_setup: bool,
     readable: bool,
     writable: bool,
-    /// The drive is encrypted, which Luna can't open.
+    /// The drive is protected with a password, so Luna can't list its files
+    /// without unlocking it.
     encrypted: bool,
     /// Erasing it with a password is possible (see `drive_crypt::protect_blocker`).
     can_protect: bool,
@@ -172,8 +174,14 @@ async fn list(
             .map(|d| {
                 let id = d.id.clone();
                 let mut json: DriveJson = d.into();
+                // The native gate can be closed before the row is updated (or
+                // when that update fails): report the drive as locked and never
+                // mounted, even if its row still holds a stale path.
+                if crate::drives::crypt::vault::drive_is_locking(&id) {
+                    json.locked = true;
+                }
                 // Checked before Members' mount path is blanked below.
-                json.mounted = state.drive_manager.mount_is_live(&json.mount_point);
+                json.mounted = !json.locked && state.drive_manager.mount_is_live(&json.mount_point);
                 let run = state.format.running_on_device(&json.device);
                 json.formatting = run.is_some() || crate::drives::format::drive_is_formatting(&id);
                 if admin {
@@ -454,8 +462,9 @@ async fn adopt(
     .unwrap_or_else(|_| Err(anyhow::anyhow!("task failed")))
     .map_err(|e| {
         let plain = plain_adopt_error(&e);
-        // The drive is added in that case, so "couldn't add" would be untrue.
-        let message = if plain == ADDED_NOT_READ {
+        // The drive is added in that case, so "couldn't add" would be untrue;
+        // for a LUKS container the answer is to enter its password instead.
+        let message = if plain == ADDED_NOT_READ || plain == crate::drives::ENCRYPTED_MESSAGE {
             plain
         } else {
             format!("Luna couldn't add this drive. {plain}")
@@ -508,10 +517,15 @@ async fn rescan(
         )
     })?
     .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Luna doesn't know this drive."))?;
-    if drive.state != "as_is" || drive.locked || drive.mount_point.is_empty() {
+    if drive.locked || crate::drives::crypt::vault::drive_is_locking(&id) {
+        return Err(crate::api::files::map_files_err(
+            crate::files::FilesError::Locked,
+        ));
+    }
+    if drive.state != "as_is" || drive.mount_point.is_empty() {
         return Err(json_error(
             StatusCode::CONFLICT,
-            "This drive isn't ready to scan. Connect and unlock it first.",
+            "This drive isn't ready to scan. Connect it and try again.",
         ));
     }
     let mount = PathBuf::from(&drive.mount_point);
@@ -581,7 +595,7 @@ async fn eject(
                     crate::db::set_drive_state(conn, &drive, "ejected")?;
                     // Ejecting an encrypted drive closes its container too.
                     if row.encrypted {
-                        crate::db::set_drive_locked(conn, &drive, true)?;
+                        crate::drives::crypt::vault::record_locked(conn, &drive)?;
                     }
                     Ok(())
                 },
@@ -805,6 +819,11 @@ async fn drive_summary(
             return Err(json_error(
                 StatusCode::FORBIDDEN,
                 "You don't have permission to view this drive.",
+            ));
+        }
+        if drive.locked || crate::drives::crypt::vault::drive_is_locking(&id) {
+            return Err(crate::api::files::map_files_err(
+                crate::files::FilesError::Locked,
             ));
         }
         let can_list_root = crate::auth::has_cap(&user, &conn, &id, "", crate::access::CAP_VIEW);
@@ -1089,6 +1108,69 @@ mod tests {
             .await
             .unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn call_json(
+        state: &crate::AppState,
+        token: &str,
+        method: axum::http::Method,
+        uri: &str,
+    ) -> (axum::http::StatusCode, serde_json::Value) {
+        let router = axum::Router::new()
+            .merge(super::router())
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                crate::auth::guard,
+            ))
+            .with_state(state.clone());
+        let response = tower::ServiceExt::oneshot(
+            router,
+            axum::http::Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("Authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    #[tokio::test]
+    async fn a_locked_drive_reports_locked_and_never_mounted() {
+        use crate::drives::mount::Mounter;
+        let dir = tempfile::tempdir().unwrap();
+        let mock = crate::drives::mount::shared_mock();
+        let mount = dir.path().join("mounts/drives/d1");
+        let mount_str = mount.to_str().unwrap().to_string();
+        let (state, token) = app_with_mount(&mock, dir.path(), &mount_str);
+        // A live mount left behind by a crash must not make a locked drive look open.
+        mock.mount("/dev/mapper/luna-vault-d1", &mount, false)
+            .unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            db::set_drive_encrypted(&conn, "d1", true).unwrap();
+            db::set_drive_locked(&conn, "d1", true).unwrap();
+        }
+        let list = get_json(&state, &token, "/api/v1/drives").await;
+        assert_eq!(list[0]["encrypted"], true);
+        assert_eq!(list[0]["locked"], true);
+        assert_eq!(list[0]["mounted"], false);
+
+        for (method, uri) in [
+            (axum::http::Method::POST, "/api/v1/drives/d1/rescan"),
+            (axum::http::Method::GET, "/api/v1/drives/d1/summary"),
+        ] {
+            let (status, body) = call_json(&state, &token, method, uri).await;
+            assert_eq!(status, axum::http::StatusCode::LOCKED, "{uri}: {body}");
+            assert_eq!(body["code"], "drive_locked");
+            assert_eq!(body["error"], crate::files::DRIVE_LOCKED_MSG);
+        }
     }
 
     #[tokio::test]

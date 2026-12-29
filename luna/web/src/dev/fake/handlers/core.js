@@ -9,6 +9,7 @@ import { nextId, smartHealth, summary, user as makeUser } from "../world.js";
 import { interruptJobs } from "../jobs.js";
 import { fsOf, nowS } from "../fsmodel.js";
 import { formatFields } from "./format.js";
+import { protectBlocker } from "./crypt.js";
 
 const unmounted = (id) => ({ id, mounted: false, total_bytes: null, free_bytes: null, used_bytes: null, folders: null, files: null, shortcuts: [] });
 const healthy = () => smartHealth();
@@ -495,6 +496,8 @@ post("/api/v1/private/orphans/:owner/give", ({ world, user, params, body }) => {
 // ── Drives ──────────────────────────────────────────────────────────────────
 const DRIVES_ONLY = "Only an Admin can manage drives.";
 const driveGate = (user) => requireAdmin(user, DRIVES_ONLY);
+/** fsprobe::is_luks_type, plus the scenario's encrypted flag. */
+const detectedEncrypted = (d) => Boolean(d.encrypted) || String(d.fs_type ?? "").toLowerCase() === "crypto_luks";
 
 get("/api/v1/drives", ({ world, user }) => world.drives
   .filter((d) => isAdmin(user) || hasDriveAccess(world, user, d.id))
@@ -504,7 +507,7 @@ get("/api/v1/drives", ({ world, user }) => world.drives
       id: d.id, label: d.label, state: d.state, fs_type: d.fs_type,
       // Device node and OS mount path are server plumbing.
       device: admin ? d.device : "", mount_point: admin ? (d.mount_point ?? `/mnt/${d.id}`) : "",
-      mounted: d.mounted !== false && world.summaries[d.id]?.mounted !== false,
+      mounted: !d.locked && d.mounted !== false && world.summaries[d.id]?.mounted !== false,
       writable: admin || hasWriteOnDrive(world, user, d.id),
       caps: capsToStr(capsOnPath(world, user, d.id, "")),
       encrypted: Boolean(d.encrypted), locked: Boolean(d.encrypted && d.locked),
@@ -518,7 +521,7 @@ get("/api/v1/drives/detected", ({ world, user }) => {
   return world.detected.map((d) => ({
     name: d.name, model: d.model ?? "", size_bytes: d.size_bytes ?? 0, removable: d.removable ?? true, usb: d.usb ?? true,
     mount_point: d.mount_point ?? null, fs_type: d.fs_type ?? null,
-    encrypted: Boolean(d.encrypted) || String(d.fs_type ?? "").toLowerCase() === "crypto_luks",
+    encrypted: detectedEncrypted(d),
     read_only: Boolean(d.read_only),
     ...formatFields(world, user, d.name),
   }));
@@ -534,22 +537,36 @@ post("/api/v1/drives/:name/inspect", ({ world, user, params }) => {
   driveGate(user);
   const d = findDetected(world, params.name);
   if (d.inspectFails) return fail(500, "Luna couldn't look at this drive safely. Make sure it's plugged in and try again.");
-  const entries = d.entries ?? [{ kind: "folder", name: "Photos" }, { kind: "file", name: "readme.txt" }];
+  // drives/mod.rs::inspect: a closed LUKS container can't be mounted or probed,
+  // so it reports encrypted with nothing readable and no needs_setup.
+  const encrypted = detectedEncrypted(d);
+  const entries = encrypted ? [] : (d.entries ?? [{ kind: "folder", name: "Photos" }, { kind: "file", name: "readme.txt" }]);
+  const cantProtectReason = encrypted ? null : protectBlocker(d);
   return {
-    device: d.name, model: d.model ?? "", fs_type: d.fs_type ?? null, mount_point: d.mount_point ?? `/run/luna/inspect/${d.name}`,
-    mounted_by_luna: true, has_marker: Boolean(d.has_marker), folders: entries.filter((e) => e.kind === "folder").length,
-    files: entries.filter((e) => e.kind === "file").length, unreadable: d.unreadable ?? 0, entries,
-    needs_setup: Boolean(d.needs_setup), encrypted: Boolean(d.encrypted), readable: d.readable ?? true, writable: d.writable ?? !d.read_only,
+    device: d.name, model: d.model ?? "", fs_type: d.fs_type ?? null,
+    mount_point: encrypted ? "" : (d.mount_point ?? `/run/luna/inspect/${d.name}`),
+    mounted_by_luna: !encrypted, has_marker: encrypted ? false : Boolean(d.has_marker),
+    folders: entries.filter((e) => e.kind === "folder").length,
+    files: entries.filter((e) => e.kind === "file").length,
+    unreadable: encrypted ? 0 : (d.unreadable ?? 0), entries,
+    needs_setup: encrypted ? false : Boolean(d.needs_setup), encrypted,
+    readable: encrypted ? false : (d.readable ?? true),
+    writable: encrypted ? false : (d.writable ?? !d.read_only),
+    can_protect: cantProtectReason === null,
+    ...(cantProtectReason ? { cant_protect_reason: cantProtectReason } : {}),
   };
 });
 get("/api/v1/drives/:name/peek", ({ world, user, params }) => {
   driveGate(user);
   const d = findDetected(world, params.name);
-  const entries = d.entries ?? [{ kind: "folder", name: "Photos" }, { kind: "file", name: "readme.txt" }];
+  const encrypted = detectedEncrypted(d);
+  const entries = encrypted ? [] : (d.entries ?? [{ kind: "folder", name: "Photos" }, { kind: "file", name: "readme.txt" }]);
   const sample = [...entries].sort((a, b) => Number(a.kind !== "folder") - Number(b.kind !== "folder") || a.name.localeCompare(b.name));
   const folders = sample.filter((e) => e.kind === "folder").length;
   return {
-    readable: d.readable ?? true, fs_type: d.fs_type ?? null, has_marker: Boolean(d.has_marker), needs_setup: Boolean(d.needs_setup), encrypted: Boolean(d.encrypted),
+    readable: encrypted ? false : (d.readable ?? true), fs_type: d.fs_type ?? null,
+    has_marker: encrypted ? false : Boolean(d.has_marker),
+    needs_setup: encrypted ? false : Boolean(d.needs_setup), encrypted,
     folders, files: sample.length - folders, sample: sample.slice(0, 5),
   };
 });
@@ -564,7 +581,7 @@ post("/api/v1/drives/:name/adopt", ({ world, user, params, body }) => {
   const label = String(body.label ?? "").trim();
   if (!label || label.length > 80) return fail(400, "Give this drive a name between 1 and 80 characters.");
   const found = findDetected(world, params.name);
-  if (found.encrypted) return fail(400, "Luna couldn't add this drive. This drive is encrypted. Enter its password to add it.");
+  if (detectedEncrypted(found)) return fail(400, "Luna couldn't add this drive. This drive is encrypted. Enter its password to add it.");
   if (found.needs_setup) return fail(400, "Luna couldn't add this drive. Erase it first, which removes everything on it.");
   world.detected = world.detected.filter((d) => d.name !== params.name);
   const id = nextId("d");
@@ -582,8 +599,9 @@ post("/api/v1/drives/:id/eject", ({ world, user, params }) => {
   const d = world.drives.find((x) => x.id === params.id);
   if (!d) return fail(404, "Luna doesn't know this drive.");
   d.state = "ejected";
-  // Ejecting an encrypted drive closes its container too.
-  if (d.encrypted) { d.locked = true; d.mounted = false; }
+  // Ejecting an encrypted drive closes its container too (set_drive_locked).
+  if (d.encrypted) { d.locked = true; d.mount_point = ""; }
+  d.mounted = false;
   world.summaries[params.id] = unmounted(params.id);
   return { ok: true };
 });
@@ -619,7 +637,8 @@ get("/api/v1/drives/:id/summary", ({ world, user, params }) => {
   if (!hasDriveAccess(world, user, id)) return fail(403, "You don't have permission to view this drive.");
   const s = world.summaries[id] || unmounted(id);
   const canList = hasCap(world, user, id, "", CAP_VIEW);
-  if (s.mounted === false || world.drives.find((d) => d.id === id)?.mounted === false) return { ...unmounted(id), id, shortcuts: canList ? [] : s.shortcuts ?? [] };
+  const d = world.drives.find((x) => x.id === id);
+  if (s.mounted === false || d?.mounted === false || d?.locked) return { ...unmounted(id), id, shortcuts: canList ? [] : s.shortcuts ?? [] };
   const seesSpace = isAdmin(user) || canList || grantRows(world, user).some((r) => r.drive_id === id && r.caps & CAP_VIEW) || ownedPrivatePaths(world, user, id).length > 0;
   return {
     ...s,

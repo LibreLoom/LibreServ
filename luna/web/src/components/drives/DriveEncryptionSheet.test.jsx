@@ -143,4 +143,30 @@ describe("DriveEncryptionSheet: a protected drive", () => {
     expect(screen.getByRole("button", { name: "Change password" })).toBeDisabled();
     expect(screen.queryByLabelText("Drive password")).toBeNull();
   });
+
+  it("says Luna can't open an unavailable drive and disables protection actions", async () => {
+    stub("unavailable");
+    show(OPEN);
+    expect(await screen.findByText("Protected · Unavailable")).toBeInTheDocument();
+    expect(screen.getByText(/Unplug it, wait a few seconds/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Change password" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Lock" })).toBeDisabled();
+    expect(screen.queryByLabelText("Drive password")).toBeNull();
+  });
+
+  it("shows a lock-out under the current password and stops further tries", async () => {
+    const calls = stub("unlocked", {
+      "/password": reply({ error: "Too many wrong tries. Wait a few minutes, then try again.", code: "too_many_tries" }, 429),
+    });
+    show(OPEN);
+    fireEvent.click(await screen.findByRole("button", { name: "Change password" }));
+    fill("Current password", "nope");
+    fill("New password", GOOD);
+    fill("New password, once more", GOOD);
+    fireEvent.click(screen.getByRole("button", { name: "Change password" }));
+    expect(await screen.findByText(/Wait a few minutes/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Change password" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Change password" }));
+    expect(calls.filter((c) => c.url.endsWith("/password"))).toHaveLength(1);
+  });
 });

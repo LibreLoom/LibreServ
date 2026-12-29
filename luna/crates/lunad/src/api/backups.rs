@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::AppState;
-use crate::api::response::json_error;
+use crate::api::response::{json_error, json_error_code};
 use crate::auth::CurrentUser;
 use crate::backup::drive_backup::{self, Refused};
 use crate::db::{self, ProtectionRow};
@@ -175,7 +175,17 @@ async fn create(
         &body.source_path,
         &body.target_drive_id,
     )
-    .map_err(|Refused(msg)| json_error(refusal_status(&msg), msg))?;
+    .map_err(|Refused(msg)| {
+        let status = if refusal_code(&msg) == Some("drive_locked") {
+            StatusCode::LOCKED
+        } else {
+            refusal_status(&msg)
+        };
+        match refusal_code(&msg) {
+            Some(code) => json_error_code(status, code, msg),
+            None => json_error(status, msg),
+        }
+    })?;
     drop(conn);
 
     // The first copy runs in the background; the row's state tells the rest.
@@ -385,6 +395,7 @@ fn backup_json(
                 .ok()
                 .flatten()
                 .is_some_and(|d| d.locked)
+                || crate::drives::crypt::vault::drive_is_locking(id)
         })
         .collect();
     // When both are locked, a run encounters the target first.
@@ -425,6 +436,22 @@ fn backup_json(
         "running": drive_backup::is_running(db, &row.id),
         "notes": row.notes.lines().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>(),
     })
+}
+
+/// Machine-readable code for a backup refusal that names a concrete drive state.
+/// The browser uses `drive_locked` to keep locked drives a native state instead of
+/// showing a generic failed request.
+fn refusal_code(msg: &str) -> Option<&'static str> {
+    if (msg.starts_with("Unlock ") && msg.ends_with("first, then try again."))
+        || msg.contains(" is being locked.")
+        || msg.contains(" is locking ")
+    {
+        return Some("drive_locked");
+    }
+    if msg.contains("Back up an encrypted drive only to an encrypted drive") {
+        return Some("encrypted_drive_required");
+    }
+    None
 }
 
 /// A refusal about who may do something is 403; anything else is 400.
@@ -1127,6 +1154,28 @@ mod tests {
         .await;
         assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
         assert!(json["error"].as_str().unwrap().starts_with("You need"));
+    }
+
+    #[test]
+    fn refusal_code_names_locked_and_encrypted_pairing_refusals() {
+        assert_eq!(
+            super::refusal_code("Unlock Backup first, then try again."),
+            Some("drive_locked")
+        );
+        assert_eq!(
+            super::refusal_code("Luna is locking Backup right now. Try again when it finishes."),
+            Some("drive_locked")
+        );
+        assert_eq!(
+            super::refusal_code(
+                "Vault is encrypted, but Backup isn't. Back up an encrypted drive only to an encrypted drive, so nobody can read the copies without a password."
+            ),
+            Some("encrypted_drive_required")
+        );
+        assert_eq!(
+            super::refusal_code("Only folders and whole drives can be backed up."),
+            None
+        );
     }
 
     #[test]

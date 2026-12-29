@@ -2,7 +2,7 @@ import PropTypes from "prop-types";
 import LayeredPill from "@libreloom/ui/components/ui/LayeredPill.jsx";
 import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { describeDriveHealth } from "../../lib/driveHealth.js";
-import { Check, CircleAlert, Eject, Ellipsis, Eye, Lock, TriangleAlert, Unplug } from "lucide-react";
+import { Check, CircleAlert, Eject, Ellipsis, Eraser, Eye, Lock, TriangleAlert, Unplug } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { isLocked, isUnopenable } from "../../lib/drives.js";
 
@@ -11,9 +11,9 @@ const READ_ONLY_HINT =
 
 /**
  * The drive card's status pill: the one thing most worth knowing about the
- * drive, in plain words. Unplugged and Ejected come first, then a drive Luna
- * can't open, then a failing or worn drive (so a health pill never sits next
- * to "Ready"), then Read only, then Ready.
+ * drive, in plain words. Unplugged, Ejected and Being erased come first, then
+ * Locked, then a drive Luna can't open, then a failing or worn drive (so a
+ * health pill never sits next to "Ready"), then Read only, then Ready.
  *
  * `health` is the drive's health report as the API returns it; leave it out
  * (or pass undefined while it loads) and the pill says nothing about health.
@@ -22,7 +22,7 @@ const READ_ONLY_HINT =
  * its trailing segment.
  *
  * @param {{
- *   drive: { state: string, label?: string, mounted?: boolean, encrypted?: boolean, locked?: boolean } | null,
+ *   drive: { state: string, label?: string, mounted?: boolean, encrypted?: boolean, locked?: boolean, formatting?: boolean } | null,
  *   health?: import("../../lib/driveHealth.js").DriveHealthReport | null,
  *   surface?: "primary" | "secondary",
  *   onActions?: () => void,
@@ -45,7 +45,7 @@ export default function DriveStatusPill({ drive, health, surface = "primary", on
   // panel, so it names the panel's surface.
   return (
     <LayeredPill
-      surface="primary"
+      surface={surface}
       icon={icon}
       {...(onActions
         ? {
@@ -67,7 +67,7 @@ export default function DriveStatusPill({ drive, health, surface = "primary", on
  * The one thing most worth knowing about the drive: its words and
  * the aside that explains it when the words need explaining.
  *
- * @param {{ state: string, label?: string, mounted?: boolean, encrypted?: boolean, locked?: boolean } | null} drive
+ * @param {{ state: string, label?: string, mounted?: boolean, encrypted?: boolean, locked?: boolean, formatting?: boolean } | null} drive
  * @param {import("../../lib/driveHealth.js").DriveHealthReport | null | undefined} health
  * @returns {{ label: string, icon?: import("react").ReactElement, hint?: string } | null}
  */
@@ -83,6 +83,12 @@ function describeStatus(drive, health) {
     return {
       label: "Ejected",
       icon: <Eject size={ICON_SIZE.sm} strokeWidth={2.5} aria-hidden="true" />,
+    };
+  }
+  if (drive.formatting || drive.state === "formatting") {
+    return {
+      label: "Being erased",
+      icon: <Eraser size={ICON_SIZE.sm} strokeWidth={2.5} aria-hidden="true" />,
     };
   }
   if (isLocked(drive)) {
@@ -126,7 +132,16 @@ function describeStatus(drive, health) {
       icon: <Check size={ICON_SIZE.sm} strokeWidth={2.5} aria-hidden="true" />,
     };
   }
-  return { label: drive.state };
+  if (drive.state === "failed") {
+    return {
+      label: "Can't open",
+      icon: <CircleAlert size={ICON_SIZE.sm} strokeWidth={2.5} aria-hidden="true" />,
+    };
+  }
+  return {
+    label: "Unavailable",
+    icon: <CircleAlert size={ICON_SIZE.sm} strokeWidth={2.5} aria-hidden="true" />,
+  };
 }
 
 DriveStatusPill.propTypes = {

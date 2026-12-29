@@ -580,7 +580,13 @@ export default function FilesPage() {
   const [eraseDevice, setEraseDevice] = useState(null);
   // Set only when the erase is a Protect: the flow turns it into an encrypted drive.
   const [erasePassword, setErasePassword] = useState(/** @type {string | undefined} */ (undefined));
-  const [encryptionDrive, setEncryptionDrive] = useState(null);
+  // Keep the id, not a drive snapshot: the encryption sheet follows live polls
+  // when the drive is locked, unlocked, unplugged or erased while it is open.
+  const [encryptionDriveId, setEncryptionDriveId] = useState(null);
+  const encryptionDrive = useMemo(
+    () => (drives.data || []).find((drive) => drive.id === encryptionDriveId) || null,
+    [drives.data, encryptionDriveId],
+  );
   const closeErase = () => { setEraseDevice(null); setErasePassword(undefined); };
   const protectAvailable = useCanProtect(isAdmin);
   const unknownDrives = useMemo(
@@ -659,10 +665,31 @@ export default function FilesPage() {
   const showAdoptedProgress = useCallback((drive) => {
     setEraseDevice({ name: drive.device, label: drive.label, format_id: drive.format_id });
   }, []);
+  // Looking at a drive takes its lock, so let go of the read-only look before
+  // the erase window opens. A failed release has no inline home here, so toast it.
+  const startEraseHandoff = async (d, password) => {
+    try {
+      await releaseInspectedDrive(d);
+    } catch (err) {
+      addToast({
+        type: "error",
+        message: apiErrorMessage(err, "Luna couldn't let go of this drive. Try again."),
+      });
+      return;
+    }
+    setInspectFor(null);
+    inspect.reset();
+    adopt.reset();
+    setErasePassword(password);
+    setEraseDevice({ name: d.name, model: d.model, label: d.model || "", format_id: d.format_id });
+  };
   const shareDrive = useCallback((drive) => setSharingDrive({ id: drive.id, path: "" }), []);
   const protectDrive = useCallback((drive) => setProtectingDrive({ id: drive.id, path: "" }), []);
   const grants = useMemo(() => memberAccessRoots(access.data).filter((grant) => grant.kind !== KIND_ALBUM), [access.data]);
-  const lockedDriveIds = useMemo(() => new Set((drives.data || []).filter(isLocked).map((drive) => drive.id)), [drives.data]);
+  const driveById = useMemo(
+    () => new Map((drives.data || []).map((drive) => [drive.id, drive])),
+    [drives.data],
+  );
   // Added drives stay added: a locked one (encrypted or not) asks for its
   // password here, and every other added drive gets its normal card. A drive
   // being erased stays in the main list, where its progress shows.
@@ -739,8 +766,11 @@ export default function FilesPage() {
       <Page title="Files" titleId="files-title" rightContent={<FileSearchButton />}>
         <div className="m-late grid grid-cols-[minmax(0,1fr)] items-start gap-4 md:grid-cols-2">
           {grants.map((grant) => {
-            // A locked drive asks for its password right here; anyone with access may enter it.
-            const locked = lockedDriveIds.has(grant.drive_id);
+            // Only a drive that is here and closed asks for its password; anyone
+            // with access may enter it. An unplugged or ejected drive can't be unlocked.
+            const drive = driveById.get(grant.drive_id);
+            const locked = drive ? isWaitingForPassword(drive) : false;
+            const unavailable = drive?.state === "missing" || drive?.state === "ejected";
             return (
             <Card key={grant.id} icon={FolderOpen} title={grant.name || grant.drive_label} noHeightAnim={false}>
               <p className="text-primary text-sm">
@@ -752,15 +782,22 @@ export default function FilesPage() {
                   <UnlockPrompt driveId={grant.drive_id} />
                 </div>
               )}
+              {unavailable && (
+                <p className="text-primary text-sm mt-3">
+                  {drive.state === "missing"
+                    ? "This drive is unplugged. Plug it in to open your files."
+                    : "This drive is ejected. Ask an Admin to plug it back in."}
+                </p>
+              )}
               <div className="mt-3 flex items-center justify-between gap-3">
                 <PermissionPill caps={grant.caps} file={grant.is_file === true} />
                 <div className="flex items-center gap-2">
-                  {!locked && (
+                  {!locked && !unavailable && (
                   <Button size="sm" variant="primary" asChild>
                     <Link to={sharedItemHref(grant)}>{sharedItemAction(grant)} <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /></Link>
                   </Button>
                   )}
-                  {!locked && canSeeLinks(grant.caps) && (
+                  {!locked && !unavailable && canSeeLinks(grant.caps) && (
                     <ShareButton
                       label={grant.path || grant.drive_label}
                       onClick={() => setSharingDrive({ id: grant.drive_id, path: grant.path || "" })}
@@ -815,7 +852,7 @@ export default function FilesPage() {
       onShare={shareDrive}
       onProtect={protectAvailable ? protectDrive : undefined}
       onShowProgress={isAdmin ? showAdoptedProgress : undefined}
-      onEncryption={isAdmin ? setEncryptionDrive : undefined}
+      onEncryption={isAdmin ? (drive) => setEncryptionDriveId(drive.id) : undefined}
       onRescan={isAdmin ? (drive) => rescan.mutate(drive) : undefined}
     />
   );
@@ -861,7 +898,7 @@ export default function FilesPage() {
         <div className="m-late"><DriveGroup
           id="locked-drives"
           title="Locked drives"
-          hint="These drives are protected with a password and closed."
+          hint="These drives are protected with a password. Plug them in if needed, then enter the password."
         >
           {lockedDrives.map(renderDrive)}
         </DriveGroup></div>
@@ -982,7 +1019,7 @@ export default function FilesPage() {
       <DriveEncryptionSheet
         open={encryptionDrive != null}
         drive={encryptionDrive}
-        onClose={() => setEncryptionDrive(null)}
+        onClose={() => setEncryptionDriveId(null)}
         // Protect and Remove protection both erase, so they open the one erase window.
         onProtect={(d, password) => { setErasePassword(password); setEraseDevice({ name: d.device, label: d.label }); }}
         onRemove={(d) => { setErasePassword(undefined); setEraseDevice({ name: d.device, label: d.label }); }}
@@ -1000,27 +1037,12 @@ export default function FilesPage() {
         drive={inspectFor}
         result={inspect.data}
         error={inspect.isError ? apiErrorMessage(inspect.error, "Luna couldn't look at this drive safely. Make sure it's plugged in and try again.") : null}
-        onClose={() => { releaseInspectedDrive(inspectFor); setInspectFor(null); inspect.reset(); adopt.reset(); }}
+        onClose={() => { releaseInspectedDrive(inspectFor).catch(() => {}); setInspectFor(null); inspect.reset(); adopt.reset(); }}
         onAdopt={(label) => adopt.mutateAsync({ drive: inspectFor, label })}
         // The dev review drive isn't a real disk, so there is nothing to erase.
-        onErase={isMockUnknownDrive(inspectFor?.name) ? undefined : async (d) => {
-          // Looking at the drive takes its lock, so let go of the read-only look first.
-          await releaseInspectedDrive(d);
-          setInspectFor(null);
-          inspect.reset();
-          adopt.reset();
-          setErasePassword(undefined);
-          setEraseDevice({ name: d.name, model: d.model, label: d.model || "", format_id: d.format_id });
-        }}
+        onErase={isMockUnknownDrive(inspectFor?.name) ? undefined : (d) => startEraseHandoff(d, undefined)}
         // "Erase & Encrypt" collects the password before opening the erase window.
-        onProtect={isMockUnknownDrive(inspectFor?.name) ? undefined : async (d, password) => {
-          await releaseInspectedDrive(d);
-          setInspectFor(null);
-          inspect.reset();
-          adopt.reset();
-          setErasePassword(password);
-          setEraseDevice({ name: d.name, model: d.model, label: d.model || "", format_id: d.format_id });
-        }}
+        onProtect={isMockUnknownDrive(inspectFor?.name) ? undefined : (d, password) => startEraseHandoff(d, password)}
         onBeforeUnlock={() => releaseInspectedDrive(inspectFor)}
         adoptError={adoptError}
         adopting={adopt.isPending}

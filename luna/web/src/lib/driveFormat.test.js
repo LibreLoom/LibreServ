@@ -17,6 +17,7 @@ describe("driveFormat", () => {
       expect(text.endsWith(".")).toBe(true);
     }
     expect(startErrorMessage({ code: "weak_password", message: "Passwords need at least 12 characters." }, "x")).toBe("Passwords need at least 12 characters.");
+    expect(startErrorMessage({ code: "mock_encryption", message: "raw" }, "x")).toBe("This is a test drive made from a folder. A folder can't be protected with a password.");
     expect(startErrorMessage({ code: "other", message: "Server words." }, "x")).toBe("Server words.");
     expect(startErrorMessage(null, "fallback")).toBe("fallback");
   });

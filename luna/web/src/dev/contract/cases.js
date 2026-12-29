@@ -3,6 +3,7 @@
 // so seed changes don't break it) and returns null when this world has nothing suitable.
 // `{ skip }` marks answers that are file bytes in lunad, so there is no JSON shape to compare.
 import { fsOf } from "../fake/handlers/files.js";
+import { PASSWORD } from "../fake/handlers/crypt.js";
 
 /**
  * @typedef {{
@@ -22,6 +23,10 @@ const shareLinks = (w) => (w.sharing?.subjects || []).flatMap((s) => s.links || 
 const openLink = (w) => shareLinks(w).find((l) => l?.token && !l.disabled && !l.password && !l.expires_at) ?? null;
 /** A detected (not yet added) drive, by device name. */
 const detectedName = (w) => (w.detected || []).find((d) => d?.name)?.name ?? null;
+/** A registered encrypted drive and a detected LUKS drive, for the crypt routes. */
+const encryptedDrive = (w) => (w.drives || []).find((d) => d?.encrypted) ?? null;
+const encryptedDetected = (w) => (w.detected || []).find((d) => d?.name && (d.encrypted || String(d.fs_type ?? "").toLowerCase() === "crypto_luks")) ?? null;
+const passwordOf = (d) => d?.password ?? PASSWORD;
 
 /** @param {(w: any, id: string) => string} build */
 const onDrive = (build) => ({ url: (w) => { const d = driveId(w); return d ? build(w, d) : null; } });
@@ -56,11 +61,44 @@ export const CASES = {
   "GET /api/v1/drives/:id/health": onDrive((w, d) => `/api/v1/drives/${q(d)}/health`),
   "GET /api/v1/drives/:name/peek": { url: (w) => { const dev = detectedName(w); return dev ? `/api/v1/drives/${q(dev)}/peek` : null; } },
   // The app sends POST (FilesPage.jsx); lunad only has POST. The GET case checks the method.
-  "GET /api/v1/drives/:name/inspect": { url: (w) => { const dev = (w.drives || []).find((d) => d?.device)?.device; return dev ? `/api/v1/drives/${q(dev)}/inspect` : null; } },
-  "POST /api/v1/drives/:name/inspect": { url: (w) => { const dev = (w.drives || []).find((d) => d?.device)?.device; return dev ? `/api/v1/drives/${q(dev)}/inspect` : null; }, body: () => ({}) },
+  "GET /api/v1/drives/:name/inspect": { url: (w) => { const dev = detectedName(w); return dev ? `/api/v1/drives/${q(dev)}/inspect` : null; } },
+  "POST /api/v1/drives/:name/inspect": { url: (w) => { const dev = detectedName(w); return dev ? `/api/v1/drives/${q(dev)}/inspect` : null; }, body: () => ({}) },
+
+  // Encrypted-drive actions (drive_crypt.rs).
+  "POST /api/v1/drives/:id/unlock": {
+    url: (w) => { const d = encryptedDrive(w); return d ? `/api/v1/drives/${q(d.id)}/unlock` : null; },
+    body: (w) => ({ password: passwordOf(encryptedDrive(w)) }),
+  },
+  "POST /api/v1/drives/:id/lock": {
+    url: (w) => { const d = encryptedDrive(w); return d ? `/api/v1/drives/${q(d.id)}/lock` : null; },
+    body: () => ({}),
+  },
+  "POST /api/v1/drives/:id/password": {
+    url: (w) => { const d = encryptedDrive(w); return d ? `/api/v1/drives/${q(d.id)}/password` : null; },
+    body: (w) => ({ current_password: passwordOf(encryptedDrive(w)), new_password: "brand-new-pass-2" }),
+  },
+  "POST /api/v1/drives/:name/unlock-and-add": {
+    url: (w) => { const d = encryptedDetected(w); return d ? `/api/v1/drives/${q(d.name)}/unlock-and-add` : null; },
+    body: (w) => ({ password: passwordOf(encryptedDetected(w)) }),
+  },
 
   // Erasing a drive. A run exists only in worlds a scenario seeded with one.
   "GET /api/v1/drive-format/:id": { url: (w) => { const id = Object.keys(w.formatRuns || {})[0]; return id ? `/api/v1/drive-format/${q(id)}` : null; } },
+  "POST /api/v1/drive-format/preview": { url: (w) => { const dev = detectedName(w) ?? (w.drives || []).find((d) => d?.device)?.device; return dev ? "/api/v1/drive-format/preview" : null; }, body: (w) => ({ device: detectedName(w) ?? (w.drives || []).find((d) => d?.device)?.device }) },
+  "POST /api/v1/drive-format/start": {
+    prepare: (w) => {
+      const dev = detectedName(w) ?? (w.drives || []).find((d) => d?.device)?.device;
+      if (!dev) return;
+      (w.formatPreviews ??= {});
+      if (!Object.values(w.formatPreviews).some((p) => p.device === dev)) {
+        const id = "fp-contract";
+        const now = Math.floor(Date.now() / 1000);
+        w.formatPreviews[id] = { id, device: dev, issuedAt: now, readyAt: now, expiresAt: now + 900, empty: true, registeredDrive: (w.drives || []).find((d) => d.device === dev)?.id ?? null };
+      }
+    },
+    url: (w) => (Object.keys(w.formatPreviews || {}).length ? "/api/v1/drive-format/start" : null),
+    body: (w) => ({ preview_id: Object.keys(w.formatPreviews || {})[0], label: "Contract drive" }),
+  },
 
   // System
   "GET /health": plain("/health"),

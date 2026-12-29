@@ -605,11 +605,21 @@ pub fn update_drive_placement(
     Ok(())
 }
 
+/// Is this encrypted drive's container closed (or in the middle of locking)?
+/// One predicate for every API gate that needs to report `423 drive_locked`
+/// before checking mounts, paths, or permissions.
+pub fn drive_is_locked(conn: &Connection, id: &str) -> bool {
+    get_drive(conn, id).ok().flatten().is_some_and(|d| d.locked)
+        || crate::drives::crypt::vault::drive_is_locking(id)
+}
+
 /// Record that a drive's container is open or not. Locking also clears the
 /// mount point: a locked drive has nothing mounted, and a stale path would let
-/// a file operation reach an empty folder and blame the drive.
+/// a file operation reach an empty folder and blame the drive. Cached private
+/// rows go with it so unlocking reloads the registry fresh.
 pub fn set_drive_locked(conn: &Connection, id: &str, locked: bool) -> anyhow::Result<()> {
     if locked {
+        forget_private_rows(conn, id, "locked");
         conn.execute(
             "UPDATE drives SET locked = 1, mount_point = '', updated_at = ?2 WHERE id = ?1",
             params![id, now_unix()],

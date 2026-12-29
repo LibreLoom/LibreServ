@@ -65,12 +65,12 @@ export default [
   {
     id: "encryption/wrong-password", area: A, title: "Wrong password", url: "/files",
     seed: (w) => { encryptDrive(w, "d1"); },
-    check: ["A wrong password shakes the field and says That password didn't work, under the field", "No toast", "Typing again clears the message", "The fifth wrong try says to wait a few minutes", "After that even the right password is refused: Too many wrong tries"],
+    check: ["A wrong password shakes the field and says That password didn't work, under the field", "No toast", "Typing again clears the message", "The fifth wrong try says to wait a few minutes", "After that the prompt stays disabled and refuses more tries"],
   },
   {
     id: "encryption/too-many-tries", area: A, title: "Already locked out after wrong tries", url: "/files",
     seed: (w) => { encryptDrive(w, "d1"); w.unlockTries = { "u1:d1": { count: 5, until: Math.floor(Date.now() / 1000) + 300 } }; },
-    check: ["Any password, even the right one, says Too many wrong tries. Wait a few minutes", "The message gives no clock, because Luna doesn't send one", "A Member signing in gets their own count: try Sign in as"],
+    check: ["The first password, even the right one, says Too many wrong tries. Wait a few minutes and disables the prompt", "The message gives no clock, because Luna doesn't send one", "A Member signing in gets their own count: try Sign in as"],
   },
   {
     id: "encryption/unlock-busy", area: A, title: "Unlock refused: Luna is working on the drive", url: "/files",

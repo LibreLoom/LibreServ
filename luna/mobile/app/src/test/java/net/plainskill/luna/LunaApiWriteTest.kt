@@ -253,9 +253,31 @@ class LunaApiWriteTest {
         replies["GET /api/v1/drives"] =
             200 to "[{\"id\":\"d1\",\"label\":\"Vault\",\"locked\":true,\"mounted\":false}]"
         val e = apiError { LunaApi.resolveDriveId(base, "tok", "d1") }
-        assertEquals(409, e.code)
+        assertEquals(423, e.code)
+        assertEquals("drive_locked", e.reason)
+        assertTrue(e.driveLocked)
         assertTrue(e.message!!.contains("Vault is locked"))
         assertTrue("an Admin is not told to ask an Admin", !e.message!!.contains("Ask an Admin"))
+    }
+
+    @Test
+    fun aMidSession423IsTheLockedStateEverywhereNotATestFailure() {
+        val locked = 423 to "{\"error\":\"${LunaApi.DRIVE_LOCKED_MSG}\",\"code\":\"drive_locked\"}"
+        replies["POST /api/v1/uploads"] = locked
+        replies["GET /api/v1/drives/d1/files?path="] = locked
+        replies["POST /api/v1/drives/d1/files/mkdir"] = locked
+        for (e in listOf(
+            apiError { LunaApi.probeWrite(base, "tok", "d1", "") },
+            apiError { LunaApi.createUpload(base, "tok", "d1", "", "a.jpg", 1) },
+            apiError { LunaApi.listFiles(base, "tok", "d1", "") },
+            apiError { LunaApi.mkdir(base, "tok", "d1", "New") },
+        )) {
+            assertEquals(423, e.code)
+            assertEquals("drive_locked", e.reason)
+            assertTrue(e.driveLocked)
+            assertEquals(LunaApi.DRIVE_LOCKED_MSG, e.message)
+            assertTrue(!e.message!!.contains("couldn't test"))
+        }
     }
 
     @Test

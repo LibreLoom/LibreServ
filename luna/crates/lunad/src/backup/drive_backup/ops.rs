@@ -18,8 +18,17 @@ fn deleted_key(id: &str) -> String {
 }
 
 /// The drive's mount point and layout, when the drive is really there.
+/// Between the unmount and the database update during a lock, or during an
+/// erase, the mount folder is an empty folder on the system disk: writing a
+/// manifest or deleting a store there would be wrong.
 fn connected(drive: &DriveRow) -> Option<(PathBuf, Layout)> {
-    if drive.mount_point.is_empty() || drive.state == "missing" || drive.state == "ejected" {
+    if drive.mount_point.is_empty()
+        || drive.locked
+        || drive.state == "missing"
+        || drive.state == "ejected"
+        || crate::drives::crypt::vault::drive_is_locking(&drive.id)
+        || crate::drives::format::drive_is_formatting(&drive.id)
+    {
         return None;
     }
     let root = PathBuf::from(&drive.mount_point);
@@ -942,5 +951,31 @@ mod tests {
             after.stop_reason,
             "This folder now belongs to someone else."
         );
+    }
+
+    #[test]
+    fn a_locked_or_erasing_drive_is_never_connected_even_with_a_stale_mount_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        let (id, root, _) = new_drive(dir.path(), &conn);
+        let drive = db::get_drive(&conn, &id).unwrap().unwrap();
+        assert!(connected(&drive).is_some());
+
+        let _locking = crate::drives::crypt::vault::LockingDriveGuard::new(&id);
+        assert!(connected(&drive).is_none(), "mid-lock is not mounted");
+        drop(_locking);
+
+        let _erasing = crate::drives::format::FormattingDriveGuard::new(&id);
+        assert!(connected(&drive).is_none(), "mid-erase is not mounted");
+        drop(_erasing);
+
+        db::set_drive_locked(&conn, &id, true).unwrap();
+        conn.execute(
+            "UPDATE drives SET mount_point = ?2 WHERE id = ?1",
+            [&id, root.to_str().unwrap()],
+        )
+        .unwrap();
+        let locked = db::get_drive(&conn, &id).unwrap().unwrap();
+        assert!(connected(&locked).is_none(), "a locked drive has no files");
     }
 }

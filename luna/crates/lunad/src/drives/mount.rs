@@ -202,6 +202,11 @@ impl Mounter for CommandMounter {
         read_only: bool,
         fs_type: Option<&str>,
     ) -> anyhow::Result<()> {
+        if fs_type.is_some_and(crate::drives::fsprobe::is_luks_type) {
+            // The filesystem is inside the encrypted container. Never hand
+            // `-t crypto_LUKS` to mount, even on a read-only probing fallback.
+            anyhow::bail!("{}", crate::files::DRIVE_LOCKED_MSG);
+        }
         std::fs::create_dir_all(target)?;
         // exFAT has no journal: a volume left dirty by a power cut is repaired
         // before anything mounts it read-write, and one that can't be
@@ -653,6 +658,22 @@ mod tests {
         ] {
             assert!(!already_unmounted_stderr(msg), "{msg:?}");
         }
+    }
+
+    #[test]
+    fn a_raw_luks_partition_is_never_passed_to_mount() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("luks-ro");
+        for read_only in [true, false] {
+            let err = CommandMounter
+                .mount_typed("/dev/sdb1", &target, read_only, Some("crypto_LUKS"))
+                .unwrap_err();
+            assert_eq!(err.to_string(), crate::files::DRIVE_LOCKED_MSG);
+        }
+        assert!(
+            !target.exists(),
+            "nothing is created for a locked container"
+        );
     }
 
     #[test]

@@ -1,8 +1,9 @@
 import PropTypes from "prop-types";
 import FormInput from "../common/forms/FormInput.jsx";
+import { EMPTY_PASSWORD_PROBLEM } from "../../lib/driveCrypt.js";
 
 /**
- * The new password, asked for twice, . Used wherever a
+ * The new password, asked for twice. Used wherever a
  * drive's password is chosen: Protect, Change password, and the Add-drive
  * hand-off. The caller owns the values (they are never stored anywhere else)
  * and checks them with `newPasswordProblem` before going on.
@@ -16,12 +17,13 @@ import FormInput from "../common/forms/FormInput.jsx";
  *   label?: string,
  *   error?: string,
  *   surface?: "primary" | "secondary",
+ *   loading?: boolean,
  * }} props
  */
-export default function NewPasswordFields({ idPrefix, password, again, onPassword, onAgain, label = "Password", error = "", surface = "secondary" }) {
+export default function NewPasswordFields({ idPrefix, password, again, onPassword, onAgain, label = "Password", error = "", surface = "secondary", loading = false }) {
   // newPasswordProblem's empty-password message belongs to the first field;
   // a mismatch belongs to the "once more" field.
-  const firstError = error === "Enter a password." ? error : "";
+  const firstError = error === EMPTY_PASSWORD_PROBLEM ? error : "";
   const againError = firstError ? "" : error;
   return (
     <div>
@@ -35,6 +37,8 @@ export default function NewPasswordFields({ idPrefix, password, again, onPasswor
         onChange={(e) => onPassword(e.target.value)}
         error={firstError}
         surface={surface}
+        loading={loading}
+        disabled={loading}
         className="mb-4"
       />
       <FormInput
@@ -47,6 +51,8 @@ export default function NewPasswordFields({ idPrefix, password, again, onPasswor
         onChange={(e) => onAgain(e.target.value)}
         error={againError}
         surface={surface}
+        loading={loading}
+        disabled={loading}
         className="mb-0"
       />
     </div>
@@ -62,4 +68,5 @@ NewPasswordFields.propTypes = {
   label: PropTypes.string,
   error: PropTypes.string,
   surface: PropTypes.oneOf(["primary", "secondary"]),
+  loading: PropTypes.bool,
 };

@@ -21,10 +21,15 @@ use crate::files::{self, FileEntry, FilesError};
 fn drive_db_for(central: &Connection, drive_id: &str) -> Result<Connection, UploadError> {
     let drive = db::get_drive(central, drive_id)
         .map_err(UploadError::Db)?
-        .filter(|d| {
-            !d.mount_point.is_empty() && !crate::drives::format::drive_is_formatting(drive_id)
-        })
-        .ok_or_else(|| UploadError::Db(anyhow::anyhow!("drive is not mounted")))?;
+        .ok_or(FilesError::UnknownDrive)?;
+    // A locked drive is present but closed: report its real state, never a 500
+    // "drive is not mounted" or a 404 "can't find this drive".
+    if db::drive_is_locked(central, drive_id) {
+        return Err(FilesError::Locked.into());
+    }
+    if drive.mount_point.is_empty() || crate::drives::format::drive_is_formatting(drive_id) {
+        return Err(FilesError::UnknownDrive.into());
+    }
     crate::drives::drive_db::open_migrating(Path::new(&drive.mount_point), central, drive_id)
         .map_err(UploadError::Db)
 }
@@ -57,13 +62,23 @@ fn forget_drive(id: &str) {
 /// that held it last time first.
 fn find_upload(central: &Connection, id: &str) -> Result<(UploadRow, Connection), UploadError> {
     let hint = drive_hints().lock().ok().and_then(|m| m.get(id).cloned());
-    if let Some(hint) = hint.as_deref()
-        && let Ok(Some(drive)) = db::get_drive(central, hint)
-        && let Some(found) = read_upload_on_drive(central, &drive, id)
-    {
-        return Ok(found);
+    if let Some(hint) = hint.as_deref() {
+        // The session's drive locked mid-upload. Its microdb is unreachable, so
+        // its chunks cannot be read or written; say the drive is locked instead
+        // of claiming the upload vanished.
+        if db::drive_is_locked(central, hint) {
+            return Err(FilesError::Locked.into());
+        }
+        if let Ok(Some(drive)) = db::get_drive(central, hint)
+            && let Some(found) = read_upload_on_drive(central, &drive, id)
+        {
+            return Ok(found);
+        }
     }
     for drive in db::list_drives(central).map_err(UploadError::Db)? {
+        if drive.locked || crate::drives::crypt::vault::drive_is_locking(&drive.id) {
+            continue;
+        }
         if let Some(found) = read_upload_on_drive(central, &drive, id) {
             remember_drive(id, &drive.id);
             return Ok(found);
@@ -79,7 +94,9 @@ fn read_upload_on_drive(
 ) -> Option<(UploadRow, Connection)> {
     // A full drive is marked read-only until space is freed. Its sessions
     // stay findable so callers can still report the drive's actual state.
-    if drive.mount_point.is_empty()
+    // A locked drive has no mount point: `find_upload` reports it as locked.
+    if drive.locked
+        || drive.mount_point.is_empty()
         || !matches!(drive.state.as_str(), "as_is" | "readonly")
         || crate::drives::format::drive_is_formatting(&drive.id)
     {
@@ -1042,6 +1059,50 @@ mod tests {
         );
         crate::db::set_drive_state(&conn, &drive, "ejected").unwrap();
         assert!(get_row(&conn, &up.id).is_err());
+    }
+
+    #[test]
+    fn a_session_on_a_drive_that_locks_reports_locked_not_missing() {
+        let (_dir, db, drive) = setup();
+        let (up, mount) = {
+            let conn = db.lock().unwrap();
+            let up = create_scoped(&conn, &drive, "", "big.bin", 10, "user:u1").unwrap();
+            let mount = db::get_drive(&conn, &drive).unwrap().unwrap().mount_point;
+            (up, mount)
+        };
+        {
+            let conn = db.lock().unwrap();
+            db::set_drive_locked(&conn, &drive, true).unwrap();
+            assert!(matches!(
+                get_row(&conn, &up.id),
+                Err(UploadError::Files(FilesError::Locked))
+            ));
+            assert!(matches!(
+                create(&conn, &drive, "", "another.bin", 10),
+                Err(UploadError::Files(FilesError::Locked))
+            ));
+        }
+        assert!(matches!(
+            write_chunk(&db, &up.id, 0, b"hello"),
+            Err(UploadError::Files(FilesError::Locked))
+        ));
+        assert!(matches!(
+            complete(&db, &up.id, false, false, None),
+            Err(UploadError::Files(FilesError::Locked))
+        ));
+        // Unlocking restores the mount and makes the same session usable again.
+        {
+            let conn = db.lock().unwrap();
+            db::set_drive_locked(&conn, &drive, false).unwrap();
+            assert!(!db::get_drive(&conn, &drive).unwrap().unwrap().locked);
+            conn.execute(
+                "UPDATE drives SET mount_point = ?2 WHERE id = ?1",
+                rusqlite::params![drive, mount],
+            )
+            .unwrap();
+        }
+        write_chunk(&db, &up.id, 0, b"0123456789").unwrap();
+        complete(&db, &up.id, false, false, None).unwrap();
     }
 
     #[test]

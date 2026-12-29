@@ -2,13 +2,21 @@
 // to say about a refused password, and the line the dashboard and backups use
 // when drives are locked. Backend: crates/lunad/src/api/drive_crypt.rs.
 
+export const EMPTY_PASSWORD_PROBLEM = "Enter a password.";
+
 /**
- * @template {{ encrypted?: boolean, locked?: boolean }} T
+ * Drives that are here, protected, and waiting for a password. An unplugged,
+ * ejected or erased drive can't be unlocked right now, so it never gets an
+ * "Unlock" notice that would fail.
+ * @template {{ encrypted?: boolean, locked?: boolean, state?: string, formatting?: boolean }} T
  * @param {T[] | null | undefined} drives
  * @returns {T[]}
  */
 export function lockedDrives(drives) {
-  return (drives || []).filter((d) => d.encrypted && d.locked);
+  return (drives || []).filter(
+    (d) => d.encrypted && d.locked
+      && d.state !== "missing" && d.state !== "ejected" && !d.formatting,
+  );
 }
 
 /**
@@ -18,7 +26,7 @@ export function lockedDrives(drives) {
  * @param {string} again
  */
 export function newPasswordProblem(password, again) {
-  if (!password) return "Enter a password.";
+  if (!password) return EMPTY_PASSWORD_PROBLEM;
   if (password !== again) return "The two passwords don't match.";
   return "";
 }

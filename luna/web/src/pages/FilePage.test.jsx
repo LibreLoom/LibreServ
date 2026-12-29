@@ -240,6 +240,70 @@ describe("FilePage", () => {
     expect(screen.queryByRole("heading", { name: /Open as a folder on a computer/i })).not.toBeInTheDocument();
   });
 
+  it("offers the unlock prompt natively on a locked drive deep link, not a file error", async () => {
+    stubFilesApi({
+      __drives: [{
+        id: "d1", label: "Photos Drive", state: "as_is", fs_type: "crypto_LUKS",
+        encrypted: true, locked: true, mounted: false,
+      }],
+    });
+    renderFiles();
+    expect(await screen.findByText("This drive is locked")).toBeInTheDocument();
+    expect(screen.getByText(/is protected with a password\. Enter it to open its files\./)).toBeInTheDocument();
+    expect(screen.getByLabelText("Drive password")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Upload/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Places:/ })).not.toBeInTheDocument();
+  });
+
+  it("shows an ejected drive's state instead of mounting the file browser", async () => {
+    stubFilesApi({
+      __drives: [{
+        id: "d1", label: "Photos Drive", state: "ejected", fs_type: "ext4",
+        device: "sdz", mount_point: "",
+      }],
+    });
+    renderFiles();
+    expect(await screen.findByText("Drive ejected")).toBeInTheDocument();
+    expect(screen.getByText(/To use its files again, unplug it and plug it back in/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Upload/i })).not.toBeInTheDocument();
+  });
+
+  it("refreshes the drive list on a 423 drive_locked answer so the unlock card takes over", async () => {
+    let driveCalls = 0;
+    const fetchMock = vi.fn(async (url) => {
+      const u = String(url);
+      if (u.endsWith("/drives")) {
+        driveCalls += 1;
+        const locked = driveCalls > 1;
+        return new Response(JSON.stringify([{
+          id: "d1", label: "Photos Drive", state: "as_is", fs_type: "crypto_LUKS",
+          encrypted: true, locked, mounted: !locked,
+        }]), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (u.includes("/auth/me") || u.endsWith("/api/v1/auth/me")) {
+        return new Response(JSON.stringify({ id: "1", role: "admin", username: "admin" }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (u.includes("/setup")) {
+        return new Response(JSON.stringify({ setup_completed: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (u.includes("/api/v1/jobs") || u.includes("/api/v1/search")) {
+        return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (u.includes("/files?")) {
+        return new Response(JSON.stringify({ error: "This drive is locked. Enter its password to open its files.", code: "drive_locked" }), {
+          status: 423, headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 500 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderFiles();
+    expect(await screen.findByText("This drive is locked")).toBeInTheDocument();
+    expect(screen.getByLabelText("Drive password")).toBeInTheDocument();
+    expect(driveCalls).toBeGreaterThan(1);
+    expect(screen.queryByText(/Luna couldn't open this folder/i)).not.toBeInTheDocument();
+  });
+
   it("tells an Admin to plug in a protected drive and unlock it", async () => {
     stubFilesApi({
       __drives: [{

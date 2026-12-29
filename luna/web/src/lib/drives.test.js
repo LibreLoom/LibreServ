@@ -45,10 +45,11 @@ describe("locked drives", () => {
     expect(isUnopenable({ state: "as_is", mounted: false })).toBe(true);
   });
 
-  it("asks for a password only while the drive is plugged in", () => {
+  it("asks for a password only while the drive is plugged in and not being erased", () => {
     expect(isWaitingForPassword(locked)).toBe(true);
     expect(isWaitingForPassword({ ...locked, state: "missing" })).toBe(false);
     expect(isWaitingForPassword({ ...locked, state: "ejected" })).toBe(false);
+    expect(isWaitingForPassword({ ...locked, formatting: true })).toBe(false);
   });
 });
 
@@ -103,6 +104,7 @@ describe("isBusyDriveError", () => {
 
   it("leaves real unplugged and other errors alone", () => {
     expect(isBusyDriveError({ status: 404, code: "unknown_drive", message: "Luna doesn't know this drive." })).toBe(false);
+    expect(isBusyDriveError({ status: 423, code: "drive_locked", message: "This drive is locked. Enter its password to open its files." })).toBe(false);
     expect(isBusyDriveError({ status: 500, message: "Luna couldn't open this folder. Try again." })).toBe(false);
     expect(isBusyDriveError(null)).toBe(false);
   });

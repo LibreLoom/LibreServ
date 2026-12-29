@@ -112,7 +112,12 @@ async fn create(
         &body.source_drive_id,
         &body.source_path,
     )
-    .map_err(|Refused(msg)| json_error(refusal_status(&msg), msg))?;
+    .map_err(|Refused(msg)| {
+        if msg == crate::files::DRIVE_LOCKED_MSG {
+            return json_error_code(StatusCode::LOCKED, "drive_locked", msg);
+        }
+        json_error(refusal_status(&msg), msg)
+    })?;
     // An existing backup of this folder comes back as it is, so only people
     // on its access list may see it or start it.
     if !ops::visible_to(&row, &user) {

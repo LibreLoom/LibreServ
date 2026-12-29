@@ -53,11 +53,29 @@ describe("UnlockPrompt", () => {
     expect(await screen.findByText("That password didn't work.")).toBeInTheDocument();
   });
 
-  it("says to wait when there have been too many tries", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => reply({ error: "Too many wrong tries. Wait a few minutes, then try again.", code: "too_many_tries" }, 429)));
+  it("says to wait when there have been too many tries, and stops trying", async () => {
+    const fetchMock = vi.fn(async () => reply({ error: "Too many wrong tries. Wait a few minutes, then try again.", code: "too_many_tries" }, 429));
+    vi.stubGlobal("fetch", fetchMock);
     show();
     type("anything");
     expect(await screen.findByText(/Wait a few minutes/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Unlock" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops trying when the last wrong password locked the user out", async () => {
+    const fetchMock = vi.fn(async () => reply({
+      error: "That password didn't work. Too many wrong tries, so wait a few minutes before trying again.",
+      code: "wrong_password",
+      locked_out: true,
+    }, 401));
+    vi.stubGlobal("fetch", fetchMock);
+    show();
+    type("nope");
+    expect(await screen.findByText(/Too many wrong tries/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Unlock" })).toBeDisabled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("says when Luna is busy with the drive", async () => {

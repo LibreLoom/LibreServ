@@ -179,6 +179,30 @@ async fn created_folder_link_resolves_publicly() {
 }
 
 #[tokio::test]
+async fn a_shared_link_on_a_locked_drive_answers_423_not_a_missing_link() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("family")).unwrap();
+    let (dir, app) = test_app(mount.path());
+    let (cookie, csrf) = admin(&app).await;
+    let link = make_link(
+        &app,
+        &cookie,
+        &csrf,
+        r#"{"kind":"folder","drive_id":"photos","path":"family","caps":"view"}"#,
+    )
+    .await;
+    let token = link["token"].as_str().unwrap();
+    {
+        let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        crate::db::set_drive_locked(&conn, "photos", true).unwrap();
+    }
+    let (status, body) = public_get(&app, &format!("/s/{token}?meta=1")).await;
+    assert_eq!(status, StatusCode::LOCKED, "{body}");
+    assert_eq!(body["code"], "drive_locked");
+    assert_eq!(body["error"], crate::files::DRIVE_LOCKED_MSG);
+}
+
+#[tokio::test]
 async fn created_file_link_resolves_publicly() {
     let mount = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(mount.path().join("docs")).unwrap();

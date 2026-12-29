@@ -367,10 +367,17 @@ fn dav_handler_for(
             "Luna can't find this drive. Check the drive address in your app.",
         ));
     };
+    // Access first: a stranger must not learn whether a drive is locked.
+    if !has_drive_access(&user, &conn, &drive.id) {
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "You don't have access to this drive.",
+        ));
+    }
     // A locked drive must fail loudly here: Finder and Explorer would otherwise
     // show an empty folder and invite a write into nothing. A locked drive has
-    // no mount point, so this comes first.
-    if drive.locked || crate::drives::crypt::vault::drive_is_locking(&drive.id) {
+    // no mount point, so this comes before the mount and erase checks.
+    if crate::db::drive_is_locked(&conn, id) {
         return Err(json_error_code(
             StatusCode::LOCKED,
             "drive_locked",
@@ -388,12 +395,6 @@ fn dav_handler_for(
         return Err(json_error(
             StatusCode::CONFLICT,
             "Luna is erasing this drive right now. Try again when it finishes.",
-        ));
-    }
-    if !has_drive_access(&user, &conn, &drive.id) {
-        return Err(json_error(
-            StatusCode::FORBIDDEN,
-            "You don't have access to this drive.",
         ));
     }
     let mount_point = drive.mount_point.clone();
@@ -678,6 +679,76 @@ mod tests {
             "unexpected status {}",
             res.status()
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dav_reports_a_locked_drive_as_423() {
+        let mount = tempfile::tempdir().unwrap();
+        let (dir, app, _state) = test_app(mount.path());
+        let token = setup_admin_and_token(&app).await;
+        {
+            let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+            crate::db::set_drive_locked(&conn, "photos", true).unwrap();
+        }
+        let res = call(
+            &app,
+            req(Method::GET, "/dav/photos/", Some(&basic("max", &token))),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::LOCKED);
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["code"], "drive_locked");
+        assert_eq!(v["error"], crate::files::DRIVE_LOCKED_MSG);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dav_hides_a_locked_drive_from_someone_without_access() {
+        let mount = tempfile::tempdir().unwrap();
+        let (dir, app, _state) = test_app(mount.path());
+        {
+            let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+            crate::db::set_drive_locked(&conn, "photos", true).unwrap();
+        }
+        let res = call(
+            &app,
+            json_req(
+                Method::POST,
+                "/api/v1/auth/login",
+                r#"{"username":"max","password":"hunter22hunter1"}"#,
+                None,
+                None,
+            ),
+        )
+        .await;
+        let (session, csrf) = auth_cookies(&res);
+        let cookie = format!("{session}; luna_csrf={csrf}");
+        let res = call(
+            &app,
+            json_req(
+                Method::POST,
+                "/api/v1/users",
+                r#"{"username":"sam","display_name":"Sam","password":"hunter22hunter1","role":"user"}"#,
+                Some(&cookie),
+                Some(&csrf),
+            ),
+        )
+        .await;
+        assert_eq!(res.status(), 200);
+        let sam_token = login_and_token(&app, "sam", "hunter22hunter1", "Sam's Mac").await;
+        let res = call(
+            &app,
+            req(Method::GET, "/dav/photos/", Some(&basic("sam", &sam_token))),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(v.get("code").is_none());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

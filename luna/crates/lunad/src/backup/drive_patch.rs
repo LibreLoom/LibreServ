@@ -186,11 +186,17 @@ pub fn read_patch_open(file: &File) -> io::Result<Patch> {
             break;
         }
         if let Some(last) = runs.last()
-            && last.offset + u64::from(last.len) > offset
+            && last
+                .offset
+                .checked_add(u64::from(last.len))
+                .is_none_or(|end| end > offset)
         {
             return Err(invalid("This version is damaged."));
         }
-        if offset + u64::from(len) > header.old_size {
+        if offset
+            .checked_add(u64::from(len))
+            .is_none_or(|end| end > header.old_size)
+        {
             return Err(invalid("This version is damaged."));
         }
         runs.push(Run {
@@ -587,5 +593,19 @@ mod tests {
         fs::write(&both, &out).unwrap();
         assert!(matches!(kind(&both).unwrap(), Kind::Patch(h) if h.base_t == CURRENT));
         assert_eq!(restore(dir.path(), &both, &v3), v1);
+    }
+
+    #[test]
+    fn a_patch_with_an_overflowing_run_offset_is_refused_not_panicked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut body = Vec::new();
+        write_header(&mut body, &Header::new(10, UNIX_EPOCH, CURRENT)).unwrap();
+        body.extend_from_slice(&u64::MAX.to_le_bytes());
+        body.extend_from_slice(&16u32.to_le_bytes());
+        body.extend_from_slice(&[0u8; 16]);
+        write_end(&mut body).unwrap();
+        let path = dir.path().join("bad");
+        fs::write(&path, &body).unwrap();
+        assert!(read_patch(&path).is_err());
     }
 }

@@ -236,7 +236,9 @@ object BackupConfig {
                     false,
                     "Luna no longer shows the drive you picked. Make sure it is plugged in, or ask an Admin for access to it.",
                 )
-            drive.unavailableHelp?.let { return Result(false, it) }
+            if (drive.state != LunaApi.DriveState.READY) {
+                return Result(false, drive.unavailableHelp ?: LunaApi.DRIVE_LOCKED_MSG)
+            }
             LunaApi.listFiles(baseUrl, token, target.driveId, target.folder)
             LunaApi.probeWrite(baseUrl, token, target.driveId, target.folder)
             val where = if (target.folder.isEmpty()) "${drive.label} (drive root)" else "${drive.label} / ${target.folder}"

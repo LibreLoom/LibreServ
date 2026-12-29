@@ -29,6 +29,9 @@ const phasesFor = (encrypted) => SEQUENCE.filter((p) => encrypted || p !== "encr
 const ERASED_FROM = "erasing";
 
 const BUSY = "Luna is already working on this drive. Wait until it finishes.";
+/** drives/format/run.rs FormatError::MissingTool and MockEncryption. */
+export const MOCK_PROTECT_REASON = "This is a test drive made from a folder. A folder can't be protected with a password.";
+export const missingToolReason = (tool) => `Luna can't prepare drives. This Luna is missing a program it needs (${tool}).`;
 const FAILURE_TEXT = {
   releasing: "Something is still using this drive, so Luna can't erase it. Close whatever has it open, then try again.",
   partitioning: "This drive stopped responding, so Luna couldn't erase it. Unplug it, plug it back in, and try again.",
@@ -94,6 +97,9 @@ function settle(world, run) {
     existing.encrypted = run.encrypted;
     existing.locked = false;
     existing.password = run.password;
+    // A drive that was locked had no mount; the finished run mounts the new one.
+    existing.mount_point = `/mnt/${existing.id}`;
+    existing.mounted = true;
     world.fs = { ...(world.fs || {}), [existing.id]: { nodes: {}, trash: [] } };
     world.summaries[existing.id] = summary(existing.id, { used_bytes: 0, shortcuts: [] });
     return;
@@ -225,11 +231,18 @@ post("/api/v1/drive-format/start", ({ world, user, body }) => {
     return fail(409, "Wait for the countdown to finish, then try again.", "format_not_ready", { ready_at: held.readyAt, now });
   }
   const knob = detectedOn(world, held.device) ?? {};
-  if (knob.mock && encrypted) return fail(400, "This is a test drive made from a folder. A folder can't be protected with a password.", "mock_encryption");
-  if (knob.missingTool) return fail(503, "Luna can't prepare drives. This Luna is missing a program it needs (mkfs.exfat).", "missing_tool");
+  if (knob.mock && encrypted) return fail(400, MOCK_PROTECT_REASON, "mock_encryption");
+  if (!knob.mock && knob.missingTool) {
+    // drive_format::start skips the tool check for mock drives and uses required_tools(encrypted).
+    const tool = typeof knob.missingTool === "string" ? knob.missingTool : encrypted ? "cryptsetup" : "mkfs.exfat";
+    return fail(503, missingToolReason(tool), "missing_tool");
+  }
   if (knob.busy || activeRun(world, held.device)) return fail(409, BUSY, "drive_busy");
   if (knob.swappedAtStart) return fail(409, "This isn't the drive that was shown, or it changed. Look at the drive again.", "drive_changed");
-  if (knob.filesAppearedAtStart || (registeredOn(world, held.device)?.id ?? null) !== held.registeredDrive) {
+  if (knob.filesAppearedAtStart) {
+    return fail(409, "Files appeared on this drive since the preview. Look at the drive again.", "preview_stale");
+  }
+  if ((registeredOn(world, held.device)?.id ?? null) !== held.registeredDrive) {
     return fail(409, "This drive was added or removed since the preview. Look at the drive again.", "preview_stale");
   }
   delete previews(world)[held.id];

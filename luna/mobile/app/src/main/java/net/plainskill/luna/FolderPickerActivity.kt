@@ -397,7 +397,7 @@ class FolderPickerActivity : AppCompatActivity() {
             row.id = View.generateViewId()
             row.text = drive.displayName
             row.tag = drive.id
-            row.isEnabled = drive.unavailable == null
+            row.isEnabled = drive.isUsable
             row.isChecked = drive.id == driveId
             driveChoices.addView(row)
         }

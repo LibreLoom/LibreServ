@@ -96,9 +96,11 @@ pub fn is_esp_like(info: &FsInfo) -> bool {
     fat && info.size_bytes > 0 && info.size_bytes < 64 * 1024 * 1024
 }
 
-/// blkid's type for a LUKS (encrypted) partition. Luna can't open these, but it
-/// must recognise them: otherwise an encrypted drive would be described as
-/// blank or damaged. Deliberately excluded from [`is_writable_type`].
+/// blkid's type for a LUKS (encrypted) partition. Luna opens these with a
+/// password, but must recognise the container type first: otherwise a protected
+/// drive would be described as blank or damaged. Deliberately excluded from
+/// [`is_writable_type`] because the filesystem is inside the container, not on
+/// the partition itself.
 pub const LUKS_TYPE: &str = "crypto_luks";
 
 pub fn is_luks_type(fs: &str) -> bool {
@@ -320,6 +322,21 @@ mod tests {
         assert!(!choice.needs_setup);
         assert_eq!(choice.name, "sdb1");
         assert_eq!(choice.fs_type, "vfat");
+    }
+
+    #[test]
+    fn a_luks_partition_is_recognised_without_needing_setup() {
+        let parts = vec![FsInfo {
+            name: "sdb1".into(),
+            fs_type: "crypto_LUKS".into(),
+            label: String::new(),
+            size_bytes: 32_000_000_000,
+        }];
+        let choice = pick_mount_source("sdb", &parts);
+        assert_eq!(choice.name, "sdb1");
+        assert_eq!(choice.fs_type, "crypto_LUKS");
+        assert!(!choice.needs_setup, "it needs a password, not an erase");
+        assert!(!is_writable_type(&choice.fs_type));
     }
 
     #[test]

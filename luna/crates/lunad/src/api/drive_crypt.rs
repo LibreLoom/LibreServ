@@ -40,8 +40,7 @@ struct EncryptionJson {
     /// The drive is encrypted and not open: it needs its password.
     locked: bool,
     present: bool,
-    /// `not_encrypted`, `unplugged`, `formatting`, `locked`, `unlocked`, or
-    /// `unavailable` (encrypted and unlocked, but its mount isn't right).
+    /// `not_encrypted`, `unplugged`, `formatting`, `locked`, or `unlocked`.
     status: &'static str,
     /// A plain drive can be protected with a password. False for a dev mock
     /// drive (a folder) or a Luna missing the programs encryption needs.
@@ -243,23 +242,39 @@ async fn encryption_state(
     let row = row(&state, &id)?;
     let present = row.state != "missing" && row.state != "ejected";
     let formatting = is_formatting(&state, &row);
-    let manager = state.drive_manager.clone();
-    let check = row.clone();
-    let open = tokio::task::spawn_blocking(move || vault::is_open_and_mounted(&manager, &check))
-        .await
-        .map_err(|_| internal("read this drive's details"))?;
+    // One native answer: locked in the database, or a lock/unlock in progress,
+    // or no verified mapper, mount and marker means locked (the person needs to
+    // enter the password). Never report a phantom "unavailable" state that the
+    // web renders as unlocked while file routes refuse it.
+    let transitioning = vault::drive_is_locking(&id);
+    let open = if !row.encrypted || row.locked || transitioning || !present || formatting {
+        false
+    } else {
+        let manager = state.drive_manager.clone();
+        let check = row.clone();
+        tokio::task::spawn_blocking(move || vault::is_open_and_mounted(&manager, &check))
+            .await
+            .map_err(|_| internal("read this drive's details"))?
+    };
+    let unlocked = row.encrypted && !row.locked && !transitioning && present && !formatting && open;
+    let locked =
+        row.encrypted && (row.locked || transitioning || (present && !formatting && !open));
+    if locked && !row.locked && !transitioning && present && !formatting {
+        // The row says unlocked, but the mapper, mount or marker is gone. Hold
+        // the 423 gate so every file consumer agrees with this state until the
+        // drive is unlocked again.
+        vault::mark_locked(&id);
+    }
     let status = if !row.encrypted {
         "not_encrypted"
     } else if !present {
         "unplugged"
     } else if formatting {
         "formatting"
-    } else if row.locked {
+    } else if locked {
         "locked"
-    } else if open {
-        "unlocked"
     } else {
-        "unavailable"
+        "unlocked"
     };
     let cant_protect_reason = if row.encrypted {
         None
@@ -272,8 +287,8 @@ async fn encryption_state(
         drive_id: row.id,
         label: row.label,
         encrypted: row.encrypted,
-        unlocked: status == "unlocked",
-        locked: row.encrypted && row.locked,
+        unlocked,
+        locked,
         present,
         status,
     }))
@@ -358,7 +373,6 @@ async fn unlock(
                 Ok(mount) => mount,
                 Err(e) => return Err(unlock_failure(&st, &user, &row.id, e)),
             };
-        st.unlock_guard.clear_success(&user.id, &row.id);
         let recorded = crate::db::with_db(
             &st.db,
             || anyhow::anyhow!("db lock poisoned"),
@@ -369,6 +383,7 @@ async fn unlock(
             vault::close_for_lock(&st.drive_manager, &row);
             return Err(internal("unlock this drive"));
         }
+        st.unlock_guard.clear_success(&user.id, &row.id);
         watch(&st, &row.id, &mount);
         Ok(Json(serde_json::json!({"ok": true})))
     })
@@ -439,7 +454,6 @@ async fn unlock_and_add(
         }
         let mount = vault::unlock_drive(&st.drive_manager, &id, &device.name, &body.password)
             .map_err(|e| unlock_failure(&st, &user, &name, e))?;
-        st.unlock_guard.clear_success(&user.id, &name);
         let registered = crate::db::with_db(
             &st.db,
             || anyhow::anyhow!("db lock poisoned"),
@@ -460,11 +474,15 @@ async fn unlock_and_add(
                     &mount.to_string_lossy(),
                 )?;
                 crate::db::set_drive_encrypted(&tx, &id, true)?;
+                // Clear the native locked gate as part of the same transaction,
+                // so a drive that changed device names after eject is usable.
+                vault::record_unlocked(&tx, &id, &mount.to_string_lossy())?;
                 tx.commit()?;
                 Ok(())
             },
         );
         if registered.is_err() {
+            vault::mark_locked(&id);
             let stub = crate::db::DriveRow {
                 id: id.clone(),
                 label: marker.label.clone(),
@@ -478,6 +496,7 @@ async fn unlock_and_add(
             vault::close_for_lock(&st.drive_manager, &stub);
             return Err(internal("add this drive"));
         }
+        st.unlock_guard.clear_success(&user.id, &name);
         watch(&st, &id, &mount);
         Ok(Json(serde_json::json!({"ok": true, "drive_id": id})))
     })
@@ -537,6 +556,17 @@ async fn lock(
             LockError::Busy(message) => {
                 json_error_code(StatusCode::CONFLICT, "drive_busy", message)
             }
+            LockError::Locked(message) => {
+                json_error_code(StatusCode::LOCKED, "drive_locked", message)
+            }
+            // If the container was closed but the registry could not be
+            // updated, the drive is locked: answer with the native 423 gate
+            // instead of a generic failure while file routes refuse it.
+            LockError::Other(_) if vault::drive_is_locking(&id) => json_error_code(
+                StatusCode::LOCKED,
+                "drive_locked",
+                crate::files::DRIVE_LOCKED_MSG,
+            ),
             LockError::Other(message) => json_error(StatusCode::BAD_REQUEST, message),
         })?;
         Ok(Json(serde_json::json!({"ok": true})))
@@ -779,6 +809,55 @@ mod tests {
         assert_eq!(status, StatusCode::LOCKED);
         assert_eq!(body.0["code"], "drive_locked");
         assert_eq!(body.0["error"], files::DRIVE_LOCKED_MSG);
+    }
+
+    #[tokio::test]
+    async fn an_unlocked_row_with_no_live_mount_reports_locked_not_unavailable() {
+        let h = harness();
+        // A pulled or half-open drive whose row still says unlocked: the person
+        // needs to enter the password, so the native state is locked.
+        h.state
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE drives SET locked = 0, mount_point = '' WHERE id = ?1",
+                [&h.id],
+            )
+            .unwrap();
+        let (status, body) = call(&h, "GET", &h.uri("encryption"), None, &h.admin).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "locked");
+        assert_eq!(body["locked"], true);
+        assert_eq!(body["unlocked"], false);
+        let refused = files::drive_root(&h.state.db.lock().unwrap(), &h.id).unwrap_err();
+        assert!(matches!(refused, files::FilesError::Locked));
+        let (code, json) = crate::api::files::map_files_err(refused);
+        assert_eq!(code, StatusCode::LOCKED);
+        assert_eq!(json.0["code"], "drive_locked");
+    }
+
+    #[tokio::test]
+    async fn a_drive_being_locked_or_unlocked_reports_locked_and_files_get_423() {
+        let h = harness();
+        h.state
+            .db
+            .lock()
+            .unwrap()
+            .execute("UPDATE drives SET locked = 0 WHERE id = ?1", [&h.id])
+            .unwrap();
+        let guard = crate::drives::crypt::vault::LockingDriveGuard::new(&h.id);
+        let (status, body) = call(&h, "GET", &h.uri("encryption"), None, &h.admin).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "locked");
+        assert_eq!(body["locked"], true);
+        assert_eq!(body["unlocked"], false);
+        let refused = files::drive_root(&h.state.db.lock().unwrap(), &h.id).unwrap_err();
+        assert!(matches!(refused, files::FilesError::Locked));
+        let (code, json) = crate::api::files::map_files_err(refused);
+        assert_eq!(code, StatusCode::LOCKED);
+        assert_eq!(json.0["code"], "drive_locked");
+        drop(guard);
     }
 
     #[tokio::test]

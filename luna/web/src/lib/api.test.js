@@ -4,6 +4,7 @@ import {
   apiErrorMessage,
   apiFetch,
   deleteJson,
+  getJson,
   postForm,
   postFormProgress,
   postJson,
@@ -176,6 +177,17 @@ describe("postJson / postForm / putBinary / deleteJson", () => {
         headers: expect.objectContaining({ "X-CSRF-Token": "del-tok" }),
       }),
     );
+  });
+
+  it("names a locked drive when 423 arrives without a message", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      /** @type {any} */ (new Response("", { status: 423 })),
+    );
+
+    await expect(getJson("/api/v1/drives/d1/files")).rejects.toMatchObject({
+      status: 423,
+      message: "This drive is locked. Enter its password to open its files.",
+    });
   });
 
   it("surfaces server CSRF 403 text instead of a generic failure", async () => {

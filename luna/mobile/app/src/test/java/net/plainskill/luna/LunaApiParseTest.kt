@@ -53,6 +53,17 @@ class LunaApiParseTest {
                {"id":"f","label":"Old Luna"}]"""
         )
         assertEquals(listOf(null, "locked", "not plugged in", "read only for you", "being erased", null), drives.map { it.unavailable })
+        assertEquals(
+            listOf(
+                LunaApi.DriveState.READY,
+                LunaApi.DriveState.LOCKED,
+                LunaApi.DriveState.DISCONNECTED,
+                LunaApi.DriveState.READ_ONLY,
+                LunaApi.DriveState.ERASING,
+                LunaApi.DriveState.READY,
+            ),
+            drives.map { it.state },
+        )
         assertEquals("Vault (locked)", drives[1].displayName)
         assertEquals("Photos", drives[0].displayName)
     }

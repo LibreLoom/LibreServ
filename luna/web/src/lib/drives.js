@@ -45,11 +45,11 @@ export function isEncryptedDrive(drive) {
 
 /**
  * A password-protected drive that is here and closed, so its card asks for the
- * password. An unplugged or ejected drive can't be unlocked.
- * @param {{ state?: string, encrypted?: boolean, locked?: boolean }} drive
+ * password. An unplugged, ejected or being-erased drive can't be unlocked.
+ * @param {{ state?: string, encrypted?: boolean, locked?: boolean, formatting?: boolean }} drive
  */
 export function isWaitingForPassword(drive) {
-  return isLocked(drive) && drive.state !== "missing" && drive.state !== "ejected";
+  return isLocked(drive) && !drive.formatting && drive.state !== "missing" && drive.state !== "ejected";
 }
 
 /**

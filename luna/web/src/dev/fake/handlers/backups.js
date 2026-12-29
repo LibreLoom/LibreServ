@@ -9,7 +9,7 @@ import { del, fail, get, post } from "../engine.js";
 import { CAP_EDIT, CAP_VIEW, hasCap, isAdmin, ownerState, pathContains, privateBoundary, privateUnder } from "../policy.js";
 import { backup as makeBackup, cloudBackup as makeCloudBackup } from "../world.js";
 import { base, clean, descendants, driveRow, driveUsable, fsOf, fsOpts, join, nowS, parentOf } from "../fsmodel.js";
-import { bytesFor } from "./files.js";
+import { DRIVE_LOCKED, bytesFor } from "./files.js";
 import { raw } from "../router.js";
 import { backupWaitingReason } from "../../../lib/backupRows.js";
 
@@ -65,7 +65,7 @@ function backupJson(world, row, user, includeResume = false) {
   const { private_owner: owner, access: _access, created_at: _c, failing_since: _f, hard: _hard, moving: _moving, source_missing: sourceMissing, ...rest } = row;
   const locks = pausedBy(world, row);
   const lockedError = locks.paused && (row.kind === "cloud"
-    ? "This drive is locked. Enter its password to open its files."
+    ? DRIVE_LOCKED
     : `Waiting: ${locks.locked_drive_names.at(-1)} is locked. Unlock it to continue the backups.`);
   const active = (row.status ?? "active") === "active";
   const uploading = active && !lockedError && row.kind === "cloud" && row.state === "in_progress";
@@ -248,6 +248,9 @@ post("/api/v1/cloud/backups", ({ world, user, body }) => {
   }
   const parent = coveringBackup(world, { id: "probe", kind: "cloud", source_drive: src, source_path: norm, target_drive: "", private_owner: owner });
   if (parent) throw refusal(`Included in the backup of "${folderName(parent.source_path, label(world, src))}".`);
+  // A locked drive is not broken: ask for its password instead of a generic "can't reach".
+  // (backup/cloud/ops.rs::create currently collapses Locked into that message.)
+  if (driveRow(world, src)?.locked) throw fail(423, DRIVE_LOCKED, "drive_locked");
   const row = makeCloudBackup({
     source_drive: src, source_drive_name: label(world, src), source_path: norm, source_name: folderName(norm, label(world, src)),
     state: "ok", status: "active", last_ok_at: 0, first_done: false, created_by: user.id, created_at: nowS(), private_owner: owner,
@@ -270,6 +273,7 @@ post("/api/v1/cloud/backups/:id/run", ({ world, user, params }) => {
   if (b.status === "source_gone") {
     return { done: false, problem: b.stop_reason || "Original is gone." };
   }
+  if (driveRow(world, b.source_drive)?.locked) return { done: false, problem: DRIVE_LOCKED };
   Object.assign(b, { last_ok_at: nowS(), state: "ok", last_error: "", first_done: true });
   return { done: true };
 });
@@ -299,15 +303,21 @@ function cleanRel(rawPath) {
   return parts.join("/");
 }
 
-function findVisible(world, user, driveId, id) {
+/** backup_folder::store_home: a locked drive asks for its password, not a reconnect. */
+function storeHome(world, driveId) {
+  if (driveRow(world, driveId)?.locked) throw fail(423, "Unlock that drive to see its backups.");
   if (!driveUsable(world, driveId)) throw fail(409, "Connect that drive to see its backups.");
+}
+
+function findVisible(world, user, driveId, id) {
+  storeHome(world, driveId);
   const row = world.backups.find((b) => b.id === id && b.target_drive === driveId);
   if (!row || !visibleTo(world, row, user)) throw notFoundBackup();
   return row;
 }
 
 get("/api/v1/drives/:id/backups", ({ world, user, params }) => {
-  if (!driveUsable(world, params.id)) throw fail(409, "Connect that drive to see its backups.");
+  storeHome(world, params.id);
   const now = nowS();
   return world.backups.filter((b) => b.target_drive === params.id && visibleTo(world, b, user)).map((b) => ({
     id: b.id,

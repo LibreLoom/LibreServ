@@ -2696,6 +2696,49 @@ pub(crate) fn hash_password_unchecked(password: &str) -> Result<String, AuthErro
 }
 
 #[cfg(test)]
+mod locked_drive_tests {
+    use super::*;
+
+    #[test]
+    fn a_member_with_a_grant_still_has_drive_access_while_it_is_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        crate::db::upsert_drive(&conn, "d1", "Vault", "as_is", "ext4", "sdb", "").unwrap();
+        crate::db::set_drive_encrypted(&conn, "d1", true).unwrap();
+        crate::db::set_drive_locked(&conn, "d1", true).unwrap();
+        let user = CurrentUser {
+            id: "u1".into(),
+            username: "Sam".into(),
+            role: "member".into(),
+        };
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g1".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "d1".into(),
+                path: String::new(),
+                album_id: String::new(),
+                user_id: user.id.clone(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "admin".into(),
+            },
+        )
+        .unwrap();
+
+        assert!(
+            has_drive_access(&user, &conn, "d1"),
+            "a locked drive is still theirs to unlock, so file requests answer 423, not 403"
+        );
+        assert_eq!(
+            caps_on_path(&user, &conn, "d1", ""),
+            0,
+            "no path caps are granted without a readable mount"
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
