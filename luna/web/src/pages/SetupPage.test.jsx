@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import SetupPage from "./SetupPage";
@@ -188,15 +188,82 @@ describe("SetupPage", () => {
     expect(screen.getByRole("button", { name: /Begin setup/i })).toBeTruthy();
   });
 
-  it("renders the wizard on the shared secondary Card without a height glide", async () => {
+  it("glides the setup card height between steps", async () => {
     vi.stubGlobal("fetch", stubFetch());
-    renderSetup();
-    await screen.findByRole("heading", { name: "Welcome." });
-    const card = document.querySelector('[data-slot="setup-page"] [data-slot="card"][data-surface="secondary"]');
-    expect(card).toBeTruthy();
-    expect(card.className).toContain("max-w-md");
-    // Static Card: no animated-height clip wrapper that lags behind content.
-    expect(document.querySelector('[data-slot="setup-page"] [data-slot="card-clip"]')).toBeNull();
+    let innerHeight = 100;
+    /** @type {{ target: Element, cb: ResizeObserverCallback }[]} */
+    const callbacks = [];
+    vi.stubGlobal("ResizeObserver", class {
+      /** @type {ResizeObserverCallback} */
+      cb;
+      /** @param {ResizeObserverCallback} cb */
+      constructor(cb) {
+        this.cb = cb;
+      }
+      observe(target) {
+        if (target?.getAttribute?.("data-slot") === "card") {
+          Object.defineProperty(target, "offsetHeight", {
+            configurable: true,
+            get: () => innerHeight,
+          });
+          callbacks.push({ target, cb: this.cb });
+        }
+        this.cb([], /** @type {any} */ ({}));
+      }
+      disconnect() {}
+      unobserve() {}
+    });
+    /** @type {{ frames: Keyframe[] }[]} */
+    const played = [];
+    HTMLElement.prototype.animate = /** @type {any} */ (function animate(frames) {
+      const anim = {
+        frames,
+        currentTime: 0,
+        onfinish: null,
+        oncancel: null,
+        cancel: vi.fn(),
+        pause: vi.fn(),
+        play: vi.fn(),
+      };
+      played.push(anim);
+      return anim;
+    });
+
+    try {
+      renderSetup();
+      await screen.findByRole("heading", { name: "Welcome." });
+      const clip = /** @type {HTMLElement | null} */ (
+        document.querySelector('[data-slot="setup-page"] [data-slot="card-clip"]')
+      );
+      const card = document.querySelector('[data-slot="setup-page"] [data-slot="card"][data-surface="secondary"]');
+      expect(clip).toBeTruthy();
+      expect(clip.className).toContain("max-w-md");
+      expect(card).toBeTruthy();
+
+      // First measurement pins the natural height without a glide.
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(r));
+      });
+      const heightGlides = () => played.filter((anim) => "height" in (anim.frames[0] || {}));
+      expect(heightGlides()).toHaveLength(0);
+      expect(clip.style.height).toBe("100px");
+
+      // A step change glides from the height on screen to the new content height.
+      innerHeight = 260;
+      fireEvent.click(screen.getByRole("button", { name: /Begin setup/i }));
+      await screen.findByRole("heading", { name: /System check/i });
+      act(() => {
+        callbacks
+          .filter(({ target }) => target === card)
+          .forEach(({ cb }) => cb([], /** @type {any} */ ({})));
+      });
+      expect(heightGlides()).toHaveLength(1);
+      expect(heightGlides()[0].frames[0]).toMatchObject({ height: "100px" });
+      expect(heightGlides()[0].frames.at(-1)).toMatchObject({ height: "260px" });
+      expect(clip.hasAttribute("data-height-animating")).toBe(true);
+    } finally {
+      delete (/** @type {any} */ (HTMLElement.prototype)).animate;
+    }
   });
 
   it("lands on Welcome when the saved setup read never answers, instead of holding the loading card", async () => {
