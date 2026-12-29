@@ -223,10 +223,12 @@ Both layers are gone from the DOM after the exit (`scrims: 0, dialogs: 0`).
   this only shows when the phone layout is used in a narrow desktop window.
   Group 32's file; not edited.
 - **Uncovered in this group:** the menu button's drag and park. The button
-  carries `m-indicator` for its scale, but position is written to `left/top` and
-  `setPosition(snap)` on release teleports it to the nearest corner with no
-  recipe - there is no snap animation to cover, and adding one is a behaviour
-  change (`left/top` -> `translate`) outside the brief's recipe set. Also the
+  carries `m-indicator` for its scale, uses inline `left`/`top` only while
+  dragging, then parks at the nearest corner via CSS edge classes
+  (`top`/`bottom`, `left`/`right` with safe-area insets) and glides there on the
+  compositor with a `translate` WAAPI animation (`M3_TIME.direct`,
+  `M3_EASING.spatialFast`). That glide has no motion case in this group. Legacy
+  `{ x, y }` positions in localStorage migrate to the nearest corner. Also the
   user name's `m-morph` (`Navbar.jsx`, the `opacity-100 translate-y-0` /
   `opacity-0 translate-y-1` pair) only changes when the signed-in user becomes
   null, which navigates away; it cannot be reached in a measured window.
