@@ -1144,6 +1144,21 @@ pub fn luna_unprovisioned(state: &AppState) -> bool {
     state.auth.count_users().map_or(true, |n| n == 0)
 }
 
+/// The two anonymous invitation routes. Matching exact method and path shapes
+/// keeps every other `/api/v1/invites/*` route under the normal auth and CSRF
+/// rules if admin invite routes are added here later.
+pub fn public_invite_route(method: &axum::http::Method, path: &str) -> bool {
+    use axum::http::Method;
+    let Some(rest) = path.strip_prefix("/api/v1/invites/") else {
+        return false;
+    };
+    if let Some(token) = rest.strip_suffix("/redeem") {
+        *method == Method::POST && !token.is_empty() && !token.contains('/')
+    } else {
+        matches!(*method, Method::GET | Method::HEAD) && !rest.is_empty() && !rest.contains('/')
+    }
+}
+
 /// Before the first account exists, only what the setup wizard and the Luna
 /// Connect landing (`/setup#token=…`) call answers anonymously:
 ///
@@ -1159,7 +1174,9 @@ pub fn luna_unprovisioned(state: &AppState) -> bool {
 /// - `GET /api/v1/network/status`, `GET /api/v1/network/addresses`,
 ///   `GET /api/v1/connect/status` and `PUT /api/v1/connect/device-token`
 ///   (which itself also needs Luna's own address and a client on Luna's
-///   network).
+///   network);
+/// - `GET /api/v1/invites/{token}` and `POST /api/v1/invites/{token}/redeem`
+///   (no live invite can exist before the first Admin).
 ///
 /// Everything else that would answer without a session (share links and
 /// forms under `/s/`, WebDAV, the office and diagram editors and their
@@ -1182,6 +1199,7 @@ pub fn pre_setup_route_allowed(method: &axum::http::Method, path: &str) -> bool 
         "/api/v1/auth/status" | "/api/v1/auth/me" => get,
         "/api/v1/network/status" | "/api/v1/network/addresses" | "/api/v1/connect/status" => get,
         "/api/v1/connect/device-token" => put,
+        path if public_invite_route(method, path) => true,
         _ => ![
             "/api/",
             "/s/",
@@ -1238,6 +1256,21 @@ pub fn strip_untrusted_forwarding_headers(headers: &mut HeaderMap, peer_is_loopb
 pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
     let method = req.method().clone();
+    let mut response = guard_inner(State(state), req, next).await;
+    // Public invite links carry their secret in the URL. Even a refusal from
+    // this guard (CSRF, scope, rate limit) must never be cached.
+    if public_invite_route(&method, &path) {
+        response.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::header::HeaderValue::from_static("no-store"),
+        );
+    }
+    response
+}
+
+async fn guard_inner(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let method = req.method().clone();
     let mut req = req;
     let trusted_peer = req
         .extensions()
@@ -1248,13 +1281,19 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
     let secure = request_is_https(&headers);
     let issue_csrf = matches!(method, axum::http::Method::GET | axum::http::Method::HEAD)
         && csrf_from_cookie(&headers).is_none();
+    // Invitation lookup and redemption are public, bearer-in-URL actions:
+    // they never use the caller's session cookie, so an Admin testing a link
+    // in the same browser must not hit the session's CSRF checks. Every
+    // cookie-authenticated mutation elsewhere keeps both checks intact.
+    let public_invite = public_invite_route(&method, &path);
     if matches!(
         method,
         axum::http::Method::POST
             | axum::http::Method::PUT
             | axum::http::Method::PATCH
             | axum::http::Method::DELETE
-    ) && uses_session_cookie(&headers)
+    ) && !public_invite
+        && uses_session_cookie(&headers)
         && !path.starts_with("/api/v1/auth/login")
         && !path.starts_with("/api/v1/auth/register")
         && !path.starts_with("/api/v1/auth/password-check")
@@ -1276,9 +1315,10 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
             | axum::http::Method::PUT
             | axum::http::Method::PATCH
             | axum::http::Method::DELETE
-    ) && let Some(origin) = headers
-        .get(axum::http::header::ORIGIN)
-        .and_then(|v| v.to_str().ok())
+    ) && !public_invite
+        && let Some(origin) = headers
+            .get(axum::http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
     {
         let host_matches = origin_matches_host(
             origin,
@@ -1298,6 +1338,7 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
         || path == "/api/v1/health"
         || path.starts_with("/api/v1/auth/")
         || path.starts_with("/api/v1/setup")
+        || public_invite
         || path.starts_with("/s/")
         || !path.starts_with("/api/");
     if !is_public && path.starts_with("/api/v1/network/") {
@@ -1413,6 +1454,17 @@ fn device_token_scope_error(
     path: &str,
     is_public: bool,
 ) -> Result<(), &'static str> {
+    // Invitation links are browser-only: a companion app must never use its
+    // device token to look up or redeem one (which would mint a browser
+    // session even for a token with no file scope), whatever its scopes say.
+    if public_invite_route(method, path) {
+        return Err("Open invitation links in a browser instead.");
+    }
+    // Admin invitation management is browser-cookie-only: a companion app must
+    // not list pending links or create or cancel them on any method.
+    if path == "/api/v1/users/invites" || path.starts_with("/api/v1/users/invites/") {
+        return Err("Open Luna in a browser to manage invitations.");
+    }
     if path == "/api/v1/auth/me"
         && matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD)
     {

@@ -18,8 +18,9 @@ import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { apiErrorMessage, deleteJson, getJson, postJson } from "../../../lib/api";
 import { useAuth } from "../../../context/AuthContext";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
-import CreateUserForm from "../../common/forms/CreateUserForm";
 import EditUserModal from "./EditUserModal.jsx";
+import InviteUserModal from "./InviteUserModal.jsx";
+import PendingInvitesCard from "./PendingInvitesCard.jsx";
 import useStrandedErrorToast from "../../../hooks/useStrandedErrorToast";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -549,6 +550,8 @@ export default function UsersCategory() {
           </section>
         )}
 
+        {user?.role === "admin" && <PendingInvitesCard />}
+
         <PeopleCard
           list={list}
           meId={user?.id}
@@ -562,12 +565,12 @@ export default function UsersCategory() {
 
       </div>
 
-      <CreateUserModal
+      <InviteUserModal
         open={creating}
         onClose={() => setCreating(false)}
-        onSubmit={(body) => createMutation.mutate(body)}
-        busy={createMutation.isPending}
-        submitError={creating ? error : null}
+        onCreateUser={(body) => createMutation.mutate(body)}
+        userBusy={createMutation.isPending}
+        userError={creating ? error : null}
       />
 
       <ConfirmModal
@@ -713,18 +716,3 @@ export default function UsersCategory() {
   );
 }
 
-function CreateUserModal({ open = true, onClose, onSubmit, busy, submitError = null }) {
-  return (
-    <ModalCard open={open} title="Add a user" onClose={onClose}>
-      {({ close }) => (
-        <CreateUserForm
-          onSubmit={onSubmit}
-          busy={busy}
-          submitError={submitError}
-          onCancel={close}
-          resetKey={open}
-        />
-      )}
-    </ModalCard>
-  );
-}

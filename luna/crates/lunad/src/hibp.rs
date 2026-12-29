@@ -33,6 +33,10 @@ const RETRY_PAUSE: Duration = Duration::from_millis(250);
 
 static HIBP_RANGE_URL: Mutex<String> = Mutex::new(String::new());
 
+/// Serialises every test that installs a global `set_hibp_range_url` stub.
+#[cfg(test)]
+pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
+
 /// Override the HIBP range endpoint (tests only).
 pub fn set_hibp_range_url(url: impl Into<String>) {
     if let Ok(mut guard) = HIBP_RANGE_URL.lock() {
@@ -198,12 +202,9 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::{Shutdown, TcpListener};
-    use std::sync::{Arc, Mutex, mpsc};
+    use std::sync::{Arc, mpsc};
     use std::thread;
     use std::time::Duration;
-
-    /// Global HIBP URL is process-wide — serialize these tests.
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     struct StubServer {
         url: String,

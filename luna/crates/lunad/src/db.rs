@@ -84,6 +84,17 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
             updated_at INTEGER NOT NULL,
             token_version INTEGER NOT NULL DEFAULT 0
         );
+        -- Single-use admin invitations. Only the SHA-256 hex hash of the bearer
+        -- token is stored; the row is deleted on redemption or cancellation.
+        CREATE TABLE IF NOT EXISTS invite_tokens (
+            id TEXT PRIMARY KEY,
+            token_hash TEXT NOT NULL UNIQUE,
+            role TEXT NOT NULL,
+            inviter_id TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS invite_tokens_inviter ON invite_tokens(inviter_id);
         CREATE TABLE IF NOT EXISTS access_members (
             id TEXT PRIMARY KEY,
             subject_kind TEXT NOT NULL,
@@ -675,6 +686,7 @@ pub fn factory_reset(conn: &Connection) -> anyhow::Result<()> {
     let tx = conn.unchecked_transaction()?;
     for table in [
         "users",
+        "invite_tokens",
         "access_members",
         "access_links",
         "device_tokens",
@@ -905,6 +917,9 @@ pub fn count_users(conn: &Connection) -> anyhow::Result<i64> {
 /// grants behind for a user who no longer exists.
 pub fn delete_user(conn: &Connection, id: &str) -> anyhow::Result<()> {
     let tx = conn.unchecked_transaction()?;
+    // Pending invitations made by this Admin die with the account: nobody
+    // should be able to join with a link from an account that no longer exists.
+    delete_invites_by_inviter(&tx, id)?;
     tx.execute("DELETE FROM access_members WHERE user_id = ?1", params![id])?;
     // A deleted person's bearer codes and their activity diagnostics must not
     // linger until the 90-day idle sweep.
@@ -941,6 +956,197 @@ pub fn delete_user(conn: &Connection, id: &str) -> anyhow::Result<()> {
         tracing::warn!(error = %error, "could not remove a deleted user's mail credentials");
     }
     Ok(())
+}
+
+/// How long an invitation link stays usable after an Admin creates it.
+pub const INVITE_TTL_SECONDS: i64 = 24 * 60 * 60;
+
+/// One pending invitation. `token_hash` is the SHA-256 hex of the URL-safe
+/// token; the plaintext token exists only in the Admin's creation response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InviteRow {
+    pub id: String,
+    pub token_hash: String,
+    pub role: String,
+    pub inviter_id: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+}
+
+/// What the Admin's pending-invites list shows. Never carries the token or hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InviteListItem {
+    pub id: String,
+    pub role: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub inviter_name: String,
+}
+
+fn invite_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<InviteRow> {
+    Ok(InviteRow {
+        id: row.get(0)?,
+        token_hash: row.get(1)?,
+        role: row.get(2)?,
+        inviter_id: row.get(3)?,
+        created_at: row.get(4)?,
+        expires_at: row.get(5)?,
+    })
+}
+
+pub fn insert_invite(
+    conn: &Connection,
+    id: &str,
+    token_hash: &str,
+    role: &str,
+    inviter_id: &str,
+    created_at: i64,
+    expires_at: i64,
+) -> anyhow::Result<()> {
+    conn.execute(
+        "INSERT INTO invite_tokens (id, token_hash, role, inviter_id, created_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id, token_hash, role, inviter_id, created_at, expires_at],
+    )?;
+    Ok(())
+}
+
+/// Drop invitations whose 24-hour window has ended. Called on admin list,
+/// creation, and cancellation, and on public lookups that miss, so dead rows
+/// never accumulate or show up as live. Public lookups filter on expiry too,
+/// so a missed prune never makes an expired link usable.
+pub fn prune_expired_invites(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM invite_tokens WHERE expires_at <= ?1",
+        params![now_unix()],
+    )
+}
+
+/// Drop every pending invitation made by one Admin (removal or demotion).
+pub fn delete_invites_by_inviter(conn: &Connection, inviter_id: &str) -> anyhow::Result<()> {
+    conn.execute(
+        "DELETE FROM invite_tokens WHERE inviter_id = ?1",
+        params![inviter_id],
+    )?;
+    Ok(())
+}
+
+/// Unredeemed, unexpired invitations, newest first.
+pub fn list_invites(conn: &Connection) -> anyhow::Result<Vec<InviteListItem>> {
+    let mut stmt = conn.prepare(
+        "SELECT i.id, i.role, i.created_at, i.expires_at,
+                COALESCE(NULLIF(TRIM(u.display_name), ''), u.username, '') AS inviter_name
+         FROM invite_tokens i
+         LEFT JOIN users u ON u.id = i.inviter_id
+         WHERE i.expires_at > ?1
+         ORDER BY i.created_at DESC, i.id DESC",
+    )?;
+    let rows = stmt.query_map(params![now_unix()], |row| {
+        Ok(InviteListItem {
+            id: row.get(0)?,
+            role: row.get(1)?,
+            created_at: row.get(2)?,
+            expires_at: row.get(3)?,
+            inviter_name: row.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// A live invitation by its token hash, or None when unknown or expired.
+pub fn get_invite_by_token_hash(
+    conn: &Connection,
+    token_hash: &str,
+) -> anyhow::Result<Option<InviteRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, token_hash, role, inviter_id, created_at, expires_at
+         FROM invite_tokens WHERE token_hash = ?1 AND expires_at > ?2",
+    )?;
+    let mut rows = stmt.query_map(params![token_hash, now_unix()], invite_from_row)?;
+    Ok(rows.next().transpose()?)
+}
+
+/// Cancel one pending invitation. Returns false when it is gone or expired.
+pub fn delete_invite(conn: &Connection, id: &str) -> anyhow::Result<bool> {
+    let n = conn.execute(
+        "DELETE FROM invite_tokens WHERE id = ?1 AND expires_at > ?2",
+        params![id, now_unix()],
+    )?;
+    Ok(n > 0)
+}
+
+#[derive(Debug)]
+pub enum RedeemInviteError {
+    /// Unknown, expired, or already redeemed/cancelled.
+    InvalidInvite,
+    TakenUsername,
+    Db(anyhow::Error),
+}
+
+/// Consume an invitation and create its user in one SQLite transaction.
+///
+/// Called while holding the database mutex, so two simultaneous redemptions
+/// of the same token cannot both create accounts: the first deletes the row,
+/// and the second sees no live invite. The role always comes from the invite,
+/// never from the caller. `issue_session` runs before commit so a signing
+/// failure rolls the whole redemption back instead of burning the invite.
+#[allow(clippy::too_many_arguments)]
+pub fn redeem_invite<F>(
+    conn: &Connection,
+    token_hash: &str,
+    user_id: &str,
+    username: &str,
+    display_name: &str,
+    password_hash: &str,
+    issue_session: F,
+) -> Result<(UserRow, String), RedeemInviteError>
+where
+    F: FnOnce(&UserRow) -> anyhow::Result<String>,
+{
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| RedeemInviteError::Db(e.into()))?;
+    let now = now_unix();
+    let Some(invite) = get_invite_by_token_hash(&tx, token_hash).map_err(RedeemInviteError::Db)?
+    else {
+        return Err(RedeemInviteError::InvalidInvite);
+    };
+    // Only an existing Luna can have a real invitation. Without this, a stale
+    // row could mint the first account and `insert_user` with an invite role
+    // would bypass the first-Admin gate.
+    if count_users(&tx).map_err(RedeemInviteError::Db)? == 0 {
+        return Err(RedeemInviteError::InvalidInvite);
+    }
+    if get_user_by_username(&tx, username)
+        .map_err(RedeemInviteError::Db)?
+        .is_some()
+    {
+        return Err(RedeemInviteError::TakenUsername);
+    }
+    let deleted = tx
+        .execute(
+            "DELETE FROM invite_tokens WHERE id = ?1 AND expires_at > ?2",
+            params![invite.id, now],
+        )
+        .map_err(|e| RedeemInviteError::Db(e.into()))?;
+    if deleted != 1 {
+        return Err(RedeemInviteError::InvalidInvite);
+    }
+    insert_user(
+        &tx,
+        user_id,
+        username,
+        display_name,
+        password_hash,
+        &invite.role,
+    )
+    .map_err(RedeemInviteError::Db)?;
+    let user = get_user(&tx, user_id)
+        .map_err(RedeemInviteError::Db)?
+        .ok_or_else(|| RedeemInviteError::Db(anyhow::anyhow!("invited user missing")))?;
+    let session = issue_session(&user).map_err(RedeemInviteError::Db)?;
+    tx.commit().map_err(|e| RedeemInviteError::Db(e.into()))?;
+    Ok((user, session))
 }
 
 /// Meta key prefix for a pending share-link revocation that Luna Connect has not confirmed yet.

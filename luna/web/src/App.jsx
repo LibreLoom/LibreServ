@@ -40,6 +40,7 @@ const SettingsPage = lazyWithPreload(() => import("./pages/SettingsPage"));
 const FileOpsDock = lazyWithPreload(() => import("./components/files/fileOps/FileOpsDock.jsx"));
 const FileSearch = lazyWithPreload(() => import("./components/files/FileSearch.jsx"));
 const PublicSharePage = lazy(() => import("./pages/PublicSharePage"));
+const InvitePage = lazy(() => import("./pages/InvitePage"));
 const RecoveryWizardPage = lazy(() => import("./pages/RecoveryWizardPage"));
 // Easter eggs, kept out of the first download like the rest of the rare pages.
 const LorePage = lazy(() => import("./pages/LorePage"));
@@ -322,6 +323,7 @@ export default function App() {
               <Route path="/recover" element={<RecoveryWizardPage />} />
               <Route path="/setup" element={<SetupPage />} />
               <Route path="/s/:token" element={<PublicSharePage />} />
+              <Route path="/invite/:token" element={<InvitePage />} />
               <Route element={<AppShell />}>
                 <Route path="/" element={<DashboardPage />} />
                 <Route path="/files" element={<FilesPage />} />

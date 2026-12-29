@@ -162,8 +162,9 @@ export function installFake({ world, scenario, now, restored = {} }) {
 
       let parsed = body;
       let rawBody = null;
+      let bodyError = false;
       if (typeof body === "string") {
-        try { parsed = body ? JSON.parse(body) : {}; } catch { parsed = {}; }
+        try { parsed = body ? JSON.parse(body) : {}; } catch { parsed = {}; bodyError = true; }
       } else if (typeof FormData !== "undefined" && body instanceof FormData) {
         parsed = Object.fromEntries([...body.entries()]);
         rawBody = body;
@@ -180,7 +181,7 @@ export function installFake({ world, scenario, now, restored = {} }) {
       let out;
       try {
         out = await hit.handler({
-          world: state.world, user, params: found.params, query, body: parsed, raw: rawBody,
+          world: state.world, user, params: found.params, query, body: parsed, raw: rawBody, bodyError,
           headers: lower(headers), method, path, url, fake: control, signal: opts.signal, checkAbort,
         });
       } catch (err) {

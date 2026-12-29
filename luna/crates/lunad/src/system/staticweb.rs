@@ -23,6 +23,14 @@ fn is_respond_path(path: &str) -> bool {
     path.trim_start_matches('/').starts_with("s/")
 }
 
+/// True when `path` serves an invitation page HTML. The URL holds the bearer
+/// token, so the page must not send `Referer` on same-origin navigation or be
+/// stored by a cache.
+fn is_invite_path(path: &str) -> bool {
+    let path = path.trim_start_matches('/');
+    path == "invite" || path.starts_with("invite/")
+}
+
 /// The content policy for a response served at `path`.
 fn csp_for(path: &str) -> &'static str {
     if is_respond_path(path) {
@@ -128,7 +136,22 @@ fn serve(
     } else {
         DIST.get_file(path)
     };
-    let Some(file) = asset else {
+    let mut response = if let Some(file) = asset {
+        let mime = if path.is_empty() {
+            "text/html; charset=utf-8".to_string()
+        } else {
+            mime_guess::from_path(path)
+                .first_or_octet_stream()
+                .to_string()
+        };
+        let cache = if path.starts_with("assets/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        let dist_path = if path.is_empty() { "index.html" } else { path };
+        encoded_with(file, dist_path, mime, cache, policy, accept_br, accept_gz)
+    } else {
         let Some(index) = DIST.get_file("index.html") else {
             return Response::builder()
                 .status(StatusCode::NOT_FOUND)
@@ -137,23 +160,19 @@ fn serve(
                 .body(Body::from("Luna web app not built"))
                 .unwrap();
         };
-        return encoded(index, "index.html", policy, accept_br, accept_gz);
+        encoded(index, "index.html", policy, accept_br, accept_gz)
     };
-
-    let mime = if path.is_empty() {
-        "text/html; charset=utf-8".to_string()
-    } else {
-        mime_guess::from_path(path)
-            .first_or_octet_stream()
-            .to_string()
-    };
-    let cache = if path.starts_with("assets/") {
-        "public, max-age=31536000, immutable"
-    } else {
-        "no-cache"
-    };
-    let dist_path = if path.is_empty() { "index.html" } else { path };
-    encoded_with(file, dist_path, mime, cache, policy, accept_br, accept_gz)
+    if is_invite_path(path) {
+        response.headers_mut().insert(
+            header::REFERRER_POLICY,
+            header::HeaderValue::from_static("no-referrer"),
+        );
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+    }
+    response
 }
 
 /// Serve `file` (at `dist_path` in the embedded build), preferring its
@@ -336,6 +355,30 @@ mod tests {
         if has_br || has_gz {
             assert_eq!(raw.headers().get("vary").unwrap(), "Accept-Encoding");
         }
+    }
+
+    #[test]
+    fn invite_pages_never_leak_the_token_in_referer_or_a_cache() {
+        for path in ["/invite/abc123", "/invite/"] {
+            let res = super::handle_encoded(path, false, false);
+            assert_eq!(res.status(), axum::http::StatusCode::OK);
+            assert_eq!(res.headers().get("referrer-policy").unwrap(), "no-referrer");
+            assert_eq!(res.headers().get("cache-control").unwrap(), "no-store");
+            assert!(
+                res.headers()
+                    .get("content-type")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("text/html")
+            );
+        }
+        let app = super::handle("");
+        assert_eq!(
+            app.headers().get("referrer-policy").unwrap(),
+            "strict-origin-when-cross-origin"
+        );
+        assert_eq!(app.headers().get("cache-control").unwrap(), "no-cache");
     }
 
     #[test]

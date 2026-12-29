@@ -41,7 +41,9 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/private/orphans/{owner}/give", post(give_orphan))
 }
 
-fn require_admin(user: &crate::auth::CurrentUser) -> Result<(), (StatusCode, Json<Value>)> {
+pub(crate) fn require_admin(
+    user: &crate::auth::CurrentUser,
+) -> Result<(), (StatusCode, Json<Value>)> {
     if user.role != "admin" {
         return Err(json_error(
             StatusCode::FORBIDDEN,
@@ -301,7 +303,18 @@ async fn update(
                 }
                 check_recovery_admin_kept(&conn, &id)?;
             }
-            crate::db::set_user_role(&conn, &id, &role)
+            // One transaction so a demotion never survives without removing
+            // the invitations that carried this person's Admin authority.
+            let tx = conn
+                .unchecked_transaction()
+                .map_err(|_| map_err(AuthError::Db(anyhow::anyhow!("db"))))?;
+            crate::db::set_user_role(&tx, &id, &role)
+                .map_err(|_| map_err(AuthError::Db(anyhow::anyhow!("db"))))?;
+            if role != "admin" {
+                crate::db::delete_invites_by_inviter(&tx, &id)
+                    .map_err(|e| map_err(AuthError::Db(e)))?;
+            }
+            tx.commit()
                 .map_err(|_| map_err(AuthError::Db(anyhow::anyhow!("db"))))?;
         }
     }

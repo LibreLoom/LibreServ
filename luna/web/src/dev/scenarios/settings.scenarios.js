@@ -115,6 +115,33 @@ export default [
     faults: [{ match: "DELETE /api/v1/users/*", mode: "500", message: "Luna could not remove this user. Try again." }],
     check: ["The dialog shows the reason and stays open"],
   },
+  {
+    id: "settings/users-invites",
+    area: "Settings: Users",
+    title: "Invitation links",
+    url: "/settings#users",
+    seed: (w) => {
+      withPeople(w);
+      w.invites = [
+        { id: "inv1", role: "user", token: "invite-member-token", inviter_id: "u1", inviter_name: "Max", created_at: at(2 * HOUR), expires_at: at(2 * HOUR) + 24 * HOUR, redeemed_at: null },
+        { id: "inv2", role: "admin", token: "invite-admin-token", inviter_id: "u1", inviter_name: "Max", created_at: at(30 * 60), expires_at: at(30 * 60) + 24 * HOUR, redeemed_at: null },
+      ];
+    },
+    check: [
+      "Add user opens on Invitation link; Set a password is the second choice",
+      "Create a link and see the full URL, QR code and the 24-hour line",
+      "Canceling a pending invitation removes its row and shows a toast",
+      "Open /invite/invite-member-token (signed out or signed in), choose a name, username and password, and land signed in on the dashboard as that new Member",
+    ],
+  },
+  {
+    id: "settings/invite-invalid",
+    area: "Settings: Users",
+    title: "Invitation link is no longer valid",
+    url: "/invite/used-or-expired",
+    seed: (w) => { w.sessionUserId = null; },
+    check: ["The card says 'This invitation isn't valid' and asks for a new link"],
+  },
   // ── Edit user ─────────────────────────────────────────────────────────────
   {
     id: "settings/edit-user",

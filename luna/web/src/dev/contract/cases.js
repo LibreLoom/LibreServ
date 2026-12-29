@@ -45,6 +45,8 @@ export const CASES = {
   "GET /api/v1/users": plain("/api/v1/users"),
   "GET /api/v1/users/directory": plain("/api/v1/users/directory"),
   "GET /api/v1/users/:id/private-count": { url: (w) => { const u = (w.users || []).find((x) => x?.id); return u ? `/api/v1/users/${q(u.id)}/private-count` : null; } },
+  "GET /api/v1/users/invites": plain("/api/v1/users/invites"),
+  "GET /api/v1/invites/:token": { url: (w) => { const t = (w.invites || []).find((x) => x?.token)?.token; return t ? `/api/v1/invites/${q(t)}` : null; } },
 
   // Drives
   "GET /api/v1/drives": plain("/api/v1/drives"),

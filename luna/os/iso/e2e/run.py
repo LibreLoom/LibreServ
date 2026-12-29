@@ -646,6 +646,32 @@ def part_files(vm, lu, drive, kind):
     return data
 
 
+def part_invites(lu):
+    """Single-use invitation links that work from anywhere."""
+    say("-- invites: single-use links")
+    c, b = lu.post("/api/v1/users/invites", {"role": "user"})
+    check("admin creates a Member invite", c == 201 and isinstance(b, dict) and b.get("token"), f"{c} {b}")
+    tok = b["token"]
+    inv_id = b.get("id")
+    c, b = lu.get("/api/v1/users/invites")
+    check("the pending invite is listed", c == 200 and any(x.get("id") == inv_id for x in b.get("invites", [])), f"{c} {b}")
+    guest = Luna(18080)
+    c, b = guest.get(f"/api/v1/invites/{tok}")
+    check("the link shows the Luna name and role", c == 200 and b.get("valid") is True and b.get("role") == "user" and b.get("luna_name"), f"{c} {b}")
+    c, b = guest.post(f"/api/v1/invites/{tok}/redeem", {"display_name": "Nia", "username": "nia", "password": "nias-long-password-9"})
+    check("the invitee sets their own account and signs in", c == 200 and b.get("role") == "user" and b.get("username") == "nia", f"{c} {b}")
+    c, b = guest.get("/api/v1/users")
+    check("the new Member has a session", c == 403, f"{c} {b}")
+    c, b = guest.post(f"/api/v1/invites/{tok}/redeem", {"display_name": "Nia 2", "username": "nia2", "password": "nias-long-password-9"})
+    check("a used invite cannot be redeemed again", c in (400, 404), f"{c} {b}")
+    c, b = Luna(18080).get(f"/api/v1/invites/{tok}")
+    check("a used invite no longer validates", c == 200 and b.get("valid") is False, f"{c} {b}")
+    c, b = lu.post("/api/v1/users/invites", {"role": "admin"})
+    check("admin creates an Admin invite", c == 201 and isinstance(b, dict) and b.get("role") == "admin", f"{c} {b}")
+    c, b = lu.req("DELETE", f"/api/v1/users/invites/{b['id']}")
+    check("admin cancels a pending invite", c == 200, f"{c} {b}")
+
+
 def part_people(vm, lu, drive):
     """Members, sharing, public links, private folders, WebDAV."""
     say("-- people: members, sharing, links, private folders, WebDAV")
@@ -2090,6 +2116,7 @@ def stage_flow():
         part_files(vm, lu, did, kind)
         if kind == "ext4":
             part_people(vm, lu, did)
+            part_invites(lu)
             part_photos(vm, lu, did)
     part_drive_lifecycle(vm, lu, fx)
     part_foreign_drives(vm, lu, fx)

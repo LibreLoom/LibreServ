@@ -1,4 +1,8 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+
+const { toCanvas } = vi.hoisted(() => ({ toCanvas: vi.fn() }));
+vi.mock("qrcode", () => ({ toCanvas: (...args) => toCanvas(...args) }));
+
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -26,6 +30,11 @@ function stubFetch({
   given = [],
   cleanupResult = { ok: true, skipped_readonly: [], failed_drives: [], offline_drives: [] },
   createResponse = /** @type {{ id: string, username: string, display_name: string, role: string, warning?: string }} */ ({ id: "3", username: "new", display_name: "New", role: "user" }),
+  invites = [],
+  createInviteResponse = /** @type {any} */ ({ id: "inv1", role: "user", token: "abc123", path: "/invite/abc123", created_at: 1, expires_at: 86401 }),
+  createInviteStatus = 201,
+  addresses = { remote: null, local: [{ host: "luna.local", url: "http://luna.local" }], lan_blocked: false },
+  canceledInvites = [],
   users = [
     { id: "1", username: "demouser", display_name: "Demo", role: "admin" },
     { id: "2", username: "alex", display_name: "Alex", role: "user" },
@@ -40,6 +49,20 @@ function stubFetch({
       }
       if (u.endsWith("/api/v1/users") && (!init || !init.method || init.method === "GET")) {
         return jsonResponse(users);
+      }
+      if (u.endsWith("/api/v1/network/addresses")) {
+        return jsonResponse(addresses);
+      }
+      if (u.endsWith("/api/v1/users/invites")) {
+        if (init?.method === "POST") return jsonResponse(createInviteResponse, createInviteStatus);
+        return jsonResponse({ invites });
+      }
+      if (u.includes("/api/v1/users/invites/") && init?.method === "DELETE") {
+        const id = u.split("/").pop();
+        canceledInvites.push(id);
+        const index = invites.findIndex((item) => item.id === id);
+        if (index >= 0) invites.splice(index, 1);
+        return jsonResponse({ ok: true });
       }
       if (u.endsWith("/private-count")) {
         return jsonResponse({ count: privateCount });
@@ -97,6 +120,13 @@ function renderPage() {
     </MemoryRouter>
     </ToastProvider>,
   );
+}
+
+async function openPasswordForm(user) {
+  await user.click(await screen.findByRole("button", { name: /^Add user$/i }));
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("radio", { name: "Set a password" }));
+  return dialog;
 }
 
 describe("UsersCategory", () => {
@@ -281,10 +311,8 @@ describe("UsersCategory", () => {
     const user = userEvent.setup();
     renderPage();
 
-    // Floating trigger is icon-only (Sol-style big plus) with aria-label.
     await screen.findByRole("button", { name: /Edit Alex/i });
-    await user.click(await screen.findByRole("button", { name: /^Add user$/i }));
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await openPasswordForm(user);
     expect(within(dialog).getByRole("heading", { name: /Add a user/i })).toBeTruthy();
     expect(within(dialog).getByLabelText(/^Name$/i)).toBeTruthy();
     expect(within(dialog).getByLabelText(/Username/i)).toBeTruthy();
@@ -361,8 +389,7 @@ describe("UsersCategory", () => {
     renderPage();
 
     await screen.findByRole("button", { name: /Edit Alex/i });
-    await user.click(await screen.findByRole("button", { name: /^Add user$/i }));
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await openPasswordForm(user);
     await user.type(within(dialog).getByLabelText(/^Name$/i), "Jamie");
     await user.type(within(dialog).getByLabelText(/Username/i), "jamie");
     await user.type(within(dialog).getByLabelText(/^Password/i), "hunter22hunter1");
@@ -434,6 +461,138 @@ describe("UsersCategory", () => {
 
     await user.click(selfEditLink);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("creates an Admin invitation link from the primary path and shows a copyable URL and QR", async () => {
+    stubFetch({
+      addresses: { remote: { host: "kitchen.luna.servers.libreloom.org", url: "https://kitchen.luna.servers.libreloom.org" }, local: [], lan_blocked: false },
+      createInviteResponse: { id: "inv9", role: "admin", token: "tok123", path: "/invite/tok123", created_at: 1, expires_at: 86401 },
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole("button", { name: /^Add user$/i }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("radio", { name: "Invitation link" })).toHaveAttribute("aria-checked", "true");
+    expect(within(dialog).getByLabelText("Admin vs Member")).toBeTruthy();
+
+    await user.click(within(dialog).getByRole("button", { name: "Role" }));
+    await user.click(await screen.findByRole("option", { name: "Admin" }));
+    await user.click(within(dialog).getByRole("button", { name: "Create link" }));
+
+    await vi.waitFor(() =>
+      expect(fetch).toHaveBeenCalledWith(
+        "/api/v1/users/invites",
+        expect.objectContaining({ method: "POST", body: JSON.stringify({ role: "admin" }) }),
+      ),
+    );
+
+    expect(await within(dialog).findByRole("heading", { name: "Link ready" })).toBeTruthy();
+    expect(await within(dialog).findByText("This link works once, from anywhere, and stops working in 24 hours.")).toBeTruthy();
+    expect(within(dialog).getByLabelText("Invitation link")).toHaveValue(
+      "https://kitchen.luna.servers.libreloom.org/invite/tok123",
+    );
+    expect(within(dialog).getByLabelText("QR code for invitation link")).toBeTruthy();
+    expect(toCanvas).toHaveBeenCalled();
+  });
+
+  it("hides the link and QR code until this Luna's addresses are known", async () => {
+    stubFetch();
+    const baseFetch = window.fetch;
+    let releaseAddresses;
+    const addressesPending = new Promise((resolve) => { releaseAddresses = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      if (String(url).endsWith("/api/v1/network/addresses")) {
+        await addressesPending;
+      }
+      return baseFetch(url, init);
+    }));
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole("button", { name: /^Add user$/i }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Create link" }));
+
+    expect(await within(dialog).findByText("Checking this Luna's address...")).toBeTruthy();
+    expect(within(dialog).queryByLabelText("Invitation link")).toBeNull();
+    expect(within(dialog).queryByLabelText("QR code for invitation link")).toBeNull();
+
+    releaseAddresses();
+    expect(await within(dialog).findByLabelText("Invitation link")).toHaveValue(`${window.location.origin}/invite/abc123`);
+    expect(within(dialog).getByLabelText("QR code for invitation link")).toBeTruthy();
+  });
+
+  it("says plainly when no address is ready for the invitation link", async () => {
+    stubFetch({ addresses: { remote: null, local: [], lan_blocked: true } });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole("button", { name: /^Add user$/i }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Create link" }));
+
+    expect(await within(dialog).findByText("No address is ready yet, so this link can't be opened until Luna is reachable. Wait a moment and try again.")).toBeTruthy();
+    expect(within(dialog).queryByLabelText("Invitation link")).toBeNull();
+    expect(within(dialog).queryByLabelText("QR code for invitation link")).toBeNull();
+  });
+
+  it("says plainly when the invitation link only works on the home network", async () => {
+    stubFetch({ createInviteResponse: { id: "inv9", role: "user", token: "tok456", path: "/invite/tok456", created_at: 1, expires_at: 86401 } });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole("button", { name: /^Add user$/i }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Create link" }));
+
+    expect(await within(dialog).findByText("This link works once on the home network, and stops working in 24 hours.")).toBeTruthy();
+    expect(within(dialog).getByLabelText("Invitation link")).toHaveValue(`${window.location.origin}/invite/tok456`);
+  });
+
+  it("shows an inline error when creating an invitation link fails", async () => {
+    stubFetch({ createInviteStatus: 500, createInviteResponse: { error: "Luna could not create that link." } });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole("button", { name: /^Add user$/i }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Create link" }));
+
+    expect(await within(dialog).findByText("Luna could not create that link.")).toBeTruthy();
+    expect(within(dialog).queryByRole("heading", { name: "Link ready" })).toBeNull();
+  });
+
+  it("lists pending invitations with their role and expiry and cancels one", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const invites = [
+      { id: "inv1", role: "user", created_at: now - 3600, expires_at: now + 24 * 3600 - 60, inviter_name: "Max" },
+      { id: "inv2", role: "admin", created_at: now - 120, expires_at: now + 24 * 3600 - 60, inviter_name: "Max" },
+    ];
+    const canceledInvites = [];
+    stubFetch({ invites, canceledInvites });
+    const user = userEvent.setup();
+    renderPage();
+
+    const pending = await screen.findByRole("list", { name: "Pending invitations" });
+    expect(within(pending).getAllByText("Expires in 24 hours")).toHaveLength(2);
+    expect(within(pending).getByText("Member")).toBeTruthy();
+    expect(within(pending).getByText("Admin")).toBeTruthy();
+    expect(within(pending).getByText(/Invited by/)).toBeTruthy();
+
+    await user.click(within(pending).getByRole("button", { name: "Cancel Member invitation" }));
+    await vi.waitFor(() => expect(canceledInvites).toEqual(["inv1"]));
+    expect(await screen.findByText("Invitation cancelled.")).toBeTruthy();
+    await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Cancel Member invitation" })).toBeNull());
+    expect(within(screen.getByRole("list", { name: "Pending invitations" })).getByText("Admin")).toBeTruthy();
+  });
+
+  it("hides the pending invitations section when there are none", async () => {
+    stubFetch();
+    renderPage();
+
+    await screen.findByRole("table");
+    expect(screen.queryByText("Pending invitations")).toBeNull();
   });
 });
 

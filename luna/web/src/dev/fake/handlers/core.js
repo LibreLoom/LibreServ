@@ -93,11 +93,16 @@ post("/api/v1/auth/login", ({ world, body }) => {
 
 // Real lunad asks the Have I Been Pwned list; the fake knows a few famous ones.
 const BREACHED_FOR_DEMO = new Set(["password1234", "password12345", "123456789abc", "qwertyuiop12", "letmein12345"]);
-post("/api/v1/auth/password-check", ({ body }) => {
+const BREACHED_PASSWORD_MESSAGE =
+  "That password is in known data breaches, so it is not safe. Choose a different password.";
+const BREACH_CHECK_UNAVAILABLE_MESSAGE =
+  "Luna couldn't check this password against known data breaches, but saved it anyway. Choose a different password if you can.";
+post("/api/v1/auth/password-check", ({ world, body }) => {
   const weak = badPassword(body.password);
   if (weak) return weak;
+  if (world.breachUnavailable) return { status: "unavailable", message: BREACH_CHECK_UNAVAILABLE_MESSAGE };
   if (BREACHED_FOR_DEMO.has(String(body.password).toLowerCase())) {
-    return { status: "breached", message: "That password is in known data breaches, so it is not safe. Choose a different password." };
+    return { status: "breached", message: BREACHED_PASSWORD_MESSAGE };
   }
   return { status: "clean" };
 }, { public: true });
@@ -289,6 +294,10 @@ patch("/api/v1/users/:id", ({ world, user, params, body }) => {
       if (user.id === target.id && role !== "admin") return fail(400, "You can't remove your own Admin role.");
       if (target.role === "admin" && lastAdmin(world, target.id)) return fail(400, "Luna needs at least one Admin. Make someone else an Admin first.");
       target.role = role;
+      // Demoting an Admin kills the invitations they created.
+      if (role !== "admin") {
+        world.invites = (world.invites || []).filter((invite) => invite.inviter_id !== params.id);
+      }
     }
   }
   if (body.password !== undefined) {
@@ -306,11 +315,110 @@ del("/api/v1/users/:id", ({ world, user, params }) => {
   }
   if (target) {
     world.users = world.users.filter((u) => u.id !== params.id);
+    // lunad deletes the invitations that person created along with their account.
+    world.invites = (world.invites || []).filter((invite) => invite.inviter_id !== params.id);
     removeUserDeviceTokens(world, target.id);
     (world.deletedUsers ??= []).push({ id: target.id, username: target.username, display_name: target.display_name, deleted_at: nowS() });
   }
   return { ok: true };
 });
+
+// ── Single-use user invitations ──────────────────────────────────────────────
+const INVITE_TTL_SECS = 24 * 3600;
+const INVALID_INVITE_MESSAGE = "This invitation isn't valid. Ask the person who invited you to send a new link.";
+const INVITE_TOKEN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const invitationJson = (world, invite) => {
+  const inviter = world.users.find((u) => u.id === invite.inviter_id);
+  return {
+    id: invite.id,
+    role: invite.role,
+    created_at: invite.created_at,
+    expires_at: invite.expires_at,
+    // lunad joins the current users row, so a renamed Admin's new name shows.
+    inviter_name: inviter ? (inviter.display_name || inviter.username || "") : (invite.inviter_name || ""),
+  };
+};
+const validInvitation = (world, token) => (world.invites || []).find((invite) =>
+  invite.token === String(token).trim() && !invite.redeemed_at && Number(invite.expires_at) > nowS());
+const newInviteToken = (world) => {
+  let token;
+  do {
+    token = Array.from({ length: 43 }, () =>
+      INVITE_TOKEN_ALPHABET[Math.floor(Math.random() * INVITE_TOKEN_ALPHABET.length)]).join("");
+  } while ((world.invites || []).some((i) => i.token === token));
+  return token;
+};
+
+post("/api/v1/users/invites", ({ world, user, body, bodyError }) => {
+  gate(user);
+  if (bodyError) return fail(400, "Luna couldn't read that request. Refresh the page and try again.");
+  const role = body?.role ?? "user";
+  if (role !== "user" && role !== "admin") return fail(400, "Choose Admin or Member.");
+  const createdAt = nowS();
+  const invite = {
+    id: nextId("inv"),
+    role,
+    token: newInviteToken(world),
+    inviter_id: user.id,
+    inviter_name: user.display_name || user.username,
+    created_at: createdAt,
+    expires_at: createdAt + INVITE_TTL_SECS,
+    redeemed_at: null,
+  };
+  (world.invites ??= []).push(invite);
+  return json({
+    id: invite.id,
+    role: invite.role,
+    token: invite.token,
+    path: `/invite/${invite.token}`,
+    created_at: invite.created_at,
+    expires_at: invite.expires_at,
+  }, 201);
+});
+get("/api/v1/users/invites", ({ world, user }) => {
+  gate(user);
+  const sorted = (world.invites || [])
+    .filter((invite) => !invite.redeemed_at && Number(invite.expires_at) > nowS())
+    .map((invite, index) => ({ invite, index }))
+    .sort((a, b) => Number(b.invite.created_at) - Number(a.invite.created_at) || b.index - a.index);
+  return { invites: sorted.map(({ invite }) => invitationJson(world, invite)) };
+});
+del("/api/v1/users/invites/:id", ({ world, user, params }) => {
+  gate(user);
+  const invites = world.invites || [];
+  const index = invites.findIndex((invite) =>
+    invite.id === params.id && !invite.redeemed_at && Number(invite.expires_at) > nowS());
+  if (index < 0) return fail(404, "That invitation isn't there anymore.");
+  invites.splice(index, 1);
+  return { ok: true };
+});
+get("/api/v1/invites/:token", ({ world, params }) => {
+  const invite = validInvitation(world, params.token);
+  // No live invite can exist before the first Admin.
+  if (!invite || world.users.length === 0) return { valid: false };
+  return { valid: true, role: invite.role, luna_name: world.name || "Luna" };
+}, { public: true });
+post("/api/v1/invites/:token/redeem", ({ world, params, body }) => {
+  const invite = validInvitation(world, params.token);
+  // A stale row cannot mint the first account after a factory reset.
+  if (!invite || world.users.length === 0) return fail(404, INVALID_INVITE_MESSAGE);
+  const username = String(body?.username ?? "").trim().toLowerCase();
+  const displayName = String(body?.display_name ?? "").trim() || username;
+  const bad = badUsername(username) || badPassword(body?.password ?? "");
+  if (bad) return bad;
+  if (!displayName || displayName.length > 80) return fail(400, "Names are 1-80 characters.");
+  if (BREACHED_FOR_DEMO.has(String(body.password).toLowerCase())) return fail(400, BREACHED_PASSWORD_MESSAGE);
+  if (world.users.some((u) => u.username === username)) return fail(409, "That username is already taken. Please choose another.");
+  const created = makeUser({ username, display_name: displayName, role: invite.role });
+  world.users.push(created);
+  invite.redeemed_at = nowS();
+  world.sessionUserId = created.id;
+  return {
+    ok: true,
+    ...userJson(created),
+    ...(world.breachUnavailable ? { warning: BREACH_CHECK_UNAVAILABLE_MESSAGE } : {}),
+  };
+}, { public: true });
 
 /** Private folders a removed person still owns, per drive (private::orphaned). */
 get("/api/v1/private/orphans", ({ world, user }) => {
@@ -608,8 +716,10 @@ post("/api/v1/system/factory-reset", ({ world, user, body }) => {
   // unlinking it happens only on the Luna Connect website. The device token survives too.
   world.sessionUserId = null;
   world.users = [];
+  world.invites = [];
   world.hasAdmin = false;
   world.phrase = { set: false, set_at: 0, luna_id: "", signing_public: "", check_due: false, last_checked_at: 0, phrase_words: 0 };
+  world.name = "Luna";
   world.setup = { name: "Luna", setup_completed: false, current_step: "welcome", step_data: {} };
   return { ok: true, message: "Luna has been reset. Set it up again from the start." };
 });

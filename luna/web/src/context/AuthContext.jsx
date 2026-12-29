@@ -10,6 +10,8 @@ const AuthContext = createContext(undefined);
 // an app with no account. /recover also stays reachable before an account
 // exists so a recovery file can create a new Admin account at boot.
 const ALLOWED_DURING_SETUP = ["/setup", "/login", "/recover"];
+/** Public invitation links stay reachable before setup completes. */
+const isInvitePath = (path) => /^\/invite\/[^/]+$/.test(path);
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
@@ -103,11 +105,11 @@ export function AuthProvider({ children }) {
         return;
       }
       const needsSetup = !adminExists || Boolean(setupState && setupState.setup_completed === false);
-      if (!adminExists && !me && path !== "/recover") {
+      if (!adminExists && !me && path !== "/recover" && !isInvitePath(path)) {
         if (path !== "/setup") {
           navigateRef.current("/setup", { replace: true });
         }
-      } else if (needsSetup && !ALLOWED_DURING_SETUP.includes(path)) {
+      } else if (needsSetup && !ALLOWED_DURING_SETUP.includes(path) && !isInvitePath(path)) {
         navigateRef.current("/setup", { replace: true });
       }
       setLoading(false);

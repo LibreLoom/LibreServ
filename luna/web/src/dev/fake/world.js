@@ -249,6 +249,7 @@ export function baseWorld() {
     noticeDismissals: [],
     recents: [],
     deletedUsers: [],
+    invites: [],
     jobs: [],
     tokens: [],
     privateSummary: { owners: [] },
