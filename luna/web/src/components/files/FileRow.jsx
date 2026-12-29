@@ -51,6 +51,7 @@ function FileRow({
   pickerMode,
   pickSelected,
   pickBlocked = false,
+  pickBlockedReason = null,
   multiSelect,
   linkNavigation,
   canOpenFile = true,
@@ -239,6 +240,9 @@ function FileRow({
         || (pickerMode === "folder" && isDir)
         || (pickerMode === "file" && entry.kind === "file");
       if (!canPick || pickBlocked || api.isTrash(fullPath)) return null;
+      if (pickBlockedReason) {
+        return <span className={`${fg} shrink-0 text-sm`}>{pickBlockedReason}</span>;
+      }
       return (
         <Button
           variant={pickSelected ? well : "outline"}

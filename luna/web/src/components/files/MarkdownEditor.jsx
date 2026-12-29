@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 import PropTypes from "prop-types";
+import { QueryClientContext } from "@tanstack/react-query";
 import {
   Bold,
   Code,
   Heading,
+  ImagePlus,
   Italic,
   Link2,
   List,
   ListChecks,
   Minus,
+  Paperclip,
   Quote,
   SquareCode,
   Strikethrough,
@@ -17,11 +20,14 @@ import {
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import MarkdownPreview from "./MarkdownPreview.jsx";
+import FilePickerModal from "./FilePickerModal.jsx";
 import { ActionTooltipGroup, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { useFileEditor, runMarkdownAction } from "./useFileEditor.js";
 import { insertMarkdownTable, runActiveTableAction } from "./markdownTables.js";
-import { useFileSource } from "../../lib/fileSource.jsx";
-import { joinPath, parentPath } from "../../lib/paths.js";
+import { fileListKey, useFileSource } from "../../lib/fileSource.jsx";
+import { IMAGE_ACCEPT } from "../../lib/fileAccept.js";
+import { pickedAsFile } from "../../lib/pickedFile.js";
+import { joinPath, parentPath, pathBasename } from "../../lib/paths.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 
@@ -34,6 +40,8 @@ const TOOLBAR_ACTIONS = [
   { action: "italic", icon: Italic, label: "Italic", keys: "Ctrl+I" },
   { action: "strikethrough", icon: Strikethrough, label: "Strikethrough" },
   { action: "link", icon: Link2, label: "Link", keys: "Ctrl+K" },
+  { action: "image", icon: ImagePlus, label: "Insert image" },
+  { action: "file", icon: Paperclip, label: "Link a file" },
   { action: "heading", icon: Heading, label: "Heading" },
   { action: "list", icon: List, label: "List" },
   { action: "task", icon: ListChecks, label: "Checklist" },
@@ -48,6 +56,36 @@ const HEADING_OPTIONS = Array.from({ length: 6 }, (_, i) => ({
   value: `heading${i + 1}`,
   label: `Heading ${i + 1} (H${i + 1})`,
 }));
+
+/** @param {string} name */
+function markdownDestination(name) {
+  const value = String(name || "").replace(/>/g, "\\>");
+  return /[\s()]/.test(value) ? `<${value}>` : value;
+}
+
+/** @param {string} name */
+function markdownLabel(name) {
+  return String(name || "").replace(/[\\[\]]/g, "\\$&");
+}
+
+/** @param {string} name */
+function withoutExtension(name) {
+  return pathBasename(name).replace(/\.[^.]+$/, "") || "image";
+}
+
+/** @param {import("@codemirror/view").EditorView} view @param {string} block */
+function insertMarkdownBlock(view, block) {
+  const selection = view.state.selection.main;
+  const lineStart = view.state.doc.lineAt(selection.from).from;
+  const prefix = selection.from === lineStart ? "" : "\n";
+  const insert = `${prefix}${block}\n`;
+  view.dispatch({
+    changes: { from: selection.from, to: selection.to, insert },
+    selection: { anchor: selection.from + insert.length },
+    userEvent: "input.toolbar",
+  });
+  view.focus();
+}
 
 /**
  * First-class Markdown editing surface for .md/.markdown drive files,
@@ -98,11 +136,15 @@ export default function MarkdownEditor({
 
   // Stable identity — the hook's mode-flip effect depends on it.
   const source = useFileSource();
-  const resolveImageSrc = useCallback(
+  // Optional so the editor still mounts in places without the app shell's
+  // query provider (editor contract tests, embeds).
+  const queryClient = useContext(QueryClientContext);
+  const [picking, setPicking] = useState(/** @type {"image" | "file" | null} */ (null));
+  const resolveAssetSrc = useCallback(
     (/** @type {string} */ src) => {
-      const raw = src.trim();
+      const raw = String(src || "").trim();
       if (!raw) return null;
-      if (/^(https?:|data:|blob:)/i.test(raw)) return raw;
+      if (/^(https?:|data:|blob:|mailto:|#)/i.test(raw)) return raw;
       const folder = parentPath(path) ?? "";
       return source.contentHref(driveId, joinPath(folder, raw));
     },
@@ -117,13 +159,38 @@ export default function MarkdownEditor({
     livePreview: mode !== "source",
     ariaLabel: `Contents of ${name}`,
     onStats,
-    resolveImage: resolveImageSrc,
+    resolveImage: resolveAssetSrc,
   });
+
+  /** Put the chosen file beside the note and return its file name. */
+  async function fileBesideNote(picked) {
+    const folder = parentPath(path) ?? "";
+    if (
+      picked.source === "luna"
+      && picked.driveId === driveId
+      && (parentPath(picked.path) ?? "") === folder
+    ) {
+      return pathBasename(picked.path);
+    }
+    const file = await pickedAsFile(picked, source);
+    const uploadName = file.name || picked.name || "file";
+    const entry = await source.uploadFile(driveId, file, folder, uploadName, {
+      onConflict: "keep_both",
+    });
+    if (queryClient) {
+      await queryClient.invalidateQueries({ queryKey: fileListKey(source, driveId, folder) });
+    }
+    return typeof entry?.name === "string" && entry.name ? entry.name : uploadName;
+  }
 
   /** @param {string} action */
   function applyAction(action) {
     const view = viewRef.current;
     if (!view || !canWrite) return;
+    if (action === "image" || action === "file") {
+      setPicking(action);
+      return;
+    }
     // Like Nextcloud: the Table button drops in a 3×3 table right away and
     // puts the caret in its first heading cell. Inside a cell it does
     // nothing — tables don't nest.
@@ -137,6 +204,7 @@ export default function MarkdownEditor({
   }
 
   const showToolbar = canWrite && mode !== "read";
+  const folder = parentPath(path) ?? "";
 
   return (
     <div className={cn("min-h-0 flex-col", fill ? "flex h-full" : "flex")}>
@@ -192,6 +260,7 @@ export default function MarkdownEditor({
               "rounded-large-element",
               fill ? "h-full" : "max-h-[65vh] min-h-[50vh]",
             )}
+            resolveHref={resolveAssetSrc}
             emptyHint={canWrite ? "This file is empty. Switch to Write to start typing." : "This file is empty."}
           />
         ) : (
@@ -205,6 +274,38 @@ export default function MarkdownEditor({
           />
         )}
       </div>
+      {picking ? (
+        <FilePickerModal
+          driveId={driveId}
+          initialPath={folder}
+          title={picking === "image" ? "Insert image" : "Link a file"}
+          accept={picking === "image" ? IMAGE_ACCEPT : undefined}
+          blockedLabel={picking === "image" ? "Not a picture" : undefined}
+          invalidMessage={picking === "image"
+            ? "Pick a PNG, JPG, GIF, WebP, or SVG picture."
+            : undefined}
+          note={picking === "image"
+            ? "Luna keeps this picture beside the note and inserts it."
+            : "Luna keeps this file beside the note so the link keeps working."}
+          confirmLabel={picking === "image" ? "Insert image" : "Insert link"}
+          onPick={async (picked) => {
+            const view = viewRef.current;
+            if (!view) throw new Error("The note isn't open anymore. Reopen it and try again.");
+            const relative = await fileBesideNote(picked);
+            const destination = markdownDestination(relative);
+            insertMarkdownBlock(
+              view,
+              picking === "image"
+                ? `![${markdownLabel(withoutExtension(relative))}](${destination})`
+                : `[${markdownLabel(pathBasename(relative))}](${destination})`,
+            );
+          }}
+          onClose={() => {
+            setPicking(null);
+            queueMicrotask(() => viewRef.current?.focus());
+          }}
+        />
+      ) : null}
     </div>
   );
 }

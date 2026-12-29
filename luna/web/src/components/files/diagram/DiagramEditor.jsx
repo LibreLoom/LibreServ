@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import EditorLoadingScreen from "../EditorLoadingScreen.jsx";
+import EditorFilePicker from "../EditorFilePicker.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import { useTheme } from "@libreloom/ui/hooks/useTheme.jsx";
 import { apiErrorMessage } from "../../../lib/api.js";
-import { pathBasename } from "../../../lib/paths.js";
+import { IMAGE_ACCEPT } from "../../../lib/fileAccept.js";
+import { parentPath, pathBasename } from "../../../lib/paths.js";
 import { requireOk, useFileSource } from "../../../lib/fileSource.jsx";
 import { useOptionalAuth } from "../../../context/AuthContext.jsx";
 import {
@@ -107,6 +109,7 @@ function EditorSession({
   const [peers, setPeers] = useState(/** @type {{ peer_id: number, username: string }[]} */ ([]));
   const [selfPeerId, setSelfPeerId] = useState(/** @type {number | null} */ (null));
   const [docLoaded, setDocLoaded] = useState(false);
+  const [iframeDoc, setIframeDoc] = useState(/** @type {Document | null} */ (null));
   const iframeRef = useRef(/** @type {HTMLIFrameElement | null} */ (null));
   const payloadRef = useRef(/** @type {string | null} */ (null));
   const dirtyRef = useRef(false);
@@ -608,14 +611,47 @@ function EditorSession({
       {phase === "loading" ? (
         <EditorLoadingScreen label={`Opening ${name}`} />
       ) : (
-        <iframe
-          ref={iframeRef}
-          src={drawioEmbedUrl({ dark: resolvedTheme === "dark", canWrite })}
-          title={`Diagram editor: ${name}`}
-          className="h-full min-h-0 w-full flex-1 border-0 surface-primary"
-          sandbox="allow-scripts allow-same-origin allow-modals allow-popups allow-downloads allow-forms"
-          allow="clipboard-read; clipboard-write"
-        />
+        <>
+          <iframe
+            ref={iframeRef}
+            src={drawioEmbedUrl({ dark: resolvedTheme === "dark", canWrite })}
+            title={`Diagram editor: ${name}`}
+            className="h-full min-h-0 w-full flex-1 border-0 surface-primary"
+            sandbox="allow-scripts allow-same-origin allow-modals allow-popups allow-downloads allow-forms"
+            allow="clipboard-read; clipboard-write"
+            onLoad={(event) => setIframeDoc(event.currentTarget.contentDocument)}
+          />
+          <EditorFilePicker
+            driveId={driveId}
+            initialPath={parentPath(path) ?? ""}
+            enabled={canWrite}
+            listenDocument
+            iframeDocument={iframeDoc}
+            options={{
+              title: "Choose a file",
+              note: "Luna adds this file to the diagram.",
+              confirmLabel: "Use file",
+            }}
+            resolveOptions={(input) => {
+              if (input.multiple && !input.accept) {
+                return {
+                  title: "Insert image",
+                  accept: IMAGE_ACCEPT,
+                  blockedLabel: "Not a picture",
+                  invalidMessage: "Pick a PNG, JPG, GIF, WebP, or SVG picture.",
+                  note: "Luna embeds this picture in the diagram.",
+                  confirmLabel: "Insert image",
+                };
+              }
+              return {
+                title: "Choose a file",
+                accept: input.accept || "",
+                note: "Luna adds this file to the diagram.",
+                confirmLabel: "Use file",
+              };
+            }}
+          />
+        </>
       )}
     </div>
   );

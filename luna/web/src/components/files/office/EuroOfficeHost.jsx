@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import EditorLoadingScreen from "../EditorLoadingScreen.jsx";
+import EditorFilePicker from "../EditorFilePicker.jsx";
 import OfficeIssueCard from "./OfficeIssueCard.jsx";
 import { useOptionalAuth } from "../../../context/AuthContext.jsx";
 import { useTheme } from "@libreloom/ui/hooks/useTheme.jsx";
 import { useFileSource } from "../../../lib/fileSource.jsx";
-import { pathBasename } from "../../../lib/paths.js";
+import { parentPath, pathBasename } from "../../../lib/paths.js";
 import { perfEnd } from "../../../lib/perf.js";
 import {
   canSaveOfficeExt,
@@ -138,6 +139,7 @@ export default function EuroOfficeHost({
   // coded "your document is stale" disconnects (it would otherwise park the
   // app in permanent view mode).
   const [reloadTick, setReloadTick] = useState(0);
+  const [editorDoc, setEditorDoc] = useState(/** @type {Document | null} */ (null));
   // Whether the current mount reached "ready" — a failure after that is a
   // crash while editing ("it opened fine, it broke"), not a failed open.
   const sawReadyRef = useRef(false);
@@ -498,6 +500,7 @@ export default function EuroOfficeHost({
                     }
                     patchEuroOfficeImages(hostIframe);
                     const hostDoc = hostIframe?.contentDocument;
+                    if (hostDoc) setEditorDoc(hostDoc);
                     if (hostDoc && !hostDoc.getElementById("luna-hide-status-action")) {
                       const style = hostDoc.createElement("style");
                       style.id = "luna-hide-status-action";
@@ -1143,6 +1146,18 @@ export default function EuroOfficeHost({
         ) : null}
         <div ref={mountRef} className="h-full w-full" />
       </div>
+      <EditorFilePicker
+        driveId={driveId}
+        initialPath={parentPath(path) ?? ""}
+        enabled={canWrite}
+        listenDocument
+        iframeDocument={editorDoc}
+        options={{
+          title: "Choose a file",
+          note: "Luna adds this file to the file you have open.",
+          confirmLabel: "Use file",
+        }}
+      />
       {status === "error" ? (
         /* A failed open gets a real card, not a raw converter message over
            a void — name the file, say what happened in plain language, and

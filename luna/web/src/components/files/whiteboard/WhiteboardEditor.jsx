@@ -1,10 +1,12 @@
 import { Component, useCallback, useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import EditorLoadingScreen from "../EditorLoadingScreen.jsx";
+import EditorFilePicker from "../EditorFilePicker.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import { useTheme } from "@libreloom/ui/hooks/useTheme.jsx";
 import { apiErrorMessage } from "../../../lib/api.js";
-import { pathBasename } from "../../../lib/paths.js";
+import { IMAGE_ACCEPT } from "../../../lib/fileAccept.js";
+import { parentPath, pathBasename } from "../../../lib/paths.js";
 import { requireOk, useFileSource } from "../../../lib/fileSource.jsx";
 import { useOptionalAuth } from "../../../context/AuthContext.jsx";
 import { CollabDocSync } from "../collabDocSync.js";
@@ -833,6 +835,37 @@ function EditorSession({
           />
         </div>
       ) : null}
+      <EditorFilePicker
+        driveId={driveId}
+        initialPath={parentPath(path) ?? ""}
+        enabled={canWrite}
+        listenDocument
+        patchFileSystemPicker
+        options={{
+          title: "Choose a file",
+          note: "Luna adds this file to the whiteboard.",
+          confirmLabel: "Use file",
+        }}
+        resolveOptions={(input) => {
+          const activeTool = apiRef.current?.getAppState?.()?.activeTool?.type;
+          if (activeTool === "image" || /^image\//i.test(input.accept || "")) {
+            return {
+              title: "Insert image",
+              accept: IMAGE_ACCEPT,
+              blockedLabel: "Not a picture",
+              invalidMessage: "Pick a PNG, JPG, GIF, WebP, or SVG picture.",
+              note: "Luna embeds this picture in the whiteboard.",
+              confirmLabel: "Insert image",
+            };
+          }
+          return {
+            title: "Choose a file",
+            accept: input.accept || "",
+            note: "Luna adds this file to the whiteboard.",
+            confirmLabel: "Use file",
+          };
+        }}
+      />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import PropTypes from "prop-types";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
@@ -8,14 +8,13 @@ import ModalErrorNotice from "@libreloom/ui/components/common/ModalErrorNotice.j
 import FileBrowser from "./FileBrowser.jsx";
 import CreateNameModal from "./CreateNameModal.jsx";
 import NewItemMenu from "./NewItemMenu.jsx";
-import { apiErrorMessage, getDrives, getJson } from "../../lib/api.js";
+import { usePickerLocations } from "./usePickerLocations.js";
+import { apiErrorMessage } from "../../lib/api.js";
 import { fileListKey, useFileSource } from "../../lib/fileSource.jsx";
 import { parseCreateName } from "../../lib/createName.js";
 import { isTrashPath, joinPath } from "../../lib/paths.js";
-import { isPresentDrive, isWritableDrive } from "../../lib/drives.js";
 import { CAP } from "../../lib/access.js";
-import { capsOnPath, memberWritableRoots, pathContains, pathKey } from "../../lib/shareTree.js";
-import { useOptionalAuth } from "../../context/AuthContext.jsx";
+import { capsOnPath, pathContains, pathKey } from "../../lib/shareTree.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { Check, X } from "lucide-react";
@@ -61,48 +60,17 @@ export default function FolderPickerModal({
   const queryClient = useQueryClient();
   const source = useFileSource();
   const { addToast } = useToast();
-  const activeDrives = useMemo(() => {
-    return (drives || []).filter((d) => (
-      d.state !== "missing"
-      && d.state !== "ejected"
-      && d.state !== "failed"
-      && d.state !== "readonly"
-    ));
-  }, [drives]);
-
   // Signed-in people pick from writable roots — every shared folder they
   // can put files in (for Admins, each drive's top level).
   // Guests keep whole drives (the caller already scoped `drives`).
-  const user = useOptionalAuth()?.user;
-  const rooted = Boolean(user);
-  const isAdmin = user?.role === "admin";
-  const access = useQuery({
-    queryKey: ["my-access"],
-    queryFn: ({ signal }) => getJson("/api/v1/me/access", { signal }),
-    enabled: open && rooted && !isAdmin,
-  });
-  // Destinations live on every present drive — not just the subset
-  // the caller passed.
-  const drivesQuery = useQuery({
-    queryKey: ["drives"],
-    queryFn: getDrives,
-    enabled: open && rooted,
-  });
-  const memberDrives = useMemo(() => (
-    rooted
-      ? (drivesQuery.data || []).filter(isPresentDrive)
-      : []
-  ), [rooted, drivesQuery.data]);
-  const roots = useMemo(() => {
-    if (!rooted || !(isAdmin ? drivesQuery.data : access.data)) return null;
-    if (!isAdmin) {
-      const labelById = new Map(memberDrives.map((drive) => [drive.id, drive.label]));
-      return memberWritableRoots(access.data, (id) => labelById.has(id), (id) => labelById.get(id) || id);
-    }
-    return memberDrives
-      .filter((d) => isWritableDrive(d))
-      .map((d) => ({ driveId: d.id, path: "", label: d.label }));
-  }, [rooted, isAdmin, access.data, drivesQuery.data, memberDrives]);
+  const {
+    rooted,
+    isAdmin,
+    accessRows,
+    presentDrives: memberDrives,
+    guestDrives: activeDrives,
+    roots,
+  } = usePickerLocations({ open, drives, writable: true });
   const [rootIdx, setRootIdx] = useState(0);
   const root = rooted ? (roots?.[rootIdx] || roots?.[0] || null) : null;
   const rootOptions = useMemo(() => (roots || EMPTY_LIST).map((candidate, index) => ({
@@ -143,7 +111,7 @@ export default function FolderPickerModal({
   /** Capability bits for `p` on the browsed drive (member mode only). */
   const capsAt = (p) => (isAdmin
     ? CAP.VIEW | CAP.UPLOAD | CAP.EDIT | CAP.SHARE
-    : capsOnPath(access.data, browseDriveId, p));
+    : capsOnPath(accessRows, browseDriveId, p));
   const canWriteAt = (p) => (capsAt(p) & (CAP.UPLOAD | CAP.EDIT)) !== 0;
 
   useEffect(() => {

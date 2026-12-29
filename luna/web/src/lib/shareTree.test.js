@@ -7,6 +7,7 @@ import {
   memberAccessRoots,
   memberFileHref,
   memberPathFloor,
+  memberReadableRoots,
   memberSearchHref,
   memberWritableRoots,
   pathContains,
@@ -99,6 +100,34 @@ describe("shareTree", () => {
     expect(roots).toEqual([
       { driveId: "d1", path: "docs", label: "Docs" },
       { driveId: "d1", path: "drop", label: "drop" },
+    ]);
+  });
+
+  it("offers readable roots for picking, including read-only and file shares", () => {
+    const rows = [
+      { id: "a", kind: "path", drive_id: "d1", path: "docs", name: "Docs", caps: "full" },
+      { id: "b", kind: "path", drive_id: "d1", path: "docs/inner", caps: "view" },
+      { id: "c", kind: "path", drive_id: "d1", path: "readonly", caps: "view" },
+      { id: "d", kind: "path", drive_id: "gone", path: "", caps: "view" },
+      { id: "e", kind: "path", drive_id: "d1", path: "pictures/one.png", name: "one.png", is_file: true, caps: "view" },
+      { id: "f", kind: "path", drive_id: "d1", path: "docs/already-covered.png", is_file: true, caps: "view" },
+      { id: "g", kind: "path", drive_id: "d1", path: "drop", caps: "upload" },
+      { id: "h", kind: KIND_ALBUM, drive_id: "d1", album_id: "al1", caps: "view" },
+    ];
+    expect(memberReadableRoots(rows, (id) => id === "d1", () => "Photos")).toEqual([
+      { driveId: "d1", path: "docs", label: "Docs" },
+      { driveId: "d1", path: "readonly", label: "readonly" },
+      { driveId: "d1", path: "pictures/one.png", label: "one.png" },
+    ]);
+  });
+
+  it("treats a whole-drive read grant as the one readable root", () => {
+    const rows = [
+      { id: "a", kind: "path", drive_id: "d1", path: "", caps: "view" },
+      { id: "b", kind: "path", drive_id: "d1", path: "docs", caps: "full" },
+    ];
+    expect(memberReadableRoots(rows, (id) => id === "d1", () => "Photos")).toEqual([
+      { driveId: "d1", path: "", label: "Photos" },
     ]);
   });
 

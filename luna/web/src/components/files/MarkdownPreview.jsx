@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import PropTypes from "prop-types";
 import ReactMarkdown from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
@@ -113,14 +113,40 @@ const markdownComponents = {
  *   name: string,
  *   className?: string,
  *   emptyHint?: string,
+ *   resolveHref?: ((href: string) => string | null) | null,
  * }} props
  */
-export default function MarkdownPreview({ text, name, className, emptyHint }) {
+export default function MarkdownPreview({
+  text,
+  name,
+  className,
+  emptyHint,
+  resolveHref = null,
+}) {
   // Warm the diagram engine with the document, so the first diagram does not
   // pay for the download when it scrolls into view.
   useEffect(() => {
     loadMermaid().catch(() => {});
   }, []);
+
+  const components = useMemo(() => {
+    if (!resolveHref) return markdownComponents;
+    return {
+      ...markdownComponents,
+      a: (props) => {
+        const resolved = typeof props.href === "string"
+          ? (resolveHref(props.href) || props.href)
+          : props.href;
+        return markdownComponents.a({ ...props, href: resolved });
+      },
+      img: (props) => {
+        const resolved = typeof props.src === "string"
+          ? (resolveHref(props.src) || props.src)
+          : props.src;
+        return markdownComponents.img({ ...props, src: resolved });
+      },
+    };
+  }, [resolveHref]);
 
   return (
     <div
@@ -131,7 +157,7 @@ export default function MarkdownPreview({ text, name, className, emptyHint }) {
         <ReactMarkdown
           remarkPlugins={[remarkGfm, remarkLineBreaks]}
           rehypePlugins={[rehypeSanitize]}
-          components={markdownComponents}
+          components={components}
         >
           {text}
         </ReactMarkdown>
@@ -147,4 +173,5 @@ MarkdownPreview.propTypes = {
   name: PropTypes.string.isRequired,
   className: PropTypes.string,
   emptyHint: PropTypes.string,
+  resolveHref: PropTypes.func,
 };

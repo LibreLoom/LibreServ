@@ -161,6 +161,10 @@ export function memberPathFloor(rows, driveId, path) {
  * @param isPresent  (driveId) => the drive is mounted and usable
  * @param driveLabel (driveId) => display label for a drive
  */
+function rootLabel(row, path, driveLabel) {
+  return row.name || (path ? path.split("/").pop() : "") || driveLabel || "Shared folder";
+}
+
 export function memberWritableRoots(rows, isPresent, driveLabel) {
   const roots = [];
   const seen = new Set();
@@ -174,11 +178,57 @@ export function memberWritableRoots(rows, isPresent, driveLabel) {
     const key = `${driveId}:${path}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const label = row.name
-      || (path ? path.split("/").pop() : "")
-      || driveLabel(driveId)
-      || "Shared folder";
-    roots.push({ driveId, path, label });
+    roots.push({ driveId, path, label: rootLabel(row, path, driveLabel(driveId)) });
+  }
+  return roots;
+}
+
+/**
+ * A member's readable roots — every grant with view access on a present
+ * drive. Unlike destinations, this keeps read-only folders and single-file
+ * shares. A folder inside another readable folder is reached by browsing the
+ * parent, so it is not repeated in the location list.
+ *
+ * @param rows   member access rows (`/me/access`)
+ * @param isPresent  (driveId) => the drive is mounted and usable
+ * @param driveLabel (driveId) => display label for a drive
+ */
+export function memberReadableRoots(rows, isPresent, driveLabel) {
+  const folders = [];
+  const files = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (row.kind === KIND_ALBUM) continue;
+    const driveId = driveIdOf(row);
+    if (!driveId || !isPresent(driveId)) continue;
+    if ((capsBits(row.caps) & CAP.VIEW) === 0) continue;
+    const path = pathKey(row.path);
+    const root = {
+      driveId,
+      path,
+      label: rootLabel(row, path, driveLabel(driveId)),
+    };
+    (row.is_file ? files : folders).push(root);
+  }
+  folders.sort((a, b) => a.path.split("/").length - b.path.split("/").length);
+  const roots = [];
+  const seen = new Set();
+  for (const root of folders) {
+    const key = `${root.driveId}:${root.path}`;
+    if (seen.has(key)) continue;
+    if (roots.some((r) => r.driveId === root.driveId && pathContains(r.path, root.path))) {
+      continue;
+    }
+    seen.add(key);
+    roots.push(root);
+  }
+  for (const root of files) {
+    const key = `${root.driveId}:${root.path}`;
+    if (seen.has(key)) continue;
+    if (roots.some((r) => r.driveId === root.driveId && pathContains(r.path, root.path))) {
+      continue;
+    }
+    seen.add(key);
+    roots.push(root);
   }
   return roots;
 }

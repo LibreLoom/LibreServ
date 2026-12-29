@@ -665,6 +665,7 @@ function createRowSlots() {
  *   dense?: boolean,
  *   surface?: "primary" | "secondary",
  *   isPickBlocked?: (path: string) => boolean,
+ *   pickBlockedReason?: (ctx: { entry: FileEntry, path: string }) => string | null,
  * }} props
  */
 export default function FileBrowser({
@@ -714,6 +715,7 @@ export default function FileBrowser({
   emptyTitle = "There's nothing here.",
   surface = "secondary",
   isPickBlocked = undefined,
+  pickBlockedReason = null,
   className = "",
   listClassName = "",
   dense = false,
@@ -1675,6 +1677,9 @@ export default function FileBrowser({
         pickerMode={pickerMode}
         pickSelected={isPicker && selectedPath === rowPath}
         pickBlocked={isPicker && Boolean(isPickBlocked?.(rowPath))}
+        pickBlockedReason={isPicker && pickBlockedReason
+          ? pickBlockedReason({ entry, path: rowPath })
+          : null}
         multiSelect={multiSelect}
         linkNavigation={linkNavigation}
         fileOpensViewer={fileOpensViewer}
@@ -2915,4 +2920,5 @@ FileBrowser.propTypes = {
   dense: PropTypes.bool,
   surface: PropTypes.oneOf(["primary", "secondary"]),
   isPickBlocked: PropTypes.func,
+  pickBlockedReason: PropTypes.func,
 };

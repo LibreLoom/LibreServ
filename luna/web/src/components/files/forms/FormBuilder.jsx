@@ -4,7 +4,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, MotionConfig, motion as Motion } from "motion/react";
 import {
   Camera,
-  Check,
   ChevronDown,
   ChevronUp,
   GripVertical,
@@ -15,7 +14,6 @@ import {
   Star,
   Trash2,
   Upload,
-  X,
 } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
@@ -24,12 +22,10 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import CardButton from "@libreloom/ui/components/ui/CardButton.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
-import ModalErrorNotice from "@libreloom/ui/components/common/ModalErrorNotice.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
-import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import Toggle from "@libreloom/ui/components/common/Toggle.jsx";
-import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
+import { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import ShareSheet from "../../share/ShareSheet.jsx";
@@ -45,7 +41,7 @@ import SectionCard from "./SectionCard.jsx";
 import VariablesEditor from "./VariablesEditor.jsx";
 import SlidePages from "../../common/SlidePages.jsx";
 import FormInput from "../../common/forms/FormInput.jsx";
-import FileBrowser from "../FileBrowser.jsx";
+import FilePickerModal from "../FilePickerModal.jsx";
 import FileOptions from "./options/FileOptions.jsx";
 import GeneralOptions from "./options/GeneralOptions.jsx";
 import MatrixOptions from "./options/MatrixOptions.jsx";
@@ -57,7 +53,6 @@ import {
   defaultConfig,
   hasEditableOptions,
   isGeneratedType,
-  isImageFileName,
   isInputType,
   isSectionType,
   QUESTION_TYPES,
@@ -66,6 +61,7 @@ import {
   DEFAULT_THANK_YOU,
 } from "./questionTypes.js";
 import { apiErrorMessage } from "../../../lib/api.js";
+import { PICTURE_ACCEPT } from "../../../lib/fileAccept.js";
 import { NEVER_PREFILL } from "../../../lib/formPrefill.js";
 import lazyWithPreload from "../../../lib/lazyWithPreload.js";
 import { CAP } from "../../../lib/access.js";
@@ -1416,17 +1412,25 @@ function BuilderSession({
       )}
 
       {pickingImageFor && (
-        <PicturePicker
+        <FilePickerModal
           driveId={driveId}
-          formPath={path}
-          startFolder={parentPath(path) ?? ""}
-          onClose={() => setPickingImageFor(null)}
-          onPicked={(pictureName) => {
+          initialPath={parentPath(path) ?? ""}
+          title="Choose a picture"
+          accept={PICTURE_ACCEPT}
+          blockedLabel="Not a picture"
+          invalidMessage="Pick a JPG, PNG, GIF, or WebP picture."
+          note="Luna keeps a copy next to the form so people answering can see it."
+          confirmLabel="Add picture"
+          onPick={async (picked) => {
+            const pictureName = picked.source === "luna"
+              ? await source.copyFormPicture(driveId, path, picked.path)
+              : await source.uploadFormPicture(driveId, path, picked.file);
+            if (!pictureName) throw new Error("Luna didn't keep that picture. Try again.");
             const id = pickingImageFor;
-            setPickingImageFor(null);
             if (id) updateQuestion(id, { image: pictureName, imageAlt: "" });
             addToast({ type: "success", message: "Picture added" });
           }}
+          onClose={() => setPickingImageFor(null)}
         />
       )}
 
@@ -2689,130 +2693,6 @@ OptionRow.propTypes = {
   pickedCounts: PropTypes.instanceOf(Map).isRequired,
   onChange: PropTypes.func.isRequired,
   onRemove: PropTypes.func.isRequired,
-};
-
-/**
- * Pick a picture already on Luna, or upload one from this device. Either
- * way Luna copies it next to the form, so the answer link can show it
- * without opening anything else on the drive.
- */
-function PicturePicker({ driveId, formPath, startFolder, onPicked, onClose }) {
-  const source = useFileSource();
-  const [folder, setFolder] = useState(startFolder);
-  const [picked, setPicked] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState("");
-  const uploadRef = useRef(/** @type {HTMLInputElement | null} */ (null));
-
-  async function run(task) {
-    setSaving(true);
-    setSaveError("");
-    try {
-      const pictureName = await task();
-      if (!pictureName) throw new Error("Luna didn't keep that picture. Try again.");
-      onPicked(pictureName);
-    } catch (err) {
-      setSaveError(apiErrorMessage(err, "Luna couldn't add that picture. Try another one."));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  function usePicked() {
-    if (!isImageFileName(picked.split("/").pop() ?? "")) {
-      setSaveError("Pick a JPG, PNG, GIF, or WebP picture.");
-      return;
-    }
-    run(() => source.copyFormPicture(driveId, formPath, picked));
-  }
-
-  return (
-    <ModalCard
-      open
-      title="Choose a picture"
-      onClose={onClose}
-      overlayClassName={NESTED_OVERLAY_CLASS}
-    >
-      <div className="space-y-3">
-        <p className="text-sm text-primary">
-          Choose a picture already on Luna, or upload a JPG, PNG, GIF, or WebP (up to 20 MB).
-          Luna keeps a copy next to the form so people answering can see it.
-        </p>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="outline"
-            surface="primary"
-            size="sm"
-            disabled={saving}
-            onClick={() => uploadRef.current?.click()}
-          >
-            <Upload size={ICON_SIZE.sm} aria-hidden="true" />
-            Upload from this device
-          </Button>
-          <input
-            ref={uploadRef}
-            type="file"
-            accept="image/jpeg,image/png,image/gif,image/webp,.jpg,.jpeg,.png,.gif,.webp"
-            className="sr-only"
-            tabIndex={-1}
-            aria-hidden="true"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              e.target.value = "";
-              if (file) run(() => source.uploadFormPicture(driveId, formPath, file));
-            }}
-          />
-        </div>
-        <ModalErrorNotice error={saveError} />
-        {saving ? (
-          <div className="flex items-center gap-2" role="status">
-            <Spinner size="sm" decorative />
-            <span className="text-sm text-primary">Adding the picture</span>
-          </div>
-        ) : (
-          <FileBrowser
-            driveId={driveId}
-            path={folder}
-            onPathChange={(nextPath) => {
-              setFolder(nextPath);
-              setPicked("");
-            }}
-            pickerMode="file"
-            selectedPath={picked || null}
-            onSelect={(ctx) => setPicked(ctx.fullPath)}
-            multiSelect={false}
-            enableDownload={false}
-            enableUploadDrop={false}
-            dense
-            surface="primary"
-          />
-        )}
-        <div className="flex flex-wrap gap-3">
-          <Button
-            variant="primary"
-            surface="secondary"
-            disabled={!picked || saving}
-            onClick={usePicked}
-          >
-            <Check size={ICON_SIZE.sm} aria-hidden="true" />
-            Use this picture
-          </Button>
-          <Button variant="outline" surface="secondary" disabled={saving} onClick={onClose}>
-            <X size={ICON_SIZE.sm} aria-hidden="true" />
-            Cancel
-          </Button>
-        </div>
-      </div>
-    </ModalCard>
-  );
-}
-
-PicturePicker.propTypes = {
-  driveId: PropTypes.string.isRequired,
-  formPath: PropTypes.string.isRequired,
-  startFolder: PropTypes.string.isRequired,
-  onPicked: PropTypes.func.isRequired,
-  onClose: PropTypes.func.isRequired,
 };
 
 /** A short storage figure for the form's quota line. */
