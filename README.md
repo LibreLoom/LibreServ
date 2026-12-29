@@ -6,13 +6,13 @@ Two products plus shared glue live here:
 
 | Path | What it is | Stack |
 |------|------------|-------|
-| `sol/` | **Sol** — the home server (development currently stalled) | Go 1.27 (chi/v5) API, React 19 + Vite 7 + Tailwind 4, SQLite, Podman |
+| `sol/` | **Sol** — the home server (slower development, focus on Luna) | Go 1.27 (chi/v5) API, React 19 + Vite 7 + Tailwind 4, SQLite, Podman |
 | `sol/connect/` | **Sol Connect** — cloud companion (independent Go module) | Go 1.27, chi/v5, SQLite, Stripe |
 | `luna/` | **Luna** — the file box | Rust `lunad` + `luna-core`, React/Vite web, GTK 4 desktop, native Android app, Alpine OS image |
 | `luna/connect/` | **Luna Connect** — cloud companion (independent Go module) | Go 1.27, SQLite, Stripe |
-| `shared/ui/` | `@libreloom/ui` — shared design-system components | React 19, consumed as a `file:` dependency by both web apps |
+| `shared/ui/` | `@libreloom/ui` — shared design-system components and helpers | React 19, consumed as a `file:` dependency by Sol web, Luna web, and Luna Connect web |
 | `infra/` | CI runner, release pipeline, repo automation bots | Go + shell |
-| `keys/` | Release signing keys — Sol's minisign key, Luna's post-quantum feed key, and the Luna Desktop Flatpak repo key (do not move) | — |
+| `keys/` | Release signing keys — Sol's minisign key, Luna's post-quantum feed key, the Luna Desktop Flatpak repo key, and the Android signing cert fingerprint (do not move) | — |
 
 ```
 LibreServ/
@@ -35,7 +35,7 @@ area you are touching before you touch it.
 - **Go 1.27+** — Sol, Connect
 - **Node 26+ and npm** — both web UIs
 - **Rust (edition 2024) and Cargo** — Luna
-- **Podman + `podman-compose`** — app runtime for Sol, and all `./ci` runs
+- **Podman + `podman-compose`** — app runtime for Sol and containerized `./ci` runs
 - Optional: `adb` for the Android app, GTK 4/libadwaita dev packages for the desktop app
 
 ## Run the stack
@@ -55,9 +55,11 @@ npm run dev                                                 # proxies /api and /
 ```
 
 First run: open <http://localhost:3000> and complete the setup wizard to create
-the admin user. Empty `jwt_secret`/`csrf_secret` values are generated and
-written back to the config file; if the config is read-only, set
-`SOL_AUTH_JWT_SECRET` / `SOL_AUTH_CSRF_SECRET` instead.
+the admin user. Empty `jwt_secret`, `csrf_secret`, `cloud_encryption_key`, and
+`mfa.totp_encryption_key` values are generated and written back to the config
+file. If the config is read-only, set `SOL_AUTH_JWT_SECRET`,
+`SOL_AUTH_CSRF_SECRET`, `SOL_AUTH_CLOUD_ENCRYPTION_KEY`, and
+`SOL_AUTH_MFA_TOTP_ENCRYPTION_KEY` instead.
 
 To reset dev data: `rm -rf sol/server/backend/dev/{data,apps,logs}`.
 
@@ -116,7 +118,8 @@ excuses.
 ```bash
 ./ci check -r               # fast static checks for your diff (seconds)
 ./ci                        # interactive TUI; picks tests for your changes
-./ci run -p sol             # Sol release gate: backend + frontend, no Luna
+./ci run -p sol             # Sol release gate: backend, frontend, security, podman-build; no Luna or Connect
+./ci run -p luna-fast       # Luna edit loop: Rust and web unit tests
 ./ci run -p luna            # Luna only (Rust, web, desktop, mobile)
 ./ci run -p full            # everything
 ```
@@ -152,6 +155,9 @@ another. Connect servers deploy from the signed feeds, not tags — the old
 release tool is documented in
 [`infra/ci-source/cmd/release/README.md`](infra/ci-source/cmd/release/README.md); the feed format is in
 [`infra/ci-source/internal/feed/README.md`](infra/ci-source/internal/feed/README.md). Run `./release help` for the commands.
+
+`./release` requires a release audit of the current commit on a clean tree first
+(see [`.agents/skills/release-audit/SKILL.md`](.agents/skills/release-audit/SKILL.md)).
 
 Git tags do not sync across forges via the mirror — push release tags to the
 forge the consumer actually fetches.
