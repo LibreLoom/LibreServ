@@ -23,7 +23,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Mailbak phone list to reading pane (`MailView.jsx`) | Open a message, Back | `m-page-enter` fade, not a page slide |
 | Form responder stages (`FormResponder.jsx`) | Picking / form / done | Motion `AnimatePresence` + `StageMotion` |
 | Setup steps (`SetupPage.jsx`) | Each wizard step | `m-axis-x`, first step still |
-| Login / recovery substeps | Sign in / register / recover | `m-axis-x` or `m-clamp-fade` |
+| Login / recovery substeps | Sign in / register / recover | `m-axis-x` or `m-expand` with the card's measured height glide |
 
 ## Shell and overlays
 

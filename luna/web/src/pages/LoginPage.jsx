@@ -6,6 +6,8 @@ import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { login as loginQuips } from "../lib/greetings.jsx";
 import { perfCancel, perfStart } from "../lib/perf.js";
 import { prefetchDashboard } from "../lib/dashboardData.js";
+import { M3_TIME } from "@libreloom/ui/motion/index.js";
+import { usePresence } from "@libreloom/ui/motion/usePresence.js";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import StepTransition from "@libreloom/ui/components/common/StepTransition.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -25,6 +27,42 @@ function getLoginQuip() {
   return loginQuips[hoursSinceEpoch % loginQuips.length];
 }
 
+function renderLoginError(status) {
+  if (status === 401) {
+    return (
+      <p>
+        That username or password is wrong. Try again.
+      </p>
+    );
+  } else if (status === 429) {
+    return (
+      <p>
+        Too many sign-in tries. Wait a few minutes, then try again.
+      </p>
+    );
+  } else if (status === 502 || status === 503 || status === 504) {
+    return (
+      <p>
+        Luna is not answering. If Luna just turned on or updated, wait a
+        minute and try again.
+      </p>
+    );
+  } else if (status === "NetworkError") {
+    return (
+      <p>
+        This device cannot reach Luna. Check its connection, or wait a
+        minute if Luna just turned on.
+      </p>
+    );
+  }
+  return (
+    <p>
+      Luna could not sign you in. Try again, and if it keeps failing, turn
+      Luna off and on again.
+    </p>
+  );
+}
+
 export default function LoginPage() {
   usePageTitle("Sign in");
   const { addToast } = useToast();
@@ -35,7 +73,14 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [errorStatus, setErrorStatus] = useState(null);
+  const [shownErrorStatus, setShownErrorStatus] = useState(null);
   const [fieldErrors, setFieldErrors] = useState(/** @type {{ username?: string, password?: string }} */ ({}));
+
+  const errorOpen = errorStatus !== null;
+  const { present: errorPresent, state: errorState } = usePresence(errorOpen, { exit: M3_TIME.resize });
+  if (errorStatus !== null && errorStatus !== shownErrorStatus) {
+    setShownErrorStatus(errorStatus);
+  }
 
   const { login, hasAdmin, loading: authLoading, sessionEnded } = useAuth();
   const loginQuip = useMemo(() => getLoginQuip(), []);
@@ -65,42 +110,6 @@ export default function LoginPage() {
   // never moves to /login. Signing in then just swaps your page back in; only
   // the real /login route needs to navigate anywhere.
   const inPlace = location.pathname !== "/login";
-
-  function calculateErrorHTML() {
-    if (errorStatus === 401) {
-      return (
-        <p>
-          That username or password is wrong. Try again.
-        </p>
-      );
-    } else if (errorStatus === 429) {
-      return (
-        <p>
-          Too many sign-in tries. Wait a few minutes, then try again.
-        </p>
-      );
-    } else if (errorStatus === 502 || errorStatus === 503 || errorStatus === 504) {
-      return (
-        <p>
-          Luna is not answering. If Luna just turned on or updated, wait a
-          minute and try again.
-        </p>
-      );
-    } else if (errorStatus === "NetworkError") {
-      return (
-        <p>
-          This device cannot reach Luna. Check its connection, or wait a
-          minute if Luna just turned on.
-        </p>
-      );
-    }
-    return (
-      <p>
-        Luna could not sign you in. Try again, and if it keeps failing, turn
-        Luna off and on again.
-      </p>
-    );
-  }
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -143,7 +152,7 @@ export default function LoginPage() {
     >
       <a href="#main-content" className="skip-link">Skip to main content</a>
       <div className="w-full max-w-lg rounded-large-element">
-        <Card surface="secondary" padding={false}>
+        <Card surface="secondary" padding={false} noHeightAnim={false}>
           <div className="p-8">
             <span className="text-primary font-mono text-2xl block text-center">
               Luna
@@ -201,18 +210,21 @@ export default function LoginPage() {
                   <LogIn size={ICON_SIZE.sm} aria-hidden="true" />
                   Sign in
                 </Button>
-                <div
-                  className={
-                    "text-secondary overflow-hidden m-clamp-fade " +
-                    (errorStatus ? "mt-4 max-h-96 opacity-100" : "max-h-0 opacity-0")
-                  }
-                  data-open={errorStatus ? "true" : "false"}
-                  role="alert"
-                  aria-live="assertive"
-                  id="login-error"
-                >
-                  {errorStatus && calculateErrorHTML()}
-                </div>
+                {errorPresent && (
+                  <div
+                    className="m-expand text-secondary"
+                    data-open={errorState === "open" ? "true" : "false"}
+                    aria-hidden={!errorOpen || undefined}
+                    inert={!errorOpen || undefined}
+                    role="alert"
+                    aria-live="assertive"
+                    id="login-error"
+                  >
+                    <div className="pt-4">
+                      {renderLoginError(errorStatus ?? shownErrorStatus)}
+                    </div>
+                  </div>
+                )}
                 <p className="mt-5 text-center text-sm">
                   Forgot your password? <Link className="underline decoration-accent underline-offset-4" to="/recover">Create a USB recovery file</Link> to use at startup.
                 </p>

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { act, render, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AuthProvider, useAuth } from "../context/AuthContext";
@@ -90,6 +90,75 @@ describe("LoginPage", () => {
     const recoveryLink = screen.getByRole("link", { name: "Create a USB recovery file" });
     expect(recoveryLink).toBeVisible();
     expect(findContrastProblems(screen.getByRole("main"))).toEqual([]);
+  });
+
+  it("glides the sign-in card height when field errors change its size", async () => {
+    stubFetch();
+    let innerHeight = 520;
+    /** @type {{ target: Element, cb: ResizeObserverCallback }[]} */
+    const callbacks = [];
+    vi.stubGlobal("ResizeObserver", class {
+      /** @param {ResizeObserverCallback} cb */
+      constructor(cb) {
+        this.cb = cb;
+      }
+      observe(target) {
+        if (target?.getAttribute?.("data-slot") === "card") {
+          Object.defineProperty(target, "offsetHeight", {
+            configurable: true,
+            get: () => innerHeight,
+          });
+          callbacks.push({ target, cb: this.cb });
+        }
+        this.cb([], /** @type {any} */ ({}));
+      }
+      disconnect() {}
+      unobserve() {}
+    });
+    /** @type {{ frames: Keyframe[] }[]} */
+    const played = [];
+    HTMLElement.prototype.animate = /** @type {any} */ (function animate(frames) {
+      const anim = {
+        frames,
+        currentTime: 0,
+        onfinish: null,
+        oncancel: null,
+        cancel: vi.fn(),
+        pause: vi.fn(),
+        play: vi.fn(),
+      };
+      played.push(anim);
+      return anim;
+    });
+
+    try {
+      renderLogin();
+      const clip = document.querySelector('[data-slot="login-page"] [data-slot="card-clip"]');
+      const card = document.querySelector('[data-slot="login-page"] [data-slot="card"][data-surface="secondary"]');
+      expect(clip).toBeTruthy();
+      expect(card).toBeTruthy();
+
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(r));
+      });
+      const heightGlides = () => played.filter((anim) => "height" in (anim.frames[0] || {}));
+      expect(heightGlides()).toHaveLength(0);
+      expect(/** @type {HTMLElement} */ (clip).style.height).toBe("520px");
+
+      innerHeight = 620;
+      fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+      expect(screen.getByText("Enter your username.")).toBeInTheDocument();
+      act(() => {
+        callbacks
+          .filter(({ target }) => target === card)
+          .forEach(({ cb }) => cb([], /** @type {any} */ ({})));
+      });
+      expect(heightGlides()).toHaveLength(1);
+      expect(heightGlides()[0].frames[0]).toMatchObject({ height: "520px" });
+      expect(heightGlides()[0].frames.at(-1)).toMatchObject({ height: "620px" });
+    } finally {
+      delete (/** @type {any} */ (HTMLElement.prototype)).animate;
+    }
   });
 
   it("logs in and returns to the page the user wanted", async () => {
