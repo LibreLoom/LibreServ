@@ -1533,7 +1533,6 @@ fn plain_job_error(err: &JobError) -> String {
         JobError::Files(FilesError::UnknownDrive) => {
             "Luna can't find one of these drives. Make sure it is plugged in, or unplug it and plug it back in.".into()
         }
-        JobError::Files(FilesError::Locked) => files::DRIVE_LOCKED_MSG.into(),
         JobError::Files(FilesError::Erasing) => {
             "Luna is erasing one of these drives right now. Try again when it finishes.".into()
         }

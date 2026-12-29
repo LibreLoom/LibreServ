@@ -29,9 +29,27 @@ it("asks an encrypted drive for its password, and never adds it as it is", () =>
   show({ encrypted: true, readable: false, writable: false, entries: [] });
   expect(screen.getByText(/protected with a password/)).toBeInTheDocument();
   expect(screen.getByLabelText("Drive password")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Unlock and add" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Unlock" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Add this drive" })).toBeNull();
   expect(screen.queryByText(/in this version yet/)).toBeNull();
+});
+
+it("unlocks the physical device from the Add-drive window, letting go of the look first", async () => {
+  const order = [];
+  const onClose = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async (url) => {
+    if (String(url).includes("/release")) {
+      order.push("release");
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    order.push("unlock");
+    return new Response(JSON.stringify({ ok: true, drive_id: "d7", label: "USB drive", added: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }));
+  render(wrap(<InspectModal open drive={drive} result={{ encrypted: true, readable: false, writable: false, entries: [] }} error={null} adoptError={null} adopting={false} onClose={onClose} onAdopt={() => {}} onBeforeUnlock={async () => { order.push("before"); }} />));
+  fireEvent.change(screen.getByLabelText("Drive password"), { target: { value: "secret" } });
+  fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+  await waitFor(() => expect(order).toEqual(["before", "unlock"]));
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
 });
 
 it("lets a forgotten password lead to erasing the drive and starting over", async () => {

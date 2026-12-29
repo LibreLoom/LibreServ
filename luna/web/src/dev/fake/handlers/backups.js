@@ -9,7 +9,7 @@ import { del, fail, get, post } from "../engine.js";
 import { CAP_EDIT, CAP_VIEW, hasCap, isAdmin, ownerState, pathContains, privateBoundary, privateUnder } from "../policy.js";
 import { backup as makeBackup, cloudBackup as makeCloudBackup } from "../world.js";
 import { base, clean, descendants, driveRow, driveUsable, fsOf, fsOpts, join, nowS, parentOf } from "../fsmodel.js";
-import { DRIVE_LOCKED, bytesFor } from "./files.js";
+import { bytesFor } from "./files.js";
 import { raw } from "../router.js";
 import { backupWaitingReason } from "../../../lib/backupRows.js";
 
@@ -52,10 +52,9 @@ function canDelete(world, row, user) {
   return isAdmin(user) || (row.created_by === user.id && visibleTo(world, row, user));
 }
 
-/** A backup whose source or backup drive is locked waits for the password (api/backups.rs). */
-function pausedBy(world, row) {
-  const locked = [row.source_drive, row.target_drive].filter((id) => driveRow(world, id)?.locked).map((id) => label(world, id));
-  return { paused: locked.length ? "locked" : null, locked_drive_names: locked };
+/** A disconnected source or backup drive waits like any unplugged drive; nothing pauses for a password. */
+function pausedBy() {
+  return { paused: null, locked_drive_names: [] };
 }
 
 function backupJson(world, row, user, includeResume = false) {
@@ -63,13 +62,10 @@ function backupJson(world, row, user, includeResume = false) {
   const srcLabel = label(world, row.source_drive);
   const parent = coveringBackup(world, row);
   const { private_owner: owner, access: _access, created_at: _c, failing_since: _f, hard: _hard, moving: _moving, source_missing: sourceMissing, ...rest } = row;
-  const locks = pausedBy(world, row);
-  const lockedError = locks.paused && (row.kind === "cloud"
-    ? DRIVE_LOCKED
-    : `Waiting: ${locks.locked_drive_names.at(-1)} is locked. Unlock it to continue the backups.`);
+  const locks = pausedBy();
   const active = (row.status ?? "active") === "active";
-  const uploading = active && !lockedError && row.kind === "cloud" && row.state === "in_progress";
-  const error = lockedError || row.last_error;
+  const uploading = active && row.kind === "cloud" && row.state === "in_progress";
+  const error = row.last_error;
   const waiting = active && !uploading
     ? backupWaitingReason({ kind: row.kind, last_error: error })
     : null;
@@ -130,10 +126,10 @@ get("/api/v1/backups/covered", ({ world, user, query }) => {
   return out;
 });
 
-/** drive_backup::not_ready: a locked drive asks for its password, any other says to connect it. */
-const notReady = (world, id) => (driveRow(world, id)?.locked ? `Unlock ${label(world, id)} first, then try again.` : `Connect ${label(world, id)} first, then try again.`);
+/** drive_backup::not_ready: a disconnected drive asks to be connected. */
+const notReady = (world, id) => `Connect ${label(world, id)} first, then try again.`;
 /** drive_backup::waiting_for. */
-const waitingFor = (world, id) => (driveRow(world, id)?.locked ? `Waiting: ${label(world, id)} is locked. Unlock it to continue the backups.` : `Waiting: ${label(world, id)} isn't connected.`);
+const waitingFor = (world, id) => `Waiting: ${label(world, id)} isn't connected.`;
 /** drive_backup::refuse_plaintext_backup: an encrypted drive's files never land in the clear on a plain one. */
 function plaintextRefusal(world, src, target) {
   if (!driveRow(world, src)?.encrypted || driveRow(world, target)?.encrypted) return null;
@@ -195,8 +191,8 @@ post("/api/v1/backups/:id/run", ({ world, user, params }) => {
   }
   const plaintext = plaintextRefusal(world, row.source_drive, row.target_drive);
   if (plaintext) return { done: false, problem: plaintext };
-  const lockedId = [row.target_drive, row.source_drive].find((id) => driveRow(world, id)?.locked);
-  if (lockedId) return { done: false, problem: waitingFor(world, lockedId) };
+  const offlineId = [row.target_drive, row.source_drive].find((id) => !driveUsable(world, id));
+  if (offlineId) return { done: false, problem: waitingFor(world, offlineId) };
   const problem = fsOpts(world).backupProblem;
   if (problem) return { done: false, problem };
   Object.assign(row, { last_ok_at: nowS(), state: "ok", first_done: true, last_error: "", hard: false });
@@ -248,9 +244,7 @@ post("/api/v1/cloud/backups", ({ world, user, body }) => {
   }
   const parent = coveringBackup(world, { id: "probe", kind: "cloud", source_drive: src, source_path: norm, target_drive: "", private_owner: owner });
   if (parent) throw refusal(`Included in the backup of "${folderName(parent.source_path, label(world, src))}".`);
-  // A locked drive is not broken: ask for its password instead of a generic "can't reach".
-  // (backup/cloud/ops.rs::create currently collapses Locked into that message.)
-  if (driveRow(world, src)?.locked) throw fail(423, DRIVE_LOCKED, "drive_locked");
+  // An unplugged source drive can be set up now; its run reports the missing source.
   const row = makeCloudBackup({
     source_drive: src, source_drive_name: label(world, src), source_path: norm, source_name: folderName(norm, label(world, src)),
     state: "ok", status: "active", last_ok_at: 0, first_done: false, created_by: user.id, created_at: nowS(), private_owner: owner,
@@ -273,7 +267,7 @@ post("/api/v1/cloud/backups/:id/run", ({ world, user, params }) => {
   if (b.status === "source_gone") {
     return { done: false, problem: b.stop_reason || "Original is gone." };
   }
-  if (driveRow(world, b.source_drive)?.locked) return { done: false, problem: DRIVE_LOCKED };
+  if (!driveUsable(world, b.source_drive)) return { done: false, problem: waitingFor(world, b.source_drive) };
   Object.assign(b, { last_ok_at: nowS(), state: "ok", last_error: "", first_done: true });
   return { done: true };
 });
@@ -303,9 +297,8 @@ function cleanRel(rawPath) {
   return parts.join("/");
 }
 
-/** backup_folder::store_home: a locked drive asks for its password, not a reconnect. */
+/** backup_folder::store_home: an unplugged or closed drive asks to be connected. */
 function storeHome(world, driveId) {
-  if (driveRow(world, driveId)?.locked) throw fail(423, "Unlock that drive to see its backups.");
   if (!driveUsable(world, driveId)) throw fail(409, "Connect that drive to see its backups.");
 }
 
@@ -560,7 +553,7 @@ get("/api/v1/private-backups/summary", ({ world, user }) => {
           if ((r.status || "active") !== "active") return true;
           const checkProblem = r.kind === "cloud" && r.check_problem;
           const health = r.state === "in_progress"
-            ? (driveRow(world, r.source_drive)?.locked ? healthOf(r, now) : "ok")
+            ? (!driveUsable(world, r.source_drive) ? healthOf(r, now) : "ok")
             : r.state ?? healthOf(r, now);
           return !coveringBackup(world, r) && (health !== "ok" || checkProblem);
         }),

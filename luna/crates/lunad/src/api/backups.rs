@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::AppState;
-use crate::api::response::{json_error, json_error_code};
+use crate::api::response::json_error;
 use crate::auth::CurrentUser;
 use crate::backup::drive_backup::{self, Refused};
 use crate::db::{self, ProtectionRow};
@@ -175,17 +175,7 @@ async fn create(
         &body.source_path,
         &body.target_drive_id,
     )
-    .map_err(|Refused(msg)| {
-        let status = if refusal_code(&msg) == Some("drive_locked") {
-            StatusCode::LOCKED
-        } else {
-            refusal_status(&msg)
-        };
-        match refusal_code(&msg) {
-            Some(code) => json_error_code(status, code, msg),
-            None => json_error(status, msg),
-        }
-    })?;
+    .map_err(|Refused(msg)| json_error(refusal_status(&msg), msg))?;
     drop(conn);
 
     // The first copy runs in the background; the row's state tells the rest.
@@ -385,28 +375,10 @@ fn backup_json(
     let target_label = drive_label(conn, &row.target_drive);
     let covered_by = drive_backup::covered_by(conn, row)
         .map(|(parent, _)| json!({ "path": parent.source_path, "name": folder_name(&parent.source_path, &source_label) }));
-    // A backup whose source or backup drive is locked is paused until it is
-    // unlocked; the dashboard's "drives are locked, so backups are paused"
-    // notice counts these.
-    let locked_drives: Vec<_> = [&row.source_drive, &row.target_drive]
-        .into_iter()
-        .filter(|id| {
-            db::get_drive(conn, id)
-                .ok()
-                .flatten()
-                .is_some_and(|d| d.locked)
-                || crate::drives::crypt::vault::drive_is_locking(id)
-        })
-        .collect();
-    // When both are locked, a run encounters the target first.
-    let locked_error = locked_drives
-        .last()
-        .map(|id| drive_backup::waiting_for(conn, id));
-    let (waiting_reason, waiting_since) =
-        crate::backup::status::waiting(row, locked_error.as_deref());
+    let (waiting_reason, waiting_since) = crate::backup::status::waiting(row, None);
     json!({
-        "paused": if locked_drives.is_empty() { Value::Null } else { json!("locked") },
-        "locked_drive_names": locked_drives.iter().map(|id| drive_label(conn, id)).collect::<Vec<_>>(),
+        "paused": Value::Null,
+        "locked_drive_names": json!([]),
         "waiting_reason": waiting_reason,
         "waiting_since": waiting_since,
         "covered_by": covered_by,
@@ -436,22 +408,6 @@ fn backup_json(
         "running": drive_backup::is_running(db, &row.id),
         "notes": row.notes.lines().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>(),
     })
-}
-
-/// Machine-readable code for a backup refusal that names a concrete drive state.
-/// The browser uses `drive_locked` to keep locked drives a native state instead of
-/// showing a generic failed request.
-fn refusal_code(msg: &str) -> Option<&'static str> {
-    if (msg.starts_with("Unlock ") && msg.ends_with("first, then try again."))
-        || msg.contains(" is being locked.")
-        || msg.contains(" is locking ")
-    {
-        return Some("drive_locked");
-    }
-    if msg.contains("Back up an encrypted drive only to an encrypted drive") {
-        return Some("encrypted_drive_required");
-    }
-    None
 }
 
 /// A refusal about who may do something is 403; anything else is 400.
@@ -1154,28 +1110,6 @@ mod tests {
         .await;
         assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
         assert!(json["error"].as_str().unwrap().starts_with("You need"));
-    }
-
-    #[test]
-    fn refusal_code_names_locked_and_encrypted_pairing_refusals() {
-        assert_eq!(
-            super::refusal_code("Unlock Backup first, then try again."),
-            Some("drive_locked")
-        );
-        assert_eq!(
-            super::refusal_code("Luna is locking Backup right now. Try again when it finishes."),
-            Some("drive_locked")
-        );
-        assert_eq!(
-            super::refusal_code(
-                "Vault is encrypted, but Backup isn't. Back up an encrypted drive only to an encrypted drive, so nobody can read the copies without a password."
-            ),
-            Some("encrypted_drive_required")
-        );
-        assert_eq!(
-            super::refusal_code("Only folders and whole drives can be backed up."),
-            None
-        );
     }
 
     #[test]

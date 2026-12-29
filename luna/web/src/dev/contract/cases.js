@@ -15,18 +15,26 @@ import { PASSWORD } from "../fake/handlers/crypt.js";
 
 const q = encodeURIComponent;
 
-/** A drive that is plugged in and readable. */
-const driveId = (w) => (w.drives || []).find((d) => d?.id && w.summaries?.[d.id]?.mounted !== false)?.id ?? null;
+/** A drive that is plugged in and readable (a closed encrypted row is disconnected and never matches). */
+const driveId = (w) => (w.drives || []).find((d) => d?.id && d.mounted !== false && d.state !== "missing" && d.state !== "ejected" && w.summaries?.[d.id]?.mounted !== false)?.id ?? null;
 const backupOnDrive = (w) => (w.backups || []).find((b) => b?.id && b.target_drive && (!b.private_owner || b.private_owner === (w.sessionUserId || "u1"))) ?? null;
 const shareLinks = (w) => (w.sharing?.subjects || []).flatMap((s) => s.links || []);
 /** A link anyone can open: not turned off, no password, not expired. */
 const openLink = (w) => shareLinks(w).find((l) => l?.token && !l.disabled && !l.password && !l.expires_at) ?? null;
 /** A detected (not yet added) drive, by device name. */
 const detectedName = (w) => (w.detected || []).find((d) => d?.name)?.name ?? null;
-/** A registered encrypted drive and a detected LUKS drive, for the crypt routes. */
-const encryptedDrive = (w) => (w.drives || []).find((d) => d?.encrypted) ?? null;
-const encryptedDetected = (w) => (w.detected || []).find((d) => d?.name && (d.encrypted || String(d.fs_type ?? "").toLowerCase() === "crypto_luks")) ?? null;
+/** An open encrypted drive (for lock and password), and a locked physical LUKS stick on world.detected. */
+const encryptedDrive = (w) => (w.drives || []).find((d) => d?.encrypted && d.state !== "missing" && d.mounted !== false) ?? null;
+const encryptedDetected = (w) => (w.detected || []).find((d) => d?.name && (d.locked || d.encrypted || String(d.fs_type ?? "").toLowerCase() === "crypto_luks")) ?? null;
 const passwordOf = (d) => d?.password ?? PASSWORD;
+/**
+ * The contract harness itself starts an erase on the first detected device for the
+ * drive-format cases; clear it so a later crypt case on that same stick sees an idle device.
+ */
+const idleDevice = (w, device) => {
+  if (!device || !w.formatRuns) return;
+  for (const [id, run] of Object.entries(w.formatRuns)) if (run.device === device) delete w.formatRuns[id];
+};
 
 /** @param {(w: any, id: string) => string} build */
 const onDrive = (build) => ({ url: (w) => { const d = driveId(w); return d ? build(w, d) : null; } });
@@ -64,20 +72,25 @@ export const CASES = {
   "GET /api/v1/drives/:name/inspect": { url: (w) => { const dev = detectedName(w); return dev ? `/api/v1/drives/${q(dev)}/inspect` : null; } },
   "POST /api/v1/drives/:name/inspect": { url: (w) => { const dev = detectedName(w); return dev ? `/api/v1/drives/${q(dev)}/inspect` : null; }, body: () => ({}) },
 
-  // Encrypted-drive actions (drive_crypt.rs).
-  "POST /api/v1/drives/:id/unlock": {
-    url: (w) => { const d = encryptedDrive(w); return d ? `/api/v1/drives/${q(d.id)}/unlock` : null; },
-    body: (w) => ({ password: passwordOf(encryptedDrive(w)) }),
+  // Encrypted-drive actions (drive_crypt.rs). Unlocking is physical, by device name;
+  // locking and password changes stay on the registered drive's id.
+  "POST /api/v1/drives/:name/unlock": {
+    prepare: (w) => { const d = encryptedDetected(w); if (d) idleDevice(w, d.name); },
+    url: (w) => { const d = encryptedDetected(w); return d ? `/api/v1/drives/${q(d.name)}/unlock` : null; },
+    body: (w) => ({ password: passwordOf(encryptedDetected(w)) }),
   },
   "POST /api/v1/drives/:id/lock": {
+    prepare: (w) => { const d = encryptedDrive(w); if (d) idleDevice(w, d.device); },
     url: (w) => { const d = encryptedDrive(w); return d ? `/api/v1/drives/${q(d.id)}/lock` : null; },
     body: () => ({}),
   },
   "POST /api/v1/drives/:id/password": {
+    prepare: (w) => { const d = encryptedDrive(w); if (d) idleDevice(w, d.device); },
     url: (w) => { const d = encryptedDrive(w); return d ? `/api/v1/drives/${q(d.id)}/password` : null; },
     body: (w) => ({ current_password: passwordOf(encryptedDrive(w)), new_password: "brand-new-pass-2" }),
   },
   "POST /api/v1/drives/:name/unlock-and-add": {
+    prepare: (w) => { const d = encryptedDetected(w); if (d) idleDevice(w, d.name); },
     url: (w) => { const d = encryptedDetected(w); return d ? `/api/v1/drives/${q(d.name)}/unlock-and-add` : null; },
     body: (w) => ({ password: passwordOf(encryptedDetected(w)) }),
   },

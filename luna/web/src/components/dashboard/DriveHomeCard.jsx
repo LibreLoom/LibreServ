@@ -9,8 +9,7 @@ import DriveStatusPill from "../common/DriveStatusPill.jsx";
 import DriveCard from "../drives/DriveCard.jsx";
 import DriveStorageBar from "../drives/DriveStorageBar.jsx";
 import useDriveHealth from "../../hooks/useDriveHealth.js";
-import UnlockPrompt from "../drives/UnlockPrompt.jsx";
-import { isUnopenable, isWaitingForPassword } from "../../lib/drives.js";
+import { isUnopenable } from "../../lib/drives.js";
 import { getJson } from "../../lib/api.js";
 import { folderHref as driveFolderHref } from "../../lib/paths.js";
 import { CAP, sharedItemAction, sharedItemHref } from "../../lib/access.js";
@@ -49,7 +48,7 @@ function pathDepth(path) {
  * button that would not work.
  *
  * @param {{
- *   drive: { id: string, label?: string, state: "as_is" | "readonly" | "missing" | "ejected", mounted?: boolean, encrypted?: boolean, locked?: boolean },
+ *   drive: { id: string, label?: string, state: "as_is" | "readonly" | "missing" | "ejected", mounted?: boolean, encrypted?: boolean },
  *   isAdmin?: boolean,
  *   grants?: any[],
  *   showSeeAllShared?: boolean,
@@ -61,8 +60,7 @@ function DriveHomeCard({
   grants = [],
   showSeeAllShared = false,
 }) {
-  const locked = isWaitingForPassword(drive);
-  const ready = (drive.state === "as_is" || drive.state === "readonly") && !locked;
+  const ready = drive.state === "as_is" || drive.state === "readonly";
   const unopenable = isUnopenable(drive);
   const health = useDriveHealth(drive, isAdmin);
   const summary = useQuery({
@@ -99,16 +97,7 @@ function DriveHomeCard({
   let body;
   /** @type {{ label: string, to: string } | null} */
   let shelf = null;
-  if (locked) {
-    // Anyone who can see the drive may unlock it, so the prompt is right here,
-    // and the shelf stays empty: the password field is the action.
-    body = (
-      <div className="m-late space-y-3">
-        <h3 className="font-mono text-lg font-normal">Unlock this drive</h3>
-        <UnlockPrompt driveId={drive.id} surface="primary" />
-      </div>
-    );
-  } else if (unopenable) {
+  if (unopenable) {
     body = isAdmin ? (
       <p className="text-sm">
         Luna can't open this drive right now, so its files and free space aren't available.{" "}

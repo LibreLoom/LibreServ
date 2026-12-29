@@ -130,10 +130,10 @@ export default [
   {
     id: "files/drive-encrypted",
     area: A,
-    title: "Plugged-in encrypted drive",
+    title: "Locked encrypted stick",
     url: "/files",
-    seed: (w) => { demo(w); w.detected = [{ name: "sdb", model: "Locked USB stick", size_bytes: 16_000_000_000, fs_type: "crypto_LUKS", readable: false, encrypted: true }]; },
-    check: ["The card says Protected with a password and sits under Unrecognized drives, not Locked drives", "Add drive is enabled and opens the Add-drive window, which asks for the password"],
+    seed: (w) => { demo(w); w.detected = [{ name: "sdb", model: "Locked USB stick", size_bytes: 16_000_000_000, fs_type: "crypto_LUKS", readable: false, encrypted: true, locked: true, volume_label: "Vault" }]; },
+    check: ["The stick sits under Locked drives, shown by model and size, not under Unrecognized drives", "Add drive opens the Add-drive window, which asks for the drive's password and offers Erase and start over"],
   },
   {
     id: "files/readonly-drive", area: A, title: "Read-only drive", url: "/files/d1",

@@ -70,8 +70,8 @@ export default function InspectModal({
         {!result.encrypted && !result.needs_setup && result.readable && <p className="text-sm">{describeInspectSummary(result)}</p>}
         {result.entries?.length > 0 && <div className="surface-primary rounded-large-element p-4"><p className="font-mono text-sm">On this drive</p><ul className="mt-2 space-y-1">{result.entries.map(entry => <li key={`${entry.kind}:${entry.name}`}><InlinePill>{entry.name}</InlinePill></li>)}</ul>{Number(result.files) + Number(result.folders) > result.entries.length && <p className="text-secondary text-xs mt-2">Showing items at the <TermHint content={ROOT_TERM_HINT} surface="primary">root</TermHint> of the drive.</p>}</div>}
         {result.encrypted ? <>
-          <p className="text-sm">This drive is protected with a password. Enter it to add the drive.</p>
-          <UnlockPrompt deviceName={drive?.name} beforeSend={onBeforeUnlock} onUnlocked={() => close()} buttonLabel="Unlock and add" />
+          <p className="text-sm">This drive is protected with a password. Enter it to unlock it.</p>
+          <UnlockPrompt deviceName={drive?.name} beforeSend={onBeforeUnlock} onUnlocked={() => close()} buttonLabel="Unlock" />
           {onErase && <div className="surface-primary rounded-large-element p-4 space-y-3">
             <p className="text-sm">Don&apos;t know the password? There is no way to get it back. You can erase the drive and start over, but everything on it is lost.</p>
             <Button variant="accent" surface="primary" onClick={() => Promise.resolve(onErase(drive)).catch(() => {})}><Eraser size={ICON_SIZE.sm} aria-hidden="true" /> Erase and start over</Button>

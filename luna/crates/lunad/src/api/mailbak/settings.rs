@@ -287,8 +287,7 @@ fn mirror_registry(state: &AppState, drive_id: &str, rel_path: &str, schedule: &
         };
         match crate::db::get_drive(&conn, drive_id) {
             Ok(Some(drive))
-                if !drive.locked
-                    && !drive.mount_point.is_empty()
+                if !drive.mount_point.is_empty()
                     && drive.state != "missing"
                     && drive.state != "ejected" =>
             {

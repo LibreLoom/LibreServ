@@ -67,6 +67,15 @@ export const KNOWN_GAPS = [
     reason: "Mail hits now carry container, message_id and subject so a message result can open in its backup. The fixture is rewritten by a full ./ci run -p luna.",
   },
 
+  // Physical LUKS model: closed containers are detected devices, registered rows
+  // have no `locked`, and unlock is by physical device name. The fixture is
+  // rewritten by a full ./ci run -p luna.
+  { key: "GET /api/v1/drives", path: "$[].locked", reason: "Registered drive rows have no locked field; a closed encrypted drive is state missing." },
+  { key: "GET /api/v1/drives/{}/encryption", path: "$.locked", reason: "Encryption state has no locked field; closed containers report status disconnected." },
+  { key: "POST /api/v1/drives/{}/unlock", path: "$.drive_id", reason: "Physical unlock returns drive_id; the fixture recorded the old id-keyed unlock." },
+  { key: "POST /api/v1/drives/{}/unlock", path: "$.label", reason: "Physical unlock returns the label; the fixture recorded the old id-keyed unlock." },
+  { key: "POST /api/v1/drives/{}/unlock", path: "$.added", reason: "Physical unlock returns added; the fixture recorded the old id-keyed unlock." },
+
   // Forms can store these, but the recorded lunad test documents are plain:
   // the web editor's own fields (v, afterSection, routes) and a payment's
   // amount ride along only when a form actually uses them.

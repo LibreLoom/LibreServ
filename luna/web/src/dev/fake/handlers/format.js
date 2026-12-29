@@ -95,24 +95,30 @@ function settle(world, run) {
     existing.mounted = true;
     // The run leaves an encrypted drive open; a plain reformat clears the flag.
     existing.encrypted = run.encrypted;
-    existing.locked = false;
-    existing.password = run.password;
-    // A drive that was locked had no mount; the finished run mounts the new one.
+    if (run.encrypted) existing.password = run.password;
+    else delete existing.password;
     existing.mount_point = `/mnt/${existing.id}`;
-    existing.mounted = true;
     world.fs = { ...(world.fs || {}), [existing.id]: { nodes: {}, trash: [] } };
     world.summaries[existing.id] = summary(existing.id, { used_bytes: 0, shortcuts: [] });
-    return;
+  } else {
+    // Erasing a closed physical stick registers the formatted drive fresh and
+    // forgets any disconnected row that used to live on that disk.
+    for (const old of world.drives.filter((d) => d.device === run.device && d.state === "missing")) {
+      delete world.summaries[old.id];
+      if (world.fs) delete world.fs[old.id];
+    }
+    world.drives = world.drives.filter((d) => !(d.device === run.device && d.state === "missing"));
+    const id = nextId("d");
+    run.driveId = id;
+    world.drives.push({
+      id, label: run.label, state: "as_is", device: run.device, fs_type: run.encrypted ? "ext4" : "exfat",
+      mount_point: `/mnt/${id}`, mounted: true, encrypted: run.encrypted,
+      ...(run.encrypted ? { password: run.password } : {}),
+    });
+    world.fs = { ...(world.fs || {}), [id]: { nodes: {}, trash: [] } };
+    world.summaries[id] = summary(id, { used_bytes: 0, shortcuts: [] });
   }
-  const id = nextId("d");
-  run.driveId = id;
   world.detected = world.detected.filter((d) => d.name !== run.device);
-  world.drives.push({
-    id, label: run.label, state: "as_is", device: run.device, fs_type: run.encrypted ? "ext4" : "exfat",
-    mount_point: `/mnt/${id}`, mounted: true, encrypted: run.encrypted, locked: false, password: run.password,
-  });
-  world.fs = { ...(world.fs || {}), [id]: { nodes: {}, trash: [] } };
-  world.summaries[id] = summary(id, { used_bytes: 0, shortcuts: [] });
 }
 
 /**
@@ -136,19 +142,21 @@ export function formatFields(world, user, device) {
 // ── What the disk holds ─────────────────────────────────────────────────────
 
 const GB = 1_000_000_000;
+/** A physical stick holding a closed LUKS container. */
+const isLuks = (d) => Boolean(d?.encrypted || d?.locked) || String(d?.fs_type ?? "").toLowerCase() === "crypto_luks";
 
 function detectedPreview(d) {
   const entries = d.entries ?? [];
   const folders = entries.filter((e) => e.kind === "folder").length;
   const files = entries.length - folders;
   const size = d.size_bytes ?? 0;
-  const blank = d.blank ?? (!d.fs_type && entries.length === 0 && !d.encrypted);
+  const blank = d.blank ?? (!d.fs_type && entries.length === 0 && !isLuks(d));
   if (d.preview?.partitions) {
     return { blank: Boolean(d.preview.blank), signatures: d.preview.signatures ?? ["gpt"], partitions: d.preview.partitions, empty: d.preview.empty ?? false, serial: d.preview.serial ?? null };
   }
   if (blank) return { blank: true, signatures: [], partitions: [], empty: true, serial: null };
   let state = "has_files";
-  if (d.encrypted) state = "locked";
+  if (isLuks(d)) state = "locked";
   else if (d.fs_type === "iso9660") state = "installer_media";
   else if (d.readable === false) state = d.fs_type ? "unreadable" : "unknown_filesystem";
   else if (entries.length === 0) state = "empty";
@@ -170,9 +178,9 @@ function registeredPreview(world, row) {
   const folders = entries.filter((e) => e.kind === "folder").length;
   const sum = world.summaries[row.id];
   const size = sum?.total_bytes ?? 64 * GB;
-  // Like inspect.rs: a locked container can't be read, so it shows as locked with nothing
-  // listed and always waits; an unlocked one is read through its live mount.
-  const sealed = Boolean(row.encrypted && row.locked);
+  // Like inspect.rs: a closed container can't be read, so it shows as locked with nothing
+  // listed and always waits; an open one is read through its live mount.
+  const sealed = Boolean(row.encrypted && (row.state === "missing" || row.mounted === false));
   const part = {
     name: `${row.device}1`, size_bytes: size, fs_type: row.encrypted ? "crypto_LUKS" : row.fs_type ?? "exfat", label: row.encrypted ? "" : row.label,
     state: sealed ? "locked" : entries.length === 0 ? "empty" : "has_files", used_bytes: sealed ? null : sum?.used_bytes ?? null,
@@ -251,7 +259,7 @@ post("/api/v1/drive-format/start", ({ world, user, body }) => {
     id, device: held.device, driveId: held.registeredDrive, label, encrypted, phases: phasesFor(encrypted),
     startedMs: Date.now(), startedAt: now, phaseMs: knob.formatPhaseMs ?? 1500,
     failAt: knob.formatFailAt ?? null, failMessage: knob.formatFailMessage ?? "", settled: false,
-    // Dev only: the drive row remembers the password so a scenario can lock and unlock it afterwards.
+    // Dev only: the drive row remembers the password so a scenario can lock it and open it again afterwards.
     password: encrypted ? String(body.password) : undefined,
   };
   return json(statusOf(world, runs(world)[id]), 202);

@@ -1592,8 +1592,7 @@ fn register_backup(
             }
         }
     };
-    if drive_row.locked
-        || drive_row.mount_point.is_empty()
+    if drive_row.mount_point.is_empty()
         || drive_row.state == "missing"
         || drive_row.state == "ejected"
     {

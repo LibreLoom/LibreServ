@@ -280,7 +280,7 @@ pub fn sync_now(
         let drive = crate::db::get_drive(&conn, drive_id)
             .map_err(|err| MailbakError::Internal(err.to_string()))?
             .ok_or_else(|| MailbakError::Internal(format!("there is no drive {drive_id}")))?;
-        if drive.locked || drive.mount_point.is_empty() {
+        if drive.mount_point.is_empty() {
             return Err(MailbakError::Internal(
                 "this email backup's drive is not connected".into(),
             ));
@@ -601,8 +601,7 @@ fn usable_drives(db: &crate::Db) -> Vec<crate::db::DriveRow> {
         .unwrap_or_default()
         .into_iter()
         .filter(|drive| {
-            !drive.locked
-                && !drive.mount_point.is_empty()
+            !drive.mount_point.is_empty()
                 && drive.state == "as_is"
                 && crate::drives::summary::disk_space(Path::new(&drive.mount_point))
                     .is_none_or(|space| space.free_bytes > MIN_FREE_BYTES)

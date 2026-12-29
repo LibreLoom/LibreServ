@@ -240,17 +240,19 @@ describe("FilePage", () => {
     expect(screen.queryByRole("heading", { name: /Open as a folder on a computer/i })).not.toBeInTheDocument();
   });
 
-  it("offers the unlock prompt natively on a locked drive deep link, not a file error", async () => {
+  it("shows a closed encrypted drive as disconnected, with no password prompt", async () => {
     stubFilesApi({
       __drives: [{
-        id: "d1", label: "Photos Drive", state: "as_is", fs_type: "crypto_LUKS",
-        encrypted: true, locked: true, mounted: false,
+        id: "d1", label: "Photos Drive", state: "missing", fs_type: "crypto_LUKS",
+        encrypted: true, mounted: false, mount_point: "",
       }],
     });
     renderFiles();
-    expect(await screen.findByText("This drive is locked")).toBeInTheDocument();
-    expect(screen.getByText(/is protected with a password\. Enter it to open its files\./)).toBeInTheDocument();
-    expect(screen.getByLabelText("Drive password")).toBeInTheDocument();
+    expect(await screen.findByText("Drive unplugged")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Plug it in and unlock it on the Files page under Locked drives\./),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Drive password")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Upload/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Places:/ })).not.toBeInTheDocument();
   });
@@ -268,54 +270,23 @@ describe("FilePage", () => {
     expect(screen.queryByRole("button", { name: /Upload/i })).not.toBeInTheDocument();
   });
 
-  it("refreshes the drive list on a 423 drive_locked answer so the unlock card takes over", async () => {
-    let driveCalls = 0;
-    const fetchMock = vi.fn(async (url) => {
-      const u = String(url);
-      if (u.endsWith("/drives")) {
-        driveCalls += 1;
-        const locked = driveCalls > 1;
-        return new Response(JSON.stringify([{
-          id: "d1", label: "Photos Drive", state: "as_is", fs_type: "crypto_LUKS",
-          encrypted: true, locked, mounted: !locked,
-        }]), { status: 200, headers: { "Content-Type": "application/json" } });
-      }
-      if (u.includes("/auth/me") || u.endsWith("/api/v1/auth/me")) {
-        return new Response(JSON.stringify({ id: "1", role: "admin", username: "admin" }), { status: 200, headers: { "Content-Type": "application/json" } });
-      }
-      if (u.includes("/setup")) {
-        return new Response(JSON.stringify({ setup_completed: true }), { status: 200, headers: { "Content-Type": "application/json" } });
-      }
-      if (u.includes("/api/v1/jobs") || u.includes("/api/v1/search")) {
-        return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
-      }
-      if (u.includes("/files?")) {
-        return new Response(JSON.stringify({ error: "This drive is locked. Enter its password to open its files.", code: "drive_locked" }), {
-          status: 423, headers: { "Content-Type": "application/json" },
-        });
-      }
-      return new Response("{}", { status: 500 });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    renderFiles();
-    expect(await screen.findByText("This drive is locked")).toBeInTheDocument();
-    expect(screen.getByLabelText("Drive password")).toBeInTheDocument();
-    expect(driveCalls).toBeGreaterThan(1);
-    expect(screen.queryByText(/Luna couldn't open this folder/i)).not.toBeInTheDocument();
-  });
-
-  it("tells an Admin to plug in a protected drive and unlock it", async () => {
+  it("shows a disconnected protected drive to a Member as not connected, not a password prompt", async () => {
     stubFilesApi({
+      __role: "user",
+      __access: [
+        { id: "g1", kind: "path", drive_id: "d1", path: "", caps: "view", name: "Photos Drive" },
+      ],
       __drives: [{
         id: "d1", label: "Photos Drive", state: "missing", fs_type: "crypto_LUKS",
-        encrypted: true, locked: true, mounted: false,
+        encrypted: true, mounted: false, mount_point: "",
       }],
     });
     renderFiles();
     expect(await screen.findByText("Drive unplugged")).toBeInTheDocument();
     expect(
-      screen.getByText(/Plug it in, then unlock it with its password\./),
+      screen.getByText("This drive is not connected. Ask an Admin to plug it in or unlock it."),
     ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Drive password")).not.toBeInTheDocument();
   });
 
   it("shows only the upload surface for an upload-only member grant", async () => {

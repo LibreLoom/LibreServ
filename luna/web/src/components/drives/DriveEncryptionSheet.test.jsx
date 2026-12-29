@@ -7,16 +7,32 @@ import DriveEncryptionSheet from "./DriveEncryptionSheet.jsx";
 afterEach(() => vi.unstubAllGlobals());
 
 const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-const PLAIN = { id: "d1", label: "Family photos", encrypted: false, locked: false };
-const OPEN = { id: "d1", label: "Family photos", encrypted: true, locked: false };
-const LOCKED = { id: "d1", label: "Family photos", encrypted: true, locked: true };
+const PLAIN = { id: "d1", label: "Family photos", encrypted: false };
+const OPEN = { id: "d1", label: "Family photos", encrypted: true };
+const AWAY = { id: "d1", label: "Family photos", encrypted: true };
 
-/** Answers the state route for the drive, and records every other request. */
+/**
+ * Answers the state route for the drive, and records every other request.
+ * The state route follows the frozen contract: no `locked` field, and
+ * `unlocked` true iff the container is open, mounted and marker-verified.
+ */
 function stub(status, others = {}, extra = {}) {
   const calls = [];
+  const encrypted = extra.encrypted !== undefined ? extra.encrypted : status !== "not_encrypted";
+  const unlocked = extra.unlocked !== undefined ? extra.unlocked : status === "unlocked";
   vi.stubGlobal("fetch", vi.fn(async (url, init) => {
     const u = String(url);
-    if (u.endsWith("/encryption")) return reply({ drive_id: "d1", status, present: status !== "unplugged", ...extra });
+    if (u.endsWith("/encryption")) {
+      return reply({
+        drive_id: "d1",
+        label: "Family photos",
+        encrypted,
+        unlocked,
+        present: encrypted ? unlocked : status !== "disconnected",
+        status,
+        ...extra,
+      });
+    }
     calls.push({ url: u, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     for (const [tail, answer] of Object.entries(others)) if (u.endsWith(tail)) return answer;
     return reply({ ok: true });
@@ -92,11 +108,12 @@ describe("DriveEncryptionSheet: a protected drive", () => {
     expect(screen.queryByLabelText("Drive password")).toBeNull();
   });
 
-  it("locks it", async () => {
+  it("locks it by drive id", async () => {
     const calls = stub("unlocked");
     show(OPEN);
     fireEvent.click(await screen.findByRole("button", { name: "Lock" }));
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/api/v1/drives/d1/lock"))).toBe(true));
+    expect(await screen.findByText("Drive locked.")).toBeInTheDocument();
   });
 
   it("shows why locking was refused, in the sheet", async () => {
@@ -104,14 +121,6 @@ describe("DriveEncryptionSheet: a protected drive", () => {
     show(OPEN);
     fireEvent.click(await screen.findByRole("button", { name: "Lock" }));
     expect(await screen.findByText(/Something is still using this drive/)).toBeInTheDocument();
-  });
-
-  it("shows the unlock prompt and no Lock when it is locked", async () => {
-    stub("locked");
-    show(LOCKED);
-    expect(await screen.findByText("Protected · Locked")).toBeInTheDocument();
-    expect(screen.getByLabelText("Drive password")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Lock" })).toBeNull();
   });
 
   it("changes the password with the current one, and says a wrong current one under its field", async () => {
@@ -136,22 +145,30 @@ describe("DriveEncryptionSheet: a protected drive", () => {
     expect(calls).toEqual([]);
   });
 
-  it("turns every button off for an unplugged drive", async () => {
-    stub("unplugged");
-    show(LOCKED);
-    expect(await screen.findByText("Plug it in to change its protection.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Change password" })).toBeDisabled();
+  it("shows a disconnected protected drive with no unlock prompt and its actions off", async () => {
+    stub("disconnected", {}, { encrypted: true, unlocked: false, present: false });
+    show(AWAY);
+    expect(await screen.findByText("Protected · Not connected")).toBeInTheDocument();
+    expect(screen.getByText(/This drive isn't connected\. Unlock it from Locked drives on the Files page/)).toBeInTheDocument();
+    for (const name of ["Lock", "Change password", "Remove protection"]) {
+      expect(screen.getByRole("button", { name })).toBeDisabled();
+    }
     expect(screen.queryByLabelText("Drive password")).toBeNull();
   });
 
-  it("says Luna can't open an unavailable drive and disables protection actions", async () => {
-    stub("unavailable");
+  it("turns Protect off for a disconnected plain drive", async () => {
+    stub("disconnected", {}, { encrypted: false, unlocked: false, present: false });
+    show(PLAIN);
+    expect(await screen.findByText("Plug it in to change its protection.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Protect with a password" })).toBeDisabled();
+  });
+
+  it("shows Being erased while formatting and turns actions off", async () => {
+    stub("formatting", {}, { encrypted: true, unlocked: false, present: false });
     show(OPEN);
-    expect(await screen.findByText("Protected · Unavailable")).toBeInTheDocument();
-    expect(screen.getByText(/Unplug it, wait a few seconds/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Change password" })).toBeDisabled();
+    expect(await screen.findByText("Being erased")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Lock" })).toBeDisabled();
-    expect(screen.queryByLabelText("Drive password")).toBeNull();
+    expect(screen.getByRole("button", { name: "Change password" })).toBeDisabled();
   });
 
   it("shows a lock-out under the current password and stops further tries", async () => {

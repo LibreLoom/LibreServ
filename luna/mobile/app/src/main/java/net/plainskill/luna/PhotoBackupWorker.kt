@@ -186,8 +186,9 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
             val message = LunaApi.describeError(e)
             BackupProgress.fail(message)
             notifier.clearProgress()
-            if (e.unauthorized || e.driveLocked) {
-                // A locked drive needs its password, not three failed retries.
+            if (e.unauthorized || e.reason == "drive_unavailable") {
+                // A drive that can't be used right now needs a person to fix it,
+                // not three failed retries.
                 notifier.showStopped(message)
                 Result.failure()
             } else if (runAttemptCount < 3) {

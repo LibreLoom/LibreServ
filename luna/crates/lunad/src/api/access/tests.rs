@@ -252,7 +252,7 @@ fn scoped_upload_belongs_only_to_the_creating_link() {
 }
 
 // ---------------------------------------------------------------------------
-// The private wall while its drive is away (locked or unplugged)
+// The private wall while its drive is away (disconnected or unplugged)
 // ---------------------------------------------------------------------------
 
 fn current_user(id: &str, role: &str) -> CurrentUser {
@@ -315,7 +315,7 @@ fn member_row(id: &str, user: &str, path: &str) -> crate::db::AccessMemberRow {
 }
 
 #[test]
-fn a_locked_or_unplugged_drive_reports_no_caps_at_all() {
+fn a_disconnected_or_unplugged_drive_reports_no_caps_at_all() {
     let (dir, conn) = private_window_conn();
     let bob = current_user("bob", "user");
     let admin = current_user("admin", "admin");
@@ -325,8 +325,9 @@ fn a_locked_or_unplugged_drive_reports_no_caps_at_all() {
         "mounted: only his own Read row reaches into the private folder"
     );
 
-    // Locked: mount_point is empty and the registry cannot be read.
-    crate::db::set_drive_locked(&conn, "d1", true).unwrap();
+    // Disconnected (a closed encrypted drive looks the same): mount_point is
+    // empty and the registry cannot be read.
+    crate::db::set_drive_disconnected(&conn, "d1").unwrap();
     assert_eq!(
         crate::auth::caps_on_path(&bob, &conn, "d1", "Family/Vault"),
         0,
@@ -344,7 +345,6 @@ fn a_locked_or_unplugged_drive_reports_no_caps_at_all() {
     );
 
     // Unplugged: the mount folder is left behind as an empty directory.
-    crate::db::set_drive_locked(&conn, "d1", false).unwrap();
     let empty = dir.path().join("empty-mount");
     std::fs::create_dir_all(&empty).unwrap();
     crate::db::upsert_drive(
@@ -421,9 +421,9 @@ fn an_admin_cannot_reach_private_metadata_while_the_drive_is_away() {
     // Mounted: the private wall keeps the Admin out of her link.
     assert!(!may_manage_link(&conn, &admin, &row));
 
-    // Locked: privacy cannot be denied, so the same answer holds and the
+    // Disconnected: privacy cannot be denied, so the same answer holds and the
     // share inventory sees no way in.
-    crate::db::set_drive_locked(&conn, "d1", true).unwrap();
+    crate::db::set_drive_disconnected(&conn, "d1").unwrap();
     assert!(path_is_private(&conn, "d1", "Family/Vault"));
     let subj = resolve_subject(&conn, KIND_PATH, "d1", "Family/Vault", "").unwrap();
     assert!(subj.private && subj.private_unknown);
@@ -431,7 +431,6 @@ fn an_admin_cannot_reach_private_metadata_while_the_drive_is_away() {
     assert!(!may_manage_link(&conn, &admin, &row));
 
     // Unplugged (empty mount folder): same.
-    crate::db::set_drive_locked(&conn, "d1", false).unwrap();
     let empty = dir.path().join("empty-mount");
     std::fs::create_dir_all(&empty).unwrap();
     crate::db::upsert_drive(
@@ -478,9 +477,9 @@ fn private_links_stay_behind_the_wall() {
     assert!(!may_manage_link(&conn, &carol, &row));
     assert!(!may_see_link(&conn, &admin, &row));
 
-    // While the drive is locked, privacy can't be ruled out, so the
+    // While the drive is disconnected, privacy can't be ruled out, so the
     // answer outside the wall stays no.
-    crate::db::set_drive_locked(&conn, "d1", true).unwrap();
+    crate::db::set_drive_disconnected(&conn, "d1").unwrap();
     assert!(!may_see_link(&conn, &admin, &row));
     assert!(!may_see_link(&conn, &carol, &row));
 }

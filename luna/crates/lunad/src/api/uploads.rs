@@ -262,27 +262,6 @@ async fn cancel(
     Ok(Json(json!({ "ok": true })))
 }
 
-/// A locked drive is a state, not a permission problem: someone who can see the
-/// drive gets 423 `drive_locked` before `has_cap` reports no caps on an
-/// unreadable drive. Someone with no access at all still gets the usual 403.
-fn locked_gate(
-    conn: &rusqlite::Connection,
-    user: &crate::auth::CurrentUser,
-    drive_id: &str,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    if crate::auth::has_drive_access(user, conn, drive_id)
-        && matches!(files::drive_root(conn, drive_id), Err(FilesError::Locked))
-    {
-        Err(json_error_code(
-            StatusCode::LOCKED,
-            "drive_locked",
-            files::DRIVE_LOCKED_MSG,
-        ))
-    } else {
-        Ok(())
-    }
-}
-
 fn check_access(
     state: &AppState,
     user: &crate::auth::CurrentUser,
@@ -295,7 +274,6 @@ fn check_access(
             "Luna's index is busy. Try again.",
         )
     })?;
-    locked_gate(&conn, user, drive_id)?;
     if crate::auth::has_cap(user, &conn, drive_id, path, crate::access::CAP_UPLOAD) {
         Ok(())
     } else {
@@ -318,7 +296,6 @@ fn check_upload_access(
         )
     })?;
     let row = uploads::get_row(&conn, upload_id).map_err(map_upload_err)?;
-    locked_gate(&conn, user, &row.drive_id)?;
     // Sessions belong to the principal that opened them — a member may only
     // drive their own `user:{id}` uploads. Admins keep the override.
     if user.role != "admin" && row.principal != format!("user:{}", user.id) {
@@ -392,11 +369,6 @@ pub(crate) fn map_upload_err(err: UploadError) -> (StatusCode, Json<Value>) {
         UploadError::Files(crate::files::FilesError::UnknownDrive) => json_error(
             StatusCode::NOT_FOUND,
             "Luna can't find this drive. Make sure it is plugged in, or unplug it and plug it in again.",
-        ),
-        UploadError::Files(crate::files::FilesError::Locked) => json_error_code(
-            StatusCode::LOCKED,
-            "drive_locked",
-            crate::files::DRIVE_LOCKED_MSG,
         ),
         UploadError::Files(crate::files::FilesError::Erasing) => json_error_code(
             StatusCode::CONFLICT,
@@ -904,7 +876,7 @@ mod http_tests {
     }
 
     #[tokio::test]
-    async fn a_locked_drive_answers_423_and_not_a_permission_error() {
+    async fn a_disconnected_drive_reports_not_connected_instead_of_423() {
         let mount = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(mount.path().join("drop")).unwrap();
         let (dir, app) = test_app(mount.path());
@@ -930,10 +902,13 @@ mod http_tests {
             .unwrap()
             .to_string();
 
-        // Lock mid-session: chunk, complete and a new upload all report 423.
+        // Unplug (or close the encrypted container) mid-session: the session's
+        // microdb is unreachable and a new upload has no caps on an unmounted
+        // drive, so both refuse without any locked state.
         {
             let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
-            crate::db::set_drive_locked(&conn, "photos", true).unwrap();
+            crate::db::set_drive_encrypted(&conn, "photos", true).unwrap();
+            crate::db::set_drive_disconnected(&conn, "photos").unwrap();
         }
         for (method, uri, body, extra) in [
             (
@@ -948,33 +923,47 @@ mod http_tests {
                 Body::empty(),
                 vec![],
             ),
-            (
-                Method::POST,
-                "/api/v1/uploads".into(),
-                Body::from(create_body("")),
-                vec![("content-type", "application/json")],
-            ),
         ] {
             let res = app
                 .clone()
                 .oneshot(req(method, &uri, &sam_cookie, &sam_csrf, body, &extra))
                 .await
                 .unwrap();
-            assert_eq!(res.status(), StatusCode::LOCKED, "{uri}");
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{uri}");
             let v = json_of(res).await;
-            assert_eq!(v["code"], "drive_locked", "{uri}");
-            assert_eq!(v["error"], files::DRIVE_LOCKED_MSG, "{uri}");
+            assert_eq!(
+                v["error"],
+                "Luna can't find this upload. Upload the file again."
+            );
+            assert!(v.get("code").is_none(), "{uri}");
         }
+        // A new upload has no caps on an unmounted drive.
+        let res = app
+            .clone()
+            .oneshot(req(
+                Method::POST,
+                "/api/v1/uploads",
+                &sam_cookie,
+                &sam_csrf,
+                Body::from(create_body("")),
+                &json_header,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let v = json_of(res).await;
+        assert!(v.get("code").is_none());
     }
 
     #[tokio::test]
-    async fn a_stranger_does_not_learn_that_a_drive_is_locked() {
+    async fn a_stranger_gets_403_on_a_disconnected_drive() {
         let mount = tempfile::tempdir().unwrap();
         let (dir, app) = test_app(mount.path());
         let ((sam_cookie, sam_csrf, _), _) = two_members(&app).await;
         {
             let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
-            crate::db::set_drive_locked(&conn, "photos", true).unwrap();
+            crate::db::set_drive_encrypted(&conn, "photos", true).unwrap();
+            crate::db::set_drive_disconnected(&conn, "photos").unwrap();
         }
         let res = app
             .clone()
@@ -990,7 +979,7 @@ mod http_tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
         let v = json_of(res).await;
-        assert_ne!(v["code"], "drive_locked");
+        assert!(v.get("code").is_none());
     }
 
     #[tokio::test]

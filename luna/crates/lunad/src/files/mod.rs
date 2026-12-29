@@ -152,10 +152,6 @@ pub const TRASH_API_ALIAS: &str = ".luna-trash";
 /// not an unplug, and nothing on the drive is lost.
 pub const MISSING_DRIVE_DB_MSG: &str = "Luna can't write its database to this drive, but your files are still on it. Free up space or check the drive's write-lock switch, then try again.";
 
-/// Shown when a file operation reaches an encrypted drive whose container is
-/// not open. Nothing is wrong with the drive: it needs its password.
-pub const DRIVE_LOCKED_MSG: &str = "This drive is locked. Enter its password to open its files.";
-
 /// Shown when a file operation reaches a drive that Luna is erasing. The
 /// drive is plugged in; telling someone to unplug it mid-erase would be harmful.
 pub const DRIVE_ERASING_MSG: &str =
@@ -167,9 +163,6 @@ pub enum FilesError {
         "Luna can't find this drive. Make sure it is plugged in, or unplug it and plug it in again."
     )]
     UnknownDrive,
-    /// The drive is here and healthy, but its container is not open.
-    #[error("{}", DRIVE_LOCKED_MSG)]
-    Locked,
     /// The drive is plugged in, but Luna is erasing it.
     #[error("{}", DRIVE_ERASING_MSG)]
     Erasing,
@@ -273,16 +266,6 @@ pub fn drive_root(conn: &rusqlite::Connection, drive_id: &str) -> Result<DriveRo
     let drive = db::get_drive(conn, drive_id)
         .map_err(FilesError::Db)?
         .ok_or(FilesError::UnknownDrive)?;
-    // Every file operation in Luna goes through here, so this is the whole
-    // gate: browse, uploads, WebDAV, photos, search and backups all stop at a
-    // locked drive without knowing it exists. It comes BEFORE the mount-point
-    // check: a locked drive has no mount point, and "Luna can't find this
-    // drive" would be untrue for a drive that is sitting right there and needs
-    // a password. A drive being locked right now counts as locked: between the
-    // unmount and the database update its mount folder is empty.
-    if drive.locked || crate::drives::crypt::vault::drive_is_locking(drive_id) {
-        return Err(FilesError::Locked);
-    }
     // A drive being erased is unmounted, so its mount folder is an empty folder
     // on the system disk. Nothing may read or write there. This comes before the
     // mount-point check: "can't find this drive, unplug it" is untrue mid-erase,
@@ -290,7 +273,9 @@ pub fn drive_root(conn: &rusqlite::Connection, drive_id: &str) -> Result<DriveRo
     if crate::drives::format::drive_is_formatting(drive_id) {
         return Err(FilesError::Erasing);
     }
-    // An unplugged or ejected drive keeps its old mount path in the row;
+    // A closed encrypted drive is disconnected: it has no mount point and its
+    // row is "missing", so it fails here as not connected like any unplugged
+    // drive. An unplugged or ejected drive keeps its old mount path in the row;
     // reading it would only find an empty folder and blame the drive's
     // database. Say it is not connected instead.
     if drive.mount_point.is_empty() || drive.state == "missing" || drive.state == "ejected" {
@@ -3124,38 +3109,11 @@ mod restore_folder_tests {
 }
 
 #[cfg(test)]
-mod drive_root_lock_tests {
+mod drive_root_disconnected_tests {
     use super::*;
 
     #[test]
-    fn a_locked_drive_answers_locked_even_with_a_stale_mount_point() {
-        let dir = tempfile::tempdir().unwrap();
-        let conn = db::open(&dir.path().join("luna.db")).unwrap();
-        db::upsert_drive(
-            &conn,
-            "d1",
-            "Vault",
-            "as_is",
-            "ext4",
-            "sdz",
-            "/some/stale/path",
-        )
-        .unwrap();
-        db::set_drive_encrypted(&conn, "d1", true).unwrap();
-        db::set_drive_locked(&conn, "d1", true).unwrap();
-
-        assert!(matches!(
-            drive_root(&conn, "d1").unwrap_err(),
-            FilesError::Locked
-        ));
-        let (status, body) = crate::api::files::map_files_err(FilesError::Locked);
-        assert_eq!(status, axum::http::StatusCode::LOCKED);
-        assert_eq!(body.0["code"], "drive_locked");
-        assert_eq!(body.0["error"], DRIVE_LOCKED_MSG);
-    }
-
-    #[test]
-    fn a_drive_being_locked_answers_locked_until_the_row_is_updated() {
+    fn a_disconnected_encrypted_drive_is_unknown_drive() {
         let dir = tempfile::tempdir().unwrap();
         let conn = db::open(&dir.path().join("luna.db")).unwrap();
         let mount = dir.path().join("mount");
@@ -3171,13 +3129,45 @@ mod drive_root_lock_tests {
         )
         .unwrap();
         db::set_drive_encrypted(&conn, "d1", true).unwrap();
+        db::set_drive_disconnected(&conn, "d1").unwrap();
 
-        let _guard = crate::drives::crypt::vault::LockingDriveGuard::new("d1");
+        let row = db::get_drive(&conn, "d1").unwrap().unwrap();
+        assert!(row.encrypted);
+        assert_eq!(row.state, "missing");
+        assert!(row.mount_point.is_empty());
+
         assert!(matches!(
             drive_root(&conn, "d1").unwrap_err(),
-            FilesError::Locked
+            FilesError::UnknownDrive
         ));
-        drop(_guard);
-        assert!(drive_root(&conn, "d1").is_ok());
+        let (status, body) = crate::api::files::map_files_err(FilesError::UnknownDrive);
+        assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(body.0["code"], "unknown_drive");
+        assert_eq!(
+            body.0["error"],
+            "Luna can't find this drive. Make sure it is plugged in, or unplug it and plug it in again."
+        );
+    }
+
+    #[test]
+    fn a_missing_drive_with_a_stale_mount_point_is_unknown_drive() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        db::upsert_drive(
+            &conn,
+            "d1",
+            "Vault",
+            "missing",
+            "ext4",
+            "sdz",
+            "/some/stale/path",
+        )
+        .unwrap();
+        db::set_drive_encrypted(&conn, "d1", true).unwrap();
+
+        assert!(matches!(
+            drive_root(&conn, "d1").unwrap_err(),
+            FilesError::UnknownDrive
+        ));
     }
 }

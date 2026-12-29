@@ -20,7 +20,7 @@ use dav_server::fakels::FakeLs;
 use crate::files::dav_fs::GrantFs;
 
 use crate::AppState;
-use crate::api::response::{json_error, json_error_code};
+use crate::api::response::json_error;
 use crate::auth::{CurrentUser, has_drive_access};
 
 pub fn router() -> Router<AppState> {
@@ -367,23 +367,15 @@ fn dav_handler_for(
             "Luna can't find this drive. Check the drive address in your app.",
         ));
     };
-    // Access first: a stranger must not learn whether a drive is locked.
+    // Access first: a stranger must not learn whether a drive is connected.
     if !has_drive_access(&user, &conn, &drive.id) {
         return Err(json_error(
             StatusCode::FORBIDDEN,
             "You don't have access to this drive.",
         ));
     }
-    // A locked drive must fail loudly here: Finder and Explorer would otherwise
-    // show an empty folder and invite a write into nothing. A locked drive has
-    // no mount point, so this comes before the mount and erase checks.
-    if crate::db::drive_is_locked(&conn, id) {
-        return Err(json_error_code(
-            StatusCode::LOCKED,
-            "drive_locked",
-            crate::files::DRIVE_LOCKED_MSG,
-        ));
-    }
+    // A disconnected drive (including a closed encrypted drive) has no mount
+    // point; never let a client write into an empty folder on the system disk.
     if drive.mount_point.is_empty() {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
@@ -682,35 +674,37 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn dav_reports_a_locked_drive_as_423() {
+    async fn dav_reports_a_disconnected_drive_as_not_connected() {
         let mount = tempfile::tempdir().unwrap();
         let (dir, app, _state) = test_app(mount.path());
         let token = setup_admin_and_token(&app).await;
         {
             let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
-            crate::db::set_drive_locked(&conn, "photos", true).unwrap();
+            crate::db::set_drive_encrypted(&conn, "photos", true).unwrap();
+            crate::db::set_drive_disconnected(&conn, "photos").unwrap();
         }
         let res = call(
             &app,
             req(Method::GET, "/dav/photos/", Some(&basic("max", &token))),
         )
         .await;
-        assert_eq!(res.status(), StatusCode::LOCKED);
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         let body = axum::body::to_bytes(res.into_body(), 1 << 20)
             .await
             .unwrap();
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(v["code"], "drive_locked");
-        assert_eq!(v["error"], crate::files::DRIVE_LOCKED_MSG);
+        assert_eq!(v["error"], "This drive is not connected.");
+        assert!(v.get("code").is_none());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn dav_hides_a_locked_drive_from_someone_without_access() {
+    async fn dav_hides_a_disconnected_drive_from_someone_without_access() {
         let mount = tempfile::tempdir().unwrap();
         let (dir, app, _state) = test_app(mount.path());
         {
             let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
-            crate::db::set_drive_locked(&conn, "photos", true).unwrap();
+            crate::db::set_drive_encrypted(&conn, "photos", true).unwrap();
+            crate::db::set_drive_disconnected(&conn, "photos").unwrap();
         }
         let res = call(
             &app,

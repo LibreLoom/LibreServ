@@ -26,15 +26,6 @@ export function isBusyDriveError(error) {
 }
 
 /**
- * The drive is protected with a password and is closed right now. It is not
- * broken: it needs its password, and its mount is gone on purpose.
- * @param {{ encrypted?: boolean, locked?: boolean }} drive
- */
-export function isLocked(drive) {
-  return Boolean(drive.encrypted && drive.locked);
-}
-
-/**
  * The drive has a LUKS container, whether Luna has added it or not. A detected
  * drive can arrive with only its file system, so the type counts too.
  * @param {{ encrypted?: boolean, fs_type?: string | null }} drive
@@ -44,21 +35,14 @@ export function isEncryptedDrive(drive) {
 }
 
 /**
- * A password-protected drive that is here and closed, so its card asks for the
- * password. An unplugged, ejected or being-erased drive can't be unlocked.
- * @param {{ state?: string, encrypted?: boolean, locked?: boolean, formatting?: boolean }} drive
- */
-export function isWaitingForPassword(drive) {
-  return isLocked(drive) && !drive.formatting && drive.state !== "missing" && drive.state !== "ejected";
-}
-
-/**
- * Drives Luna has found but has not added. A device that already belongs to an
- * added drive is Luna's, whether it is mounted or ejected (an ejected encrypted
- * drive still plugged in never appears twice). A `missing` drive no longer
- * claims its kernel name: once unplugged, Linux can reuse `sdb` for a new stick,
- * and that new drive must show up right away instead of waiting for the
- * unplugged drive's row to be removed.
+ * Drives Luna has found but has not added: plain drives only. An encrypted
+ * physical device is either an open LUKS container Luna already knows or a
+ * closed one shown under Locked drives, never a new drive to add here. A device
+ * that already belongs to an added drive is Luna's, whether it is mounted or
+ * ejected (an ejected drive still plugged in never appears twice). A `missing`
+ * drive no longer claims its kernel name: once unplugged, Linux can reuse `sdb`
+ * for a new stick, and that new drive must show up right away instead of
+ * waiting for the unplugged drive's row to be removed.
  * @param {any[]} detected
  * @param {any[]} addedDrives
  * @returns {any[]}
@@ -70,17 +54,18 @@ export function notAddedDrives(detected, addedDrives) {
       .map((drive) => drive?.device)
       .filter(Boolean),
   );
-  return (detected || []).filter((drive) => !addedDevices.has(drive?.name));
+  return (detected || []).filter(
+    (drive) => !addedDevices.has(drive?.name) && !isEncryptedDrive(drive),
+  );
 }
 
 /**
  * Luna knows this drive and it is plugged in, but Luna can't open it (its
- * mount is gone). Its files and free space aren't available. A locked drive
- * is not this: it just needs its password.
- * @param {{ state?: string, mounted?: boolean, encrypted?: boolean, locked?: boolean }} drive
+ * mount is gone). Its files and free space aren't available.
+ * @param {{ state?: string, mounted?: boolean }} drive
  */
 export function isUnopenable(drive) {
-  return (drive.state === "as_is" || drive.state === "readonly") && drive.mounted === false && !isLocked(drive);
+  return (drive?.state === "as_is" || drive?.state === "readonly") && drive?.mounted === false;
 }
 
 /**
@@ -116,4 +101,3 @@ export async function releaseInspectedDrive(drive) {
   if (!drive?.name || isMockUnknownDrive(drive.name)) return;
   await postJson(`/api/v1/drives/${encodeURIComponent(drive.name)}/release`, {});
 }
-

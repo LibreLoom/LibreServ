@@ -9,13 +9,18 @@
 //! close the container. A `luksClose` while the filesystem is still mounted
 //! leaves the kernel writing into a device that no longer has a key.
 //!
-//! **Startup never mounts an encrypted drive.** After a boot every one is
-//! locked. After a daemon-only restart a mapper may still be open and mounted;
-//! [`startup`] checks mapper, mount and marker before deciding.
+//! **Startup never mounts an encrypted drive.** A remembered encrypted drive
+//! whose container is closed or unmounted is recorded as disconnected (the
+//! same state as an unplugged drive): its files are unavailable until an Admin
+//! unlocks the physical drive with its password. After a daemon-only restart a
+//! mapper may still be open and mounted; [`startup`] checks mapper, mount and
+//! marker before deciding.
+//!
+//! Identity is proved only by reading the marker inside an open container.
+//! A closed LUKS container on a detected physical drive is "locked", which is
+//! a property of that physical device, never of a remembered drive row.
 
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
 
 use rusqlite::Connection;
 
@@ -57,85 +62,8 @@ pub enum LockError {
     /// Something has files open from the drive: waiting and trying again can work.
     #[error("{0}")]
     Busy(String),
-    /// The drive is already locked: answer with the native 423 gate, not busy.
-    #[error("{0}")]
-    Locked(String),
     #[error("{0}")]
     Other(String),
-}
-
-// ---------------------------------------------------------------------------
-// The native locked-state gate
-
-/// Drives recorded as locked, including when the database update failed after
-/// the container was closed. `files::drive_root`, WebDAV, uploads and jobs all
-/// ask `drive_is_locking`, so every file consumer sees one locked state instead
-/// of an empty mount folder and a generic I/O or "not found" error.
-static LOCKED_DRIVES: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
-
-/// Drives mid-lock or mid-unlock, counted so overlapping guards cannot open
-/// the gate while another guard is still active.
-static LOCK_TRANSITIONS: LazyLock<Mutex<HashMap<String, usize>>> = LazyLock::new(Default::default);
-
-/// Marks a drive as locked or unlocking until dropped. `files::drive_root`
-/// answers such a drive with "locked" straight away: between the unmount and
-/// the database update its mount folder is an empty folder on the system disk,
-/// and nothing may read or write there.
-pub struct LockingDriveGuard(String);
-
-impl LockingDriveGuard {
-    pub fn new(id: &str) -> Self {
-        *LOCK_TRANSITIONS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(id.to_string())
-            .or_insert(0) += 1;
-        LockingDriveGuard(id.to_string())
-    }
-}
-
-impl Drop for LockingDriveGuard {
-    fn drop(&mut self) {
-        let mut transitions = LOCK_TRANSITIONS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(count) = transitions.get_mut(&self.0) {
-            *count -= 1;
-            if *count == 0 {
-                transitions.remove(&self.0);
-            }
-        }
-    }
-}
-
-/// True when the drive is locked, or a lock or unlock is in progress. This is
-/// the one gate every file consumer uses for the 423 `drive_locked` contract.
-pub fn drive_is_locking(id: &str) -> bool {
-    let locked = LOCKED_DRIVES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains(id);
-    let transitioning = LOCK_TRANSITIONS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(id)
-        .is_some_and(|count| *count > 0);
-    locked || transitioning
-}
-
-/// Keep the gate closed when the container is already shut but the database
-/// could not be updated, or when a row says unlocked but its mount is gone:
-/// file consumers must get 423, not an empty folder or "not found".
-pub(crate) fn mark_locked(drive_id: &str) {
-    LOCKED_DRIVES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(drive_id.to_string());
-}
-
-pub(crate) fn mark_unlocked(drive_id: &str) {
-    LOCKED_DRIVES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(drive_id);
 }
 
 // ---------------------------------------------------------------------------
@@ -156,11 +84,39 @@ pub fn luks_partition(manager: &DriveManager, disk: &str) -> anyhow::Result<Stri
     Ok(format!("/dev/{}", part.name))
 }
 
+/// Is the LUKS partition `part_name` (with or without a `/dev/` prefix) held by
+/// an open device-mapper container right now? Pure sysfs read: a partition
+/// listed under any `dm-*/slaves/` is open; otherwise it is a closed (locked)
+/// container. False where sysfs has no dm entries (dev mocks, tests).
+pub fn luks_partition_is_mapped(part_name: &str) -> bool {
+    let name = part_name.strip_prefix("/dev/").unwrap_or(part_name);
+    let Ok(entries) = std::fs::read_dir("/sys/class/block") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let file_name = entry.file_name();
+        let file_name = file_name.to_string_lossy();
+        file_name.starts_with("dm-") && entry.path().join("slaves").join(name).exists()
+    })
+}
+
+/// What reading a mounted drive's marker said about its identity.
+enum MarkerLook {
+    Matches,
+    Mismatch,
+    Unreadable(anyhow::Error),
+}
+
+fn marker_look(root: &Path, id: &str) -> MarkerLook {
+    match luna_core::marker::read_marker(root) {
+        Ok(Some(marker)) if marker.id == id => MarkerLook::Matches,
+        Ok(_) => MarkerLook::Mismatch,
+        Err(e) => MarkerLook::Unreadable(e.into()),
+    }
+}
+
 fn marker_is(root: &Path, id: &str) -> bool {
-    luna_core::marker::read_marker(root)
-        .ok()
-        .flatten()
-        .is_some_and(|marker| marker.id == id)
+    matches!(marker_look(root, id), MarkerLook::Matches)
 }
 
 /// Where an unlocked drive is mounted: its row's mount point, else the
@@ -184,16 +140,60 @@ pub fn is_open_and_mounted(manager: &DriveManager, row: &db::DriveRow) -> bool {
     manager.mounter().is_mounted(&mount) && marker_is(&mount, &row.id)
 }
 
-/// Unmount `mount` and close `id`'s mapper, in that order. A mount of a drive
-/// that was pulled out is detached rather than waited on. Never closes a
-/// mapper under a live mount: the kernel would keep writing into an unkeyed
-/// device.
+/// True when the mount at `mount` belongs to a block device that has gone
+/// away (a pulled-out stick, a closed mapper). Only then is a lazy detach of a
+/// mount that would not unmount normally safe: a busy mount on a perfectly
+/// live drive must never be detached and must never have its container closed.
+fn mount_device_gone(mount: &Path) -> bool {
+    let Ok(canon) = std::fs::canonicalize(mount) else {
+        return false;
+    };
+    let Ok(mounts) = std::fs::read_to_string("/proc/mounts") else {
+        return false;
+    };
+    let Some(source) = mounts.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let source = fields.next()?;
+        let point = fields.next()?.replace("\\040", " ");
+        (Path::new(&point) == canon.as_path()).then(|| source.to_string())
+    }) else {
+        return false;
+    };
+    !Path::new(&source).exists()
+}
+
+/// Unmount `mount` and close `id`'s mapper, in that order. Never closes a
+/// mapper under a live mount: if the unmount fails and the mount's block
+/// device is still there, the container stays open and this returns `Err`.
+/// A lazy detach is used only when the mount's block device is genuinely gone.
 fn unmount_and_close(manager: &DriveManager, id: &str, mount: &Path) -> Result<(), ()> {
     if manager.mounter().is_mounted(mount) {
-        if manager.mounter().unmount(mount).is_err()
-            && let Err(e) = manager.mounter().detach_stale(mount)
-        {
-            tracing::warn!(drive = %id, error = %e, "could not let go of an encrypted drive's mount");
+        let unmounted = match manager.mounter().unmount(mount) {
+            Ok(()) => true,
+            Err(e) if mount_device_gone(mount) => {
+                tracing::warn!(
+                    drive = %id,
+                    error = %e,
+                    "a pulled encrypted drive's mount could not unmount; detaching it"
+                );
+                match manager.mounter().detach_stale(mount) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        tracing::warn!(drive = %id, error = %e, "could not let go of an encrypted drive's mount");
+                        false
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    drive = %id,
+                    error = %e,
+                    "could not unmount an encrypted drive; leaving its container open"
+                );
+                false
+            }
+        };
+        if !unmounted {
             return Err(());
         }
         let _ = std::fs::remove_dir(mount);
@@ -205,8 +205,8 @@ fn unmount_and_close(manager: &DriveManager, id: &str, mount: &Path) -> Result<(
     Ok(())
 }
 
-/// Best effort: unmount whatever is mounted for a drive that must be locked
-/// and close its container.
+/// Best effort: unmount whatever is mounted for a drive that must be closed
+/// and close its container. Safe: never detaches or closes under a live mount.
 pub fn close_for_lock(manager: &DriveManager, row: &db::DriveRow) {
     let mount = mount_of(manager, row);
     let _ = unmount_and_close(manager, &row.id, &mount);
@@ -216,8 +216,8 @@ pub fn close_for_lock(manager: &DriveManager, row: &db::DriveRow) {
 // Unlock
 
 /// Open a drive's container and mount it. `disk` is the drive's kernel name.
-/// Returns the mount point. The caller has checked access and the rate limit;
-/// this is the mechanical half.
+/// Returns the mount point. The caller has checked access, the password and
+/// the drive identity; this is the mechanical half.
 pub fn unlock_drive(
     manager: &DriveManager,
     id: &str,
@@ -227,10 +227,6 @@ pub fn unlock_drive(
     if disk.is_empty() {
         return Err(UnlockError::NotPresent);
     }
-    // Hold the locked gate through the mount and marker check: until the
-    // identity is proved, file consumers must get 423 rather than reach a
-    // mount that may belong to another drive.
-    let _gate = LockingDriveGuard::new(id);
     let partition = luks_partition(manager, disk).map_err(|e| UnlockError::Other(e.to_string()))?;
     let target = manager.adopted_mount_point(id);
     if manager.luks().is_open(id) {
@@ -240,10 +236,11 @@ pub fn unlock_drive(
             if marker_is(&target, id) {
                 return Ok(target);
             }
-            manager
-                .mounter()
-                .unmount(&target)
-                .map_err(|_| UnlockError::Other("This drive is in use. Try again.".into()))?;
+            if manager.mounter().unmount(&target).is_err() {
+                return Err(UnlockError::Other(
+                    "This drive is in use. Try again.".into(),
+                ));
+            }
             let _ = std::fs::remove_dir(&target);
         }
         manager.luks().close(id).map_err(|_| {
@@ -267,15 +264,31 @@ pub fn unlock_drive(
             "Luna couldn't open this drive. Unplug it, plug it back in, and try again.".into(),
         ));
     }
-    if !marker_is(&target, id) {
-        if unmount_and_close(manager, id, &target).is_err() {
-            return Err(UnlockError::Other(
-                "Luna couldn't close this drive. Unplug it, plug it back in, and try again.".into(),
-            ));
+    match marker_look(&target, id) {
+        MarkerLook::Matches => Ok(target),
+        MarkerLook::Mismatch => {
+            if unmount_and_close(manager, id, &target).is_err() {
+                return Err(UnlockError::Other(
+                    "Luna couldn't close this drive. Unplug it, plug it back in, and try again."
+                        .into(),
+                ));
+            }
+            Err(UnlockError::WrongDrive)
         }
-        return Err(UnlockError::WrongDrive);
+        MarkerLook::Unreadable(e) => {
+            tracing::warn!(error = %e, "could not read an encrypted drive's identity");
+            if unmount_and_close(manager, id, &target).is_err() {
+                return Err(UnlockError::Other(
+                    "Luna couldn't close this drive. Unplug it, plug it back in, and try again."
+                        .into(),
+                ));
+            }
+            Err(UnlockError::Other(
+                "Luna found its files on this drive but couldn't read them. Unplug it, plug it back in, and try again."
+                    .into(),
+            ))
+        }
     }
-    Ok(target)
 }
 
 /// What one look at a mounted encrypted drive found. The variants stay apart
@@ -319,17 +332,13 @@ fn read_identity(
     if !manager.mounter().is_mounted(target) {
         return IdentityLook::MountFailed(anyhow::anyhow!("not mounted"));
     }
+    // Reading markers is read-only. A marker file that exists but cannot be
+    // read is `MarkerFailed`, never "no marker" (a foreign drive).
     let markers = match luna_core::marker::read_markers(target) {
         Ok(markers) => markers,
         Err(e) => return IdentityLook::MarkerFailed(e.into()),
     };
     if markers.len() != 1 {
-        // read_markers skips a marker file it cannot open. A marker-shaped file
-        // with no readable identity is a read failure, not a foreign drive; a
-        // read-write mount may be able to recover its journal.
-        if markers.is_empty() && !luna_core::marker::find_markers(target).is_empty() {
-            return IdentityLook::MarkerFailed(anyhow::anyhow!("no readable drive identity"));
-        }
         return IdentityLook::NotLuna;
     }
     let marker = markers.into_iter().next().unwrap().1;
@@ -362,11 +371,31 @@ pub fn inspect_identity(
             "a read-only identity check failed; mounting read-write so the journal can replay"
         );
         if manager.mounter().is_mounted(&target) {
-            let _ = manager.mounter().unmount(&target);
+            if manager.mounter().unmount(&target).is_err() {
+                let _ = unmount_and_close(manager, &temporary_id, &target);
+                return Err(UnlockError::Other(
+                    "Luna couldn't close the drive after checking it. Try again.".into(),
+                ));
+            }
+            let _ = std::fs::remove_dir(&target);
         }
         look = read_identity(manager, &source, &target, false);
     }
-    if unmount_and_close(manager, &temporary_id, &target).is_err() {
+    let mut closed = unmount_and_close(manager, &temporary_id, &target).is_ok();
+    if !closed {
+        // The normal unmount failed (so the container was kept open, safely).
+        // Try once more before giving up, so a transient busy mount does not
+        // leave a temporary mapper behind.
+        if manager.mounter().is_mounted(&target) {
+            if manager.mounter().unmount(&target).is_ok() {
+                let _ = std::fs::remove_dir(&target);
+                closed = manager.luks().close(&temporary_id).is_ok();
+            }
+        } else {
+            closed = manager.luks().close(&temporary_id).is_ok();
+        }
+    }
+    if !closed {
         return Err(UnlockError::Other(
             "Luna couldn't close the drive after checking it. Try again.".into(),
         ));
@@ -386,7 +415,8 @@ pub fn inspect_identity(
             ))
         }
         IdentityLook::NotLuna => Err(UnlockError::Other(
-            "This doesn't look like a drive set up by Luna, so Luna can't add it.".into(),
+            "This encrypted drive doesn't have a Luna identity inside it. Erase it to set it up here."
+                .into(),
         )),
     }
 }
@@ -396,15 +426,13 @@ pub fn inspect_identity(
 
 /// Lock an unlocked drive: refuse open documents and running copies, hold the
 /// backup run slots, flush the RAM cache, stop the indexers, unmount, close
-/// the container, record it. Blocking; the caller holds the drive lock.
+/// the container, record it as disconnected. Blocking; the caller holds the
+/// drive lock.
 ///
 /// A refusal (busy, documents open) leaves the drive as it was. If the
 /// container will not close after the unmount, the mount is put back.
 pub fn lock_drive(state: &AppState, id: &str) -> Result<(), LockError> {
     let manager = &state.drive_manager;
-    // Close the gate first: from here files code answers "locked" instead of
-    // reading the empty folder an unmount leaves behind.
-    let _gate = LockingDriveGuard::new(id);
     let pacing = Pacing {
         busy_retry: state.format.busy_retry,
         ..Pacing::default()
@@ -423,16 +451,15 @@ pub fn lock_drive(state: &AppState, id: &str) -> Result<(), LockError> {
             state.photos.watch_mount(id, root);
         }
         match e {
-        FormatError::Busy => LockError::Busy(
-            "Something is still using this drive. Close any files open from it, then try again."
-                .into(),
-        ),
-        FormatError::Unresponsive => LockError::Other(
-            "This drive stopped responding, so Luna couldn't lock it. Unplug it, plug it back in, and try again."
-                .into(),
-        ),
-        FormatError::Locked => LockError::Locked(crate::files::DRIVE_LOCKED_MSG.into()),
-        other => LockError::Busy(other.to_string()),
+            FormatError::Busy => LockError::Busy(
+                "Something is still using this drive. Close any files open from it, then try again."
+                    .into(),
+            ),
+            FormatError::Unresponsive => LockError::Other(
+                "This drive stopped responding, so Luna couldn't lock it. Unplug it, plug it back in, and try again."
+                    .into(),
+            ),
+            other => LockError::Busy(other.to_string()),
         }
     })?;
     if let Err(e) = manager.luks().close(id) {
@@ -456,17 +483,12 @@ pub fn lock_drive(state: &AppState, id: &str) -> Result<(), LockError> {
             state.search_index.watch_mount(id, root.clone());
             state.photos.watch_mount(id, root);
         } else {
-            // Not mounted and not closed: record it as locked so nothing reads
-            // the empty folder; the next reconcile closes the container.
-            match state.db.lock() {
-                Ok(conn) => {
-                    if record_locked(&conn, id).is_err() {
-                        mark_locked(id);
-                    }
-                }
-                Err(_) => mark_locked(id),
-            }
+            // Not mounted: record it disconnected so nothing reaches the
+            // empty mount folder left behind unmounted.
             let _ = std::fs::remove_dir(&target);
+            if let Ok(conn) = state.db.lock() {
+                let _ = mark_disconnected(&conn, id);
+            }
         }
         drop(quiesced);
         return Err(LockError::Other(
@@ -474,16 +496,15 @@ pub fn lock_drive(state: &AppState, id: &str) -> Result<(), LockError> {
         ));
     }
     {
-        let conn = state.db.lock().map_err(|_| {
-            mark_locked(id);
-            LockError::Other("Luna couldn't read its drive settings.".into())
-        })?;
-        if let Err(e) = record_locked(&conn, id) {
-            tracing::warn!(drive = %id, error = %e, "could not record that a drive is locked");
-            mark_locked(id);
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| LockError::Other("Luna couldn't read its drive settings.".into()))?;
+        if let Err(e) = mark_disconnected(&conn, id) {
+            tracing::warn!(drive = %id, error = %e, "could not record that a drive is disconnected");
             state.ram_cache.drop_drive(id);
             return Err(LockError::Other(
-                "Luna couldn't record that the drive is locked.".into(),
+                "Luna couldn't record that the drive is disconnected.".into(),
             ));
         }
     }
@@ -501,7 +522,7 @@ pub fn lock_drive(state: &AppState, id: &str) -> Result<(), LockError> {
 /// Record that the drive is open and where it is mounted.
 pub fn record_unlocked(conn: &Connection, drive_id: &str, mount_point: &str) -> anyhow::Result<()> {
     conn.execute(
-        "UPDATE drives SET locked = 0, mount_point = ?2, fs_type = 'ext4', \
+        "UPDATE drives SET mount_point = ?2, fs_type = 'ext4', \
          state = CASE WHEN state IN ('missing','ejected') THEN 'as_is' ELSE state END, \
          updated_at = ?3 WHERE id = ?1",
         rusqlite::params![drive_id, mount_point, db::now_unix()],
@@ -510,38 +531,87 @@ pub fn record_unlocked(conn: &Connection, drive_id: &str, mount_point: &str) -> 
     if let Some(drive) = db::get_drive(conn, drive_id)? {
         crate::backup::drive_backup::rebuild_for_drive(conn, &drive);
     }
-    mark_unlocked(drive_id);
     Ok(())
 }
 
-/// Record that the drive is locked (and has no mount point).
-pub fn record_locked(conn: &Connection, drive_id: &str) -> anyhow::Result<()> {
-    db::set_drive_locked(conn, drive_id, true)?;
-    mark_locked(drive_id);
-    Ok(())
+/// Record that a drive is disconnected: it has no mount point and its files
+/// are unavailable, like a drive that is not plugged in. For an encrypted
+/// drive this is what closing its container means; there is no row "locked"
+/// state.
+pub fn mark_disconnected(conn: &Connection, drive_id: &str) -> anyhow::Result<()> {
+    db::set_drive_disconnected(conn, drive_id)
 }
 
 // ---------------------------------------------------------------------------
 // Startup
 
+/// The kernel disk name that carries this drive's open mapper, read from
+/// sysfs (`dm-*/dm/name` matching the mapper, then its slave partition's
+/// parent disk). `None` when sysfs doesn't say (dev mocks, no open mapper).
+fn mapped_disk_name(drive_id: &str) -> Option<String> {
+    let mapper = crate::drives::crypt::luks::mapper_name(drive_id);
+    let entries = std::fs::read_dir("/sys/class/block").ok()?;
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        if !file_name.to_string_lossy().starts_with("dm-") {
+            continue;
+        }
+        let Ok(name) = std::fs::read_to_string(entry.path().join("dm/name")) else {
+            continue;
+        };
+        if name.trim() != mapper {
+            continue;
+        }
+        let Ok(slaves) = std::fs::read_dir(entry.path().join("slaves")) else {
+            continue;
+        };
+        let Some(part) = slaves
+            .flatten()
+            .next()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+        else {
+            continue;
+        };
+        let disk = crate::drives::detect::parent_device(&part).unwrap_or(part);
+        return Some(disk);
+    }
+    None
+}
+
 /// Settle every encrypted drive before anything reads the registry. After a
-/// boot nothing is open, so all are locked. After a daemon-only restart a
-/// container may still be open and mounted; it stays unlocked only when the
-/// mapper, the mount and the marker all agree. Anything else (a power cut
-/// mid-unlock, a half-open container) is closed and recorded as locked.
+/// boot nothing is open, so every encrypted drive is disconnected. After a
+/// daemon-only restart a container may still be open and mounted; it stays
+/// unlocked only when the mapper, the mount and the marker all agree. Anything
+/// else (a power cut mid-unlock, a half-open container) is closed safely and
+/// recorded as disconnected. Startup never opens a container without a
+/// password.
 pub fn startup(conn: &Connection, manager: &DriveManager) -> anyhow::Result<()> {
     for row in db::list_drives(conn)?.into_iter().filter(|d| d.encrypted) {
         if is_open_and_mounted(manager, &row) {
-            if row.locked || row.mount_point.is_empty() {
-                let mount = mount_of(manager, &row);
-                record_unlocked(conn, &row.id, &mount.to_string_lossy())?;
+            let mount = mount_of(manager, &row);
+            let mount_str = mount.to_string_lossy().into_owned();
+            let open_state = if row.state == "missing" || row.state == "ejected" {
+                "as_is"
+            } else {
+                row.state.as_str()
+            };
+            let mut needs_record =
+                row.state != open_state || row.mount_point != mount_str || row.fs_type != "ext4";
+            if let Some(disk) = mapped_disk_name(&row.id)
+                && disk != row.device
+            {
+                db::update_drive_placement(conn, &row.id, &disk, Some(&mount_str), open_state)?;
+                needs_record = row.fs_type != "ext4";
+            }
+            if needs_record {
+                record_unlocked(conn, &row.id, &mount_str)?;
             }
             continue;
         }
-        close_for_lock(manager, &row);
-        // Call it even when the row already says locked: the in-memory gate
-        // starts empty on boot and must be populated for every encrypted drive.
-        record_locked(conn, &row.id)?;
+        if manager.luks().is_open(&row.id) {
+            close_for_lock(manager, &row);
+        }
+        mark_disconnected(conn, &row.id)?;
     }
     Ok(())
 }
@@ -602,11 +672,11 @@ mod tests {
         .unwrap();
     }
 
-    fn row(rig: &Rig, locked: bool, mounted: bool) -> db::DriveRow {
+    fn row(rig: &Rig, state: &str, mounted: bool) -> db::DriveRow {
         db::DriveRow {
             id: ID.into(),
             label: "Photos".into(),
-            state: "as_is".into(),
+            state: state.into(),
             fs_type: "ext4".into(),
             device: "sdb".into(),
             mount_point: if mounted {
@@ -618,7 +688,6 @@ mod tests {
                 String::new()
             },
             encrypted: true,
-            locked,
         }
     }
 
@@ -634,9 +703,6 @@ mod tests {
         )
         .unwrap();
         db::set_drive_encrypted(conn, &row.id, row.encrypted).unwrap();
-        if row.locked {
-            db::set_drive_locked(conn, &row.id, true).unwrap();
-        }
     }
 
     #[test]
@@ -686,9 +752,9 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_drive_marker_detaches_and_closes_instead_of_leaving_a_key_open() {
-        struct DetachMounter(MockMounter);
-        impl Mounter for DetachMounter {
+    fn a_busy_unmount_keeps_the_container_open_instead_of_detaching() {
+        struct BusyMounter(MockMounter);
+        impl Mounter for BusyMounter {
             fn mount(&self, source: &str, target: &Path, read_only: bool) -> anyhow::Result<()> {
                 self.0.mount(source, target, read_only)
             }
@@ -711,40 +777,16 @@ mod tests {
             std::fs::rename(entry.path(), ours.join(entry.file_name())).unwrap();
         }
         let manager = DriveManager::new(
-            Arc::new(DetachMounter(MockMounter::default())),
+            Arc::new(BusyMounter(MockMounter::default())),
             rig.dir.path(),
         )
         .with_luks(rig.luks.clone());
         let err = unlock_drive(&manager, ID, "sdb", "pw").unwrap_err();
-        assert!(matches!(err, UnlockError::WrongDrive), "{err}");
-        assert!(!rig.luks.is_open(ID), "the key must not stay in the kernel");
-    }
-
-    #[test]
-    fn the_native_gate_follows_lock_records_and_overlapping_transitions() {
-        let id = uuid::Uuid::new_v4().to_string();
-        let dir = tempfile::tempdir().unwrap();
-        let conn = db::open(&dir.path().join("luna.db")).unwrap();
-        assert!(!drive_is_locking(&id));
-        record_locked(&conn, &id).unwrap();
-        assert!(drive_is_locking(&id), "a locked drive is gated");
-        let guard = LockingDriveGuard::new(&id);
-        // A handoff: the DB says unlocked, but the unlock guard holds 423 until
-        // the mount is verified and the response is on its way.
-        record_unlocked(&conn, &id, "/mnt/x").unwrap();
-        assert!(drive_is_locking(&id));
-        drop(guard);
-        assert!(!drive_is_locking(&id));
-        let a = LockingDriveGuard::new(&id);
-        let b = LockingDriveGuard::new(&id);
-        drop(a);
-        assert!(drive_is_locking(&id), "overlapping guards must not cancel");
-        drop(b);
-        assert!(!drive_is_locking(&id));
-        mark_locked(&id);
-        assert!(drive_is_locking(&id), "a failed DB update keeps the gate");
-        record_unlocked(&conn, &id, "/mnt/x").unwrap();
-        assert!(!drive_is_locking(&id));
+        assert!(matches!(err, UnlockError::Other(_)), "{err}");
+        assert!(
+            rig.luks.is_open(ID),
+            "a busy mount is never detached and its key is never dropped under it"
+        );
     }
 
     #[test]
@@ -917,41 +959,66 @@ mod tests {
     }
 
     #[test]
-    fn record_unlocked_clears_the_lock_and_sets_the_mount() {
+    fn record_unlocked_restores_a_disconnected_row_and_sets_the_mount() {
         let dir = tempfile::tempdir().unwrap();
         let conn = db::open(&dir.path().join("luna.db")).unwrap();
-        db::upsert_drive(&conn, "d1", "Photos", "as_is", "ext4", "sdb", "").unwrap();
+        db::upsert_drive(&conn, "d1", "Photos", "missing", "ext4", "sdb", "").unwrap();
         db::set_drive_encrypted(&conn, "d1", true).unwrap();
-        db::set_drive_locked(&conn, "d1", true).unwrap();
         record_unlocked(&conn, "d1", "/mnt/d1").unwrap();
         let row = db::get_drive(&conn, "d1").unwrap().unwrap();
-        assert!(!row.locked && row.encrypted);
+        assert!(row.encrypted);
+        assert_eq!(row.state, "as_is");
         assert_eq!(row.mount_point, "/mnt/d1");
+        assert_eq!(row.fs_type, "ext4");
     }
 
     #[test]
-    fn record_locked_clears_the_mount_point() {
+    fn mark_disconnected_clears_the_mount_point_and_state() {
         let dir = tempfile::tempdir().unwrap();
         let conn = db::open(&dir.path().join("luna.db")).unwrap();
         db::upsert_drive(&conn, "d1", "Photos", "as_is", "ext4", "sdb", "/mnt/d1").unwrap();
         db::set_drive_encrypted(&conn, "d1", true).unwrap();
-        record_locked(&conn, "d1").unwrap();
+        mark_disconnected(&conn, "d1").unwrap();
         let row = db::get_drive(&conn, "d1").unwrap().unwrap();
-        assert!(row.locked);
+        assert_eq!(row.state, "missing");
         assert!(row.mount_point.is_empty());
+        assert!(row.encrypted);
+    }
+
+    #[test]
+    fn luks_partition_mapping_is_false_without_a_mapper_in_sysfs() {
+        assert!(!luks_partition_is_mapped("sdb1"));
+        assert!(!luks_partition_is_mapped("/dev/sdb1"));
+        assert!(!luks_partition_is_mapped("luna-test-nonexistent-partition"));
+    }
+
+    #[test]
+    fn close_for_lock_leaves_a_busy_mount_and_its_key_alone() {
+        let rig = rig();
+        put_marker(&rig, ID);
+        rig.luks.open.lock().unwrap().insert(ID.into());
+        let mount = rig.manager.adopted_mount_point(ID);
+        rig.mounter.mount("m", &mount, false).unwrap();
+        *rig.mounter.busy_unmounts.lock().unwrap() = 1000;
+        close_for_lock(&rig.manager, &row(&rig, "as_is", true));
+        assert!(
+            rig.luks.is_open(ID),
+            "never close a container under a mount that would not unmount"
+        );
+        assert!(rig.mounter.is_mounted(&mount));
     }
 
     // --- startup ---------------------------------------------------------
 
     #[test]
-    fn after_a_boot_every_encrypted_drive_is_locked_and_nothing_is_mounted() {
+    fn after_a_boot_every_encrypted_drive_is_disconnected_and_nothing_is_mounted() {
         let rig = rig();
         let conn = db::open(&rig.dir.path().join("luna.db")).unwrap();
-        // The row says unlocked, but nothing is open: the box just booted.
-        register(&conn, &row(&rig, false, true));
+        // The row says ready, but nothing is open: the box just booted.
+        register(&conn, &row(&rig, "as_is", true));
         startup(&conn, &rig.manager).unwrap();
         let after = db::get_drive(&conn, ID).unwrap().unwrap();
-        assert!(after.locked);
+        assert_eq!(after.state, "missing");
         assert!(after.mount_point.is_empty());
         assert_eq!(rig.mounter.mount_count(), 0, "startup never mounts");
         assert_eq!(rig.luks.count("open"), 0, "and never opens a container");
@@ -962,7 +1029,7 @@ mod tests {
         let rig = rig();
         let conn = db::open(&rig.dir.path().join("luna.db")).unwrap();
         put_marker(&rig, ID);
-        let mounted = row(&rig, false, true);
+        let mounted = row(&rig, "as_is", true);
         register(&conn, &mounted);
         rig.luks.open.lock().unwrap().insert(ID.into());
         rig.mounter
@@ -974,24 +1041,45 @@ mod tests {
             .unwrap();
         startup(&conn, &rig.manager).unwrap();
         let after = db::get_drive(&conn, ID).unwrap().unwrap();
-        assert!(!after.locked, "still open and mounted: stays unlocked");
+        assert_eq!(
+            after.state, "as_is",
+            "still open and mounted: stays unlocked"
+        );
         assert_eq!(after.mount_point, mounted.mount_point);
         assert!(rig.luks.is_open(ID));
     }
 
     #[test]
-    fn an_open_mapper_with_no_mount_is_closed_and_locked_not_left_half_open() {
+    fn startup_repairs_an_open_mounted_row_that_was_left_missing() {
         let rig = rig();
         let conn = db::open(&rig.dir.path().join("luna.db")).unwrap();
-        register(&conn, &row(&rig, false, true));
+        put_marker(&rig, ID);
+        register(&conn, &row(&rig, "missing", false));
         rig.luks.open.lock().unwrap().insert(ID.into());
+        let mount = rig.manager.adopted_mount_point(ID);
+        rig.mounter.mount("m", &mount, false).unwrap();
         startup(&conn, &rig.manager).unwrap();
-        assert!(!rig.luks.is_open(ID), "no key left in the kernel");
-        assert!(db::get_drive(&conn, ID).unwrap().unwrap().locked);
+        let after = db::get_drive(&conn, ID).unwrap().unwrap();
+        assert_eq!(after.state, "as_is");
+        assert_eq!(after.mount_point, mount.to_string_lossy());
+        assert!(rig.luks.is_open(ID));
     }
 
     #[test]
-    fn an_open_and_mounted_drive_with_the_wrong_marker_is_locked() {
+    fn an_open_mapper_with_no_mount_is_closed_and_disconnected_not_left_half_open() {
+        let rig = rig();
+        let conn = db::open(&rig.dir.path().join("luna.db")).unwrap();
+        register(&conn, &row(&rig, "as_is", true));
+        rig.luks.open.lock().unwrap().insert(ID.into());
+        startup(&conn, &rig.manager).unwrap();
+        assert!(!rig.luks.is_open(ID), "no key left in the kernel");
+        let after = db::get_drive(&conn, ID).unwrap().unwrap();
+        assert_eq!(after.state, "missing");
+        assert!(after.mount_point.is_empty());
+    }
+
+    #[test]
+    fn an_open_and_mounted_drive_with_the_wrong_marker_is_disconnected() {
         let rig = rig();
         let conn = db::open(&rig.dir.path().join("luna.db")).unwrap();
         put_marker(&rig, "another-drive");
@@ -1003,11 +1091,13 @@ mod tests {
         {
             std::fs::rename(entry.path(), ours.join(entry.file_name())).unwrap();
         }
-        register(&conn, &row(&rig, false, true));
+        register(&conn, &row(&rig, "as_is", true));
         rig.luks.open.lock().unwrap().insert(ID.into());
         rig.mounter.mount("x", &ours, false).unwrap();
         startup(&conn, &rig.manager).unwrap();
-        assert!(db::get_drive(&conn, ID).unwrap().unwrap().locked);
+        let after = db::get_drive(&conn, ID).unwrap().unwrap();
+        assert_eq!(after.state, "missing");
+        assert!(after.mount_point.is_empty());
         assert!(!rig.luks.is_open(ID));
     }
 
@@ -1018,7 +1108,8 @@ mod tests {
         db::upsert_drive(&conn, "plain", "Stick", "as_is", "exfat", "sdc", "/mnt/p").unwrap();
         startup(&conn, &rig.manager).unwrap();
         let after = db::get_drive(&conn, "plain").unwrap().unwrap();
-        assert!(!after.locked && !after.encrypted);
+        assert!(!after.encrypted);
+        assert_eq!(after.state, "as_is");
         assert_eq!(after.mount_point, "/mnt/p");
         assert!(rig.luks.calls().is_empty());
     }
@@ -1028,7 +1119,7 @@ mod tests {
     fn state_with_unlocked_drive(rig: &Rig) -> AppState {
         let conn = db::open(&rig.dir.path().join("luna.db")).unwrap();
         let manager = Arc::new(rig.manager.clone());
-        // Built before the drive is registered: startup would lock it.
+        // Built before the drive is registered: startup would disconnect it.
         let mut state = AppState::new(conn, manager, rig.dir.path());
         let mut service = crate::drives::format::FormatService::default();
         service.busy_retry = std::time::Duration::ZERO;
@@ -1037,26 +1128,22 @@ mod tests {
         let mount = rig.manager.adopted_mount_point(ID);
         rig.mounter.mount("m", &mount, false).unwrap();
         rig.luks.open.lock().unwrap().insert(ID.into());
-        register(&state.db.lock().unwrap(), &row(rig, false, true));
+        register(&state.db.lock().unwrap(), &row(rig, "as_is", true));
         state
     }
 
     #[test]
-    fn locking_unmounts_before_closing_and_records_the_lock() {
+    fn locking_unmounts_before_closing_and_records_disconnected() {
         let rig = rig();
         let state = state_with_unlocked_drive(&rig);
         lock_drive(&state, ID).unwrap();
         let after = db::get_drive(&state.db.lock().unwrap(), ID)
             .unwrap()
             .unwrap();
-        assert!(after.locked);
+        assert_eq!(after.state, "missing");
         assert!(after.mount_point.is_empty());
         assert!(!rig.luks.is_open(ID));
         assert_eq!(rig.mounter.unmounts.lock().unwrap().len(), 1);
-        assert!(
-            !drive_is_locking(ID),
-            "the gate opens again when it is done"
-        );
     }
 
     #[test]
@@ -1074,7 +1161,8 @@ mod tests {
         let after = db::get_drive(&state.db.lock().unwrap(), ID)
             .unwrap()
             .unwrap();
-        assert!(!after.locked);
+        assert_eq!(after.state, "as_is");
+        assert!(!after.mount_point.is_empty());
     }
 
     #[test]
@@ -1087,12 +1175,10 @@ mod tests {
         assert!(matches!(err, LockError::Other(_)));
         assert!(rig.luks.is_open(ID));
         assert!(rig.mounter.is_mounted(&rig.manager.adopted_mount_point(ID)));
-        assert!(
-            !db::get_drive(&state.db.lock().unwrap(), ID)
-                .unwrap()
-                .unwrap()
-                .locked
-        );
+        let after = db::get_drive(&state.db.lock().unwrap(), ID)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.state, "as_is");
     }
 
     #[test]
@@ -1112,11 +1198,9 @@ mod tests {
         let err = lock_drive(&state, ID).unwrap_err();
         assert!(err.to_string().contains("try locking it again"), "{err}");
         assert!(rig.luks.is_open(ID));
-        assert!(
-            !db::get_drive(&state.db.lock().unwrap(), ID)
-                .unwrap()
-                .unwrap()
-                .locked
-        );
+        let after = db::get_drive(&state.db.lock().unwrap(), ID)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.state, "as_is");
     }
 }

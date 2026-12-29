@@ -25,7 +25,7 @@ use tokio_util::io::ReaderStream;
 use crate::AppState;
 use crate::access::{self, CAP_EDIT, CAP_UPLOAD};
 use crate::api::photos::stream_zip_response;
-use crate::api::response::{json_error, json_error_code};
+use crate::api::response::json_error;
 use crate::auth::{self, CurrentUser};
 use crate::backup::access_list;
 use crate::backup::drive_backup;
@@ -220,7 +220,6 @@ fn store_home(conn: &rusqlite::Connection, drive_id: &str) -> Result<(PathBuf, L
             StatusCode::CONFLICT,
             "Connect that drive to see its backups.",
         ),
-        FilesError::Locked => fail(StatusCode::LOCKED, "Unlock that drive to see its backups."),
         FilesError::Erasing => fail(StatusCode::CONFLICT, files::DRIVE_ERASING_MSG),
         _ => fail(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1097,23 +1096,15 @@ async fn restore(
             }
             _ => "the original drive".to_string(),
         };
-        let source = match files::drive_root(&conn, &source_id) {
-            Ok(d) if Layout::detect(Path::new(&d.mount_point)).is_some() => d,
-            // A locked drive is waiting for its password, not disconnected.
-            Err(FilesError::Locked) => {
-                return Err(json_error_code(
-                    StatusCode::LOCKED,
-                    "drive_locked",
-                    files::DRIVE_LOCKED_MSG,
-                ));
-            }
-            _ => {
-                return Err(fail(
+        let source = files::drive_root(&conn, &source_id)
+            .ok()
+            .filter(|d| Layout::detect(Path::new(&d.mount_point)).is_some())
+            .ok_or_else(|| {
+                fail(
                     StatusCode::CONFLICT,
                     format!("Connect {label} to restore to the original folder."),
-                ));
-            }
-        };
+                )
+            })?;
 
         let source_sub = clean_rel(&access::normalize_subject_path(&source_path))?;
         let parent_rel = rel

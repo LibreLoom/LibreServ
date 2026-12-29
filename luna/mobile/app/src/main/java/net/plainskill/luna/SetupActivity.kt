@@ -332,10 +332,9 @@ class SetupActivity : AppCompatActivity() {
                         driveContinue.text = getString(R.string.check_again)
                         driveContinue.isEnabled = true
                     } else if (list.none { it.isUsable }) {
-                        // Every drive is locked, erasing or unplugged: name the
-                        // state and the fix, and let them check again.
-                        val locked = list.firstOrNull { it.state == LunaApi.DriveState.LOCKED }
-                        driveStatus.text = (locked ?: list.first()).unavailableHelp
+                        // Every drive is disconnected, erasing or read only:
+                        // name the state and the fix, and let them check again.
+                        driveStatus.text = list.first().unavailableHelp
                             ?: getString(R.string.no_drives)
                         driveContinue.text = getString(R.string.check_again)
                         driveContinue.isEnabled = true

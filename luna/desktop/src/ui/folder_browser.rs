@@ -58,7 +58,7 @@ impl FolderBrowser {
         let list_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         list_box.set_margin_bottom(2);
         let drive_notice = adw::ActionRow::builder()
-            .title("This drive is locked")
+            .title("")
             .use_markup(false)
             .build();
         drive_notice.set_title_lines(1);
@@ -101,8 +101,8 @@ impl FolderBrowser {
         root.append(&actions);
 
         let browse_path = Rc::new(RefCell::new(remote_path.borrow().clone()));
-        // The drive states Luna last reported, kept here so a mid-session 423
-        // can flip the selected drive to `Locked` and disable its actions.
+        // The drive states Luna last reported, kept here so the notice and
+        // actions follow the selected drive's state.
         let drives: Rc<RefCell<Vec<Drive>>> = Rc::new(RefCell::new(Vec::new()));
 
         let refresh_use_btn = {
@@ -213,7 +213,6 @@ impl FolderBrowser {
             let empty_lbl = empty_lbl.clone();
             let loading_box = loading_box.clone();
             let path_bar = path_bar.clone();
-            let drive_box = drive_box.clone();
             let update_selected = update_selected.clone();
             let reload_folders = reload_folders.clone();
             let refresh_actions = refresh_actions.clone();
@@ -236,9 +235,9 @@ impl FolderBrowser {
                     return;
                 }
                 if !refresh_actions() {
-                    // The drive is locked, erasing, unplugged or read only for
-                    // this person. Its notice is the whole answer; don't ask
-                    // Luna for folders or show an empty listing.
+                    // The drive is disconnected, erasing or read only for this
+                    // person. Its notice is the whole answer; don't ask Luna
+                    // for folders or show an empty listing.
                     while let Some(row) = folder_list.row_at_index(0) {
                         folder_list.remove(&row);
                     }
@@ -307,9 +306,6 @@ impl FolderBrowser {
                 let browse_path = browse_path.clone();
                 let update_selected = update_selected.clone();
                 let reload_folders = reload_folders.clone();
-                let refresh_actions = refresh_actions.clone();
-                let drives = drives.clone();
-                let drive_box = drive_box.clone();
                 let reload_seq = reload_seq.clone();
                 let drive = d.clone();
                 let drive_for_list = drive.clone();
@@ -383,36 +379,6 @@ impl FolderBrowser {
                                 } else {
                                     e
                                 };
-                                if luna::is_drive_locked_message(&reason) {
-                                    // The drive locked while this browser was
-                                    // open. Make Locked its real state: show the
-                                    // unlock step in place of folders, disable
-                                    // the actions, and don't toast on every poll.
-                                    let label =
-                                        drives.borrow_mut().iter_mut().find(|d| d.id == drive).map(
-                                            |d| {
-                                                d.state = DriveState::Locked;
-                                                d.label.clone()
-                                            },
-                                        );
-                                    if let Some(label) = label {
-                                        let text = format!("{} (locked)", label);
-                                        let mut child = drive_box.first_child();
-                                        while let Some(c) = child {
-                                            if let Ok(tb) =
-                                                c.clone().downcast::<gtk::ToggleButton>()
-                                                && tb.label().as_deref() == Some(label.as_str())
-                                            {
-                                                tb.set_label(&text);
-                                            }
-                                            child = c.next_sibling();
-                                        }
-                                    }
-                                    folder_list.set_visible(false);
-                                    loading_box.set_visible(false);
-                                    refresh_actions();
-                                    return;
-                                }
                                 folder_list.set_visible(true);
                                 let row = adw::ActionRow::builder()
                                     .title("Couldn't open this folder")
@@ -464,14 +430,14 @@ impl FolderBrowser {
                             *cached_drives.borrow_mut() = drives.clone();
                             if drives.is_empty() {
                                 let empty_label = gtk::Label::new(Some(
-                                    "No drives on Luna that you can use. Make sure a drive is plugged in to Luna, or ask an Admin for access.",
+                                    "No drives on Luna that you can use. Make sure a drive is connected to Luna, or ask an Admin for access.",
                                 ));
                                 empty_label.set_wrap(true);
                                 empty_label.add_css_class("dim-label");
                                 drive_box.append(&empty_label);
                             }
                             // Start on the first drive Luna can use right now, not
-                            // on one that is locked or being erased.
+                            // on one that is disconnected or being erased.
                             let auto_id = drives
                                 .iter()
                                 .find(|d| d.state.is_usable())

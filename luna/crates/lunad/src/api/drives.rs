@@ -27,9 +27,6 @@ struct DriveJson {
     caps: String,
     /// The drive is encrypted (a password protects its files).
     encrypted: bool,
-    /// An encrypted drive that is not open: its files are unavailable, and
-    /// backups of it wait, until someone enters its password.
-    locked: bool,
     /// The drive is being erased right now. Sent only while true, so a UI treats
     /// a missing key as false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -51,6 +48,9 @@ struct DetectedDriveJson {
     /// The drive holds a LUKS container: its files are behind a password,
     /// whether or not Luna has registered it yet.
     encrypted: bool,
+    /// The physical drive holds a closed encrypted container right now: it
+    /// needs its password before its contents can be unlocked and added.
+    locked: bool,
     /// The system mounted it read-only (e.g. a locked SD card).
     read_only: bool,
     /// The drive is being erased right now. Sent only while true.
@@ -174,14 +174,10 @@ async fn list(
             .map(|d| {
                 let id = d.id.clone();
                 let mut json: DriveJson = d.into();
-                // The native gate can be closed before the row is updated (or
-                // when that update fails): report the drive as locked and never
-                // mounted, even if its row still holds a stale path.
-                if crate::drives::crypt::vault::drive_is_locking(&id) {
-                    json.locked = true;
-                }
-                // Checked before Members' mount path is blanked below.
-                json.mounted = !json.locked && state.drive_manager.mount_is_live(&json.mount_point);
+                // A disconnected drive has no live mount: its files and free
+                // space aren't available.
+                json.mounted =
+                    state.drive_manager.mount_is_live(&json.mount_point) && json.state != "missing";
                 let run = state.format.running_on_device(&json.device);
                 json.formatting = run.is_some() || crate::drives::format::drive_is_formatting(&id);
                 if admin {
@@ -251,11 +247,10 @@ async fn detected(
         },
     )
     .unwrap_or_default();
-    let known_devices: std::collections::HashSet<String> = rows
-        .iter()
-        .filter(|d| d.state == "as_is" || d.state == "readonly")
-        .map(|d| d.device.clone())
-        .collect();
+    // Only a drive that is really mounted hides the device it lives on, so a
+    // disconnected remembered drive never hides the closed LUKS stick that
+    // took its kernel name.
+    let known_devices = known_devices(&rows, &state.drive_manager);
     // Drop photos watches for drives that are no longer Ready.
     for row in &rows {
         if row.state != "as_is" && row.state != "readonly" {
@@ -276,15 +271,36 @@ async fn detected(
         state.search_index.watch_mount(&id, mount.clone());
         state.photos.watch_mount(&id, mount);
     }
-    Ok(Json(
-        drives
+    let candidates: Vec<_> = drives
+        .into_iter()
+        .filter(|d| {
+            d.is_storage_candidate()
+                && (d.removable || d.usb || d.mount_point.is_some())
+                && !known_devices.contains(&d.name)
+        })
+        .collect();
+    // Probing each disk's filesystems runs blkid — off the async worker.
+    let manager = state.drive_manager.clone();
+    let described = tokio::task::spawn_blocking(move || {
+        candidates
             .into_iter()
-            .filter(|d| {
-                d.is_storage_candidate()
-                    && (d.removable || d.usb || d.mount_point.is_some())
-                    && !known_devices.contains(&d.name)
-            })
             .map(|d| {
+                let (encrypted, locked) = encrypted_and_locked(manager.probe(), &d);
+                (d, encrypted, locked)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't check for drives. Try again.",
+        )
+    })?;
+    Ok(Json(
+        described
+            .into_iter()
+            .map(|(d, encrypted, locked)| {
                 let run = state.format.running_on_device(&d.name);
                 DetectedDriveJson {
                     formatting: run.is_some(),
@@ -295,16 +311,51 @@ async fn detected(
                     removable: d.removable,
                     usb: d.usb,
                     mount_point: d.mount_point,
-                    encrypted: d
-                        .fs_type
-                        .as_deref()
-                        .is_some_and(crate::drives::fsprobe::is_luks_type),
                     fs_type: d.fs_type,
+                    encrypted,
+                    locked,
                     read_only: d.mount_readonly,
                 }
             })
             .collect(),
     ))
+}
+
+/// Device names hidden from the detected list because a remembered drive is
+/// mounted on them right now. A disconnected (`missing`) row hides nothing.
+fn known_devices(
+    rows: &[crate::db::DriveRow],
+    manager: &crate::drives::DriveManager,
+) -> std::collections::HashSet<String> {
+    rows.iter()
+        .filter(|d| {
+            (d.state == "as_is" || d.state == "readonly") && manager.mount_is_live(&d.mount_point)
+        })
+        .map(|d| d.device.clone())
+        .collect()
+}
+
+/// Whether a detected physical drive holds a LUKS container, and whether that
+/// container is closed (locked) right now. A plain drive is neither.
+fn encrypted_and_locked(
+    probe: &dyn crate::drives::fsprobe::FsProbe,
+    d: &crate::drives::detect::DetectedDrive,
+) -> (bool, bool) {
+    let is_luks = crate::drives::fsprobe::is_luks_type;
+    let parts = probe.probe_disk(&d.name);
+    let luks_part = parts.iter().find(|p| is_luks(&p.fs_type));
+    let luks_name = luks_part.map(|p| p.name.clone()).or_else(|| {
+        d.fs_type
+            .as_deref()
+            .filter(|fs| is_luks(fs))
+            .map(|_| d.name.clone())
+    });
+    let encrypted = luks_name.is_some();
+    let locked = encrypted
+        && !crate::drives::crypt::vault::luks_partition_is_mapped(
+            luks_name.as_deref().unwrap_or(&d.name),
+        );
+    (encrypted, locked)
 }
 
 /// A passive look inside a detected drive: nothing is written, and a mount
@@ -517,11 +568,6 @@ async fn rescan(
         )
     })?
     .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Luna doesn't know this drive."))?;
-    if drive.locked || crate::drives::crypt::vault::drive_is_locking(&id) {
-        return Err(crate::api::files::map_files_err(
-            crate::files::FilesError::Locked,
-        ));
-    }
     if drive.state != "as_is" || drive.mount_point.is_empty() {
         return Err(json_error(
             StatusCode::CONFLICT,
@@ -583,7 +629,7 @@ async fn eject(
         )
         .map_err(eject_err)?
         .ok_or_else(|| eject_err(anyhow::anyhow!("Luna doesn't know this drive.")))?;
-        if row.state == "ejected" {
+        if row.state == "ejected" && !row.encrypted {
             return Ok(());
         }
         st.drive_manager.eject_unmount(&row).map_err(eject_err)?;
@@ -592,10 +638,12 @@ async fn eject(
                 &st.db,
                 || anyhow::anyhow!("db lock poisoned"),
                 |conn| {
-                    crate::db::set_drive_state(conn, &drive, "ejected")?;
-                    // Ejecting an encrypted drive closes its container too.
                     if row.encrypted {
-                        crate::drives::crypt::vault::record_locked(conn, &drive)?;
+                        // An encrypted drive has no "ejected" state: closing
+                        // its container disconnects it like an unplugged drive.
+                        crate::drives::crypt::vault::mark_disconnected(conn, &drive)?;
+                    } else {
+                        crate::db::set_drive_state(conn, &drive, "ejected")?;
                     }
                     Ok(())
                 },
@@ -800,7 +848,7 @@ async fn drive_summary(
     Extension(user): Extension<crate::auth::CurrentUser>,
     Path(id): Path<String>,
 ) -> Result<Json<DriveSummaryJson>, (StatusCode, Json<serde_json::Value>)> {
-    let (mount_point, can_list_root, grant_shortcuts, can_see_space) = {
+    let (mount_point, disconnected, can_list_root, grant_shortcuts, can_see_space) = {
         let conn = state.db.lock().map_err(|_| {
             json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -821,11 +869,10 @@ async fn drive_summary(
                 "You don't have permission to view this drive.",
             ));
         }
-        if drive.locked || crate::drives::crypt::vault::drive_is_locking(&id) {
-            return Err(crate::api::files::map_files_err(
-                crate::files::FilesError::Locked,
-            ));
-        }
+        // A disconnected drive (unplugged, or an encrypted drive whose
+        // container is closed) has no mount point and nothing to read.
+        let disconnected =
+            drive.state == "missing" || drive.state == "ejected" || drive.mount_point.is_empty();
         let can_list_root = crate::auth::has_cap(&user, &conn, &id, "", crate::access::CAP_VIEW);
         let rows = crate::db::list_access_members_for_user(&conn, &user.id).unwrap_or_default();
         let grant_shortcuts = if can_list_root {
@@ -856,13 +903,14 @@ async fn drive_summary(
             });
         (
             drive.mount_point,
+            disconnected,
             can_list_root,
             grant_shortcuts,
             can_see_space,
         )
     };
 
-    if !state.drive_manager.mount_is_live(&mount_point) {
+    if disconnected || !state.drive_manager.mount_is_live(&mount_point) {
         return Ok(Json(DriveSummaryJson {
             id,
             mounted: false,
@@ -1051,7 +1099,6 @@ impl From<crate::db::DriveRow> for DriveJson {
             writable: false,
             caps: String::new(),
             encrypted: d.encrypted,
-            locked: d.locked,
             formatting: false,
             format_id: None,
         }
@@ -1142,35 +1189,134 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_locked_drive_reports_locked_and_never_mounted() {
+    async fn a_disconnected_encrypted_drive_reports_encrypted_unmounted_and_no_locked_field() {
         use crate::drives::mount::Mounter;
         let dir = tempfile::tempdir().unwrap();
         let mock = crate::drives::mount::shared_mock();
         let mount = dir.path().join("mounts/drives/d1");
         let mount_str = mount.to_str().unwrap().to_string();
         let (state, token) = app_with_mount(&mock, dir.path(), &mount_str);
-        // A live mount left behind by a crash must not make a locked drive look open.
+        // A stale live mount left behind by a crash must not make a
+        // disconnected encrypted drive look open.
         mock.mount("/dev/mapper/luna-vault-d1", &mount, false)
             .unwrap();
         {
             let conn = state.db.lock().unwrap();
             db::set_drive_encrypted(&conn, "d1", true).unwrap();
-            db::set_drive_locked(&conn, "d1", true).unwrap();
+            crate::drives::crypt::vault::mark_disconnected(&conn, "d1").unwrap();
         }
         let list = get_json(&state, &token, "/api/v1/drives").await;
         assert_eq!(list[0]["encrypted"], true);
-        assert_eq!(list[0]["locked"], true);
         assert_eq!(list[0]["mounted"], false);
+        assert!(list[0].get("locked").is_none(), "a row has no locked state");
 
-        for (method, uri) in [
-            (axum::http::Method::POST, "/api/v1/drives/d1/rescan"),
-            (axum::http::Method::GET, "/api/v1/drives/d1/summary"),
-        ] {
-            let (status, body) = call_json(&state, &token, method, uri).await;
-            assert_eq!(status, axum::http::StatusCode::LOCKED, "{uri}: {body}");
-            assert_eq!(body["code"], "drive_locked");
-            assert_eq!(body["error"], crate::files::DRIVE_LOCKED_MSG);
+        // A disconnected drive is simply not ready: summary says unmounted,
+        // rescan is a plain conflict (not a removed 423 gate).
+        let summary = get_json(&state, &token, "/api/v1/drives/d1/summary").await;
+        assert_eq!(summary["mounted"], false);
+        let (status, body) = call_json(
+            &state,
+            &token,
+            axum::http::Method::POST,
+            "/api/v1/drives/d1/rescan",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::CONFLICT, "{body}");
+    }
+
+    #[tokio::test]
+    async fn list_reports_a_live_mount_of_an_encrypted_drive_as_mounted() {
+        use crate::drives::mount::Mounter;
+        let dir = tempfile::tempdir().unwrap();
+        let mock = crate::drives::mount::shared_mock();
+        let mount = dir.path().join("mounts/drives/d1");
+        let mount_str = mount.to_str().unwrap().to_string();
+        let (state, token) = app_with_mount(&mock, dir.path(), &mount_str);
+        mock.mount("/dev/mapper/luna-vault-d1", &mount, false)
+            .unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            db::set_drive_encrypted(&conn, "d1", true).unwrap();
         }
+        let list = get_json(&state, &token, "/api/v1/drives").await;
+        assert_eq!(list[0]["encrypted"], true);
+        assert_eq!(list[0]["mounted"], true);
+    }
+
+    #[test]
+    fn known_devices_only_hides_devices_with_a_live_mount() {
+        use crate::drives::mount::Mounter;
+        let dir = tempfile::tempdir().unwrap();
+        let mock = crate::drives::mount::shared_mock();
+        let mgr = crate::drives::DriveManager::new(mock.clone(), dir.path());
+        let mount = mgr.adopted_mount_point("d1");
+        mock.mount("m", &mount, false).unwrap();
+        let live = db::DriveRow {
+            id: "d1".into(),
+            label: "Photos".into(),
+            state: "as_is".into(),
+            fs_type: "ext4".into(),
+            device: "sdb".into(),
+            mount_point: mount.to_string_lossy().into_owned(),
+            encrypted: true,
+        };
+        let disconnected = db::DriveRow {
+            id: "d2".into(),
+            label: "Other".into(),
+            state: "missing".into(),
+            fs_type: "ext4".into(),
+            device: "sdc".into(),
+            mount_point: String::new(),
+            encrypted: true,
+        };
+        let rows = [live, disconnected];
+        let known = super::known_devices(&rows, &mgr);
+        assert!(known.contains("sdb"));
+        assert!(
+            !known.contains("sdc"),
+            "a disconnected encrypted row must not hide the closed LUKS stick at sdc"
+        );
+    }
+
+    #[test]
+    fn a_detected_luks_drive_is_encrypted_and_locked_until_its_container_is_open() {
+        use crate::drives::fsprobe::{FsInfo, MockFsProbe};
+        let probe = MockFsProbe::default();
+        probe.disks.lock().unwrap().insert(
+            "sdb".into(),
+            vec![FsInfo {
+                name: "sdb1".into(),
+                fs_type: "crypto_LUKS".into(),
+                label: String::new(),
+                size_bytes: 1 << 30,
+            }],
+        );
+        let det = crate::drives::detect::DetectedDrive {
+            name: "sdb".into(),
+            model: "Stick".into(),
+            size_bytes: 1 << 30,
+            removable: true,
+            usb: true,
+            mount_point: None,
+            fs_type: None,
+            mount_readonly: false,
+            diskseq: None,
+        };
+        let (encrypted, locked) = super::encrypted_and_locked(&probe, &det);
+        assert!(encrypted, "a closed LUKS partition is recognised");
+        assert!(locked, "and it is locked while no dm mapper holds it");
+        let probe = MockFsProbe::default();
+        probe.disks.lock().unwrap().insert(
+            "sdb".into(),
+            vec![FsInfo {
+                name: "sdb1".into(),
+                fs_type: "exfat".into(),
+                label: String::new(),
+                size_bytes: 1 << 30,
+            }],
+        );
+        let (encrypted, locked) = super::encrypted_and_locked(&probe, &det);
+        assert!(!encrypted && !locked);
     }
 
     #[tokio::test]

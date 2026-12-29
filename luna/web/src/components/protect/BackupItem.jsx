@@ -4,7 +4,6 @@ import { cn } from "@libreloom/ui/lib/utils.js";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import BackupNotes from "./BackupNotes.jsx";
-import PausedByLockNote from "./PausedByLockNote.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { backupKindLabel, backupStatus, backupWaitingReason, lastCopyLine } from "../../lib/backupRows.js";
 
@@ -64,7 +63,6 @@ export default function BackupItem({ backup, surface = "primary", note = null, c
         <span>{lastCopyLine(backup)}</span>
       </div>
 
-      {!waiting && backup.status === "active" && !backup.covered_by && <PausedByLockNote backup={backup} />}
       {waiting && <p className="text-sm break-words">{waiting}</p>}
       {backup.kind === "drive" && <BackupNotes notes={backup.notes} />}
       {note && <div className="text-sm space-y-1">{note}</div>}

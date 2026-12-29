@@ -49,7 +49,6 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
             device TEXT NOT NULL DEFAULT '',
             mount_point TEXT NOT NULL DEFAULT '',
             encrypted INTEGER NOT NULL DEFAULT 0,
-            locked INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
@@ -401,12 +400,9 @@ pub struct DriveRow {
     /// The drive is a LUKS2 container with ext4 inside. Set by the format run
     /// and by adding an encrypted drive; never guessed from a mount.
     pub encrypted: bool,
-    /// An encrypted drive whose container is not open. A locked drive has no
-    /// mount point, and `files::drive_root` refuses it.
-    pub locked: bool,
 }
 
-const DRIVE_COLS: &str = "id, label, state, fs_type, device, mount_point, encrypted, locked";
+const DRIVE_COLS: &str = "id, label, state, fs_type, device, mount_point, encrypted";
 
 fn drive_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DriveRow> {
     Ok(DriveRow {
@@ -417,7 +413,6 @@ fn drive_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DriveRow> {
         device: row.get(4)?,
         mount_point: row.get(5)?,
         encrypted: row.get::<_, i64>(6)? != 0,
-        locked: row.get::<_, i64>(7)? != 0,
     })
 }
 
@@ -605,39 +600,23 @@ pub fn update_drive_placement(
     Ok(())
 }
 
-/// Is this encrypted drive's container closed (or in the middle of locking)?
-/// One predicate for every API gate that needs to report `423 drive_locked`
-/// before checking mounts, paths, or permissions.
-pub fn drive_is_locked(conn: &Connection, id: &str) -> bool {
-    get_drive(conn, id).ok().flatten().is_some_and(|d| d.locked)
-        || crate::drives::crypt::vault::drive_is_locking(id)
-}
-
-/// Record that a drive's container is open or not. Locking also clears the
-/// mount point: a locked drive has nothing mounted, and a stale path would let
-/// a file operation reach an empty folder and blame the drive. Cached private
-/// rows go with it so unlocking reloads the registry fresh.
-pub fn set_drive_locked(conn: &Connection, id: &str, locked: bool) -> anyhow::Result<()> {
-    if locked {
-        forget_private_rows(conn, id, "locked");
-        conn.execute(
-            "UPDATE drives SET locked = 1, mount_point = '', updated_at = ?2 WHERE id = ?1",
-            params![id, now_unix()],
-        )?;
-    } else {
-        conn.execute(
-            "UPDATE drives SET locked = 0, updated_at = ?2 WHERE id = ?1",
-            params![id, now_unix()],
-        )?;
-    }
+/// Mark a drive disconnected: it has no mount point and is unavailable until
+/// it is connected again (unplugged, or an encrypted drive whose container is
+/// closed). An encrypted drive is never "locked" in its row: a locked physical
+/// LUKS container is a detected-device property, not a registered drive state.
+pub fn set_drive_disconnected(conn: &Connection, id: &str) -> anyhow::Result<()> {
+    forget_private_rows(conn, id, "missing");
+    conn.execute(
+        "UPDATE drives SET state = 'missing', mount_point = '', updated_at = ?2 WHERE id = ?1",
+        params![id, now_unix()],
+    )?;
     Ok(())
 }
 
-/// Mark a drive encrypted (or not). A drive is only ever marked encrypted
-/// together with an open container, so `locked` is cleared too.
+/// Mark a drive encrypted (or not).
 pub fn set_drive_encrypted(conn: &Connection, id: &str, encrypted: bool) -> anyhow::Result<()> {
     conn.execute(
-        "UPDATE drives SET encrypted = ?2, locked = 0, updated_at = ?3 WHERE id = ?1",
+        "UPDATE drives SET encrypted = ?2, updated_at = ?3 WHERE id = ?1",
         params![id, encrypted as i64, now_unix()],
     )?;
     Ok(())

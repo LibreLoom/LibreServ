@@ -123,7 +123,7 @@ function byId(a, b) {
  */
 export function buildBackupItems({ backupRows, isAdmin, userId, now } = {}) {
   return visibleBackupRows(backupRows, { isAdmin, userId })
-    .filter((row) => (row.paused !== "locked" || backupWaitingReason(row)) && needsALook(row, now))
+    .filter((row) => needsALook(row, now))
     .map((row) => backupItem(row, now))
     .sort(byId);
 }

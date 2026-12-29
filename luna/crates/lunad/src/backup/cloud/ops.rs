@@ -234,9 +234,6 @@ fn check_new_backup(
         Err(crate::files::FilesError::Erasing) => {
             return Err(Refused(crate::files::DRIVE_ERASING_MSG.into()));
         }
-        Err(crate::files::FilesError::Locked) => {
-            return Err(Refused(crate::files::DRIVE_LOCKED_MSG.into()));
-        }
         Err(_) => {
             return Err(Refused(
                 "Luna can't reach this drive. Check that it is connected.".into(),

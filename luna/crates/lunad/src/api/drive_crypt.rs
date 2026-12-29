@@ -1,19 +1,22 @@
-//! Encryption of a drive that already exists: state, unlock, lock, change
-//! password, and unlock-and-add for an encrypted drive Luna hasn't registered.
+//! Unlocking and locking a drive's encryption, its encryption state, and
+//! changing its password.
 //!
 //! Thin HTTP. The work is in `drives::crypt` (`vault` and `luks`). Nothing
 //! here sets encryption up or erases: turning protection on or off hands off
 //! to the one format flow (`api/drive_format.rs`).
 //!
 //! - `GET  /api/v1/drives/{id}/encryption`: state (anyone who can see the drive)
-//! - `POST /api/v1/drives/{id}/unlock {password}`: open it (anyone who can see it)
-//! - `POST /api/v1/drives/{id}/lock`: close it (anyone who can see it)
+//! - `POST /api/v1/drives/{name}/unlock {password}`: Admin; `name` is a physical
+//!   device (like `sdb`). Opens the container, proves identity from the marker
+//!   inside, mounts it, and adds it to Luna's registry if it is new.
+//! - `POST /api/v1/drives/{name}/unlock-and-add {password}`: alias of `unlock`.
+//! - `POST /api/v1/drives/{id}/lock`: Admin; closes an open container.
 //! - `POST /api/v1/drives/{id}/password {current_password, new_password}`: Admin
-//! - `POST /api/v1/drives/{name}/unlock-and-add {password}`: Admin; `name` is
-//!   the detected device, as for `adopt`
 //!
-//! Wrong passwords are rate limited per user and drive (five tries, then a
-//! wait). Only wrong passwords count.
+//! Unlock is Admin-only because a locked LUKS container has no known identity
+//! until the password opens it: we only know it is encrypted. Wrong passwords
+//! are rate limited per user and physical drive name (five tries, then a wait).
+//! Only wrong passwords count.
 
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -23,9 +26,10 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::AppState;
-use crate::api::drives::{find_device, lock_idle_device, require_admin};
+use crate::api::drives::{find_device, lock_idle_device};
 use crate::api::response::{json_error, json_error_code};
 use crate::drives::crypt::vault::{self, LockError, UnlockError};
+use crate::drives::detect::DetectedDrive;
 use crate::drives::format::tools::ToolError;
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
@@ -35,12 +39,14 @@ struct EncryptionJson {
     drive_id: String,
     label: String,
     encrypted: bool,
-    /// The drive is encrypted and its container is open and mounted.
+    /// The drive is encrypted and its container is open and mounted with a
+    /// verified marker.
     unlocked: bool,
-    /// The drive is encrypted and not open: it needs its password.
-    locked: bool,
+    /// Whether files on the drive can be used right now. For an encrypted
+    /// drive this is the same as `unlocked`; for a plain drive it is plugged in
+    /// and not ejected.
     present: bool,
-    /// `not_encrypted`, `unplugged`, `formatting`, `locked`, or `unlocked`.
+    /// `not_encrypted`, `disconnected`, `formatting`, or `unlocked`.
     status: &'static str,
     /// A plain drive can be protected with a password. False for a dev mock
     /// drive (a folder) or a Luna missing the programs encryption needs.
@@ -77,10 +83,13 @@ impl Drop for ChangePasswordBody {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/drives/{id}/encryption", get(encryption_state))
-        .route("/api/v1/drives/{id}/unlock", post(unlock))
+        .route("/api/v1/drives/{name}/unlock", post(unlock_physical))
+        .route(
+            "/api/v1/drives/{name}/unlock-and-add",
+            post(unlock_physical),
+        )
         .route("/api/v1/drives/{id}/lock", post(lock))
         .route("/api/v1/drives/{id}/password", post(change_password))
-        .route("/api/v1/drives/{name}/unlock-and-add", post(unlock_and_add))
 }
 
 // ---------------------------------------------------------------------------
@@ -134,13 +143,14 @@ fn is_formatting(state: &AppState, row: &crate::db::DriveRow) -> bool {
         || crate::drives::format::drive_is_formatting(&row.id)
 }
 
-/// The drive can be unlocked, locked or have its password changed: plugged in,
-/// encrypted, and not being erased.
+/// Locking and password changes are for a connected, encrypted drive that is
+/// not being erased. Unlocking a physical drive does not use this: a closed
+/// encrypted drive is disconnected by definition and is unlocked by its name.
 fn ready(state: &AppState, row: &crate::db::DriveRow) -> Result<(), ApiError> {
     if row.state == "missing" || row.state == "ejected" {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
-            "This drive is unplugged. Plug it in and try again.",
+            "This drive is not connected. Plug it in, or unlock it first.",
         ));
     }
     if !row.encrypted {
@@ -150,16 +160,16 @@ fn ready(state: &AppState, row: &crate::db::DriveRow) -> Result<(), ApiError> {
         ));
     }
     if is_formatting(state, row) {
-        return Err(json_error_code(
-            StatusCode::CONFLICT,
-            "drive_busy",
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
             "Luna is erasing this drive right now. Try again when it finishes.",
         ));
     }
     Ok(())
 }
 
-/// Refuse while this user is locked out of this drive after wrong tries.
+/// Refuse while this user is locked out of this drive (or physical name) after
+/// wrong tries.
 fn check_not_locked_out(
     state: &AppState,
     user: &crate::auth::CurrentUser,
@@ -240,14 +250,12 @@ async fn encryption_state(
 ) -> Result<Json<EncryptionJson>, ApiError> {
     authorize(&state, &user, &id)?;
     let row = row(&state, &id)?;
-    let present = row.state != "missing" && row.state != "ejected";
     let formatting = is_formatting(&state, &row);
-    // One native answer: locked in the database, or a lock/unlock in progress,
-    // or no verified mapper, mount and marker means locked (the person needs to
-    // enter the password). Never report a phantom "unavailable" state that the
-    // web renders as unlocked while file routes refuse it.
-    let transitioning = vault::drive_is_locking(&id);
-    let open = if !row.encrypted || row.locked || transitioning || !present || formatting {
+    // An encrypted drive is unlocked only when its mapper is open, its mount is
+    // live, and the marker inside proves its identity. A disconnected drive
+    // (or one whose container is closed) is `disconnected`, never a half-state.
+    let connected_state = row.state == "as_is" || row.state == "readonly";
+    let open = if !row.encrypted || formatting || !connected_state {
         false
     } else {
         let manager = state.drive_manager.clone();
@@ -256,25 +264,20 @@ async fn encryption_state(
             .await
             .map_err(|_| internal("read this drive's details"))?
     };
-    let unlocked = row.encrypted && !row.locked && !transitioning && present && !formatting && open;
-    let locked =
-        row.encrypted && (row.locked || transitioning || (present && !formatting && !open));
-    if locked && !row.locked && !transitioning && present && !formatting {
-        // The row says unlocked, but the mapper, mount or marker is gone. Hold
-        // the 423 gate so every file consumer agrees with this state until the
-        // drive is unlocked again.
-        vault::mark_locked(&id);
-    }
+    let unlocked = row.encrypted && connected_state && !formatting && open;
+    let present = if row.encrypted {
+        unlocked
+    } else {
+        row.state != "missing" && row.state != "ejected"
+    };
     let status = if !row.encrypted {
         "not_encrypted"
-    } else if !present {
-        "unplugged"
     } else if formatting {
         "formatting"
-    } else if locked {
-        "locked"
-    } else {
+    } else if unlocked {
         "unlocked"
+    } else {
+        "disconnected"
     };
     let cant_protect_reason = if row.encrypted {
         None
@@ -288,7 +291,6 @@ async fn encryption_state(
         label: row.label,
         encrypted: row.encrypted,
         unlocked,
-        locked,
         present,
         status,
     }))
@@ -318,100 +320,24 @@ pub(crate) async fn protect_blocker(state: &AppState, device: &str) -> Option<St
 }
 
 // ---------------------------------------------------------------------------
-// Unlock
+// Unlock (physical drive)
 
-async fn unlock(
-    State(state): State<AppState>,
-    Extension(user): Extension<crate::auth::CurrentUser>,
-    Path(id): Path<String>,
-    Json(body): Json<PasswordBody>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    authorize(&state, &user, &id)?;
-    let first = row(&state, &id)?;
-    ready(&state, &first)?;
-    let device_guard = lock_idle_device(&state, &first.device).await?;
-    let drive_guard = state.db.drive_lock(&id).try_lock_owned().map_err(|_| {
-        json_error_code(
-            StatusCode::CONFLICT,
-            "drive_busy",
-            "Luna is already working on this drive. Wait until it finishes.",
-        )
-    })?;
-    let closing = state.drive_manager.begin_closing(&id);
-    // Read again under the locks: the row may have changed while waiting.
-    let row = row(&state, &id)?;
-    ready(&state, &row)?;
-    let already = {
-        let manager = state.drive_manager.clone();
-        let check = row.clone();
-        tokio::task::spawn_blocking(move || {
-            !check.locked && vault::is_open_and_mounted(&manager, &check)
-        })
-        .await
-        .map_err(|_| internal("unlock this drive"))?
-    };
-    if already {
-        return Ok(Json(
-            serde_json::json!({"ok": true, "already_unlocked": true}),
-        ));
-    }
-    if body.password.is_empty() {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "Enter this drive's password.",
-        ));
-    }
-    check_not_locked_out(&state, &user, &id)?;
-    let st = state.clone();
-    tokio::task::spawn_blocking(move || {
-        // The work owns the locks even if the request is dropped.
-        let _device_guard = device_guard;
-        let _drive_guard = drive_guard;
-        let _closing = closing;
-        let mount =
-            match vault::unlock_drive(&st.drive_manager, &row.id, &row.device, &body.password) {
-                Ok(mount) => mount,
-                Err(e) => return Err(unlock_failure(&st, &user, &row.id, e)),
-            };
-        let recorded = crate::db::with_db(
-            &st.db,
-            || anyhow::anyhow!("db lock poisoned"),
-            |conn| vault::record_unlocked(conn, &row.id, &mount.to_string_lossy()),
-        );
-        if recorded.is_err() {
-            // Never leave it open when the registry doesn't say so.
-            vault::close_for_lock(&st.drive_manager, &row);
-            return Err(internal("unlock this drive"));
-        }
-        st.unlock_guard.clear_success(&user.id, &row.id);
-        watch(&st, &row.id, &mount);
-        Ok(Json(serde_json::json!({"ok": true})))
-    })
-    .await
-    .map_err(|_| internal("unlock this drive"))?
-}
-
-/// Add an existing encrypted Luna drive, after proving its password and
-/// identity. Also the way back for a locked drive whose device name changed.
-async fn unlock_and_add(
+async fn unlock_physical(
     State(state): State<AppState>,
     Extension(user): Extension<crate::auth::CurrentUser>,
     Path(name): Path<String>,
     Json(body): Json<PasswordBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    require_admin(user.clone())?;
+    if user.role != "admin" {
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "Only an Admin can unlock this drive.",
+        ));
+    }
     if body.password.is_empty() {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
             "Enter this drive's password.",
-        ));
-    }
-    let device_guard = lock_idle_device(&state, &name).await?;
-    if state.format.running_on_device(&name).is_some() {
-        return Err(json_error_code(
-            StatusCode::CONFLICT,
-            "drive_busy",
-            "Luna is erasing this drive right now. Try again when it finishes.",
         ));
     }
     let device = find_device(&name).await.ok_or_else(|| {
@@ -420,88 +346,120 @@ async fn unlock_and_add(
             "Luna can't see this drive. Plug it in and try again.",
         )
     })?;
+    if state.format.running_on_device(&name).is_some() {
+        return Err(json_error_code(
+            StatusCode::CONFLICT,
+            "drive_busy",
+            "Luna is erasing this drive right now. Try again when it finishes.",
+        ));
+    }
+    let device_guard = lock_idle_device(&state, &name).await?;
     check_not_locked_out(&state, &user, &name)?;
     let st = state.clone();
     tokio::task::spawn_blocking(move || {
+        // The work owns the device lock even if the request is dropped.
         let _device_guard = device_guard;
-        // Read the identity first: it needs only the password, not a registry row.
-        let partition = vault::luks_partition(&st.drive_manager, &device.name)
-            .map_err(|e| json_error(StatusCode::BAD_REQUEST, e.to_string()))?;
-        let marker = vault::inspect_identity(&st.drive_manager, &partition, &body.password)
-            .map_err(|e| unlock_failure(&st, &user, &name, e))?;
-        let id = marker.id.clone();
-        let _drive_guard = st.db.drive_lock(&id).try_lock_owned().map_err(|_| {
-            json_error_code(
-                StatusCode::CONFLICT,
-                "drive_busy",
-                "Luna is already working on this drive. Wait until it finishes.",
-            )
-        })?;
-        let _closing = st.drive_manager.begin_closing(&id);
-        let existing = crate::db::with_db(
-            &st.db,
-            || anyhow::anyhow!("db lock poisoned"),
-            |conn| crate::db::get_drive(conn, &id),
-        )
-        .map_err(|_| internal("add this drive"))?;
-        if let Some(known) = &existing
-            && (!known.encrypted || (known.device == device.name && known.state != "missing"))
-        {
-            return Err(json_error(
-                StatusCode::CONFLICT,
-                "Luna already knows this drive. Find it in your drives to unlock it.",
-            ));
-        }
-        let mount = vault::unlock_drive(&st.drive_manager, &id, &device.name, &body.password)
-            .map_err(|e| unlock_failure(&st, &user, &name, e))?;
-        let registered = crate::db::with_db(
-            &st.db,
-            || anyhow::anyhow!("db lock poisoned"),
-            |conn| {
-                let tx = conn.unchecked_transaction()?;
-                // A known drive keeps its name and access; a new one is registered.
-                let label = existing
-                    .as_ref()
-                    .map(|k| k.label.clone())
-                    .unwrap_or_else(|| marker.label.clone());
-                crate::db::upsert_drive(
-                    &tx,
-                    &id,
-                    &label,
-                    "as_is",
-                    "ext4",
-                    &device.name,
-                    &mount.to_string_lossy(),
-                )?;
-                crate::db::set_drive_encrypted(&tx, &id, true)?;
-                // Clear the native locked gate as part of the same transaction,
-                // so a drive that changed device names after eject is usable.
-                vault::record_unlocked(&tx, &id, &mount.to_string_lossy())?;
-                tx.commit()?;
-                Ok(())
-            },
-        );
-        if registered.is_err() {
-            vault::mark_locked(&id);
-            let stub = crate::db::DriveRow {
-                id: id.clone(),
-                label: marker.label.clone(),
-                state: "as_is".into(),
-                fs_type: "ext4".into(),
-                device: device.name.clone(),
-                mount_point: mount.to_string_lossy().into_owned(),
-                encrypted: true,
-                locked: false,
-            };
-            vault::close_for_lock(&st.drive_manager, &stub);
-            return Err(internal("add this drive"));
-        }
-        st.unlock_guard.clear_success(&user.id, &name);
-        watch(&st, &id, &mount);
-        Ok(Json(serde_json::json!({"ok": true, "drive_id": id})))
+        unlock_physical_blocking(&st, &user, &device, &name, &body.password)
     })
     .await
-    .map_err(|_| internal("add this drive"))?
+    .map_err(|_| internal("unlock this drive"))?
+}
+
+/// Blocking body of physical unlock; called with the device lock held.
+///
+/// Identity is read first by opening a temporary mapper with the password and
+/// reading the marker inside, then closing that mapper. Only then do we know
+/// the drive's id (and therefore whether Luna already knows it): a kernel name
+/// never binds a closed LUKS stick to a remembered row.
+fn unlock_physical_blocking(
+    st: &AppState,
+    user: &crate::auth::CurrentUser,
+    device: &DetectedDrive,
+    name: &str,
+    password: &str,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let partition = vault::luks_partition(&st.drive_manager, &device.name)
+        .map_err(|e| json_error(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let marker = vault::inspect_identity(&st.drive_manager, &partition, password)
+        .map_err(|e| unlock_failure(st, user, name, e))?;
+    let id = marker.id.clone();
+    let drive_guard = st.db.drive_lock(&id).try_lock_owned().map_err(|_| {
+        json_error_code(
+            StatusCode::CONFLICT,
+            "drive_busy",
+            "Luna is already working on this drive. Wait until it finishes.",
+        )
+    })?;
+    let _closing = st.drive_manager.begin_closing(&id);
+    let existing = crate::db::with_db(
+        &st.db,
+        || anyhow::anyhow!("db lock poisoned"),
+        |conn| crate::db::get_drive(conn, &id),
+    )
+    .map_err(|_| internal("unlock this drive"))?;
+    if let Some(known) = &existing
+        && !known.encrypted
+    {
+        return Err(json_error(
+            StatusCode::CONFLICT,
+            "A drive with this identity is already added without a password.",
+        ));
+    }
+    let mount = vault::unlock_drive(&st.drive_manager, &id, &device.name, password)
+        .map_err(|e| unlock_failure(st, user, name, e))?;
+    let label = existing
+        .as_ref()
+        .map(|k| k.label.trim())
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let m = marker.label.trim();
+            if m.is_empty() {
+                "Encrypted drive".to_string()
+            } else {
+                m.to_string()
+            }
+        });
+    let mount_str = mount.to_string_lossy().into_owned();
+    let registered = crate::db::with_db(
+        &st.db,
+        || anyhow::anyhow!("db lock poisoned"),
+        |conn| {
+            let tx = conn.unchecked_transaction()?;
+            crate::db::upsert_drive(&tx, &id, &label, "as_is", "ext4", &device.name, &mount_str)?;
+            crate::db::set_drive_encrypted(&tx, &id, true)?;
+            vault::record_unlocked(&tx, &id, &mount_str)?;
+            // Ensure the device name reflects where this stick is plugged in
+            // now, even if the remembered row had an old kernel name.
+            crate::db::update_drive_placement(&tx, &id, &device.name, Some(&mount_str), "as_is")?;
+            tx.commit()?;
+            Ok(())
+        },
+    );
+    if registered.is_err() {
+        // Never leave it open when the registry doesn't say so.
+        let stub = crate::db::DriveRow {
+            id: id.clone(),
+            label: label.clone(),
+            state: "as_is".into(),
+            fs_type: "ext4".into(),
+            device: device.name.clone(),
+            mount_point: mount_str.clone(),
+            encrypted: true,
+        };
+        vault::close_for_lock(&st.drive_manager, &stub);
+        return Err(internal("unlock this drive"));
+    }
+    drop(drive_guard);
+    st.unlock_guard.clear_success(&user.id, name);
+    st.ram_cache.drop_drive(&id);
+    watch(st, &id, &mount);
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "drive_id": id,
+        "label": label,
+        "added": existing.is_none(),
+    })))
 }
 
 // ---------------------------------------------------------------------------
@@ -512,8 +470,6 @@ async fn lock(
     Extension(user): Extension<crate::auth::CurrentUser>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    // Unlocking is for anyone who can see the drive; locking is Admin only, so a
-    // Member can't shut a drive away from everyone else.
     if user.role != "admin" {
         return Err(json_error(
             StatusCode::FORBIDDEN,
@@ -522,7 +478,18 @@ async fn lock(
     }
     authorize(&state, &user, &id)?;
     let first = row(&state, &id)?;
-    ready(&state, &first)?;
+    if !first.encrypted {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "This drive isn't encrypted.",
+        ));
+    }
+    if is_formatting(&state, &first) {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Luna is erasing this drive right now. Try again when it finishes.",
+        ));
+    }
     let device_guard = lock_idle_device(&state, &first.device).await?;
     let drive_guard = state.db.drive_lock(&id).try_lock_owned().map_err(|_| {
         json_error_code(
@@ -533,18 +500,16 @@ async fn lock(
     })?;
     let closing = state.drive_manager.begin_closing(&id);
     let row = row(&state, &id)?;
-    ready(&state, &row)?;
-    if row.locked {
-        // Already locked; make sure no key is left in the kernel.
-        let manager = state.drive_manager.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            if manager.luks().is_open(&row.id) {
-                vault::close_for_lock(&manager, &row);
-            }
-        })
-        .await;
-        return Ok(Json(
-            serde_json::json!({"ok": true, "already_locked": true}),
+    if !row.encrypted {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "This drive isn't encrypted.",
+        ));
+    }
+    if is_formatting(&state, &row) {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Luna is erasing this drive right now. Try again when it finishes.",
         ));
     }
     let st = state.clone();
@@ -552,24 +517,23 @@ async fn lock(
         let _device_guard = device_guard;
         let _drive_guard = drive_guard;
         let _closing = closing;
+        if !st.drive_manager.luks().is_open(&id) {
+            // Already closed and unmounted: idempotent success.
+            crate::db::with_db(
+                &st.db,
+                || anyhow::anyhow!("db lock poisoned"),
+                |conn| vault::mark_disconnected(conn, &id),
+            )
+            .map_err(|_| internal("lock this drive"))?;
+            return Ok(Json(serde_json::json!({ "ok": true })));
+        }
         vault::lock_drive(&st, &id).map_err(|e| match e {
             LockError::Busy(message) => {
                 json_error_code(StatusCode::CONFLICT, "drive_busy", message)
             }
-            LockError::Locked(message) => {
-                json_error_code(StatusCode::LOCKED, "drive_locked", message)
-            }
-            // If the container was closed but the registry could not be
-            // updated, the drive is locked: answer with the native 423 gate
-            // instead of a generic failure while file routes refuse it.
-            LockError::Other(_) if vault::drive_is_locking(&id) => json_error_code(
-                StatusCode::LOCKED,
-                "drive_locked",
-                crate::files::DRIVE_LOCKED_MSG,
-            ),
             LockError::Other(message) => json_error(StatusCode::BAD_REQUEST, message),
         })?;
-        Ok(Json(serde_json::json!({"ok": true})))
+        Ok(Json(serde_json::json!({ "ok": true })))
     })
     .await
     .map_err(|_| internal("lock this drive"))?
@@ -631,51 +595,122 @@ async fn change_password(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db;
     use crate::drives::DriveManager;
     use crate::drives::crypt::luks::{Luks, MockLuks};
     use crate::drives::format::tools::MockTools;
     use crate::drives::fsprobe::{FsInfo, MockFsProbe};
-    use crate::drives::mount::MockMounter;
-    use crate::{db, files};
+    use crate::drives::mount::{MockMounter, Mounter};
     use axum::body::Body;
     use axum::http::Request;
     use serde_json::{Value, json};
-    use std::sync::Arc;
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
     use tower::ServiceExt;
 
+    /// A mock mounter that puts a marker on the filesystem as it is mounted,
+    /// the way an already-set-up encrypted filesystem behaves when its
+    /// container is opened and mounted. `inner` is shared with tests that need
+    /// to drive unmount failures.
+    struct MarkerMounter {
+        inner: Arc<MockMounter>,
+        marker: Mutex<Option<luna_core::marker::Marker>>,
+    }
+
+    impl MarkerMounter {
+        fn ensure_marker(&self, target: &Path) -> anyhow::Result<()> {
+            if let Some(marker) = self.marker.lock().unwrap().clone()
+                && luna_core::marker::find_markers(target).is_empty()
+            {
+                let prefix = luna_core::marker::pick_prefix(target)?;
+                luna_core::marker::write_marker(target, &marker, &prefix)?;
+            }
+            Ok(())
+        }
+    }
+
+    impl Mounter for MarkerMounter {
+        fn mount(&self, device: &str, target: &Path, read_only: bool) -> anyhow::Result<()> {
+            self.inner.mount(device, target, read_only)?;
+            self.ensure_marker(target)
+        }
+        fn is_mounted(&self, target: &Path) -> bool {
+            self.inner.is_mounted(target)
+        }
+        fn unmount(&self, target: &Path) -> anyhow::Result<()> {
+            self.inner.unmount(target)
+        }
+        fn detach_stale(&self, target: &Path) -> anyhow::Result<()> {
+            self.inner.detach_stale(target)
+        }
+        fn remount(&self, target: &Path, read_only: bool) -> anyhow::Result<()> {
+            self.inner.remount(target, read_only)
+        }
+    }
+
     struct Harness {
-        /// Fresh per harness: the "being locked" gate is process-wide, so tests
-        /// that run side by side must not share a drive id.
         id: String,
         _dir: tempfile::TempDir,
         state: AppState,
         mounter: Arc<MockMounter>,
+        marker_mounter: Arc<MarkerMounter>,
         luks: Arc<MockLuks>,
         admin: String,
         member: String,
+        admin_user: crate::auth::CurrentUser,
+        member_user: crate::auth::CurrentUser,
     }
 
-    /// One encrypted, locked drive `d1` on disk `sdb`, an Admin and a Member with
-    /// read access to it. The container's password is `correct-horse-1`.
+    fn detected(name: &str) -> DetectedDrive {
+        DetectedDrive {
+            name: name.into(),
+            model: "Stick".into(),
+            size_bytes: 1 << 30,
+            removable: true,
+            usb: true,
+            mount_point: None,
+            fs_type: None,
+            mount_readonly: false,
+            diskseq: None,
+        }
+    }
+
+    fn luks_part(name: &str) -> FsInfo {
+        FsInfo {
+            name: name.into(),
+            fs_type: "crypto_LUKS".into(),
+            label: String::new(),
+            size_bytes: 1 << 30,
+        }
+    }
+
+    /// One remembered encrypted drive `id` (disconnected on disk `sdb`), an
+    /// Admin and a Member with read access to it. The container's password is
+    /// `correct-horse-1`.
     fn harness() -> Harness {
         let id = uuid::Uuid::new_v4().to_string();
         let dir = tempfile::tempdir().unwrap();
         let conn = db::open(&dir.path().join("luna.db")).unwrap();
         let mounter = Arc::new(MockMounter::default());
+        let marker_mounter = Arc::new(MarkerMounter {
+            inner: mounter.clone(),
+            marker: Mutex::new(Some(luna_core::marker::Marker::new(&id, "Photos"))),
+        });
         let luks = Arc::new(MockLuks::default());
         *luks.password.lock().unwrap() = Some("correct-horse-1".into());
         let probe = MockFsProbe::default();
-        probe.disks.lock().unwrap().insert(
-            "sdb".into(),
-            vec![FsInfo {
-                name: "sdb1".into(),
-                fs_type: "crypto_LUKS".into(),
-                label: String::new(),
-                size_bytes: 1 << 30,
-            }],
-        );
+        probe
+            .disks
+            .lock()
+            .unwrap()
+            .insert("sdb".into(), vec![luks_part("sdb1")]);
+        probe
+            .disks
+            .lock()
+            .unwrap()
+            .insert("sdc".into(), vec![luks_part("sdc1")]);
         let manager = Arc::new(
-            DriveManager::new_with_probe(mounter.clone(), dir.path(), Arc::new(probe))
+            DriveManager::new_with_probe(marker_mounter.clone(), dir.path(), Arc::new(probe))
                 .with_luks(luks.clone()),
         );
         let mut state = AppState::new(conn, manager, dir.path());
@@ -683,21 +718,10 @@ mod tests {
         service.mock_step = std::time::Duration::ZERO;
         service.busy_retry = std::time::Duration::ZERO;
         state.format = Arc::new(service);
-        // The marker the drive carries inside its container.
-        let root = state.drive_manager.adopted_mount_point(&id);
-        std::fs::create_dir_all(&root).unwrap();
-        let prefix = luna_core::marker::pick_prefix(&root).unwrap();
-        luna_core::marker::write_marker(
-            &root,
-            &luna_core::marker::Marker::new(&id, "Photos"),
-            &prefix,
-        )
-        .unwrap();
         {
             let conn = state.db.lock().unwrap();
-            db::upsert_drive(&conn, &id, "Photos", "as_is", "ext4", "sdb", "").unwrap();
+            db::upsert_drive(&conn, &id, "Photos", "missing", "ext4", "sdb", "").unwrap();
             db::set_drive_encrypted(&conn, &id, true).unwrap();
-            db::set_drive_locked(&conn, &id, true).unwrap();
         }
         let admin = state
             .auth
@@ -707,6 +731,16 @@ mod tests {
             .auth
             .register("Jamie", "Jamie", "hunter22hunter1", "user")
             .unwrap();
+        let admin_user = crate::auth::CurrentUser {
+            id: admin.id.clone(),
+            username: admin.username.clone(),
+            role: admin.role.clone(),
+        };
+        let member_user = crate::auth::CurrentUser {
+            id: member.id.clone(),
+            username: member.username.clone(),
+            role: member.role.clone(),
+        };
         {
             let conn = state.db.lock().unwrap();
             db::insert_access_member(
@@ -731,7 +765,10 @@ mod tests {
             _dir: dir,
             state,
             mounter,
+            marker_mounter,
             luks,
+            admin_user,
+            member_user,
         }
     }
 
@@ -775,12 +812,26 @@ mod tests {
         fn uri(&self, tail: &str) -> String {
             format!("/api/v1/drives/{}/{tail}", self.id)
         }
+
+        fn unlock(&self, disk: &str, password: &str) -> Result<Json<Value>, ApiError> {
+            unlock_physical_blocking(
+                &self.state,
+                &self.admin_user,
+                &detected(disk),
+                disk,
+                password,
+            )
+        }
+
+        fn unlock_ok(&self, disk: &str) -> Value {
+            self.unlock(disk, "correct-horse-1")
+                .map(|j| j.0)
+                .unwrap_or_else(|(s, e)| panic!("unlock failed ({s}): {}", e.0))
+        }
     }
 
-    fn drive(h: &Harness) -> db::DriveRow {
-        db::get_drive(&h.state.db.lock().unwrap(), &h.id)
-            .unwrap()
-            .unwrap()
+    fn drive(h: &Harness) -> Option<db::DriveRow> {
+        db::get_drive(&h.state.db.lock().unwrap(), &h.id).unwrap()
     }
 
     fn unlock_body(password: &str) -> Option<Value> {
@@ -788,92 +839,118 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_locked_drive_reports_itself_and_files_code_refuses_it_with_423() {
+    async fn a_disconnected_encrypted_drive_reports_disconnected_not_unlocked() {
         let h = harness();
         let (status, body) = call(&h, "GET", &h.uri("encryption"), None, &h.admin).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["status"], "locked");
-        assert_eq!(body["locked"], true);
+        assert_eq!(body["encrypted"], true);
+        assert_eq!(body["status"], "disconnected");
         assert_eq!(body["unlocked"], false);
-        // The one gate: even with a stale mount path, a locked drive is refused,
-        // and the answer is "locked", not "can't find this drive".
-        let conn = h.state.db.lock().unwrap();
-        conn.execute(
-            "UPDATE drives SET mount_point = '/somewhere' WHERE id = ?1",
-            [&h.id],
-        )
-        .unwrap();
-        let refused = files::drive_root(&conn, &h.id).unwrap_err();
-        assert!(matches!(refused, files::FilesError::Locked));
-        let (status, body) = crate::api::files::map_files_err(refused);
-        assert_eq!(status, StatusCode::LOCKED);
-        assert_eq!(body.0["code"], "drive_locked");
-        assert_eq!(body.0["error"], files::DRIVE_LOCKED_MSG);
+        assert_eq!(body["present"], false);
+        assert!(
+            body.get("locked").is_none(),
+            "encryption state has no locked"
+        );
     }
 
     #[tokio::test]
-    async fn an_unlocked_row_with_no_live_mount_reports_locked_not_unavailable() {
+    async fn an_unlocked_drive_reports_unlocked_and_formatting_reports_formatting() {
         let h = harness();
-        // A pulled or half-open drive whose row still says unlocked: the person
-        // needs to enter the password, so the native state is locked.
-        h.state
-            .db
-            .lock()
-            .unwrap()
-            .execute(
-                "UPDATE drives SET locked = 0, mount_point = '' WHERE id = ?1",
-                [&h.id],
+        let got = h.unlock_ok("sdb");
+        assert_eq!(got["ok"], true);
+        let (_, body) = call(&h, "GET", &h.uri("encryption"), None, &h.admin).await;
+        assert_eq!(body["status"], "unlocked");
+        assert_eq!(body["unlocked"], true);
+        assert_eq!(body["present"], true);
+
+        let run = h.state.format.begin_run("sdb", Some(h.id.clone()), true);
+        let (_, body) = call(&h, "GET", &h.uri("encryption"), None, &h.admin).await;
+        assert_eq!(body["status"], "formatting");
+        assert_eq!(body["unlocked"], false);
+        run.finish_ok(&h.id);
+    }
+
+    #[tokio::test]
+    async fn plain_drive_encryption_state_is_not_encrypted_and_can_protect() {
+        let h = harness();
+        {
+            let conn = h.state.db.lock().unwrap();
+            db::upsert_drive(
+                &conn,
+                "plain",
+                "Stick",
+                "as_is",
+                "exfat",
+                "sdc",
+                "/mnt/plain",
             )
             .unwrap();
-        let (status, body) = call(&h, "GET", &h.uri("encryption"), None, &h.admin).await;
+        }
+        let (status, body) =
+            call(&h, "GET", "/api/v1/drives/plain/encryption", None, &h.admin).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["status"], "locked");
-        assert_eq!(body["locked"], true);
+        assert_eq!(body["status"], "not_encrypted");
         assert_eq!(body["unlocked"], false);
-        let refused = files::drive_root(&h.state.db.lock().unwrap(), &h.id).unwrap_err();
-        assert!(matches!(refused, files::FilesError::Locked));
-        let (code, json) = crate::api::files::map_files_err(refused);
-        assert_eq!(code, StatusCode::LOCKED);
-        assert_eq!(json.0["code"], "drive_locked");
+        assert_eq!(body["present"], true);
+        assert_eq!(body["can_protect"], true);
     }
 
     #[tokio::test]
-    async fn a_drive_being_locked_or_unlocked_reports_locked_and_files_get_423() {
+    async fn physical_unlock_of_an_unregistered_stick_creates_row_from_marker_id() {
         let h = harness();
-        h.state
-            .db
-            .lock()
+        let fresh_id = uuid::Uuid::new_v4().to_string();
+        {
+            let conn = h.state.db.lock().unwrap();
+            db::delete_drive_cascade(&conn, &h.id).unwrap();
+        }
+        *h.marker_mounter.marker.lock().unwrap() =
+            Some(luna_core::marker::Marker::new(&fresh_id, "Holiday"));
+        let got = h.unlock_ok("sdb");
+        assert_eq!(got["drive_id"], fresh_id, "row id comes from marker.id");
+        assert_eq!(got["label"], "Holiday");
+        assert_eq!(got["added"], true);
+
+        let row = db::get_drive(&h.state.db.lock().unwrap(), &fresh_id)
             .unwrap()
-            .execute("UPDATE drives SET locked = 0 WHERE id = ?1", [&h.id])
             .unwrap();
-        let guard = crate::drives::crypt::vault::LockingDriveGuard::new(&h.id);
-        let (status, body) = call(&h, "GET", &h.uri("encryption"), None, &h.admin).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["status"], "locked");
-        assert_eq!(body["locked"], true);
-        assert_eq!(body["unlocked"], false);
-        let refused = files::drive_root(&h.state.db.lock().unwrap(), &h.id).unwrap_err();
-        assert!(matches!(refused, files::FilesError::Locked));
-        let (code, json) = crate::api::files::map_files_err(refused);
-        assert_eq!(code, StatusCode::LOCKED);
-        assert_eq!(json.0["code"], "drive_locked");
-        drop(guard);
+        assert_eq!(row.label, "Holiday");
+        assert_eq!(row.state, "as_is");
+        assert_eq!(row.fs_type, "ext4");
+        assert_eq!(row.device, "sdb");
+        assert!(row.encrypted);
+        assert_eq!(
+            row.mount_point,
+            h.state
+                .drive_manager
+                .adopted_mount_point(&fresh_id)
+                .to_string_lossy()
+        );
+        assert!(h.luks.is_open(&fresh_id));
+        assert!(h.state.drive_manager.mount_is_live(&row.mount_point));
+
+        // Unlocking the same stick again is not a new add.
+        let again = h.unlock_ok("sdb");
+        assert_eq!(again["added"], false);
+        assert_eq!(
+            db::list_drives(&h.state.db.lock().unwrap()).unwrap().len(),
+            1
+        );
     }
 
     #[tokio::test]
-    async fn the_right_password_unlocks_and_the_files_gate_opens() {
+    async fn registered_stick_now_at_a_new_kernel_name_mounts_and_updates_device() {
         let h = harness();
-        let (status, _) = call(
-            &h,
-            "POST",
-            &h.uri("unlock"),
-            unlock_body("correct-horse-1"),
-            &h.admin,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        let row = drive(&h);
-        assert!(!row.locked && row.encrypted);
+        h.unlock_ok("sdb");
+        assert_eq!(drive(&h).unwrap().device, "sdb");
+        vault::lock_drive(&h.state, &h.id).unwrap();
+        assert_eq!(drive(&h).unwrap().state, "missing");
+
+        // The same stick (same marker id, password) is plugged back in as sdc.
+        let got = h.unlock_ok("sdc");
+        assert_eq!(got["added"], false);
+        let row = drive(&h).unwrap();
+        assert_eq!(row.device, "sdc");
+        assert_eq!(row.state, "as_is");
         assert_eq!(
             row.mount_point,
             h.state
@@ -881,181 +958,104 @@ mod tests {
                 .adopted_mount_point(&h.id)
                 .to_string_lossy()
         );
-        assert!(files::drive_root(&h.state.db.lock().unwrap(), &h.id).is_ok());
+        assert!(h.luks.is_open(&h.id));
         let (_, body) = call(&h, "GET", &h.uri("encryption"), None, &h.admin).await;
         assert_eq!(body["status"], "unlocked");
-        // Unlocking again is a no-op, not a second attempt.
-        let opens = h.luks.count("open");
-        let (status, body) = call(
-            &h,
-            "POST",
-            &h.uri("unlock"),
-            unlock_body("whatever"),
-            &h.admin,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["already_unlocked"], true);
-        assert_eq!(h.luks.count("open"), opens);
     }
 
     #[tokio::test]
-    async fn a_member_who_can_see_the_drive_can_unlock_it_but_not_lock_it_and_a_stranger_cannot() {
+    async fn a_wrong_password_matches_nothing_and_creates_no_row() {
         let h = harness();
-        let (status, _) = call(
-            &h,
-            "POST",
-            &h.uri("unlock"),
-            unlock_body("correct-horse-1"),
-            &h.member,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        let (status, _) = call(&h, "POST", &h.uri("lock"), None, &h.member).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert!(!drive(&h).locked);
-        // No access at all.
-        let stranger = h
-            .state
-            .auth
-            .register("Sam", "Sam", "hunter22hunter1", "user")
-            .unwrap();
-        let token = h.state.auth.issue_device_token(&stranger).unwrap();
-        let (status, _) = call(
-            &h,
-            "POST",
-            &h.uri("unlock"),
-            unlock_body("correct-horse-1"),
-            &token,
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-    }
+        let err = h.unlock("sdb", "wrong-pw").unwrap_err();
+        assert_eq!(err.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(err.1.0["code"], "wrong_password");
+        let row = drive(&h).unwrap();
+        assert_eq!(row.state, "missing");
+        assert!(row.mount_point.is_empty());
+        assert!(row.label == "Photos");
+        assert!(
+            h.luks.open.lock().unwrap().is_empty(),
+            "no mapper left open"
+        );
 
-    #[tokio::test]
-    async fn locking_closes_the_container_and_files_code_says_locked() {
-        let h = harness();
-        call(
-            &h,
-            "POST",
-            &h.uri("unlock"),
-            unlock_body("correct-horse-1"),
-            &h.admin,
-        )
-        .await;
-        // Unlocking leaves a short follow-up task holding the drive, and locking
-        // correctly answers "busy" (409) until it is done (a_busy_drive_refuses_to_lock
-        // covers that). Wait for idle instead of racing it.
-        let mut tries = 0;
-        let status = loop {
-            let (status, _) = call(&h, "POST", &h.uri("lock"), None, &h.admin).await;
-            if status != StatusCode::CONFLICT || tries >= 200 {
-                break status;
-            }
-            tries += 1;
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        };
-        assert_eq!(status, StatusCode::OK);
-        assert!(!h.luks.is_open(&h.id));
-        let row = drive(&h);
-        assert!(row.locked && row.mount_point.is_empty());
-        assert!(matches!(
-            files::drive_root(&h.state.db.lock().unwrap(), &h.id),
-            Err(files::FilesError::Locked)
-        ));
-        // Locking a locked drive is fine.
-        let (status, body) = call(&h, "POST", &h.uri("lock"), None, &h.admin).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["already_locked"], true);
-    }
-
-    #[tokio::test]
-    async fn a_busy_drive_refuses_to_lock_and_stays_unlocked() {
-        let h = harness();
-        call(
-            &h,
-            "POST",
-            &h.uri("unlock"),
-            unlock_body("correct-horse-1"),
-            &h.admin,
-        )
-        .await;
-        *h.mounter.busy_unmounts.lock().unwrap() = 1000;
-        let (status, body) = call(&h, "POST", &h.uri("lock"), None, &h.admin).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(body["code"], "drive_busy");
-        assert!(h.luks.is_open(&h.id));
-        assert!(!drive(&h).locked);
-    }
-
-    #[tokio::test]
-    async fn five_wrong_tries_lock_the_person_out_even_for_the_right_password() {
-        let h = harness();
-        let uri = h.uri("unlock");
-        for tries in 1..=5 {
-            let (status, body) = call(&h, "POST", &uri, unlock_body("nope"), &h.admin).await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED, "try {tries}");
-            assert_eq!(body["code"], "wrong_password");
-            assert_eq!(body["locked_out"], tries == 5);
-        }
-        let (status, body) = call(&h, "POST", &uri, unlock_body("correct-horse-1"), &h.admin).await;
-        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(body["code"], "too_many_tries");
-        assert!(drive(&h).locked);
-        // Another person is not locked out by this one's tries.
-        let (status, _) = call(&h, "POST", &uri, unlock_body("correct-horse-1"), &h.member).await;
-        assert_eq!(status, StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn right_passwords_never_count_toward_the_limit() {
-        let h = harness();
-        let uri = h.uri("unlock");
-        for _ in 0..4 {
-            call(&h, "POST", &uri, unlock_body("nope"), &h.admin).await;
-        }
-        let (status, _) = call(&h, "POST", &uri, unlock_body("correct-horse-1"), &h.admin).await;
-        assert_eq!(status, StatusCode::OK);
-        call(&h, "POST", &h.uri("lock"), None, &h.admin).await;
-        // The count was cleared by the success, so four more wrong tries are still allowed.
-        for _ in 0..4 {
-            let (status, _) = call(&h, "POST", &uri, unlock_body("nope"), &h.admin).await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED);
-        }
-    }
-
-    #[tokio::test]
-    async fn a_plain_or_unplugged_drive_cannot_be_unlocked() {
-        let h = harness();
+        // With no remembered row either, a wrong password matches nothing.
+        let h2 = harness();
         {
-            let conn = h.state.db.lock().unwrap();
-            db::upsert_drive(&conn, "plain", "Stick", "as_is", "exfat", "sdc", "/mnt/p").unwrap();
+            let conn = h2.state.db.lock().unwrap();
+            db::delete_drive_cascade(&conn, &h2.id).unwrap();
         }
+        assert!(h2.unlock("sdb", "wrong-pw").is_err());
+        assert!(
+            db::list_drives(&h2.state.db.lock().unwrap())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(h2.luks.open.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_encrypted_drive_without_a_luna_marker_is_not_counted_as_a_wrong_password() {
+        let h = harness();
+        *h.marker_mounter.marker.lock().unwrap() = None;
+        let partition = vault::luks_partition(&h.state.drive_manager, "sdb").unwrap();
+        for _ in 0..6 {
+            let err =
+                vault::inspect_identity(&h.state.drive_manager, &partition, "correct-horse-1")
+                    .unwrap_err();
+            assert!(matches!(err, UnlockError::Other(_)));
+            assert_eq!(
+                err.to_string(),
+                "This encrypted drive doesn't have a Luna identity inside it. Erase it to set it up here."
+            );
+            let (status, _) = super::unlock_failure(&h.state, &h.admin_user, "sdb", err);
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(!h.state.unlock_guard.is_locked(&h.admin_user.id, "sdb"));
+        }
+    }
+
+    #[tokio::test]
+    async fn physical_unlock_routes_are_admin_only_and_validate_input() {
+        let h = harness();
+        for tail in ["unlock", "unlock-and-add"] {
+            let (status, body) = call(
+                &h,
+                "POST",
+                &format!("/api/v1/drives/sdb/{tail}"),
+                unlock_body("correct-horse-1"),
+                &h.member,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body["error"], "Only an Admin can unlock this drive.");
+
+            let (status, body) = call(
+                &h,
+                "POST",
+                &format!("/api/v1/drives/sdb/{tail}"),
+                unlock_body(""),
+                &h.admin,
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(body["error"], "Enter this drive's password.");
+        }
+        // Not plugged in.
         let (status, body) = call(
             &h,
             "POST",
-            "/api/v1/drives/plain/unlock",
+            "/api/v1/drives/sdnothere/unlock",
             unlock_body("x"),
             &h.admin,
         )
         .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(body["error"], "This drive isn't encrypted.");
-        {
-            let conn = h.state.db.lock().unwrap();
-            db::set_drive_state(&conn, &h.id, "missing").unwrap();
-        }
-        let (status, body) = call(&h, "POST", &h.uri("unlock"), unlock_body("x"), &h.admin).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert!(body["error"].as_str().unwrap().contains("unplugged"));
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            body["error"],
+            "Luna can't see this drive. Plug it in and try again."
+        );
         assert_eq!(h.luks.count("open"), 0);
-    }
-
-    #[tokio::test]
-    async fn a_drive_being_erased_cannot_be_unlocked() {
-        let h = harness();
-        let run = h.state.format.begin_run("sdb", Some(h.id.clone()), true);
-        let (status, body) = call(
+        // The old id-keyed unlock route is gone.
+        let (status, _) = call(
             &h,
             "POST",
             &h.uri("unlock"),
@@ -1063,14 +1063,116 @@ mod tests {
             &h.admin,
         )
         .await;
-        assert_eq!(status, StatusCode::CONFLICT);
+        assert_ne!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn five_wrong_physical_unlock_tries_lock_out_that_user_and_device_name_only() {
+        let h = harness();
+        let name = "sdb";
+        for tries in 1..=5 {
+            check_not_locked_out(&h.state, &h.admin_user, name).unwrap();
+            let err = h.unlock(name, "nope").unwrap_err();
+            assert_eq!(err.0, StatusCode::UNAUTHORIZED);
+            assert_eq!(err.1.0["code"], "wrong_password");
+            assert_eq!(err.1.0["locked_out"], tries == 5);
+        }
+        let (status, body) = check_not_locked_out(&h.state, &h.admin_user, name).unwrap_err();
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(body.0["code"], "too_many_tries");
+        assert_eq!(drive(&h).unwrap().state, "missing");
+
+        // Another person, or this person on another physical device, is not
+        // locked out by these tries.
+        check_not_locked_out(&h.state, &h.member_user, name).unwrap();
+        check_not_locked_out(&h.state, &h.admin_user, "sdc").unwrap();
+        assert!(
+            unlock_physical_blocking(
+                &h.state,
+                &h.member_user,
+                &detected(name),
+                name,
+                "correct-horse-1",
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn wrong_tries_cleared_by_a_success_do_not_lock_anyone_out() {
+        let h = harness();
+        for _ in 0..4 {
+            assert!(h.unlock("sdb", "nope").is_err());
+        }
+        assert!(h.unlock("sdb", "correct-horse-1").is_ok());
+        for _ in 0..4 {
+            let err = h.unlock("sdb", "nope").unwrap_err();
+            assert_eq!(err.1.0["locked_out"], false);
+        }
+        check_not_locked_out(&h.state, &h.admin_user, "sdb").unwrap();
+    }
+
+    #[tokio::test]
+    async fn lock_is_admin_only_closes_and_disconnects_idempotently() {
+        let h = harness();
+        h.unlock_ok("sdb");
+        let (status, _) = call(&h, "POST", &h.uri("lock"), None, &h.member).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let (status, body) = call(&h, "POST", &h.uri("lock"), None, &h.admin).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ok"], true);
+        assert!(!h.luks.is_open(&h.id));
+        let row = drive(&h).unwrap();
+        assert_eq!(row.state, "missing");
+        assert!(row.mount_point.is_empty());
+
+        // Locking again is a no-op that succeeds.
+        let (status, body) = call(&h, "POST", &h.uri("lock"), None, &h.admin).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], true);
+
+        let (_, body) = call(&h, "GET", &h.uri("encryption"), None, &h.admin).await;
+        assert_eq!(body["status"], "disconnected");
+        assert_eq!(body["unlocked"], false);
+    }
+
+    #[tokio::test]
+    async fn a_busy_drive_refuses_to_lock_and_stays_open() {
+        let h = harness();
+        h.unlock_ok("sdb");
+        *h.mounter.busy_unmounts.lock().unwrap() = 1000;
+        let (status, body) = call(&h, "POST", &h.uri("lock"), None, &h.admin).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(body["code"], "drive_busy");
-        drop(run);
+        assert!(h.luks.is_open(&h.id));
+        let row = drive(&h).unwrap();
+        assert_eq!(row.state, "as_is");
+        assert!(!row.mount_point.is_empty());
     }
 
     #[tokio::test]
     async fn only_an_admin_changes_the_password_and_it_needs_the_current_one() {
         let h = harness();
+        // Disconnected drive: refused with plain words before any password try.
+        let (status, body) = call(
+            &h,
+            "POST",
+            &h.uri("password"),
+            Some(
+                json!({"current_password": "correct-horse-1", "new_password": "brand-new-pass-2"}),
+            ),
+            &h.admin,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body["error"],
+            "This drive is not connected. Plug it in, or unlock it first."
+        );
+        assert_eq!(h.luks.count("change_password"), 0);
+
+        h.unlock_ok("sdb");
         let uri = h.uri("password");
         let body =
             json!({"current_password": "correct-horse-1", "new_password": "brand-new-pass-2"});
@@ -1089,61 +1191,23 @@ mod tests {
 
         let (status, _) = call(&h, "POST", &uri, Some(body), &h.admin).await;
         assert_eq!(status, StatusCode::OK);
-        // Only the new password opens it now.
         assert!(h.luks.open("/dev/sdb1", "x", "correct-horse-1").is_err());
         assert!(h.luks.open("/dev/sdb1", "x", "brand-new-pass-2").is_ok());
-    }
 
-    #[tokio::test]
-    async fn guessing_through_the_password_change_counts_against_the_same_limit() {
-        let h = harness();
-        let uri = h.uri("password");
-        let wrong = json!({"current_password": "guess", "new_password": "brand-new-pass-2"});
-        for _ in 0..5 {
-            call(&h, "POST", &uri, Some(wrong.clone()), &h.admin).await;
+        // A plain drive is not encrypted.
+        {
+            let conn = h.state.db.lock().unwrap();
+            db::upsert_drive(&conn, "plain", "Stick", "as_is", "exfat", "sdc", "/mnt/p").unwrap();
         }
-        let (status, _) = call(
+        let (status, body) = call(
             &h,
             "POST",
-            &h.uri("unlock"),
-            unlock_body("correct-horse-1"),
-            &h.admin,
-        )
-        .await;
-        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    }
-
-    #[tokio::test]
-    async fn unlock_and_add_is_for_admins_and_needs_a_password() {
-        let h = harness();
-        let (status, _) = call(
-            &h,
-            "POST",
-            "/api/v1/drives/sdb/unlock-and-add",
-            unlock_body("correct-horse-1"),
-            &h.member,
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        let (status, _) = call(
-            &h,
-            "POST",
-            "/api/v1/drives/sdb/unlock-and-add",
-            unlock_body(""),
+            "/api/v1/drives/plain/password",
+            Some(json!({"current_password": "a", "new_password": "b"})),
             &h.admin,
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        // A disk that is not plugged in.
-        let (status, _) = call(
-            &h,
-            "POST",
-            "/api/v1/drives/sdnothere/unlock-and-add",
-            unlock_body("x"),
-            &h.admin,
-        )
-        .await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(h.luks.count("open"), 0);
+        assert_eq!(body["error"], "This drive isn't encrypted.");
     }
 }

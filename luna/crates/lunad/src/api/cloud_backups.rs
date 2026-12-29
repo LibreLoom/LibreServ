@@ -112,12 +112,7 @@ async fn create(
         &body.source_drive_id,
         &body.source_path,
     )
-    .map_err(|Refused(msg)| {
-        if msg == crate::files::DRIVE_LOCKED_MSG {
-            return json_error_code(StatusCode::LOCKED, "drive_locked", msg);
-        }
-        json_error(refusal_status(&msg), msg)
-    })?;
+    .map_err(|Refused(msg)| json_error(refusal_status(&msg), msg))?;
     // An existing backup of this folder comes back as it is, so only people
     // on its access list may see it or start it.
     if !ops::visible_to(&row, &user) {
@@ -361,16 +356,11 @@ fn backup_json(
     };
     let covered_by = drive_backup::covered_by(conn, row)
         .map(|(parent, _)| json!({ "path": parent.source_path, "name": folder_name(&parent.source_path, &source_label) }));
-    let locked = db::get_drive(conn, &row.source_drive)
-        .ok()
-        .flatten()
-        .is_some_and(|drive| drive.locked);
-    let locked_error = locked.then_some(crate::files::DRIVE_LOCKED_MSG);
-    let uploading = !locked && first_upload_in_progress(db, row);
+    let uploading = first_upload_in_progress(db, row);
     let (waiting_reason, waiting_since) = if uploading {
         (None, None)
     } else {
-        crate::backup::status::waiting(row, locked_error)
+        crate::backup::status::waiting(row, None)
     };
     let state = if uploading {
         json!("in_progress")
@@ -390,8 +380,8 @@ fn backup_json(
         "state": state,
         "waiting_reason": waiting_reason,
         "waiting_since": waiting_since,
-        "paused": locked.then_some("locked"),
-        "locked_drive_names": if locked { vec![&source_label] } else { Vec::new() },
+        "paused": Value::Null,
+        "locked_drive_names": json!([]),
         "status": row.state,
         "stop_reason": row.stop_reason,
         "last_ok_at": row.last_ok_at,

@@ -34,7 +34,7 @@ class BackupNotificationsTest {
     @Test
     fun aStopNamesMediaAndOnlyAlertsOnce() {
         val notifier = BackupNotifications(context)
-        val message = "The drive Vault is locked. Enter its password in Luna's Files page, then tap Back up now."
+        val message = "Vault is not connected. Ask an Admin to connect or unlock it on Luna's Files page, then tap Back up now."
         notifier.showStopped(message)
 
         val note = shadowOf(manager).getAllNotifications().single()

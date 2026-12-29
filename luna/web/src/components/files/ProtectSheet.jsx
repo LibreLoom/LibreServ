@@ -13,7 +13,6 @@ import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import IconCircle from "@libreloom/ui/components/ui/IconCircle.jsx";
 import { InfoHint, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import BackupNotes from "../protect/BackupNotes.jsx";
-import PausedByLockNote from "../protect/PausedByLockNote.jsx";
 import { deleteJson, getDrives, getJson, postJson, apiErrorMessage } from "../../lib/api";
 import { getPhraseStatus, PHRASE_QUERY_KEY } from "../../lib/cloudPhrase";
 import { formatRecentAgo } from "../../lib/recentItems.js";
@@ -231,10 +230,10 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
   const driveWaiting = (backup) => backupWaitingReason({ ...backup, kind: "drive" });
   const activeDriveBackups = matchingBackups.filter((b) => b.status === "active" && !b.covered_by);
   const drivesOn = driveCovers.length > 0 || matchingBackups.some((b) => b.status === "active" && b.covered_by)
-    || activeDriveBackups.some((b) => b.paused !== "locked" && !driveWaiting(b));
+    || activeDriveBackups.some((b) => !driveWaiting(b));
   const drivesWaiting = !drivesOn && activeDriveBackups.some((b) => driveWaiting(b));
   const drivesPaused = !drivesOn && !drivesWaiting && matchingBackups.some(
-    (b) => b.status === "paused" || (b.status === "active" && b.paused === "locked"),
+    (b) => b.status === "paused",
   );
   // Someone else's private item: only its owner can back it up, and its cloud copies are theirs alone.
   const isOthersPrivate = privateItem?.private === true && privateItem?.mine !== true;
@@ -500,11 +499,9 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                       </>
                     ) : b.status === "active" ? (
                       <>
-                        <LayeredPill actionLabel={b.target_drive_name}>{driveWaiting(b) ? "Waiting" : b.paused === "locked" ? "Paused" : backupHeadline(b)}</LayeredPill>
+                        <LayeredPill actionLabel={b.target_drive_name}>{driveWaiting(b) ? "Waiting" : backupHeadline(b)}</LayeredPill>
                         {driveWaiting(b) ? (
                           <p className="text-sm break-words">{driveWaiting(b)}</p>
-                        ) : b.paused === "locked" ? (
-                          <PausedByLockNote backup={b} />
                         ) : (
                           <BackupStatusNotice
                             state={b.state}

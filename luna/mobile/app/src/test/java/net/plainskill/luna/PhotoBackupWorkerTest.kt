@@ -298,15 +298,15 @@ class PhotoBackupWorkerTest {
     }
 
     @Test
-    fun aLockedDriveStopsBeforeAnyUploadAndSaysWhatToDo() {
+    fun aDisconnectedDriveStopsBeforeAnyUploadAndSaysWhatToDo() {
         signInReady()
         grantPhotos()
-        driveReply = 200 to "[{\"id\":\"d1\",\"label\":\"Vault\",\"locked\":true,\"mounted\":false}]"
+        driveReply = 200 to "[{\"id\":\"d1\",\"label\":\"Vault\",\"state\":\"missing\",\"mounted\":false}]"
         assertEquals(ListenableWorker.Result.failure(), run())
         assertTrue(requests.none { it.startsWith("POST /api/v1/uploads") })
         val note = BackupProgress.snapshot.lastError
-        assertTrue(note, note.contains("Vault is locked"))
-        assertTrue("an Admin is not told to ask an Admin", !note.contains("Ask an Admin"))
+        assertTrue(note, note.contains("Vault is not connected"))
+        assertTrue(note, note.contains("Ask an Admin"))
     }
 
     @Test

@@ -169,27 +169,6 @@ where
     match resolve_public_link(state, addr, token, headers) {
         Err(e) => finish_public(Err(e), "", None, headers),
         Ok((link, proof)) => {
-            // A link is only as readable as its drive. Report a locked drive as
-            // the state it is (423 drive_locked), not as a missing link (404)
-            // or a denied permission (403). Checked after link authentication
-            // so a stranger learns nothing about a locked drive.
-            let locked = state
-                .db
-                .lock()
-                .ok()
-                .is_some_and(|conn| crate::db::drive_is_locked(&conn, &link.drive_id));
-            if locked {
-                return finish_public(
-                    Err(json_error_code(
-                        StatusCode::LOCKED,
-                        "drive_locked",
-                        crate::files::DRIVE_LOCKED_MSG,
-                    )),
-                    &link.id,
-                    proof,
-                    headers,
-                );
-            }
             let id = link.id.clone();
             finish_public(body(state.clone(), link).await, &id, proof, headers)
         }

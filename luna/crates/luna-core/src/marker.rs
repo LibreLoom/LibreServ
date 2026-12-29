@@ -14,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 /// Every Luna-owned name on a drive starts with this prefix plus a UUID.
@@ -128,18 +128,24 @@ fn marker_entry(entry: fs::DirEntry) -> Option<(String, PathBuf)> {
     path.is_file().then(|| (prefix.to_owned(), path))
 }
 
-/// Read every marker identity at `root`. Marker files that cannot be opened
-/// as a microdb (a stray file with a marker-shaped name) are skipped.
+/// Read every marker identity at `root`. Marker files are opened read-only, so
+/// reading a drive's identity never writes to the drive. A marker file that
+/// exists but cannot be opened or read is an error, not "no marker": callers
+/// must be able to tell an unreadable drive apart from a foreign one.
 pub fn read_markers(root: &Path) -> Result<Vec<(String, Marker)>, MarkerError> {
     let meta = fs::metadata(root).map_err(|_| MarkerError::NotADirectory)?;
     if !meta.is_dir() {
         return Err(MarkerError::NotADirectory);
     }
+    let mut markers: Vec<(String, PathBuf)> = fs::read_dir(root)
+        .map_err(MarkerError::Read)?
+        .flatten()
+        .filter_map(marker_entry)
+        .collect();
+    markers.sort_by(|a, b| a.0.cmp(&b.0));
     let mut out = Vec::new();
-    for (prefix, path) in find_markers(root) {
-        let Ok(conn) = open_db(&path) else {
-            continue;
-        };
+    for (prefix, path) in markers {
+        let conn = open_db_read_only(&path)?;
         let marker = conn
             .query_row(
                 "SELECT id, label, format_version FROM identity LIMIT 1",
@@ -163,7 +169,14 @@ pub fn read_markers(root: &Path) -> Result<Vec<(String, Marker)>, MarkerError> {
 
 /// Read the first marker if the drive has one. Returns `Ok(None)` when the
 /// drive root exists and is a directory but has no `.luna-*.sqlite3` file.
+/// An unreadable marker file is an error, never "no marker".
 pub fn read_marker(root: &Path) -> Result<Option<Marker>, MarkerError> {
+    read_marker_strict(root)
+}
+
+/// Like [`read_marker`], named for callers where a marker file that exists but
+/// cannot be read must not be mistaken for a drive with no marker.
+pub fn read_marker_strict(root: &Path) -> Result<Option<Marker>, MarkerError> {
     Ok(read_markers(root)?.into_iter().next().map(|(_, m)| m))
 }
 
@@ -197,7 +210,7 @@ pub fn remove_marker(root: &Path, drive_id: &str) -> Result<bool, MarkerError> {
     }
     let mut removed = false;
     for (prefix, path) in find_markers(root) {
-        let mine = match open_db(&path) {
+        let mine = match open_db_read_only(&path) {
             Ok(conn) => conn
                 .query_row("SELECT id FROM identity LIMIT 1", [], |r| {
                     r.get::<_, String>(0)
@@ -304,11 +317,30 @@ pub fn write_marker(root: &Path, marker: &Marker, prefix: &str) -> Result<(), Ma
     Ok(())
 }
 
+/// Open a marker microdb for writing (adoption, updating an identity). Only
+/// write paths use this; it runs `PRAGMA journal_mode = DELETE` to keep the
+/// marker a single self-contained file.
 fn open_db(path: &Path) -> Result<Connection, MarkerError> {
     let conn = Connection::open(path).map_err(MarkerError::Db)?;
     conn.busy_timeout(Duration::from_secs(5))
         .map_err(MarkerError::Db)?;
     conn.pragma_update(None, "journal_mode", "DELETE")
+        .map_err(MarkerError::Db)?;
+    Ok(conn)
+}
+
+/// Open an existing marker microdb read-only, with a short busy timeout.
+/// Never issues a write pragma or write transaction: reading a marker on a
+/// periodic poll must not touch the drive or stall on its I/O.
+fn open_db_read_only(path: &Path) -> Result<Connection, MarkerError> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(MarkerError::Db)?;
+    conn.busy_timeout(Duration::from_millis(300))
+        .map_err(MarkerError::Db)?;
+    conn.pragma_update(None, "query_only", "ON")
         .map_err(MarkerError::Db)?;
     Ok(conn)
 }
@@ -461,6 +493,49 @@ mod tests {
         assert_eq!(fs::read(root.join("keep-me.txt")).unwrap(), b"hello");
         assert!(!remove_marker(&root, "id").unwrap());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_marker_opens_do_not_need_write_access_and_leave_no_journal() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_dir();
+        let prefix = pick_prefix(&root).unwrap();
+        let path = root.join(marker_file_name(&prefix));
+        write_marker(&root, &Marker::new("id-ro", "Read Only"), &prefix).unwrap();
+        let before = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o555)).unwrap();
+        let back = read_marker(&root)
+            .unwrap()
+            .expect("marker readable read-only");
+        assert_eq!(back.id, "id-ro");
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), before);
+        assert!(!root.join(format!("{prefix}.sqlite3-journal")).exists());
+        assert!(!root.join(format!("{prefix}.sqlite3-wal")).exists());
+        let _ = fs::set_permissions(&root, fs::Permissions::from_mode(0o755));
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o644));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_marker_file_is_an_error_not_no_marker() {
+        let root = temp_dir();
+        // A marker-shaped file that is not a SQLite microdb must not read as
+        // "this drive has no marker".
+        fs::write(
+            root.join(".luna-3f6a8c1e-9b2d-4a7c-8e5f-1a2b3c4d5e6f.sqlite3"),
+            b"not a database",
+        )
+        .unwrap();
+        assert!(matches!(read_markers(&root), Err(MarkerError::Db(_))));
+        assert!(read_marker(&root).is_err());
+        assert!(read_marker_strict(&root).is_err());
+        // A readable directory with no marker file is still "no marker".
+        let empty = temp_dir();
+        assert!(read_marker(&empty).unwrap().is_none());
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&empty).unwrap();
     }
 
     #[test]

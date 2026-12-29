@@ -1704,20 +1704,9 @@ pub fn finish_comprehensive(
                     Some(drive_details),
                 )
                 .more("Luna tried to save a test file there and couldn't. If the drive has a write-lock switch, turn it off.");
-        } else if drive.locked {
-            // Locked on purpose: nothing to open, and a test file must not be
-            // written into the empty folder. Backups wait for the password.
-            checks
-                .add(
-                    &rw_name,
-                    "drives",
-                    WARNING,
-                    format!("{label} is locked."),
-                    Some(drive_details),
-                )
-                .more("Enter its password in Files to open it and carry on with its backups.");
         } else if drive.mount_point.is_empty() {
-            // No live Luna mount (the drive was pulled out or never opened).
+            // No live Luna mount (the drive was pulled out, or an encrypted
+            // drive is closed, which is just disconnected).
             checks
                 .add(
                     &rw_name,
@@ -1863,7 +1852,7 @@ pub(crate) fn smart_check(
     }
 }
 
-/// `durable: false` skips the flush to disk: a read-only, full or locked
+/// `durable: false` skips the flush to disk: a read-only, full or missing
 /// folder still fails at create or write, without two blocking `fsync`s and
 /// an eMMC write on every HDMI console look (D3).
 fn path_writable(path: &Path, durable: bool) -> bool {

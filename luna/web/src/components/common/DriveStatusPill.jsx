@@ -2,9 +2,9 @@ import PropTypes from "prop-types";
 import LayeredPill from "@libreloom/ui/components/ui/LayeredPill.jsx";
 import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { describeDriveHealth } from "../../lib/driveHealth.js";
-import { Check, CircleAlert, Eject, Ellipsis, Eraser, Eye, Lock, TriangleAlert, Unplug } from "lucide-react";
+import { Check, CircleAlert, Eject, Ellipsis, Eraser, Eye, TriangleAlert, Unplug } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
-import { isLocked, isUnopenable } from "../../lib/drives.js";
+import { isUnopenable } from "../../lib/drives.js";
 
 const READ_ONLY_HINT =
   "Luna can open files here but cannot save changes. A write-lock switch on the drive, a full drive, or a damaged file system can cause this.";
@@ -12,8 +12,8 @@ const READ_ONLY_HINT =
 /**
  * The drive card's status pill: the one thing most worth knowing about the
  * drive, in plain words. Unplugged, Ejected and Being erased come first, then
- * Locked, then a drive Luna can't open, then a failing or worn drive (so a
- * health pill never sits next to "Ready"), then Read only, then Ready.
+ * a drive Luna can't open, then a failing or worn drive (so a health pill
+ * never sits next to "Ready"), then Read only, then Ready.
  *
  * `health` is the drive's health report as the API returns it; leave it out
  * (or pass undefined while it loads) and the pill says nothing about health.
@@ -22,7 +22,7 @@ const READ_ONLY_HINT =
  * its trailing segment.
  *
  * @param {{
- *   drive: { state: string, label?: string, mounted?: boolean, encrypted?: boolean, locked?: boolean, formatting?: boolean } | null,
+ *   drive: { state: string, label?: string, mounted?: boolean, encrypted?: boolean, formatting?: boolean } | null,
  *   health?: import("../../lib/driveHealth.js").DriveHealthReport | null,
  *   surface?: "primary" | "secondary",
  *   onActions?: () => void,
@@ -67,7 +67,7 @@ export default function DriveStatusPill({ drive, health, surface = "primary", on
  * The one thing most worth knowing about the drive: its words and
  * the aside that explains it when the words need explaining.
  *
- * @param {{ state: string, label?: string, mounted?: boolean, encrypted?: boolean, locked?: boolean, formatting?: boolean } | null} drive
+ * @param {{ state: string, label?: string, mounted?: boolean, encrypted?: boolean, formatting?: boolean } | null} drive
  * @param {import("../../lib/driveHealth.js").DriveHealthReport | null | undefined} health
  * @returns {{ label: string, icon?: import("react").ReactElement, hint?: string } | null}
  */
@@ -89,13 +89,6 @@ function describeStatus(drive, health) {
     return {
       label: "Being erased",
       icon: <Eraser size={ICON_SIZE.sm} strokeWidth={2.5} aria-hidden="true" />,
-    };
-  }
-  if (isLocked(drive)) {
-    return {
-      label: "Locked",
-      icon: <Lock size={ICON_SIZE.sm} strokeWidth={2.5} aria-hidden="true" />,
-      hint: "This drive is protected with a password. Enter the password to open its files.",
     };
   }
   if (isUnopenable(drive)) {
@@ -149,7 +142,6 @@ DriveStatusPill.propTypes = {
     state: PropTypes.string.isRequired,
     mounted: PropTypes.bool,
     encrypted: PropTypes.bool,
-    locked: PropTypes.bool,
   }),
   health: PropTypes.object,
   surface: PropTypes.oneOf(["primary", "secondary"]),

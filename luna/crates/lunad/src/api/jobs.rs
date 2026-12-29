@@ -62,23 +62,6 @@ async fn create(
                 "Luna can't use that path.",
             ));
         }
-        // A locked drive is a state, not missing permissions: someone who can
-        // see the drive gets 423 before `has_cap` reports no caps on an
-        // unreadable drive. A stranger still gets the usual 403.
-        for drive in [&body.from_drive, &body.to_drive] {
-            if crate::auth::has_drive_access(&user, &conn, drive)
-                && matches!(
-                    crate::files::drive_root(&conn, drive),
-                    Err(crate::files::FilesError::Locked)
-                )
-            {
-                return Err(json_error_code(
-                    StatusCode::LOCKED,
-                    "drive_locked",
-                    crate::files::DRIVE_LOCKED_MSG,
-                ));
-            }
-        }
         // Moving removes the source — that needs edit, not just view.
         // Anything in trash needs edit on its origin too: that's the bar
         // for even seeing it there (trash paths map to their origin's
@@ -321,11 +304,6 @@ fn map_job_err(err: JobError) -> (StatusCode, Json<Value>) {
             StatusCode::NOT_FOUND,
             "Luna can't find one of these drives. Make sure it is plugged in, or unplug it and plug it back in.",
         ),
-        JobError::Files(crate::files::FilesError::Locked) => json_error_code(
-            StatusCode::LOCKED,
-            "drive_locked",
-            crate::files::DRIVE_LOCKED_MSG,
-        ),
         JobError::Files(crate::files::FilesError::Erasing) => json_error_code(
             StatusCode::CONFLICT,
             "drive_erasing",
@@ -420,11 +398,15 @@ mod error_body_tests {
     }
 
     #[test]
-    fn a_locked_drive_uses_the_one_423_contract() {
-        let (status, body) = body_of(JobError::Files(crate::files::FilesError::Locked));
-        assert_eq!(status, StatusCode::LOCKED);
-        assert_eq!(body["code"], "drive_locked");
-        assert_eq!(body["error"], crate::files::DRIVE_LOCKED_MSG);
+    fn a_disconnected_drive_maps_to_404() {
+        let (status, body) = body_of(JobError::Files(crate::files::FilesError::UnknownDrive));
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.get("code").is_none());
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("plugged in"))
+        );
     }
 
     #[test]
@@ -598,13 +580,14 @@ mod http_tests {
     }
 
     #[tokio::test]
-    async fn creating_a_job_on_a_locked_drive_answers_423() {
+    async fn creating_a_job_on_a_disconnected_drive_is_refused_without_423() {
         let mount = tempfile::tempdir().unwrap();
         let (dir, app) = test_app(mount.path());
         let (cookie, csrf) = admin_cookie(&app).await;
         {
             let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
-            crate::db::set_drive_locked(&conn, "photos", true).unwrap();
+            crate::db::set_drive_encrypted(&conn, "photos", true).unwrap();
+            crate::db::set_drive_disconnected(&conn, "photos").unwrap();
         }
         let res = app
             .clone()
@@ -624,13 +607,12 @@ mod http_tests {
             ))
             .await
             .unwrap();
-        assert_eq!(res.status(), StatusCode::LOCKED);
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
         let body = axum::body::to_bytes(res.into_body(), 1 << 20)
             .await
             .unwrap();
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(v["code"], "drive_locked");
-        assert_eq!(v["error"], crate::files::DRIVE_LOCKED_MSG);
+        assert!(v.get("code").is_none());
     }
 
     #[test]

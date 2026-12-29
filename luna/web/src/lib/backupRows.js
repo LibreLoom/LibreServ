@@ -23,7 +23,7 @@ import { formatRecentAgo } from "./recentItems";
  *   check_problem?: string | null,
  *   source_missing?: boolean,
  *   hard?: boolean,
- *   paused?: "locked" | null,
+ *   paused?: null,
  *   locked_drive_names?: string[],
  *   can_resume?: boolean,
  *   notes?: string[],
@@ -146,7 +146,6 @@ export function needsALook(b, now = Date.now()) {
   if (backupWaitingReason(b)) {
     return b.waiting_since > 0 && now - b.waiting_since * 1000 >= 24 * 60 * 60 * 1000;
   }
-  if (b.paused === "locked") return false;
   if (b.state === "in_progress") return !!b.check_problem;
   if (b.state === "failing" || b.state === "stale") return true;
   return b.kind === "cloud" && (!!b.check_problem || !!b.source_missing);
@@ -172,7 +171,6 @@ export function backupStatus(b, now = Date.now()) {
   if (b.status === "paused") return { label: "Paused", variant: "warning", hint: PAUSED_FROM_DRIVE_HINT };
   if (b.covered_by) return { label: "Included in a bigger backup", variant: "default" };
   if (backupWaitingReason(b)) return { label: "Waiting", variant: "warning" };
-  if (b.paused === "locked") return { label: "Paused", variant: "warning" };
   if (b.state === "in_progress") {
     return b.check_problem
       ? { label: "Check failed", variant: "warning" }
@@ -250,9 +248,6 @@ export function backupHeadline(rows) {
   if (rows.length === 0) return "No backups yet";
   const count = rows.filter((b) => needsALook(b)).length;
   if (count === 0) {
-    const paused = rows.filter((b) => b.status === "active" && !b.covered_by && b.paused === "locked" && !backupWaitingReason(b)).length;
-    if (paused === 1) return "1 backup is paused";
-    if (paused > 1) return `${paused} backups are paused`;
     const waiting = rows.filter((b) => b.status === "active" && !b.covered_by && backupWaitingReason(b)).length;
     if (waiting === 1) return "1 backup is waiting";
     if (waiting > 1) return `${waiting} backups are waiting`;

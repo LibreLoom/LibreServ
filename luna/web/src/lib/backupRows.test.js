@@ -88,11 +88,11 @@ describe("buildBackupRows", () => {
 });
 
 describe("needsALook", () => {
-  it("counts a recorded lock wait at 24 hours and keeps its waiting status", () => {
+  it("counts a disconnected-drive wait at 24 hours and keeps its waiting status", () => {
     const row = cloud({
-      paused: "locked",
+      paused: null,
       state: "waiting",
-      waiting_reason: "Unlock the original drive with its password.",
+      waiting_reason: "Connect the original drive.",
       waiting_since: (NOW - DAY) / 1000,
     });
     expect(needsALook(row, NOW - 1)).toBe(false);
@@ -286,16 +286,24 @@ describe("a Luna Connect link this Luna lost", () => {
   });
 });
 
-describe("backups paused by a locked drive", () => {
-  const paused = () => drive({ status: "active", state: "failing", paused: "locked", locked_drive_names: ["Photos"] });
-
-  it("is Paused, not a failure, and needs no look", () => {
-    expect(backupStatus(paused())).toEqual({ label: "Paused", variant: "warning" });
-    expect(needsALook(paused())).toBe(false);
+describe("backups on a disconnected drive", () => {
+  const waiting = () => drive({
+    status: "active",
+    state: "waiting",
+    paused: null,
+    waiting_reason: "Backup drive isn't connected.",
   });
 
-  it("is said in the headline instead of All backed up", () => {
-    expect(backupHeadline([paused()])).toBe("1 backup is paused");
-    expect(backupHeadline([paused(), paused()])).toBe("2 backups are paused");
+  it("is Waiting, shows the drive reason, and follows normal wait timing", () => {
+    expect(backupStatus(waiting())).toEqual({ label: "Waiting", variant: "warning" });
+    expect(backupWaitingReason(waiting())).toBe("Backup drive isn't connected.");
+    expect(needsALook(waiting(), NOW)).toBe(false);
+    const longWait = { ...waiting(), waiting_since: (NOW - DAY) / 1000 };
+    expect(needsALook(longWait, NOW)).toBe(true);
+  });
+
+  it("counts as waiting in the headline, not paused or all backed up", () => {
+    expect(backupHeadline([waiting()])).toBe("1 backup is waiting");
+    expect(backupHeadline([waiting(), waiting()])).toBe("2 backups are waiting");
   });
 });

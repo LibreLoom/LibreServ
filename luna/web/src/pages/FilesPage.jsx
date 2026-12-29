@@ -41,7 +41,7 @@ import { withDevMockDetected, isMockUnknownDrive, mockInspectResult } from "../l
 import { DRIVE_POLL_MS, detectedDrivesQueryOptions } from "../hooks/detectedDrives.js";
 import { describeDriveHealth } from "../lib/driveHealth";
 import { formatBytes } from "../lib/formatBytes.js";
-import { isLocked, isUnopenable, isWaitingForPassword, notAddedDrives } from "../lib/drives.js";
+import { isEncryptedDrive, isPresentDrive, isUnopenable, notAddedDrives } from "../lib/drives.js";
 import useDriveHealth from "../hooks/useDriveHealth.js";
 import DriveHealthDetails from "../components/files/DriveHealthDetails.jsx";
 import { ROOT_TERM_HINT } from "../lib/rootTerm.js";
@@ -344,6 +344,43 @@ function DetectedCard({ drive, onOpen, onShowProgress }) {
   );
 });
 
+/**
+ * A physical LUKS drive whose container is closed. We only know the hardware:
+ * no drive label from Luna, no storage bar, no files. Its password opens it.
+ * "Add drive" opens the inspect window, which still lets someone erase a drive
+ * whose password is lost.
+ */
+const LockedPhysicalCard = memo(
+  /** @param {{ drive: any, onOpen: (drive: any) => void }} props */
+  function LockedPhysicalCard({ drive, onOpen }) {
+    const title = drive.model || "Encrypted drive";
+    const action = drive.size_bytes ? { label: "Details and erase", onClick: () => onOpen(drive) } : null;
+    return (
+      <DriveCard
+        icon={<HardDrive size={ICON_SIZE.lg} />}
+        title={title}
+        status={(
+          <Pill variant="warning">
+            <Lock size={ICON_SIZE.xs} aria-hidden="true" /> Locked
+          </Pill>
+        )}
+        action={action}
+      >
+        <div className="flex flex-col gap-2">
+          <ValueDisplay
+            surface="primary"
+            label="Size"
+            value={drive.size_bytes ? formatBytes(drive.size_bytes) : "Unknown"}
+          />
+        </div>
+        <div className="mt-3">
+          <UnlockPrompt deviceName={drive.name} surface="primary" />
+        </div>
+      </DriveCard>
+    );
+  },
+);
+
 const CANT_OPEN_MESSAGE =
   "Luna can't open this drive right now, so its files and free space aren't available.";
 const ERASING_MESSAGE =
@@ -358,7 +395,7 @@ const CANT_OPEN_HINT =
  * instead of the whole card and its storage bar behind the overlay.
  *
  * @param {{
- *   drive: { id: string, state: string, label?: string, mounted?: boolean, encrypted?: boolean, locked?: boolean },
+ *   drive: { id: string, state: string, label?: string, mounted?: boolean, encrypted?: boolean },
  *   health: import("../lib/driveHealth.js").DriveHealthReport | null | undefined,
  *   actions: import("@libreloom/ui/components/ui/RowActionMenu.jsx").RowAction[],
  * }} props
@@ -400,9 +437,7 @@ function AdoptedCard({ drive, showHealth, onEject, onRemove, onShare, onProtect,
   // Ready means Luna can open it: the storage bar, Browse and the other drive
   // actions apply.
   const erasing = drive.formatting === true;
-  // A locked drive isn't broken: it waits for its password, and the card asks for it.
-  const locked = !erasing && isWaitingForPassword(drive);
-  const ready = (drive.state === "as_is" || drive.state === "readonly") && !unopenable && !erasing && !locked;
+  const ready = (drive.state === "as_is" || drive.state === "readonly") && !unopenable && !erasing;
   const health = useDriveHealth(drive, !!showHealth);
   const summary = useQuery({
     queryKey: ["drive-summary", drive.id],
@@ -421,7 +456,9 @@ function AdoptedCard({ drive, showHealth, onEject, onRemove, onShare, onProtect,
   const actions = [
     onShare && ready && { key: "share", label: "Share", icon: Share, run: () => onShare(drive) },
     onProtect && ready && { key: "backup", label: "Back up", icon: Shield, run: () => onProtect(drive) },
-    onEncryption && (ready || locked) && { key: "encryption", label: "Encryption", icon: Lock, run: () => onEncryption(drive) },
+    // A disconnected encrypted drive may be a closed LUKS container, so the
+    // sheet opens to explain it and its actions stay off.
+    onEncryption && (ready || (drive.state === "missing" && isEncryptedDrive(drive))) && { key: "encryption", label: "Encryption", icon: Lock, run: () => onEncryption(drive) },
     onRescan && ready && drive.state === "as_is" && { key: "rescan", label: "Rescan", icon: RefreshCw, run: () => onRescan(drive) },
     showHealth && ready && { key: "eject", label: "Eject safely", icon: Unplug, run: () => onEject(drive) },
     showHealth && { key: "remove", label: "Remove", icon: Trash2, danger: true, run: () => onRemove(drive) },
@@ -469,12 +506,6 @@ function AdoptedCard({ drive, showHealth, onEject, onRemove, onShare, onProtect,
             {unopenable ? <> <InfoHint content={CANT_OPEN_HINT} surface="primary" /></> : null}
           </p>
         ) : null}
-        {locked ? (
-          <div className="space-y-3">
-            <h3 className="font-mono text-lg font-normal">Unlock this drive</h3>
-            <UnlockPrompt driveId={drive.id} surface="primary" />
-          </div>
-        ) : null}
         {showSummary ? (
           <p className={`text-sm${statusMessage ? " mt-2" : ""}`}>
             {copy.summary}
@@ -495,14 +526,13 @@ function AdoptedCard({ drive, showHealth, onEject, onRemove, onShare, onProtect,
 
 /**
  * Why Remove leaves the drive database on the drive, or "" when Remove deletes
- * it. Mirrors DriveManager::remove: a missing, ejected, read-only, or locked
- * drive can't be written, so lunad only forgets it.
- * @param {{ state?: string, encrypted?: boolean, locked?: boolean }} drive
+ * it. Mirrors DriveManager::remove: a missing, ejected or read-only drive
+ * can't be written, so lunad only forgets it.
+ * @param {{ state?: string }} drive
  */
 function removeKeepsDriveDatabase(drive) {
   if (drive.state === "missing") return "unplugged";
   if (drive.state === "ejected") return "ejected";
-  if (isLocked(drive)) return "locked";
   if (drive.state === "readonly") return "read only";
   return "";
 }
@@ -511,7 +541,7 @@ function removeKeepsDriveDatabase(drive) {
 function driveStatusMessage(drive) {
   if (drive.state === "missing") {
     return drive.encrypted
-      ? "Unplugged. Plug it back in, then unlock it with its password. If it is already plugged in, unplug it and plug it in again."
+      ? "Not connected. Plug it in and unlock it from Locked drives on the Files page."
       : "Unplugged. Plug it in. If it is already plugged in, unplug it and plug it in again.";
   }
   if (drive.state === "ejected") {
@@ -690,20 +720,18 @@ export default function FilesPage() {
     () => new Map((drives.data || []).map((drive) => [drive.id, drive])),
     [drives.data],
   );
-  // Added drives stay added: a locked one (encrypted or not) asks for its
-  // password here, and every other added drive gets its normal card. A drive
-  // being erased stays in the main list, where its progress shows.
-  const lockedDrives = useMemo(
-    () => (drives.data || []).filter((drive) => isLocked(drive) && !drive.formatting),
-    [drives.data],
+  // Registered drives stay registered, disconnected rows included (closed
+  // encrypted drives have state "missing"). A drive being erased stays in the
+  // main list, where its progress shows.
+  const otherDrives = useMemo(() => drives.data || [], [drives.data]);
+  // Physical LUKS sticks whose container is closed: what we know is hardware,
+  // not a drive label or whether the drive was added before.
+  const lockedPhysical = useMemo(
+    () => (detected.data || []).filter((drive) => drive.locked === true),
+    [detected.data],
   );
-  const otherDrives = useMemo(
-    () => (drives.data || []).filter((drive) => !isLocked(drive) || drive.formatting),
-    [drives.data],
-  );
-  // Drives Luna has not added all enter the add-drive flow, encrypted or not.
-  // Add drive opens the window that shows what is on the drive; an encrypted
-  // one asks for its password there.
+  // Drives Luna has not added enter the add-drive flow. Encrypted physical
+  // devices are not listed as unrecognized; closed ones are under Locked drives.
   const unrecognizedDrives = unknownDrives;
 
   const eject = useMutation({
@@ -766,38 +794,34 @@ export default function FilesPage() {
       <Page title="Files" titleId="files-title" rightContent={<FileSearchButton />}>
         <div className="m-late grid grid-cols-[minmax(0,1fr)] items-start gap-4 md:grid-cols-2">
           {grants.map((grant) => {
-            // Only a drive that is here and closed asks for its password; anyone
-            // with access may enter it. An unplugged or ejected drive can't be unlocked.
+            // Browse and share only when the drive is connected and open.
             const drive = driveById.get(grant.drive_id);
-            const locked = drive ? isWaitingForPassword(drive) : false;
-            const unavailable = drive?.state === "missing" || drive?.state === "ejected";
+            const present = drive != null && isPresentDrive(drive);
+            const unavailable = drive != null && !present
+              && (drive.state === "missing" || drive.state === "ejected");
             return (
             <Card key={grant.id} icon={FolderOpen} title={grant.name || grant.drive_label} noHeightAnim={false}>
               <p className="text-primary text-sm">
                 {grant.path ? <InlinePill>{`${grant.drive_label} · ${grant.path}`}</InlinePill> : "Whole drive"}
               </p>
-              {locked && (
-                <div className="mt-3 space-y-3">
-                  <p className="text-primary text-sm">This drive is locked. Enter its password to open your files.</p>
-                  <UnlockPrompt driveId={grant.drive_id} />
-                </div>
-              )}
               {unavailable && (
                 <p className="text-primary text-sm mt-3">
                   {drive.state === "missing"
-                    ? "This drive is unplugged. Plug it in to open your files."
+                    ? (drive.encrypted
+                      ? "This drive is not connected. Ask an Admin to plug it in or unlock it."
+                      : "This drive is unplugged. Ask an Admin to plug it in.")
                     : "This drive is ejected. Ask an Admin to plug it back in."}
                 </p>
               )}
               <div className="mt-3 flex items-center justify-between gap-3">
                 <PermissionPill caps={grant.caps} file={grant.is_file === true} />
                 <div className="flex items-center gap-2">
-                  {!locked && !unavailable && (
+                  {present && (
                   <Button size="sm" variant="primary" asChild>
                     <Link to={sharedItemHref(grant)}>{sharedItemAction(grant)} <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /></Link>
                   </Button>
                   )}
-                  {!locked && !unavailable && canSeeLinks(grant.caps) && (
+                  {present && canSeeLinks(grant.caps) && (
                     <ShareButton
                       label={grant.path || grant.drive_label}
                       onClick={() => setSharingDrive({ id: grant.drive_id, path: grant.path || "" })}
@@ -866,6 +890,10 @@ export default function FilesPage() {
     />
   );
 
+  const renderLockedPhysical = (/** @type {any} */ drive) => (
+    <LockedPhysicalCard key={drive.name} drive={drive} onOpen={openDetectedDrive} />
+  );
+
   return (
     <Page title="Files" titleId="files-title" rightContent={<FileSearchButton />}>
       {drives.isError && !drives.data && (
@@ -894,13 +922,13 @@ export default function FilesPage() {
         </div>
       )}
 
-      {lockedDrives.length > 0 && (
+      {isAdmin && lockedPhysical.length > 0 && (
         <div className="m-late"><DriveGroup
           id="locked-drives"
           title="Locked drives"
-          hint="These drives are protected with a password. Plug them in if needed, then enter the password."
+          hint="Enter the password for a drive to open it and see what it is."
         >
-          {lockedDrives.map(renderDrive)}
+          {lockedPhysical.map(renderLockedPhysical)}
         </DriveGroup></div>
       )}
 

@@ -24,10 +24,10 @@ describe("DriveStatusPill", () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it("renders Locked for a protected drive that is closed, not Can't open", () => {
-    render(<DriveStatusPill drive={{ state: "as_is", mounted: false, encrypted: true, locked: true }} />);
-    expect(screen.getByText("Locked")).toBeInTheDocument();
-    expect(screen.queryByText("Can't open")).toBeNull();
+  it("renders Unplugged, never Locked, for a disconnected encrypted drive row", () => {
+    render(<DriveStatusPill drive={{ state: "missing", mounted: false, encrypted: true }} />);
+    expect(screen.getByText("Unplugged")).toBeInTheDocument();
+    expect(screen.queryByText("Locked")).toBeNull();
   });
 
   it("renders Ready for as_is drive", () => {

@@ -19,7 +19,6 @@ pub(crate) fn waiting_reason(error: &str) -> Option<&str> {
         "Waiting for an Admin to set up the recovery phrase." => {
             Some("An Admin needs to set up the recovery phrase.")
         }
-        crate::files::DRIVE_LOCKED_MSG => Some("Unlock the original drive with its password."),
         "Luna can't find this drive. Make sure it is plugged in, or unplug it and plug it in again." => {
             Some("Connect the original drive.")
         }
@@ -37,15 +36,16 @@ pub(crate) fn waiting_reason(error: &str) -> Option<&str> {
     }
 }
 
-/// The live lock is visible immediately. Only a recorded attempt can date that wait.
+/// A caller may override the recorded error with a current one. Only a
+/// recorded attempt can date that wait.
 pub(crate) fn waiting(
     row: &crate::db::ProtectionRow,
-    locked_error: Option<&str>,
+    override_error: Option<&str>,
 ) -> (Option<String>, Option<i64>) {
     if row.state != crate::db::PROTECTION_ACTIVE {
         return (None, None);
     }
-    let error = locked_error.unwrap_or(&row.last_error);
+    let error = override_error.unwrap_or(&row.last_error);
     let Some(reason) = waiting_reason(error) else {
         return (None, None);
     };
@@ -85,7 +85,7 @@ pub struct Record<'a> {
     pub failing_since: i64,
     /// Plain-language reason the last run failed; empty when it didn't.
     pub last_error: &'a str,
-    /// The problem won't fix itself (missing drive, locked backup, …).
+    /// The problem won't fix itself (missing drive, disconnected backup, …).
     pub hard: bool,
     /// When this backup was set up — the start of the staleness clock
     /// before the first success.

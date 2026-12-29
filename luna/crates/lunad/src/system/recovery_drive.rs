@@ -219,10 +219,12 @@ pub fn process_recovery_in_dir(
     dir: &Path,
     conn: &Connection,
 ) -> anyhow::Result<Option<RecoveryReport>> {
-    // A drive any Luna has adopted can never be a recovery stick.
+    // A drive any Luna has adopted can never be a recovery stick. An
+    // unreadable marker counts as adopted too: never apply recovery data over
+    // a drive whose identity Luna cannot verify.
     if luna_core::marker::read_markers(dir)
         .map(|m| !m.is_empty())
-        .unwrap_or(false)
+        .unwrap_or(true)
     {
         return Ok(None);
     }

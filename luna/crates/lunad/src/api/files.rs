@@ -523,7 +523,6 @@ fn resolve_entry_sync(
             "Luna's index is busy. Try again.",
         )
     })?;
-    check_drive_open(&conn, &user, &id)?;
     // The old path is still here: nothing to forward.
     if files::stat(&conn, &id, &rel).is_ok() {
         return Err(not_found());
@@ -593,12 +592,7 @@ fn get_recents_sync(
         drives.iter().map(|d| d.id.clone()).collect();
     let ready_drives: std::collections::HashSet<String> = drives
         .into_iter()
-        .filter(|d| {
-            (d.state == "as_is" || d.state == "readonly")
-                && !d.mount_point.is_empty()
-                && !d.locked
-                && !crate::drives::crypt::vault::drive_is_locking(&d.id)
-        })
+        .filter(|d| (d.state == "as_is" || d.state == "readonly") && !d.mount_point.is_empty())
         .map(|d| d.id)
         .collect();
 
@@ -746,7 +740,6 @@ async fn record_recent(
         // Opening a drive root is not a recent item — there is nothing to save.
         return Ok(Json(json!({ "ok": true })));
     }
-    check_drive_open(&conn, &user, &body.drive_id)?;
     if !crate::auth::can_inspect_path(&user, &conn, &body.drive_id, &path) {
         return Err(json_error(
             StatusCode::FORBIDDEN,
@@ -2296,7 +2289,6 @@ fn check_no_foreign_private(
             "Luna's index is busy. Try again.",
         )
     })?;
-    check_drive_open(&conn, user, drive_id)?;
     let held = files::private_held(&conn, drive_id, path);
     if !held.is_empty() {
         return Err(holds_private_body(&conn, user, &held));
@@ -2395,7 +2387,6 @@ fn check_trash_list(
             "Luna's index is busy. Try again.",
         )
     })?;
-    check_drive_open(&conn, user, drive_id)?;
     if crate::auth::has_write_on_drive(user, &conn, drive_id) {
         Ok(())
     } else {
@@ -2425,7 +2416,6 @@ fn check_trash_item(
             "Luna's index is busy. Try again.",
         )
     })?;
-    check_drive_open(&conn, user, drive_id)?;
     // A private item in the trash answers to its owner alone, Admin or not.
     if crate::auth::inside_private(&conn, drive_id, &trash_rel) {
         return if crate::auth::has_cap(user, &conn, drive_id, &trash_rel, crate::access::CAP_EDIT) {
@@ -2482,7 +2472,6 @@ fn check_inspect(
             "Luna's index is busy. Try again.",
         )
     })?;
-    check_drive_open(&conn, user, drive_id)?;
     if crate::auth::can_inspect_path(user, &conn, drive_id, path) {
         Ok(())
     } else {
@@ -2506,7 +2495,6 @@ fn check_access(
             "Luna's index is busy. Try again.",
         )
     })?;
-    check_drive_open(&conn, user, drive_id)?;
     if crate::auth::has_cap(user, &conn, drive_id, path, cap) {
         Ok(())
     } else if cap == crate::access::CAP_UPLOAD {
@@ -2534,29 +2522,6 @@ fn drive_row(state: &AppState, id: &str) -> Result<crate::db::DriveRow, FilesErr
         || FilesError::UnknownDrive,
         |conn| files::drive_root(conn, id),
     )
-}
-
-/// A locked drive is a native state, not a permission error. Before checking
-/// grants on a path, refuse with the same 423 `drive_locked` for anyone who can
-/// see the drive: a Member with Read access must not be told "you don't have
-/// permission" for a drive that just needs its password. Someone with no access
-/// to the drive at all still gets their usual 403.
-fn check_drive_open(
-    conn: &rusqlite::Connection,
-    user: &crate::auth::CurrentUser,
-    drive_id: &str,
-) -> Result<(), ApiError> {
-    match files::drive_root(conn, drive_id) {
-        Ok(_) | Err(FilesError::UnknownDrive | FilesError::MissingDriveDb) => Ok(()),
-        Err(e @ (FilesError::Locked | FilesError::Erasing)) => {
-            if crate::auth::has_drive_access(user, conn, drive_id) {
-                Err(map_files_err(e))
-            } else {
-                Ok(())
-            }
-        }
-        Err(_) => Ok(()),
-    }
 }
 
 /// [`crate::db::with_db`] on a background thread, so a slow drive stalls this
@@ -2603,11 +2568,6 @@ pub(crate) fn map_files_err(err: FilesError) -> (StatusCode, Json<Value>) {
             "unknown_drive",
             "Luna can't find this drive. Make sure it is plugged in, or unplug it and plug it in again.",
         ),
-        // 423 Locked is the honest status: the drive is there, and the client
-        // should ask for a password rather than retry. The UI keys off `code`.
-        FilesError::Locked => {
-            json_error_code(StatusCode::LOCKED, "drive_locked", files::DRIVE_LOCKED_MSG)
-        }
         // The drive is plugged in and busy: wait, don't unplug.
         FilesError::Erasing => json_error_code(
             StatusCode::CONFLICT,
@@ -2732,12 +2692,12 @@ fn parse_range_start(content_range: &str) -> Option<u64> {
 }
 
 #[cfg(test)]
-mod locked_drive_tests {
+mod disconnected_drive_tests {
     use super::*;
     use crate::drives::DriveManager;
     use crate::drives::mount::shared_mock;
 
-    fn state_with_locked_drive() -> (
+    fn state_with_disconnected_drive() -> (
         tempfile::TempDir,
         AppState,
         crate::auth::CurrentUser,
@@ -2745,9 +2705,9 @@ mod locked_drive_tests {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
-        crate::db::upsert_drive(&conn, "d1", "Vault", "as_is", "ext4", "sdb", "").unwrap();
+        crate::db::upsert_drive(&conn, "d1", "Vault", "missing", "ext4", "sdb", "").unwrap();
         crate::db::set_drive_encrypted(&conn, "d1", true).unwrap();
-        crate::db::set_drive_locked(&conn, "d1", true).unwrap();
+        crate::db::set_drive_disconnected(&conn, "d1").unwrap();
         let member = crate::auth::CurrentUser {
             id: "u1".into(),
             username: "Sam".into(),
@@ -2777,61 +2737,49 @@ mod locked_drive_tests {
         (dir, state, member, admin)
     }
 
-    fn assert_423(result: Result<(), ApiError>) {
+    fn assert_unknown_drive(result: Result<Vec<FileEntry>, ApiError>) {
         let (status, body) = result.unwrap_err();
-        assert_eq!(status, StatusCode::LOCKED);
-        assert_eq!(body.0["code"], "drive_locked");
-        assert_eq!(body.0["error"], files::DRIVE_LOCKED_MSG);
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body.0["code"], "unknown_drive");
+        assert_eq!(
+            body.0["error"],
+            "Luna can't find this drive. Make sure it is plugged in, or unplug it and plug it in again."
+        );
     }
 
     #[test]
-    fn every_file_gate_answers_423_for_a_locked_drive() {
-        let (_dir, state, member, admin) = state_with_locked_drive();
+    fn disconnected_drive_listing_and_row_answer_404_unknown_drive() {
+        let (_dir, state, member, admin) = state_with_disconnected_drive();
         for user in [&member, &admin] {
-            assert_423(check_inspect(&state, user, "d1", ""));
-            assert_423(check_access(
-                &state,
-                user,
-                "d1",
-                "",
-                crate::access::CAP_VIEW,
-            ));
-            assert_423(check_access(
-                &state,
-                user,
-                "d1",
-                "a.txt",
-                crate::access::CAP_EDIT,
-            ));
-            assert_423(check_access(
-                &state,
-                user,
-                "d1",
-                "",
-                crate::access::CAP_UPLOAD,
-            ));
-            assert_423(check_trash_list(&state, user, "d1"));
-            assert_423(check_trash_item(&state, user, "d1", ".luna-trash/a.txt"));
-            assert_423(check_no_foreign_private(&state, user, "d1", ""));
-            assert_423(check_drive_open(&state.db.lock().unwrap(), user, "d1"));
+            assert_unknown_drive(visible_entries(&state, user, "d1", ""));
+            let err = drive_row(&state, "d1").unwrap_err();
+            assert!(matches!(err, FilesError::UnknownDrive));
+            let (status, body) = map_files_err(err);
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(body.0["code"], "unknown_drive");
         }
     }
 
     #[test]
-    fn a_user_without_access_still_gets_403_on_a_locked_drive() {
-        let (_dir, state, _member, _admin) = state_with_locked_drive();
+    fn permission_gates_answer_403_never_423_on_a_disconnected_drive() {
+        let (_dir, state, member, _admin) = state_with_disconnected_drive();
         let stranger = crate::auth::CurrentUser {
             id: "u3".into(),
             username: "Lee".into(),
             role: "member".into(),
         };
-        let (status, _) = check_inspect(&state, &stranger, "d1", "").unwrap_err();
-        assert_eq!(status, StatusCode::FORBIDDEN);
+        for user in [&member, &stranger] {
+            let (status, _) = check_inspect(&state, user, "d1", "").unwrap_err();
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            let (status, _) =
+                check_access(&state, user, "d1", "", crate::access::CAP_VIEW).unwrap_err();
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
     }
 
     #[test]
-    fn locking_a_drive_keeps_its_recent_items_instead_of_deleting_them() {
-        let (_dir, state, member, _admin) = state_with_locked_drive();
+    fn disconnecting_a_drive_keeps_its_recent_items_instead_of_deleting_them() {
+        let (_dir, state, member, _admin) = state_with_disconnected_drive();
         {
             let conn = state.db.lock().unwrap();
             conn.execute(
@@ -2842,7 +2790,7 @@ mod locked_drive_tests {
             .unwrap();
         }
         let Json(items) = get_recents_sync(state.clone(), member.clone()).unwrap();
-        assert!(items.is_empty(), "recents are hidden while locked");
+        assert!(items.is_empty(), "recents are hidden while disconnected");
 
         let count: i64 = state
             .db
@@ -2854,7 +2802,10 @@ mod locked_drive_tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(count, 1, "a locked drive is only temporarily unavailable");
+        assert_eq!(
+            count, 1,
+            "a disconnected drive is only temporarily unavailable"
+        );
     }
 }
 

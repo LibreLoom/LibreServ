@@ -12,11 +12,9 @@ import { LockOpen } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
- * A small password prompt that opens a locked drive.
- *
- * - `driveId`: a drive Luna already has. Anyone who can see the drive may unlock it.
- * - `deviceName`: an encrypted drive Luna hasn't added yet (the Add-drive window,
- *   Admin only). Unlocking it also adds it.
+ * A small password prompt that opens a physical LUKS drive (Admin only).
+ * `deviceName` is the physical device, such as `sdb`. Unlocking adds the drive
+ * when it wasn't added yet.
  *
  * A wrong password and a busy drive show inline under the field and shake it.
  * A lock-out after too many tries ("wait a few minutes"; lunad sends no clock,
@@ -25,35 +23,35 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
  * component's state and is cleared as soon as it is sent.
  *
  * @param {{
- *   driveId?: string,
- *   deviceName?: string,
+ *   deviceName: string,
  *   onUnlocked?: (result: any) => void,
  *   beforeSend?: () => Promise<void> | void,
  *   surface?: "primary" | "secondary",
  *   buttonLabel?: string,
  * }} props
  */
-export default function UnlockPrompt({ driveId, deviceName, onUnlocked, beforeSend, surface = "secondary", buttonLabel = "Unlock" }) {
+export default function UnlockPrompt({ deviceName, onUnlocked, beforeSend, surface = "secondary", buttonLabel = "Unlock" }) {
   const client = useQueryClient();
   const { addToast } = useToast();
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [lockedOut, setLockedOut] = useState(false);
-  const adding = Boolean(deviceName);
-  const key = adding ? `add-${deviceName}` : driveId;
 
   const unlock = useMutation({
     mutationFn: async (/** @type {string} */ pw) => {
       // The Add-drive window's read-only look holds the disk; let go of it first.
       await beforeSend?.();
-      return postJson(adding ? `/api/v1/drives/${encodeURIComponent(deviceName || "")}/unlock-and-add` : `/api/v1/drives/${driveId}/unlock`, { password: pw });
+      return postJson(`/api/v1/drives/${encodeURIComponent(deviceName || "")}/unlock`, { password: pw });
     },
     onSuccess: (result) => {
-      addToast({ type: "success", message: adding ? "Drive unlocked and added." : "Drive unlocked." });
+      addToast({
+        type: "success",
+        message: result?.added ? "Drive unlocked and added." : "Drive unlocked.",
+      });
       setPassword("");
       setError("");
       setLockedOut(false);
-      for (const queryKey of [["drives"], ["drives-detected"], ["drive-summary", driveId], ["backups"], ["drive-encryption", driveId]]) {
+      for (const queryKey of [["drives"], ["drives-detected"], ["backups"], ["drive-encryption"]]) {
         client.invalidateQueries({ queryKey });
       }
       onUnlocked?.(result);
@@ -72,7 +70,7 @@ export default function UnlockPrompt({ driveId, deviceName, onUnlocked, beforeSe
 
   const submit = (/** @type {import("react").FormEvent} */ e) => {
     e.preventDefault();
-    if (!password || lockedOut || unlock.isPending) return;
+    if (!password || !deviceName || lockedOut || unlock.isPending) return;
     setError("");
     unlock.mutate(password);
   };
@@ -81,15 +79,16 @@ export default function UnlockPrompt({ driveId, deviceName, onUnlocked, beforeSe
     <form onSubmit={submit} className="flex flex-col gap-3" data-slot="unlock-prompt">
       <FormInput
         label="Drive password"
-        name={`unlock-${key}`}
+        name={`unlock-${deviceName}`}
         type="password"
         icon="password"
         autoComplete="current-password"
         value={password}
-        onChange={(e) => { setPassword(e.target.value); if (error) setError(""); }}
+        onChange={(e) => { setPassword(e.target.value); if (error && !lockedOut) setError(""); }}
         error={error}
         shakeEnabled={!lockedOut}
         loading={unlock.isPending}
+        disabled={lockedOut}
         surface={surface}
         className="mb-0"
       />
@@ -101,8 +100,7 @@ export default function UnlockPrompt({ driveId, deviceName, onUnlocked, beforeSe
 }
 
 UnlockPrompt.propTypes = {
-  driveId: PropTypes.string,
-  deviceName: PropTypes.string,
+  deviceName: PropTypes.string.isRequired,
   onUnlocked: PropTypes.func,
   beforeSend: PropTypes.func,
   surface: PropTypes.oneOf(["primary", "secondary"]),

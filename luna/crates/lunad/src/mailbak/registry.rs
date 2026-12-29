@@ -313,7 +313,7 @@ pub fn remove_credentials_created_by(
     conn: &Connection,
 ) -> anyhow::Result<()> {
     for drive in crate::db::list_drives(conn)? {
-        if drive.mount_point.is_empty() || drive.locked {
+        if drive.mount_point.is_empty() {
             continue;
         }
         let Ok(drive_conn) = drive_db::open(Path::new(&drive.mount_point)) else {
@@ -498,11 +498,7 @@ fn connected_root(conn: &Connection, drive_id: &str) -> anyhow::Result<Option<Pa
     let Some(drive) = crate::db::get_drive(conn, drive_id)? else {
         return Ok(None);
     };
-    if drive.locked
-        || drive.mount_point.is_empty()
-        || drive.state == "missing"
-        || drive.state == "ejected"
-    {
+    if drive.mount_point.is_empty() || drive.state == "missing" || drive.state == "ejected" {
         return Ok(None);
     }
     Ok(Some(PathBuf::from(drive.mount_point)))

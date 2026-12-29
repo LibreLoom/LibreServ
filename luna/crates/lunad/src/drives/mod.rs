@@ -15,7 +15,8 @@
 //!   left `ro`). Those are remounted read-write.
 //! - Adopt never erases or formats. A drive that has no filesystem Luna can
 //!   use is reported as needing setup, and a raw LUKS container as encrypted:
-//!   it is added through unlock-and-add, after its password opens it.
+//!   it is added by unlocking the physical drive with its password (proving its
+//!   identity from the marker inside the open container).
 //!   Erasing a drive is a separate, explicit flow with exactly one
 //!   implementation: [`format`] (see `docs/drive-format/plan.md`).
 
@@ -49,7 +50,8 @@ fn write_rejected_message(mount_point: &Path) -> String {
 /// A blank, damaged, foreign-format or installer-media drive: Luna can't use it as it is.
 pub const NEEDS_SETUP_MESSAGE: &str = "Erase it first, which removes everything on it.";
 /// A raw LUKS container has no filesystem Luna can mount until its password opens it.
-pub const ENCRYPTED_MESSAGE: &str = "This drive is encrypted. Enter its password to add it.";
+pub const ENCRYPTED_MESSAGE: &str =
+    "This drive is encrypted and locked. Unlock it with its password to add it.";
 pub const WRITE_REJECTED_MESSAGE: &str = "This drive will not accept new files right now. If it has a lock switch, slide it to unlock, then try again.";
 
 /// A removable drive with no filesystem Luna recognises (blank, damaged, or
@@ -74,7 +76,7 @@ pub struct Inspection {
     pub readable: bool,
     /// True when a safe create/write/delete probe succeeded.
     pub writable: bool,
-    /// The drive holds a locked LUKS container: its files are behind a password.
+    /// The drive holds a LUKS container: its files are behind a password.
     pub encrypted: bool,
 }
 
@@ -82,13 +84,14 @@ pub struct Inspection {
 #[derive(Debug, Clone)]
 pub struct Peek {
     pub fs_type: Option<String>,
-    /// False when Luna couldn't open the drive (blank, unformatted, damaged
-    /// or a format Linux can't read).
+    /// False when Luna couldn't open the drive (blank, unformatted, damaged,
+    /// a format Linux can't read, or an encrypted drive's files are behind its
+    /// password).
     pub readable: bool,
     pub has_marker: bool,
     /// Luna can't use this drive as it is (see [`Inspection::needs_setup`]).
     pub needs_setup: bool,
-    /// The drive holds a locked LUKS container: its files are behind a password.
+    /// The drive holds a LUKS container: its files are behind a password.
     pub encrypted: bool,
     pub summary: luna_core::scan::TopLevelSummary,
 }
@@ -113,8 +116,9 @@ pub enum ReconcileWrite {
 pub struct ReconcilePlan {
     writes: Vec<ReconcileWrite>,
     remount_ids: Vec<String>,
-    /// Encrypted drives whose container is not open. Recorded as locked.
-    lock_ids: Vec<String>,
+    /// Encrypted drives whose container is not open and mounted: recorded as
+    /// disconnected (same state as unplugged).
+    disconnect_ids: Vec<String>,
 }
 
 impl ReconcilePlan {
@@ -165,12 +169,22 @@ pub struct DriveManager {
     /// and the time of the last write probe that passed. See [`Self::health_probe`].
     write_probes:
         Arc<std::sync::Mutex<std::collections::HashMap<String, (u64, std::time::Instant)>>>,
+    /// Consecutive polls where an open encrypted drive's mount could not be
+    /// checked at all (a stalled link or an unreadable mount table). One bad
+    /// check must not disconnect a live drive.
+    unclear_encrypted: Arc<std::sync::Mutex<HashMap<String, usize>>>,
 }
 
 /// With nothing written to a drive, its health check writes a probe file only
 /// this often; in between it reads the mount's read-only flag, so an idle USB
 /// disk is not spun up (and lunad not woken for the write) every 15 minutes.
 pub const WRITE_PROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// How many consecutive unclear mount checks an open encrypted drive endures
+/// before reconcile records it disconnected. With the 15 s drive poll this is
+/// about 45 s: long enough to ride out a link stall, short enough to settle a
+/// drive that really has stopped answering.
+pub const ENCRYPTED_UNCLEAR_LIMIT: usize = 3;
 
 /// Keeps a disk out of background probing until dropped. See
 /// [`DriveManager::begin_formatting_device`].
@@ -228,6 +242,7 @@ impl DriveManager {
             marker_memo: Arc::default(),
             formatting_devices: Arc::default(),
             write_probes: Arc::default(),
+            unclear_encrypted: Arc::default(),
         }
     }
 
@@ -777,21 +792,25 @@ impl DriveManager {
     }
     /// Eject a drive that Luna knows about. Only unmounts Luna-owned mounts.
     ///
-    /// Idempotent: already-ejected or already-unmounted drives succeed and
-    /// stay marked `ejected`.
+    /// A plain drive idempotently becomes `ejected` while it stays plugged in.
+    /// An encrypted drive is unmounted, its container is closed, and it is
+    /// marked disconnected (`missing`, no mount point): its files are
+    /// unavailable until an Admin unlocks the physical drive with its password.
     pub fn eject(&self, conn: &Connection, id: &str) -> anyhow::Result<()> {
         self.forget_marker_memo();
         let Some(drive) = db::get_drive(conn, id)? else {
             anyhow::bail!("Luna doesn't know this drive.");
         };
+        if drive.encrypted {
+            self.eject_unmount(&drive)?;
+            crate::drives::crypt::vault::mark_disconnected(conn, id)?;
+            return Ok(());
+        }
         if drive.state == "ejected" {
             return Ok(());
         }
         self.eject_unmount(&drive)?;
         db::set_drive_state(conn, id, "ejected")?;
-        if drive.encrypted {
-            crate::drives::crypt::vault::record_locked(conn, id)?;
-        }
         Ok(())
     }
 
@@ -820,13 +839,17 @@ impl DriveManager {
                     .map_err(|_| anyhow::anyhow!("Luna couldn't finish writing to this drive."))?;
             }
         }
-        // Ejecting an encrypted drive locks it, whether it was mounted, already
-        // locked (empty mount path), or left with a stale mount path in the row:
-        // the key must never outlive the eject. A foreign mount still holding
-        // the filesystem is left alone — closing under it would be unsafe.
-        let still_mounted =
-            !drive.mount_point.is_empty() && self.mounter.is_mounted(Path::new(&drive.mount_point));
-        if drive.encrypted && !still_mounted {
+        // Ejecting an encrypted drive closes its container, whether it was
+        // mounted, already closed (empty mount path), or left with a stale
+        // mount path in the row: the key must never outlive the eject. A mount
+        // that is still live (for example a foreign OS mount) is never closed
+        // under: refuse instead.
+        if drive.encrypted {
+            let still_mounted = !drive.mount_point.is_empty()
+                && self.mounter.is_mounted(Path::new(&drive.mount_point));
+            if still_mounted {
+                anyhow::bail!("Close any files open from this drive, then try again.");
+            }
             self.luks.close(&drive.id)?;
         }
         Ok(())
@@ -875,11 +898,12 @@ impl DriveManager {
         Ok(())
     }
 
-    /// Remove an encrypted drive. A locked one can't be opened to delete its
-    /// marker, so it is only forgotten (unlocking it again reads the marker
-    /// back). An unlocked one loses its marker, then is locked away.
+    /// Remove an encrypted drive. A disconnected one (no mount point) can't be
+    /// opened to delete its marker, so it is only forgotten (unlocking it again
+    /// reads the marker back). A connected one loses its marker, then its
+    /// container is closed.
     fn remove_encrypted(&self, conn: &Connection, drive: &db::DriveRow) -> anyhow::Result<()> {
-        if !drive.locked && !drive.mount_point.is_empty() {
+        if !drive.mount_point.is_empty() {
             let root = Path::new(&drive.mount_point);
             if self.mounter.is_mounted(root) {
                 // Kept so a failed unmount can put the marker back: without
@@ -1167,7 +1191,7 @@ impl DriveManager {
             }
             // Its marker is inside the container, so there is nothing to probe.
             if row.encrypted {
-                self.reconcile_encrypted(row, detected, &mut plan);
+                self.reconcile_encrypted(row, &mut plan);
                 continue;
             }
             let mut present_by_name = detected.iter().any(|d| d.name == row.device);
@@ -1258,39 +1282,72 @@ impl DriveManager {
         plan
     }
 
-    /// Reconcile one encrypted drive. Reconcile never opens a container, so
-    /// presence is by kernel name (a missing drive must also still carry a
-    /// LUKS container; unlocking then proves which drive it is), and whatever
-    /// the state, a drive whose container is not open and mounted is locked.
-    fn reconcile_encrypted(
-        &self,
-        row: &db::DriveRow,
-        detected: &[DetectedDrive],
-        plan: &mut ReconcilePlan,
-    ) {
-        let here = detected.iter().find(|d| d.name == row.device);
-        let present = here.is_some_and(|d| {
-            row.state != "missing"
-                || crate::drives::crypt::vault::luks_partition(self, &d.name).is_ok()
-        });
-        match row.state.as_str() {
-            "as_is" | "readonly" | "ejected" if !present => plan.set_state(&row.id, "missing"),
-            "missing" if present => plan.set_state(&row.id, "as_is"),
-            _ => {}
+    /// What a mount check found for `mount_point`. Paths outside Luna's mount
+    /// folders (test fixtures) are trusted, matching [`Self::mount_is_live`].
+    fn mount_look_for(&self, mount_point: &str) -> crate::drives::mount::MountLook {
+        use crate::drives::mount::MountLook;
+        if mount_point.is_empty() {
+            return MountLook::NotMounted;
         }
-        if row.locked {
-            // Nothing should be open for a locked drive; a leftover from a
-            // crash mid-unlock must not keep the key in the kernel.
-            if self.luks.is_open(&row.id) {
-                crate::drives::crypt::vault::close_for_lock(self, row);
+        let path = Path::new(mount_point);
+        if !self.is_ours(path) {
+            return MountLook::Mounted;
+        }
+        self.mounter.mount_look(path)
+    }
+
+    /// Remember an unclear mount check; returns true once the limit is reached.
+    fn note_unclear_encrypted(&self, id: &str) -> bool {
+        let Ok(mut map) = self.unclear_encrypted.lock() else {
+            return false;
+        };
+        let count = map.entry(id.to_string()).or_insert(0);
+        *count += 1;
+        *count >= ENCRYPTED_UNCLEAR_LIMIT
+    }
+
+    fn clear_unclear_encrypted(&self, id: &str) {
+        if let Ok(mut map) = self.unclear_encrypted.lock() {
+            map.remove(id);
+        }
+    }
+
+    /// Reconcile one encrypted drive. Reconcile never opens a container and
+    /// never unmounts or closes a live open encrypted drive: a failed `/sys`
+    /// or mount check on a busy drive must not pull the drive out from under
+    /// its users. A remembered encrypted row is connected only when its mapper
+    /// is open and its mount is live; otherwise it is recorded disconnected
+    /// (the same state as an unplugged drive). An unreadable mount check on an
+    /// open mapper is inconclusive, so it takes several consecutive unclear
+    /// polls before disconnecting. Never binds a closed LUKS container to a row
+    /// by kernel name: identity is proved only by unlocking a physical drive
+    /// and reading the marker inside.
+    fn reconcile_encrypted(&self, row: &db::DriveRow, plan: &mut ReconcilePlan) {
+        use crate::drives::mount::MountLook;
+        let mapper_open = self.luks.is_open(&row.id);
+        let mount = self.mount_look_for(&row.mount_point);
+        if mapper_open && mount == MountLook::Mounted {
+            self.clear_unclear_encrypted(&row.id);
+            // Open and mounted: leave the container and mount exactly as they
+            // are. Repair only a row whose state disagrees with the live mount.
+            if row.state == "missing" || row.state == "ejected" {
+                plan.set_state(&row.id, "as_is");
             }
             return;
         }
-        if !present || !crate::drives::crypt::vault::is_open_and_mounted(self, row) {
-            // Pulled out, closed behind our back, or left half-open by a crash
-            // or an aborted format: close what is open and record it as locked.
-            crate::drives::crypt::vault::close_for_lock(self, row);
-            plan.lock_ids.push(row.id.clone());
+        if mapper_open && mount == MountLook::Unclear {
+            if !self.note_unclear_encrypted(&row.id) {
+                return;
+            }
+            self.clear_unclear_encrypted(&row.id);
+        } else {
+            self.clear_unclear_encrypted(&row.id);
+        }
+        // Not open and mounted: record it disconnected (state missing, mount
+        // point cleared). Never close the mapper here: a transient mount or
+        // sysfs read must not pull the key out from under a live drive.
+        if row.state != "missing" || !row.mount_point.is_empty() {
+            plan.disconnect_ids.push(row.id.clone());
         }
     }
 
@@ -1314,11 +1371,10 @@ impl DriveManager {
             }
         }
         let mut remounted = Vec::new();
-        for id in plan.lock_ids {
-            // A locked drive has no mount point, so record that too: a stale
-            // path would let a file operation reach an empty directory. Keep
-            // the native locked gate in sync with the row.
-            crate::drives::crypt::vault::record_locked(conn, &id)?;
+        for id in plan.disconnect_ids {
+            // An encrypted drive whose container is not open and mounted is
+            // recorded disconnected: no mount point, same as an unplugged drive.
+            crate::drives::crypt::vault::mark_disconnected(conn, &id)?;
         }
         for id in plan.remount_ids {
             push_remount(&mut remounted, conn, &id);
@@ -2851,24 +2907,24 @@ mod tests {
     }
 
     #[test]
-    fn ejecting_a_locked_encrypted_drive_closes_its_mapper() {
+    fn ejecting_a_disconnected_encrypted_drive_closes_any_leftover_mapper() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
         let conn = db::open(&dir.join("luna.db")).unwrap();
         let luks = Arc::new(crate::drives::crypt::luks::MockLuks::default());
         let mgr = DriveManager::new(shared_mock(), dir).with_luks(luks.clone());
         let id = Uuid::new_v4().to_string();
-        db::upsert_drive(&conn, &id, "Vault", "as_is", "ext4", "sdz", "").unwrap();
+        db::upsert_drive(&conn, &id, "Vault", "missing", "ext4", "sdz", "").unwrap();
         db::set_drive_encrypted(&conn, &id, true).unwrap();
-        db::set_drive_locked(&conn, &id, true).unwrap();
         luks.open.lock().unwrap().insert(id.clone());
 
         mgr.eject(&conn, &id).unwrap();
 
         assert!(!luks.is_open(&id), "the key must not outlive the eject");
         let row = db::get_drive(&conn, &id).unwrap().unwrap();
-        assert_eq!(row.state, "ejected");
-        assert!(row.locked && row.encrypted);
+        assert_eq!(row.state, "missing");
+        assert!(row.mount_point.is_empty());
+        assert!(row.encrypted);
     }
 
     #[test]
@@ -2882,7 +2938,6 @@ mod tests {
         let stale = dir.join("stale-mount").to_string_lossy().into_owned();
         db::upsert_drive(&conn, &id, "Vault", "as_is", "ext4", "sdz", &stale).unwrap();
         db::set_drive_encrypted(&conn, &id, true).unwrap();
-        db::set_drive_locked(&conn, &id, true).unwrap();
         luks.open.lock().unwrap().insert(id.clone());
 
         mgr.eject(&conn, &id).unwrap();
@@ -2891,6 +2946,9 @@ mod tests {
             !luks.is_open(&id),
             "a stale path must not leave the key behind"
         );
+        let row = db::get_drive(&conn, &id).unwrap().unwrap();
+        assert_eq!(row.state, "missing");
+        assert!(row.mount_point.is_empty());
     }
 
     #[test]
@@ -2903,7 +2961,6 @@ mod tests {
         let id = Uuid::new_v4().to_string();
         db::upsert_drive(&conn, &id, "Vault", "ejected", "ext4", "sdz", "").unwrap();
         db::set_drive_encrypted(&conn, &id, true).unwrap();
-        db::set_drive_locked(&conn, &id, true).unwrap();
         luks.open.lock().unwrap().insert(id.clone());
 
         mgr.remove(&conn, &id).unwrap();
@@ -2913,27 +2970,177 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_locks_a_half_open_encrypted_drive_and_clears_its_mount() {
+    fn reconcile_never_unmounts_or_closes_an_open_encrypted_drive() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
         let conn = db::open(&dir.join("luna.db")).unwrap();
         let luks = Arc::new(crate::drives::crypt::luks::MockLuks::default());
-        let mgr = DriveManager::new(shared_mock(), dir).with_luks(luks.clone());
+        let mounter = shared_mock();
+        let mgr = DriveManager::new(mounter.clone(), dir).with_luks(luks.clone());
         let id = Uuid::new_v4().to_string();
-        let mount = mgr.adopted_mount_point(&id).to_string_lossy().into_owned();
-        db::upsert_drive(&conn, &id, "Vault", "as_is", "ext4", "sdz", &mount).unwrap();
+        let mount = mgr.adopted_mount_point(&id);
+        let mount_str = mount.to_string_lossy().into_owned();
+        db::upsert_drive(&conn, &id, "Vault", "as_is", "ext4", "sdz", &mount_str).unwrap();
         db::set_drive_encrypted(&conn, &id, true).unwrap();
+        luks.open.lock().unwrap().insert(id.clone());
+        mounter.mount("m", &mount, false).unwrap();
+
+        // A poll with no detected drives (or a sysfs hiccup) must leave the
+        // open, mounted drive exactly as it is.
+        mgr.reconcile(&conn, &[]).unwrap();
+
+        assert!(
+            luks.is_open(&id),
+            "reconcile must never close a live mapper"
+        );
+        assert!(
+            mounter.is_mounted(&mount),
+            "reconcile must never unmount it"
+        );
+        assert!(mounter.unmounts.lock().unwrap().is_empty());
+        let row = db::get_drive(&conn, &id).unwrap().unwrap();
+        assert_eq!(row.state, "as_is");
+        assert_eq!(row.mount_point, mount_str);
+    }
+
+    #[test]
+    fn reconcile_keeps_an_open_and_mounted_encrypted_drive_after_its_mount_check_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let conn = db::open(&dir.join("luna.db")).unwrap();
+        let luks = Arc::new(crate::drives::crypt::luks::MockLuks::default());
+        let mounter = shared_mock();
+        let mgr = DriveManager::new(mounter.clone(), dir).with_luks(luks.clone());
+        let id = Uuid::new_v4().to_string();
+        let mount = mgr.adopted_mount_point(&id);
+        let mount_str = mount.to_string_lossy().into_owned();
+        db::upsert_drive(&conn, &id, "Vault", "missing", "ext4", "sdz", "").unwrap();
+        db::set_drive_encrypted(&conn, &id, true).unwrap();
+        luks.open.lock().unwrap().insert(id.clone());
+        mounter.mount("m", &mount, false).unwrap();
+        db::update_drive_placement(&conn, &id, "sdz", Some(&mount_str), "missing").unwrap();
+
+        mgr.reconcile(&conn, &[]).unwrap();
+
+        let row = db::get_drive(&conn, &id).unwrap().unwrap();
+        assert_eq!(
+            row.state, "as_is",
+            "a live open mount repairs the row state"
+        );
+        assert!(luks.is_open(&id));
+        assert!(mounter.is_mounted(&mount));
+    }
+
+    #[test]
+    fn reconcile_marks_a_closed_or_unmounted_encrypted_drive_disconnected_without_closing_it() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let conn = db::open(&dir.join("luna.db")).unwrap();
+        let luks = Arc::new(crate::drives::crypt::luks::MockLuks::default());
+        let mounter = shared_mock();
+        let mgr = DriveManager::new(mounter.clone(), dir).with_luks(luks.clone());
+        let id = Uuid::new_v4().to_string();
+        let mount = mgr.adopted_mount_point(&id);
+        let mount_str = mount.to_string_lossy().into_owned();
+        db::upsert_drive(&conn, &id, "Vault", "as_is", "ext4", "sdz", &mount_str).unwrap();
+        db::set_drive_encrypted(&conn, &id, true).unwrap();
+        // Mapper open but not mounted: reconcile records it disconnected and
+        // does not touch the mapper (a failed mount check is never a close).
         luks.open.lock().unwrap().insert(id.clone());
 
         mgr.reconcile(&conn, &[detected("sdz", None)]).unwrap();
 
-        assert!(!luks.is_open(&id));
         let row = db::get_drive(&conn, &id).unwrap().unwrap();
-        assert!(row.locked, "no mapper and mount means locked");
-        assert!(
-            row.mount_point.is_empty(),
-            "a locked drive has no mount path"
-        );
+        assert_eq!(row.state, "missing");
+        assert!(row.mount_point.is_empty());
+        assert!(luks.is_open(&id), "reconcile never closes an open mapper");
+    }
+
+    #[test]
+    fn reconcile_rides_out_a_transient_unclear_mount_check_on_an_open_encrypted_drive() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let conn = db::open(&dir.join("luna.db")).unwrap();
+        let luks = Arc::new(crate::drives::crypt::luks::MockLuks::default());
+        let mounter = shared_mock();
+        let mgr = DriveManager::new(mounter.clone(), dir).with_luks(luks.clone());
+        let id = Uuid::new_v4().to_string();
+        let mount = mgr.adopted_mount_point(&id);
+        let mount_str = mount.to_string_lossy().into_owned();
+        db::upsert_drive(&conn, &id, "Vault", "as_is", "ext4", "sdz", &mount_str).unwrap();
+        db::set_drive_encrypted(&conn, &id, true).unwrap();
+        luks.open.lock().unwrap().insert(id.clone());
+        mounter.mount("m", &mount, false).unwrap();
+
+        for _ in 0..ENCRYPTED_UNCLEAR_LIMIT - 1 {
+            mounter.unclear_mounts.lock().unwrap().insert(mount.clone());
+            mgr.reconcile(&conn, &[]).unwrap();
+            let row = db::get_drive(&conn, &id).unwrap().unwrap();
+            assert_eq!(row.state, "as_is", "one stalled check must not disconnect");
+            assert_eq!(row.mount_point, mount_str);
+            assert!(mounter.is_mounted(&mount));
+            assert!(luks.is_open(&id));
+        }
+        // A clear poll resets the counter; another unclear poll still rides out.
+        mounter.unclear_mounts.lock().unwrap().clear();
+        mgr.reconcile(&conn, &[]).unwrap();
+        mounter.unclear_mounts.lock().unwrap().insert(mount.clone());
+        mgr.reconcile(&conn, &[]).unwrap();
+        let row = db::get_drive(&conn, &id).unwrap().unwrap();
+        assert_eq!(row.state, "as_is");
+        assert_eq!(row.mount_point, mount_str);
+        assert!(mounter.unmounts.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn reconcile_disconnects_an_open_encrypted_drive_after_repeated_unclear_checks() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let conn = db::open(&dir.join("luna.db")).unwrap();
+        let luks = Arc::new(crate::drives::crypt::luks::MockLuks::default());
+        let mounter = shared_mock();
+        let mgr = DriveManager::new(mounter.clone(), dir).with_luks(luks.clone());
+        let id = Uuid::new_v4().to_string();
+        let mount = mgr.adopted_mount_point(&id);
+        let mount_str = mount.to_string_lossy().into_owned();
+        db::upsert_drive(&conn, &id, "Vault", "as_is", "ext4", "sdz", &mount_str).unwrap();
+        db::set_drive_encrypted(&conn, &id, true).unwrap();
+        luks.open.lock().unwrap().insert(id.clone());
+        mounter.mount("m", &mount, false).unwrap();
+        mounter.unclear_mounts.lock().unwrap().insert(mount.clone());
+
+        for _ in 0..ENCRYPTED_UNCLEAR_LIMIT {
+            mgr.reconcile(&conn, &[]).unwrap();
+        }
+
+        let row = db::get_drive(&conn, &id).unwrap().unwrap();
+        assert_eq!(row.state, "missing");
+        assert!(row.mount_point.is_empty());
+        assert!(luks.is_open(&id), "reconcile never closes an open mapper");
+        assert!(mounter.unmounts.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn reconcile_never_binds_a_closed_luks_stick_to_a_row_by_kernel_name() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let conn = db::open(&dir.join("luna.db")).unwrap();
+        let luks = Arc::new(crate::drives::crypt::luks::MockLuks::default());
+        let mgr =
+            DriveManager::new_with_probe(shared_mock(), dir, luks_probe()).with_luks(luks.clone());
+        let id = Uuid::new_v4().to_string();
+        db::upsert_drive(&conn, &id, "Vault", "missing", "ext4", "sdz", "").unwrap();
+        db::set_drive_encrypted(&conn, &id, true).unwrap();
+
+        // A closed LUKS stick now answers to the row's old kernel name `sdz`.
+        // Reconcile must not revive the row: identity is proved only by
+        // unlocking the physical drive with its password.
+        mgr.reconcile(&conn, &[detected("sdz", None)]).unwrap();
+
+        let row = db::get_drive(&conn, &id).unwrap().unwrap();
+        assert_eq!(row.state, "missing");
+        assert!(row.mount_point.is_empty());
+        assert_eq!(luks.count("open"), 0, "reconcile never opens a container");
     }
 
     #[test]

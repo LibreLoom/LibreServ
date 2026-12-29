@@ -16,7 +16,6 @@ import {
   FolderInput,
   FolderUp,
   Info,
-  Lock,
   Pencil,
   RefreshCw,
   Search,
@@ -77,18 +76,8 @@ function isFolderGone(error) {
     && !isMissingDriveDb(error);
 }
 
-const LOCKED_DRIVE_MESSAGE = "This drive is locked. Enter its password to open its files.";
-
-/** A 423 drive_locked answer is a native drive state, not a listing failure. */
-function isLockedDriveError(error) {
-  return Boolean(error)
-    && ((error && "code" in error && error.code === "drive_locked")
-      || (error && "status" in error && error.status === 423));
-}
-
 function folderListingError(error, driveGone = false) {
   const message = String(error?.message || "");
-  if (isLockedDriveError(error)) return message || LOCKED_DRIVE_MESSAGE;
   if (isMissingDriveDb(error)) {
     return (
       message ||
@@ -103,7 +92,7 @@ function folderListingError(error, driveGone = false) {
   // momentary lock or I/O stall, not a reason to unplug: say so and offer retry.
   if (isBusyDriveError(error)) return BUSY_DRIVE_MESSAGE;
   // Only lunad's own "unknown drive" answer (or a bare 404) means the drive is
-  // gone. Other drive errors (locked, read-only, full) say what is wrong.
+  // gone. Other drive errors (read-only, full) say what is wrong.
   const unplugged =
     code === "unknown_drive" ||
     (!code && error && "status" in error && error.status === 404);
@@ -2750,11 +2739,7 @@ export default function FileBrowser({
                 data-slot="listing-error"
                 className={`m-late flex flex-col items-center justify-center py-20 px-3 text-center select-none ${fg}`}
               >
-                {isLockedDriveError(listing.error) ? (
-                  <Lock size={32} className="mb-3 text-warning" aria-hidden="true" />
-                ) : (
-                  <TriangleAlert size={32} className="mb-3 text-error" aria-hidden="true" />
-                )}
+                <TriangleAlert size={32} className="mb-3 text-error" aria-hidden="true" />
                 <p className="font-mono text-base" role="alert">
                   {folderListingError(listing.error, driveGone)}
                   {isFolderGone(listing.error) ? (
@@ -2774,19 +2759,17 @@ export default function FileBrowser({
                     </>
                   ) : null}
                 </p>
-                {!isLockedDriveError(listing.error) ? (
-                  <Button
-                    variant="outline"
-                    surface={surface}
-                    size="sm"
-                    className="mt-4"
-                    disabled={listing.isFetching}
-                    onClick={() => listing.refetch()}
-                  >
-                    <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
-                    Try again
-                  </Button>
-                ) : null}
+                <Button
+                  variant="outline"
+                  surface={surface}
+                  size="sm"
+                  className="mt-4"
+                  disabled={listing.isFetching}
+                  onClick={() => listing.refetch()}
+                >
+                  <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
+                  Try again
+                </Button>
               </li>
             ) : isFiltered ? (
             <li

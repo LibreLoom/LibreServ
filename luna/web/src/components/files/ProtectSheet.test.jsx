@@ -496,6 +496,26 @@ describe("ProtectSheet", () => {
     expect(screen.queryByText("Last backup failed")).not.toBeInTheDocument();
   });
 
+  it("shows a disconnected backup as Waiting with its drive reason, never as locked", async () => {
+    stubBackupApi({
+      drives: [{ id: "d1", label: "Main", mount_point: "/mnt/main" }],
+      backups: [
+        backup({
+          id: "b1",
+          target_drive: "d2",
+          target_drive_name: "Backup",
+          state: "waiting",
+          paused: null,
+          waiting_reason: "Backup isn't connected.",
+        }),
+      ],
+    });
+    renderSheet();
+    expect(await screen.findByText("Backup isn't connected.")).toBeInTheDocument();
+    expect(screen.getAllByText("Waiting").length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText(/locked|unlocked/i)).not.toBeInTheDocument();
+  });
+
   it("shows a backup that came back from a drive as Paused, with Resume for who may", async () => {
     const user = userEvent.setup();
     const onResume = vi.fn();

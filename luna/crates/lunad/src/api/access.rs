@@ -30,7 +30,7 @@ use crate::access::{
     path_contains,
 };
 use crate::api::forms::is_form_path;
-use crate::api::response::{json_error, json_error_code};
+use crate::api::response::json_error;
 use crate::auth::{self, CurrentUser};
 use crate::db::{self, AccessLinkRow, AccessMemberRow};
 use crate::files::{self, uploads};
@@ -125,7 +125,7 @@ enum PrivateAt {
     /// does not know (a drive from elsewhere).
     Clear,
     At(crate::private::Boundary),
-    /// Registry unreadable (locked, unplugged, unreadable marker).
+    /// Registry unreadable (disconnected, unplugged, unreadable marker).
     Unknown,
 }
 

@@ -110,7 +110,7 @@
     <string name="pick_a_drive_first">Select a drive first, then tap Continue.</string>
     <string name="check_again">Check again</string>
     <string name="continue_label">Continue</string>
-    <string name="no_drives">No drives found on Luna. Make sure the drive is plugged in, or ask an Admin for access to a drive.</string>
+    <string name="no_drives">No drives found on Luna. Make sure the drive is connected to Luna, or ask an Admin for access to a drive.</string>
     <string name="loading_drives">Loading drives from Luna…</string>
 
     <!-- Setup: media permissions -->
@@ -158,7 +158,7 @@
     <string name="restore_found_copies">Luna found these copies.</string>
     <string name="restore_finding">Looking for a copy on Luna...</string>
     <string name="restore_found_none">No copy found.</string>
-    <string name="restore_found_none_body">If your copy is on a drive that isn\'t plugged in, plug it in and try again.</string>
+    <string name="restore_found_none_body">If your copy is on a drive that isn\'t connected, connect it on Luna and try again.</string>
     <string name="restore_copy_writing">This copy is still being written. Try again in a minute.</string>
     <string name="restore_copy_damaged">This copy looks damaged. Try again, or make a new backup.</string>
     <string name="restore_access_lost">Luna lost access to your contacts. Allow it again, then run the restore.</string>

@@ -228,17 +228,15 @@ object BackupConfig {
             if (drives.isEmpty()) {
                 return Result(
                     false,
-                    "No drives found on Luna. Make sure the drive is plugged in, or ask an Admin for access to a drive.",
+                    "No drives found on Luna. Make sure the drive is connected to Luna, or ask an Admin for access to a drive.",
                 )
             }
             val drive = drives.firstOrNull { it.id == target.driveId }
                 ?: return Result(
                     false,
-                    "Luna no longer shows the drive you picked. Make sure it is plugged in, or ask an Admin for access to it.",
+                    "Luna no longer shows the drive you picked. Make sure it is connected to Luna, or ask an Admin for access to it.",
                 )
-            if (drive.state != LunaApi.DriveState.READY) {
-                return Result(false, drive.unavailableHelp ?: LunaApi.DRIVE_LOCKED_MSG)
-            }
+            drive.unavailableHelp?.let { return Result(false, it) }
             LunaApi.listFiles(baseUrl, token, target.driveId, target.folder)
             LunaApi.probeWrite(baseUrl, token, target.driveId, target.folder)
             val where = if (target.folder.isEmpty()) "${drive.label} (drive root)" else "${drive.label} / ${target.folder}"

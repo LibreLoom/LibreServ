@@ -357,23 +357,23 @@ describe("FilesPage", () => {
     expect(screen.queryByText(/Nothing new plugged in/i)).not.toBeInTheDocument();
   });
 
-  it("keeps added locked drives in their own section above the drives Luna hasn't added", async () => {
+  it("shows physical closed LUKS sticks under Locked drives above Unrecognized drives, with hardware-only labels", async () => {
     stubDrivesApi({
       fetch: (u) => {
         if (u.endsWith("/drives")) {
-          return new Response(JSON.stringify([
-            D1,
-            {
-              id: "d2", label: "SanDisk Cruzer", state: "as_is", fs_type: "crypto_LUKS",
-              device: "sdc", mounted: false, encrypted: true, locked: true,
-            },
-          ]), { status: 200, headers: { "Content-Type": "application/json" } });
+          return new Response(JSON.stringify([D1]), { status: 200, headers: { "Content-Type": "application/json" } });
         }
         if (u.endsWith("/drives/detected")) {
-          return new Response(JSON.stringify([{
-            name: "sdd", model: "Lexar USB Flash Drive", size_bytes: 8000000000,
-            removable: true, usb: true, mount_point: null, fs_type: "vfat",
-          }]), { status: 200, headers: { "Content-Type": "application/json" } });
+          return new Response(JSON.stringify([
+            {
+              name: "sdd", model: "SanDisk Extreme", size_bytes: 8000000000, removable: true, usb: true,
+              mount_point: null, fs_type: "crypto_LUKS", encrypted: true, locked: true,
+            },
+            {
+              name: "sde", model: "Lexar USB Flash Drive", size_bytes: 4000000000, removable: true, usb: true,
+              mount_point: null, fs_type: "vfat", encrypted: false, locked: false,
+            },
+          ]), { status: 200, headers: { "Content-Type": "application/json" } });
         }
         if (u.includes("/health")) {
           return new Response(JSON.stringify(OK_HEALTH), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -385,27 +385,56 @@ describe("FilesPage", () => {
     const locked = await screen.findByRole("region", { name: "Locked drives" });
     const unrecognized = await screen.findByRole("region", { name: "Unrecognized drives" });
     expect(locked.compareDocumentPosition(unrecognized) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(locked).getByText("SanDisk Cruzer")).toBeInTheDocument();
-    expect(within(locked).getByRole("heading", { name: "Unlock this drive" })).toBeInTheDocument();
-    expect(within(locked).queryByText(D1.label)).not.toBeInTheDocument();
+    expect(within(locked).getByText("SanDisk Extreme")).toBeInTheDocument();
+    expect(within(locked).getByText("8.0 GB")).toBeInTheDocument();
+    expect(within(locked).getByText("Locked")).toBeInTheDocument();
+    expect(within(locked).getByLabelText("Drive password")).toBeInTheDocument();
+    expect(within(locked).queryByRole("link", { name: "Open" })).not.toBeInTheDocument();
+    expect(within(locked).queryByRole("button", { name: /^Actions for/ })).not.toBeInTheDocument();
+    expect(within(locked).queryByText("Lexar USB Flash Drive")).not.toBeInTheDocument();
     expect(within(unrecognized).getByText("Lexar USB Flash Drive")).toBeInTheDocument();
+    expect(within(unrecognized).queryByText("SanDisk Extreme")).not.toBeInTheDocument();
   });
 
-  it("sends a password-protected drive Luna hasn't added through the add-drive flow", async () => {
+  it("unlocks a locked physical drive by its device name from the Locked drives card", async () => {
+    const { default: userEvent } = await import("@testing-library/user-event");
+    const calls = [];
+    stubDrivesApi({
+      fetch: (u, init) => {
+        if (u.includes("/drives/sdd/unlock") && init?.method === "POST") {
+          calls.push({ url: u, body: JSON.parse(String(init.body)) });
+          return new Response(JSON.stringify({ ok: true, drive_id: "d9", label: "Vault", added: true }), {
+            status: 200, headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (u.endsWith("/drives/detected")) {
+          return new Response(JSON.stringify([{
+            name: "sdd", model: "SanDisk Extreme", size_bytes: 8000000000, removable: true, usb: true,
+            mount_point: null, fs_type: "crypto_LUKS", encrypted: true, locked: true,
+          }]), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return null;
+      },
+    });
+    renderPage();
+    const locked = await screen.findByRole("region", { name: "Locked drives" });
+    const user = userEvent.setup();
+    await user.type(within(locked).getByLabelText("Drive password"), "secret");
+    await user.click(within(locked).getByRole("button", { name: "Unlock" }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toEqual({ url: "/api/v1/drives/sdd/unlock", body: { password: "secret" } });
+    expect(await screen.findByText("Drive unlocked and added.")).toBeInTheDocument();
+  });
+
+  it("opens the Add-drive window from a locked drive card, with unlock and erase-and-start-over", async () => {
+    const { default: userEvent } = await import("@testing-library/user-event");
     stubDrivesApi({
       fetch: (u) => {
         if (u.endsWith("/drives/detected")) {
           return new Response(JSON.stringify([{
-            name: "sdq", model: "Samsung portable SSD", size_bytes: 500000000000,
-            removable: true, usb: true, mount_point: null, fs_type: "crypto_LUKS",
-            encrypted: true,
+            name: "sdq", model: "Samsung portable SSD", size_bytes: 500000000000, removable: true, usb: true,
+            mount_point: null, fs_type: "crypto_LUKS", encrypted: true, locked: true,
           }]), { status: 200, headers: { "Content-Type": "application/json" } });
-        }
-        if (u.endsWith("/peek")) {
-          return new Response(JSON.stringify({
-            readable: false, encrypted: true, fs_type: "crypto_LUKS", has_marker: false,
-            needs_setup: false, folders: 0, files: 0, sample: [],
-          }), { status: 200, headers: { "Content-Type": "application/json" } });
         }
         if (u.includes("/drives/sdq/inspect")) {
           return new Response(JSON.stringify({
@@ -419,24 +448,56 @@ describe("FilesPage", () => {
       },
     });
     renderPage();
-    const unrecognized = await screen.findByRole("region", { name: "Unrecognized drives" });
-    expect(within(unrecognized).getByText("Samsung portable SSD")).toBeInTheDocument();
-    expect(await within(unrecognized).findByText("Protected with a password")).toBeInTheDocument();
-    expect(within(unrecognized).getByText("Add drive asks for the password.")).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Locked drives" })).not.toBeInTheDocument();
-    const { default: userEvent } = await import("@testing-library/user-event");
+    const locked = await screen.findByRole("region", { name: "Locked drives" });
+    expect(screen.queryByRole("region", { name: "Unrecognized drives" })).not.toBeInTheDocument();
     const user = userEvent.setup();
-    await user.click(within(unrecognized).getByRole("button", { name: "Add drive" }));
+    await user.click(within(locked).getByRole("button", { name: "Details and erase" }));
     const dialog = await screen.findByRole("dialog", { name: /Add Samsung portable SSD/i });
     expect(await within(dialog).findByText(/protected with a password/i)).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Unlock and add" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Unlock" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Erase and start over" })).toBeInTheDocument();
+  });
+
+  it("keeps a registered closed encrypted drive in the main drive list as disconnected and puts its closed hardware under Locked drives", async () => {
+    stubDrivesApi({
+      fetch: (u) => {
+        if (u.endsWith("/drives")) {
+          return new Response(JSON.stringify([
+            D1,
+            {
+              id: "d2", label: "SanDisk Cruzer", state: "missing", fs_type: "crypto_LUKS",
+              device: "sdd", mounted: false, encrypted: true, mount_point: "",
+            },
+          ]), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (u.endsWith("/drives/detected")) {
+          return new Response(JSON.stringify([{
+            name: "sdd", model: "SanDisk Extreme", size_bytes: 8000000000, removable: true, usb: true,
+            mount_point: null, fs_type: "crypto_LUKS", encrypted: true, locked: true,
+          }]), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (u.includes("/health")) {
+          return new Response(JSON.stringify(OK_HEALTH), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return null;
+      },
+    });
+    renderPage();
+    expect(await screen.findByRole("heading", { name: "SanDisk Cruzer" })).toBeInTheDocument();
+    expect(screen.getByText(/Not connected\. Plug it in and unlock it from Locked drives on the Files page\./)).toBeInTheDocument();
+    const locked = await screen.findByRole("region", { name: "Locked drives" });
+    expect(within(locked).getByText("SanDisk Extreme")).toBeInTheDocument();
+    // Only the physical locked card asks for the password; the registered
+    // disconnected row never does.
+    expect(screen.getAllByLabelText("Drive password")).toHaveLength(1);
+    expect(within(locked).getByLabelText("Drive password")).toBeInTheDocument();
   });
 
   it("treats an added encrypted drive that is unlocked as an added drive", async () => {
     stubDrivesApi({
       fetch: driveFetch({
         id: "d2", label: "Vault", state: "as_is", fs_type: "crypto_LUKS",
-        device: "sdq", mounted: true, encrypted: true, locked: false,
+        device: "sdq", mounted: true, encrypted: true,
       }, OK_HEALTH),
     });
     renderPage();
@@ -451,15 +512,15 @@ describe("FilesPage", () => {
       fetch: (u) => {
         if (u.endsWith("/drives")) {
           return new Response(JSON.stringify([{
-            id: "d1", label: "Vault", state: "ejected", fs_type: "crypto_LUKS",
-            device: "sdq", mounted: false, encrypted: true, locked: true,
+            id: "d1", label: "Vault", state: "ejected", fs_type: "exfat",
+            device: "sdq", mounted: false, encrypted: false,
           }]), { status: 200, headers: { "Content-Type": "application/json" } });
         }
         if (u.endsWith("/drives/detected")) {
           return new Response(JSON.stringify([{
             name: "sdq", model: "Vault stick", size_bytes: 500000000000,
-            removable: true, usb: true, mount_point: null, fs_type: "crypto_LUKS",
-            encrypted: true,
+            removable: true, usb: true, mount_point: null, fs_type: "exfat",
+            encrypted: false, locked: false,
           }]), { status: 200, headers: { "Content-Type": "application/json" } });
         }
         if (u.includes("/health")) {
@@ -500,41 +561,42 @@ describe("FilesPage", () => {
     expect(within(unknown).getByText("New stick")).toBeInTheDocument();
   });
 
-  it("offers a member an unlock prompt only for a locked drive that is here", async () => {
+  it("tells a member when a shared drive is not connected, hiding open links until it is", async () => {
     const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     stubDrivesApi({
       fetch: (u) => {
         if (u.endsWith("/auth/me") || u.endsWith("/api/v1/auth/me")) return json({ id: "2", role: "user", username: "sam" });
         if (u.endsWith("/me/access")) return json([
           { id: "g1", kind: "path", drive_id: "d1", drive_label: "Vault", path: "", caps: "view" },
-          { id: "g2", kind: "path", drive_id: "d2", drive_label: "Away", path: "", caps: "view" },
+          { id: "g2", kind: "path", drive_id: "d2", drive_label: "Photos", path: "", caps: "view" },
         ]);
         if (u.endsWith("/drives")) return json([
-          { id: "d1", label: "Vault", state: "as_is", encrypted: true, locked: true, mounted: false },
-          { id: "d2", label: "Away", state: "missing", encrypted: true, locked: true, mounted: false },
+          { id: "d1", label: "Vault", state: "missing", encrypted: true, mounted: false },
+          { id: "d2", label: "Photos", state: "as_is", encrypted: false, mounted: true },
         ]);
         return null;
       },
     });
     renderPage();
-    expect(await screen.findByText("This drive is locked. Enter its password to open your files.")).toBeInTheDocument();
-    expect(screen.getByText("This drive is unplugged. Plug it in to open your files.")).toBeInTheDocument();
-    expect(screen.getAllByLabelText("Drive password")).toHaveLength(1);
-    expect(screen.queryAllByRole("link", { name: "Browse files" })).toHaveLength(0);
+    expect(await screen.findByText("This drive is not connected. Ask an Admin to plug it in or unlock it.")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Drive password")).not.toBeInTheDocument();
+    const opens = screen.getAllByRole("link", { name: "Browse files" });
+    expect(opens).toHaveLength(1);
+    expect(opens[0]).toHaveAttribute("href", "/files/d2");
   });
 
-  it("opens the encryption sheet from a locked drive's actions", async () => {
+  it("opens the encryption sheet from a disconnected encrypted drive's actions", async () => {
     const { default: userEvent } = await import("@testing-library/user-event");
     const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     stubDrivesApi({
       fetch: (u) => {
         if (u.endsWith("/drives")) return json([{
-          id: "d2", label: "SanDisk Cruzer", state: "as_is", fs_type: "crypto_LUKS",
-          device: "sdc", mounted: false, encrypted: true, locked: true,
+          id: "d2", label: "SanDisk Cruzer", state: "missing", fs_type: "crypto_LUKS",
+          device: "sdc", mounted: false, encrypted: true, mount_point: "",
         }]);
         if (u.endsWith("/drives/d2/encryption")) return json({
-          drive_id: "d2", label: "SanDisk Cruzer", encrypted: true, locked: true,
-          unlocked: false, present: true, status: "locked", can_protect: false,
+          drive_id: "d2", label: "SanDisk Cruzer", encrypted: true,
+          unlocked: false, present: false, status: "disconnected", can_protect: false,
         });
         return null;
       },
@@ -543,26 +605,9 @@ describe("FilesPage", () => {
     const user = userEvent.setup();
     await clickDriveAction(user, "Encryption");
     const dialog = await screen.findByRole("dialog", { name: "Encryption" });
-    expect(within(dialog).getByText("Protected · Locked")).toBeInTheDocument();
-    expect(within(dialog).getByLabelText("Drive password")).toBeInTheDocument();
-  });
-
-  it("keeps an unplugged locked drive in Locked drives without asking for a password", async () => {
-    stubDrivesApi({
-      fetch: (u) => {
-        if (u.endsWith("/drives")) {
-          return new Response(JSON.stringify([{
-            id: "d2", label: "SanDisk Cruzer", state: "missing", fs_type: "crypto_LUKS",
-            device: "sdc", mounted: false, encrypted: true, locked: true,
-          }]), { status: 200, headers: { "Content-Type": "application/json" } });
-        }
-        return null;
-      },
-    });
-    renderPage();
-    const locked = await screen.findByRole("region", { name: "Locked drives" });
-    expect(within(locked).getByText(/Unplugged\. Plug it back in, then unlock it with its password\./i)).toBeInTheDocument();
-    expect(within(locked).queryByRole("heading", { name: "Unlock this drive" })).not.toBeInTheDocument();
+    expect(within(dialog).getByText("Protected · Not connected")).toBeInTheDocument();
+    expect(within(dialog).getByText(/Unlock it from Locked drives on the Files page/)).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText("Drive password")).not.toBeInTheDocument();
   });
 
   it("shows useful drive details and Add drive without an Ignore action", async () => {
@@ -717,6 +762,7 @@ describe("FilesPage", () => {
         if (u.endsWith("/drives/detected")) {
           return new Response(JSON.stringify([{
             name: "sdq", model: "Samsung portable SSD", fs_type: "crypto_LUKS", encrypted: true,
+            locked: true, size_bytes: 500000000000,
           }]), { status: 200, headers: { "Content-Type": "application/json" } });
         }
         return null;
@@ -726,6 +772,7 @@ describe("FilesPage", () => {
     expect(await screen.findByText(/Nothing shared with you yet/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add drive" })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Locked drives" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Drive password")).not.toBeInTheDocument();
   });
 
   it("opens a single-file share at the file, not its folder", async () => {

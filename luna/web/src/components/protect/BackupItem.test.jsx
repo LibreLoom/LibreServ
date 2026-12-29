@@ -30,6 +30,32 @@ describe("BackupItem", () => {
   });
 });
 
+describe("BackupItem disconnected", () => {
+  it("shows a backup waiting on a disconnected drive with its reason and no lock claim", () => {
+    render(
+      <div className="surface-secondary">
+        <BackupItem
+          backup={{
+            id: "b1",
+            kind: "drive",
+            source_name: "Photos",
+            destination: "Backup",
+            status: "active",
+            state: "waiting",
+            paused: null,
+            locked_drive_names: [],
+            waiting_reason: "Backup isn't connected.",
+            last_ok_at: 0,
+          }}
+        />
+      </div>,
+    );
+    expect(screen.getByText("Waiting")).toBeInTheDocument();
+    expect(screen.getByText("Backup isn't connected.")).toBeInTheDocument();
+    expect(screen.queryByText(/locked|unlocked/i)).not.toBeInTheDocument();
+  });
+});
+
 describe("BackupItem paused", () => {
   it.each(["primary", "secondary"])("shows Paused with why on a %s surface", (surface) => {
     render(

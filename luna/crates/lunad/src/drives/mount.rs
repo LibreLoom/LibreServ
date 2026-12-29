@@ -79,7 +79,13 @@ pub trait Mounter: Send + Sync {
     }
     /// True when `target` is currently a live mount.
     fn is_mounted(&self, target: &Path) -> bool {
-        path_is_mount_point(target)
+        self.mount_look(target) == MountLook::Mounted
+    }
+    /// What inspecting `target`'s mount found. `Unclear` means the check itself
+    /// could not run (a busy or stalled drive, or an unreadable mount table),
+    /// so callers can avoid treating an I/O error as "unmounted".
+    fn mount_look(&self, target: &Path) -> MountLook {
+        mount_point_look(target)
     }
     /// Remount an already-mounted path read-only or read-write.
     fn remount(&self, target: &Path, read_only: bool) -> anyhow::Result<()> {
@@ -99,13 +105,24 @@ pub trait Mounter: Send + Sync {
     }
 }
 
-/// True when `/proc/mounts` lists `target` as a mount point.
-pub fn path_is_mount_point(target: &Path) -> bool {
+/// What looking up `target` in `/proc/mounts` found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MountLook {
+    Mounted,
+    NotMounted,
+    /// `target` or `/proc/mounts` could not be read at all: a busy or stalled
+    /// drive, not proof that the mount is gone.
+    Unclear,
+}
+
+/// True when `/proc/mounts` lists `target` as a mount point; `Unclear` when
+/// the path or the mount table could not be read.
+pub fn mount_point_look(target: &Path) -> MountLook {
     let Ok(canon) = std::fs::canonicalize(target) else {
-        return false;
+        return MountLook::Unclear;
     };
     let Ok(mounts) = std::fs::read_to_string("/proc/mounts") else {
-        return false;
+        return MountLook::Unclear;
     };
     for line in mounts.lines() {
         let mut fields = line.split_whitespace();
@@ -115,10 +132,15 @@ pub fn path_is_mount_point(target: &Path) -> bool {
         };
         let point = point.replace("\\040", " ");
         if Path::new(&point) == canon.as_path() {
-            return true;
+            return MountLook::Mounted;
         }
     }
-    false
+    MountLook::NotMounted
+}
+
+/// True when `/proc/mounts` lists `target` as a mount point.
+pub fn path_is_mount_point(target: &Path) -> bool {
+    mount_point_look(target) == MountLook::Mounted
 }
 
 fn already_unmounted_stderr(stderr: &str) -> bool {
@@ -131,6 +153,10 @@ fn already_unmounted_stderr(stderr: &str) -> bool {
 
 #[derive(Clone, Default)]
 pub struct CommandMounter;
+
+/// Why a raw LUKS partition is never handed to `mount`.
+const RAW_LUKS_REFUSED: &str =
+    "This drive is encrypted and locked. Unlock it with its password first.";
 
 impl Mounter for CommandMounter {
     fn mount(&self, device: &str, target: &Path, read_only: bool) -> anyhow::Result<()> {
@@ -205,7 +231,7 @@ impl Mounter for CommandMounter {
         if fs_type.is_some_and(crate::drives::fsprobe::is_luks_type) {
             // The filesystem is inside the encrypted container. Never hand
             // `-t crypto_LUKS` to mount, even on a read-only probing fallback.
-            anyhow::bail!("{}", crate::files::DRIVE_LOCKED_MSG);
+            anyhow::bail!("{RAW_LUKS_REFUSED}");
         }
         std::fs::create_dir_all(target)?;
         // exFAT has no journal: a volume left dirty by a power cut is repaired
@@ -365,6 +391,8 @@ pub struct MockMounter {
     pub busy_unmounts: std::sync::Mutex<u32>,
     /// Paths currently considered mounted (updated by mount/unmount).
     active: std::sync::Mutex<std::collections::HashSet<PathBuf>>,
+    /// Paths whose mount check cannot run right now (a simulated stalled drive).
+    pub unclear_mounts: std::sync::Mutex<std::collections::HashSet<PathBuf>>,
     shadows: std::sync::Mutex<std::collections::HashMap<PathBuf, PathBuf>>,
 }
 
@@ -410,6 +438,17 @@ impl Mounter for MockMounter {
 
     fn is_mounted(&self, target: &Path) -> bool {
         self.active.lock().unwrap().contains(target)
+    }
+
+    fn mount_look(&self, target: &Path) -> MountLook {
+        if self.unclear_mounts.lock().unwrap().contains(target) {
+            return MountLook::Unclear;
+        }
+        if self.is_mounted(target) {
+            MountLook::Mounted
+        } else {
+            MountLook::NotMounted
+        }
     }
 
     fn unmount(&self, target: &Path) -> anyhow::Result<()> {
@@ -668,7 +707,7 @@ mod tests {
             let err = CommandMounter
                 .mount_typed("/dev/sdb1", &target, read_only, Some("crypto_LUKS"))
                 .unwrap_err();
-            assert_eq!(err.to_string(), crate::files::DRIVE_LOCKED_MSG);
+            assert_eq!(err.to_string(), RAW_LUKS_REFUSED);
         }
         assert!(
             !target.exists(),
@@ -698,5 +737,21 @@ mod tests {
         mock.unmount(&target).unwrap();
         mock.unmount(&target).unwrap();
         assert_eq!(mock.unmounts.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_unreadable_mount_check_is_unclear_not_unmounted() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(mount_point_look(Path::new("/")), MountLook::Mounted);
+        assert_eq!(
+            mount_point_look(dir.path()),
+            MountLook::NotMounted,
+            "an existing directory with no mount is definitively not mounted"
+        );
+        assert_eq!(
+            mount_point_look(&dir.path().join("gone")),
+            MountLook::Unclear,
+            "a path that cannot be inspected is not proof that a mount went away"
+        );
     }
 }

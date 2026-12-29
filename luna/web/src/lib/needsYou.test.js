@@ -950,35 +950,36 @@ describe("purity", () => {
     expect(buildNeedsYouItems(fullAdminInput())).toStrictEqual(buildNeedsYouItems(fullAdminInput()));
   });
 
-  describe("locked drives", () => {
-    const locked = (id, label) => drive({ id, label, mounted: false, encrypted: true, locked: true });
-    const paused = { id: "b1", kind: "drive", status: "active", state: "failing", paused: "locked", locked_drive_names: ["Photos"], source_name: "Photos", created_by: "admin", private: false, last_ok_at: 1 };
+  describe("disconnected drives and their backups", () => {
+    const missing = (id, label) => drive({ id, label, state: "missing", mounted: false, encrypted: true });
+    const waitingRow = {
+      ...failingDriveRow(),
+      state: "waiting",
+      last_error: "",
+      waiting_reason: "Connect the original drive.",
+      waiting_since: 1_700_000_000,
+    };
 
-    it("says one locked drive by name and links an Admin to its card", () => {
-      const items = buildNeedsYouItems(emptyInput({ drives: [locked("d1", "Photos")] }));
-      const row = items.find((i) => i.id === "drives-locked");
-      expect(row.title).toEqual([{ name: "Photos" }, " is locked."]);
-      expect(row.action.href).toBe("/files#drive-d1");
+    it("adds no locked or unopenable row for a missing drive", () => {
+      const items = buildNeedsYouItems(emptyInput({ drives: [missing("d1", "Photos"), missing("d2", "Backup")] }));
+      expect(items.some((i) => i.id === "drives-locked" || i.id.startsWith("drive-unopenable"))).toBe(false);
     });
 
-    it("counts several, and says backups are paused only when one really is", () => {
-      const drives = [locked("d1", "Photos"), locked("d2", "Backup")];
-      const without = buildNeedsYouItems(emptyInput({ drives })).find((i) => i.id === "drives-locked");
-      expect(without.title).toEqual(["2 drives are locked."]);
-      const withPaused = buildNeedsYouItems(emptyInput({ drives, backupRows: [paused] }));
-      expect(withPaused.find((i) => i.id === "drives-locked").title).toEqual(["2 drives are locked, so backups are paused."]);
-      // The paused backup is explained by that row, not repeated as a failure.
-      expect(withPaused.some((i) => i.id.startsWith("backup:"))).toBe(false);
+    it("uses the normal waiting row once a disconnected backup has waited long enough", () => {
+      const now = (waitingRow.waiting_since + 25 * 3600) * 1000;
+      const items = buildNeedsYouItems(emptyInput({ drives: [missing("s1", "Photos")], backupRows: [waitingRow], now }));
+      expect(items.some((i) => i.id === "drives-locked")).toBe(false);
+      const row = items.find((i) => i.id === "backup:drive:b1");
+      expect(row.title).toEqual([{ name: "Photos" }, " backup is waiting"]);
+      expect(row.detail).toBe("Connect the original drive.");
     });
 
-    it("shows a Member the row and sends them to the drive, where the prompt is", () => {
-      const items = buildNeedsYouItems({ ...emptyInput({ drives: [locked("d1", "Photos")] }), ...MEMBER });
-      expect(items.find((i) => i.id === "drives-locked").action.href).toBe("/files/d1");
-    });
-
-    it("is not reported as a drive Luna can't open", () => {
-      const items = buildNeedsYouItems(emptyInput({ drives: [locked("d1", "Photos")] }));
-      expect(items.some((i) => i.id.startsWith("drive-unopenable"))).toBe(false);
+    it("shows a rebuilt paused backup as paused, not locked", () => {
+      const pausedRow = { ...failingDriveRow(), status: "paused", state: "ok", last_error: "" };
+      const items = buildNeedsYouItems(emptyInput({ drives: [missing("s1", "Photos")], backupRows: [pausedRow] }));
+      const row = items.find((i) => i.id === "backup:drive:b1");
+      expect(row.title).toEqual([{ name: "Photos" }, " backup is paused"]);
+      expect(JSON.stringify(row)).not.toMatch(/locked|unlock/i);
     });
   });
 });

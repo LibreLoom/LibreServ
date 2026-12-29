@@ -212,22 +212,24 @@ export default function FilePickerModal({
               You don't have anywhere to open files from yet. Ask an Admin to share a folder with you.
             </p>
           ) : root ? (
-            <FileBrowser
-              driveId={browseDriveId}
-              driveLabel={driveLabel}
-              path={path}
-              pathFloor={rooted ? root.path : ""}
-              onPathChange={changeFolder}
-              pickerMode="file"
-              selectedPath={selected}
-              onSelect={(ctx) => chooseCloudFile(ctx.fullPath)}
-              multiSelect={false}
-              pickBlockedReason={pickBlockedReason}
-              enableDownload={false}
-              enableUploadDrop={false}
-              dense
-              surface="primary"
-            />
+            <div className="max-h-[56vh] overflow-y-auto overscroll-contain">
+              <FileBrowser
+                driveId={browseDriveId}
+                driveLabel={driveLabel}
+                path={path}
+                pathFloor={rooted ? root.path : ""}
+                onPathChange={changeFolder}
+                pickerMode="file"
+                selectedPath={selected}
+                onSelect={(ctx) => chooseCloudFile(ctx.fullPath)}
+                multiSelect={false}
+                pickBlockedReason={pickBlockedReason}
+                enableDownload={false}
+                enableUploadDrop={false}
+                dense
+                surface="primary"
+              />
+            </div>
           ) : null}
 
           <div className="mt-3 flex flex-wrap items-center gap-2">

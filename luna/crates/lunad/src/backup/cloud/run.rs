@@ -923,7 +923,7 @@ pub(crate) fn unlocked_first_upload_in_progress(
         && !db::get_drive(conn, &row.source_drive)
             .ok()
             .flatten()
-            .is_some_and(|drive| drive.locked)
+            .is_some_and(|drive| drive.state == "missing" || drive.mount_point.is_empty())
 }
 
 struct CopyPhase(String);

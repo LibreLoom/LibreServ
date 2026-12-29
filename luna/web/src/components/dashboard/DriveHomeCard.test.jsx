@@ -389,22 +389,23 @@ describe("DriveHomeCard drives that are not ready", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("tells someone a protected unplugged drive needs unlocking after it is plugged in", () => {
+  it("tells someone a protected disconnected drive needs its password after it is connected", () => {
     const fetchMock = stubSummary(FULL_SUMMARY);
     renderCard({
-      drive: { ...notReady("missing"), encrypted: true, locked: true },
+      drive: { ...notReady("missing"), encrypted: true },
       isAdmin: true,
     });
     expect(
       screen.getByText("Unplugged. Plug it back in, then unlock it with its password."),
     ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Drive password")).not.toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("tells someone a protected ejected drive needs unlocking after it is plugged in", () => {
     const fetchMock = stubSummary(FULL_SUMMARY);
     renderCard({
-      drive: { ...notReady("ejected"), encrypted: true, locked: true },
+      drive: { ...notReady("ejected"), encrypted: true },
       isAdmin: true,
     });
     expect(
@@ -515,14 +516,14 @@ describe("DriveHomeCard when the summary fails", () => {
   });
 });
 
-describe("DriveHomeCard when the drive is locked", () => {
-  it("shows the Locked pill and the password prompt, not Can't open or Open", async () => {
+describe("DriveHomeCard for a disconnected drive row", () => {
+  it("renders no Locked pill or password prompt, even if a stray locked field arrives", () => {
     stubSummary("never");
-    renderCard({ drive: { id: "d1", label: "Family photos", state: "as_is", mounted: false, encrypted: true, locked: true } });
-    expect(screen.getByText("Locked")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Unlock this drive" })).toBeInTheDocument();
-    expect(screen.queryByText("Locked. Enter the password to open its files.")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Drive password")).toBeInTheDocument();
+    renderCard({ drive: { id: "d1", label: "Family photos", state: "missing", mounted: false, encrypted: true, locked: true } });
+    expect(screen.getByText("Unplugged")).toBeInTheDocument();
+    expect(screen.queryByText("Locked")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Unlock this drive" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Drive password")).not.toBeInTheDocument();
     expect(screen.queryByText("Can't open")).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Open" })).not.toBeInTheDocument();
   });

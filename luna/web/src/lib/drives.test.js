@@ -4,10 +4,8 @@ import {
   BUSY_DRIVE_MESSAGE,
   isBusyDriveError,
   isEncryptedDrive,
-  isLocked,
   isPresentDrive,
   isUnopenable,
-  isWaitingForPassword,
   isWritableDrive,
   notAddedDrives,
   releaseInspectedDrive,
@@ -31,25 +29,17 @@ describe("drive state predicates", () => {
   });
 });
 
-describe("locked drives", () => {
-  const locked = { state: "as_is", mounted: false, encrypted: true, locked: true };
-
-  it("is locked only when protected and closed", () => {
-    expect(isLocked(locked)).toBe(true);
-    expect(isLocked({ ...locked, locked: false })).toBe(false);
-    expect(isLocked({ locked: true })).toBe(false);
-  });
-
-  it("is not a drive Luna can't open, even though its mount is gone on purpose", () => {
-    expect(isUnopenable(locked)).toBe(false);
+describe("unopenable drives", () => {
+  it("is a plugged-in drive whose mount is gone", () => {
     expect(isUnopenable({ state: "as_is", mounted: false })).toBe(true);
+    expect(isUnopenable({ state: "readonly", mounted: false })).toBe(true);
+    expect(isUnopenable({ state: "as_is", mounted: true })).toBe(false);
+    expect(isUnopenable({ state: "missing", mounted: false })).toBe(false);
   });
 
-  it("asks for a password only while the drive is plugged in and not being erased", () => {
-    expect(isWaitingForPassword(locked)).toBe(true);
-    expect(isWaitingForPassword({ ...locked, state: "missing" })).toBe(false);
-    expect(isWaitingForPassword({ ...locked, state: "ejected" })).toBe(false);
-    expect(isWaitingForPassword({ ...locked, formatting: true })).toBe(false);
+  it("does not depend on a locked flag on registered drives", () => {
+    // A closed encrypted drive has state "missing", so it reads as disconnected.
+    expect(isUnopenable({ state: "missing", mounted: false })).toBe(false);
   });
 });
 
@@ -64,31 +54,35 @@ describe("encrypted drives", () => {
 });
 
 describe("notAddedDrives", () => {
-  it("drops detected devices that already belong to an added drive, encrypted or not", () => {
-    const added = [{ device: "sda" }, { device: "" }];
+  it("drops detected devices that already belong to an added drive and never returns encrypted devices", () => {
+    const added = [{ device: "sda" }, { device: "sdc", state: "missing" }];
     const detected = [
-      { name: "sda", encrypted: true, fs_type: "crypto_LUKS" },
-      { name: "sdb", encrypted: true, fs_type: "crypto_LUKS" },
+      { name: "sda", encrypted: false, fs_type: "exfat" },
+      { name: "sdb", encrypted: true, fs_type: "crypto_LUKS", locked: true },
+      { name: "sdc", encrypted: false, fs_type: "exfat" },
+      { name: "sdd", fs_type: "crypto_luks" },
+      { name: "sde", encrypted: false, fs_type: "vfat" },
     ];
     expect(notAddedDrives(detected, added)).toEqual([
-      { name: "sdb", encrypted: true, fs_type: "crypto_LUKS" },
+      { name: "sdc", encrypted: false, fs_type: "exfat" },
+      { name: "sde", encrypted: false, fs_type: "vfat" },
     ]);
   });
 
-  it("keeps every detected drive when none is added yet", () => {
-    const detected = [{ name: "sdb" }, { name: "sdc" }];
+  it("keeps every non-encrypted detected drive when none is added yet", () => {
+    const detected = [{ name: "sdb" }, { name: "sdc", encrypted: false }];
     expect(notAddedDrives(detected, [])).toEqual(detected);
   });
 
-  it("shows a new drive that reuses an unplugged drive's device name", () => {
+  it("shows a new plain drive that reuses an unplugged drive's device name", () => {
     const added = [{ device: "sdb", state: "missing" }];
-    const detected = [{ name: "sdb", model: "New stick" }];
+    const detected = [{ name: "sdb", model: "New stick", encrypted: false }];
     expect(notAddedDrives(detected, added)).toEqual(detected);
   });
 
-  it("still suppresses an ejected drive that is plugged in", () => {
+  it("still suppresses an ejected plain drive that is plugged in", () => {
     const added = [{ device: "sdb", state: "ejected" }];
-    expect(notAddedDrives([{ name: "sdb" }], added)).toEqual([]);
+    expect(notAddedDrives([{ name: "sdb", encrypted: false }], added)).toEqual([]);
   });
 });
 
@@ -104,7 +98,6 @@ describe("isBusyDriveError", () => {
 
   it("leaves real unplugged and other errors alone", () => {
     expect(isBusyDriveError({ status: 404, code: "unknown_drive", message: "Luna doesn't know this drive." })).toBe(false);
-    expect(isBusyDriveError({ status: 423, code: "drive_locked", message: "This drive is locked. Enter its password to open its files." })).toBe(false);
     expect(isBusyDriveError({ status: 500, message: "Luna couldn't open this folder. Try again." })).toBe(false);
     expect(isBusyDriveError(null)).toBe(false);
   });

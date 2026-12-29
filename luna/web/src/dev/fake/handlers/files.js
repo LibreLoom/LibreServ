@@ -21,8 +21,6 @@ export { addDir, addFile, addMany, demoTree, fsOf, fsOpts, fsRaw, viewerSamples,
 // ── Messages (api/files.rs map_files_err and friends) ───────────────────────
 const UNKNOWN_DRIVE = "Luna can't find this drive. Make sure it is plugged in, or unplug it and plug it in again.";
 export const MISSING_DRIVE_DB = "Luna can't write its database to this drive, but your files are still on it. Free up space or check the drive's write-lock switch, then try again.";
-/** files::DRIVE_LOCKED_MSG, shared by every handler that refuses a locked drive. */
-export const DRIVE_LOCKED = "This drive is locked. Enter its password to open its files.";
 const DRIVE_ERASING = "Luna is erasing this drive right now. Try again when it finishes.";
 const notFound = () => fail(404, "Luna can't find that file or folder.", "not_found");
 const gone = () => fail(404, "This file doesn't exist anymore.", "not_found");
@@ -31,8 +29,6 @@ const readOnlyDrive = () => fail(409, "This drive is read-only right now, so Lun
 
 /** files::drive_root. */
 export function needDrive(world, id) {
-  // A locked drive is there and healthy: 423, so the client asks for the password.
-  if (driveRow(world, id)?.locked) throw fail(423, DRIVE_LOCKED, "drive_locked");
   // Being erased comes before "can't find": the drive is plugged in, and unplugging it now would harm it.
   const device = driveRow(world, id)?.device;
   if (device && activeRun(world, device)) throw fail(409, DRIVE_ERASING, "drive_erasing");

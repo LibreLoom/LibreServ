@@ -39,7 +39,7 @@ export function shouldShowMockUnknownDrive() {
   return false;
 }
 
-/** @returns {{ name: string, model: string, size_bytes: number, removable: boolean, usb: boolean, mount_point: null, fs_type: string }} */
+  /** @returns {{ name: string, model: string, size_bytes: number, removable: boolean, usb: boolean, mount_point: null, fs_type: string, locked: boolean }} */
 export function mockUnknownPssd() {
   return {
     name: MOCK_UNKNOWN_PSSD_NAME,
@@ -49,6 +49,7 @@ export function mockUnknownPssd() {
     usb: true,
     mount_point: null,
     fs_type: "exfat",
+    locked: false,
   };
 }
 

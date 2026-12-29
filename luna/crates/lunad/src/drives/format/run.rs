@@ -57,8 +57,6 @@ pub enum FormatError {
         "Files appeared on this drive since the preview. Look at the drive again before erasing it."
     )]
     NoLongerEmpty,
-    #[error("This drive is already locked. Enter its password to open it first.")]
-    Locked,
     #[error(
         "This is a test drive made from a folder. A folder can't be protected with a password."
     )]
@@ -491,15 +489,13 @@ fn commit(
         )?;
         // Registered with its protection state, so no later reconcile can try
         // to mount a container, and a plain reformat clears an old flag. An
-        // encrypted drive is left unlocked: the run just opened it.
+        // encrypted drive is left open and mounted: the run just opened it.
         db::set_drive_encrypted(&tx, id, req.password.is_some())?;
-        // A finished run leaves the drive open and mounted: clear the native
-        // locked gate too. `record_unlocked` assumes ext4, so only call it for
-        // the encrypted (ext4) case, and clear the in-memory gate for plain ones.
+        // Only the encrypted (ext4) case gets `record_unlocked`, which also
+        // rebuilds backups it may hold; a plain exFAT drive keeps fs_type
+        // "exfat" from `upsert_drive` above.
         if req.password.is_some() {
             crate::drives::crypt::vault::record_unlocked(&tx, id, &target.to_string_lossy())?;
-        } else {
-            crate::drives::crypt::vault::mark_unlocked(id);
         }
         let row =
             db::get_drive(&tx, id)?.context("Luna couldn't read this drive's new settings.")?;
@@ -649,11 +645,6 @@ pub fn quiesce(
             .map_err(|_| other("Luna couldn't read its drive settings."))?;
         let drive =
             db::get_drive(&conn, id)?.ok_or_else(|| other("Luna doesn't know this drive."))?;
-        // Locking is for an open container. A drive whose row already says
-        // locked is not busy: asking to lock it again would be untrue.
-        if purpose == Purpose::Lock && drive.locked {
-            return Err(FormatError::Locked);
-        }
         if !drive.mount_point.is_empty()
             && state
                 .drive_manager
@@ -713,15 +704,11 @@ pub fn quiesce(
     };
     if !state.ram_cache.dirty_rels_for_drive(id).is_empty() && !registered_mount_live(state, &drive)
     {
-        // A locked drive is sitting right there needing its password, so telling
-        // someone to reconnect it would send them to unplug a working drive.
-        return Err(FormatError::Other(if drive.locked {
-            "Luna still has unsaved files for this locked drive. Unlock it and let those saves finish before erasing it.".to_string()
-        } else {
-            match purpose {
-                Purpose::Erase => "Luna still has unsaved files for this drive. Reconnect it and let those saves finish before erasing it.".to_string(),
-                Purpose::Lock => "Luna still has unsaved files for this drive. Reconnect it and let those saves finish before locking it.".to_string(),
-            }
+        // A disconnected drive is sitting right there with unsaved writes in
+        // RAM that never reached it: reconnect it to let them finish.
+        return Err(FormatError::Other(match purpose {
+            Purpose::Erase => "Luna still has unsaved files for this drive. Reconnect it and let those saves finish before erasing it.".to_string(),
+            Purpose::Lock => "Luna still has unsaved files for this drive. Reconnect it and let those saves finish before locking it.".to_string(),
         }));
     }
     if !drive.mount_point.is_empty() {
@@ -1025,7 +1012,7 @@ mod tests {
         // Registered as a plain drive.
         let conn = fx.state.db.lock().unwrap();
         let row = db::get_drive(&conn, &outcome.drive.id).unwrap().unwrap();
-        assert!(!row.encrypted && !row.locked);
+        assert!(!row.encrypted);
     }
 
     #[test]
@@ -1071,7 +1058,10 @@ mod tests {
         {
             let conn = fx.state.db.lock().unwrap();
             let row = db::get_drive(&conn, id).unwrap().unwrap();
-            assert!(row.encrypted && !row.locked);
+            assert!(row.encrypted);
+            assert_eq!(row.state, "as_is");
+            assert_eq!(row.fs_type, "ext4");
+            assert!(!row.mount_point.is_empty());
         }
         // Argon2 memory is an eighth of RAM, clamped.
         let kib = fx.luks.pbkdf.lock().unwrap().unwrap();
@@ -1325,37 +1315,16 @@ mod tests {
         );
     }
 
-    fn locked_drive(fx: &Fixture, id: &str) {
+    fn disconnected_encrypted_drive(fx: &Fixture, id: &str) {
         let conn = fx.state.db.lock().unwrap();
-        db::upsert_drive(&conn, id, "Photos", "as_is", "ext4", "sdz", "").unwrap();
+        db::upsert_drive(&conn, id, "Photos", "missing", "ext4", "sdz", "").unwrap();
         db::set_drive_encrypted(&conn, id, true).unwrap();
-        db::set_drive_locked(&conn, id, true).unwrap();
     }
 
     #[test]
-    fn locking_an_already_locked_drive_is_refused_in_plain_words() {
+    fn erasing_a_disconnected_encrypted_drive_to_remove_protection_leaves_its_state_consistent() {
         let fx = Fixture::new();
-        locked_drive(&fx, "d-locked");
-        let err = match quiesce(
-            &fx.state,
-            "d-locked",
-            &Pacing {
-                busy_retry: Duration::ZERO,
-                mock_step: Duration::ZERO,
-            },
-            Purpose::Lock,
-        ) {
-            Ok(_) => panic!("an already locked drive cannot be locked again"),
-            Err(err) => err,
-        };
-        assert!(matches!(err, FormatError::Locked), "got: {err}");
-        assert!(err.to_string().contains("already locked"));
-    }
-
-    #[test]
-    fn erasing_a_locked_drive_to_remove_protection_leaves_its_state_consistent() {
-        let fx = Fixture::new();
-        locked_drive(&fx, "d-remove");
+        disconnected_encrypted_drive(&fx, "d-remove");
         {
             let conn = fx.state.db.lock().unwrap();
             db::insert_protection(
@@ -1380,7 +1349,7 @@ mod tests {
         assert_eq!(outcome.drive.id, "d-remove");
         let conn = fx.state.db.lock().unwrap();
         let row = db::get_drive(&conn, "d-remove").unwrap().unwrap();
-        assert!(!row.encrypted && !row.locked);
+        assert!(!row.encrypted);
         assert_eq!(row.state, "as_is");
         assert_eq!(row.fs_type, "exfat");
         assert_eq!(
@@ -1396,18 +1365,20 @@ mod tests {
     }
 
     #[test]
-    fn erasing_a_locked_drive_to_set_a_new_password_leaves_it_encrypted_and_unlocked() {
+    fn erasing_a_disconnected_encrypted_drive_to_set_a_new_password_leaves_it_encrypted_and_unlocked()
+     {
         let fx = Fixture::new();
-        locked_drive(&fx, "d-rekey");
+        disconnected_encrypted_drive(&fx, "d-rekey");
         let mut req = request(Some("hunter22hunter1"));
         req.drive_id = Some("d-rekey".into());
         let outcome = fx.run(&req).unwrap();
         assert!(outcome.encrypted);
         let conn = fx.state.db.lock().unwrap();
         let row = db::get_drive(&conn, "d-rekey").unwrap().unwrap();
-        assert!(row.encrypted && !row.locked);
+        assert!(row.encrypted);
         assert_eq!(row.state, "as_is");
         assert_eq!(row.fs_type, "ext4");
+        assert!(!row.mount_point.is_empty());
         assert!(fx.luks.is_open("d-rekey"));
     }
 

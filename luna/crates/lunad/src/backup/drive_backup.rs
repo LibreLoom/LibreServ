@@ -87,11 +87,6 @@ pub fn create(
     if norm.is_empty() && user.role != "admin" {
         return Err(refuse("Only an Admin can back up a whole drive.".into()));
     }
-    for drive in [source_drive, target_drive] {
-        if drive_is_locked_now(conn, drive) && crate::auth::has_drive_access(user, conn, drive) {
-            return Err(refuse(not_ready(conn, drive)));
-        }
-    }
     if !crate::auth::has_cap(user, conn, source_drive, &norm, CAP_VIEW) {
         return Err(refuse(
             "You need Read access to this folder to back it up.".into(),
@@ -385,7 +380,7 @@ fn run_inner(
         return fail(db, id, &message, true, now);
     }
 
-    // Step 2: the backup drive must be connected (and unlocked).
+    // Step 2: the backup drive must be connected.
     let Some(target) = with_conn(db, |c| connected(c, &row.target_drive)) else {
         let waiting = with_conn(db, |c| waiting_for(c, &row.target_drive));
         return fail(db, id, &waiting, false, now);
@@ -1082,32 +1077,12 @@ fn refuse_plaintext_backup(
     ))
 }
 
-/// Is this drive locked? A locked drive isn't missing: it needs its password,
-/// and backups of it wait for that.
-fn drive_is_locked(conn: &Connection, drive_id: &str) -> bool {
-    db::get_drive(conn, drive_id)
-        .ok()
-        .flatten()
-        .is_some_and(|d| d.locked)
-}
-
-/// Is the drive locked right now, including the moment it is being locked?
-/// `files::drive_root` answers "locked" before the database row is updated, so
-/// backups must not call that window "not connected".
-fn drive_is_locked_now(conn: &Connection, drive_id: &str) -> bool {
-    drive_is_locked(conn, drive_id) || crate::drives::crypt::vault::drive_is_locking(drive_id)
-}
-
-/// Why a backup is waiting on this drive, in plain words. An erasing or locking
-/// drive is not "disconnected": saying so would tell someone to unplug it.
+/// Why a backup is waiting on this drive, in plain words. An erasing drive is
+/// not "disconnected": saying so would tell someone to unplug it.
 pub(crate) fn waiting_for(conn: &Connection, drive_id: &str) -> String {
     let name = drive_label(conn, drive_id);
     if crate::drives::format::drive_is_formatting(drive_id) {
         format!("Waiting: Luna is erasing {name}.")
-    } else if crate::drives::crypt::vault::drive_is_locking(drive_id) {
-        format!("Waiting: {name} is being locked. Try again when it finishes.")
-    } else if drive_is_locked(conn, drive_id) {
-        format!("Waiting: {name} is locked. Unlock it to continue the backups.")
     } else {
         format!("Waiting: {name} isn't connected.")
     }
@@ -1118,10 +1093,6 @@ fn not_ready(conn: &Connection, drive_id: &str) -> String {
     let name = drive_label(conn, drive_id);
     if crate::drives::format::drive_is_formatting(drive_id) {
         format!("Luna is erasing {name} right now. Try again when it finishes.")
-    } else if crate::drives::crypt::vault::drive_is_locking(drive_id) {
-        format!("Luna is locking {name} right now. Try again when it finishes.")
-    } else if drive_is_locked(conn, drive_id) {
-        format!("Unlock {name} first, then try again.")
     } else {
         format!("Connect {name} first, then try again.")
     }
@@ -1472,73 +1443,55 @@ mod tests {
     }
 
     #[test]
-    fn a_locked_drive_pauses_its_backups_in_words_that_say_so() {
-        // Both encrypted, so the pairing is fine; then the source is locked.
+    fn a_disconnected_encrypted_source_pauses_its_backups_to_wait_for_connection() {
+        // Both encrypted, so the pairing is fine; then the source is disconnected.
         let s = setup();
         set_encrypted(&s, &s.src, true);
         set_encrypted(&s, &s.tgt, true);
         let id = make_backup(&s);
         {
             let conn = s.db.lock().unwrap();
-            db::set_drive_locked(&conn, &s.src, true).unwrap();
+            db::set_drive_disconnected(&conn, &s.src).unwrap();
         }
         let outcome = run(&s.db, &id, NOW).unwrap();
         let problem = outcome
             .problem
-            .expect("a locked source cannot be backed up");
-        assert!(problem.contains("Photos is locked"), "got: {problem}");
-        assert!(!problem.contains("isn't connected"), "got: {problem}");
-        // Not hard: unlocking is all it takes.
+            .expect("a disconnected source cannot be backed up");
+        assert_eq!(problem, "Waiting: Photos isn't connected.");
+        // Not hard: plugging the drive back in is all it takes.
         assert!(!row(&s, &id).hard);
-        // A new backup says to unlock, not to connect.
         let conn = s.db.lock().unwrap();
         let refused = create(&conn, &s.admin, &s.src, "Docs", &s.tgt).unwrap_err();
-        assert!(
-            refused.0.contains("Unlock Photos first"),
-            "got: {}",
-            refused.0
-        );
+        assert_eq!(refused.0, "Connect Photos first, then try again.");
     }
 
     #[test]
-    fn a_locked_target_pauses_its_backups_and_is_not_called_missing() {
+    fn a_disconnected_encrypted_target_pauses_its_backups_to_wait_for_connection() {
         let s = setup();
         set_encrypted(&s, &s.src, true);
         set_encrypted(&s, &s.tgt, true);
         let id = make_backup(&s);
         {
             let conn = s.db.lock().unwrap();
-            db::set_drive_locked(&conn, &s.tgt, true).unwrap();
+            db::set_drive_disconnected(&conn, &s.tgt).unwrap();
         }
         let outcome = run(&s.db, &id, NOW).unwrap();
         let problem = outcome
             .problem
-            .expect("a locked target cannot be backed up");
-        assert!(problem.contains("Backup is locked"), "got: {problem}");
-        assert!(!problem.contains("isn't connected"), "got: {problem}");
+            .expect("a disconnected target cannot be backed up");
+        assert_eq!(problem, "Waiting: Backup isn't connected.");
         assert!(!row(&s, &id).hard);
         let conn = s.db.lock().unwrap();
         let refused = create(&conn, &s.admin, &s.src, "Docs", &s.tgt).unwrap_err();
-        assert!(
-            refused.0.contains("Unlock Backup first"),
-            "got: {}",
-            refused.0
-        );
+        assert_eq!(refused.0, "Connect Backup first, then try again.");
     }
 
     #[test]
-    fn a_drive_being_locked_or_erased_is_not_called_disconnected() {
+    fn a_drive_being_erased_is_not_called_disconnected() {
         let dir = tempfile::tempdir().unwrap();
         let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
-        let id = "lock-state-test".to_string();
+        let id = "erase-state-test".to_string();
         db::upsert_drive(&conn, &id, "Archive", "as_is", "ext4", "sdx", "").unwrap();
-
-        let _locking = crate::drives::crypt::vault::LockingDriveGuard::new(&id);
-        let waiting = waiting_for(&conn, &id);
-        assert!(waiting.contains("being locked"), "got: {waiting}");
-        assert!(!waiting.contains("isn't connected"), "got: {waiting}");
-        assert!(not_ready(&conn, &id).contains("locking Archive"));
-        drop(_locking);
 
         let _erasing = crate::drives::format::FormattingDriveGuard::new(&id);
         let waiting = waiting_for(&conn, &id);

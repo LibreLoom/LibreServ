@@ -209,8 +209,9 @@ impl AppState {
     ) -> Self {
         crate::sandbox::disable_daemon_core_dumps().expect("disable daemon core dumps");
         private::install();
-        // After a boot every encrypted drive is locked; after a daemon-only
-        // restart one stays open only if mapper, mount and marker agree.
+        // After a boot every encrypted drive is disconnected; after a
+        // daemon-only restart one stays open only if mapper, mount and marker
+        // agree.
         if let Err(e) = crate::drives::crypt::vault::startup(&conn, &drive_manager) {
             tracing::warn!(error = %e, "could not settle encrypted drives at startup");
         }

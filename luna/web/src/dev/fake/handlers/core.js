@@ -9,7 +9,7 @@ import { nextId, smartHealth, summary, user as makeUser } from "../world.js";
 import { interruptJobs } from "../jobs.js";
 import { fsOf, nowS } from "../fsmodel.js";
 import { formatFields } from "./format.js";
-import { protectBlocker } from "./crypt.js";
+import { closeDrive, detectedLocked, ENCRYPTED_MESSAGE, protectBlocker } from "./crypt.js";
 
 const unmounted = (id) => ({ id, mounted: false, total_bytes: null, free_bytes: null, used_bytes: null, folders: null, files: null, shortcuts: [] });
 const healthy = () => smartHealth();
@@ -503,14 +503,15 @@ get("/api/v1/drives", ({ world, user }) => world.drives
   .filter((d) => isAdmin(user) || hasDriveAccess(world, user, d.id))
   .map((d) => {
     const admin = isAdmin(user);
+    const mounted = (d.state === "as_is" || d.state === "readonly") && d.mounted !== false && world.summaries[d.id]?.mounted !== false;
     return {
       id: d.id, label: d.label, state: d.state, fs_type: d.fs_type,
       // Device node and OS mount path are server plumbing.
-      device: admin ? d.device : "", mount_point: admin ? (d.mount_point ?? `/mnt/${d.id}`) : "",
-      mounted: !d.locked && d.mounted !== false && world.summaries[d.id]?.mounted !== false,
+      device: admin ? d.device : "", mount_point: admin ? (mounted ? (d.mount_point || `/mnt/${d.id}`) : "") : "",
+      mounted,
       writable: admin || hasWriteOnDrive(world, user, d.id),
       caps: capsToStr(capsOnPath(world, user, d.id, "")),
-      encrypted: Boolean(d.encrypted), locked: Boolean(d.encrypted && d.locked),
+      encrypted: Boolean(d.encrypted),
       // Only while an erase is running, like lunad: a missing key means false.
       ...formatFields(world, user, d.device),
     };
@@ -522,6 +523,7 @@ get("/api/v1/drives/detected", ({ world, user }) => {
     name: d.name, model: d.model ?? "", size_bytes: d.size_bytes ?? 0, removable: d.removable ?? true, usb: d.usb ?? true,
     mount_point: d.mount_point ?? null, fs_type: d.fs_type ?? null,
     encrypted: detectedEncrypted(d),
+    locked: detectedLocked(d),
     read_only: Boolean(d.read_only),
     ...formatFields(world, user, d.name),
   }));
@@ -581,7 +583,7 @@ post("/api/v1/drives/:name/adopt", ({ world, user, params, body }) => {
   const label = String(body.label ?? "").trim();
   if (!label || label.length > 80) return fail(400, "Give this drive a name between 1 and 80 characters.");
   const found = findDetected(world, params.name);
-  if (detectedEncrypted(found)) return fail(400, "Luna couldn't add this drive. This drive is encrypted. Enter its password to add it.");
+  if (detectedEncrypted(found)) return fail(400, ENCRYPTED_MESSAGE);
   if (found.needs_setup) return fail(400, "Luna couldn't add this drive. Erase it first, which removes everything on it.");
   world.detected = world.detected.filter((d) => d.name !== params.name);
   const id = nextId("d");
@@ -598,11 +600,14 @@ post("/api/v1/drives/:id/eject", ({ world, user, params }) => {
   driveGate(user);
   const d = world.drives.find((x) => x.id === params.id);
   if (!d) return fail(404, "Luna doesn't know this drive.");
-  d.state = "ejected";
-  // Ejecting an encrypted drive closes its container too (set_drive_locked).
-  if (d.encrypted) { d.locked = true; d.mount_point = ""; }
-  d.mounted = false;
-  world.summaries[params.id] = unmounted(params.id);
+  // Ejecting an encrypted drive closes its container too: the row becomes
+  // disconnected and its physical stick returns as a locked LUKS device.
+  if (d.encrypted) closeDrive(world, d);
+  else {
+    d.state = "ejected";
+    d.mounted = false;
+    world.summaries[params.id] = unmounted(params.id);
+  }
   return { ok: true };
 });
 post("/api/v1/drives/:id/remove", ({ world, user, params }) => {
@@ -616,7 +621,7 @@ post("/api/v1/drives/:id/rescan", ({ world, user, params }) => {
   driveGate(user);
   const d = world.drives.find((x) => x.id === params.id);
   if (!d) return fail(404, "Luna doesn't know this drive.");
-  if (d.state !== "as_is" || d.locked) return fail(409, "This drive isn't ready to scan. Connect and unlock it first.");
+  if (d.state !== "as_is" || d.mounted === false) return fail(409, "This drive isn't ready to scan. Connect and unlock it first.");
   const g = world.photoScan || (world.photoScan = { busy: false, found_count: 0, drive_label: "", last_error: "" });
   if (g.busy) return fail(409, "Luna is already looking through your photos.");
   g.busy = true;
@@ -638,7 +643,7 @@ get("/api/v1/drives/:id/summary", ({ world, user, params }) => {
   const s = world.summaries[id] || unmounted(id);
   const canList = hasCap(world, user, id, "", CAP_VIEW);
   const d = world.drives.find((x) => x.id === id);
-  if (s.mounted === false || d?.mounted === false || d?.locked) return { ...unmounted(id), id, shortcuts: canList ? [] : s.shortcuts ?? [] };
+  if (s.mounted === false || d?.mounted === false || d?.state === "missing" || d?.state === "ejected") return { ...unmounted(id), id, shortcuts: canList ? [] : s.shortcuts ?? [] };
   const seesSpace = isAdmin(user) || canList || grantRows(world, user).some((r) => r.drive_id === id && r.caps & CAP_VIEW) || ownedPrivatePaths(world, user, id).length > 0;
   return {
     ...s,

@@ -250,7 +250,7 @@ impl StatusPage {
                             } else if no_drives {
                                 empty.set_title("No drives");
                                 empty.set_description(Some(
-                                    "No drives on Luna that you can use. Make sure a drive is plugged in to Luna, or ask an Admin for access.",
+                                    "No drives on Luna that you can use. Make sure a drive is connected to Luna, or ask an Admin for access.",
                                 ));
                                 empty.set_icon_name(Some("dialog-warning-symbolic"));
                             } else {

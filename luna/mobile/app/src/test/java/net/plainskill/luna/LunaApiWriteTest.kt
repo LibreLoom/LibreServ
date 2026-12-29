@@ -251,32 +251,29 @@ class LunaApiWriteTest {
     @Test
     fun theChosenDriveMustBeUsableAndSaysWhy() {
         replies["GET /api/v1/drives"] =
-            200 to "[{\"id\":\"d1\",\"label\":\"Vault\",\"locked\":true,\"mounted\":false}]"
+            200 to "[{\"id\":\"d1\",\"label\":\"Vault\",\"state\":\"missing\",\"mounted\":false}]"
         val e = apiError { LunaApi.resolveDriveId(base, "tok", "d1") }
-        assertEquals(423, e.code)
-        assertEquals("drive_locked", e.reason)
-        assertTrue(e.driveLocked)
-        assertTrue(e.message!!.contains("Vault is locked"))
-        assertTrue("an Admin is not told to ask an Admin", !e.message!!.contains("Ask an Admin"))
+        assertEquals(409, e.code)
+        assertEquals("drive_unavailable", e.reason)
+        assertTrue(e.message!!.contains("Vault is not connected"))
+        assertTrue(e.message!!.contains("Ask an Admin"))
     }
 
     @Test
-    fun aMidSession423IsTheLockedStateEverywhereNotATestFailure() {
-        val locked = 423 to "{\"error\":\"${LunaApi.DRIVE_LOCKED_MSG}\",\"code\":\"drive_locked\"}"
-        replies["POST /api/v1/uploads"] = locked
-        replies["GET /api/v1/drives/d1/files?path="] = locked
-        replies["POST /api/v1/drives/d1/files/mkdir"] = locked
+    fun aDisconnectedDriveMidSessionReturnsLunasOwnReasonEverywhere() {
+        val missingDrive = 404 to "{\"error\":\"Luna can't find this drive. Make sure it is connected to Luna.\",\"code\":\"unknown_drive\"}"
+        replies["POST /api/v1/uploads"] = missingDrive
+        replies["GET /api/v1/drives/d1/files?path="] = missingDrive
+        replies["POST /api/v1/drives/d1/files/mkdir"] = missingDrive
         for (e in listOf(
             apiError { LunaApi.probeWrite(base, "tok", "d1", "") },
             apiError { LunaApi.createUpload(base, "tok", "d1", "", "a.jpg", 1) },
             apiError { LunaApi.listFiles(base, "tok", "d1", "") },
             apiError { LunaApi.mkdir(base, "tok", "d1", "New") },
         )) {
-            assertEquals(423, e.code)
-            assertEquals("drive_locked", e.reason)
-            assertTrue(e.driveLocked)
-            assertEquals(LunaApi.DRIVE_LOCKED_MSG, e.message)
-            assertTrue(!e.message!!.contains("couldn't test"))
+            assertEquals(404, e.code)
+            assertEquals("unknown_drive", e.reason)
+            assertEquals("Luna can't find this drive. Make sure it is connected to Luna.", e.message)
         }
     }
 
@@ -286,17 +283,18 @@ class LunaApiWriteTest {
             200 to "[{\"id\":\"d1\",\"label\":\"Spare\",\"mounted\":false}]"
         val e = apiError { LunaApi.resolveDriveId(base, "tok", null) }
         assertEquals(409, e.code)
-        assertTrue(e.message!!.contains("not plugged in"))
+        assertEquals("drive_unavailable", e.reason)
+        assertTrue(e.message!!.contains("Spare is not connected"))
     }
 
     @Test
-    fun theSetupCheckNamesALockedDriveWithoutTryingToWrite() {
+    fun theSetupCheckNamesADisconnectedDriveWithoutTryingToWrite() {
         replies["GET /api/v1/health"] = 200 to "{\"status\":\"ok\",\"api\":{\"version\":1,\"oldest_supported\":1}}"
         replies["GET /api/v1/auth/me"] = 200 to "{\"id\":\"u1\",\"username\":\"max\"}"
-        replies["GET /api/v1/drives"] = 200 to "[{\"id\":\"d1\",\"label\":\"Vault\",\"locked\":true,\"mounted\":false}]"
+        replies["GET /api/v1/drives"] = 200 to "[{\"id\":\"d1\",\"label\":\"Vault\",\"state\":\"missing\",\"mounted\":false}]"
         val result = BackupConfig.testBlocking(base, "tok", "d1", "Photos")
         assertFalse(result.ok)
-        assertTrue(result.message, result.message.contains("Vault is locked"))
+        assertTrue(result.message, result.message.contains("Vault is not connected"))
         assertTrue(seen.none { it.path.endsWith("/mkdir") || it.path == "/api/v1/uploads" })
     }
 

@@ -45,18 +45,18 @@ class LunaApiParseTest {
     @Test
     fun parseDrivesNamesWhyADriveCannotHoldFiles() {
         val drives = LunaApi.parseDrives(
-            """[{"id":"a","label":"Photos","mounted":true,"locked":false,"formatting":false,"writable":true},
-               {"id":"b","label":"Vault","mounted":true,"locked":true,"writable":true},
-               {"id":"c","label":"Spare","mounted":false,"locked":false,"writable":true},
-               {"id":"d","label":"Shared","mounted":true,"locked":false,"writable":false},
-               {"id":"e","label":"Wiping","mounted":true,"locked":false,"formatting":true,"writable":true},
+            """[{"id":"a","label":"Photos","state":"as_is","mounted":true,"formatting":false,"writable":true},
+               {"id":"b","label":"Vault","state":"missing","mounted":false,"encrypted":true,"writable":true},
+               {"id":"c","label":"Spare","state":"missing","mounted":false,"writable":true},
+               {"id":"d","label":"Shared","mounted":true,"writable":false},
+               {"id":"e","label":"Wiping","mounted":true,"formatting":true,"writable":true},
                {"id":"f","label":"Old Luna"}]"""
         )
-        assertEquals(listOf(null, "locked", "not plugged in", "read only for you", "being erased", null), drives.map { it.unavailable })
+        assertEquals(listOf(null, "not connected", "not connected", "read only for you", "being erased", null), drives.map { it.unavailable })
         assertEquals(
             listOf(
                 LunaApi.DriveState.READY,
-                LunaApi.DriveState.LOCKED,
+                LunaApi.DriveState.DISCONNECTED,
                 LunaApi.DriveState.DISCONNECTED,
                 LunaApi.DriveState.READ_ONLY,
                 LunaApi.DriveState.ERASING,
@@ -64,14 +64,14 @@ class LunaApiParseTest {
             ),
             drives.map { it.state },
         )
-        assertEquals("Vault (locked)", drives[1].displayName)
+        assertEquals("Vault (not connected)", drives[1].displayName)
         assertEquals("Photos", drives[0].displayName)
     }
 
     @Test
-    fun theFirstUsableDriveIsNotLockedOrUnplugged() {
+    fun theFirstUsableDriveIsNotDisconnected() {
         val drives = LunaApi.parseDrives(
-            """[{"id":"a","label":"Vault","locked":true},{"id":"b","label":"Photos","mounted":true}]"""
+            """[{"id":"a","label":"Vault","state":"missing","mounted":false},{"id":"b","label":"Photos","mounted":true}]"""
         )
         assertEquals("b", drives.first { it.unavailable == null }.id)
     }
@@ -79,15 +79,15 @@ class LunaApiParseTest {
     @Test
     fun anUnavailableDriveSaysWhatActuallyFixesIt() {
         val drives = LunaApi.parseDrives(
-            """[{"id":"a","label":"Vault","locked":true},
+            """[{"id":"a","label":"Vault","state":"missing","mounted":false},
                {"id":"b","label":"Spare","mounted":false},
                {"id":"c","label":"Wiping","formatting":true,"mounted":true},
                {"id":"d","label":"Shared","writable":false},
                {"id":"e","label":"Photos","mounted":true,"writable":true}]"""
         )
         assertEquals(listOf(
-            "The drive Vault is locked. Enter its password in Luna's Files page, then tap Back up now.",
-            "Spare is not plugged in. Plug it in, then tap Back up now.",
+            "Vault is not connected. Ask an Admin to connect or unlock it on Luna's Files page, then tap Back up now.",
+            "Spare is not connected. Ask an Admin to connect or unlock it on Luna's Files page, then tap Back up now.",
             "Luna is erasing the drive Wiping. Wait for it to finish, then tap Back up now.",
             "You can't save to Shared. Ask an Admin for Write on it.",
         ), drives.dropLast(1).map { it.unavailableHelp })
