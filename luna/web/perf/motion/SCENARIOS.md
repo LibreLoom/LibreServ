@@ -314,7 +314,9 @@ Generated from `src/dev/scenarios/*.scenarios.js`. Start a case with the
 | Settings: Security | `settings/security-account` | `/settings#security` | Change name and password |
 | Settings: Security | `settings/security-member` | `/settings#security` | Member in Security |
 | Settings: Security | `settings/security-sessions` | `/settings#security` | Sign out of every browser |
+| Settings: Users | `settings/invite-invalid` | `/invite/used-or-expired` | Invitation link is no longer valid |
 | Settings: Users | `settings/users-delete-fails` | `/settings#users` | Removing a person fails |
+| Settings: Users | `settings/users-invites` | `/settings#users` | Invitation links |
 | Settings: Users | `settings/users-last-admin` | `/settings#users` | Your own row is not editable |
 | Settings: Users | `settings/users-load-fails` | `/settings#users` | User list can't load |
 | Settings: Users | `settings/users-many` | `/settings#users` | Several people, add and remove |
