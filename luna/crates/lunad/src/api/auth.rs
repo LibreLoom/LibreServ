@@ -470,7 +470,7 @@ async fn revoke_devices(
     })?;
     Ok(Json(json!({
         "ok": true,
-        "message": "Every browser, app, and device is now signed out.",
+        "message": "Every app and device is now signed out.",
     })))
 }
 

@@ -92,7 +92,7 @@ impl LoginView {
         title.set_halign(gtk::Align::Start);
 
         let subtitle = gtk::Label::new(Some(
-            "Open Luna in a browser, go to Settings -> Devices, and choose Log into Luna Desktop. This screen connects by itself.",
+            "Open Luna in a browser, go to Settings -> Devices, choose Add a device, then choose Log into Luna Desktop. This screen connects by itself.",
         ));
         subtitle.set_wrap(true);
         subtitle.set_halign(gtk::Align::Start);
@@ -190,6 +190,7 @@ impl LoginView {
             let toast = toast.clone();
             let on_signed_in = on_signed_in.clone();
             let url_row = url_row.clone();
+            let code_row = code_row.clone();
             let error_label = error_label.clone();
             let connecting_box = connecting_box.clone();
             let connect_btn = connect_btn.clone();
@@ -212,9 +213,8 @@ impl LoginView {
                 // canonical form even when connecting fails.
                 let base_url = match normalize_luna_base_url(&typed) {
                     Ok(url) => {
-                        if url != typed.trim() {
-                            url_row.set_text(&url);
-                        }
+                        url_row.set_text(&url);
+                        code_row.set_text(&code);
                         url
                     }
                     Err(e) => {
@@ -297,7 +297,7 @@ impl LoginView {
                     {
                         toast_error(
                             &toast,
-                            "Couldn't open your browser. Open Luna yourself and choose Log into Luna Desktop.",
+                            "Couldn't open your browser. Open Luna yourself, go to Settings -> Devices, choose Add a device, then choose Log into Luna Desktop.",
                         );
                     }
                 }
@@ -344,6 +344,8 @@ impl LoginView {
                 run_connect(pair.url, pair.token);
             }
             None => {
+                self.reconnect_btn.set_visible(false);
+                *self.reconnect_base.borrow_mut() = None;
                 let msg = "That didn't include a Luna address and code. Try again in Luna.";
                 self.error_label.set_text(msg);
                 self.error_label.set_visible(true);

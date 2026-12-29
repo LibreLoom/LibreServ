@@ -62,8 +62,8 @@ function formatLastUsed(device, use12Hour, nowMs) {
   const when = day === "Today" || day === "Yesterday"
     ? `${day.toLowerCase()} at ${time}`
     : `on ${day} at ${time}`;
-  const where = device.last_location ? ` from ${device.last_location}` : "";
-  return `Last used ${when}${where}`;
+  const where = device.last_location || "an unknown location";
+  return `Last used ${when} from ${where}`;
 }
 
 /** @param {{ category: string, location?: string, used_at: number }} entry @param {boolean} use12Hour @param {number} nowMs */
@@ -282,6 +282,11 @@ export default function DevicesCategory() {
   const [disconnectError, setDisconnectError] = useState(/** @type {string | null} */ (null));
   const [nowMs, setNowMs] = useState(() => Date.now());
 
+  useEffect(() => {
+    const interval = setInterval(() => setNowMs(Date.now()), 60000);
+    return () => clearInterval(interval);
+  }, []);
+
   const { pending: openAddDevice, consume: consumeOpenAddDevice } = useNavigationIntent("openAddDevice");
   useEffect(() => {
     if (!openAddDevice) return;
@@ -408,7 +413,7 @@ export default function DevicesCategory() {
         </p>
 
         <div className="mt-4 flex flex-wrap gap-2">
-          <Button variant="primary" onClick={() => openAdd(null)}>
+          <Button variant="primary" disabled={!devicesLoaded} onClick={() => openAdd(null)}>
             <Plus size={ICON_SIZE.sm} aria-hidden="true" />
             Add a device
           </Button>

@@ -18,8 +18,12 @@ internal fun isCurrentSessionRejection(error: Exception, currentNonce: String?):
  */
 internal fun Activity.returnToSignInOnAuthError(error: Exception): Boolean {
     if (error !is LunaApi.ApiException || !error.unauthorized) return false
-    if (!isCurrentSessionRejection(error, BackupPrefs.sessionNonce(applicationContext))) return true
-    BackupPrefs.signOutForReconnect(applicationContext, error.sessionNonce)
+    if (error.stale) return true
+    val context = applicationContext
+    val current = isCurrentSessionRejection(error, BackupPrefs.sessionNonce(context)) ||
+        (!BackupPrefs.signedIn(context) && BackupPrefs.needsReconnect(context))
+    if (!current) return true
+    BackupPrefs.signOutForReconnect(context, error.sessionNonce)
     startActivity(Intent(this, LoginActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
     finish()
     return true

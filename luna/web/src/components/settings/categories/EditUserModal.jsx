@@ -220,7 +220,7 @@ function EditUserBody({ target, onClose }) {
           {password ? <PasswordStrengthChecklist password={password} surface="primary" /> : null}
           {password ? (
             <p className="text-sm">
-              Saving signs {displayLabel} out in every browser and app. Tell them the new password.
+              Saving signs {displayLabel} out in every browser, app, and device. Tell them the new password.
             </p>
           ) : null}
         </section>

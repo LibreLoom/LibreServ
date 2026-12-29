@@ -444,35 +444,40 @@ object BackupPrefs {
         LunaApi.clearRotations()
     }
 
-    private fun clearSessionLocked(context: Context, needsReconnect: Boolean = false) {
+    private fun clearSessionLocked(context: Context, needsReconnect: Boolean = false): Boolean {
         BackupProgress.clear()
         // Only the signed-in person's values: the migration marker and the
         // uploaded-item log belong to this install, not the session.
         val p = prefs(context)
-        if (p != null) {
+        val saved = if (p != null) {
             val keepMarker = p.getBoolean("prefs_v2", false)
             val editor = p.edit().clear()
             if (keepMarker) editor.putBoolean("prefs_v2", true)
             if (needsReconnect) editor.putBoolean("needs_reconnect", true)
             editor.commit()
+        } else {
+            false
         }
         uploadedLog(context).clear()
+        return saved
     }
 
     /**
      * Forget the rejected credential but remember the app must ask to sign in
      * again. Only the session identified by [expectedNonce] is cleared.
      */
-    fun signOutForReconnect(context: Context, expectedNonce: String? = sessionNonce(context)) {
+    fun signOutForReconnect(context: Context, expectedNonce: String? = sessionNonce(context)): Boolean {
         val cleared = synchronized(sessionLock) {
-            if (sessionNonce(context) != expectedNonce) {
+            if (token(context).isNullOrBlank()) {
+                false
+            } else if (sessionNonce(context) != expectedNonce) {
                 false
             } else {
                 clearSessionLocked(context, needsReconnect = true)
-                true
             }
         }
         if (cleared) LunaApi.clearRotations()
+        return cleared
     }
 
     /**

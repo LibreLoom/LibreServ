@@ -171,6 +171,7 @@ class ContactsBackupWorker(context: Context, params: WorkerParameters) : Corouti
             return Result.failure()
         } catch (_: LunaApi.StaleSessionException) {
             // The session ended or was replaced; stop without touching the new one.
+            BackupProgress.idle(BackupFeature.CONTACTS)
             clearForeground()
             return Result.failure()
         } catch (e: LunaApi.ApiException) {

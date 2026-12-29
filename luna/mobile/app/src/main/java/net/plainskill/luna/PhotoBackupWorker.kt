@@ -179,6 +179,7 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
             Result.failure()
         } catch (_: LunaApi.StaleSessionException) {
             // The session ended or was replaced; stop without touching the new one.
+            BackupProgress.idle()
             notifier.clearProgress()
             Result.failure()
         } catch (e: LunaApi.ApiException) {

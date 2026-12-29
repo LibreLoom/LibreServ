@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -22,8 +22,8 @@ function json(body, status = 200) {
   });
 }
 
-/** @param {{ devices?: any[], usage?: Record<string, any[]>, onCreate?: (body: any) => Response, onSignOut?: () => Response }} [options] */
-function stubFetch({ devices = [], usage = {}, onCreate, onSignOut } = {}) {
+/** @param {{ devices?: any[], devicesError?: boolean, usage?: Record<string, any[]>, onCreate?: (body: any) => Response, onSignOut?: () => Response }} [options] */
+function stubFetch({ devices = [], devicesError = false, usage = {}, onCreate, onSignOut } = {}) {
   const fetchMock = vi.fn(async (url, init = {}) => {
     const path = String(url);
     const method = init.method || "GET";
@@ -34,7 +34,10 @@ function stubFetch({ devices = [], usage = {}, onCreate, onSignOut } = {}) {
         lan_blocked: false,
       });
     }
-    if (path === "/api/v1/device-tokens" && method === "GET") return json(devices);
+    if (path === "/api/v1/device-tokens" && method === "GET") {
+      if (devicesError) return json({ error: "Couldn't load your devices." }, 500);
+      return json(devices);
+    }
     if (path === "/api/v1/device-tokens" && method === "POST") {
       const body = JSON.parse(init.body || "{}");
       if (onCreate) return onCreate(body);
@@ -185,7 +188,7 @@ describe("DevicesCategory", () => {
     expect(screen.queryByLabelText("QR code for Luna address and code")).toBeNull();
   });
 
-  it("shows a broken device's sign-in message and opens Reconnect", async () => {
+  it("shows a broken device's sign-in message and opens Reconnect without the Advanced path", async () => {
     stubFetch({
       devices: [{
         id: "t3",
@@ -202,8 +205,64 @@ describe("DevicesCategory", () => {
     expect(await screen.findByText("This app needs to sign in again.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Reconnect" }));
     const dialog = await screen.findByRole("dialog", { name: "Add a device" });
-    await user.click(within(dialog).getByRole("button", { name: "Advanced" }));
-    expect(within(dialog).getByLabelText("Name")).toHaveValue("Old phone");
+    expect(within(dialog).getByRole("button", { name: /Show a code to scan with the Luna app\./ })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: /Log into Luna Desktop/ })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Advanced" })).toBeNull();
+    expect(within(dialog).queryByText("Other app or script")).toBeNull();
+  });
+
+  it("disables Add a device while the device list fails to load", async () => {
+    stubFetch({ devicesError: true });
+    renderDevices();
+
+    const add = screen.getByRole("button", { name: "Add a device" });
+    expect(add).toBeDisabled();
+    expect(await screen.findByText("Couldn't load your devices.")).toBeInTheDocument();
+    expect(add).toBeDisabled();
+  });
+
+  it("uses an unknown location when last_used_at is set without a location", async () => {
+    stubFetch({
+      devices: [{
+        id: "t1",
+        name: "Kitchen Mac",
+        last_used_at: todayAt(14, 20),
+        last_location: "",
+        connecting: false,
+        needs_reconnect: false,
+      }],
+    });
+    renderDevices();
+
+    expect(await screen.findByText("Last used today at 14:20 from an unknown location")).toBeInTheDocument();
+  });
+
+  it("updates day labels after midnight while the page stays open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(new Date(2026, 0, 1, 23, 55, 0));
+      const usedAt = Math.floor(new Date(2026, 0, 1, 23, 50, 0).getTime() / 1000);
+      stubFetch({
+        devices: [{
+          id: "t1",
+          name: "Kitchen Mac",
+          last_used_at: usedAt,
+          last_location: "Mumbai, India",
+          connecting: false,
+          needs_reconnect: false,
+        }],
+      });
+      renderDevices();
+
+      expect(await screen.findByText("Last used today at 23:50 from Mumbai, India")).toBeInTheDocument();
+      vi.setSystemTime(new Date(2026, 0, 2, 0, 1, 0));
+      act(() => {
+        vi.advanceTimersByTime(60000);
+      });
+      expect(await screen.findByText("Last used yesterday at 23:50 from Mumbai, India")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows at most five coarse activity entries, dropping unknown categories before the cap", async () => {

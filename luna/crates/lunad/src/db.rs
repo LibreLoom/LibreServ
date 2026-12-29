@@ -906,6 +906,14 @@ pub fn count_users(conn: &Connection) -> anyhow::Result<i64> {
 pub fn delete_user(conn: &Connection, id: &str) -> anyhow::Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute("DELETE FROM access_members WHERE user_id = ?1", params![id])?;
+    // A deleted person's bearer codes and their activity diagnostics must not
+    // linger until the 90-day idle sweep.
+    tx.execute(
+        "DELETE FROM device_token_usage WHERE token_id IN
+         (SELECT id FROM device_tokens WHERE user_id = ?1)",
+        params![id],
+    )?;
+    tx.execute("DELETE FROM device_tokens WHERE user_id = ?1", params![id])?;
     tx.execute(
         "DELETE FROM notice_dismissals WHERE user_id = ?1",
         params![id],

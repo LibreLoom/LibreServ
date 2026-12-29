@@ -111,9 +111,9 @@ fn rotation_grace() -> &'static Mutex<RotationGrace> {
 
 fn remember_rotated_predecessor(old_hash: &str, new_token: &str) {
     if let Ok(mut grace) = rotation_grace().lock() {
-        if grace.len() >= 1024 {
+        if grace.len() >= 4096 {
             grace.retain(|_, (_, at)| at.elapsed() < ROTATION_GRACE);
-            if grace.len() >= 1024 {
+            if grace.len() >= 4096 {
                 let mut oldest: Vec<(std::time::Instant, String)> = grace
                     .iter()
                     .map(|(hash, (_, at))| (*at, hash.clone()))
@@ -1438,10 +1438,10 @@ fn device_token_scope_error(
         }
         return Ok(());
     }
-    // Account, setup, Connect, cloud, system and drive-configuration mutations
-    // belong to the browser. A device token is for files and its own devices,
-    // never for creating users, resetting passwords, or changing the system,
-    // whatever its scopes are.
+    // Account, setup, Connect, cloud, system, mail, office, access and
+    // drive-configuration mutations belong to the browser. A device token is
+    // for files and its own devices, never for formatting a drive, resetting
+    // passwords, or changing account/system configuration, whatever its scopes.
     let browser_only_mutation =
         !matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD)
             && (path.starts_with("/api/v1/auth/")
@@ -1450,7 +1450,14 @@ fn device_token_scope_error(
                 || path.starts_with("/api/v1/users")
                 || path.starts_with("/api/v1/cloud/")
                 || path.starts_with("/api/v1/system/")
-                || (path.starts_with("/api/v1/drives/") && !path.contains("/files")));
+                || path.starts_with("/api/v1/drive-format/")
+                || path.starts_with("/api/v1/mailbak/")
+                || path.starts_with("/api/v1/office/")
+                || path.starts_with("/api/v1/private/")
+                || path.starts_with("/api/v1/backups")
+                || path.starts_with("/api/v1/private-backups/")
+                || path.starts_with("/api/v1/access/")
+                || (path.starts_with("/api/v1/drives/") && !drive_path_is_file_data(path)));
     if browser_only_mutation {
         return Err("This app is not allowed to change account settings.");
     }
@@ -1458,6 +1465,17 @@ fn device_token_scope_error(
         return Err("This app is not allowed to access your files.");
     }
     Ok(())
+}
+
+/// Drive routes a companion app uses to read or write file data, as opposed
+/// to browser-only drive configuration (format, adopt, eject, inspect...).
+fn drive_path_is_file_data(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.get(5).is_some_and(|part| *part == "files") {
+        return true;
+    }
+    parts.get(5).is_some_and(|part| *part == "backups")
+        && parts.last().is_some_and(|part| *part == "restore")
 }
 
 fn with_token_rotation(mut response: Response, token: Option<&str>) -> Response {

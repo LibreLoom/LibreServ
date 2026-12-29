@@ -151,7 +151,7 @@ patch("/api/v1/auth/me", ({ world, user, body }) => {
     revokeUserDeviceTokens(world, user.id);
     world.sessionUserId = null;
   }
-  return { ok: true, ...userJson(user), signed_out: changedPassword, message: changedPassword ? "Password changed. Every browser and device is now signed out." : "Saved." };
+  return { ok: true, ...userJson(user), signed_out: changedPassword, message: changedPassword ? "Password changed. Every browser, app, and device is now signed out." : "Saved." };
 });
 post("/api/v1/auth/revoke-sessions", ({ world, user }) => {
   if (!user) return fail(401, "Sign in to Luna first.");
@@ -161,7 +161,7 @@ post("/api/v1/auth/revoke-sessions", ({ world, user }) => {
 post("/api/v1/auth/revoke-devices", ({ world, user }) => {
   if (!user) return fail(401, "Sign in to Luna first.");
   revokeUserDeviceTokens(world, user.id);
-  return { ok: true, message: "Every app is signed out. Your devices no longer work." };
+  return { ok: true, message: "Every app and device is now signed out." };
 });
 
 // ── Setup ───────────────────────────────────────────────────────────────────

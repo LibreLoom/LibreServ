@@ -18,10 +18,12 @@ no runtime download or third-party lookup service.
 
 The daemon resolves a coarse city-level location from the trusted client IP
 when it writes a device activity log entry, using the Rust `maxminddb` reader.
-It runs entirely inside `lunad`: private, loopback, and local WAN addresses
+It runs entirely inside `lunad`: private, loopback, and link-local addresses
 show as "your home network", an unmatched address shows as "an unknown
-location", and the full IP stays in the diagnostics table. Locations never
-depend on Cloudflare or Luna Connect.
+location", and the full IP stays in the diagnostics table. When Luna Connect
+has cached this Luna's WAN address, a request from that same address also
+reads as "your home network"; the lookup itself never makes a network call
+and never depends on Cloudflare or Luna Connect.
 
 ## Attribution and redistribution
 

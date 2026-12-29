@@ -372,4 +372,22 @@ class PhotoBackupWorkerTest {
         assertEquals(ListenableWorker.Result.failure(), run())
         assertEquals(Compatibility.message(Compat.APP_TOO_OLD), BackupProgress.snapshot.lastError)
     }
+
+    @Test
+    fun aStaleSessionResetsTheMediaProgress() {
+        signInReady()
+        grantPhotos()
+        addPhoto(1)
+        val savedNonce = LunaApi.sessionNonce
+        val savedToken = LunaApi.activeToken
+        try {
+            LunaApi.sessionNonce = { "new-nonce" }
+            LunaApi.activeToken = { "new-token" }
+            assertEquals(ListenableWorker.Result.failure(), run())
+        } finally {
+            LunaApi.sessionNonce = savedNonce
+            LunaApi.activeToken = savedToken
+        }
+        assertFalse(BackupProgress.snapshot.running)
+    }
 }

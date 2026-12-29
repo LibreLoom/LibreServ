@@ -127,6 +127,12 @@ async fn create(
     {
         return Err(json_error(StatusCode::FORBIDDEN, ESCALATION_DENIED));
     }
+    if body.enroll && !body.rotate {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "An enrollment code must rotate when it is first used.",
+        ));
+    }
     let name = body.name.trim();
     if name.is_empty() || name.chars().count() > 80 {
         return Err(json_error(StatusCode::BAD_REQUEST, NAME_ERROR));
@@ -1322,6 +1328,16 @@ mod tests {
                 Some(json!({})),
             ),
             (Method::POST, "/api/v1/drives/photos/eject", Some(json!({}))),
+            (Method::POST, "/api/v1/drive-format/start", Some(json!({}))),
+            (
+                Method::PUT,
+                "/api/v1/mailbak/setup/credentials",
+                Some(json!({})),
+            ),
+            (Method::POST, "/api/v1/office/session", Some(json!({}))),
+            (Method::DELETE, "/api/v1/private/orphans/jamie", None),
+            (Method::POST, "/api/v1/backups/photos", Some(json!({}))),
+            (Method::POST, "/api/v1/access/grants", Some(json!({}))),
         ] {
             let (status, _, result) = send_with(
                 &h,
@@ -1333,6 +1349,22 @@ mod tests {
             )
             .await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {result}");
+        }
+        // File data and backup restore under drives stay reachable.
+        for uri in [
+            "/api/v1/drives/photos/files",
+            "/api/v1/drives/photos/backups/b1/restore",
+        ] {
+            let (status, _, _) = send_with(
+                &h,
+                Method::POST,
+                uri,
+                Cred::Bearer(&files_token),
+                &[],
+                Some(json!({})),
+            )
+            .await;
+            assert_ne!(status, StatusCode::FORBIDDEN, "{uri}");
         }
         let (status, _, _) = send_with(
             &h,
@@ -1403,6 +1435,37 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert!(headers.get(crate::auth::TOKEN_ROTATION_HEADER).is_none());
+
+        // Static tokens still expire after 90 days idle.
+        age_token(&h, &token, db::TOKEN_IDLE_TTL_SECS + 3600);
+        super::cleanup_expired_tokens(&h.state);
+        let (_, _, list) = browser(
+            &h,
+            &h.jamie_session,
+            Method::GET,
+            "/api/v1/device-tokens",
+            None,
+        )
+        .await;
+        assert_eq!(list, json!([]));
+    }
+
+    #[tokio::test]
+    async fn enrollment_cannot_be_created_with_rotation_disabled() {
+        let h = harness();
+        let (status, _, body) = browser(
+            &h,
+            &h.jamie_session,
+            Method::POST,
+            "/api/v1/device-tokens",
+            Some(json!({ "name": "Phone", "enroll": true, "rotate": false })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body["error"],
+            "An enrollment code must rotate when it is first used."
+        );
     }
 
     #[tokio::test]

@@ -103,7 +103,7 @@ The rule that keeps the two sections from feeling like two apps: **Settings answ
 
 ## First-time setup
 
-The sign-in screen offers two separate paths: **Scan a QR code**, or **Type an access token** into the Luna address and token fields. The wizard after it becomes three optional steps.
+The sign-in screen receives a code by scanning a QR code from Settings -> Devices -> Add a device, with Advanced fields for entering the Luna address and code manually. The wizard after it becomes three optional steps.
 
 ### 1. Media backup
 

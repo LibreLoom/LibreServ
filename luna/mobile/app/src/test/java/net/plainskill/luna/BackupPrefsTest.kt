@@ -282,6 +282,20 @@ class BackupPrefsTest {
     }
 
     @Test
+    fun signingOutForReconnectWhenSignedOutIsANoOp() {
+        val prefs = context.getSharedPreferences("test_backup", Context.MODE_PRIVATE)
+        assertFalse(BackupPrefs.signOutForReconnect(context))
+        assertFalse(BackupPrefs.needsReconnect(context))
+        assertFalse(prefs.contains("needs_reconnect"))
+
+        BackupPrefs.saveSession(context, "http://luna.local", "tok", "max")
+        BackupPrefs.clearSession(context)
+        assertFalse(BackupPrefs.signOutForReconnect(context))
+        assertFalse(BackupPrefs.needsReconnect(context))
+        assertFalse(prefs.contains("needs_reconnect"))
+    }
+
+    @Test
     fun contactsRememberTheirUploadStateWithoutTouchingMedia() {
         BackupPrefs.setTarget(context, BackupFeature.CONTACTS, BackupTarget("d1", "Kitchen", "Phone/Contacts", true))
         BackupPrefs.markContactsExported(context, "fingerprint", 123L)

@@ -765,7 +765,7 @@ object LunaApi {
     private fun badTokenMessage() = REUSE_MESSAGE
 
     private fun badCodeMessage() =
-        "That code didn't work. Get a new code in Luna -> Settings -> Devices."
+        "That code didn't work. Choose Add a device in Luna -> Settings -> Devices for a new code."
 
     /** Shown when Luna's reply has no plain `error` sentence to pass on. */
     private fun genericError(code: Int) = "Luna answered with an error (code $code). Try again."

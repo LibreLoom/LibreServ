@@ -14,8 +14,9 @@ The first-run sign-in screen is a receiver: tap **Scan QR code** and point the
 camera at the code shown on Luna. To type the address and code instead, open
 **Advanced**.
 
-On your Luna in a browser, open Settings -> Devices and tap **Show a code to
-scan with the Luna app**. Then scan it on the phone and confirm. The code is
+On your Luna in a browser, open Settings -> Devices, choose **Add a device**,
+and tap **Show a code to scan with the Luna app**. Then scan it on the phone
+and confirm. The code is
 redeemed for an ordinary credential that rotates on first use and every 24
 hours (or on app start after the one-hour minimum spacing).
 

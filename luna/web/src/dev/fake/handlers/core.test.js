@@ -282,7 +282,7 @@ describe("fake device revocation on auth changes", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
-      message: "Password changed. Every browser and device is now signed out.",
+      message: "Password changed. Every browser, app, and device is now signed out.",
       signed_out: true,
     });
     expect(world.tokens[0].revoked_at).toBeTruthy();
@@ -305,7 +305,7 @@ describe("fake device revocation on auth changes", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       ok: true,
-      message: "Every app is signed out. Your devices no longer work.",
+      message: "Every app and device is now signed out.",
     });
     expect(world.tokens[0].revoked_at).toBeTruthy();
     expect(world.tokens[1].revoked_at).toBeNull();

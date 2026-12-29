@@ -52,7 +52,7 @@ class LoginActivity : AppCompatActivity() {
             offerPairing(pairing, fromQr = true)
         } else {
             status.text =
-                "That QR code is not a Luna sign-in code. In Luna, open Settings -> Devices and tap Show a code to scan with the Luna app."
+                "That QR code is not a Luna sign-in code. In Luna, open Settings -> Devices, choose Add a device, then tap Show a code to scan with the Luna app."
         }
     }
 
@@ -110,11 +110,15 @@ class LoginActivity : AppCompatActivity() {
         if (intent == null) return
         // The code can arrive as an intent extra instead of the URI, so dev
         // tooling doesn't put it where logcat would print it.
-        val data = PairingQr.attachToken(
-            intent.data?.toString(),
-            intent.getStringExtra(EXTRA_PAIR_TOKEN),
-        )
-        val pairing = data?.let { PairingQr.decode(it) } ?: return
+        val raw = intent.data?.toString()
+        val extra = intent.getStringExtra(EXTRA_PAIR_TOKEN)
+        val data = PairingQr.attachToken(raw, extra)
+        if (data.isNullOrBlank() && extra.isNullOrBlank()) return
+        val pairing = data?.let { PairingQr.decode(it) }
+        if (pairing == null) {
+            status.text = "That didn't include a Luna address and code. Try again in Luna."
+            return
+        }
         offerPairing(pairing, fromQr = false)
     }
 

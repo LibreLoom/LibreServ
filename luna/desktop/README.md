@@ -5,7 +5,7 @@ Luna) and **Sync** (two-way keep a Luna folder and a local folder up to date).
 
 ## What it does
 
-1. **Connect** once from Luna: open Luna in a browser, go to Settings -> Devices, and choose **Log into Luna Desktop**. Luna Desktop receives the code and remembers it on this computer.
+1. **Connect** once from Luna: open Luna in a browser, go to Settings -> Devices, choose **Add a device**, and then choose **Log into Luna Desktop**. Luna Desktop receives the code and remembers it on this computer.
    Your Luna password is not stored.
 2. **Backup** — pick folders on this computer and a folder on Luna (create one
    if you need). You can run several backup jobs to different destinations.

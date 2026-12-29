@@ -280,7 +280,7 @@ class LunaApiAuthTest {
         assertEquals(401, e.code)
         assertFalse(e.reuseDetected)
         assertEquals(
-            "That code didn't work. Get a new code in Luna -> Settings -> Devices.",
+            "That code didn't work. Choose Add a device in Luna -> Settings -> Devices for a new code.",
             e.message,
         )
         assertTrue(reconnectCalls.isEmpty())
@@ -293,7 +293,7 @@ class LunaApiAuthTest {
         assertEquals(401, e.code)
         assertFalse(e.reuseDetected)
         assertEquals(
-            "That code didn't work. Get a new code in Luna -> Settings -> Devices.",
+            "That code didn't work. Choose Add a device in Luna -> Settings -> Devices for a new code.",
             e.message,
         )
         assertTrue(reconnectCalls.isEmpty())

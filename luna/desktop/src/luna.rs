@@ -198,7 +198,7 @@ pub struct AuthMe {
 
 /// The one message for a code that Luna would not redeem.
 pub const BAD_CODE_MESSAGE: &str =
-    "That code didn't work. Get a new code in Luna -> Settings -> Devices.";
+    "That code didn't work. Choose Add a device in Luna -> Settings -> Devices for a new code.";
 
 /// Redeem an enrollment code for an ordinary device token. The first request
 /// with a code rotates it; the replacement comes back in

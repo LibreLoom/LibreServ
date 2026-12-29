@@ -4,8 +4,8 @@ automatically, in the background.
 
 How it works:
 
-1. On your Luna, open Settings -> Devices and tap "Show a code to scan with
-   the Luna app".
+1. On your Luna, open Settings -> Devices, choose "Add a device", and tap
+   "Show a code to scan with the Luna app".
 2. In this app, scan the code and confirm. You can also type the address and
    code under Advanced. The app does not ask for your password.
 3. Your photos and videos upload to your Luna automatically. Contacts become

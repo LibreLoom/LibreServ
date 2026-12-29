@@ -221,6 +221,21 @@ describe("DevicesAddModal", () => {
     )).toBe(false);
   });
 
+  it("hides the Advanced creation path during Reconnect", async () => {
+    stubApi();
+    renderModal({
+      reconnectName: "Old phone",
+      devices: [{ id: "t-broken", name: "Old phone", connecting: false, needs_reconnect: true }],
+    });
+
+    expect(await screen.findByRole("dialog", { name: "Add a device" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Show a code to scan with the Luna app\./ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Log into Luna Desktop/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Advanced" })).toBeNull();
+    expect(screen.queryByText("Other app or script")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create code" })).toBeNull();
+  });
+
   it("refuses a blank name inside the dialog", async () => {
     const fetchMock = stubApi();
     const user = userEvent.setup();

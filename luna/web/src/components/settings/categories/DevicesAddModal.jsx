@@ -155,6 +155,7 @@ export default function DevicesAddModal({
   }
 
   function startOther() {
+    if (reconnectName) return;
     const name = validName(otherName);
     if (!name) {
       setErrorScope("other");
@@ -264,53 +265,55 @@ export default function DevicesAddModal({
             </Button>
           </section>
 
-          <CollapsibleSection title="Advanced" pill>
-            <div className="space-y-4 pt-3">
-              <h3 className="font-mono text-sm text-primary">Other app or script</h3>
-              <div>
-                <FieldLabel htmlFor="device-other-name" surface="secondary">
-                  Name
-                </FieldLabel>
-                <input
-                  id="device-other-name"
-                  className="w-full rounded-pill surface-primary border-2 border-secondary/30 px-5 py-2 text-sm outline-none focus:border-accent"
-                  placeholder="Backup script, camera, notes app"
-                  value={otherName}
-                  onChange={(event) => {
-                    setOtherName(event.target.value);
-                    setError(null);
-                  }}
+          {!reconnectName ? (
+            <CollapsibleSection title="Advanced" pill>
+              <div className="space-y-4 pt-3">
+                <h3 className="font-mono text-sm text-primary">Other app or script</h3>
+                <div>
+                  <FieldLabel htmlFor="device-other-name" surface="secondary">
+                    Name
+                  </FieldLabel>
+                  <input
+                    id="device-other-name"
+                    className="w-full rounded-pill surface-primary border-2 border-secondary/30 px-5 py-2 text-sm outline-none focus:border-accent"
+                    placeholder="Backup script, camera, notes app"
+                    value={otherName}
+                    onChange={(event) => {
+                      setOtherName(event.target.value);
+                      setError(null);
+                    }}
+                  />
+                  {error && errorScope === "other" ? (
+                    <div className="mt-2">
+                      <PageNotice variant="error">{error}</PageNotice>
+                    </div>
+                  ) : null}
+                </div>
+                <Toggle
+                  label="Files"
+                  checked={files}
+                  onChange={setFiles}
+                  surface="secondary"
                 />
-                {error && errorScope === "other" ? (
-                  <div className="mt-2">
-                    <PageNotice variant="error">{error}</PageNotice>
-                  </div>
-                ) : null}
+                <Toggle
+                  label="Manage other apps"
+                  checked={manageOtherApps}
+                  onChange={setManageOtherApps}
+                  surface="secondary"
+                />
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={creatingFlow === "other"}
+                  disabled={busy || !address || !devicesLoaded}
+                  onClick={startOther}
+                >
+                  <Plus size={ICON_SIZE.sm} aria-hidden="true" />
+                  Create code
+                </Button>
               </div>
-              <Toggle
-                label="Files"
-                checked={files}
-                onChange={setFiles}
-                surface="secondary"
-              />
-              <Toggle
-                label="Manage other apps"
-                checked={manageOtherApps}
-                onChange={setManageOtherApps}
-                surface="secondary"
-              />
-              <Button
-                variant="primary"
-                size="sm"
-                loading={creatingFlow === "other"}
-                disabled={busy || !address || !devicesLoaded}
-                onClick={startOther}
-              >
-                <Plus size={ICON_SIZE.sm} aria-hidden="true" />
-                Create code
-              </Button>
-            </div>
-          </CollapsibleSection>
+            </CollapsibleSection>
+          ) : null}
         </div>
       )}
     </ModalCard>
