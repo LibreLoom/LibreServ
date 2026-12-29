@@ -66,7 +66,7 @@
     <string name="contacts_last_backup_fmt">Last backup %1$s</string>
     <string name="contacts_last_backup_none">No backup yet.</string>
     <string name="contacts_restore_heading">Restore</string>
-    <string name="contacts_restore_body">Put back a copy you already have on Luna.</string>
+    <string name="contacts_restore_body">Add contacts from your Luna copy to this phone. Contacts already here stay, with only missing details added; nothing is deleted.</string>
     <string name="contacts_restore_no_copy">No copy in this folder yet.</string>
     <string name="contacts_restore_from_luna">Restore contacts from Luna</string>
     <string name="contacts_setup">Set up contacts backup</string>
@@ -130,12 +130,12 @@
 
     <!-- Setup: contacts -->
     <string name="setup_contacts_title">Contacts</string>
-    <string name="setup_contacts_body">Keep a copy of your address book on Luna, or put back a copy you already have.</string>
+    <string name="setup_contacts_body">Keep a copy of your contacts on Luna, or add contacts from a Luna copy to this phone.</string>
     <string name="setup_contacts_found">A copy from %1$s is on Luna.</string>
     <string name="setup_backup_contacts">Back up contacts</string>
     <string name="setup_backup_contacts_body">Copy this phone\'s contacts to a private folder on Luna.</string>
     <string name="setup_restore_contacts">Restore contacts</string>
-    <string name="setup_restore_contacts_body">Put back a copy from Luna. People already on this phone are merged, not duplicated.</string>
+    <string name="setup_restore_contacts_body">Add contacts from your Luna copy to this phone. Contacts already here stay, with only missing details added; nothing is deleted.</string>
     <string name="setup_skip_media">Skip media for now</string>
     <string name="setup_not_now">Not now</string>
     <string name="setup_backup_this_phone">Back up this phone instead</string>
@@ -172,23 +172,23 @@
     <string name="restore_size_label">Size</string>
     <string name="restore_account_label">Save new contacts to</string>
     <string name="restore_already_label">Already on this phone</string>
-    <string name="restore_already_value">Kept, and merged, not duplicated</string>
+    <string name="restore_already_value">Kept, with missing details added</string>
     <string name="restore_photos_label">Contact photos</string>
     <string name="restore_photos_value">Included</string>
-    <string name="restore_note">Nothing on this phone is changed or removed.</string>
-    <string name="restore_permission_note">Luna needs to see and change contacts on this phone to restore them.</string>
+    <string name="restore_note">No contacts or details on this phone are deleted or overwritten.</string>
+    <string name="restore_permission_note">Luna needs access to this phone\'s contacts to add new ones and fill in missing details.</string>
     <string name="restore_progress_notification">Restoring contacts... %1$d of %2$d</string>
     <string name="restore_leave_screen">You can leave this screen.</string>
     <string name="restore_restoring">Restoring contacts...</string>
     <string name="restore_stop">Stop</string>
     <string name="restore_stop_title">Stop restoring?</string>
     <string name="restore_stop_keep">Keep going</string>
-    <string name="restore_added">Added</string>
-    <string name="restore_merged">Merged into contacts already here</string>
+    <string name="restore_added">New contacts</string>
+    <string name="restore_merged">Details added to existing contacts</string>
     <string name="restore_left">Left alone</string>
     <string name="restore_show_names">Show names</string>
     <string name="restore_hide_names">Hide names</string>
-    <string name="restore_left_help">These matched more than one person on this phone, or the phone wouldn\'t let Luna change them.</string>
+    <string name="restore_left_help">These matched more than one person on this phone, or Luna couldn\'t add their details.</string>
     <string name="restore_and_more">and %1$d more</string>
     <string name="restore_keep">Keep backing up contacts</string>
     <string name="restore_keep_body">Luna will copy this phone\'s contacts to %1$s.</string>
