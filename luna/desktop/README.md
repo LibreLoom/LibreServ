@@ -85,7 +85,7 @@ cd luna && make desktop-dev
 What `make desktop-dev` does:
 
 1. Checks Luna is up on `:8090`
-2. Mints (or reuses) a device code for user `desktop`, signing in with the random per-workspace password in `luna/dev/dev-password`
+2. Mints a fresh sign-in code for user `desktop`, signing in with the random per-workspace password in `luna/dev/dev-password`
 3. Prefills the receiver's Advanced fields and **auto-connects** so you land on Backup
 4. Runs `cargo watch -x run` — save a file under `desktop/src/` to rebuild/restart
 5. Opens **GTK Inspector** (`GTK_DEBUG=interactive`)
@@ -106,7 +106,7 @@ Useful env vars:
 make desktop-dev-login
 ```
 
-Dev code cache lives in `desktop/.dev/` (gitignored).
+Latest code lives in `desktop/.dev/` (gitignored).
 
 Or from `luna/desktop`:
 

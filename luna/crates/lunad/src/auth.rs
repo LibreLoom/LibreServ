@@ -113,6 +113,16 @@ fn remember_rotated_predecessor(old_hash: &str, new_token: &str) {
     if let Ok(mut grace) = rotation_grace().lock() {
         if grace.len() >= 1024 {
             grace.retain(|_, (_, at)| at.elapsed() < ROTATION_GRACE);
+            if grace.len() >= 1024 {
+                let mut oldest: Vec<(std::time::Instant, String)> = grace
+                    .iter()
+                    .map(|(hash, (_, at))| (*at, hash.clone()))
+                    .collect();
+                oldest.sort_by_key(|(at, _)| *at);
+                for (_, hash) in oldest.into_iter().take(128) {
+                    grace.remove(&hash);
+                }
+            }
         }
         grace.insert(
             old_hash.to_string(),
@@ -147,6 +157,9 @@ pub struct DeviceTokenContext {
     /// This request was the first use of an enrollment code, so its coarse
     /// activity is "Set up another app".
     pub enrolled_redeemed: bool,
+    /// This request replayed a just-rotated predecessor during the grace
+    /// window; no extra activity row should be logged for it.
+    pub grace_replay: bool,
 }
 
 impl DeviceTokenContext {
@@ -506,6 +519,7 @@ impl AuthService {
                             last_used_at: active.last_used_at,
                             rotated_token: Some(new_token),
                             enrolled_redeemed: false,
+                            grace_replay: true,
                         },
                     )));
                 }
@@ -518,26 +532,35 @@ impl AuthService {
         }
         let mut rotated_token = None;
         let mut enrolled_redeemed = false;
+        let mut predecessor = None;
         if let Some(enrolled_at) = active.enrolled_at {
             if now.saturating_sub(enrolled_at) >= db::ENROLLMENT_TTL_SECS {
                 db::delete_device_token(&tx, &active.id).map_err(AuthError::Db)?;
                 tx.commit().map_err(|e| AuthError::Db(e.into()))?;
                 return Ok(None);
             }
-            rotated_token = Some(self.rotate_link(&tx, &mut active, now)?);
+            let (new_token, old_hash) = self.rotate_link(&tx, &mut active, now)?;
+            rotated_token = Some(new_token.clone());
+            predecessor = Some((old_hash, new_token));
             enrolled_redeemed = true;
         } else {
             let age = now.saturating_sub(active.created_at);
-            let due = age >= db::TOKEN_ROTATION_AGE_SECS
-                || (rotate_requested && age >= db::TOKEN_ROTATION_MIN_SPACING_SECS);
+            let due = active.rotatable
+                && (age >= db::TOKEN_ROTATION_AGE_SECS
+                    || (rotate_requested && age >= db::TOKEN_ROTATION_MIN_SPACING_SECS));
             if due {
-                rotated_token = Some(self.rotate_link(&tx, &mut active, now)?);
+                let (new_token, old_hash) = self.rotate_link(&tx, &mut active, now)?;
+                rotated_token = Some(new_token.clone());
+                predecessor = Some((old_hash, new_token));
             }
         }
         let Some(user) = db::get_user(&tx, &active.user_id).map_err(AuthError::Db)? else {
             return Ok(None);
         };
         tx.commit().map_err(|e| AuthError::Db(e.into()))?;
+        if let Some((old_hash, new_token)) = predecessor {
+            remember_rotated_predecessor(&old_hash, &new_token);
+        }
         Ok(Some((
             CurrentUser {
                 id: user.id,
@@ -551,6 +574,7 @@ impl AuthService {
                 last_used_at: active.last_used_at,
                 rotated_token,
                 enrolled_redeemed,
+                grace_replay: false,
             },
         )))
     }
@@ -560,7 +584,7 @@ impl AuthService {
         conn: &Connection,
         active: &mut db::DeviceTokenRow,
         now: i64,
-    ) -> Result<String, AuthError> {
+    ) -> Result<(String, String), AuthError> {
         let old_hash = active.token_hash.clone();
         let new_token =
             generate_device_token().map_err(|e| AuthError::Db(anyhow::anyhow!(e.to_string())))?;
@@ -571,8 +595,7 @@ impl AuthService {
             .map_err(AuthError::Db)?
             .ok_or_else(|| AuthError::Db(anyhow::anyhow!("new device token missing")))?;
         *active = next;
-        remember_rotated_predecessor(&old_hash, &new_token);
-        Ok(new_token)
+        Ok((new_token, old_hash))
     }
 
     /// Resolve a device token (from `Authorization: Bearer <token>`). Device
@@ -1329,7 +1352,7 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
                 "{}\u{1f}{action}\u{1f}{detail}\u{1f}{category}\u{1f}{client}\u{1f}{origin}",
                 token_ctx.token_id
             );
-            if token_activity_due(&key, std::time::Instant::now()) {
+            if !token_ctx.grace_replay && token_activity_due(&key, std::time::Instant::now()) {
                 let st = state.clone();
                 let token_id = token_ctx.token_id.clone();
                 let last_used_at = token_ctx.last_used_at;
@@ -1415,14 +1438,19 @@ fn device_token_scope_error(
         }
         return Ok(());
     }
-    // Account, setup and Connect pairing mutations belong to the browser.
-    // A device token must never create users, change the password, or alter
-    // setup/Connect configuration, whatever its scopes are.
+    // Account, setup, Connect, cloud, system and drive-configuration mutations
+    // belong to the browser. A device token is for files and its own devices,
+    // never for creating users, resetting passwords, or changing the system,
+    // whatever its scopes are.
     let browser_only_mutation =
         !matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD)
             && (path.starts_with("/api/v1/auth/")
                 || path.starts_with("/api/v1/setup")
-                || path == "/api/v1/connect/device-token");
+                || path.starts_with("/api/v1/connect/")
+                || path.starts_with("/api/v1/users")
+                || path.starts_with("/api/v1/cloud/")
+                || path.starts_with("/api/v1/system/")
+                || (path.starts_with("/api/v1/drives/") && !path.contains("/files")));
     if browser_only_mutation {
         return Err("This app is not allowed to change account settings.");
     }

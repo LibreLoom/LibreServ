@@ -291,6 +291,7 @@ Generated from `src/dev/scenarios/*.scenarios.js`. Start a case with the
 | Settings: Devices | `settings/devices-empty` | `/settings#devices` | No devices yet |
 | Settings: Devices | `settings/devices-list` | `/settings#devices` | Devices: connected, connecting, needs sign in, long name |
 | Settings: Devices | `settings/devices-load-fails` | `/settings#devices` | Devices can't load |
+| Settings: Devices | `settings/devices-sign-out` | `/settings#devices` | Sign out all apps and devices |
 | Settings: Luna Connect | `settings/cloud-backups` | `/settings#luna_connect` | Cloud backups: ok, source missing, check problem |
 | Settings: Luna Connect | `settings/cloud-no-card` | `/settings#luna_connect` | Connect on but no payment card |
 | Settings: Luna Connect | `settings/cloud-run-fails` | `/settings#luna_connect` | Running a cloud backup fails |
@@ -312,7 +313,7 @@ Generated from `src/dev/scenarios/*.scenarios.js`. Start a case with the
 | Settings: Luna Connect | `settings/remote-revoked` | `/settings#luna_connect` | Connect revoked this Luna |
 | Settings: Security | `settings/security-account` | `/settings#security` | Change name and password |
 | Settings: Security | `settings/security-member` | `/settings#security` | Member in Security |
-| Settings: Security | `settings/security-sessions` | `/settings#security` | Sign out of every browser / app |
+| Settings: Security | `settings/security-sessions` | `/settings#security` | Sign out of every browser |
 | Settings: Users | `settings/users-delete-fails` | `/settings#users` | Removing a person fails |
 | Settings: Users | `settings/users-last-admin` | `/settings#users` | Your own row is not editable |
 | Settings: Users | `settings/users-load-fails` | `/settings#users` | User list can't load |

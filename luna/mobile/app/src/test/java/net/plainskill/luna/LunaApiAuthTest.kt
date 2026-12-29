@@ -16,6 +16,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Code redemption and credential rotation against a real loopback HTTP server.
@@ -40,6 +41,8 @@ class LunaApiAuthTest {
     private val replies = HashMap<String, Reply>()
     private val rotatedBack: MutableList<String> = CopyOnWriteArrayList()
     private val reconnectCalls = ArrayList<Int>()
+    @Volatile private var replyStarted: CountDownLatch? = null
+    @Volatile private var holdReply: CountDownLatch? = null
     private var savedRotated: ((String, String?) -> Unit)? = null
     private var savedReconnect: ((String?) -> Unit)? = null
     private var savedNonce: (() -> String?)? = null
@@ -91,6 +94,11 @@ class LunaApiAuthTest {
                         got += n
                     }
                     seen += Seen(method, target, headers, body)
+                    replyStarted?.countDown()
+                    try {
+                        holdReply?.await(5, TimeUnit.SECONDS)
+                    } catch (_: Exception) {
+                    }
                     val reply = replies["$method $target"] ?: Reply(404, "{}")
                     val out = reply.body.toByteArray(Charsets.UTF_8)
                     val extra = reply.headers.entries.joinToString("") { "${it.key}: ${it.value}\r\n" }
@@ -125,6 +133,119 @@ class LunaApiAuthTest {
         }
         fail("expected an ApiException")
         throw AssertionError()
+    }
+
+    @Test
+    fun redeemCodeStillWorksWhileSignedOut() {
+        LunaApi.sessionNonce = { null }
+        LunaApi.activeToken = { null }
+        replies["GET /api/v1/auth/me"] = Reply(
+            200,
+            """{"id":"u1","username":"max"}""",
+            mapOf("X-Luna-Token-Rotation" to "fresh-token"),
+        )
+        val result = LunaApi.redeemCode(base, "the-code")
+        assertEquals("fresh-token", result.token)
+    }
+
+    @Test
+    fun aRequestFromAReplacedSessionIsAbortedBeforeItIsSent() {
+        LunaApi.sessionNonce = { "new-nonce" }
+        LunaApi.activeToken = { "new-token" }
+        replies["GET /api/v1/drives"] = Reply(200, "[]")
+        try {
+            LunaApi.listDrives(base, "old-token")
+            fail("expected a stale-session abort")
+        } catch (_: LunaApi.StaleSessionException) {
+        }
+        assertTrue(seen.isEmpty())
+        assertTrue(reconnectCalls.isEmpty())
+    }
+
+    @Test
+    fun aDownloadFromAReplacedSessionIsAbortedBeforeItIsSent() {
+        LunaApi.sessionNonce = { "new-nonce" }
+        LunaApi.activeToken = { "new-token" }
+        val dest = File.createTempFile("luna-stale-download-", ".vcf")
+        try {
+            try {
+                LunaApi.downloadContent(base, "old-token", "d1", "contacts.vcf", dest)
+                fail("expected a stale-session abort")
+            } catch (_: LunaApi.StaleSessionException) {
+            }
+            assertTrue(seen.isEmpty())
+            assertTrue(reconnectCalls.isEmpty())
+        } finally {
+            dest.delete()
+        }
+    }
+
+    @Test
+    fun aBlankOrMissingActiveTokenWithANonceIsStale() {
+        LunaApi.sessionNonce = { "nonce" }
+        replies["GET /api/v1/drives"] = Reply(200, "[]")
+        for (active in listOf<() -> String?>({ null }, { "   " })) {
+            LunaApi.activeToken = active
+            try {
+                LunaApi.listDrives(base, "tok")
+                fail("expected a stale-session abort")
+            } catch (_: LunaApi.StaleSessionException) {
+            }
+        }
+        assertTrue(seen.isEmpty())
+        assertTrue(reconnectCalls.isEmpty())
+    }
+
+    @Test
+    fun aLate401FromAnEndedSessionDoesNotAskTheNewSessionToReconnect() {
+        var nonce = "first-nonce"
+        var token = "first-token"
+        LunaApi.sessionNonce = { nonce }
+        LunaApi.activeToken = { token }
+        replies["GET /api/v1/drives"] = Reply(
+            401,
+            """{"error":"This app needs to sign in again."}""",
+        )
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        replyStarted = started
+        holdReply = release
+        val failure = AtomicReference<Exception?>(null)
+        val request = Thread {
+            try {
+                LunaApi.listDrives(base, "first-token")
+            } catch (e: Exception) {
+                failure.set(e)
+            }
+        }
+        request.start()
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        nonce = "second-nonce"
+        token = "second-token"
+        release.countDown()
+        request.join(5000)
+        val error = failure.get()
+        assertTrue(error is LunaApi.ApiException)
+        val api = error as LunaApi.ApiException
+        assertTrue(api.unauthorized)
+        assertTrue("the rejection belongs to the old session", api.stale)
+        assertEquals("first-nonce", api.sessionNonce)
+        assertTrue("the new session must not be signed out", reconnectCalls.isEmpty())
+    }
+
+    @Test
+    fun aCurrentSession401TriggersReconnectWithItsNonce() {
+        var seenNonce: String? = null
+        LunaApi.sessionNonce = { "current-nonce" }
+        LunaApi.activeToken = { "current-token" }
+        LunaApi.onReconnectNeeded = { nonce -> seenNonce = nonce; reconnectCalls += 1 }
+        replies["GET /api/v1/drives"] = Reply(401, """{"error":"Sign in to Luna first."}""")
+        val e = apiError { LunaApi.listDrives(base, "current-token") }
+        assertEquals(401, e.code)
+        assertFalse(e.stale)
+        assertEquals("current-nonce", e.sessionNonce)
+        assertEquals(1, reconnectCalls.size)
+        assertEquals("current-nonce", seenNonce)
     }
 
     @Test

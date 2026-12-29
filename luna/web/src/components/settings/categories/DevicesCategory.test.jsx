@@ -13,7 +13,7 @@ import DevicesCategory, {
   MOBILE_APP_DOWNLOAD_URL,
 } from "./DevicesCategory.jsx";
 import { encodePairing } from "../../../lib/pairing.js";
-import { rememberDeviceCode } from "../../../lib/deviceCodes.js";
+import { forgetDeviceCodesExcept, rememberDeviceCode } from "../../../lib/deviceCodes.js";
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -22,7 +22,8 @@ function json(body, status = 200) {
   });
 }
 
-function stubFetch({ devices = [], usage = {} } = {}) {
+/** @param {{ devices?: any[], usage?: Record<string, any[]>, onCreate?: (body: any) => Response, onSignOut?: () => Response }} [options] */
+function stubFetch({ devices = [], usage = {}, onCreate, onSignOut } = {}) {
   const fetchMock = vi.fn(async (url, init = {}) => {
     const path = String(url);
     const method = init.method || "GET";
@@ -34,6 +35,27 @@ function stubFetch({ devices = [], usage = {} } = {}) {
       });
     }
     if (path === "/api/v1/device-tokens" && method === "GET") return json(devices);
+    if (path === "/api/v1/device-tokens" && method === "POST") {
+      const body = JSON.parse(init.body || "{}");
+      if (onCreate) return onCreate(body);
+      return json({
+        id: "t-issued",
+        name: body.name,
+        created_at: 1,
+        last_used_at: 0,
+        files: body.files !== false,
+        manage_other_apps: Boolean(body.manage_other_apps),
+        connecting: Boolean(body.enroll),
+        needs_reconnect: false,
+        rotatable: body.enroll ? true : body.rotate !== false,
+        last_location: "",
+        token: "code-123",
+      });
+    }
+    if (path === "/api/v1/auth/revoke-devices" && method === "POST") {
+      if (onSignOut) return onSignOut();
+      return json({ ok: true });
+    }
     const usageMatch = path.match(/^\/api\/v1\/device-tokens\/([^/]+)\/usage(?:\?.*)?$/);
     if (usageMatch && method === "GET") return json(usage[usageMatch[1]] ?? []);
     if (path.startsWith("/api/v1/device-tokens/") && method === "DELETE") {
@@ -249,6 +271,77 @@ describe("DevicesCategory", () => {
     await waitFor(() => {
       expect(fetchMock.mock.calls.some(
         ([url, init]) => String(url) === "/api/v1/device-tokens/t1" && init?.method === "DELETE",
+      )).toBe(true);
+    });
+  });
+
+  it("prunes a code whose device never appears in the settled list", async () => {
+    const fetchMock = stubFetch({
+      devices: [],
+      onCreate: (body) => json({
+        id: "t-ghost",
+        name: body.name,
+        created_at: 1,
+        last_used_at: 0,
+        files: true,
+        manage_other_apps: false,
+        connecting: true,
+        needs_reconnect: false,
+        rotatable: true,
+        last_location: "",
+        token: "ghost-code",
+      }),
+    });
+    const user = userEvent.setup();
+    renderDevices();
+
+    expect(await screen.findByText("No devices yet.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Add a device" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a device" });
+    await user.click(within(dialog).getByRole("button", { name: /Show a code to scan with the Luna app\./ }));
+    expect(await screen.findByDisplayValue("ghost-code")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(window.sessionStorage.getItem("luna-device-code:t-ghost")).toBeNull();
+    });
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.filter(
+        ([url, init]) => String(url) === "/api/v1/device-tokens" && (init?.method || "GET") === "GET",
+      ).length).toBeGreaterThan(1);
+    });
+  });
+
+  it("drops expired saved codes even for a still-connecting id", () => {
+    rememberDeviceCode("t-live", "live-code");
+    const raw = window.sessionStorage.getItem("luna-device-code:t-live");
+    const saved = JSON.parse(raw);
+    window.sessionStorage.setItem("luna-device-code:t-live", JSON.stringify({
+      ...saved,
+      expires_at: Date.now() - 1,
+    }));
+    forgetDeviceCodesExcept(["t-live"]);
+    expect(window.sessionStorage.getItem("luna-device-code:t-live")).toBeNull();
+  });
+
+  it("signs out all apps and devices from Devices", async () => {
+    const fetchMock = stubFetch({
+      devices: [{
+        id: "t1",
+        name: "Kitchen Mac",
+        last_used_at: todayAt(14, 20),
+        last_location: "Mumbai, India",
+        connecting: false,
+        needs_reconnect: false,
+      }],
+    });
+    const user = userEvent.setup();
+    renderDevices();
+
+    expect(await screen.findByText("Kitchen Mac")).toBeInTheDocument();
+    expect(screen.getByText("Stops every app and device from working. Each one then needs a new code.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Sign out all apps and devices" }));
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(
+        ([url, init]) => String(url) === "/api/v1/auth/revoke-devices" && init?.method === "POST",
       )).toBe(true);
     });
   });

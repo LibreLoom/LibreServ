@@ -76,7 +76,7 @@ cd luna && make mobile-dev
 What `make mobile-dev` does:
 
 1. Checks `adb` for an emulator or phone
-2. Mints (or reuses) a sign-in code for user `desktop`, signing in with the random per-workspace password in `luna/dev/dev-password`
+2. Mints a fresh sign-in code for user `desktop`, signing in with the random per-workspace password in `luna/dev/dev-password`
 3. `installDebug`, then opens `luna://pair`; tap **Connect** in the confirmation to sign in
 4. Watches `app/src` — save a file to rebuild, reinstall, and relaunch
 
@@ -90,7 +90,7 @@ Useful env vars:
 | `LUNA_DESKTOP_DEV_USER` | `desktop` | User used to mint the code |
 | `LUNA_DESKTOP_DEV_PASS` | random, per workspace | Password for that user (stored in `luna/dev/dev-password`) |
 
-Code cache lives in `mobile/.dev/` (gitignored). Emulators reach the host as `10.0.2.2`. Physical phones need a LAN URL, e.g. `LUNA_MOBILE_URL=http://192.168.1.20:8090`.
+Latest code lives in `mobile/.dev/` (gitignored). Emulators reach the host as `10.0.2.2`. Physical phones need a LAN URL, e.g. `LUNA_MOBILE_URL=http://192.168.1.20:8090`.
 
 ## Build
 ```sh

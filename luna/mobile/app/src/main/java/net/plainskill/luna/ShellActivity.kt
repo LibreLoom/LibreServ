@@ -101,7 +101,7 @@ class ShellActivity : AppCompatActivity() {
                     if (!isFinishing && !isDestroyed) accountLabel.text = name
                 }
             } catch (e: LunaApi.ApiException) {
-                if (e.unauthorized) {
+                if (e.unauthorized && !e.stale) {
                     BackupPrefs.signOutForReconnect(ctx, nonce)
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) returnToLogin()

@@ -48,6 +48,7 @@ export const KNOWN_GAPS = [
   { key: "GET /api/v1/device-tokens", path: "$[].manage_other_apps", reason: "Devices report their manage-other-apps scope." },
   { key: "GET /api/v1/device-tokens", path: "$[].connecting", reason: "Devices report a pending enrollment." },
   { key: "GET /api/v1/device-tokens", path: "$[].needs_reconnect", reason: "Devices report a broken chain that needs sign-in." },
+  { key: "GET /api/v1/device-tokens", path: "$[].rotatable", reason: "Static advanced tokens report that they cannot rotate." },
   { key: "GET /api/v1/device-tokens", path: "$[].last_location", reason: "Devices report the last coarse location." },
   { key: "GET /api/v1/device-tokens/{}/usage", path: "$[].action", reason: "Usage is coarse activity now, without action." },
   { key: "GET /api/v1/device-tokens/{}/usage", path: "$[].detail", reason: "Usage is coarse activity now, without detail." },

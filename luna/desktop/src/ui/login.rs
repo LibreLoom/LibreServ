@@ -26,6 +26,19 @@ fn auto_login_enabled() -> bool {
     )
 }
 
+fn dev_auto_credentials(
+    auto_enabled: bool,
+    prefill_url: Option<&str>,
+    prefill_code: &str,
+) -> Option<(String, String)> {
+    let url = prefill_url?.trim();
+    let code = prefill_code.trim();
+    if !auto_enabled || url.is_empty() || code.is_empty() {
+        return None;
+    }
+    Some((url.to_string(), code.to_string()))
+}
+
 /// AdwEntryRow has no accessor for its inner GtkText, so walk the row to find
 /// it. The title stays short ("Luna address") so the label that floats up on
 /// focus never doubles as the hint.
@@ -55,6 +68,7 @@ pub struct LoginView {
     reconnect_btn: gtk::Button,
     reconnect_base: Rc<RefCell<Option<String>>>,
     run_connect: Rc<dyn Fn(String, String)>,
+    dev_auto: RefCell<Option<(String, String)>>,
 }
 
 impl LoginView {
@@ -292,15 +306,12 @@ impl LoginView {
             }
         });
 
-        // Dev loop: skip the form when a code was injected.
-        let signed_in = state.session.lock().map(|s| s.is_some()).unwrap_or(false);
-        if auto_login_enabled()
-            && !default_code.is_empty()
-            && let Some(url) = prefill_url
-            && !signed_in
-        {
-            run_connect(url, default_code);
-        }
+        // Dev loop: remember the injected credentials, but wait for the
+        // saved-session check before redeeming the one-time code. Sending it
+        // while that check is in flight would reuse a code a restored session
+        // has already rotated.
+        let dev_auto =
+            dev_auto_credentials(auto_login_enabled(), prefill_url.as_deref(), &default_code);
 
         Self {
             root: clamp.upcast(),
@@ -311,6 +322,16 @@ impl LoginView {
             reconnect_btn,
             reconnect_base,
             run_connect,
+            dev_auto: RefCell::new(dev_auto),
+        }
+    }
+
+    /// Dev loop: redeem the injected one-time code once, after the start-up
+    /// session check has settled on a signed-out state.
+    pub fn try_dev_auto_connect(&self) {
+        let credentials = self.dev_auto.borrow_mut().take();
+        if let Some((url, code)) = credentials {
+            (self.run_connect)(url, code);
         }
     }
 
@@ -355,5 +376,28 @@ impl LoginView {
 
     pub fn root(&self) -> &gtk::Widget {
         &self.root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dev_auto_credentials;
+
+    #[test]
+    fn dev_auto_requires_enabled_url_and_code() {
+        assert_eq!(
+            dev_auto_credentials(true, Some(" http://127.0.0.1:8090 "), " code "),
+            Some(("http://127.0.0.1:8090".to_string(), "code".to_string()))
+        );
+        assert_eq!(
+            dev_auto_credentials(false, Some("http://127.0.0.1:8090"), "code"),
+            None
+        );
+        assert_eq!(dev_auto_credentials(true, None, "code"), None);
+        assert_eq!(dev_auto_credentials(true, Some("  "), "code"), None);
+        assert_eq!(
+            dev_auto_credentials(true, Some("http://127.0.0.1:8090"), "  "),
+            None
+        );
     }
 }

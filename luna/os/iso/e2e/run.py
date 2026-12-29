@@ -1728,10 +1728,10 @@ def stage_app():
         c, b = lu.get(f"/api/v1/backups?drive={A}")
         show("backups", (c, str(b)[:400]))
         check("[app] the backup reports it finished fine", c == 200 and any(x.get("state") == "ok" and not x.get("last_error") for x in b), str(b)[:300])
-    # Local sign-in codes (separate from the Luna Connect device token).
-    c, b = lu.post("/api/v1/device-tokens", {"name": "e2e laptop"})
+    # Local static sign-in codes (separate from the Luna Connect device token).
+    c, b = lu.post("/api/v1/device-tokens", {"name": "e2e laptop", "rotate": False})
     tok = b.get("token") if isinstance(b, dict) else None
-    check("[app] a sign-in code can be made", c in (200, 201) and tok, f"{c} {b}")
+    check("[app] a static sign-in code can be made", c in (200, 201) and tok, f"{c} {b}")
     if tok:
         import base64
         basic = "Basic " + base64.b64encode(f"admin:{tok}".encode()).decode()

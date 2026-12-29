@@ -59,6 +59,18 @@ function revokeUserDeviceTokens(world, userId) {
     token.needs_reconnect = false;
   }
 }
+/** Remove every device token and its usage for a person who no longer exists. */
+function removeUserDeviceTokens(world, userId) {
+  const removed = new Set();
+  world.tokens = (world.tokens || []).filter((token) => {
+    if ((token.user_id ?? "u1") !== userId) return true;
+    removed.add(token.id);
+    return false;
+  });
+  if (removed.size > 0 && world.tokenUsage) {
+    for (const id of removed) delete world.tokenUsage[id];
+  }
+}
 
 // ── Auth ────────────────────────────────────────────────────────────────────
 get("/api/v1/auth/me", ({ user, world }) => (user ? { ...userJson(user), phrase_set: Boolean(world.phrase?.set) } : null), { public: true });
@@ -279,6 +291,10 @@ patch("/api/v1/users/:id", ({ world, user, params, body }) => {
       target.role = role;
     }
   }
+  if (body.password !== undefined) {
+    // Like lunad: an Admin-set password revokes every device token that person holds.
+    revokeUserDeviceTokens(world, target.id);
+  }
   return userJson(target);
 });
 del("/api/v1/users/:id", ({ world, user, params }) => {
@@ -290,6 +306,7 @@ del("/api/v1/users/:id", ({ world, user, params }) => {
   }
   if (target) {
     world.users = world.users.filter((u) => u.id !== params.id);
+    removeUserDeviceTokens(world, target.id);
     (world.deletedUsers ??= []).push({ id: target.id, username: target.username, display_name: target.display_name, deleted_at: nowS() });
   }
   return { ok: true };

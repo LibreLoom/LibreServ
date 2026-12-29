@@ -232,6 +232,27 @@ class BackupPrefsTest {
     }
 
     @Test
+    fun aLegacySignedInSessionGetsANonceBackfilledOnce() {
+        val prefs = context.getSharedPreferences("test_backup", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("base_url", "http://luna.local")
+            .putString("token", "legacy-token")
+            .commit()
+        assertNull(prefs.getString("session_nonce", null))
+
+        val nonce = BackupPrefs.sessionNonce(context)
+        assertTrue(!nonce.isNullOrBlank())
+        assertEquals(nonce, BackupPrefs.sessionNonce(context))
+        assertEquals(nonce, prefs.getString("session_nonce", null))
+    }
+
+    @Test
+    fun aSignedOutSessionDoesNotGetANonce() {
+        assertNull(BackupPrefs.sessionNonce(context))
+        assertFalse(context.getSharedPreferences("test_backup", Context.MODE_PRIVATE).contains("session_nonce"))
+    }
+
+    @Test
     fun aRotatedTokenOnlySavesIntoItsOwnActiveSession() {
         BackupPrefs.saveSession(context, "http://luna.local", "first", "max")
         val firstNonce = BackupPrefs.sessionNonce(context)

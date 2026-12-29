@@ -14,6 +14,7 @@ export default function DeviceCodePanel({
   pendingAddress = false,
   showQr = true,
   showAddress = false,
+  staticToken = false,
 }) {
   const canvasRef = useRef(/** @type {HTMLCanvasElement | null} */ (null));
   const stamp = `${address}:${code}`;
@@ -81,7 +82,11 @@ export default function DeviceCodePanel({
         ariaLabel="Code"
         surface="primary"
       />
-      <p className="text-secondary text-sm">This code works for 15 minutes.</p>
+      <p className="text-secondary text-sm">
+        {staticToken
+          ? "It stays active until you disconnect it, or until 90 days pass without it being used."
+          : "This code works for 15 minutes."}
+      </p>
     </div>
   );
 }
@@ -92,4 +97,5 @@ DeviceCodePanel.propTypes = {
   pendingAddress: PropTypes.bool,
   showQr: PropTypes.bool,
   showAddress: PropTypes.bool,
+  staticToken: PropTypes.bool,
 };

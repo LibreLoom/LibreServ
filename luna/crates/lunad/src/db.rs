@@ -126,7 +126,8 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
             revoked_at INTEGER,
             enrolled_at INTEGER,
             rotated_at INTEGER,
-            needs_reconnect INTEGER NOT NULL DEFAULT 0
+            needs_reconnect INTEGER NOT NULL DEFAULT 0,
+            rotatable INTEGER NOT NULL DEFAULT 1
         );
         CREATE INDEX IF NOT EXISTS device_tokens_chain ON device_tokens(chain_id);
         CREATE INDEX IF NOT EXISTS device_tokens_user ON device_tokens(user_id);
@@ -2891,6 +2892,8 @@ pub struct DeviceTokenRow {
     pub enrolled_at: Option<i64>,
     pub rotated_at: Option<i64>,
     pub needs_reconnect: bool,
+    /// False for static advanced tokens that a script cannot rotate.
+    pub rotatable: bool,
 }
 
 fn device_token_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceTokenRow> {
@@ -2907,10 +2910,11 @@ fn device_token_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceTokenRow>
         enrolled_at: row.get::<_, Option<i64>>(9)?,
         rotated_at: row.get::<_, Option<i64>>(10)?,
         needs_reconnect: row.get::<_, i64>(11)? != 0,
+        rotatable: row.get::<_, i64>(12)? != 0,
     })
 }
 
-const DEVICE_TOKEN_COLUMNS: &str = "id, user_id, name, token_hash, scopes, chain_id, created_at, last_used_at, revoked_at, enrolled_at, rotated_at, needs_reconnect";
+const DEVICE_TOKEN_COLUMNS: &str = "id, user_id, name, token_hash, scopes, chain_id, created_at, last_used_at, revoked_at, enrolled_at, rotated_at, needs_reconnect, rotatable";
 
 #[allow(clippy::too_many_arguments)]
 pub fn insert_device_token(
@@ -2978,16 +2982,29 @@ pub fn list_device_tokens_for_user(
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// Clear the broken state left on old devices with the same name when an app
-/// is enrolled again.
+/// Mark a token as static so lunad never rotates it. Scripts that cannot read
+/// `X-Luna-Token-Rotation` rely on this; idle cleanup still applies.
+pub fn set_token_rotatable(conn: &Connection, id: &str, rotatable: bool) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE device_tokens SET rotatable = ?2 WHERE id = ?1",
+        params![id, rotatable as i64],
+    )?;
+    Ok(())
+}
+
+/// Tombstone dead chains with the same name when an app is enrolled again:
+/// clearing both the reconnect flag and rotation markers stops a stale
+/// predecessor from reviving the old device beside the new enrollment.
 pub fn clear_needs_reconnect_for_user_name(
     conn: &Connection,
     user_id: &str,
     name: &str,
 ) -> anyhow::Result<()> {
     conn.execute(
-        "UPDATE device_tokens SET needs_reconnect = 0
-         WHERE user_id = ?1 AND name = ?2 AND needs_reconnect != 0",
+        "UPDATE device_tokens SET rotated_at = NULL, needs_reconnect = 0
+         WHERE user_id = ?1 AND name = ?2
+           AND (needs_reconnect != 0
+                OR chain_id NOT IN (SELECT chain_id FROM device_tokens WHERE revoked_at IS NULL))",
         params![user_id, name],
     )?;
     Ok(())

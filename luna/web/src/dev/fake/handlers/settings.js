@@ -50,7 +50,8 @@ function clearConnectLink(world) {
 }
 
 // ── Devices (api/device_tokens.rs): each person sees their own ───────────────
-const tokenJson = (t) => ({
+const ENROLLMENT_TTL_SECS = 15 * 60;
+const tokenJson = (t, lastLocation = "") => ({
   id: t.id,
   name: t.name,
   created_at: t.created_at,
@@ -59,11 +60,48 @@ const tokenJson = (t) => ({
   manage_other_apps: Boolean(t.manage_other_apps),
   connecting: t.enrolled_at != null,
   needs_reconnect: Boolean(t.needs_reconnect),
-  last_location: t.last_location ?? "",
+  rotatable: t.rotatable !== false,
+  last_location: lastLocation,
 });
 const mineOf = (world, user) => world.tokens.filter((t) => (t.user_id ?? "u1") === user.id);
 const chainOf = (t) => t.chain_id ?? t.id;
+
+/** Delete unredeemed enrollment codes older than 15 minutes, as daemon list does. */
+function deleteExpiredEnrollments(world) {
+  const cutoff = nowSec() - ENROLLMENT_TTL_SECS;
+  const removed = new Set();
+  world.tokens = (world.tokens || []).filter((t) => {
+    const expired = t.enrolled_at != null
+      && t.revoked_at == null
+      && Number(t.enrolled_at) <= cutoff;
+    if (expired) removed.add(t.id);
+    return !expired;
+  });
+  if (removed.size > 0 && world.tokenUsage) {
+    for (const id of removed) delete world.tokenUsage[id];
+  }
+}
+
+/** Latest non-empty location from this chain's device_token_usage rows. */
+function latestLocation(world, rows) {
+  let best = null;
+  let order = 0;
+  for (const token of rows) {
+    for (const usage of world.tokenUsage?.[token.id] ?? []) {
+      order += 1;
+      const location = typeof usage?.location === "string" ? usage.location : "";
+      if (!location.trim()) continue;
+      const usedAt = Number(usage.used_at || 0);
+      if (!best || usedAt > best.usedAt || (usedAt === best.usedAt && order >= best.order)) {
+        best = { location, usedAt, order };
+      }
+    }
+  }
+  return best ? best.location : "";
+}
+
 get("/api/v1/device-tokens", ({ world, user }) => {
+  deleteExpiredEnrollments(world);
   const sorted = mineOf(world, user)
     .map((row, index) => ({ row, index }))
     .sort((a, b) =>
@@ -74,15 +112,23 @@ get("/api/v1/device-tokens", ({ world, user }) => {
     const chain = chainOf(row);
     const existing = chains.get(chain);
     if (!existing) {
-      chains.set(chain, { latest: row, created_at: Number(row.created_at || 0) });
+      chains.set(chain, {
+        latest: row,
+        created_at: Number(row.created_at || 0),
+        rows: [row],
+      });
     } else {
       existing.created_at = Math.min(existing.created_at, Number(row.created_at || 0));
+      existing.rows.push(row);
     }
   }
   return [...chains.values()]
     .filter(({ latest }) => !(latest.revoked_at != null && !latest.needs_reconnect))
     .sort((a, b) => b.created_at - a.created_at)
-    .map(({ latest, created_at }) => tokenJson({ ...latest, created_at }));
+    .map(({ latest, created_at, rows }) => tokenJson(
+      { ...latest, created_at },
+      latestLocation(world, rows),
+    ));
 });
 post("/api/v1/device-tokens", ({ world, user, body }) => {
   const name = String(body.name || "").trim();
@@ -108,6 +154,7 @@ post("/api/v1/device-tokens", ({ world, user, body }) => {
     enrolled_at: body.enroll ? nowSec() : null,
     rotated_at: null,
     needs_reconnect: false,
+    rotatable: body.enroll ? true : body.rotate !== false,
     files: body.files !== false,
     manage_other_apps: Boolean(body.manage_other_apps),
     last_location: "",
@@ -116,7 +163,7 @@ post("/api/v1/device-tokens", ({ world, user, body }) => {
   world.tokens.push(created);
   world.tokenUsage ??= {};
   world.tokenUsage[id] = [];
-  return { ...tokenJson(created), token: created.token };
+  return { ...tokenJson(created, ""), token: created.token };
 });
 get("/api/v1/device-tokens/:id/usage", ({ world, user, params, query }) => {
   const found = mineOf(world, user).find((t) => t.id === params.id);

@@ -89,6 +89,9 @@ install_and_launch() {
 
   if [ "$REPAIR" = "1" ] || [ "$mode" = "pair" ]; then
     echo "    Pairing via $DEVICE_URL"
+    # A fresh code needs a signed-out app: installDebug keeps app data, and
+    # the same Luna URL would otherwise be skipped as already connected.
+    adb shell pm clear "$APP_ID" >/dev/null 2>&1 || true
     adb shell am start -a android.intent.action.VIEW -d "'$PAIR_URI'" \
       --es "$PAIR_EXTRA" "$TOKEN" -n "${APP_ID}/${ACTIVITY}" >/dev/null
   else

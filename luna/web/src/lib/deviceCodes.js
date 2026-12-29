@@ -53,7 +53,7 @@ export function forgetDeviceCode(id) {
   }
 }
 
-/** @param {Set<string> | string[]} keepIds Forget every saved code except those still connecting. */
+/** @param {Set<string> | string[]} keepIds Forget every saved code except unexpired ones still connecting. */
 export function forgetDeviceCodesExcept(keepIds) {
   const store = storage();
   if (!store) return;
@@ -62,7 +62,15 @@ export function forgetDeviceCodesExcept(keepIds) {
     for (let index = store.length - 1; index >= 0; index -= 1) {
       const key = store.key(index);
       if (!key || !key.startsWith(PREFIX)) continue;
-      if (!keep.has(key.slice(PREFIX.length))) store.removeItem(key);
+      let expired = true;
+      try {
+        const saved = JSON.parse(store.getItem(key) || "null");
+        const expiresAt = Number(saved?.expires_at);
+        expired = !saved?.code || !Number.isFinite(expiresAt) || expiresAt <= Date.now();
+      } catch {
+        expired = true;
+      }
+      if (expired || !keep.has(key.slice(PREFIX.length))) store.removeItem(key);
     }
   } catch {
     // Nothing to clear.

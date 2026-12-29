@@ -136,7 +136,20 @@ object BackupPrefs {
     fun token(context: Context): String? = prefs(context)?.getString("token", null)
 
     /** Changes on every sign-in and sign-out, so late responses cannot touch a newer session. */
-    fun sessionNonce(context: Context): String? = prefs(context)?.getString("session_nonce", null)
+    fun sessionNonce(context: Context): String? {
+        val p = prefs(context) ?: return null
+        val existing = p.getString("session_nonce", null)
+        if (!existing.isNullOrBlank()) return existing
+        return synchronized(sessionLock) {
+            val current = p.getString("session_nonce", null)
+            if (!current.isNullOrBlank()) return@synchronized current
+            // Upgraded installs signed in before nonces existed: seed one once
+            // so their saved token still counts as a live session.
+            if (p.getString("token", null).isNullOrBlank()) return@synchronized null
+            val created = UUID.randomUUID().toString()
+            if (p.edit().putString("session_nonce", created).commit()) created else null
+        }
+    }
 
     /**
      * Swap the credential in place after a rotation, keeping setup and sign-in
@@ -212,7 +225,7 @@ object BackupPrefs {
         synchronized(sessionLock) {
             val p = prefs(context)
                 ?: throw IllegalStateException("This phone couldn't store the sign-in safely. Media backup can't start.")
-            p.edit()
+            val editor = p.edit()
                 .putString("base_url", baseUrl)
                 .putString("token", token)
                 .putString("session_nonce", UUID.randomUUID().toString())
@@ -233,11 +246,11 @@ object BackupPrefs {
                 .remove("contacts.last_export_at")
                 .remove("contacts.upload_hash")
                 .remove("contacts.restoring_at")
-                .apply {
-                    if (driveId != null) putString("media.drive_id", driveId)
-                    if (driveLabel != null) putString("media.drive_label", driveLabel)
-                }
-                .apply()
+            if (driveId != null) editor.putString("media.drive_id", driveId)
+            if (driveLabel != null) editor.putString("media.drive_label", driveLabel)
+            if (!editor.commit()) {
+                throw IllegalStateException("This phone couldn't store the sign-in safely. Media backup can't start.")
+            }
         }
         LunaApi.clearRotations()
     }
@@ -431,14 +444,18 @@ object BackupPrefs {
         LunaApi.clearRotations()
     }
 
-    private fun clearSessionLocked(context: Context) {
+    private fun clearSessionLocked(context: Context, needsReconnect: Boolean = false) {
         BackupProgress.clear()
         // Only the signed-in person's values: the migration marker and the
         // uploaded-item log belong to this install, not the session.
         val p = prefs(context)
-        val keepMarker = p?.getBoolean("prefs_v2", false) ?: false
-        p?.edit()?.clear()?.apply()
-        if (keepMarker) p?.edit()?.putBoolean("prefs_v2", true)?.apply()
+        if (p != null) {
+            val keepMarker = p.getBoolean("prefs_v2", false)
+            val editor = p.edit().clear()
+            if (keepMarker) editor.putBoolean("prefs_v2", true)
+            if (needsReconnect) editor.putBoolean("needs_reconnect", true)
+            editor.commit()
+        }
         uploadedLog(context).clear()
     }
 
@@ -451,8 +468,7 @@ object BackupPrefs {
             if (sessionNonce(context) != expectedNonce) {
                 false
             } else {
-                clearSessionLocked(context)
-                prefs(context)?.edit()?.putBoolean("needs_reconnect", true)?.apply()
+                clearSessionLocked(context, needsReconnect = true)
                 true
             }
         }

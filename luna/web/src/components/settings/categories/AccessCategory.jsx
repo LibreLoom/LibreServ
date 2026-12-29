@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { Globe2, KeyRound, LogOut, Pencil, Save, Shield, User, UserRound } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -271,7 +271,6 @@ function ProfileCard() {
 
 export default function AccessCategory() {
   const { addToast } = useToast();
-  const queryClient = useQueryClient();
   const { endSession } = useOptionalAuth() || {};
   const [error, setError] = useState(null);
 
@@ -285,15 +284,6 @@ export default function AccessCategory() {
     onError: (err) => setError(apiErrorMessage(err, "Couldn't sign out of every browser. Try again.")),
   });
 
-  const signOutApps = useMutation({
-    mutationFn: () => postJson("/api/v1/auth/revoke-devices", {}),
-    onSuccess: () => {
-      addToast({ type: "success", message: "Signed out of every app and device." });
-      queryClient.invalidateQueries({ queryKey: ["device-tokens"] });
-    },
-    onError: (err) => setError(apiErrorMessage(err, "Couldn't sign out of every app and device. Try again.")),
-  });
-
   useStrandedErrorToast(error, false, () => setError(null));
 
   return (
@@ -304,6 +294,7 @@ export default function AccessCategory() {
         <SettingsRow
           label="Sign out of Luna in every browser"
           description="Signs you out in every browser, including this one. Apps and devices keep working."
+          hideDivider
           stack
         >
           <Button
@@ -313,21 +304,6 @@ export default function AccessCategory() {
           >
             <LogOut size={ICON_SIZE.sm} aria-hidden="true" />
             Sign out of Luna in every browser
-          </Button>
-        </SettingsRow>
-        <SettingsRow
-          label="Sign out all apps"
-          description="Stops every app and device from working. Each one then needs a new code."
-          hideDivider
-          stack
-        >
-          <Button
-            variant="accent"
-            loading={signOutApps.isPending}
-            onClick={() => signOutApps.mutate()}
-          >
-            <LogOut size={ICON_SIZE.sm} aria-hidden="true" />
-            Sign out all apps
           </Button>
         </SettingsRow>
       </SettingsCard>

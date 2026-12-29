@@ -232,7 +232,7 @@ async fn update_me(
         "role": user.role,
         "signed_out": changed_password,
         "message": if changed_password {
-            "Password changed. Every browser and device is now signed out."
+            "Password changed. Every browser, app, and device is now signed out."
         } else {
             "Saved."
         },
@@ -470,7 +470,7 @@ async fn revoke_devices(
     })?;
     Ok(Json(json!({
         "ok": true,
-        "message": "Every app is signed out. Your devices no longer work.",
+        "message": "Every browser, app, and device is now signed out.",
     })))
 }
 

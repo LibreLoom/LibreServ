@@ -172,7 +172,7 @@ export default [
   {
     id: "settings/security-sessions",
     area: "Settings: Security",
-    title: "Sign out of every browser / app",
+    title: "Sign out of every browser",
     url: "/settings#security",
     seed: (w) => {
       w.tokens = [{
@@ -186,11 +186,14 @@ export default [
         needs_reconnect: false,
         last_location: "your home network",
       }];
+      w.tokenUsage = {
+        t1: [{ category: "Backed up photos", location: "your home network", used_at: at(HOUR) }],
+      };
     },
     check: [
       "Signing out of browsers ends this session too",
-      "Signing out of apps disconnects every app and device, and Devices is empty afterwards",
-      "No Apps and access tokens card remains in Security",
+      "Security has no app or device sign-out row and no Apps and access tokens card",
+      "Apps and devices are signed out from Settings -> Devices",
     ],
   },
   {
@@ -227,6 +230,7 @@ export default [
       "Lead-in says: Back up photos and contacts from your phone, and backup & sync files with your computer.",
       "Add a device shows Phone and Computer steps; Phone creates a code and shows a QR code with This code works for 15 minutes.",
       "Computer offers Log into Luna Desktop; Advanced offers Other app or script with Files on and Manage other apps off.",
+      "Advanced creates a static token shown once with Copy code and the idle note, and the device appears connected in the list.",
       "The idle note says: It stays active until you disconnect it, or until 90 days pass without it being used.",
     ],
   },
@@ -252,7 +256,16 @@ export default [
           { category: "Backed up photos", location: "Mumbai, India", used_at: at(3 * DAY) },
           { category: "Opened files", location: "Mumbai, India", used_at: at(4 * DAY) },
         ],
+        t2: [
+          { category: "Backed up photos", location: "your home network", used_at: at(DAY) },
+        ],
+        t3: [
+          { category: "Opened files", location: "Mumbai, India", used_at: at(5 * DAY) },
+        ],
         t4: [],
+        t5: [
+          { category: "Set up another app", location: "an unknown location", used_at: at(2 * HOUR) },
+        ],
       };
     },
     check: [
@@ -283,7 +296,7 @@ export default [
     },
     check: [
       "Advanced -> Other app or script refuses a blank name with \"Give this device a name between 1 and 80 characters.\" inside the dialog",
-      "Adding the same name again clears an old needs sign-in row",
+      "Adding the same name again creates a static token and shows it once",
     ],
   },
   {
@@ -293,6 +306,33 @@ export default [
     url: "/settings#devices",
     faults: [{ match: "GET /api/v1/device-tokens", mode: "500" }],
     check: ["Error is shown in place, the rest of the page works"],
+  },
+  {
+    id: "settings/devices-sign-out",
+    area: "Settings: Devices",
+    title: "Sign out all apps and devices",
+    url: "/settings#devices",
+    seed: (w) => {
+      w.tokens = [{
+        id: "t1",
+        name: "Phone",
+        created_at: at(5 * DAY),
+        last_used_at: at(HOUR),
+        enrolled_at: null,
+        files: true,
+        manage_other_apps: false,
+        needs_reconnect: false,
+        last_location: "your home network",
+      }];
+      w.tokenUsage = {
+        t1: [{ category: "Backed up photos", location: "your home network", used_at: at(HOUR) }],
+      };
+    },
+    check: [
+      "Sign out all apps and devices disconnects every app and device and empties the list",
+      "The toast says every app and device was signed out",
+      "Security has no app sign-out row",
+    ],
   },
   // ── Cloud backup and recovery phrase ────────────────────────────────────────────────
   {

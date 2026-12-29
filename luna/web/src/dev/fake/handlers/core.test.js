@@ -311,4 +311,28 @@ describe("fake device revocation on auth changes", () => {
     expect(world.tokens[1].revoked_at).toBeNull();
     expect(world.tokens).toHaveLength(2);
   });
+
+  it("an Admin password reset and user delete revoke or remove that person's devices", async () => {
+    const world = startFake((w) => {
+      w.users.push(makeUser({ id: "u2", username: "sam", display_name: "Sam", role: "user" }));
+      w.tokens = [
+        { id: "t1", user_id: "u1", name: "Kitchen Mac", chain_id: "c1", created_at: 1, revoked_at: null },
+        { id: "t2", user_id: "u2", name: "Sam's phone", chain_id: "c2", created_at: 1, revoked_at: null },
+      ];
+      w.tokenUsage = {
+        t1: [],
+        t2: [{ category: "Opened files", location: "Mumbai, India", used_at: 1 }],
+      };
+    });
+
+    const reset = await requestJson("PATCH", "/api/v1/users/u2", { password: "hunter22hunter3" });
+    expect(reset.status).toBe(200);
+    expect(world.tokens.find((t) => t.id === "t2").revoked_at).toBeTruthy();
+    expect(world.tokens.find((t) => t.id === "t1").revoked_at).toBeNull();
+
+    const removed = await requestJson("DELETE", "/api/v1/users/u2", {});
+    expect(removed.status).toBe(200);
+    expect(world.tokens.map((t) => t.id)).toEqual(["t1"]);
+    expect(world.tokenUsage.t2).toBeUndefined();
+  });
 });

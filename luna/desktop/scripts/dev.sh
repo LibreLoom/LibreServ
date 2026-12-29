@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rapid-dev loop for Luna Desktop (GTK):
-#   - ensures Luna is up and a device code is ready
+#   - ensures Luna is up and a fresh sign-in code is ready
 #   - prefills the receiver's Advanced fields (and connects by default)
 #   - cargo-watch rebuild+restart on save
 #   - GTK Inspector via GTK_DEBUG=interactive

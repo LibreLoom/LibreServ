@@ -174,7 +174,7 @@ describe("SettingsPage", () => {
 
     await user.click(screen.getByRole("button", { name: /^Security$/i }));
     expect(await screen.findByRole("button", { name: /Sign out of Luna in every browser/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Sign out all apps" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Sign out all apps/i })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Apps and access tokens" })).toBeNull();
     expect(screen.queryByRole("button", { name: /New access token/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Revoke app access/i })).toBeNull();
@@ -194,6 +194,8 @@ describe("SettingsPage", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Devices" })).toBeTruthy();
     expect(await screen.findByText("Back up photos and contacts from your phone, and backup & sync files with your computer.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add a device" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign out all apps and devices" })).toBeTruthy();
+    expect(screen.getByText("Stops every app and device from working. Each one then needs a new code.")).toBeTruthy();
     expect(screen.getByText("It stays active until you disconnect it, or until 90 days pass without it being used.")).toBeTruthy();
     expect(screen.getByRole("link", { name: /Download the Luna app for Android/i })).toBeTruthy();
     expect(screen.getByRole("link", { name: /Download Luna Desktop/i })).toBeTruthy();

@@ -34,6 +34,12 @@ class PairingQrTest {
     }
 
     @Test
+    fun rejectsAnInvalidLunaAddress() {
+        assertNull(PairingQr.decode("luna://pair?url=http%3A%2F%2F&token=x"))
+        assertNull(PairingQr.decode("""{"url":"http://","token":"x"}"""))
+    }
+
+    @Test
     fun rejectsPrefixHosts() {
         assertNull(PairingQr.decode("luna://pairing?url=http://luna.local&token=x"))
         assertNull(PairingQr.decode("luna:pairing?url=http://luna.local&token=x"))

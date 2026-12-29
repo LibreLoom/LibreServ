@@ -59,9 +59,9 @@ pub fn decode(raw: &str) -> Option<Pairing> {
 }
 
 fn pairing_from(url: Option<&str>, token: Option<&str>) -> Option<Pairing> {
-    let url = url?.trim().trim_end_matches('/').to_string();
+    let url = crate::luna_url::normalize_luna_base_url(url?).ok()?;
     let token = token?.trim().to_string();
-    if url.is_empty() || token.is_empty() {
+    if token.is_empty() {
         return None;
     }
     Some(Pairing { url, token })
@@ -132,5 +132,10 @@ mod tests {
         assert!(decode("https://pair?url=http://luna.local&token=tok").is_none());
         assert!(decode("not a pairing").is_none());
         assert!(decode("").is_none());
+    }
+
+    #[test]
+    fn rejects_malformed_addresses() {
+        assert!(decode("luna://pair?url=http%3A%2F%2F&token=x").is_none());
     }
 }

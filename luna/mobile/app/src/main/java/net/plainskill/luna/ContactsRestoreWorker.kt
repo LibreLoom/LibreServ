@@ -63,7 +63,6 @@ class ContactsRestoreWorker(context: Context, params: WorkerParameters) : Corout
             throw e
         } catch (e: LunaApi.ApiException) {
             val message = LunaApi.describeError(e)
-            if (e.unauthorized) BackupPrefs.signOutForReconnect(applicationContext)
             ContactsRestoreProgress.fail(message)
             cancelNotification()
             showFailed(message)

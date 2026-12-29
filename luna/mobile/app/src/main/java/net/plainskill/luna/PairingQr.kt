@@ -13,7 +13,7 @@ data class Pairing(val url: String, val code: String)
 
 object PairingQr {
     fun encode(url: String, code: String): String {
-        val cleanUrl = trimUrl(url)
+        val cleanUrl = trimUrl(url) ?: url.trim().trimEnd('/')
         val cleanCode = code.trim()
         return "luna://pair?url=${enc(cleanUrl)}&token=${enc(cleanCode)}"
     }
@@ -33,7 +33,7 @@ object PairingQr {
         val text = raw?.trim().orEmpty()
         if (text.isEmpty()) return null
         if (text.startsWith("{")) {
-            val url = trimUrl(JsonFields.string(text, "url") ?: "")
+            val url = trimUrl(JsonFields.string(text, "url") ?: "") ?: return null
             val code = (JsonFields.string(text, "token") ?: "").trim()
             return if (url.isEmpty() || code.isEmpty()) null else Pairing(url, code)
         }
@@ -47,7 +47,7 @@ object PairingQr {
             val value = dec(part.substring(eq + 1)) ?: return null
             params[key] = value
         }
-        val url = trimUrl(params["url"] ?: "")
+        val url = trimUrl(params["url"] ?: "") ?: return null
         val code = (params["token"] ?: "").trim()
         if (url.isEmpty() || code.isEmpty()) return null
         return Pairing(url, code)
@@ -96,8 +96,7 @@ object PairingQr {
 
     private data class RawUri(val query: String)
 
-    private fun trimUrl(url: String): String =
-        LunaUrl.normalize(url) ?: url.trim().trimEnd('/')
+    private fun trimUrl(url: String): String? = LunaUrl.normalize(url)
 
     private fun enc(value: String): String =
         URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20")

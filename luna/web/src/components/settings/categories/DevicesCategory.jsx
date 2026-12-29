@@ -1,17 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import PropTypes from "prop-types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, History, Laptop, Plus, RefreshCw, Trash2, TriangleAlert, X } from "lucide-react";
+import { Download, History, Laptop, LogOut, Plus, RefreshCw, Trash2, TriangleAlert, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
+import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import { ActionTooltipGroup } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { useSpringExpand } from "@libreloom/ui/hooks/useSpringExpand.js";
-import { apiErrorMessage, deleteJson, getJson } from "../../../lib/api.js";
+import { apiErrorMessage, deleteJson, getJson, postJson } from "../../../lib/api.js";
 import { DESKTOP_APP_DOWNLOAD_URL, MOBILE_APP_DOWNLOAD_URL } from "../../../lib/appDownloads.js";
 import { forgetDeviceCode, forgetDeviceCodesExcept, readDeviceCode } from "../../../lib/deviceCodes.js";
 import { formatTimeOfDay } from "../../../lib/timeFormat.js";
@@ -124,9 +125,10 @@ function DeviceRow({
   const [activityOpen, setActivityOpen] = useState(false);
   const { use12HourTime } = useTimeFormat();
   const { outerRef, innerRef } = useSpringExpand(activityOpen, { trackContent: true });
+  const tzOffset = new Date().getTimezoneOffset();
   const usage = useQuery({
-    queryKey: ["device-token-usage", device.id],
-    queryFn: () => getJson(`/api/v1/device-tokens/${device.id}/usage?tz_offset_minutes=${new Date().getTimezoneOffset()}`),
+    queryKey: ["device-token-usage", device.id, tzOffset],
+    queryFn: () => getJson(`/api/v1/device-tokens/${device.id}/usage?tz_offset_minutes=${tzOffset}`),
     enabled: activityOpen,
   });
   const connecting = Boolean(device.connecting);
@@ -331,34 +333,45 @@ export default function DevicesCategory() {
     },
   });
 
+  const signOutApps = useMutation({
+    mutationFn: () => postJson("/api/v1/auth/revoke-devices", {}),
+    onSuccess: () => {
+      forgetDeviceCodesExcept(new Set());
+      setCodes({});
+      queryClient.invalidateQueries({ queryKey: ["device-tokens"] });
+      addToast({ type: "success", message: "Signed out of every app and device." });
+    },
+    onError: (err) => {
+      addToast({
+        type: "error",
+        message: apiErrorMessage(err, "Couldn't sign out of every app and device. Try again."),
+      });
+    },
+  });
+
   const list = Array.isArray(devices.data) ? devices.data : [];
+  const devicesLoaded = devices.isSuccess && Array.isArray(devices.data);
   const pendingDisconnectId = disconnect.isPending ? disconnect.variables?.id : "";
   const pendingDisconnectIsPending = Boolean(disconnect.isPending && disconnect.variables?.pending);
 
-  const seenConnecting = useRef(new Set());
   useEffect(() => {
-    if (!Array.isArray(devices.data)) return;
+    if (!devicesLoaded) return;
     const live = new Set(
       devices.data
         .filter((device) => device?.connecting && device?.id)
         .map((device) => device.id),
     );
-    const stale = [...seenConnecting.current].filter((id) => !live.has(id));
-    for (const id of live) seenConnecting.current.add(id);
-    for (const id of stale) {
-      seenConnecting.current.delete(id);
-      forgetDeviceCode(id);
-    }
-    if (stale.length > 0) {
-      setCodes((current) => {
-        if (!stale.some((id) => id in current)) return current;
-        const next = { ...current };
-        for (const id of stale) delete next[id];
-        return next;
-      });
-    }
-    forgetDeviceCodesExcept(new Set([...live, ...Object.keys(codes)]));
-  }, [devices.data, codes]);
+    // Drop saved codes whose device is no longer waiting in the settled list.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- prune codes from the server's settled device list
+    setCodes((current) => {
+      const next = {};
+      for (const id of live) {
+        if (Object.prototype.hasOwnProperty.call(current, id)) next[id] = current[id];
+      }
+      return Object.keys(next).length === Object.keys(current).length ? current : next;
+    });
+    forgetDeviceCodesExcept(live);
+  }, [devicesLoaded, devices.data]);
 
   function openAdd(device = null) {
     setReconnectDevice(device);
@@ -464,6 +477,24 @@ export default function DevicesCategory() {
         </p>
       </SettingsCard>
 
+      <SettingsCard icon={LogOut} title="Apps and devices" padding={false} index={1} noHeightAnim={false}>
+        <SettingsRow
+          label="Sign out all apps and devices"
+          description="Stops every app and device from working. Each one then needs a new code."
+          hideDivider
+          stack
+        >
+          <Button
+            variant="accent"
+            loading={signOutApps.isPending}
+            onClick={() => signOutApps.mutate()}
+          >
+            <LogOut size={ICON_SIZE.sm} aria-hidden="true" />
+            Sign out all apps and devices
+          </Button>
+        </SettingsRow>
+      </SettingsCard>
+
       <ConfirmModal
         open={disconnectTarget != null}
         variant="danger"
@@ -492,6 +523,7 @@ export default function DevicesCategory() {
         onClose={closeAdd}
         reconnectName={reconnectDevice?.name || ""}
         devices={list}
+        devicesLoaded={devicesLoaded}
         onIssued={handleIssued}
         onDiscarded={handleDiscarded}
       />

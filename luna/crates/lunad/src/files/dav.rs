@@ -233,12 +233,16 @@ fn require_dav_user(
                     | "LOCK"
                     | "UNLOCK"
             );
-            let (action, detail, category) = if write {
+            let (action, detail, category) = if token_ctx.enrolled_redeemed {
+                ("Devices", "Added an app", "Set up another app")
+            } else if write {
                 ("WebDAV", "Changed files", "Backed up files")
             } else {
                 ("WebDAV", "Opened files", "Opened files")
             };
-            if let Ok(conn) = state.db.lock() {
+            if !token_ctx.grace_replay
+                && let Ok(conn) = state.db.lock()
+            {
                 let activity = crate::db::DeviceTokenActivity {
                     action,
                     detail,

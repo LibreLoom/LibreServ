@@ -22,6 +22,13 @@ struct CreateBody {
     enroll: bool,
     files: Option<bool>,
     manage_other_apps: Option<bool>,
+    /// False for a static advanced token that cannot rotate.
+    #[serde(default = "default_true")]
+    rotate: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -49,6 +56,7 @@ fn device_row_json(dt: &db::DeviceTokenRow, created_at: i64, last_location: Opti
         "manage_other_apps": dt.scopes & db::SCOPE_TOKENS_MANAGE != 0,
         "connecting": dt.enrolled_at.is_some(),
         "needs_reconnect": dt.needs_reconnect,
+        "rotatable": dt.rotatable,
         "last_location": last_location.unwrap_or(""),
     })
 }
@@ -153,6 +161,9 @@ async fn create(
         enrolled_at,
     )
     .map_err(failed(SAVE_FAILED))?;
+    if !body.rotate && !body.enroll {
+        db::set_token_rotatable(&tx, &id, false).map_err(failed(SAVE_FAILED))?;
+    }
     let row = db::get_device_token_by_id(&tx, &id)
         .map_err(failed(SAVE_FAILED))?
         .ok_or_else(|| json_error(StatusCode::INTERNAL_SERVER_ERROR, SAVE_FAILED))?;
@@ -390,6 +401,16 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         body
+    }
+
+    fn age_enrollment(h: &Harness, raw: &str, secs: i64) {
+        let id = token_row(h, raw).expect("token row").id;
+        let conn = h.state.db.lock().unwrap();
+        conn.execute(
+            "UPDATE device_tokens SET enrolled_at = ?2 WHERE id = ?1",
+            rusqlite::params![id, db::now_unix() - secs],
+        )
+        .unwrap();
     }
 
     fn token_row(h: &Harness, raw: &str) -> Option<db::DeviceTokenRow> {
@@ -1054,6 +1075,23 @@ mod tests {
         assert_eq!(after.as_array().unwrap().len(), 1);
         assert_eq!(after[0]["needs_reconnect"], false);
         assert_eq!(after[0]["connecting"], true);
+
+        // The replaced chain is tombstoned: a late stale token cannot revive
+        // it as a second "needs sign in" device beside the new enrollment.
+        crate::auth::forget_rotated_predecessor(&hash_device_token(&token));
+        let (status, body) = send(&h, Method::GET, "/api/v1/users/directory", &token, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_ne!(body["error"], "This app needs to sign in again.");
+        let (_, _, still) = browser(
+            &h,
+            &h.jamie_session,
+            Method::GET,
+            "/api/v1/device-tokens",
+            None,
+        )
+        .await;
+        assert_eq!(still.as_array().unwrap().len(), 1);
+        assert_eq!(still[0]["connecting"], true);
     }
 
     #[tokio::test]
@@ -1255,6 +1293,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let files_token = files_only["token"].as_str().unwrap().to_string();
 
+        let jamie_uri = format!("/api/v1/users/{}", h.jamie_id);
         for (method, uri, body) in [
             (Method::POST, "/api/v1/auth/revoke-devices", Some(json!({}))),
             (
@@ -1268,6 +1307,21 @@ mod tests {
                 Some(json!({ "username": "evil", "password": "hunter22hunter1" })),
             ),
             (Method::POST, "/api/v1/setup", Some(json!({}))),
+            (Method::POST, "/api/v1/users", Some(json!({}))),
+            (Method::PATCH, jamie_uri.as_str(), Some(json!({}))),
+            (Method::DELETE, jamie_uri.as_str(), None),
+            (
+                Method::POST,
+                "/api/v1/connect/device-token/reveal",
+                Some(json!({})),
+            ),
+            (Method::PUT, "/api/v1/cloud/phrase", Some(json!({}))),
+            (
+                Method::POST,
+                "/api/v1/system/factory-reset",
+                Some(json!({})),
+            ),
+            (Method::POST, "/api/v1/drives/photos/eject", Some(json!({}))),
         ] {
             let (status, _, result) = send_with(
                 &h,
@@ -1301,16 +1355,6 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         let manager_token = manager["token"].as_str().unwrap().to_string();
-        let (status, _, result) = send_with(
-            &h,
-            Method::POST,
-            "/api/v1/auth/revoke-devices",
-            Cred::Bearer(&manager_token),
-            &[],
-            Some(json!({})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{result}");
         let (status, _, _) = send_with(
             &h,
             Method::GET,
@@ -1321,6 +1365,44 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _, result) = send_with(
+            &h,
+            Method::POST,
+            "/api/v1/auth/revoke-devices",
+            Cred::Bearer(&manager_token),
+            &[],
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+    }
+
+    #[tokio::test]
+    async fn static_advanced_tokens_do_not_rotate_but_still_cleanup_on_idle() {
+        let h = harness();
+        let (status, _, created) = browser(
+            &h,
+            &h.jamie_session,
+            Method::POST,
+            "/api/v1/device-tokens",
+            Some(json!({ "name": "Script", "rotate": false })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(created["rotatable"], false);
+        let token = created["token"].as_str().unwrap().to_string();
+        age_token(&h, &token, 25 * 3600);
+        let (status, headers, _) = send_with(
+            &h,
+            Method::GET,
+            "/api/v1/users/directory",
+            Cred::Bearer(&token),
+            &[("X-Luna-Rotate-Token", "1")],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(headers.get(crate::auth::TOKEN_ROTATION_HEADER).is_none());
     }
 
     #[tokio::test]
@@ -1328,7 +1410,7 @@ mod tests {
         let h = harness();
         let created = mint_enroll(&h, "Phone").await;
         let code = created["token"].as_str().unwrap().to_string();
-        age_token(&h, &code, 16 * 60);
+        age_enrollment(&h, &code, 16 * 60);
         let (_, _, list) = browser(
             &h,
             &h.jamie_session,

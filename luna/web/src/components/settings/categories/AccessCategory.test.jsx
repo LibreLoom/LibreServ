@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import AccessCategory from "./AccessCategory.jsx";
@@ -48,31 +48,20 @@ describe("AccessCategory", () => {
     vi.unstubAllGlobals();
   });
 
-  it("shows browser sign-out and no app token management", async () => {
+  it("shows browser sign-out and no app or device management", async () => {
     renderAccess();
     expect(await screen.findByRole("heading", { name: "Browsers" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Sign out of Luna in every browser/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Sign out all apps" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Sign out all apps/i })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Apps and access tokens" })).toBeNull();
     expect(screen.queryByRole("button", { name: /New access token/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Revoke app access/i })).toBeNull();
     expect(screen.queryByText(/Luna cannot show a list of every browser/i)).toBeNull();
   });
 
-  it("uses apps and devices wording on the sign-out rows", async () => {
+  it("says apps and devices keep working when browsers are signed out", async () => {
     renderAccess();
     expect(await screen.findByText(/Apps and devices keep working\./)).toBeTruthy();
-    expect(screen.getByText(/Each one then needs a new code/i)).toBeTruthy();
-  });
-
-  it("signs out every app through revoke-devices", async () => {
-    const { userEvent } = await import("@testing-library/user-event");
-    const user = userEvent.setup();
-    renderAccess();
-    await user.click(await screen.findByRole("button", { name: "Sign out all apps" }));
-    await waitFor(() => {
-      const calls = /** @type {any} */ (fetch).mock.calls;
-      expect(calls.some(([u, init]) => String(u).includes("/auth/revoke-devices") && init?.method === "POST")).toBe(true);
-    });
+    expect(screen.queryByText(/Each one then needs a new code/i)).toBeNull();
   });
 });

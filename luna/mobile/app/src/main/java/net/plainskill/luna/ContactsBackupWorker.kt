@@ -169,9 +169,12 @@ class ContactsBackupWorker(context: Context, params: WorkerParameters) : Corouti
             clearForeground()
             showStopped(message)
             return Result.failure()
+        } catch (_: LunaApi.StaleSessionException) {
+            // The session ended or was replaced; stop without touching the new one.
+            clearForeground()
+            return Result.failure()
         } catch (e: LunaApi.ApiException) {
             val message = LunaApi.describeError(e)
-            if (e.unauthorized) BackupPrefs.signOutForReconnect(context)
             BackupProgress.fail(BackupFeature.CONTACTS, message)
             clearForeground()
             if (e.unauthorized) {

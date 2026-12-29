@@ -49,8 +49,9 @@ function stubApi({ onCreate, addresses } = {}) {
         manage_other_apps: Boolean(body.manage_other_apps),
         connecting: Boolean(body.enroll),
         needs_reconnect: false,
+        rotatable: body.enroll ? true : body.rotate !== false,
         last_location: "",
-        ...(body.enroll ? { token: "code-123" } : {}),
+        token: "code-123",
       });
     }
     if (method === "DELETE" && path.startsWith("/api/v1/device-tokens/")) {
@@ -62,7 +63,7 @@ function stubApi({ onCreate, addresses } = {}) {
   return fetchMock;
 }
 
-/** @param {{ onClose?: () => void, reconnectName?: string, devices?: any[], onIssued?: (device: any, code: string) => void, onDiscarded?: (id: string) => void }} [props] */
+/** @param {{ onClose?: () => void, reconnectName?: string, devices?: any[], devicesLoaded?: boolean, onIssued?: (device: any, code: string) => void, onDiscarded?: (id: string) => void }} [props] */
 function renderModal(props = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -77,7 +78,7 @@ function renderModal(props = {}) {
       </QueryClientProvider>
     </ToastProvider>
   );
-  let current = props;
+  let current = { devicesLoaded: true, ...props };
   const result = render(ui(current));
   function rerenderModal(next = {}) {
     current = { ...current, ...next };
@@ -177,11 +178,12 @@ describe("DevicesAddModal", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalled());
   });
 
-  it("creates an advanced code for another app with its chosen scopes", async () => {
+  it("creates a static advanced token for another app with its chosen scopes", async () => {
     const fetchMock = stubApi();
     const onIssued = vi.fn();
+    const onClose = vi.fn();
     const user = userEvent.setup();
-    renderModal({ onIssued });
+    renderModal({ onIssued, onClose });
 
     await user.click(await screen.findByRole("button", { name: "Advanced" }));
     expect(screen.getByRole("button", { name: "Advanced" })).toHaveAttribute("aria-expanded", "true");
@@ -195,7 +197,8 @@ describe("DevicesAddModal", () => {
     await user.click(manage);
     await user.click(await enabledButton("Create code"));
 
-    expect(await screen.findByText("This code works for 15 minutes.")).toBeInTheDocument();
+    expect(await screen.findByText("It stays active until you disconnect it, or until 90 days pass without it being used.")).toBeInTheDocument();
+    expect(screen.queryByText("This code works for 15 minutes.")).toBeNull();
     expect(screen.getByLabelText("Luna address")).toHaveValue(window.location.origin);
     expect(screen.getByLabelText("Code")).toHaveValue("code-123");
     expect(screen.queryByLabelText("QR code for Luna address and code")).toBeNull();
@@ -205,11 +208,17 @@ describe("DevicesAddModal", () => {
     );
     expect(JSON.parse(createCall[1].body)).toEqual({
       name: "Kitchen script",
-      enroll: true,
+      rotate: false,
       files: true,
       manage_other_apps: true,
     });
     expect(onIssued).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(onClose).toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(
+      ([url, init]) => String(url).startsWith("/api/v1/device-tokens/") && init?.method === "DELETE",
+    )).toBe(false);
   });
 
   it("refuses a blank name inside the dialog", async () => {
@@ -328,6 +337,132 @@ describe("DevicesAddModal", () => {
     expect(fetchMock.mock.calls.some(
       ([url, init]) => String(url).startsWith("/api/v1/device-tokens/") && init?.method === "DELETE",
     )).toBe(false);
+  });
+
+  it("waits for devices to load and does not complete on an existing same-name device", async () => {
+    const fetchMock = stubApi({
+      onCreate: (body) => json({
+        id: "t-issued",
+        name: body.name,
+        created_at: 10,
+        last_used_at: 0,
+        files: true,
+        manage_other_apps: false,
+        connecting: true,
+        needs_reconnect: false,
+        rotatable: true,
+        last_location: "",
+        token: "code-123",
+      }),
+    });
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    const existing = [{ id: "t-old", name: "Phone", created_at: 1, connecting: false, needs_reconnect: false }];
+    const { rerenderModal } = renderModal({ devices: existing, devicesLoaded: false, onClose });
+
+    const phone = await screen.findByRole("button", { name: /Show a code to scan with the Luna app\./ });
+    await waitFor(() => expect(phone).toBeDisabled());
+    expect(fetchMock.mock.calls.some(
+      ([url, init]) => String(url) === "/api/v1/device-tokens" && init?.method === "POST",
+    )).toBe(false);
+
+    rerenderModal({ devicesLoaded: true });
+    await waitFor(() => expect(phone).toBeEnabled());
+    await user.click(phone);
+    expect(await screen.findByText("This code works for 15 minutes.")).toBeInTheDocument();
+    rerenderModal({ devices: existing });
+    await waitFor(() => expect(screen.getByText("This code works for 15 minutes.")).toBeInTheDocument());
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("does not complete on a newly listed same-name device when the issued row was never connecting", async () => {
+    stubApi({
+      onCreate: (body) => json({
+        id: "t-issued",
+        name: body.name,
+        created_at: 10,
+        last_used_at: 0,
+        files: true,
+        manage_other_apps: false,
+        connecting: true,
+        needs_reconnect: false,
+        rotatable: true,
+        last_location: "",
+        token: "code-123",
+      }),
+    });
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    const { rerenderModal } = renderModal({ devices: [], onClose });
+
+    await user.click(await enabledButton(/Show a code to scan with the Luna app\./));
+    expect(await screen.findByText("This code works for 15 minutes.")).toBeInTheDocument();
+    rerenderModal({
+      devices: [{ id: "t-other", name: "Phone", created_at: 20, connecting: false, needs_reconnect: false }],
+    });
+    await waitFor(() => expect(screen.getByText("This code works for 15 minutes.")).toBeInTheDocument());
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("two concurrent Add flows with the same name do not close each other", async () => {
+    let created = 0;
+    stubApi({
+      onCreate: (body) => {
+        created += 1;
+        const suffix = created === 1 ? "a" : "b";
+        return json({
+          id: `t-${suffix}`,
+          name: body.name,
+          created_at: 10 + created,
+          last_used_at: 0,
+          files: true,
+          manage_other_apps: false,
+          connecting: true,
+          needs_reconnect: false,
+          rotatable: true,
+          last_location: "",
+          token: `code-${suffix}`,
+        });
+      },
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const onCloseA = vi.fn();
+    const onCloseB = vi.fn();
+    const ui = (devices) => (
+      <ToastProvider>
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <DevicesAddModal open onClose={onCloseA} devices={devices} devicesLoaded />
+            <DevicesAddModal open onClose={onCloseB} devices={devices} devicesLoaded />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </ToastProvider>
+    );
+    const user = userEvent.setup();
+    const result = render(ui([]));
+    const buttons = await screen.findAllByRole("button", { name: /Show a code to scan with the Luna app\./ });
+    await waitFor(() => expect(buttons[0]).toBeEnabled());
+    await waitFor(() => expect(buttons[1]).toBeEnabled());
+
+    await user.click(buttons[0]);
+    expect(await screen.findByDisplayValue("code-a")).toBeInTheDocument();
+    await user.click(buttons[1]);
+    expect(await screen.findByDisplayValue("code-b")).toBeInTheDocument();
+
+    result.rerender(ui([
+      { id: "t-a", name: "Phone", created_at: 11, connecting: true, needs_reconnect: false },
+      { id: "t-b", name: "Phone", created_at: 12, connecting: true, needs_reconnect: false },
+    ]));
+    result.rerender(ui([
+      { id: "t-a2", name: "Phone", created_at: 20, connecting: false, needs_reconnect: false },
+      { id: "t-b", name: "Phone", created_at: 12, connecting: true, needs_reconnect: false },
+    ]));
+
+    await waitFor(() => expect(onCloseA).toHaveBeenCalled());
+    expect(onCloseB).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue("code-b")).toBeInTheDocument();
   });
 
   it("does not persist injected codes for computer or advanced flows", async () => {

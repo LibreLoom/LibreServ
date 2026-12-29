@@ -512,10 +512,16 @@ fn build_ui(
                     luna_desktop::RestoreOutcome::NoSession => {
                         login.reset();
                         stack.set_visible_child_name("login");
+                        if !pending_valid {
+                            login.try_dev_auto_connect();
+                        }
                     }
                     luna_desktop::RestoreOutcome::AuthFailed { base_url } => {
                         login.show_reconnect(&base_url);
                         stack.set_visible_child_name("login");
+                        if !pending_valid {
+                            login.try_dev_auto_connect();
+                        }
                     }
                     luna_desktop::RestoreOutcome::Failed(e) => {
                         toast_error(&toast, e);

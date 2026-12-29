@@ -89,6 +89,10 @@ object LunaApi {
         val reason: String? = null,
         /** Luna refused a rotated token; the app must sign in again. */
         val reuseDetected: Boolean = false,
+        /** The rejection belongs to a session that already ended or was replaced. */
+        val stale: Boolean = false,
+        /** The session nonce that made the request, when it had one. */
+        val sessionNonce: String? = null,
     ) : Exception(message) {
         val unauthorized get() = code == 401
 
@@ -140,6 +144,13 @@ object LunaApi {
     /** Thrown when Luna and this app can't work together; not worth retrying. */
     class IncompatibleException(message: String) : Exception(message)
 
+    /**
+     * Thrown before a request leaves the phone when it belongs to a session
+     * that has ended or been replaced. Not an auth rejection, so it never
+     * triggers reconnect or signs out the new session.
+     */
+    class StaleSessionException : Exception("The sign-in changed before this request was sent.")
+
     /** Asks Luna (no sign-in needed) which API it speaks and compares it with [CLIENT_API]. */
     fun checkCompat(baseUrl: String): Compat {
         val result = exchange(baseUrl, "/api/v1/health", "GET", null, null, null)
@@ -178,7 +189,16 @@ object LunaApi {
      * a static token has no rotation header and stays as entered.
      */
     fun redeemCode(baseUrl: String, code: String): AuthResult {
-        val result = exchange(baseUrl, "/api/v1/auth/me", "GET", code, null, null, persistRotation = false)
+        val result = exchange(
+            baseUrl,
+            "/api/v1/auth/me",
+            "GET",
+            code,
+            null,
+            null,
+            persistRotation = false,
+            sessionBound = false,
+        )
         if (result.code == 401) {
             throw ApiException(401, badCodeMessage())
         }
@@ -431,9 +451,10 @@ object LunaApi {
         synchronized(requestLock) {
             val encPath = java.net.URLEncoder.encode(path, Charsets.UTF_8.name()).replace("+", "%20")
             val encId = java.net.URLEncoder.encode(driveId, Charsets.UTF_8.name()).replace("+", "%20")
-            val url = URL(baseUrl.trimEnd('/') + "/api/v1/drives/$encId/files/content?path=$encPath")
             val usedToken = resolveTokenLocked(baseUrl, token)
             val session = sessionFor(token, usedToken)
+            if (session == STALE_SESSION) throw StaleSessionException()
+            val url = URL(baseUrl.trimEnd('/') + "/api/v1/drives/$encId/files/content?path=$encPath")
             val headers = linkedMapOf(
                 "Accept" to "application/octet-stream",
                 "Authorization" to "Bearer $usedToken",
@@ -512,6 +533,7 @@ object LunaApi {
             server.contains("sign in again", ignoreCase = true) ||
                 body.contains("sign in again", ignoreCase = true)
             )
+        val stale = code == 401 && !sameSession(session)
         if (code == 401) notifyReconnect(session)
         val message = when {
             reuse -> REUSE_MESSAGE
@@ -521,7 +543,7 @@ object LunaApi {
             code == 404 -> "Luna can't find that file anymore."
             else -> "Luna couldn't download that file. Try again."
         }
-        return ApiException(code, message, null, reuse)
+        return ApiException(code, message, null, reuse, stale, visibleSession(session))
     }
 
     /**
@@ -630,6 +652,7 @@ object LunaApi {
     fun describeError(error: Exception): String = when (error) {
         is ApiException -> error.message ?: badTokenMessage()
         is IncompatibleException -> error.message.orEmpty()
+        is StaleSessionException -> "The sign-in changed. Try again."
         is java.io.IOException ->
             if (error.message == "timed out") {
                 "Luna didn't answer in time. Check this phone's network connection and the drive on Luna's Files page, then try again."
@@ -762,20 +785,33 @@ object LunaApi {
         val raw = String(result.body, Charsets.UTF_8)
         val reuse = server.contains("sign in again", ignoreCase = true) ||
             raw.contains("sign in again", ignoreCase = true)
+        val stale = !sameSession(result.session)
         notifyReconnect(result.session)
         return ApiException(
             401,
             if (reuse) REUSE_MESSAGE else badTokenMessage(),
             result.errorReason(),
             reuse,
+            stale,
+            visibleSession(result.session),
         )
     }
 
     /** A 2xx `/auth/me` with a null body means the saved credential is gone. */
     private fun rejectedSession(session: String?): ApiException {
+        val stale = !sameSession(session)
         notifyReconnect(session)
-        return ApiException(401, badTokenMessage())
+        return ApiException(
+            401,
+            badTokenMessage(),
+            stale = stale,
+            sessionNonce = visibleSession(session),
+        )
     }
+
+    /** The nonce of a live session; the stale sentinel never leaves this file. */
+    private fun visibleSession(session: String?): String? =
+        session?.takeIf { it != STALE_SESSION }
 
     /**
      * The session a request belongs to. Null when no session provider is
@@ -787,7 +823,7 @@ object LunaApi {
         val nonce = provider() ?: return STALE_SESSION
         if (token != null) {
             val active = activeToken?.invoke()
-            if (!active.isNullOrBlank() && usedToken != active) return STALE_SESSION
+            if (active.isNullOrBlank() || usedToken != active) return STALE_SESSION
         }
         return nonce
     }
@@ -858,10 +894,12 @@ object LunaApi {
         body: ByteArray?,
         extraHeaders: Map<String, String>?,
         persistRotation: Boolean = true,
+        sessionBound: Boolean = true,
     ): HttpResult = synchronized(requestLock) {
-        val url = URL(baseUrl.trimEnd('/') + path)
         val usedToken = token?.let { resolveTokenLocked(baseUrl, it) }
-        val session = sessionFor(token, usedToken)
+        val session = if (sessionBound) sessionFor(token, usedToken) else null
+        if (token != null && session == STALE_SESSION) throw StaleSessionException()
+        val url = URL(baseUrl.trimEnd('/') + path)
         val headers = linkedMapOf(
             "Accept" to "application/json",
         )

@@ -44,7 +44,6 @@ describe("fake device tokens", () => {
           files: true,
           manage_other_apps: false,
           needs_reconnect: false,
-          last_location: "Mumbai, India",
           revoked_at: null,
         },
         {
@@ -57,10 +56,20 @@ describe("fake device tokens", () => {
           files: true,
           manage_other_apps: true,
           needs_reconnect: true,
-          last_location: "your home network",
           revoked_at: 30,
+          rotatable: false,
         },
       ];
+      w.tokenUsage = {
+        t1: [
+          { category: "Opened files", location: "Mumbai, India", used_at: 15 },
+          { category: "Backed up photos", location: "", used_at: 25 },
+          { category: "Backed up files", location: "your home network", used_at: 18 },
+        ],
+        t2: [
+          { category: "Opened files", location: "Mumbai, India", used_at: 6 },
+        ],
+      };
     });
 
     const response = await jsonRequest("GET", "/api/v1/device-tokens");
@@ -76,7 +85,8 @@ describe("fake device tokens", () => {
         manage_other_apps: false,
         connecting: false,
         needs_reconnect: false,
-        last_location: "Mumbai, India",
+        rotatable: true,
+        last_location: "your home network",
       },
       {
         id: "t2",
@@ -87,7 +97,8 @@ describe("fake device tokens", () => {
         manage_other_apps: true,
         connecting: false,
         needs_reconnect: true,
-        last_location: "your home network",
+        rotatable: false,
+        last_location: "Mumbai, India",
       },
     ]);
   });
@@ -121,10 +132,83 @@ describe("fake device tokens", () => {
       manage_other_apps: true,
       connecting: true,
       needs_reconnect: false,
+      rotatable: true,
     });
     expect(created.token).toBeTruthy();
     expect(world.tokens[0].needs_reconnect).toBe(false);
     expect(world.tokens).toHaveLength(2);
+  });
+
+  it("creates a static advanced token that cannot rotate", async () => {
+    const world = startFake();
+
+    const response = await jsonRequest("POST", "/api/v1/device-tokens", {
+      name: "Script",
+      rotate: false,
+      files: true,
+      manage_other_apps: true,
+    });
+
+    expect(response.status).toBe(200);
+    const created = await response.json();
+    expect(created).toMatchObject({
+      name: "Script",
+      files: true,
+      manage_other_apps: true,
+      connecting: false,
+      needs_reconnect: false,
+      rotatable: false,
+    });
+    expect(created.token).toBeTruthy();
+    expect(world.tokens[0].rotatable).toBe(false);
+    expect(world.tokens[0].enrolled_at).toBeNull();
+
+    const list = await (await jsonRequest("GET", "/api/v1/device-tokens")).json();
+    expect(list).toEqual([
+      expect.objectContaining({
+        id: created.id,
+        name: "Script",
+        connecting: false,
+        rotatable: false,
+      }),
+    ]);
+  });
+
+  it("hides and deletes an enrollment code older than 15 minutes", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const world = startFake((w) => {
+      w.tokens = [
+        {
+          id: "t-old",
+          user_id: "u1",
+          name: "Old code",
+          created_at: now - 1000,
+          last_used_at: 0,
+          enrolled_at: now - 901,
+          revoked_at: null,
+        },
+        {
+          id: "t-fresh",
+          user_id: "u1",
+          name: "Fresh code",
+          created_at: now - 60,
+          last_used_at: 0,
+          enrolled_at: now - 60,
+          revoked_at: null,
+        },
+      ];
+      w.tokenUsage = {
+        "t-old": [{ category: "Opened files", location: "Mumbai, India", used_at: now - 900 }],
+        "t-fresh": [],
+      };
+    });
+
+    const list = await (await jsonRequest("GET", "/api/v1/device-tokens")).json();
+
+    expect(list.map((row) => row.id)).toEqual(["t-fresh"]);
+    expect(list[0]).toMatchObject({ connecting: true, rotatable: true });
+    expect(world.tokens.map((row) => row.id)).toEqual(["t-fresh"]);
+    expect(world.tokenUsage["t-old"]).toBeUndefined();
   });
 
   it("refuses a blank or too-long name", async () => {
@@ -213,6 +297,7 @@ describe("fake device tokens", () => {
         manage_other_apps: false,
         connecting: false,
         needs_reconnect: false,
+        rotatable: true,
         last_location: "",
       },
       {
@@ -224,6 +309,7 @@ describe("fake device tokens", () => {
         manage_other_apps: false,
         connecting: false,
         needs_reconnect: false,
+        rotatable: true,
         last_location: "",
       },
     ]);

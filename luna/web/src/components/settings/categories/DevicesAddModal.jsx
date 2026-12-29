@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Laptop, Plus, QrCode, Smartphone, X } from "lucide-react";
+import { ArrowRight, Check, Laptop, Plus, QrCode, Smartphone, X } from "lucide-react";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
@@ -33,19 +33,21 @@ export default function DevicesAddModal({
   onClose,
   reconnectName = "",
   devices = [],
+  devicesLoaded = false,
   onIssued = undefined,
   onDiscarded = undefined,
 }) {
   const queryClient = useQueryClient();
   const { addToast } = useToast();
   const { address, pending: addressPending } = useLunaAddress();
-  const [issued, setIssued] = useState(/** @type {{ id: string, code: string, flow: string, name: string, priorIds: string[] } | null} */ (null));
+  const [issued, setIssued] = useState(/** @type {{ id: string, code: string, flow: string, name: string, priorIds: string[], createdAt: number | null } | null} */ (null));
   const [error, setError] = useState(/** @type {string | null} */ (null));
   const [errorScope, setErrorScope] = useState(/** @type {"general" | "other"} */ ("general"));
   const [otherName, setOtherName] = useState(reconnectName);
   const [files, setFiles] = useState(true);
   const [manageOtherApps, setManageOtherApps] = useState(false);
   const closedForIssue = useRef("");
+  const observedIssuedIds = useRef(new Set());
 
   const createCode = useMutation({
     mutationFn: (/** @type {{ body: object, flow: string, priorIds: string[], name: string }} */ { body }) =>
@@ -69,7 +71,11 @@ export default function DevicesAddModal({
         onClose();
         return;
       }
-      setIssued({ id: data.id, code, flow, name, priorIds });
+      const createdAt = data.created_at != null && Number.isFinite(Number(data.created_at))
+        ? Number(data.created_at)
+        : null;
+      observedIssuedIds.current.delete(data.id);
+      setIssued({ id: data.id, code, flow, name, priorIds, createdAt });
     },
     onError: (err, variables) => {
       setErrorScope(variables?.flow === "other" ? "other" : "general");
@@ -93,13 +99,28 @@ export default function DevicesAddModal({
   });
 
   // The app redeemed the code and rotated the row to a new id in the same
-  // chain. Match it by name against the ids that existed before we asked.
-  const completed = issued && devices.some((device) =>
-    device
-    && !issued.priorIds.includes(device.id)
-    && device.name === issued.name
-    && !device.connecting
-    && !device.needs_reconnect) ? issued : null;
+  // chain. Only a flow whose own issued row was observed connecting and then
+  // stopped connecting may match a newly listed active row.
+  if (issued) {
+    const own = devices.find((device) => device?.id === issued.id);
+    if (own?.connecting) observedIssuedIds.current.add(issued.id);
+  }
+  const ownStillConnecting = Boolean(issued && devices.some((device) =>
+    device?.id === issued.id && device.connecting));
+  const completed = issued
+    && issued.flow !== "other"
+    && observedIssuedIds.current.has(issued.id)
+    && !ownStillConnecting
+    && devices.some((device) => {
+      if (!device || issued.priorIds.includes(device.id)) return false;
+      if (device.name !== issued.name || device.connecting || device.needs_reconnect) return false;
+      if (issued.createdAt == null) return true;
+      if (device.created_at == null) return true;
+      const createdAt = Number(device.created_at);
+      return !Number.isFinite(createdAt) || createdAt >= issued.createdAt;
+    })
+    ? issued
+    : null;
 
   useEffect(() => {
     if (!open || !completed || closedForIssue.current === completed.id) return;
@@ -116,6 +137,7 @@ export default function DevicesAddModal({
 
   /** @param {Record<string, any>} body @param {string} flow */
   function startFlow(body, flow) {
+    if (!devicesLoaded) return;
     const priorIds = devices
       .map((device) => device?.id)
       .filter(Boolean);
@@ -142,7 +164,7 @@ export default function DevicesAddModal({
     setError(null);
     startFlow({
       name,
-      enroll: true,
+      rotate: false,
       files,
       manage_other_apps: manageOtherApps,
     }, "other");
@@ -155,6 +177,7 @@ export default function DevicesAddModal({
 
   const cancelDisabled = busy || Boolean(completed);
   const showTopError = Boolean(error) && !(errorScope === "other" && !issued);
+  const staticToken = issued?.flow === "other";
 
   return (
     <ModalCard
@@ -172,18 +195,32 @@ export default function DevicesAddModal({
             pendingAddress={addressPending}
             showQr={issued.flow === "phone"}
             showAddress={issued.flow === "other"}
+            staticToken={staticToken}
           />
           {error ? <PageNotice variant="error">{error}</PageNotice> : null}
           <div className="flex justify-end">
-            <Button
-              variant="outline"
-              onClick={cancelIssued}
-              loading={canceling}
-              disabled={cancelDisabled}
-            >
-              <X size={ICON_SIZE.sm} aria-hidden="true" />
-              Cancel
-            </Button>
+            {staticToken ? (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setIssued(null);
+                  onClose();
+                }}
+              >
+                <Check size={ICON_SIZE.sm} aria-hidden="true" />
+                Done
+              </Button>
+            ) : (
+              <Button
+                variant="outline"
+                onClick={cancelIssued}
+                loading={canceling}
+                disabled={cancelDisabled}
+              >
+                <X size={ICON_SIZE.sm} aria-hidden="true" />
+                Cancel
+              </Button>
+            )}
           </div>
         </div>
       ) : (
@@ -199,7 +236,7 @@ export default function DevicesAddModal({
               variant="secondary"
               surface="primary"
               loading={creatingFlow === "phone"}
-              disabled={busy || !address}
+              disabled={busy || !address || !devicesLoaded}
               onClick={startPhone}
             >
               <QrCode size={ICON_SIZE.sm} aria-hidden="true" />
@@ -219,7 +256,7 @@ export default function DevicesAddModal({
               variant="secondary"
               surface="primary"
               loading={creatingFlow === "computer"}
-              disabled={busy || !address}
+              disabled={busy || !address || !devicesLoaded}
               onClick={startComputer}
             >
               Log into Luna Desktop
@@ -266,7 +303,7 @@ export default function DevicesAddModal({
                 variant="primary"
                 size="sm"
                 loading={creatingFlow === "other"}
-                disabled={busy || !address}
+                disabled={busy || !address || !devicesLoaded}
                 onClick={startOther}
               >
                 <Plus size={ICON_SIZE.sm} aria-hidden="true" />
@@ -287,9 +324,11 @@ DevicesAddModal.propTypes = {
   devices: PropTypes.arrayOf(PropTypes.shape({
     id: PropTypes.string,
     name: PropTypes.string,
+    created_at: PropTypes.number,
     connecting: PropTypes.bool,
     needs_reconnect: PropTypes.bool,
   })),
+  devicesLoaded: PropTypes.bool,
   onIssued: PropTypes.func,
   onDiscarded: PropTypes.func,
 };

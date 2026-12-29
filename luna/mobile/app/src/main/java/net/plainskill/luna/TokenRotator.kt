@@ -57,8 +57,12 @@ object TokenRotator {
                     Result(Outcome.ROTATED)
                 else -> Result(Outcome.NOT_SIGNED_IN)
             }
+        } catch (_: LunaApi.StaleSessionException) {
+            Result(Outcome.NOT_SIGNED_IN)
         } catch (e: LunaApi.ApiException) {
-            if (e.reuseDetected || e.unauthorized) {
+            if (e.stale) {
+                Result(Outcome.NOT_SIGNED_IN)
+            } else if (e.reuseDetected || e.unauthorized) {
                 BackupPrefs.signOutForReconnect(context, nonce)
                 Result(Outcome.REUSE, e)
             } else {

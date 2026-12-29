@@ -36,6 +36,7 @@ if [ -n "$PASS" ]; then
 else
   PASS_FILE="${LUNA_DEV_PASS_FILE:-$LUNA_ROOT/dev/dev-password}"
   if [ -f "$PASS_FILE" ]; then
+    chmod 600 "$PASS_FILE"
     PASS="$(tr -d '\n' <"$PASS_FILE")"
   else
     mkdir -p "$(dirname "$PASS_FILE")"
@@ -98,9 +99,8 @@ TOK_JSON="$(curl -fsS -c "$COOKIE_JAR" -b "$COOKIE_JAR" \
 
 TOKEN="$(printf '%s' "$TOK_JSON" | python3 -c 'import sys,json; print(json.load(sys.stdin)["token"])')"
 printf '%s\n' "$URL" >"$DEV_DIR/url"
-printf '%s\n' "$TOKEN" >"$DEV_DIR/token"
+(umask 077; printf '%s\n' "$TOKEN" >"$DEV_DIR/token")
 printf '%s\n' "$USER" >"$DEV_DIR/username"
-chmod 600 "$DEV_DIR/token"
 
 echo "==> Wrote sign-in code to $DEV_DIR/token"
 echo "    User: $USER"
