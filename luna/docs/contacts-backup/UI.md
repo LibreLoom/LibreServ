@@ -12,7 +12,7 @@ It extends the app's existing monochrome system. It adds no colors, no fonts, no
 4. **One primary action per screen.** A filled button is the one next action. Secondary actions are outlined buttons or text links. The hierarchy changes with state, not with chrome: on a phone with no contacts and a copy on Luna, restore becomes the filled action.
 5. **Settings is a map, not a second control panel.** Settings answers where and how; the feature page answers whether and now. No control appears twice.
 6. **Monochrome, inversion for emphasis.** No green success, no red error, no amber warning. State is words, weight and inversion.
-7. **Reassurance is structural.** "Nothing on this phone is changed or removed" sits next to the button, not in a help article. Merge is a row in the facts, not a paragraph.
+7. **Reassurance is structural.** "No contacts or details on this phone are deleted or overwritten" sits next to the button, not in a help article. Added details are a row in the facts, not a paragraph.
 8. **The result is factual.** Counts, not celebration. No confetti, no checkmark illustration, no exclamation marks.
 9. **Restore is a focused task.** A full-screen activity, because it involves permissions, a download, a write and a result. The confirm is a calm list of facts, not a warning dialog.
 10. **Motion only does a job.** Progress moves because progress is happening; the names list opens because the person asked. Nothing animates to decorate an arrival.
@@ -104,8 +104,8 @@ Google - you@gmail.com                    >
 The result counts.
 
 ```text
-Added                                     375
-Merged into contacts already here          34
+New contacts                              375
+Details added to existing contacts         34
 Left alone                                  3
 ```
 
@@ -222,8 +222,10 @@ Saved to Contacts - Private
 [ Nothing to back up.        ]
 
 [ Restore                      ]  card
-  Put back a copy you already
-  have on Luna.
+  Add contacts from your Luna copy to
+  this phone. Contacts already here
+  stay, with only missing details
+  added; nothing is deleted.
   [ Restore contacts from Luna ]  filled
 
 [ Set up contacts backup ]        outlined
@@ -352,9 +354,9 @@ When no copy is found:
 
 ```text
 Contacts                             20sp mono
-Keep a copy of your address book on
-Luna, or put back a copy you already
-have.
+Keep a copy of your contacts on
+Luna, or add contacts from a Luna
+copy to this phone.
 
 +--------------------------------------+
 | Back up contacts                 >   |  choice card
@@ -363,9 +365,10 @@ have.
 +--------------------------------------+
 +--------------------------------------+
 | Restore contacts                 >   |
-| Put back a copy from Luna. People    |
-| already on this phone are merged,    |
-| not duplicated.                      |
+| Add contacts from your Luna copy to  |
+| this phone. Contacts already here    |
+| stay, with only missing details      |
+| added; nothing is deleted.           |
 +--------------------------------------+
               Not now                  link
 ```
@@ -491,14 +494,14 @@ From Pixel 8, 1 December, 09:14.     15sp
 | Google - you@gmail.com           >   |
 | ------------------------------------ |
 | Already on this phone                |
-| Kept, and merged, not duplicated     |
+| Kept, with missing details added     |
 | ------------------------------------ |
 | Contact photos                       |
 | Included                             |
 +--------------------------------------+
 
-Nothing on this phone is changed
-or removed.                           13sp
+No contacts or details on this phone
+are deleted or overwritten.           13sp
 
 [         Restore contacts         ]  filled
               Cancel                  link
@@ -506,7 +509,7 @@ or removed.                           13sp
 
 - The count is in the question and in the facts; the person never has to remember it.
 - The account row is the only tappable row; the chevron says so.
-- The permission line replaces the reassurance line only when access is missing: "Luna needs to see and change contacts on this phone to restore them."
+- The permission line replaces the reassurance line only when access is missing: "Luna needs access to this phone's contacts to add new ones and fill in missing details."
 - `Cancel` is a text link even though the toolbar back does the same. The explicit exit is kind on a screen with a consequential button.
 
 **Account chooser**
@@ -555,8 +558,8 @@ Restore contacts                     toolbar
 412 contacts restored.               24sp mono
 
 +--------------------------------------+
-| Added                            375 |
-| Merged into contacts already here 34 |
+| New contacts                     375 |
+| Details added to existing contacts 34 |
 | Left alone                         3 |
 +--------------------------------------+
 
@@ -574,7 +577,7 @@ Show names                            link
 ```
 
 - The counts are the payload. No checkmark, no "All done!".
-- `Show names` expands the left-alone names inline, 15sp, one per line, with the explanation: "These matched more than one person on this phone, or the phone wouldn't let Luna change them." Up to 20, then "and N more."
+- `Show names` expands the left-alone names inline, 15sp, one per line, with the explanation: "These matched more than one person on this phone, or Luna couldn't add their details." Up to 20, then "and N more."
 - The keep-backup switch is on by default and applied by `Done`. Same outcome as a separate offer, one less screen. If the folder is read-only, the card is absent and `Done` just finishes.
 - `Open Contacts` is a text link to the system Contacts app; it is hidden when there is no handler.
 
@@ -715,12 +718,12 @@ Check contrast for: ink on page, page on ink, a 12sp chip on both surfaces, a 13
 | `settings_status_on` | On |
 | `settings_status_off` | Off |
 | `settings_status_unset` | Not set up |
-| `setup_contacts_body` | Keep a copy of your address book on Luna, or put back a copy you already have. |
+| `setup_contacts_body` | Keep a copy of your contacts on Luna, or add contacts from a Luna copy to this phone. |
 | `setup_contacts_found` | A copy from %1$s is on Luna. |
 | `setup_backup_contacts` | Back up contacts |
 | `setup_backup_contacts_body` | Copy this phone's contacts to a private folder on Luna. |
 | `setup_restore_contacts` | Restore contacts |
-| `setup_restore_contacts_body` | Put back a copy from Luna. People already on this phone are merged, not duplicated. |
+| `setup_restore_contacts_body` | Add contacts from your Luna copy to this phone. Contacts already here stay, with only missing details added; nothing is deleted. |
 | `setup_skip_media` | Skip media for now |
 | `setup_not_now` | Not now |
 | `setup_backup_this_phone` | Back up this phone instead |
@@ -743,11 +746,11 @@ Check contrast for: ink on page, page on ink, a 12sp chip on both surfaces, a 13
 | `restore_size_label` | Size |
 | `restore_account_label` | Save new contacts to |
 | `restore_already_label` | Already on this phone |
-| `restore_already_value` | Kept, and merged, not duplicated |
+| `restore_already_value` | Kept, with missing details added |
 | `restore_photos_label` | Contact photos |
 | `restore_photos_value` | Included |
-| `restore_note` | Nothing on this phone is changed or removed. |
-| `restore_permission_note` | Luna needs to see and change contacts on this phone to restore them. |
+| `restore_note` | No contacts or details on this phone are deleted or overwritten. |
+| `restore_permission_note` | Luna needs access to this phone's contacts to add new ones and fill in missing details. |
 | `restore_progress_count` | %1$d of %2$d contacts |
 | `restore_progress_notification` | Restoring contacts... %1$d of %2$d |
 | `restore_leave_screen` | You can leave this screen. |
@@ -756,12 +759,12 @@ Check contrast for: ink on page, page on ink, a 12sp chip on both surfaces, a 13
 | `restore_stop_body` | Luna has added %1$d contacts so far. You can run it again later. |
 | `restore_stop_keep` | Keep going |
 | `restore_result_title` | %1$d contacts restored. |
-| `restore_added` | Added |
-| `restore_merged` | Merged into contacts already here |
+| `restore_added` | New contacts |
+| `restore_merged` | Details added to existing contacts |
 | `restore_left` | Left alone |
 | `restore_show_names` | Show names |
 | `restore_hide_names` | Hide names |
-| `restore_left_help` | These matched more than one person on this phone, or the phone wouldn't let Luna change them. |
+| `restore_left_help` | These matched more than one person on this phone, or Luna couldn't add their details. |
 | `restore_and_more` | and %1$d more |
 | `restore_keep` | Keep backing up contacts |
 | `restore_keep_body` | Luna will copy this phone's contacts to %1$s. |

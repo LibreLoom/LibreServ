@@ -110,8 +110,12 @@ affected backup rules are cleared (lift `invalidate_formatted_contents`).
   backups are paused") so nobody finds out weeks later. Any LUKS drive that is
   not open belongs in the Locked drives section, whether or not Luna has added
   it; unlocking and adding an unregistered one is Admin only.
-- One gate: `files::drive_root()` refuses a locked drive (HTTP 423), which covers
-  browse, uploads, WebDAV, gallery, search and backups.
+- One gate: `vault`'s locked-state set and `db::drive_is_locked` refuse a locked
+  drive with HTTP 423, code `drive_locked`, and `DRIVE_LOCKED_MSG`.
+  `files::drive_root()` checks it before the mount-point check, and it is applied
+  consistently to files, WebDAV, uploads, jobs, public shares, drive backups,
+  cloud backups, backup-folder restore, rescan, drive summary, and format
+  quiesce. Access checks come first, so strangers still get 403.
 - Per-user, per-drive unlock rate limit (five tries).
 - Backups refuse an encrypted source with a plain target, at creation and every run.
 - **No `converting` column.** "Formatting" is the in-memory run, not DB state.

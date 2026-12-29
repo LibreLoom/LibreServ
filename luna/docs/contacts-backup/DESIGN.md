@@ -132,7 +132,7 @@ Skipping saves no drive, folder or photo permission. The Media backup page later
 
 ```text
 Contacts
-Keep a copy of your address book on Luna, or put back a copy you already have.
+Keep a copy of your contacts on Luna, or add contacts from a Luna copy to this phone.
 
 [Back up contacts]
 [Restore contacts]
@@ -205,17 +205,17 @@ Restore 412 contacts?
 Copy from             Pixel 8 - 1 December, 09:14
 Size                  24 MB
 Save new contacts to  Google - you@gmail.com   >
-Already on this phone Kept, and merged, not duplicated
+Already on this phone Kept, with missing details added
 Contact photos        Included
 ```
 
-One line underneath: "Nothing on this phone is changed or removed." Buttons: `Restore` and `Cancel`.
+One line underneath: "No contacts or details on this phone are deleted or overwritten." Buttons: `Restore` and `Cancel`.
 
 `Save new contacts to` opens a chooser with `This phone only` and every account that already holds contacts on this phone, with the account holding the most contacts preselected. When the phone has no contacts, `This phone only` is preselected. The backup never carries account information; it lands wherever the person chooses here.
 
 ### Permissions
 
-Restore needs `READ_CONTACTS` to build the duplicate index and `WRITE_CONTACTS` to write. If either is missing, the prompts come after `Restore`, with our line first: "Luna needs to see and change contacts on this phone to restore them." Declining writes nothing.
+Restore needs `READ_CONTACTS` to build the duplicate index and `WRITE_CONTACTS` to write. If either is missing, the prompts come after `Restore`, with our line first: "Luna needs access to this phone's contacts to add new ones and fill in missing details." Declining writes nothing.
 
 ### Progress
 
@@ -227,12 +227,12 @@ A process-wide `restoring` flag (mirrored in prefs for a crash) makes the contac
 
 ```text
 412 contacts restored.
-  375 added
-   34 merged into contacts already here
+  375 new contacts
+   34 details added to existing contacts
     3 left alone
 ```
 
-`Left alone` expands to the names (up to 20, then "and N more") with: "These matched more than one person on this phone, or the phone wouldn't let Luna change them."
+`Left alone` expands to the names (up to 20, then "and N more") with: "These matched more than one person on this phone, or Luna couldn't add their details."
 
 A partial run says what landed: "Luna added 300 contacts, then lost the connection. Run it again; the rest will be added." Re-running is idempotent.
 
