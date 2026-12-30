@@ -54,12 +54,12 @@ describe("FolderPickerModal", () => {
       ],
     });
 
-    expect(await screen.findByText("Destination drive")).toBeInTheDocument();
+    expect(await screen.findByText("Location")).toBeInTheDocument();
     const dropdownTrigger = document.querySelector('[data-slot="dropdown-trigger"]');
     expect(dropdownTrigger).toBeInTheDocument();
     fireEvent.click(dropdownTrigger);
 
-    expect(await screen.findByRole("option", { name: /Drive 1 \(current\)/i })).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: /^Drive 1$/i })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /^Drive 2$/i })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /^Drive 3$/i })).toBeInTheDocument();
   });
@@ -76,7 +76,7 @@ describe("FolderPickerModal", () => {
       initialDriveId: "d1",
     });
 
-    expect(await screen.findByText("Destination drive")).toBeInTheDocument();
+    expect(await screen.findByText("Location")).toBeInTheDocument();
     const dropdownTrigger = document.querySelector('[data-slot="dropdown-trigger"]');
     expect(dropdownTrigger).toBeInTheDocument();
 
@@ -99,12 +99,12 @@ describe("FolderPickerModal", () => {
       ],
     });
 
-    expect(await screen.findByText("Destination drive")).toBeInTheDocument();
+    expect(await screen.findByText("Location")).toBeInTheDocument();
     const dropdownTrigger = document.querySelector('[data-slot="dropdown-trigger"]');
     expect(dropdownTrigger).toBeInTheDocument();
     fireEvent.click(dropdownTrigger);
 
-    expect(await screen.findByRole("option", { name: /Drive 1 \(current\)/i })).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: /^Drive 1$/i })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /^Drive 2$/i })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /Unplugged/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /Ejected/i })).not.toBeInTheDocument();

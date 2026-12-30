@@ -852,7 +852,6 @@ function EditorSession({
             return {
               title: "Insert image",
               accept: IMAGE_ACCEPT,
-              blockedLabel: "Not a picture",
               invalidMessage: "Pick a PNG, JPG, GIF, WebP, or SVG picture.",
               note: "Luna embeds this picture in the whiteboard.",
               confirmLabel: "Insert image",

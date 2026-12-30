@@ -280,7 +280,6 @@ export default function MarkdownEditor({
           initialPath={folder}
           title={picking === "image" ? "Insert image" : "Link a file"}
           accept={picking === "image" ? IMAGE_ACCEPT : undefined}
-          blockedLabel={picking === "image" ? "Not a picture" : undefined}
           invalidMessage={picking === "image"
             ? "Pick a PNG, JPG, GIF, WebP, or SVG picture."
             : undefined}

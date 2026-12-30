@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import PropTypes from "prop-types";
 import { useQueryClient } from "@tanstack/react-query";
-import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
+import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import ModalErrorNotice from "@libreloom/ui/components/common/ModalErrorNotice.jsx";
+import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import FileBrowser from "./FileBrowser.jsx";
 import CreateNameModal from "./CreateNameModal.jsx";
 import NewItemMenu from "./NewItemMenu.jsx";
+import PickerLocationControl from "./PickerLocationControl.jsx";
 import { usePickerLocations } from "./usePickerLocations.js";
 import { apiErrorMessage } from "../../lib/api.js";
 import { fileListKey, useFileSource } from "../../lib/fileSource.jsx";
@@ -21,27 +22,16 @@ import { Check, X } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const EMPTY_LIST = [];
+const FOLDERS_ONLY = (entry) => entry.kind === "dir";
 const UPLOAD_ONLY = (
   <p className="text-secondary text-sm">You can add files here, but you can't open this folder.</p>
 );
 
 /**
- * Pick a destination folder on a drive — replaces typed path fields.
+ * Pick a destination folder on a drive.
  *
- * @param {{
- *   title?: string,
- *   drives: Array<{ id: string, label: string, state?: string }>,
- *   initialDriveId: string,
- *   initialPath?: string,
- *   confirmLabel?: string,
- *   onConfirm: (dest: { driveId: string, path: string }, close: () => void) => void,
- *   onClose: () => void,
- *   open?: boolean,
- *   busy?: boolean,
- *   error?: string | null,
- *   movingPaths?: string[],
- *   overlayClassName?: string,
- * }} props
+ * Reuses FileBrowser's picker header for location, breadcrumbs, Up and New
+ * folder, with one scrollable row list and a fixed modal footer.
  */
 export default function FolderPickerModal({
   title = "Choose a folder",
@@ -60,9 +50,6 @@ export default function FolderPickerModal({
   const queryClient = useQueryClient();
   const source = useFileSource();
   const { addToast } = useToast();
-  // Signed-in people pick from writable roots — every shared folder they
-  // can put files in (for Admins, each drive's top level).
-  // Guests keep whole drives (the caller already scoped `drives`).
   const {
     rooted,
     isAdmin,
@@ -71,17 +58,9 @@ export default function FolderPickerModal({
     guestDrives: activeDrives,
     roots,
   } = usePickerLocations({ open, drives, writable: true });
+
   const [rootIdx, setRootIdx] = useState(0);
   const root = rooted ? (roots?.[rootIdx] || roots?.[0] || null) : null;
-  const rootOptions = useMemo(() => (roots || EMPTY_LIST).map((candidate, index) => ({
-    value: String(index),
-    label: `${candidate.label}${candidate.driveId === initialDriveId && candidate.path === initialPath ? " (current)" : ""}`,
-  })), [roots, initialDriveId, initialPath]);
-  const driveOptions = useMemo(() => activeDrives.map((candidate) => ({
-    value: candidate.id,
-    label: `${candidate.label}${candidate.id === initialDriveId ? " (current)" : ""}`,
-  })), [activeDrives, initialDriveId]);
-
   const [driveId, setDriveId] = useState(initialDriveId);
   const [path, setPath] = useState(initialPath);
   const [picked, setPicked] = useState(initialPath);
@@ -89,26 +68,37 @@ export default function FolderPickerModal({
   const [createName, setCreateName] = useState("");
   const [createError, setCreateError] = useState(/** @type {string|null} */ (null));
   const [createBusy, setCreateBusy] = useState(false);
+
+  const locationOptions = useMemo(() => (
+    rooted
+      ? (roots || EMPTY_LIST).map((candidate, index) => ({
+        value: String(index),
+        label: candidate.label,
+      }))
+      : activeDrives.map((candidate) => ({
+        value: candidate.id,
+        label: candidate.label,
+      }))
+  ), [rooted, roots, activeDrives]);
+
+  const locationValue = rooted ? String(rootIdx) : driveId;
   const browseDriveId = rooted ? (root?.driveId || "") : driveId;
   const drive = rooted
     ? (memberDrives.find((d) => d.id === browseDriveId) || null)
-    : (activeDrives.find((d) => d.id === browseDriveId) || activeDrives[0] || drives[0]);
+    : (activeDrives.find((d) => d.id === browseDriveId) || activeDrives[0] || drives?.[0]);
 
-  // Moving a folder into itself can't work: nothing at or below the items
-  // being moved (on their own drive) is offered as a destination.
   const moved = useMemo(() => new Set(movingPaths.map(pathKey)), [movingPaths]);
-  const isInsideMoved = useCallback((path) => {
+  const isInsideMoved = useCallback((candidatePath) => {
     if (browseDriveId !== initialDriveId || moved.size === 0) return false;
-    let candidate = pathKey(path);
-    while (candidate) {
-      if (moved.has(candidate)) return true;
-      candidate = candidate.slice(0, Math.max(0, candidate.lastIndexOf("/")));
+    let current = pathKey(candidatePath);
+    while (current) {
+      if (moved.has(current)) return true;
+      current = current.slice(0, Math.max(0, current.lastIndexOf("/")));
     }
     return moved.has("");
   }, [browseDriveId, initialDriveId, moved]);
   const pickFolder = useCallback((ctx) => setPicked(ctx.fullPath), []);
 
-  /** Capability bits for `p` on the browsed drive (member mode only). */
   const capsAt = (p) => (isAdmin
     ? CAP.VIEW | CAP.UPLOAD | CAP.EDIT | CAP.SHARE
     : capsOnPath(accessRows, browseDriveId, p));
@@ -117,9 +107,6 @@ export default function FolderPickerModal({
   useEffect(() => {
     if (!open) return;
     if (rooted) {
-      // Seed on the writable root containing the initial path, or the
-      // first root. An unwritable origin folder is never a
-      // destination, so nothing below it is pre-picked.
       if (!roots) return;
       const idx = roots.findIndex((r) => (
         r.driveId === initialDriveId
@@ -145,6 +132,21 @@ export default function FolderPickerModal({
     setCreating(false);
     setCreateError(null);
   }, [open, initialDriveId, initialPath, activeDrives, rooted, roots]);
+
+  function changeLocation(value) {
+    if (rooted) {
+      const index = Number(value);
+      const next = roots?.[index];
+      if (!next) return;
+      setRootIdx(index);
+      setPath(next.path);
+      setPicked(next.path);
+      return;
+    }
+    setDriveId(value);
+    setPath("");
+    setPicked("");
+  }
 
   async function submitCreateFolder() {
     const parsed = parseCreateName(createName);
@@ -182,129 +184,110 @@ export default function FolderPickerModal({
     ? <NewItemMenu ids={["folder"]} onPick={openCreateFolder} surface="primary" />
     : null, [canCreateFolder, openCreateFolder]);
 
+  const loadingRoots = rooted && roots === null;
+  const noRoots = rooted && roots?.length === 0;
+  const canSubmit = Boolean(drive) && !loadingRoots && !noRoots
+    && !isTrashPath(picked) && !isInsideMoved(picked)
+    && (!rooted || canWriteAt(picked));
+  const destinationLabel = drive
+    ? `${drive.label}${picked ? ` / ${picked}` : ""}`
+    : "";
+
+  const footer = ({ close }) => (
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-primary/15 pt-4">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm text-primary">
+        {isInsideMoved(picked) ? (
+          <span>You can't move something into itself. Choose another folder.</span>
+        ) : destinationLabel ? (
+          <>
+            <span>Destination</span>
+            <InlinePill className="block max-w-[26rem] truncate">{destinationLabel}</InlinePill>
+          </>
+        ) : null}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          variant="primary"
+          surface="secondary"
+          loading={busy}
+          disabled={!canSubmit}
+          onClick={() => onConfirm({ driveId: drive.id, path: picked }, close)}
+        >
+          <Check size={ICON_SIZE.sm} aria-hidden="true" />
+          {confirmLabel}
+        </Button>
+        <Button variant="outline" surface="secondary" disabled={busy} onClick={close}>
+          <X size={ICON_SIZE.sm} aria-hidden="true" />
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+
   return (
     <ModalCard
       open={open}
       title={title}
       size="lg"
       onClose={onClose}
+      footer={footer}
       overlayClassName={overlayClassName}
     >
-      {({ close }) => (
-        <>
-          <ModalErrorNotice error={error} className="mb-3" />
-          {rooted ? (
-            roots === null ? (
-              <p className="text-primary text-sm mb-3">Loading your folders…</p>
-            ) : roots.length === 0 ? (
-              <p className="text-primary text-sm mb-3">
-                You don't have anywhere to put files yet. Ask an Admin to share a folder with you.
-              </p>
-            ) : roots.length > 1 ? (
-              <div className="mb-3">
-                <label className="block text-primary text-xs mb-1.5 font-mono">
-                  Destination
-                </label>
-                <Dropdown
-                  options={rootOptions}
-                  value={String(root === roots[rootIdx] ? rootIdx : 0)}
-                  onChange={(v) => {
-                    const next = roots[Number(v)];
-                    if (!next) return;
-                    setRootIdx(Number(v));
-                    setPath(next.path);
-                    setPicked(next.path);
-                  }}
-                  fullWidth
-                  bg="primary"
-                />
-              </div>
-            ) : null
-          ) : activeDrives.length > 1 && (
-            <div className="mb-3">
-              <label className="block text-primary text-xs mb-1.5 font-mono">
-                Destination drive
-              </label>
-              <Dropdown
-                options={driveOptions}
-                value={driveId}
-                onChange={(id) => {
-                  setDriveId(id);
-                  setPath("");
-                  setPicked("");
-                }}
-                fullWidth
-                bg="primary"
-              />
-            </div>
-          )}
+      <div className="space-y-3">
+        <ModalErrorNotice error={error} />
 
-          {drive && (!rooted || root) ? (
-            <FileBrowser
-              driveId={drive.id}
-              driveLabel={drive.label}
-              path={path}
-              pathFloor={rooted ? (root?.path || "") : ""}
-              forbiddenState={rooted ? UPLOAD_ONLY : null}
-              onPathChange={setPath}
-              pickerMode="folder"
-              selectedPath={picked}
-              onSelect={pickFolder}
-              multiSelect={false}
-              enableDownload={false}
-              enableUploadDrop={false}
-              dense
-              surface="primary"
-              isPickBlocked={movingPaths.length > 0 ? isInsideMoved : undefined}
-              folderActions={folderActions}
-            />
-          ) : rooted && roots && roots.length === 0 ? null : (
-            <p className="text-primary text-sm">No drives are available. Make sure a drive is plugged in. If it is, unplug it and plug it back in.</p>
-          )}
-
-          {isInsideMoved(path) ? (
-            <p className="mt-3 text-primary text-sm" data-slot="move-into-itself">
-              You can't move something into itself. Choose another folder.
-            </p>
-          ) : null}
-
-          <div className="mt-4 flex flex-wrap gap-3">
-            <Button
-              variant="primary"
-              surface="secondary"
-              loading={busy}
-              disabled={!drive || isTrashPath(picked) || isInsideMoved(picked)
-                || (rooted && (!root || !canWriteAt(picked)))}
-              onClick={() => onConfirm({ driveId: drive.id, path: picked }, close)}
-            >
-              <Check size={ICON_SIZE.sm} aria-hidden="true" />
-              {confirmLabel}
-            </Button>
-            <Button variant="outline" surface="secondary" onClick={close}>
-              <X size={ICON_SIZE.sm} aria-hidden="true" />
-              Cancel
-            </Button>
-          </div>
-
-          <CreateNameModal
-            open={creating}
-            title="New folder"
-            label="Name for this folder"
-            placeholder="e.g. Holiday photos"
-            hint="Luna will put it in the folder you are in now."
-            value={createName}
-            onChange={setCreateName}
-            confirmLabel="Create folder"
-            busy={createBusy}
-            error={createError}
-            onSubmit={submitCreateFolder}
-            onClose={() => {
-              setCreateError(null);
-              setCreating(false);
-            }}
+        {loadingRoots ? (
+          <p className="text-primary text-sm">Loading your folders…</p>
+        ) : noRoots ? (
+          <p className="text-primary text-sm">
+            You don't have anywhere to put files yet. Ask an Admin to share a folder with you.
+          </p>
+        ) : drive && (!rooted || root) ? (
+          <FileBrowser
+            driveId={drive.id}
+            driveLabel={drive.label}
+            path={path}
+            pathFloor={rooted ? (root?.path || "") : ""}
+            forbiddenState={rooted ? UPLOAD_ONLY : null}
+            onPathChange={setPath}
+            pickerMode="folder"
+            selectedPath={picked}
+            onSelect={pickFolder}
+            pickFilter={FOLDERS_ONLY}
+            isPickBlocked={movingPaths.length > 0 ? isInsideMoved : undefined}
+            locationControl={locationOptions.length > 1
+              ? <PickerLocationControl options={locationOptions} value={locationValue} onChange={changeLocation} />
+              : null}
+            listViewportClassName="min-h-[32vh] max-h-[52vh] overflow-y-auto overscroll-contain"
+            multiSelect={false}
+            enableDownload={false}
+            enableUploadDrop={false}
+            dense
+            surface="primary"
+            folderActions={folderActions}
           />
-        </>
-      )}
+        ) : rooted && roots?.length === 0 ? null : (
+          <p className="text-primary text-sm">No drives are available. Make sure a drive is plugged in. If it is, unplug it and plug it back in.</p>
+        )}
+
+        <CreateNameModal
+          open={creating}
+          title="New folder"
+          label="Name for this folder"
+          placeholder="e.g. Holiday photos"
+          hint="Luna will put it in the folder you are in now."
+          value={createName}
+          onChange={setCreateName}
+          confirmLabel="Create folder"
+          busy={createBusy}
+          error={createError}
+          onSubmit={submitCreateFolder}
+          onClose={() => {
+            setCreateError(null);
+            setCreating(false);
+          }}
+        />
+      </div>
     </ModalCard>
   );
 }

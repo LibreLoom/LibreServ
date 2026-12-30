@@ -761,7 +761,7 @@ describe("FilePage", () => {
     expect(await screen.findByText(/4zjwE5no1WM.stl/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Copy 4zjwE5no1WM.stl" }));
     expect(await screen.findByRole("heading", { name: /Copy 4zjwE5no1WM.stl/i })).toBeInTheDocument();
-    expect(screen.getByText(/Choose a folder, or use the one you are in now/i)).toBeInTheDocument();
+    expect(screen.getByText("Destination")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Start copying" }));
     // The picker closes and the failure stays in the file task card, with no toast.
     const dock = await screen.findByRole("region", { name: "File tasks" });
@@ -813,7 +813,7 @@ describe("FilePage", () => {
     expect(await screen.findByText(/Vase \(XS\)\.gcode/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Move Vase (XS).gcode" }));
     expect(await screen.findByRole("heading", { name: "Move Vase (XS).gcode" })).toBeInTheDocument();
-    expect(screen.getByText(/Choose a folder, or use the one you are in now/i)).toBeInTheDocument();
+    expect(screen.getByText("Destination")).toBeInTheDocument();
     expect(screen.queryByText(/copy it first/i)).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText(/Leave blank for the (top|root) of the drive/i)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Start moving" })).toBeInTheDocument();

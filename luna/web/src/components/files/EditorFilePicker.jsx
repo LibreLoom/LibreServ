@@ -69,7 +69,6 @@ function optionsFor(input, base, resolve) {
  *   options?: Partial<{
  *     title: string,
  *     accept: string,
- *     blockedLabel: string,
  *     invalidMessage: string,
  *     note: string,
  *     confirmLabel: string,
@@ -77,7 +76,6 @@ function optionsFor(input, base, resolve) {
  *   resolveOptions?: ((input: { accept?: string, multiple?: boolean }) => Partial<{
  *     title: string,
  *     accept: string,
- *     blockedLabel: string,
  *     invalidMessage: string,
  *     note: string,
  *     confirmLabel: string,

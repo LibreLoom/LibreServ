@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import ModalErrorNotice from "@libreloom/ui/components/common/ModalErrorNotice.jsx";
+import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
+import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
-import { Check, File as FileIcon, Upload, X } from "lucide-react";
+import { Check, Upload, X } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import FileBrowser from "./FileBrowser.jsx";
+import PickerLocationControl from "./PickerLocationControl.jsx";
 import { usePickerLocations } from "./usePickerLocations.js";
 import { apiErrorMessage } from "../../lib/api.js";
 import { filesFromFileList } from "../../lib/collectUploadFiles.js";
@@ -21,10 +23,9 @@ const NO_DRIVES = [];
 /**
  * Pick one file already on Luna, or one from this device.
  *
- * The browser and file rows are the shared FileBrowser picker mode; the
- * location roots come from the same access code as FolderPickerModal. A
- * device pick is staged here and handed to the caller as the File object —
- * this picker never writes an upload into the cloud folder it is browsing.
+ * One card: FileBrowser's picker header holds location, Up and the path
+ * trail; the rows scroll inside the list; the modal footer holds Upload from
+ * this device, the staged file (when any), and the action buttons.
  *
  * @param {{
  *   driveId: string,
@@ -32,7 +33,6 @@ const NO_DRIVES = [];
  *   drives?: Array<{ id: string, label: string, state?: string, mounted?: boolean }>,
  *   title?: string,
  *   accept?: string,
- *   blockedLabel?: string,
  *   invalidMessage?: string,
  *   note?: string,
  *   confirmLabel?: string,
@@ -48,7 +48,6 @@ export default function FilePickerModal({
   drives = NO_DRIVES,
   title = "Choose a file",
   accept = "",
-  blockedLabel = "Not this kind",
   invalidMessage = "That file isn't the right kind of file. Choose another one.",
   note = null,
   confirmLabel = "Use file",
@@ -76,8 +75,6 @@ export default function FilePickerModal({
   const waiting = loading || (rooted && rootIdx == null);
   const root = rootList[rootIdx ?? 0] || null;
 
-  // A signed-in picker starts inside the folder holding the open file when
-  // that folder is inside one of this person's readable roots.
   useEffect(() => {
     if (!rooted || !roots) return;
     const idx = roots.findIndex((candidate) => (
@@ -93,7 +90,14 @@ export default function FilePickerModal({
     setError("");
   }, [rooted, roots, driveId, initialPath]);
 
-  function chooseRoot(index) {
+  const rootOptions = rootList.map((candidate, index) => ({
+    value: String(index),
+    label: candidate.label,
+  }));
+
+  function chooseLocation(value) {
+    if (!rooted) return;
+    const index = Number(value);
     const next = rootList[index];
     if (!next) return;
     setRootIdx(index);
@@ -164,19 +168,83 @@ export default function FilePickerModal({
     ? (presentDrives.find((drive) => drive.id === browseDriveId)?.label
       || root?.label || "Drive")
     : guestLabel;
-  const startRootIdx = rooted && roots
-    ? roots.findIndex((candidate) => (
-      candidate.driveId === driveId
-      && (candidate.path === "" || pathContains(candidate.path, initialPath))
-    ))
-    : -1;
-  const rootOptions = rootList.map((candidate, index) => ({
-    value: String(index),
-    label: `${candidate.label}${index === startRootIdx ? " (current)" : ""}`,
-  }));
-  const pickBlockedReason = accept
-    ? ({ entry }) => (fileAcceptMatches(accept, { name: entry.name }) ? null : blockedLabel)
+  const selectedName = selected ? pathBasename(selected) : null;
+  const pickFilter = accept
+    ? (entry) => entry.kind === "dir" || fileAcceptMatches(accept, { name: entry.name })
     : null;
+
+  const footer = ({ close }) => (
+    <div className="space-y-3 border-t border-primary/15 pt-4">
+      {note ? <p className="text-sm text-primary">{note}</p> : null}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            surface="secondary"
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              setError("");
+              deviceInputRef.current?.click();
+            }}
+          >
+            <Upload size={ICON_SIZE.sm} aria-hidden="true" />
+            Upload from this device
+          </Button>
+          <input
+            ref={deviceInputRef}
+            data-luna-picker-input="true"
+            type="file"
+            accept={accept || undefined}
+            className="sr-only"
+            tabIndex={-1}
+            aria-label="Choose a file from this device"
+            onChange={(event) => takeDeviceFile(event.currentTarget)}
+          />
+          {staged ? (
+            <Pill variant="default" className="max-w-full">
+              <InlinePill className="truncate">{staged.name}</InlinePill>
+              <span className="text-xs text-primary">{formatBytes(staged.size)}</span>
+              <button
+                type="button"
+                disabled={busy}
+                aria-label={`Remove ${staged.name}`}
+                className="ml-0.5 rounded-pill p-0.5 text-primary hover:bg-primary/10"
+                onClick={() => {
+                  setStaged(null);
+                  setError("");
+                }}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </Pill>
+          ) : selectedName ? (
+            <span className="flex items-center gap-2 text-xs text-primary">
+              <span>Picked</span>
+              <InlinePill>{selectedName}</InlinePill>
+            </span>
+          ) : null}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="primary"
+            surface="secondary"
+            loading={busy}
+            disabled={busy || (!selected && !staged)}
+            onClick={() => handOver(close)}
+          >
+            <Check size={ICON_SIZE.sm} aria-hidden="true" />
+            {confirmLabel}
+          </Button>
+          <Button variant="outline" surface="secondary" disabled={busy} onClick={close}>
+            <X size={ICON_SIZE.sm} aria-hidden="true" />
+            Cancel
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
 
   return (
     <ModalCard
@@ -184,121 +252,41 @@ export default function FilePickerModal({
       title={title}
       size="lg"
       onClose={onClose}
+      footer={footer}
       overlayClassName={NESTED_OVERLAY_CLASS}
     >
-      {({ close }) => (
-        <>
-          <ModalErrorNotice error={error} className="mb-3" />
+      <div className="space-y-3">
+        <ModalErrorNotice error={error} />
 
-          {rooted && rootList.length > 1 ? (
-            <div className="mb-3">
-              <label className="block text-primary text-xs mb-1.5 font-mono">
-                Location
-              </label>
-              <Dropdown
-                options={rootOptions}
-                value={String(rootIdx ?? 0)}
-                onChange={(value) => chooseRoot(Number(value))}
-                fullWidth
-                bg="primary"
-              />
-            </div>
-          ) : null}
-
-          {waiting ? (
-            <p className="text-primary text-sm mb-3">Loading your folders…</p>
-          ) : rootList.length === 0 ? (
-            <p className="text-primary text-sm mb-3">
-              You don't have anywhere to open files from yet. Ask an Admin to share a folder with you.
-            </p>
-          ) : root ? (
-            <div className="max-h-[56vh] overflow-y-auto overscroll-contain">
-              <FileBrowser
-                driveId={browseDriveId}
-                driveLabel={driveLabel}
-                path={path}
-                pathFloor={rooted ? root.path : ""}
-                onPathChange={changeFolder}
-                pickerMode="file"
-                selectedPath={selected}
-                onSelect={(ctx) => chooseCloudFile(ctx.fullPath)}
-                multiSelect={false}
-                pickBlockedReason={pickBlockedReason}
-                enableDownload={false}
-                enableUploadDrop={false}
-                dense
-                surface="primary"
-              />
-            </div>
-          ) : null}
-
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              surface="secondary"
-              size="sm"
-              disabled={busy}
-              onClick={() => {
-                setError("");
-                deviceInputRef.current?.click();
-              }}
-            >
-              <Upload size={ICON_SIZE.sm} aria-hidden="true" />
-              Upload from this device
-            </Button>
-            <input
-              ref={deviceInputRef}
-              data-luna-picker-input="true"
-              type="file"
-              accept={accept || undefined}
-              className="sr-only"
-              tabIndex={-1}
-              aria-label="Choose a file from this device"
-              onChange={(event) => takeDeviceFile(event.currentTarget)}
-            />
-            {staged ? (
-              <div className="flex min-w-0 flex-1 items-center gap-2">
-                <FileIcon size={ICON_SIZE.sm} aria-hidden="true" />
-                <span className="truncate text-sm text-primary">{staged.name}</span>
-                <span className="shrink-0 text-xs text-primary">{formatBytes(staged.size)}</span>
-                <Button
-                  variant="ghost"
-                  surface="secondary"
-                  size="iconSm"
-                  disabled={busy}
-                  tooltip="Remove"
-                  aria-label={`Remove ${staged.name}`}
-                  onClick={() => {
-                    setStaged(null);
-                    setError("");
-                  }}
-                >
-                  <X size={ICON_SIZE.sm} aria-hidden="true" />
-                </Button>
-              </div>
-            ) : null}
-          </div>
-
-          {note ? <p className="mt-3 text-sm text-primary">{note}</p> : null}
-
-          <div className="mt-4 flex flex-wrap gap-3">
-            <Button
-              variant="primary"
-              surface="secondary"
-              loading={busy}
-              disabled={busy || (!selected && !staged)}
-              onClick={() => handOver(close)}
-            >
-              <Check size={ICON_SIZE.sm} aria-hidden="true" />
-              {confirmLabel}
-            </Button>
-            <Button variant="outline" surface="secondary" disabled={busy} onClick={close}>
-              <X size={ICON_SIZE.sm} aria-hidden="true" />
-              Cancel
-            </Button>
-          </div>
-        </>
-      )}
+        {waiting ? (
+          <p className="text-primary text-sm">Loading your folders…</p>
+        ) : rootList.length === 0 ? (
+          <p className="text-primary text-sm">
+            You don't have anywhere to open files from yet. Ask an Admin to share a folder with you.
+          </p>
+        ) : root ? (
+          <FileBrowser
+            driveId={browseDriveId}
+            driveLabel={driveLabel}
+            path={path}
+            pathFloor={rooted ? root.path : ""}
+            onPathChange={changeFolder}
+            pickerMode="file"
+            selectedPath={selected}
+            onSelect={(ctx) => chooseCloudFile(ctx.fullPath)}
+            pickFilter={pickFilter}
+            locationControl={rootOptions.length > 1
+              ? <PickerLocationControl options={rootOptions} value={String(rootIdx ?? 0)} onChange={chooseLocation} />
+              : null}
+            listViewportClassName="min-h-[32vh] max-h-[52vh] overflow-y-auto overscroll-contain"
+            multiSelect={false}
+            enableDownload={false}
+            enableUploadDrop={false}
+            dense
+            surface="primary"
+          />
+        ) : null}
+      </div>
     </ModalCard>
   );
 }
@@ -309,7 +297,6 @@ FilePickerModal.propTypes = {
   drives: PropTypes.array,
   title: PropTypes.string,
   accept: PropTypes.string,
-  blockedLabel: PropTypes.string,
   invalidMessage: PropTypes.string,
   note: PropTypes.string,
   confirmLabel: PropTypes.string,

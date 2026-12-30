@@ -1,7 +1,6 @@
 import { memo, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 import {
-  Check,
   Copy,
   Download,
   File as FileIcon,
@@ -50,7 +49,6 @@ function FileRow({
   pickerMode,
   pickSelected,
   pickBlocked = false,
-  pickBlockedReason = null,
   multiSelect,
   linkNavigation,
   canOpenFile = true,
@@ -114,6 +112,13 @@ function FileRow({
   const openable = canOpenFile && canOpenRow(entry, displayName, trashView);
   const isDir = entry.kind === "dir";
   const rowOpens = isDir || openable;
+  const canPick = isPicker && (
+    pickerMode === "any"
+    || (pickerMode === "folder" && isDir)
+    || (pickerMode === "file" && !isDir)
+  );
+  const pickRow = canPick && !pickBlocked && !api.isTrash(fullPath);
+  const filePicksInRow = isPicker && !isDir && pickRow;
   // A text-ish file will open in the CodeMirror editor; fetch that chunk as
   // soon as the pointer says this row is the likely target.
   const warmsEditor = !isDir && openable
@@ -235,25 +240,16 @@ function FileRow({
       return renderRowActions(ctx, !isPicker && isSmUp ? [propertiesAction] : []);
     }
     if (isPicker) {
-      const canPick = pickerMode === "any"
-        || (pickerMode === "folder" && isDir)
-        || (pickerMode === "file" && entry.kind === "file");
-      if (!canPick || pickBlocked || api.isTrash(fullPath)) return null;
-      if (pickBlockedReason) {
-        return <span className={`${fg} shrink-0 text-sm`}>{pickBlockedReason}</span>;
-      }
+      if (!pickRow) return null;
       return (
-        <Button
-          variant={pickSelected ? well : "outline"}
-          surface={surface}
-          size="sm"
-          aria-label={pickSelected ? `Selected ${displayName}` : `Select ${displayName}`}
-          aria-pressed={pickSelected}
-          onClick={() => api.select(ctx)}
-        >
-          {pickSelected ? <Check size={14} aria-hidden="true" /> : null}
-          {pickSelected ? "Selected" : "Select"}
-        </Button>
+        <div onClick={(event) => event.stopPropagation()}>
+          <AnimatedCheckbox
+            checked={pickSelected}
+            onChange={() => api.select(ctx)}
+            aria-label={pickSelected ? `Selected ${displayName}` : `Select ${displayName}`}
+            surface={surface}
+          />
+        </div>
       );
     }
 
@@ -346,7 +342,19 @@ function FileRow({
   const buttonClass = `flex items-center gap-2 min-w-0 text-left ${fg} group-hover/open:underline`;
 
   let name;
-  if (rowOpens) {
+  if (filePicksInRow) {
+    name = (
+      <button
+        type="button"
+        draggable={false}
+        ref={nameRef}
+        className={buttonClass}
+        onClick={() => api.select(ctx)}
+      >
+        {label}
+      </button>
+    );
+  } else if (rowOpens) {
     if (linkNavigation && (isDir || fileOpensViewer)) {
       const opensLightbox = !isDir && isLightboxMedia(displayName);
       name = (
@@ -430,12 +438,12 @@ function FileRow({
         // row that opens nothing (a plain label) does not answer a press.
         // A press that lands on one of the row's own controls answers on
         // that control instead: `data-press-surface` in rowPress.js.
-        rowOpens ? "m-press-row" : "",
-        canDragRow ? "cursor-grab active:cursor-grabbing select-none" : rowOpens ? "cursor-pointer" : "",
+        rowOpens || filePicksInRow ? "m-press-row" : "",
+        canDragRow ? "cursor-grab active:cursor-grabbing select-none" : rowOpens || filePicksInRow ? "cursor-pointer" : "",
       ].filter(Boolean).join(" ")}
-      {...(rowOpens ? pressSurfaceProps : {})}
+      {...(rowOpens || filePicksInRow ? pressSurfaceProps : {})}
       draggable={canDragRow}
-      onClick={rowOpens ? handleRowClick : undefined}
+      onClick={rowOpens ? handleRowClick : filePicksInRow ? () => api.select(ctx) : undefined}
       onDragStart={(e) => api.dragStart(ctx, e)}
       {...rowPrefetchProps}
       {...dropProps}
@@ -461,7 +469,7 @@ function FileRow({
         </div>
       ) : null}
 
-      <div className={`${rowOpens ? "group/open " : ""}flex items-center gap-2 flex-1 min-w-0`}>
+      <div className={`${rowOpens || filePicksInRow ? "group/open " : ""}flex items-center gap-2 flex-1 min-w-0`}>
         {backup ? (
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">

@@ -294,7 +294,7 @@ describe("FileBrowser", () => {
     });
     expect(await screen.findByRole("button", { name: /Select album/i })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Select note.txt/i })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Use this folder/i })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Pick current folder" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Select album/i }));
     expect(onSelect).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -320,12 +320,8 @@ describe("FileBrowser", () => {
       path: ".luna-trash",
     });
     // The trash folder itself can't be a destination — nothing writes into it.
-    expect(await screen.findByRole("button", { name: /Use this folder/i })).toBeDisabled();
-    expect(screen.queryByRole("button", { name: /Select 1-docs/i })).not.toBeInTheDocument();
-    fireEvent.click(await screen.findByText("1-docs"));
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Use this folder/i })).toBeDisabled();
-    });
+    expect(await screen.findByText("1-docs")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "Pick current folder" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Select/i })).not.toBeInTheDocument();
   });
 

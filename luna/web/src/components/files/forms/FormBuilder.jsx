@@ -1417,7 +1417,6 @@ function BuilderSession({
           initialPath={parentPath(path) ?? ""}
           title="Choose a picture"
           accept={PICTURE_ACCEPT}
-          blockedLabel="Not a picture"
           invalidMessage="Pick a JPG, PNG, GIF, or WebP picture."
           note="Luna keeps a copy next to the form so people answering can see it."
           confirmLabel="Add picture"

@@ -5,7 +5,6 @@ import { defaultRangeExtractor, useWindowVirtualizer } from "@tanstack/react-vir
 import {
   Archive,
   ArrowUp,
-  Check,
   ChevronDown,
   Copy,
   Download,
@@ -654,7 +653,9 @@ function createRowSlots() {
  *   dense?: boolean,
  *   surface?: "primary" | "secondary",
  *   isPickBlocked?: (path: string) => boolean,
- *   pickBlockedReason?: (ctx: { entry: FileEntry, path: string }) => string | null,
+ *   pickFilter?: (entry: FileEntry) => boolean,
+ *   locationControl?: import("react").ReactNode,
+ *   listViewportClassName?: string,
  * }} props
  */
 export default function FileBrowser({
@@ -704,7 +705,9 @@ export default function FileBrowser({
   emptyTitle = "There's nothing here.",
   surface = "secondary",
   isPickBlocked = undefined,
-  pickBlockedReason = null,
+  pickFilter = null,
+  locationControl = null,
+  listViewportClassName = "",
   className = "",
   listClassName = "",
   dense = false,
@@ -744,7 +747,7 @@ export default function FileBrowser({
   const trashView = isTrashPath(path);
   const multiSelect = multiSelectProp ?? (!isPicker);
   const hasFolderActions = Boolean(folderActions || (enableUploadDrop && !isPicker));
-  const folderChromeSplit = hasFolderActions && showBreadcrumbs && measuredFolderChromeSplit;
+  const folderChromeSplit = hasFolderActions && !isPicker && showBreadcrumbs && measuredFolderChromeSplit;
 
   const selectedPaths = controlledSelected !== undefined ? controlledSelected : innerSelected;
 
@@ -910,8 +913,11 @@ export default function FileBrowser({
     // At a file root the row IS the browsed path — never hide it. Dep on
     // `listing.data` (stable ref), not rawEntries — a missing listing must
     // not mint a fresh [] and re-run the selection effect forever.
-    () => (listing.data || []).filter((e) => fileRoot || showHidden || !e.hidden),
-    [listing.data, showHidden, fileRoot],
+    () => (listing.data || []).filter((e) => (
+      (fileRoot || showHidden || !e.hidden)
+      && (!isPicker || fileRoot || !pickFilter || pickFilter(e))
+    )),
+    [listing.data, showHidden, fileRoot, isPicker, pickFilter],
   );
 
   // First entry wins for a repeated path, like the linear find this replaces.
@@ -1660,15 +1666,12 @@ export default function FileBrowser({
         // the listing's one alternation either way.
         striped={(rowIndex + rowsAboveFiles) % 2 === 1}
         isLast={rowIndex === visibleEntries.length - 1}
-        isSelected={selectedSet.has(rowPath)}
+        isSelected={isPicker ? selectedPath === rowPath : selectedSet.has(rowPath)}
         isDrop={dropTarget === rowPath}
         isPicker={isPicker}
         pickerMode={pickerMode}
         pickSelected={isPicker && selectedPath === rowPath}
         pickBlocked={isPicker && Boolean(isPickBlocked?.(rowPath))}
-        pickBlockedReason={isPicker && pickBlockedReason
-          ? pickBlockedReason({ entry, path: rowPath })
-          : null}
         multiSelect={multiSelect}
         linkNavigation={linkNavigation}
         fileOpensViewer={fileOpensViewer}
@@ -1796,6 +1799,17 @@ export default function FileBrowser({
 
   // The folder's own actions beside its path: icons on a wide screen, one
   // three-dot button on a phone. Properties is always last, as in the rows.
+  const canPickCurrentFolder = pickerMode === "folder"
+    && !isTrashPath(path)
+    && !isPickBlocked?.(path);
+  const pickCurrentFolder = () => {
+    onSelect?.({
+      entry: { name: pathBasenameSafe(path) || driveLabel, kind: "dir" },
+      path: parentPath(path) || "",
+      fullPath: path,
+      displayName: pathBasenameSafe(path) || driveLabel,
+    });
+  };
   const crumbActionList = !isPicker && segments.length > floorSegs.length
     ? (() => {
       const last = segments.length - 1;
@@ -1818,7 +1832,17 @@ export default function FileBrowser({
       ];
     })()
     : (breadcrumbActions ?? []);
-  const crumbActions = crumbActionList.length ? (
+  const pickerCrumbActions = pickerMode === "folder" && canPickCurrentFolder ? (
+    <AnimatedCheckbox
+      checked={selectedPath === path}
+      onChange={() => pickCurrentFolder()}
+      aria-label={selectedPath === path ? "Current folder selected" : "Pick current folder"}
+      surface={surface}
+    >
+      <span className="text-xs font-normal">This folder</span>
+    </AnimatedCheckbox>
+  ) : null;
+  const crumbActions = pickerCrumbActions || (crumbActionList.length ? (
     isSmUp ? (
       <IconActions actions={/** @type {any[]} */ (crumbActionList)} surface={surface} iconSize={ICON_SIZE.sm} />
     ) : (
@@ -1829,7 +1853,7 @@ export default function FileBrowser({
         size="sm"
       />
     )
-  ) : null;
+  ) : null);
 
   const folderActionButtons = hasFolderActions ? (
     <>
@@ -2008,7 +2032,7 @@ export default function FileBrowser({
               : "file-browser-folder-chrome-combined"
           }
         >
-          {hasFolderActions ? (
+          {!isPicker && hasFolderActions ? (
             <div
               className="pointer-events-none absolute left-0 top-0 z-[-1] h-0 w-0 overflow-hidden opacity-0"
               aria-hidden="true"
@@ -2051,11 +2075,12 @@ export default function FileBrowser({
           {/* The path card grows when Up one folder, headerExtra, or the drag
               target joins the row. Its own measured height glide handles that,
               while still following any child that animates its own height. */}
-          <Card padding surface={surface} noHeightAnim={false}>
+          <Card padding={!isPicker} surface={surface} noHeightAnim={false}>
             <div
               className={cn(
                 "flex items-start gap-3",
-                !folderChromeSplit && hasFolderActions && "justify-between",
+                isPicker && "p-3 items-center",
+                !folderChromeSplit && (hasFolderActions || locationControl) && "justify-between",
               )}
             >
               <div className="min-w-0 flex-1">
@@ -2066,6 +2091,18 @@ export default function FileBrowser({
                   className={`flex flex-wrap items-center gap-2 font-mono text-sm ${fg}`}
                   aria-live="polite"
                 >
+                  {isPicker && upPath !== null && !hereDropMounted ? (
+                    <Button
+                      variant="ghost"
+                      surface={surface}
+                      size="iconSm"
+                      aria-label="Up one folder"
+                      tooltip="Up one folder"
+                      onClick={() => openFolder(upPath)}
+                    >
+                      <ArrowUp size={ICON_SIZE.sm} aria-hidden="true" />
+                    </Button>
+                  ) : null}
                   {(() => {
                     const isRootDrop = dropTarget === "::root";
                     // The root crumb stays a valid target at the drive root
@@ -2153,13 +2190,14 @@ export default function FileBrowser({
                   {crumbActions}
                 </div>
               </div>
-              {hasFolderActions && !folderChromeSplit ? (
+              {(hasFolderActions || locationControl) && !folderChromeSplit ? (
                 <div className="shrink-0 flex flex-wrap items-center justify-end gap-2">
+                  {locationControl}
                   {folderActionButtons}
                 </div>
               ) : null}
             </div>
-            {(showUpButton && upPath !== null) || headerExtra || hereDropMounted ? (
+            {((showUpButton && upPath !== null) || headerExtra || hereDropMounted) && !isPicker ? (
               <div className="mt-3 flex flex-wrap gap-2">
                 {showUpButton && upPath !== null && (() => {
                   const isUpDrop = dropTarget === "::up";
@@ -2484,6 +2522,7 @@ export default function FileBrowser({
                     </Button>
                   </div>
                 </div>
+                {!isPicker || pickerMode === "any" ? (
                 <SegmentedControl
                   surface={surface}
                   value={kindFilter}
@@ -2495,6 +2534,7 @@ export default function FileBrowser({
                     { value: "file", label: "Files", icon: FileIcon },
                   ]}
                 />
+                ) : null}
                 <Dropdown
                   bg={well}
                   options={SORT_OPTIONS}
@@ -2543,6 +2583,7 @@ export default function FileBrowser({
             ref={listRef}
             className={[
               "m-0 p-0 list-none flex flex-col ",
+              isPicker && listViewportClassName ? listViewportClassName : "",
               listingChanged ? "m-late" : "m-fade",
               // The next folder is still loading: dim the old rows after a beat
               // (fast loads never flash) so the click visibly registered.
@@ -2810,28 +2851,6 @@ export default function FileBrowser({
         </ul>
           </>
       )}
-        {isPicker && pickerMode === "folder" && (
-          <div className={`flex flex-wrap items-center gap-2 px-3 py-3 border-t ${hairline}/20`}>
-            <p className={`${fg} text-sm flex-1 min-w-0`}>
-              Choose a folder, or use the one you are in now.
-            </p>
-            <Button
-              variant={selectedPath === path ? well : "outline"}
-              surface={surface}
-              size="sm"
-              disabled={isTrashPath(path) || Boolean(isPickBlocked?.(path))}
-              onClick={() => onSelect?.({
-                entry: { name: pathBasenameSafe(path) || driveLabel, kind: "dir" },
-                path: parentPath(path) || "",
-                fullPath: path,
-                displayName: pathBasenameSafe(path) || driveLabel,
-              })}
-            >
-              <Check size={ICON_SIZE.sm} aria-hidden="true" />
-              {selectedPath === path ? "Using this folder" : "Use this folder"}
-            </Button>
-          </div>
-        )}
       </Card>
 
       <PropertiesSheet
@@ -2903,5 +2922,7 @@ FileBrowser.propTypes = {
   dense: PropTypes.bool,
   surface: PropTypes.oneOf(["primary", "secondary"]),
   isPickBlocked: PropTypes.func,
-  pickBlockedReason: PropTypes.func,
+  pickFilter: PropTypes.func,
+  locationControl: PropTypes.node,
+  listViewportClassName: PropTypes.string,
 };
