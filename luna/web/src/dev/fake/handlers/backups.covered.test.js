@@ -58,5 +58,7 @@ describe("fake GET /api/v1/backups (db::covering_protection)", () => {
     const row = rows.find((b) => b.id === "b-sub");
     expect(row).toBeDefined();
     expect(row.covered_by).toEqual({ path: "Docs", name: "Docs" });
+    expect(row.status).toBe("paused");
+    expect(row.can_resume).toBe(false);
   });
 });

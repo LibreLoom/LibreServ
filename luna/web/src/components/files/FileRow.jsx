@@ -13,6 +13,7 @@ import {
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
+import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import RowActionMenu from "@libreloom/ui/components/ui/RowActionMenu.jsx";
 import AnimatedCheckbox from "@libreloom/ui/components/ui/AnimatedCheckbox.jsx";
@@ -478,6 +479,9 @@ function FileRow({
             <div className="flex flex-wrap items-center gap-2">
               {name}
               <Pill variant={backupHealth.variant}>{backupHealth.label}</Pill>
+              {backupHealth.hint ? (
+                <InfoHint content={backupHealth.hint} label="Why this backup is paused" />
+              ) : null}
             </div>
             {waiting && <p className="text-sm break-words">{waiting}</p>}
             <BackupNotes notes={backup.notes} />

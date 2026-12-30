@@ -36,6 +36,7 @@ import RecoveryPhraseCard from "../../cloud/RecoveryPhraseCard.jsx";
  */
 function CloudBackupRowBase({ backup, needsPayment, onRun, onCheck, onDelete, pending }) {
   const active = backup.status === "active";
+  const covered = Boolean(backup.covered_by);
   const item = {
     ...backup,
     kind: "cloud",
@@ -62,7 +63,7 @@ function CloudBackupRowBase({ backup, needsPayment, onRun, onCheck, onDelete, pe
             {backup.source_drive_name ? `On ${backup.source_drive_name}` : "Whole drive"}
             {size ? ` · ${size} in the cloud` : ""}
           </p>
-          {active ? (
+          {active || covered ? (
             !backupWaitingReason(item) && !backup.covered_by && (
               <BackupStatusNotice
                 state={backup.state}

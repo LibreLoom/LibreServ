@@ -1716,10 +1716,11 @@ pub fn get_protection(conn: &Connection, id: &str) -> anyhow::Result<Option<Prot
 
 /// The backup that has taken over `row`: the nearest backup of a parent folder of the same kind,
 /// from the same drive to the same place. A shared parent's backup holds a shared folder inside
-/// it, but a private folder is always its own backup: it ignores every parent backup, the private
-/// item's included. Only a parent that is running and has finished its first copy counts, so
-/// until then the child stays the up-to-date copy. When that parent is stopped or deleted the
-/// child is no longer covered and runs again.
+/// it only when its saved access list includes everyone on the child's, so nobody loses the
+/// backup or the notice; a private folder is always its own backup and ignores every parent
+/// backup, the private item's included. Only a parent that is running and has finished its first
+/// copy counts, so until then the child stays the up-to-date copy. When that parent is stopped
+/// or deleted the child is no longer covered and runs again.
 pub fn covering_protection(
     conn: &Connection,
     row: &ProtectionRow,
@@ -1753,9 +1754,32 @@ pub fn covering_protection(
         .into_iter()
         .filter(|p| {
             let parent = crate::access::normalize_subject_path(&p.source_path);
-            parent != child && crate::access::path_contains(&parent, &child)
+            parent != child
+                && crate::access::path_contains(&parent, &child)
+                && access_covers(&p.access_json, &row.access_json)
         })
         .max_by_key(|p| crate::access::normalize_subject_path(&p.source_path).len()))
+}
+
+/// Whether every person who may see the child backup may also see the parent backup.
+/// Shared backups always carry the standing Admins entry, so only member lists matter here.
+/// An empty saved list (a row that never ran, or a test fixture) has no members to lose.
+fn access_covers(parent_json: &str, child_json: &str) -> bool {
+    use crate::backup::access_list::AccessList;
+    let parse = |json: &str| -> Option<AccessList> {
+        if json.trim().is_empty() {
+            Some(AccessList::default())
+        } else {
+            serde_json::from_str(json).ok()
+        }
+    };
+    let (Some(parent), Some(child)) = (parse(parent_json), parse(child_json)) else {
+        return false;
+    };
+    child
+        .users
+        .iter()
+        .all(|user| parent.users.iter().any(|p| p == user))
 }
 
 /// Returns true when a row was removed.
@@ -4269,6 +4293,40 @@ mod tests {
         assert_eq!(covered("docs-sub"), Some("docs".to_string()));
         // The private item itself is never covered by itself either.
         assert_eq!(covered("diary"), None);
+    }
+
+    #[test]
+    fn a_parent_backup_covers_a_child_only_when_its_access_list_includes_the_childs() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(&dir.path().join("luna.db")).unwrap();
+        let add = |id: &str, path: &str, access: &str| {
+            insert_protection(
+                &conn,
+                &NewProtection {
+                    target_drive: "b1",
+                    ..new_protection(id, "d1", path)
+                },
+            )
+            .unwrap();
+            set_protection_access(&conn, id, access).unwrap();
+        };
+        add("parent", "Docs", r#"{"users":["ann"],"admins":true}"#);
+        add(
+            "child",
+            "Docs/Sub",
+            r#"{"users":["ann","bob"],"admins":true}"#,
+        );
+        record_protection_ok(&conn, "parent", 5, r#"{"users":["ann"],"admins":true}"#).unwrap();
+        let child = get_protection(&conn, "child").unwrap().unwrap();
+        // Bob can see the child backup but not the parent backup, so the parent is not a substitute.
+        assert!(covering_protection(&conn, &child).unwrap().is_none());
+
+        set_protection_access(&conn, "child", r#"{"users":["ann"],"admins":true}"#).unwrap();
+        let child = get_protection(&conn, "child").unwrap().unwrap();
+        assert_eq!(
+            covering_protection(&conn, &child).unwrap().unwrap().id,
+            "parent"
+        );
     }
 
     #[test]

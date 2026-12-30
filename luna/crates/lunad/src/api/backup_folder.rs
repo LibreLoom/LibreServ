@@ -336,19 +336,57 @@ async fn list_backups(
                 continue;
             }
             // `status` is the backup's lifecycle (active / stopped / source
-            // gone), `state` its health, matching GET /api/v1/backups.
-            let (status, state, stop_reason) =
+            // gone / paused), `state` its health, matching GET /api/v1/backups.
+            let (row_state, state, stop_reason, covered) =
                 match db::get_protection(&conn, &manifest.protection_id).map_err(db_error)? {
-                    Some(row) => (
-                        row.state.clone(),
-                        state_label(drive_backup::state(&row, now)),
-                        row.stop_reason.clone(),
-                    ),
-                    None if manifest.last_ok_at > 0 && now - manifest.last_ok_at <= ONE_DAY => {
-                        (db::PROTECTION_ACTIVE.to_string(), "ok", String::new())
+                    Some(row) => {
+                        let covered = drive_backup::covered_by(&conn, &row);
+                        (
+                            row.state.clone(),
+                            state_label(drive_backup::state(&row, now)),
+                            row.stop_reason.clone(),
+                            covered,
+                        )
                     }
-                    None => (db::PROTECTION_ACTIVE.to_string(), "stale", String::new()),
+                    None => {
+                        let mut probe = ProtectionRow::probe(
+                            db::PROTECTION_DRIVE,
+                            &manifest.source_drive_id,
+                            &manifest.source_path,
+                            &drive_id,
+                            manifest.private_owner.as_deref().unwrap_or(""),
+                        );
+                        probe.access_json =
+                            serde_json::to_string(&manifest.access).unwrap_or_default();
+                        let covered = drive_backup::covered_by(&conn, &probe);
+                        let state =
+                            if manifest.last_ok_at > 0 && now - manifest.last_ok_at <= ONE_DAY {
+                                "ok"
+                            } else {
+                                "stale"
+                            };
+                        (
+                            db::PROTECTION_ACTIVE.to_string(),
+                            state,
+                            String::new(),
+                            covered,
+                        )
+                    }
                 };
+            // A backup another one covers is shown as paused, not as active.
+            let status = if row_state == db::PROTECTION_ACTIVE && covered.is_some() {
+                db::PROTECTION_PAUSED.to_string()
+            } else {
+                row_state
+            };
+            let covered_by = covered.as_ref().map(|(parent, _)| {
+                let name = parent
+                    .source_path
+                    .rsplit('/')
+                    .find(|s| !s.is_empty())
+                    .unwrap_or(&manifest.source_drive_label);
+                json!({ "path": parent.source_path, "name": name })
+            });
             let source_name = Path::new(&manifest.source_path)
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -364,6 +402,7 @@ async fn list_backups(
                 "status": status,
                 "stop_reason": stop_reason,
                 "state": state,
+                "covered_by": covered_by,
             });
             listed.push((store, row));
         }

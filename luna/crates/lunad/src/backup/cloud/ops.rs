@@ -256,8 +256,18 @@ fn check_new_backup(
         return Ok(Some(existing));
     }
 
-    // A backup of a parent folder already holds this folder.
-    let probe = db::ProtectionRow::probe(db::PROTECTION_CLOUD, source_drive, norm, "", &owner);
+    // A backup of a parent folder already holds this folder, but only when
+    // everyone who will see this backup can see the parent backup too.
+    let access = if owner.is_empty() {
+        access_list::for_source(conn, source_drive, norm).map_err(|_| save_refused())?
+    } else {
+        AccessList {
+            users: vec![owner.clone()],
+            admins: false,
+        }
+    };
+    let mut probe = db::ProtectionRow::probe(db::PROTECTION_CLOUD, source_drive, norm, "", &owner);
+    probe.access_json = serde_json::to_string(&access).map_err(|_| save_refused())?;
     if let Some((_, message)) = drive_backup::covered_by(conn, &probe) {
         return Err(Refused(message));
     }

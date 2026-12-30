@@ -171,18 +171,9 @@ pub fn create(
         return Ok(existing);
     }
 
-    // A backup of a parent folder already holds this folder.
-    let probe = db::ProtectionRow::probe(
-        db::PROTECTION_DRIVE,
-        source_drive,
-        &norm,
-        target_drive,
-        private_owner.as_deref().unwrap_or_default(),
-    );
-    if let Some((_, message)) = covered_by(conn, &probe) {
-        return Err(refuse(message));
-    }
-
+    // The access list this backup will carry is saved before it is created, so
+    // a parent backup can only cover it when everyone who will see the child
+    // can see the parent too.
     let access = match &private_owner {
         Some(owner) => {
             let item = match &source_kind {
@@ -195,6 +186,20 @@ pub fn create(
     }
     .map_err(|_| db_refused())?;
     let access_json = serde_json::to_string(&access).map_err(|_| db_refused())?;
+
+    // A backup of a parent folder already holds this folder.
+    let mut probe = db::ProtectionRow::probe(
+        db::PROTECTION_DRIVE,
+        source_drive,
+        &norm,
+        target_drive,
+        private_owner.as_deref().unwrap_or_default(),
+    );
+    probe.access_json = access_json.clone();
+    if let Some((_, message)) = covered_by(conn, &probe) {
+        return Err(refuse(message));
+    }
+
     let id = uuid::Uuid::new_v4().to_string();
     db::insert_protection(
         conn,
@@ -1192,7 +1197,15 @@ fn unreadable_source(
 /// The backup of a parent folder that has taken over `row`, and a plain sentence saying so.
 /// None when nothing covers it.
 pub fn covered_by(conn: &Connection, row: &ProtectionRow) -> Option<(ProtectionRow, String)> {
-    let parent = db::covering_protection(conn, row).ok().flatten()?;
+    let mut parent = db::covering_protection(conn, row).ok().flatten()?;
+    // A parent that is itself included in a bigger backup is not the one doing
+    // the copying; name the running backup that holds the files.
+    while let Ok(Some(next)) = db::covering_protection(conn, &parent) {
+        if next.id == parent.id {
+            break;
+        }
+        parent = next;
+    }
     let label = drive_label(conn, &parent.source_drive);
     let folder = folder_name(&parent.source_path, &label);
     let message = format!("Included in the backup of \"{folder}\".");

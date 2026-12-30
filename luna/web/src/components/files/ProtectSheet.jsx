@@ -229,7 +229,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
     : null;
   const driveWaiting = (backup) => backupWaitingReason({ ...backup, kind: "drive" });
   const activeDriveBackups = matchingBackups.filter((b) => b.status === "active" && !b.covered_by);
-  const drivesOn = driveCovers.length > 0 || matchingBackups.some((b) => b.status === "active" && b.covered_by)
+  const drivesOn = driveCovers.length > 0 || matchingBackups.some((b) => b.covered_by)
     || activeDriveBackups.some((b) => !driveWaiting(b));
   const drivesWaiting = !drivesOn && activeDriveBackups.some((b) => driveWaiting(b));
   const drivesPaused = !drivesOn && !drivesWaiting && matchingBackups.some(
@@ -492,9 +492,9 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                     key={b.id}
                     className="m-late rounded-large-element surface-secondary p-4 space-y-3"
                   >
-                    {b.status === "active" && b.covered_by ? (
+                    {b.covered_by ? (
                       <>
-                        <LayeredPill actionLabel={b.target_drive_name}>Included in a bigger backup</LayeredPill>
+                        <LayeredPill actionLabel={b.target_drive_name}>Paused</LayeredPill>
                         <CoveredNotice parent={b.covered_by} thing={thingLabel} />
                       </>
                     ) : b.status === "active" ? (
@@ -588,7 +588,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                 {strayDriveCovers.map((c) => (
                   <div key={c.target_drive} className="m-late rounded-large-element surface-secondary p-4 space-y-3">
                     <LayeredPill actionLabel={driveList.find((d) => d.id === c.target_drive)?.label || "Another drive"}>
-                      Included in a bigger backup
+                      Paused
                     </LayeredPill>
                     <CoveredNotice parent={c} thing={thingLabel} />
                   </div>
@@ -630,7 +630,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
               <DestinationHeader
                 icon={Cloud}
                 title="In the cloud"
-                on={(cloudBackup?.status === "active" || Boolean(cloudCover)) && !cloudWaiting}
+                on={(cloudBackup?.status === "active" || Boolean(cloudBackup?.covered_by) || Boolean(cloudCover)) && !cloudWaiting}
                 waiting={Boolean(cloudWaiting)}
                 hint={
                   <InfoHint
@@ -663,9 +663,9 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
 
               {cloudBackup && (
                 <div className="m-late rounded-large-element surface-secondary p-4 space-y-3">
-                  {cloudBackup.status === "active" && cloudBackup.covered_by ? (
+                  {cloudBackup.covered_by ? (
                     <>
-                      <LayeredPill actionLabel="Luna Connect">Included in a bigger backup</LayeredPill>
+                      <LayeredPill actionLabel="Luna Connect">Paused</LayeredPill>
                       <CoveredNotice parent={cloudBackup.covered_by} thing={thingLabel} />
                     </>
                   ) : cloudBackup.status === "active" ? (

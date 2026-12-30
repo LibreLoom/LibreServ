@@ -63,7 +63,9 @@ function backupJson(world, row, user, includeResume = false) {
   const parent = coveringBackup(world, row);
   const { private_owner: owner, access: _access, created_at: _c, failing_since: _f, hard: _hard, moving: _moving, source_missing: sourceMissing, ...rest } = row;
   const locks = pausedBy();
-  const active = (row.status ?? "active") === "active";
+  const storedStatus = row.status ?? "active";
+  const covered = Boolean(parent) && storedStatus === "active";
+  const active = storedStatus === "active" && !covered;
   const uploading = active && row.kind === "cloud" && row.state === "in_progress";
   const error = row.last_error;
   const waiting = active && !uploading
@@ -73,6 +75,7 @@ function backupJson(world, row, user, includeResume = false) {
   return {
     ...rest,
     ...locks,
+    status: covered ? "paused" : storedStatus,
     waiting_reason: waiting,
     waiting_since: waiting && error === row.last_error && row.failing_since > 0
       ? Math.max(row.failing_since, row.created_at || 0)
@@ -84,7 +87,7 @@ function backupJson(world, row, user, includeResume = false) {
     // The combined list carries can_resume for both kinds; the cloud-only
     // route does not send it at all (api/cloud_backups.rs).
     ...(row.kind !== "cloud" || includeResume
-      ? { can_resume: row.status === "paused" && canDelete(world, row, user) }
+      ? { can_resume: storedStatus === "paused" && !covered && canDelete(world, row, user) }
       : {}),
     state: waiting ? "waiting" : uploading ? "in_progress" : health,
     can_delete: canDelete(world, row, user),
@@ -312,17 +315,20 @@ function findVisible(world, user, driveId, id) {
 get("/api/v1/drives/:id/backups", ({ world, user, params }) => {
   storeHome(world, params.id);
   const now = nowS();
-  return world.backups.filter((b) => b.target_drive === params.id && visibleTo(world, b, user)).map((b) => ({
-    id: b.id,
-    source_name: b.source_name ?? folderName(b.source_path, b.source_drive_name),
-    source_drive_name: b.source_drive_name ?? label(world, b.source_drive),
-    source_path: b.source_path,
-    last_ok_at: b.last_ok_at,
-    status: b.status || "active",
-    stop_reason: b.stop_reason || "",
-    state: b.state ?? healthOf(b, now),
-    size_bytes: b.size_bytes ?? 2_500_000,
-  }));
+  return world.backups.filter((b) => b.target_drive === params.id && visibleTo(world, b, user)).map((b) => {
+    const covered = (b.status || "active") === "active" && Boolean(coveringBackup(world, b));
+    return {
+      id: b.id,
+      source_name: b.source_name ?? folderName(b.source_path, b.source_drive_name),
+      source_drive_name: b.source_drive_name ?? label(world, b.source_drive),
+      source_path: b.source_path,
+      last_ok_at: b.last_ok_at,
+      status: covered ? "paused" : b.status || "active",
+      stop_reason: b.stop_reason || "",
+      state: b.state ?? healthOf(b, now),
+      size_bytes: b.size_bytes ?? 2_500_000,
+    };
+  });
 });
 
 get("/api/v1/drives/:id/backups/:bid/list", ({ world, user, params, query }) => {

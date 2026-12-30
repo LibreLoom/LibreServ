@@ -7,7 +7,7 @@ This is the canonical description of what Luna's backup system is, what it does,
 - A backup is a standing copy of one **folder or whole drive** (the source) to one **destination**: another Luna drive, or Luna Connect (the cloud). Single files cannot be backed up.
 - A backup belongs to **one object and one destination**, from the day it is made until someone deletes the backup itself. A source that moves or is renamed is followed. A source that disappears leaves the backup in place (section 6, "Source gone"). Nothing ever deletes backup data except an explicit delete, the retention rules in section 5, and, in the cloud, an explicit "Back up anyway" on a source that looks gone.
 - A backup is **not sharing, not sync and not an archive**. It follows the source: what changes or disappears there is reflected in the backup on the next run, with a short history kept (section 5).
-- The shield on any folder or drive is the only way to start, inspect or delete a backup. Each object has at most one drive backup per backup drive and at most one cloud backup. If a bigger folder's backup of the same kind and destination already holds the object, the object shows "Included in the backup of X" and its own backup does not run; it starts again by itself if the bigger one stops or is deleted. A **private** item is never covered by a bigger backup.
+- The shield on any folder or drive is the only way to start, inspect or delete a backup. Each object has at most one drive backup per backup drive and at most one cloud backup. If a bigger folder's backup of the same kind and destination already holds the object and its saved access list includes everyone on the object's list, the object shows "Paused" with "Included in the backup of X" and its own backup does not run; it starts again by itself if the bigger one stops or is deleted. If the bigger backup's list leaves someone out, the smaller backup keeps running for them. A **private** item is never covered by a bigger backup.
 - Each backup has a **saved access list**: the people who may see it and take files out of it. It is saved with the backup (drive: in `manifest.json`; cloud: in the sealed key copies) and is refreshed only from a healthy source (section 3).
 
 ## 2. Destinations
@@ -75,6 +75,7 @@ A backup's status has two independent parts: its **lifecycle** and, while it is 
 |---|---|---|
 | Active | Runs on schedule | n/a |
 | Paused (rebuilt from a drive) | Luna found this backup's `manifest.json` on a drive but has no record of it (database loss, a drive from another Luna, or a drive added later). It does not run until resumed once | Whoever may delete it presses Resume |
+| Paused (covered) | A bigger folder's backup of the same kind and destination holds this object and its saved access list includes everyone on this backup's list. Shows "Included in the backup of X" and why it is paused | Starts again by itself if that backup is stopped or deleted |
 | Stopped | The source moved somewhere a backup must not follow. Reasons: "now a private item" or "now inside a private item" (shared backup); "now belongs to someone else", "no longer a private item" (private backup); "now in the trash"; "now on the backup drive itself". The backup and its copies stay | Final. Delete it and start a new one |
 | Source gone | The folder was deleted, or its drive left Luna for good. The backup and its copies stay, listed as "Original is gone", and it does not run. If the same path becomes a folder again, it starts again by itself (a restore from trash). The deleted-files clock is frozen. Both destinations reach this state, including when the source drive is removed from Luna | Delete it, or it revives |
 
@@ -90,7 +91,7 @@ A backup's status has two independent parts: its **lifecycle** and, while it is 
 | Held: most of the source is gone | A run would remove or mark as deleted most of the source, so Luna applies nothing and asks. Both destinations use one rule: at least 20 files and more than half. "Run anyway" / "Back up anyway" applies it. The copies of deleted files then follow section 5 |
 | Check failed (cloud) | The last sample check found a missing or damaged pack |
 | Moving to a new phrase (cloud) | Older packs are being re-sealed after a phrase replacement. Not a problem state |
-| Covered | A bigger backup of the same kind and destination holds this one. "Included in the backup of X" |
+| Covered | A bigger backup of the same kind and destination holds this one. Shown as Paused with "Included in the backup of X" |
 
 The Backups card, "See all backups" and Needs you read these same records. Problems show as a status, not as toasts. Toasts only announce actions the person just took.
 

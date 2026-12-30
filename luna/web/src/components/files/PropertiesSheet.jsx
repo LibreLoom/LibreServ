@@ -46,7 +46,7 @@ import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import Toggle from "@libreloom/ui/components/common/Toggle.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import IconActions from "@libreloom/ui/components/ui/IconActions.jsx";
-import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
+import { InfoHint, TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import PrivateBadge from "../private/PrivateBadge.jsx";
 import { apiErrorMessage, getJson, putJson } from "../../lib/api.js";
 import { formatDateTime } from "../../lib/timeFormat.js";
@@ -770,7 +770,14 @@ function BackupPropertiesSheet({ open = true, onClose, driveId, driveLabel = "Dr
             <Pill variant="accent" className="max-w-full">
               <span className="truncate">{isBackup ? backupKindLabel({ source_path: backup?.source_path }) : typeLabel(name, kind)}</span>
             </Pill>
-            {health ? <Pill variant={health.variant}>{health.label}</Pill> : null}
+            {health ? (
+              <span className="inline-flex items-center gap-1.5">
+                <Pill variant={health.variant}>{health.label}</Pill>
+                {health.hint ? (
+                  <InfoHint content={health.hint} label="Why this backup is paused" />
+                ) : null}
+              </span>
+            ) : null}
             {deleted ? (
               <Pill variant="warning">
                 <Trash2 size={ICON_SIZE.xs} aria-hidden="true" />

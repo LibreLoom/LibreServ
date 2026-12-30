@@ -354,8 +354,17 @@ fn backup_json(
     } else {
         row.last_checked_at + CHECK_EVERY
     };
-    let covered_by = drive_backup::covered_by(conn, row)
+    let covered = drive_backup::covered_by(conn, row);
+    let covered_by = covered
+        .as_ref()
         .map(|(parent, _)| json!({ "path": parent.source_path, "name": folder_name(&parent.source_path, &source_label) }));
+    // A backup another one covers is shown as paused, not as active: it does
+    // not run until the bigger backup stops or is deleted.
+    let status = if row.state == db::PROTECTION_ACTIVE && covered.is_some() {
+        db::PROTECTION_PAUSED
+    } else {
+        row.state.as_str()
+    };
     let uploading = first_upload_in_progress(db, row);
     let (waiting_reason, waiting_since) = if uploading {
         (None, None)
@@ -382,7 +391,7 @@ fn backup_json(
         "waiting_since": waiting_since,
         "paused": Value::Null,
         "locked_drive_names": json!([]),
-        "status": row.state,
+        "status": status,
         "stop_reason": row.stop_reason,
         "last_ok_at": row.last_ok_at,
         "last_error": row.last_error,

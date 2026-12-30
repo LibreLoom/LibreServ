@@ -116,6 +116,18 @@ describe("needsALook", () => {
     expect(needsALook(drive({ status: "paused" }))).toBe(true);
   });
 
+  it("shows a backup a bigger one covers as Paused, with no look needed", () => {
+    const covered = drive({
+      status: "paused",
+      covered_by: { path: "Photos", name: "Photos" },
+    });
+    expect(needsALook(covered)).toBe(false);
+    const status = backupStatus(covered);
+    expect(status).toMatchObject({ label: "Paused", variant: "default" });
+    expect(status.hint).toMatch(/included in the backup of Photos/);
+    expect(backupHeadline([covered])).toBe("All backed up");
+  });
+
   it("shows an active first upload and keeps independent check warnings", () => {
     const uploading = cloud({
       state: "in_progress",

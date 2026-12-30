@@ -60,6 +60,19 @@ export function buildBackupRows(driveList = [], cloudList = []) {
 export const PAUSED_FROM_DRIVE_HINT =
   "Luna found this backup on a drive, but has no record of setting it up. Check that you want it, then select Resume.";
 
+/**
+ * Why a backup another one covers is paused (`status: "paused"` with `covered_by`),
+ * for its InfoHint. It starts again by itself when the bigger backup goes away.
+ * @param {{ name?: string } | null | undefined} covered
+ */
+export function coveredByHint(covered) {
+  const name = covered?.name;
+  if (name) {
+    return `This backup is included in the backup of ${name}. If that backup is stopped or deleted, this one starts again by itself.`;
+  }
+  return "This backup is included in a bigger backup. If that backup is stopped or deleted, this one starts again by itself.";
+}
+
 /** lunad's reason while cloud backups wait for a Luna Connect device token. */
 const CONNECT_NOT_SET_UP =
   "Connect this Luna to Luna Connect to use cloud backups.";
@@ -140,9 +153,9 @@ export function backupWaitingReason({ kind, last_error: error, waiting_reason: r
  * @param {number} [now] Current time in milliseconds.
  */
 export function needsALook(b, now = Date.now()) {
+  if (b.covered_by) return false;
   if (b.status === "paused") return true;
   if (b.status !== "active") return false;
-  if (b.covered_by) return false;
   if (backupWaitingReason(b)) {
     return b.waiting_since > 0 && now - b.waiting_since * 1000 >= 24 * 60 * 60 * 1000;
   }
@@ -168,8 +181,8 @@ export function backupIsRunning(b) {
 export function backupStatus(b, now = Date.now()) {
   if (b.status === "stopped") return { label: "Stopped", variant: "default" };
   if (b.status === "source_gone") return { label: "Original is gone", variant: "default" };
+  if (b.covered_by) return { label: "Paused", variant: "default", hint: coveredByHint(b.covered_by) };
   if (b.status === "paused") return { label: "Paused", variant: "warning", hint: PAUSED_FROM_DRIVE_HINT };
-  if (b.covered_by) return { label: "Included in a bigger backup", variant: "default" };
   if (backupWaitingReason(b)) return { label: "Waiting", variant: "warning" };
   if (b.state === "in_progress") {
     return b.check_problem

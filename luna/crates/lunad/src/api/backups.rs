@@ -51,6 +51,33 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/backups/{id}/resume", post(resume))
 }
 
+/// The saved access list a backup of `path` would carry, used to ask whether a
+/// parent backup can stand in for it before the backup exists.
+fn prospective_access_json(
+    conn: &Connection,
+    kind: &str,
+    drive: &str,
+    path: &str,
+    owner: &str,
+) -> anyhow::Result<String> {
+    use crate::backup::access_list::{self, AccessList};
+    let access = if owner.is_empty() {
+        access_list::for_source(conn, drive, path)?
+    } else if kind == db::PROTECTION_CLOUD {
+        AccessList {
+            users: vec![owner.to_string()],
+            admins: false,
+        }
+    } else {
+        let item = match access_list::private_source(conn, drive, path) {
+            access_list::PrivateSource::Inside { item, .. } => item,
+            _ => path.to_string(),
+        };
+        access_list::for_private(conn, drive, &item, owner)?
+    };
+    Ok(serde_json::to_string(&access)?)
+}
+
 /// Which backups of a larger folder already hold this one, per kind and place they go to.
 /// A drive backup covers it only for the same backup drive; the cloud covers it for the cloud.
 async fn covered(
@@ -81,7 +108,24 @@ async fn covered(
         if !seen.insert((row.kind.clone(), row.target_drive.clone())) {
             continue;
         }
-        let probe = ProtectionRow::probe(&row.kind, &drive, &path, &row.target_drive, &owner);
+        // An existing backup uses its saved list; a new one uses the list it
+        // would get at create time.
+        let existing = rows.iter().find(|r| {
+            r.kind == row.kind
+                && r.source_drive == drive
+                && r.target_drive == row.target_drive
+                && r.private_owner == owner
+                && crate::access::normalize_subject_path(&r.source_path) == path
+        });
+        let access_json = match existing {
+            Some(r) => r.access_json.clone(),
+            None => match prospective_access_json(&conn, &row.kind, &drive, &path, &owner) {
+                Ok(json) => json,
+                Err(_) => continue,
+            },
+        };
+        let mut probe = ProtectionRow::probe(&row.kind, &drive, &path, &row.target_drive, &owner);
+        probe.access_json = access_json;
         if let Some((parent, _)) = drive_backup::covered_by(&conn, &probe) {
             let label = drive_label(&conn, &drive);
             out.push(json!({
@@ -375,8 +419,17 @@ fn backup_json(
 ) -> Value {
     let source_label = drive_label(conn, &row.source_drive);
     let target_label = drive_label(conn, &row.target_drive);
-    let covered_by = drive_backup::covered_by(conn, row)
+    let covered = drive_backup::covered_by(conn, row);
+    let covered_by = covered
+        .as_ref()
         .map(|(parent, _)| json!({ "path": parent.source_path, "name": folder_name(&parent.source_path, &source_label) }));
+    // A backup another one covers is shown as paused, not as active: it does
+    // not run until the bigger backup stops or is deleted.
+    let status = if row.state == db::PROTECTION_ACTIVE && covered.is_some() {
+        db::PROTECTION_PAUSED
+    } else {
+        row.state.as_str()
+    };
     let (waiting_reason, waiting_since) = crate::backup::status::waiting(row, None);
     json!({
         "paused": Value::Null,
@@ -393,7 +446,7 @@ fn backup_json(
         "target_drive": row.target_drive,
         "target_drive_name": target_label,
         "state": if waiting_reason.is_some() { json!("waiting") } else { json!(drive_backup::state(row, now)) },
-        "status": row.state,
+        "status": status,
         "stop_reason": row.stop_reason,
         "last_ok_at": row.last_ok_at,
         "last_error": row.last_error,
@@ -839,6 +892,52 @@ mod tests {
             .find(|b| b["id"] == "docs-sub")
             .expect("the member sees the folder's backup");
         assert_eq!(row["covered_by"]["path"], "docs");
+        assert_eq!(row["status"], "paused");
+        assert_eq!(row["can_resume"], false);
+    }
+
+    #[tokio::test]
+    async fn a_parent_backup_with_narrower_access_does_not_cover_or_refuse_a_child() {
+        let f = fixture();
+        let parent_only = format!(r#"{{"users":["{}"],"admins":true}}"#, f.admin_id);
+        let child_people = format!(
+            r#"{{"users":["{}","{}"],"admins":true}}"#,
+            f.admin_id, f.member_id
+        );
+        seed(&f.state, "docs", "docs", &parent_only, &f.admin_id);
+        seed(&f.state, "docs-sub", "docs/sub", &child_people, &f.admin_id);
+        {
+            let conn = f.state.db.lock().unwrap_or_else(|p| p.into_inner());
+            db::record_protection_ok(&conn, "docs", 5, &parent_only).unwrap();
+        }
+        let (status, body) = send(
+            &f.router,
+            "GET",
+            "/api/v1/backups?drive=d1&path=docs/sub",
+            &f.member_token,
+            None,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        let row = body
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == "docs-sub")
+            .expect("the member sees the folder's backup");
+        assert_eq!(row["covered_by"], Value::Null);
+        assert_eq!(row["status"], "active");
+
+        let (status, body) = send(
+            &f.router,
+            "GET",
+            "/api/v1/backups/covered?drive=d1&path=docs/sub",
+            &f.admin_token,
+            None,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(body.as_array().unwrap().is_empty());
     }
 
     #[tokio::test]
