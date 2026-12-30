@@ -1063,8 +1063,17 @@ async fn handle_message(
                         else {
                             return PacketOutcome::Close;
                         };
-                        let base = format!("/s/office-bundle/{k}/{bid}");
-                        let urls = bundle_urls(state, key, &base).await;
+                        let (dir_rel, base) = if let (Some(preview_of), Some(version)) =
+                            (claims.preview_of.as_deref(), claims.preview_version)
+                        {
+                            (
+                                format!("{preview_of}/__preview/{version}"),
+                                format!("/s/office-bundle/{preview_of}/{bid}/__preview/{version}"),
+                            )
+                        } else {
+                            (k.to_string(), format!("/s/office-bundle/{k}/{bid}"))
+                        };
+                        let urls = bundle_urls(state, &dir_rel, &base).await;
                         if let Some(open) = hub.open_urls(key, &urls).await {
                             frames.push(open);
                         } else {
@@ -1346,8 +1355,8 @@ async fn lock_list_json(state: &AppState, key: &str) -> Value {
 /// `origin.<ext>`, all served by the REST bundle endpoints. `base` is the
 /// URL prefix for this connection's scope (`/s/office-bundle/{key}` for
 /// scoped tokens, the session-cookie route for legacy member tokens).
-async fn bundle_urls(state: &AppState, key: &str, base: &str) -> Value {
-    let dir = state.data_dir.join("office_bundles").join(key);
+async fn bundle_urls(state: &AppState, dir_rel: &str, base: &str) -> Value {
+    let dir = state.data_dir.join("office_bundles").join(dir_rel);
     let mut urls = serde_json::Map::new();
     let read = tokio::fs::read_dir(&dir).await;
     let mut entries = match read {
@@ -1356,7 +1365,8 @@ async fn bundle_urls(state: &AppState, key: &str, base: &str) -> Value {
     };
     while let Ok(Some(entry)) = entries.next_entry().await {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name == "media" && entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
+        let is_dir = entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false);
+        if name == "media" && is_dir {
             if let Ok(mut m) = tokio::fs::read_dir(entry.path()).await {
                 while let Ok(Some(f)) = m.next_entry().await {
                     let fname = f.file_name().to_string_lossy().to_string();
@@ -1366,6 +1376,10 @@ async fn bundle_urls(state: &AppState, key: &str, base: &str) -> Value {
                     );
                 }
             }
+        } else if is_dir {
+            // Preview bundles live under the main key's directory as a
+            // subfolder; never advertise them as document members.
+            continue;
         } else {
             urls.insert(name.clone(), json!(format!("{base}/{name}")));
         }
@@ -1404,11 +1418,18 @@ async fn verify_token(state: &AppState, key: &str, token: &str) -> Option<(Offic
         None => {
             // At the session cap there is no room to recreate — refuse the
             // reconnect like any unverifiable token.
-            state
-                .office_docs
-                .resurrect_key(key, &claims.drive_id, &claims.path)
-                .await
-                .ok()?;
+            let created = if claims.preview_of.is_some() {
+                state
+                    .office_docs
+                    .resurrect_preview_key(key, &claims.drive_id, &claims.path)
+                    .await
+            } else {
+                state
+                    .office_docs
+                    .resurrect_key(key, &claims.drive_id, &claims.path)
+                    .await
+            };
+            created.ok()?;
             Some((claims.clone(), claims.write && write_now))
         }
     }
@@ -1752,6 +1773,8 @@ mod tests {
             link_id: Some(link_id.into()),
             link_revision: Some(blake3::hash("".as_bytes()).to_hex().to_string()),
             tv: 0,
+            preview_of: None,
+            preview_version: None,
         }
     }
 
@@ -1827,6 +1850,8 @@ mod tests {
             link_id: None,
             link_revision: None,
             tv: 0,
+            preview_of: None,
+            preview_version: None,
         };
         assert_eq!(current_office_access(&state, &claims), Some(true));
         claims.exp = crate::db::now_unix() - 1;
@@ -1860,6 +1885,8 @@ mod tests {
             link_id: None,
             link_revision: None,
             tv: 0,
+            preview_of: None,
+            preview_version: None,
         };
         let jwt = state
             .auth

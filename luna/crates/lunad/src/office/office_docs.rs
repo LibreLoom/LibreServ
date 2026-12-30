@@ -118,6 +118,9 @@ pub struct DocSession {
     /// restore is refused (Stale) and it reloads the saved bundle instead of
     /// silently diverging. Fresh joins (no sessionId) are unaffected.
     pub resurrected: bool,
+    /// A view-only room serving one history snapshot's staged bundle. Never
+    /// claimed as a file's live co-editing room.
+    pub preview: bool,
     /// A joiner claimed this room at session create and its socket hasn't
     /// authenticated yet. The claim keeps the room matchable for concurrent
     /// openers while participants is empty — otherwise a last-participant
@@ -142,6 +145,7 @@ impl DocSession {
             last_event: Instant::now(),
             pending_until: None,
             resurrected: false,
+            preview: false,
         }
     }
 
@@ -244,6 +248,26 @@ impl OfficeDocHub {
         drive_id: &str,
         path: &str,
     ) -> Result<(), HubError> {
+        self.resurrect_key_kind(key, drive_id, path, false).await
+    }
+
+    /// Like [`resurrect_key`], for a view-only history preview room.
+    pub async fn resurrect_preview_key(
+        &self,
+        key: &str,
+        drive_id: &str,
+        path: &str,
+    ) -> Result<(), HubError> {
+        self.resurrect_key_kind(key, drive_id, path, true).await
+    }
+
+    async fn resurrect_key_kind(
+        &self,
+        key: &str,
+        drive_id: &str,
+        path: &str,
+        preview: bool,
+    ) -> Result<(), HubError> {
         let mut evicted = Vec::new();
         let mut hub = self.inner.lock().await;
         if !hub.sessions.contains_key(key) {
@@ -259,6 +283,7 @@ impl OfficeDocHub {
                 registered_at: Instant::now(),
             });
             session.resurrected = true;
+            session.preview = preview;
             hub.sessions.insert(key.to_string(), session);
             self.created.notify_one();
         }
@@ -337,6 +362,7 @@ impl OfficeDocHub {
             .find(|(_, s)| {
                 s.binding.drive_id == drive_id
                     && s.binding.path == path
+                    && !s.preview
                     && (!s.participants.is_empty()
                         || s.pending_until.is_some_and(|until| until > now))
             })

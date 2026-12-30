@@ -295,6 +295,8 @@ async fn prepare_session(
                 .to_string()
         }),
         tv: token_version,
+        preview_of: None,
+        preview_version: None,
     };
     let token = state
         .auth
@@ -561,7 +563,9 @@ fn scoped_claims(
 ) -> Option<OfficeClaims> {
     let token = office_token_from_headers(headers)?;
     let claims = state.auth.verify_office_token(&token).ok()?;
-    if claims.key.as_deref() != Some(key) || claims.bundle_id.as_deref() != Some(bundle_id) {
+    let key_matches =
+        claims.key.as_deref() == Some(key) || claims.preview_of.as_deref() == Some(key);
+    if !key_matches || claims.bundle_id.as_deref() != Some(bundle_id) {
         return None;
     }
     Some(claims)
@@ -815,12 +819,23 @@ async fn office_history_get(
             .unwrap_or_default();
         let mut history = Vec::with_capacity(rows.len() + 1);
         for row in &rows {
+            let history_key = format!("{base_key}-v{}", row.version);
+            let mut preview = claims.clone();
+            preview.key = Some(history_key.clone());
+            preview.write = false;
+            preview.preview_of = Some(base_key.clone());
+            preview.preview_version = Some(row.version);
+            let preview_token = state
+                .auth
+                .issue_scoped_office_token(preview, OFFICE_TOKEN_TTL_SECS)
+                .unwrap_or_default();
             history.push(json!({
                 "version": row.version,
                 "versionGroup": row.version,
                 "created": versions::iso_utc(row.created_at),
                 "user": { "id": row.author_id, "name": row.author_name },
-                "key": format!("{base_key}-v{}", row.version),
+                "key": history_key,
+                "previewToken": preview_token,
                 "fileType": row.file_type,
             }));
         }
@@ -1048,6 +1063,9 @@ async fn scoped_bundle_put_inner(
         .verify_office_token(token)
         .map_err(|_| forbidden())?;
     if claims.key.as_deref() != Some(key) || claims.bundle_id.as_deref() != Some(bundle_id) {
+        return Err(forbidden());
+    }
+    if claims.preview_of.is_some() {
         return Err(forbidden());
     }
     let Some(can_write_now) = current_office_access(state, &claims) else {

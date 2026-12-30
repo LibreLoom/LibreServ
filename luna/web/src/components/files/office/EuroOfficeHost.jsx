@@ -20,7 +20,7 @@ import {
   releaseEuroOfficeSaveLock,
   restoreEuroOfficeEditing,
   listEuroOfficeVersions,
-  euroOfficeVersionPreviewUrl,
+  prepareEuroOfficeHistoryVersion,
   restoreEuroOfficeVersion,
   ensureOfficeBundle,
   euroOfficeDocumentType,
@@ -259,6 +259,8 @@ export default function EuroOfficeHost({
     let canSave = false;
     /** @type {{ currentVersion: number, history: any[] } | null} */
     let officeHistory = null;
+    /** @type {Set<number>} */
+    const preparedPreviews = new Set();
     const hasLiveUnsavedEdits = () => {
       if (dirtyRef.current) return true;
       const liveFrame = /** @type {HTMLIFrameElement | null} */ (
@@ -616,15 +618,29 @@ export default function EuroOfficeHost({
                         if (!entry) throw new Error("That version is no longer available.");
                         const fileType = entry.fileType || session.file_type || ext;
                         const isCurrent = version === data.currentVersion;
-                        const url = isCurrent
-                          ? bundleUrl(session, `origin.${fileType}`)
-                          : euroOfficeVersionPreviewUrl(session, version, fileType);
+                        let url;
+                        let token;
+                        if (isCurrent) {
+                          url = bundleUrl(session, `origin.${fileType}`);
+                          token = session.token;
+                        } else {
+                          if (!preparedPreviews.has(version)) {
+                            await prepareEuroOfficeHistoryVersion(session, version, fileType);
+                            if (isExpired()) return;
+                            preparedPreviews.add(version);
+                          }
+                          if (!entry.previewToken) {
+                            throw new Error("Couldn't load that version. Try again.");
+                          }
+                          url = `${session.bundle_url}/__history/${version}/v.${encodeURIComponent(fileType)}`;
+                          token = entry.previewToken;
+                        }
                         editor?.setHistoryData?.({
                           version,
                           key: entry.key,
                           url,
                           fileType,
-                          token: session.token,
+                          token,
                         });
                       } catch (err) {
                         if (isExpired()) return;
@@ -637,7 +653,7 @@ export default function EuroOfficeHost({
                       }
                     })();
                   },
-                  ...(write
+                  ...(canSave
                     ? {
                         onRequestRestore: (event) => {
                           const payload =

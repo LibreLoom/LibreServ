@@ -88,6 +88,12 @@ serves the live file), and `PUT .../__history/restore/<version>` restores one
 with the office token's write permission. A view-only session can browse and
 preview history but does not get the restore callback.
 
+Previewing an older version converts that snapshot to `Editor.bin` in the
+browser (the same x2t worker as saving) and stages `Editor.bin` and its media
+under the session bundle's `__preview/<version>/`. Each history entry carries a
+view-only preview token whose docstorage room serves that staged bundle, so the
+old version opens in the editor without touching the live document room.
+
 ## Installing the pack (required to edit)
 
 EuroOffice is AGPL-3.0. Sol does **not** ship the binaries in git.

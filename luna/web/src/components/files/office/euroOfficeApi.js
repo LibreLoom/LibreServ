@@ -784,17 +784,6 @@ export async function listEuroOfficeVersions(session) {
 }
 
 /**
- * URL the editor previews an earlier version from (same-origin, so the
- * session's path-scoped office cookie authorizes the read).
- * @param {{ bundle_url: string }} session
- * @param {number} version
- * @param {string} fileType
- */
-export function euroOfficeVersionPreviewUrl(session, version, fileType) {
-  return `${session.bundle_url}/__history/${version}/v.${encodeURIComponent(fileType)}`;
-}
-
-/**
  * Restore an earlier saved version over the file. The server snapshots the
  * current file first, so a restore can itself be undone.
  * @param {{ bundle_url: string, token: string }} session
@@ -811,6 +800,55 @@ export async function restoreEuroOfficeVersion(session, version) {
   if (!res.ok) {
     throw new Error(await officeErrorMessage(res, "Couldn't restore that version. Try again."));
   }
+}
+
+/**
+ * Convert an earlier snapshot to `Editor.bin` and stage it as that version's
+ * preview bundle. The history preview token sent with `setHistoryData` points
+ * the docstorage socket at these files, so the viewer opens the old version
+ * without touching the live document room.
+ * @param {{ bundle_url: string, token: string, api_url?: string }} session
+ * @param {number} version
+ * @param {string} fileType
+ * @param {AbortSignal} [signal]
+ */
+export async function prepareEuroOfficeHistoryVersion(session, version, fileType, signal) {
+  const res = await apiFetch(
+    `${session.bundle_url}/__history/${version}/v.${encodeURIComponent(fileType)}`,
+    {
+      headers: bundleHeaders(session),
+      ...(signal ? { signal } : {}),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(await officeErrorMessage(res, "Couldn't load that version. Try again."));
+  }
+  const src = new Uint8Array(await res.arrayBuffer());
+  let conv;
+  try {
+    conv = await x2tConvertForLiveSession(
+      `in.${fileType}`,
+      "Editor.bin",
+      src,
+      session?.api_url,
+      signal,
+    );
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    throw new Error("Luna couldn't prepare that version for preview. Try again.");
+  }
+  if (!conv?.out || conv.out.byteLength === 0) {
+    throw new Error("Luna couldn't prepare that version for preview. Try again.");
+  }
+  const headers = bundleHeaders(session);
+  const opts = { headers, ...(signal ? { signal } : {}) };
+  const base = `${session.bundle_url}/__preview/${version}`;
+  await putBinary(`${base}/Editor.bin`, conv.out, opts);
+  await Promise.all(
+    Object.entries(conv.media ?? {}).map(([name, bytes]) =>
+      putBinary(`${base}/media/${name}`, bytes, opts),
+    ),
+  );
 }
 
 // ---------- in-editor downloads (File -> Download / Download As) ----------

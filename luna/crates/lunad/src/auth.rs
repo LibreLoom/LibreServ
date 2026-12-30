@@ -70,6 +70,12 @@ pub struct OfficeClaims {
     /// `link_revision`.
     #[serde(default)]
     pub tv: i64,
+    /// History preview tokens: the live document key whose temporary preview
+    /// bundle this token serves, plus the snapshot version in that bundle.
+    #[serde(default)]
+    pub preview_of: Option<String>,
+    #[serde(default)]
+    pub preview_version: Option<i64>,
 }
 
 /// Proof that a guest supplied a password-protected link's password.
