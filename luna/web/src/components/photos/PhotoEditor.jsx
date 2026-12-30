@@ -1062,7 +1062,42 @@ export function PhotoEditorStage({ session, className = "" }) {
   } = session;
 
   const stageRef = useRef(/** @type {HTMLDivElement|null} */ (null));
+  const cropZoomRef = useRef(/** @type {HTMLDivElement|null} */ (null));
+  const prevCropViewRef = useRef(
+    /** @type {{ inCrop: boolean, visW: number, visH: number, offsetX: number, offsetY: number }|null} */ (null),
+  );
+  const cropAnimRef = useRef(
+    /** @type {{ raf: number, startT: number, tx: number, vtx: number, ty: number, vty: number, sc: number, vsc: number }|null} */ (null),
+  );
   const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
+  const showCropOverlay = loadState === "ready" && tab === "crop" && !comparing;
+  const [cropOverlayVisible, setCropOverlayVisible] = useState(
+    () => showCropOverlay && motionIsInstant(),
+  );
+  const [seenCropOverlay, setSeenCropOverlay] = useState(showCropOverlay);
+  if (seenCropOverlay !== showCropOverlay) {
+    setSeenCropOverlay(showCropOverlay);
+    setCropOverlayVisible(showCropOverlay && motionIsInstant());
+  }
+
+  useEffect(() => {
+    if (!showCropOverlay || cropOverlayVisible) return undefined;
+    let frame2 = 0;
+    const frame1 = requestAnimationFrame(() => {
+      frame2 = requestAnimationFrame(() => setCropOverlayVisible(true));
+    });
+    return () => {
+      cancelAnimationFrame(frame1);
+      if (frame2) cancelAnimationFrame(frame2);
+    };
+  }, [showCropOverlay, cropOverlayVisible]);
+
+  useEffect(() => () => {
+    if (cropAnimRef.current != null) {
+      cancelAnimationFrame(cropAnimRef.current.raf);
+      cropAnimRef.current = null;
+    }
+  }, []);
 
   useLayoutEffect(() => {
     const el = stageRef.current;
@@ -1081,6 +1116,144 @@ export function PhotoEditorStage({ session, className = "" }) {
     ro.observe(el);
     return () => ro.disconnect();
   }, [loadState]);
+
+  const contentW = comparing
+    ? natW
+    : showCropOverlay
+      ? cropBounds.bboxW
+      : outputDims.width;
+  const contentH = comparing
+    ? natH
+    : showCropOverlay
+      ? cropBounds.bboxH
+      : outputDims.height;
+  // Padding inside the stage leaves breathing room for crop corner handles
+  // without clipping them at the edge of the viewport.
+  const pad = showCropOverlay ? 24 : 0;
+  const fitted = loadState === "ready"
+    ? fitPhotoSize(
+      Math.max(1, stageSize.w - 16 - pad),
+      Math.max(1, stageSize.h - pad),
+      contentW,
+      contentH,
+    )
+    : null;
+
+  // Smoothly spring the photo between full-frame Adjust/Filters and the
+  // slightly inset Crop view (zooming out from or into the active crop box).
+  useLayoutEffect(() => {
+    const zoomEl = cropZoomRef.current;
+    if (!zoomEl || !fitted || loadState !== "ready") {
+      if (loadState !== "ready") prevCropViewRef.current = null;
+      return undefined;
+    }
+
+    let visW = fitted.width;
+    let visH = fitted.height;
+    let offsetX = 0;
+    let offsetY = 0;
+    if (showCropOverlay) {
+      const frameLeft = cropBounds.frameLeft * fitted.width;
+      const frameTop = cropBounds.frameTop * fitted.height;
+      const frameW = cropBounds.frameWidth * fitted.width;
+      const frameH = cropBounds.frameHeight * fitted.height;
+      visW = Math.max(1, frameW * edits.crop.w);
+      visH = Math.max(1, frameH * edits.crop.h);
+      const cx = frameLeft + frameW * (edits.crop.x + edits.crop.w / 2);
+      const cy = frameTop + frameH * (edits.crop.y + edits.crop.h / 2);
+      offsetX = cx - fitted.width / 2;
+      offsetY = cy - fitted.height / 2;
+    }
+
+    const cur = { inCrop: showCropOverlay, visW, visH, offsetX, offsetY };
+    const prev = prevCropViewRef.current;
+    prevCropViewRef.current = cur;
+
+    if (!prev || prev.inCrop === cur.inCrop || motionIsInstant()) {
+      return undefined;
+    }
+
+    const now = performance.now();
+    let curTx = 0;
+    let curTy = 0;
+    let curSc = 0;
+    let vtx = 0;
+    let vty = 0;
+    let vsc = 0;
+
+    const live = cropAnimRef.current;
+    if (live) {
+      cancelAnimationFrame(live.raf);
+      const elapsed = Math.max(0, (now - live.startT) / 1000);
+      const sTx = springStateAt(TRANSFORM_SPRING, { from: live.tx, to: 0, velocity: live.vtx }, elapsed);
+      const sTy = springStateAt(TRANSFORM_SPRING, { from: live.ty, to: 0, velocity: live.vty }, elapsed);
+      const sSc = springStateAt(TRANSFORM_SPRING, { from: live.sc, to: 0, velocity: live.vsc }, elapsed);
+      curTx = sTx.value;
+      vtx = sTx.velocity;
+      curTy = sTy.value;
+      vty = sTy.velocity;
+      curSc = sSc.value;
+      vsc = sSc.velocity;
+    }
+
+    const scaleRatio = Math.min(3, Math.max(0.35, (prev.visW * (1 + curSc)) / cur.visW));
+    const startTx = prev.offsetX + curTx - scaleRatio * cur.offsetX;
+    const startTy = prev.offsetY + curTy - scaleRatio * cur.offsetY;
+    const startSc = scaleRatio - 1;
+
+    const anim = {
+      raf: 0,
+      startT: now,
+      tx: startTx,
+      vtx,
+      ty: startTy,
+      vty,
+      sc: startSc,
+      vsc,
+    };
+    cropAnimRef.current = anim;
+
+    const apply = (tx, ty, sc) => {
+      zoomEl.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${(1 + sc).toFixed(4)})`;
+    };
+    apply(startTx, startTy, startSc);
+
+    const tick = (t) => {
+      if (cropAnimRef.current !== anim) return;
+      const elapsed = Math.max(0, (t - anim.startT) / 1000);
+      const sTx = springStateAt(TRANSFORM_SPRING, { from: anim.tx, to: 0, velocity: anim.vtx }, elapsed);
+      const sTy = springStateAt(TRANSFORM_SPRING, { from: anim.ty, to: 0, velocity: anim.vty }, elapsed);
+      const sSc = springStateAt(TRANSFORM_SPRING, { from: anim.sc, to: 0, velocity: anim.vsc }, elapsed);
+
+      const done =
+        Math.abs(sTx.value) < 0.25 && Math.abs(sTx.velocity) < 3 &&
+        Math.abs(sTy.value) < 0.25 && Math.abs(sTy.velocity) < 3 &&
+        Math.abs(sSc.value) < 0.002 && Math.abs(sSc.velocity) < 0.05;
+
+      if (done || elapsed > 1.2) {
+        cropAnimRef.current = null;
+        zoomEl.style.transform = "";
+        return;
+      }
+      apply(sTx.value, sTy.value, sSc.value);
+      anim.raf = requestAnimationFrame(tick);
+    };
+
+    anim.raf = requestAnimationFrame(tick);
+    return undefined;
+  }, [
+    loadState,
+    showCropOverlay,
+    fitted,
+    cropBounds.frameLeft,
+    cropBounds.frameTop,
+    cropBounds.frameWidth,
+    cropBounds.frameHeight,
+    edits.crop.x,
+    edits.crop.y,
+    edits.crop.w,
+    edits.crop.h,
+  ]);
 
   if (loadState === "error") {
     return (
@@ -1101,33 +1274,13 @@ export function PhotoEditorStage({ session, className = "" }) {
 
   if (loadState !== "ready") return null;
 
-  const showCropOverlay = tab === "crop" && !comparing;
-  const contentW = comparing
-    ? natW
-    : showCropOverlay
-      ? cropBounds.bboxW
-      : outputDims.width;
-  const contentH = comparing
-    ? natH
-    : showCropOverlay
-      ? cropBounds.bboxH
-      : outputDims.height;
-  // Padding inside the stage leaves breathing room for crop corner handles
-  // without clipping them at the edge of the viewport.
-  const pad = showCropOverlay ? 24 : 0;
-  const fitted = fitPhotoSize(
-    Math.max(1, stageSize.w - 16 - pad),
-    Math.max(1, stageSize.h - pad),
-    contentW,
-    contentH,
-  );
-
   return (
     <div
       ref={stageRef}
       data-slot="photo-editor-stage"
       className={cn("flex h-full w-full items-center justify-center overflow-hidden px-2", className)}
     >
+      <div ref={cropZoomRef} className="inline-flex items-center justify-center">
       <div
         ref={transformFrameRef}
         className="relative inline-flex items-center justify-center select-none"
@@ -1152,7 +1305,10 @@ export function PhotoEditorStage({ session, className = "" }) {
           <div
             ref={cropFrameRef}
             data-slot="photo-editor-crop-overlay"
-            className="absolute touch-none"
+            className={cn(
+              "m-panel-in absolute touch-none",
+              cropOverlayVisible ? "scale-100 opacity-100" : "scale-[0.97] opacity-0",
+            )}
             style={{
               left: `${cropBounds.frameLeft * 100}%`,
               top: `${cropBounds.frameTop * 100}%`,
@@ -1214,6 +1370,7 @@ export function PhotoEditorStage({ session, className = "" }) {
             </div>
           </div>
         )}
+      </div>
       </div>
     </div>
   );
