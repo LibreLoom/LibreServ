@@ -18,6 +18,7 @@ use crate::system::updates::{UpdateInfo, UpdateService};
 const AUTO_KEY: &str = "updates.automatic";
 const ACTIVITY_KEY: &str = "updates.activity";
 const PLAN_KEY: &str = "updates.plan";
+const SKIPPED_KEY: &str = "updates.skipped_version";
 const HISTORY_DAYS: i64 = 28;
 const QUIET_HOURS: u32 = 3;
 const MIN_DAYS: usize = 7;
@@ -119,6 +120,13 @@ pub fn clear_plan(conn: &Connection) {
         "DELETE FROM meta WHERE key = ?1",
         rusqlite::params![PLAN_KEY],
     );
+}
+
+fn skipped_version(conn: &Connection) -> Option<String> {
+    crate::db::get_meta(conn, SKIPPED_KEY)
+        .ok()
+        .flatten()
+        .filter(|version| !version.is_empty())
 }
 
 fn load_history(conn: &Connection) -> ActivityHistory {
@@ -330,6 +338,24 @@ pub fn ensure_plan(conn: &Connection, info: &UpdateInfo, now: i64) -> Option<Upd
         return None;
     }
     let history = load_history(conn);
+    let skipped = skipped_version(conn);
+    if skipped.as_deref() == Some(info.latest_version.as_str()) {
+        // This exact version was skipped and has not changed. Keep the skip
+        // even if the plan was cleared by turning automatic updates off.
+        if let Some(mut plan) = load_plan(conn).filter(|p| p.version == info.latest_version) {
+            if plan.status != "skipped" {
+                plan.status = "skipped".to_string();
+                plan.attempted_version = Some(plan.version.clone());
+                let _ = save_plan(conn, &plan);
+            }
+            return Some(plan);
+        }
+        let mut plan = new_plan(&history, &info.latest_version, now, now, now, 0)?;
+        plan.status = "skipped".to_string();
+        plan.attempted_version = Some(plan.version.clone());
+        let _ = save_plan(conn, &plan);
+        return Some(plan);
+    }
     if let Some(mut plan) = load_plan(conn) {
         if plan.version != info.latest_version {
             // A different release is a new decision, not a carry-over delay.
@@ -456,10 +482,12 @@ pub fn mark_skipped(conn: &Connection) -> bool {
     let Some(mut plan) = load_plan(conn) else {
         return false;
     };
-    plan.attempted_version = Some(plan.version.clone());
+    let version = plan.version.clone();
+    let recorded = crate::db::set_meta(conn, SKIPPED_KEY, &version).is_ok();
+    plan.attempted_version = Some(version);
     plan.status = "skipped".to_string();
     plan.error = None;
-    save_plan(conn, &plan).is_ok()
+    recorded && save_plan(conn, &plan).is_ok()
 }
 
 /// Turn automatic installs on or off. Turning them off drops the plan;
@@ -732,5 +760,65 @@ mod tests {
         let after = ensure_plan(&conn, &offer("0.2.0"), first.window_start + 60).unwrap();
         assert_eq!(after.status, "failed");
         assert!(after.error.is_some());
+    }
+
+    #[test]
+    fn a_stale_window_cannot_be_claimed_after_delay() {
+        let conn = conn();
+        let now = 1_800_000_000;
+        let first = ensure_plan(&conn, &offer("0.2.0"), now).unwrap();
+        let delayed = delay_stored(&conn, now, None).unwrap().unwrap();
+        assert!(delayed.window_start > first.window_start);
+        assert!(!mark_attempt(&conn, "0.2.0", first.window_start));
+        assert_eq!(load_plan(&conn).unwrap().status, "scheduled");
+    }
+
+    #[test]
+    fn delay_works_without_a_feed_answer() {
+        let conn = conn();
+        let now = 1_800_000_000;
+        let first = ensure_plan(&conn, &offer("0.2.0"), now).unwrap();
+        let delayed = delay_stored(&conn, now, None).unwrap().unwrap();
+        assert_eq!(delayed.version, "0.2.0");
+        assert!(delayed.window_start > first.window_start);
+    }
+
+    #[test]
+    fn skipping_survives_toggling_automatic_updates() {
+        let conn = conn();
+        let now = 1_800_000_000;
+        ensure_plan(&conn, &offer("0.2.0"), now).unwrap();
+        assert!(mark_skipped(&conn));
+        assert_eq!(
+            ensure_plan(&conn, &offer("0.2.0"), now + 60)
+                .unwrap()
+                .status,
+            "skipped"
+        );
+        set_automatic(&conn, false, &offer("0.2.0"), now + 60).unwrap();
+        assert!(load_plan(&conn).is_none());
+        set_automatic(&conn, true, &offer("0.2.0"), now + 60).unwrap();
+        assert_eq!(
+            ensure_plan(&conn, &offer("0.2.0"), now + 60)
+                .unwrap()
+                .status,
+            "skipped"
+        );
+        // A newer version starts with a fresh automatic decision.
+        assert_eq!(
+            ensure_plan(&conn, &offer("0.3.0"), now + 60)
+                .unwrap()
+                .status,
+            "scheduled"
+        );
+    }
+
+    #[test]
+    fn a_non_installable_offer_is_not_planned() {
+        let conn = conn();
+        let mut info = offer("0.2.0");
+        info.reboot_required = false;
+        assert!(ensure_plan(&conn, &info, 1_800_000_000).is_none());
+        assert!(load_plan(&conn).is_none());
     }
 }

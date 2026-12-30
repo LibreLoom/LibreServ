@@ -317,7 +317,7 @@ impl SearchIndexer {
 
     pub fn status(&self) -> ScanStatus {
         let progress = self.shared.progress.lock().unwrap();
-        let failed_drives = progress
+        let failed_drives: Vec<String> = progress
             .iter()
             .filter(|(_, p)| p.state == DriveScan::Failed)
             .map(|(id, _)| id.clone())
