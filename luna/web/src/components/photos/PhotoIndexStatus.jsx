@@ -1,11 +1,12 @@
 import ProgressStatusChip from "@libreloom/ui/components/common/ProgressStatusChip.jsx";
 import { cn } from "@libreloom/ui/lib/utils.js";
+import IndexIssueChip from "../common/IndexIssueChip.jsx";
 import { useIndexEta } from "../../lib/indexEta.js";
 
 /**
- * The Photos page's background work, folded into the search bar: finding
- * photos on drives, then reading them (and their text) for search. The chip
- * stays compact; the count and estimated time left ride in the chip itself.
+ * The Photos page's background work and indexing failures, folded into the
+ * search bar: finding photos on drives, reading them for search, or offering a
+ * Rescan for a drive that couldn't be finished.
  *
  * @param {{
  *   status: {
@@ -14,11 +15,17 @@ import { useIndexEta } from "../../lib/indexEta.js";
  *     foundCount: number,
  *     driveLabel: string | null,
  *     left: number | null,
+ *     issue?: {
+ *       failedDrives: Array<{ id: string, label: string }>,
+ *       onRescan: (ids: string[]) => void,
+ *       rescanning?: boolean,
+ *     } | null,
  *   } | null,
  *   className?: string,
  * }} props
  */
 export default function PhotoIndexStatus({ status, className }) {
+  const finding = Boolean(status?.finding);
   const reading = Boolean(status?.reading);
   const left = typeof status?.left === "number" && status.left > 0 ? status.left : null;
   const { etaText, etaShort } = useIndexEta(reading ? left : null, {
@@ -26,7 +33,19 @@ export default function PhotoIndexStatus({ status, className }) {
     id: "photos",
   });
 
-  if (!status || (!status.finding && !reading)) return null;
+  if (!status) return null;
+  if (!finding && !reading && status.issue?.failedDrives?.length) {
+    return (
+      <IndexIssueChip
+        failedDrives={status.issue.failedDrives}
+        onRescan={status.issue.onRescan}
+        rescanning={status.issue.rescanning}
+        className={className}
+        dataSlot="photos-index-status"
+      />
+    );
+  }
+  if (!finding && !reading) return null;
 
   const label = reading ? "Indexing photos" : "Finding photos";
   const detail = reading

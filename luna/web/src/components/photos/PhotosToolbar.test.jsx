@@ -109,6 +109,27 @@ describe("PhotosToolbar", () => {
     expect(document.querySelector("[data-slot=photos-index-status]")).toBeNull();
   });
 
+  it("shows an indexing failure inside the search bar", () => {
+    renderToolbar({
+      indexStatus: {
+        finding: false,
+        reading: false,
+        foundCount: 0,
+        driveLabel: null,
+        left: null,
+        issue: {
+          failedDrives: [{ id: "d1", label: "Family photos" }],
+          onRescan: vi.fn(),
+        },
+      },
+    });
+    const status = /** @type {HTMLElement} */ (
+      document.querySelector("[data-slot=photos-index-status]")
+    );
+    expect(status).toHaveTextContent("Family photos");
+    expect(status.closest('[data-slot="photos-toolbar"] > div')).toBeTruthy();
+  });
+
   it("allows typing and clearing search queries", async () => {
     const onQueryChange = vi.fn();
     renderToolbar({ query: "sunset", onQueryChange });

@@ -373,35 +373,62 @@ describe("PhotosPage", () => {
     expect(screen.getByRole("radiogroup")).toBeInTheDocument();
   });
 
-  it("names the drive in a scan warning when it is still plugged in", async () => {
-    stubPhotosFetch({
+  it("shows the failed drive in the status chip with a Rescan action", async () => {
+    const fetchMock = stubPhotosFetch({
       drives: [{ id: "a", label: "Family", state: "as_is" }],
+      status: { ...STATUS_OK, issues: [{ kind: "drive_read", drive_id: "a" }] },
+    });
+    renderPhotos();
+    expect(await screen.findByRole("status", { name: /couldn't finish reading Family/i })).toBeInTheDocument();
+    expect(screen.getByText("Family", { selector: '[data-slot="inline-pill"]' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Rescan Family" }));
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/drives/a/rescan",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
+
+  it("merges multiple failed drives into one chip with a Rescan-all action", async () => {
+    const fetchMock = stubPhotosFetch({
+      drives: [
+        { id: "a", label: "Family", state: "as_is" },
+        { id: "b", label: "Travel", state: "as_is" },
+      ],
       status: {
         ...STATUS_OK,
-        last_error: 'Luna couldn\'t finish reading "Family". Open the drive\'s actions in Files and select Rescan, or unplug the drive and plug it in again.',
+        issues: [
+          { kind: "drive_read", drive_id: "a" },
+          { kind: "photos_update", drive_id: "b" },
+        ],
       },
     });
     renderPhotos();
-    expect(await screen.findByText(/Open the drive's actions in Files and select Rescan\./)).toBeInTheDocument();
-    expect(screen.getByText("Family", { selector: '[data-slot="inline-pill"]' })).toBeInTheDocument();
-    expect(screen.queryByText(/unplug the drive and plug it in again/)).not.toBeInTheDocument();
+    expect(await screen.findByRole("status", { name: /couldn't finish reading 2 drives/i })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Rescan 2 drives" }));
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/drives/a/rescan",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/drives/b/rescan",
+      expect.objectContaining({ method: "POST" }),
+    );
   });
 
-  it("does not mark indexing or an unplugged drive's scan error as a problem", async () => {
-    const scanError = 'Luna couldn\'t finish reading "Family". Open the drive\'s actions in Files and select Rescan.';
+  it("does not show the failure chip while indexing", async () => {
     stubPhotosFetch({
       drives: [{ id: "a", label: "Family", state: "as_is" }],
-      status: { ...STATUS_OK, busy: true, scanning: true, last_error: scanError },
+      status: { ...STATUS_OK, busy: true, scanning: true, issues: [{ kind: "drive_read", drive_id: "a" }] },
     });
     renderPhotos();
     await screen.findByLabelText("one.jpg");
     expect(screen.queryByText(/couldn't finish reading/)).not.toBeInTheDocument();
   });
 
-  it("ignores a scan error for an unplugged drive", async () => {
+  it("hides the failure chip for an unplugged drive", async () => {
     stubPhotosFetch({
       drives: [{ id: "a", label: "Family", state: "missing" }],
-      status: { ...STATUS_OK, last_error: 'Luna couldn\'t finish reading "Family". Open the drive\'s actions in Files and select Rescan.' },
+      status: { ...STATUS_OK, issues: [{ kind: "drive_read", drive_id: "a" }] },
     });
     renderPhotos();
     await screen.findByLabelText("one.jpg");
@@ -662,7 +689,7 @@ describe("PhotosPage", () => {
               drive_id: "a",
               drive_label: "Family",
               found_count: 4,
-              last_error: null,
+              issues: [],
             }),
             {
               status: 200,
@@ -1534,7 +1561,7 @@ describe("PhotosPage", () => {
             found_count: busy ? 1 : 2,
             drive_id: busy ? "a" : null,
             drive_label: busy ? "Family" : null,
-            last_error: null,
+            issues: [],
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );

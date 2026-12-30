@@ -66,6 +66,11 @@ export const KNOWN_GAPS = [
     path: "*",
     reason: "Mail hits now carry container, message_id and subject so a message result can open in its backup. The fixture is rewritten by a full ./ci run -p luna.",
   },
+  {
+    key: "GET /api/v1/photos/status",
+    path: "*",
+    reason: "Status reports a structured issue instead of last_error so the indexing status chip can offer Rescan. The fixture is rewritten by a full ./ci run -p luna.",
+  },
 
   // Physical LUKS model: closed containers are detected devices, registered rows
   // have no `locked`, and unlock is by physical device name. The fixture is

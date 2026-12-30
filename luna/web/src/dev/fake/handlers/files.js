@@ -761,7 +761,17 @@ get("/api/v1/search", async ({ world, user, query }) => {
   hits.push(...contentHits);
   const limit = o.limit ?? 100;
   const contents = o.contentsLeft ? { contents_reading: true, contents_left: o.contentsLeft } : { contents_reading: false, contents_left: 0 };
-  return { hits: hits.slice(0, limit), close_only: false, truncated: hits.length > limit, incomplete: false, scan: o.scanning ? { scanning: true, drives_total: 2, drives_done: 1, dirs_indexed: 1200, ...contents } : { scanning: false, drives_total: 1, drives_done: 1, dirs_indexed: 100, ...contents } };
+  const failedDrives = Array.isArray(o.failedDrives) ? o.failedDrives : [];
+  const scan = o.scanning
+    ? { scanning: true, drives_total: 2, drives_done: 1, dirs_indexed: 1200, ...contents }
+    : { scanning: false, drives_total: 1, drives_done: 1, dirs_indexed: 100, ...contents };
+  return {
+    hits: hits.slice(0, limit),
+    close_only: false,
+    truncated: hits.length > limit,
+    incomplete: false,
+    scan: { ...scan, drives_failed: failedDrives.length, failed_drives: failedDrives },
+  };
 });
 
 // ── Office editors: the fake has no document server ─────────────────────────

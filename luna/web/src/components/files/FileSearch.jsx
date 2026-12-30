@@ -21,6 +21,7 @@ import FileSearchStatus, { INDEXING_HINT } from "./FileSearchStatus.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
 import useFileSearch from "../../hooks/useFileSearch.js";
+import useIndexRescan from "../../hooks/useIndexRescan.js";
 import {
   MIN_SEARCH_LENGTH,
   OPEN_FILE_SEARCH_EVENT,
@@ -296,6 +297,15 @@ export default function FileSearch({ initialRequest }) {
 
   const drives = useQuery({ queryKey: ["drives"], queryFn: getDrives, enabled: present });
   const labels = useMemo(() => Object.fromEntries((drives.data || []).map((d) => [d.id, d.label])), [drives.data]);
+  const { rescan, rescanning } = useIndexRescan();
+  // Only offer Rescan for failed drives the viewer can actually rescan.
+  const failedDrives = useMemo(() => {
+    if (user?.role !== "admin") return [];
+    const byId = new Map((drives.data || []).map((d) => [d.id, d]));
+    return (search.scan?.failed_drives || [])
+      .map((f) => ({ id: f.drive_id, label: f.drive_label || byId.get(f.drive_id)?.label }))
+      .filter((d) => d.id && d.label && byId.get(d.id)?.state === "as_is");
+  }, [user, drives.data, search.scan]);
 
   // Member grants make ancestors unbrowsable — a search hit's parent
   // folder can 403, so member links route through memberSearchHref.
@@ -655,7 +665,12 @@ export default function FileSearch({ initialRequest }) {
                   saveSearchKind(/** @type {any} */ (next));
                 }}
               />
-              <FileSearchStatus scan={search.scan} />
+              <FileSearchStatus
+                scan={search.scan}
+                failedDrives={failedDrives}
+                onRescan={rescan}
+                rescanning={rescanning}
+              />
             </div>
 
             <div

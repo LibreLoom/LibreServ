@@ -34,7 +34,9 @@ export function searchUrl(q, kind = "all", { quick = false } = {}) {
  * }} SearchHit
  * @typedef {{
  *   scanning: boolean, drives_total: number, drives_done: number,
- *   drives_failed?: number, dirs_indexed: number | null,
+ *   drives_failed?: number,
+ *   failed_drives?: Array<{ drive_id: string, drive_label: string }>,
+ *   dirs_indexed: number | null,
  *   contents_reading?: boolean, contents_left?: number | null,
  * }} ScanStatus
  */

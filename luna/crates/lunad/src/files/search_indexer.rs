@@ -59,7 +59,7 @@ struct Progress {
 }
 
 /// What `GET /api/v1/search` reports about indexing.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScanStatus {
     /// Any drive is still being read.
     pub scanning: bool,
@@ -67,6 +67,9 @@ pub struct ScanStatus {
     pub drives_done: usize,
     /// Drives that couldn't be read, so their files may be missing.
     pub drives_failed: usize,
+    /// Ids of the drives in `DriveScan::Failed`. The API resolves labels for
+    /// drives the caller may see.
+    pub failed_drives: Vec<String>,
     /// Folders read so far across all drives.
     pub dirs_indexed: u64,
 }
@@ -76,6 +79,22 @@ pub struct CatalogError {
     pub drive_id: String,
     /// Keeps `{drive}` so the API can fill in only a label the caller may see.
     pub message: String,
+}
+
+/// A clear, actionable indexing failure for one drive. API handlers resolve
+/// the drive's label for the caller before the UI shows it in a status chip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexIssue {
+    pub kind: IndexIssueKind,
+    pub drive_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexIssueKind {
+    /// The drive's catalog scan failed or was incomplete.
+    DriveRead,
+    /// Reading the drive's photos for the gallery failed.
+    PhotosUpdate,
 }
 
 struct MountEntry {
@@ -216,12 +235,14 @@ impl SearchIndexer {
     }
 
     /// Forget a drive that was ejected or unplugged. Its progress goes away
-    /// and any running scan stops at the next folder boundary.
+    /// and any running scan stops at the next folder boundary. A failed scan's
+    /// error goes with it: there is nothing to retry until the drive returns.
     pub fn unwatch_mount(&self, drive_id: &str) {
         self.content.unwatch_mount(drive_id);
         self.shared.mounts.lock().unwrap().remove(drive_id);
         self.shared.watches.lock().unwrap().remove(drive_id);
         self.shared.progress.lock().unwrap().remove(drive_id);
+        clear_error(&self.shared, drive_id);
     }
 
     /// How far reading files' words has got.
@@ -296,6 +317,11 @@ impl SearchIndexer {
 
     pub fn status(&self) -> ScanStatus {
         let progress = self.shared.progress.lock().unwrap();
+        let failed_drives = progress
+            .iter()
+            .filter(|(_, p)| p.state == DriveScan::Failed)
+            .map(|(id, _)| id.clone())
+            .collect();
         ScanStatus {
             scanning: progress
                 .values()
@@ -305,10 +331,8 @@ impl SearchIndexer {
                 .values()
                 .filter(|p| p.state == DriveScan::Ready)
                 .count(),
-            drives_failed: progress
-                .values()
-                .filter(|p| p.state == DriveScan::Failed)
-                .count(),
+            drives_failed: failed_drives.len(),
+            failed_drives,
             dirs_indexed: progress.values().map(|p| p.dirs).sum(),
         }
     }
@@ -562,6 +586,13 @@ fn fail_scan(shared: &Shared, drive_id: &str, internal: &str) {
     });
 }
 
+fn clear_error(shared: &Shared, drive_id: &str) {
+    let mut last = shared.last_error.lock().unwrap();
+    if last.as_ref().is_some_and(|e| e.drive_id == drive_id) {
+        *last = None;
+    }
+}
+
 fn mark_ready(shared: &Shared, drive_id: &str, dirs: u64) {
     if let Some(p) = shared.progress.lock().unwrap().get_mut(drive_id) {
         p.state = DriveScan::Ready;
@@ -569,10 +600,7 @@ fn mark_ready(shared: &Shared, drive_id: &str, dirs: u64) {
         p.failures = 0;
         p.retry_at = None;
     }
-    let mut last = shared.last_error.lock().unwrap();
-    if last.as_ref().is_some_and(|e| e.drive_id == drive_id) {
-        *last = None;
-    }
+    clear_error(shared, drive_id);
 }
 
 fn publish_delta(shared: &Shared, content: &ContentIndexer, drive_id: &str, delta: IndexDelta) {
@@ -1140,6 +1168,16 @@ mod tests {
         wait_for("the failed scan", || !indexer.status().scanning);
         let status = indexer.status();
         assert_eq!(status.drives_failed, 1);
+        assert_eq!(status.failed_drives, ["gone"]);
         assert_eq!(status.drives_done, 0);
+        assert_eq!(
+            indexer.scan_error().as_ref().map(|e| e.drive_id.as_str()),
+            Some("gone")
+        );
+
+        // Unplug / remove drops the failure with the mount.
+        indexer.unwatch_mount("gone");
+        assert_eq!(indexer.status().drives_failed, 0);
+        assert!(indexer.scan_error().is_none());
     }
 }

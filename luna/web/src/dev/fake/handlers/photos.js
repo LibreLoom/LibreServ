@@ -1,7 +1,7 @@
 // Photos: the library, albums, places, duplicates, favorites.
 // World fields (all optional, created on first use so other areas never need them):
 //   world.photos        array from fake/photos.js (default: a small library)
-//   world.photoScan       { busy, scanForever, scanMs, found_count, drive_label, last_error,
+//   world.photoScan       { busy, scanForever, scanMs, found_count, drive_label, issues,
 //                         failAfter, cameras, facets, dupes }
 //   world.albums        album rows; world.albumItems[id] = photo keys in it
 import { del, fail, get, patch, post, put, raw } from "../engine.js";
@@ -12,7 +12,7 @@ import { makePhotos, photoKey } from "../photos.js";
 const state = (w) => {
   if (!w.photos) w.photos = makePhotos(60, { videoEvery: 12, favEvery: 9, undatedEvery: 25 });
   if (!w.albumItems) w.albumItems = {};
-  if (!w.photoScan) w.photoScan = { busy: false, found_count: 0, drive_label: "", last_error: "" };
+  if (!w.photoScan) w.photoScan = { busy: false, found_count: 0, drive_label: "", issues: [] };
   return w.photoScan;
 };
 
@@ -228,10 +228,10 @@ get("/api/v1/photos/status", ({ world }) => {
     g.found_count = Math.min(total, Math.floor((elapsed / (g.scanMs || 4000)) * total));
     if (elapsed >= (g.scanMs || 4000)) {
       g.busy = false;
-      if (g.scanFailsAtEnd) g.last_error = "Luna couldn't read one of your drives while looking for photos.";
+      if (g.scanFailsAtEnd) g.issues = [{ kind: "drive_read", drive_id: "d1" }];
     }
   }
-  return { busy: Boolean(g.busy), scanning: Boolean(g.busy), phase: g.phase ?? (g.busy ? "scanning" : "idle"), pending: g.pending ?? 0, search_reading: Boolean(g.searchReading), photos_unread: g.searchReading ? (g.photosUnread ?? 120) : 0, files_unread: g.searchReading ? (g.filesUnread ?? 140) : 0, drive_id: null, drive_label: g.drive_label || null, found_count: g.found_count || 0, last_error: g.last_error || null };
+  return { busy: Boolean(g.busy), scanning: Boolean(g.busy), phase: g.phase ?? (g.busy ? "scanning" : "idle"), pending: g.pending ?? 0, search_reading: Boolean(g.searchReading), photos_unread: g.searchReading ? (g.photosUnread ?? 120) : 0, files_unread: g.searchReading ? (g.filesUnread ?? 140) : 0, drive_id: null, drive_label: g.drive_label || null, found_count: g.found_count || 0, issues: g.issues || [] };
 });
 
 get("/api/v1/photos/cameras", ({ world }) => {

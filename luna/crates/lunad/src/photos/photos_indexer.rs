@@ -23,7 +23,7 @@ use image::ImageReader;
 use rusqlite::OptionalExtension;
 
 use crate::files::container;
-use crate::files::search_indexer::SearchIndexer;
+use crate::files::search_indexer::{IndexIssue, IndexIssueKind, SearchIndexer};
 use crate::photos;
 
 #[cfg(test)]
@@ -84,13 +84,10 @@ pub enum PhotosEvent {
     },
 }
 
-/// A failed catch-up scan: which drive failed plus the user-facing message.
-/// `message` keeps a `{drive}` placeholder; the status endpoint fills it with
-/// the drive's label (or "this drive" when the caller cannot see that drive).
+/// A failed catch-up scan: which drive needs another pass.
 #[derive(Debug, Clone)]
 struct ScanError {
     drive_id: String,
-    message: String,
 }
 
 /// Snapshot for `/api/v1/photos/status`.
@@ -102,9 +99,8 @@ pub struct PhotosStatus {
     pub phase: &'static str,
     pub drive_id: Option<String>,
     pub found_count: u64,
-    pub last_error: Option<String>,
-    /// Drive whose catch-up scan produced `last_error`, for `{drive}` lookup.
-    pub error_drive_id: Option<String>,
+    /// Clear, actionable indexing failures, if any.
+    pub issues: Vec<IndexIssue>,
 }
 
 pub struct PhotosIndexer {
@@ -171,26 +167,24 @@ impl PhotosIndexer {
         let pending = self.pending.load(Ordering::Relaxed);
         let working = self.working.load(Ordering::Relaxed);
         let drive_id = self.catalog.scanning_drive();
-        let own_error = self.scan_error.lock().unwrap().clone();
-        let scan_error = own_error
-            .or_else(|| {
-                self.catalog.scan_error().map(|e| ScanError {
-                    drive_id: e.drive_id,
-                    message: e.message,
-                })
+        // A drive's catalog failure covers both files and photos, so don't add
+        // a photos-specific failure for a drive already listed.
+        let mut issues: Vec<IndexIssue> = catalog_status
+            .failed_drives
+            .into_iter()
+            .map(|drive_id| IndexIssue {
+                kind: IndexIssueKind::DriveRead,
+                drive_id,
             })
-            .or_else(|| {
-                if crate::files::content::clip::off_reason() == Some("failing") {
-                    crate::files::content::clip::last_error().map(|error| ScanError {
-                        drive_id: String::new(),
-                        message: format!("Photo search is paused after errors. {error}"),
-                    })
-                } else {
-                    None
-                }
+            .collect();
+        if let Some(e) = self.scan_error.lock().unwrap().as_ref()
+            && !issues.iter().any(|i| i.drive_id == e.drive_id)
+        {
+            issues.push(IndexIssue {
+                kind: IndexIssueKind::PhotosUpdate,
+                drive_id: e.drive_id.clone(),
             });
-        let last_error = scan_error.as_ref().map(|e| e.message.clone());
-        let error_drive_id = scan_error.map(|e| e.drive_id);
+        }
         let phase = if scanning {
             "scanning"
         } else if pending > 0 || working {
@@ -205,18 +199,16 @@ impl PhotosIndexer {
             phase,
             drive_id,
             found_count: self.found_count.load(Ordering::Relaxed),
-            last_error,
-            error_drive_id,
+            issues,
         }
     }
 
     /// Test hook: pretend a catch-up scan failed so API tests can exercise the
-    /// `last_error` / `{drive}` substitution path without a flaky real failure.
+    /// structured issue path without a flaky real failure.
     #[cfg(test)]
-    pub fn debug_set_error(&self, drive_id: &str, message: &str) {
+    pub fn debug_set_error(&self, drive_id: &str) {
         *self.scan_error.lock().unwrap() = Some(ScanError {
             drive_id: drive_id.to_string(),
-            message: message.to_string(),
         });
     }
 
@@ -326,6 +318,11 @@ impl PhotosIndexer {
     }
 
     pub fn unwatch_mount(&self, drive_id: &str) {
+        let mut err = self.scan_error.lock().unwrap();
+        if err.as_ref().is_some_and(|e| e.drive_id == drive_id) {
+            *err = None;
+        }
+        drop(err);
         self.catalog.unwatch_mount(drive_id);
     }
 }
@@ -817,8 +814,6 @@ fn reconcile_one(
             tracing::warn!(drive_id, error = %e, "photos reconciliation failed");
             *scan_error.lock().unwrap() = Some(ScanError {
                 drive_id: drive_id.to_string(),
-                message: "Luna couldn't finish updating photos on {drive}. Open the drive's actions in Files and select Rescan, or unplug the drive and plug it in again."
-                    .into(),
             });
             return false;
         }
@@ -1454,6 +1449,21 @@ mod tests {
     }
 
     #[test]
+    fn unwatch_clears_a_catch_up_failure_for_that_drive() {
+        let indexer = PhotosIndexer::start();
+        indexer.debug_set_error("d1");
+        assert_eq!(
+            indexer.status().issues,
+            [IndexIssue {
+                kind: IndexIssueKind::PhotosUpdate,
+                drive_id: "d1".into(),
+            }]
+        );
+        indexer.unwatch_mount("d1");
+        assert!(indexer.status().issues.is_empty());
+    }
+
+    #[test]
     fn status_exposes_phase_and_found_count_while_busy() {
         let indexer = PhotosIndexer::start();
         let st = indexer.status();
@@ -1462,7 +1472,7 @@ mod tests {
         assert_eq!(st.pending, 0);
         assert!(!st.scanning);
         assert!(st.drive_id.is_none());
-        assert!(st.last_error.is_none());
+        assert!(st.issues.is_empty());
 
         let root = tempfile::tempdir().unwrap();
         let marker = luna_core::marker::Marker::new("drive-a", "Drive A");

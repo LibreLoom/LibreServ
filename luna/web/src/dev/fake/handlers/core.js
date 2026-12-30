@@ -7,7 +7,7 @@ import {
 } from "../policy.js";
 import { nextId, smartHealth, summary, user as makeUser } from "../world.js";
 import { interruptJobs } from "../jobs.js";
-import { fsOf, nowS } from "../fsmodel.js";
+import { fsOf, fsOpts, nowS } from "../fsmodel.js";
 import { formatFields } from "./format.js";
 import { closeDrive, detectedLocked, ENCRYPTED_MESSAGE, protectBlocker } from "./crypt.js";
 
@@ -622,13 +622,17 @@ post("/api/v1/drives/:id/rescan", ({ world, user, params }) => {
   const d = world.drives.find((x) => x.id === params.id);
   if (!d) return fail(404, "Luna doesn't know this drive.");
   if (d.state !== "as_is" || d.mounted === false) return fail(409, "This drive isn't ready to scan. Connect and unlock it first.");
-  const g = world.photoScan || (world.photoScan = { busy: false, found_count: 0, drive_label: "", last_error: "" });
+  const g = world.photoScan || (world.photoScan = { busy: false, found_count: 0, drive_label: "", issues: [] });
   if (g.busy) return fail(409, "Luna is already looking through your photos.");
   g.busy = true;
   g.scanStarted = Date.now();
-  g.last_error = "";
+  g.issues = [];
   g.found_count = 0;
   g.drive_label = d.label;
+  const searchOpts = fsOpts(world).search;
+  if (Array.isArray(searchOpts.failedDrives)) {
+    searchOpts.failedDrives = searchOpts.failedDrives.filter((f) => f.drive_id !== params.id);
+  }
   return { ok: true, queued: 1, busy: true };
 });
 get("/api/v1/drives/:id/health", ({ world, user, params }) => {

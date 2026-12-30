@@ -119,6 +119,24 @@ async fn search(
     let status = state.search_index.status();
     let content = state.search_index.content_status();
     let admin = user.role == "admin";
+    // Failed drives are only named when the caller can open them.
+    let failed_drives: Vec<Value> = state
+        .db
+        .lock()
+        .map(|conn| {
+            status
+                .failed_drives
+                .iter()
+                .filter_map(|id| {
+                    crate::db::get_drive(&conn, id)
+                        .ok()
+                        .flatten()
+                        .filter(|row| crate::auth::has_drive_access(&user, &conn, id))
+                        .map(|row| json!({ "drive_id": id, "drive_label": row.label }))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(Json(json!({
         "hits": hits,
         "close_only": close_only,
@@ -129,7 +147,8 @@ async fn search(
             "scanning": status.scanning,
             "drives_total": status.drives_total,
             "drives_done": status.drives_done,
-            "drives_failed": status.drives_failed,
+            "drives_failed": failed_drives.len(),
+            "failed_drives": failed_drives,
             // Folder counts across every drive are for Admins.
             "dirs_indexed": if admin { Some(status.dirs_indexed) } else { None },
             // Files whose words aren't searchable yet. A count, like the

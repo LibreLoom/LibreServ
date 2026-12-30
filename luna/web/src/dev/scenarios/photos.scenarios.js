@@ -72,7 +72,7 @@ export default [
     area: "Photos",
     title: "Still looking for photos (scan running)",
     url: "/photos",
-    seed: (w) => { w.photos = []; w.photoScan = { busy: true, scanForever: true, found_count: 1240, drive_label: "Family photos", last_error: "" }; },
+    seed: (w) => { w.photos = []; w.photoScan = { busy: true, scanForever: true, found_count: 1240, drive_label: "Family photos", issues: [] }; },
     check: ["Page says Luna is looking and shows 'Found 1240 photos on Family photos'", "It does not look like an empty library or an error"],
   },
   {
@@ -80,7 +80,7 @@ export default [
     area: "Photos",
     title: "Scan running while photos already show",
     url: "/photos",
-    seed: (w) => { lib(w, 80); w.photoScan = { busy: true, scanForever: true, found_count: 80, drive_label: "", last_error: "" }; },
+    seed: (w) => { lib(w, 80); w.photoScan = { busy: true, scanForever: true, found_count: 80, drive_label: "", issues: [] }; },
     check: ["Grid is usable while the progress line shows", "Progress line does not cover the first row"],
   },
   {
@@ -88,7 +88,7 @@ export default [
     area: "Photos",
     title: "Background scan runs, then finishes",
     url: "/photos",
-    seed: (w) => { lib(w, 40); w.photoScan = { busy: true, scanMs: 5000, found_count: 0, drive_label: "Family photos", last_error: "" }; },
+    seed: (w) => { lib(w, 40); w.photoScan = { busy: true, scanMs: 5000, found_count: 0, drive_label: "Family photos", issues: [] }; },
     check: ["Status says Luna is finding photos and the count climbs", "The line goes away on its own when done", "Grid still shows the photos afterwards"],
   },
   {
@@ -96,15 +96,15 @@ export default [
     area: "Photos",
     title: "Last scan failed",
     url: "/photos",
-    seed: (w) => { lib(w, 30); w.photoScan = { busy: false, found_count: 0, last_error: "Luna couldn't finish reading the drive 'Family photos'. Open the drive's actions in Files and select Rescan, or unplug the drive and plug it in again.", drive_label: "" }; },
-    check: ["The failure is shown in plain words, naming the drive and pointing to the drive's actions", "Photos found earlier still show"],
+    seed: (w) => { lib(w, 30); w.photoScan = { busy: false, found_count: 0, issues: [{ kind: "drive_read", drive_id: "d1" }], drive_label: "" }; },
+    check: ["The Photos status chip says Luna couldn't finish reading Family photos and offers Rescan", "Photos found earlier still show"],
   },
   {
     id: "gallery/scan-fails-at-end",
     area: "Photos",
     title: "Background scan fails near the end",
     url: "/photos",
-    seed: (w) => { lib(w, 30); w.photoScan = { busy: true, scanMs: 3000, scanFailsAtEnd: true, found_count: 0, drive_label: "Family photos", last_error: "" }; },
+    seed: (w) => { lib(w, 30); w.photoScan = { busy: true, scanMs: 3000, scanFailsAtEnd: true, found_count: 0, drive_label: "Family photos", issues: [] }; },
     check: ["Wait 3 seconds while the scan runs", "An error message appears instead of a silent stop"],
   },
   {
@@ -251,7 +251,7 @@ export default [
     seed: (w) => {
       lib(w, 40);
       album(w, "al-vanish", "Disappearing album", {}, w.photos.slice(0, 10));
-      w.photoScan = { busy: false, found_count: 0, drive_label: "", last_error: "", vanishAlbum: "al-vanish" };
+      w.photoScan = { busy: false, found_count: 0, drive_label: "", issues: [], vanishAlbum: "al-vanish" };
     },
     check: ["Open 'Disappearing album': Luna says the album no longer exists", "You land back on the Albums list, and it is not there any more", "No blank page"],
   },
@@ -278,7 +278,7 @@ export default [
       lib(w, 40);
       album(w, "al-a", "First", {});
       album(w, "al-b", "Second", {});
-      w.photoScan = { busy: false, found_count: 0, drive_label: "", last_error: "", failAfter: 1 };
+      w.photoScan = { busy: false, found_count: 0, drive_label: "", issues: [], failAfter: 1 };
     },
     check: ["Select 5 photos -> Add to album -> tick both albums -> save", "One album is changed, then an error explains something went wrong", "Open the first album: it has the photos; the second does not", "Selection is kept so you can try again"],
   },
@@ -340,7 +340,7 @@ export default [
     url: "/photos",
     seed: (w) => {
       lib(w, 30);
-      w.photoScan = { busy: false, found_count: 0, drive_label: "", last_error: "", failAfter: 2 };
+      w.photoScan = { busy: false, found_count: 0, drive_label: "", issues: [], failAfter: 2 };
     },
     check: ["Select 5 photos and press Favorite", "An error says some could not be added", "Favorites tab holds exactly 2 of them", "Library hearts match Favorites"],
   },

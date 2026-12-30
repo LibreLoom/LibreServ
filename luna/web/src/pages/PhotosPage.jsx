@@ -27,7 +27,6 @@ import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
-import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import ModalErrorNotice from "@libreloom/ui/components/common/ModalErrorNotice.jsx";
 import useStrandedErrorToast from "../hooks/useStrandedErrorToast";
 import usePageTitle from "../hooks/usePageTitle.js";
@@ -72,7 +71,8 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { useMotionInstant } from "@libreloom/ui/hooks/useMotionPreference.js";
 import { perfCancel, perfDetailed, perfStart, perfWhenImagesShown } from "../lib/perf.js";
-import { INDEXING_REFRESH_MS, indexingRefreshDelay, photosStatusNotice } from "../lib/photosIndexing.js";
+import { INDEXING_REFRESH_MS, indexingRefreshDelay } from "../lib/photosIndexing.js";
+import useIndexRescan from "../hooks/useIndexRescan.js";
 import lazyWithPreload from "../lib/lazyWithPreload.js";
 import { driveSource, fileListKey } from "../lib/fileSource.jsx";
 import { whenIdleAndStill } from "../lib/whenStill.js";
@@ -1023,17 +1023,6 @@ export default function PhotosPage() {
     typeof photosStatus.data?.drive_label === "string" && photosStatus.data.drive_label.trim()
       ? photosStatus.data.drive_label.trim()
       : null;
-  const statusLastError =
-    typeof photosStatus.data?.last_error === "string" && photosStatus.data.last_error.trim()
-      ? photosStatus.data.last_error.trim()
-      : null;
-  const statusNotice = photosStatusNotice({
-    lastError: statusLastError,
-    busy: indexing,
-    reading: !!photosStatus.data?.search_reading,
-    drives: drives.data,
-  });
-
   // While indexing, new photos appear without a refresh. Every refetch reloads
   // every loaded page and re-lays-out the whole timeline, so only do it when
   // the found count has actually moved, and wait longer the more pages are
@@ -1164,14 +1153,27 @@ export default function PhotosPage() {
   // reader's real leftover (it also covers photo text). Show the larger one
   // so the pill never claims less work than is left.
   const searchLeft = Math.max(photosUnread, filesUnread) || null;
+  const { rescan, rescanning } = useIndexRescan();
+  const failedDrives = isAdmin && Array.isArray(photosStatus.data?.issues) && Array.isArray(drives.data)
+    ? [...new Map(
+        photosStatus.data.issues
+          .map((i) => drives.data.find((d) => d.id === i.drive_id && d.state === "as_is"))
+          .filter(Boolean)
+          .map((d) => [d.id, { id: d.id, label: d.label }]),
+      ).values()]
+    : [];
+  const indexIssue = failedDrives.length
+    ? { failedDrives, onRescan: rescan, rescanning }
+    : null;
   const indexStatus =
-    indexing || searchReading
+    indexing || searchReading || indexIssue
       ? {
           finding: indexing,
           reading: searchReading,
           foundCount,
           driveLabel: indexingDriveLabel,
           left: searchLeft,
+          issue: indexIssue,
         }
       : null;
   const indexingProgress =
@@ -1968,16 +1970,6 @@ export default function PhotosPage() {
       {showPageLevelError(photosLoadError, actionModalOpen) && (
         <PageNotice variant="error" className="mb-4">
           {photosLoadError}
-        </PageNotice>
-      )}
-
-      {statusNotice && (activeSegment === "library" || photos.length > 0) && (
-        <PageNotice variant="warning" className="mb-4">
-          {statusNotice.driveLabel ? (
-            <>
-              Luna couldn&apos;t finish reading <InlinePill>{statusNotice.driveLabel}</InlinePill>. Open the drive&apos;s actions in Files and select Rescan.
-            </>
-          ) : statusLastError}
         </PageNotice>
       )}
 

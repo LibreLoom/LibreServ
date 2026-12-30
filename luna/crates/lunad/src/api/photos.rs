@@ -873,21 +873,30 @@ async fn status(
             drive_id = None;
         }
     }
-    // Scan errors keep a "{drive}" placeholder — name the drive when the
-    // caller may see it, otherwise stay generic.
-    let mut last_error = st.last_error.clone();
-    if last_error.as_deref().is_some_and(|m| m.contains("{drive}")) {
-        let label = st.error_drive_id.as_deref().and_then(|id| {
-            let conn = state.db.lock().ok()?;
-            crate::db::get_drive(&conn, id)
-                .ok()
-                .flatten()
-                .filter(|_| crate::auth::has_drive_access(&user, &conn, id))
-                .map(|row| row.label)
-        });
-        let name = label.map_or_else(|| "this drive".to_string(), |l| format!("\"{l}\""));
-        last_error = last_error.map(|m| m.replace("{drive}", &name));
-    }
+    // Only send drive issues the caller can see and act on; the web chip
+    // resolves the label from its own drives list and offers Rescan.
+    let issues: Vec<serde_json::Value> = state
+        .db
+        .lock()
+        .map(|conn| {
+            st.issues
+                .iter()
+                .filter(|issue| {
+                    crate::db::get_drive(&conn, &issue.drive_id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|_| crate::auth::has_drive_access(&user, &conn, &issue.drive_id))
+                })
+                .map(|issue| serde_json::json!({
+                    "kind": match issue.kind {
+                        crate::files::search_indexer::IndexIssueKind::DriveRead => "drive_read",
+                        crate::files::search_indexer::IndexIssueKind::PhotosUpdate => "photos_update",
+                    },
+                    "drive_id": issue.drive_id,
+                }))
+                .collect()
+        })
+        .unwrap_or_default();
     // `found_count` is the whole-index photo total — global regardless of
     // which paths the caller may see. Members only get the progress fields;
     // a raw count of everyone else's photos is not theirs to know.
@@ -917,7 +926,7 @@ async fn status(
         "drive_id": drive_id,
         "drive_label": drive_label,
         "found_count": found_count,
-        "last_error": last_error,
+        "issues": issues,
     }))
 }
 

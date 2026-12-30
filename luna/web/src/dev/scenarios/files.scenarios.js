@@ -681,6 +681,15 @@ export default [
     check: ["Faults: Expire session, then open a folder", "Sign-in form appears in place; after signing in you are back in the same folder"],
   },
 
+  {
+    id: "files/search-index-failed",
+    area: A,
+    title: "Drive scan failed, shown in the universal search status chip",
+    url: "/files",
+    seed: (w) => { demo(w); fsOpts(w).search.failedDrives = [{ drive_id: "d1", drive_label: "Family photos" }]; },
+    check: ["Search for a word: the status chip names Family photos and offers Rescan", "Press Rescan: the chip goes away"],
+  },
+
   // ── Screen sizes and looks ────────────────────────────────────────────────
   { id: "files/look-phone", area: A, title: "Browsing on a phone", url: "/files/d1?path=Documents", viewport: "phone", check: ["Rows are tappable, actions in a menu", "Upload panel and dialogs fit the screen", "Nothing scrolls sideways", "Back gesture/crumbs work"] },
   { id: "files/look-tablet", area: A, title: "Browsing on a tablet", url: "/files/d1?path=Documents", viewport: "tablet", check: ["Layout uses the width sensibly", "Dialogs are not stretched edge to edge"] },

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import ProgressStatusChip from "@libreloom/ui/components/common/ProgressStatusChip.jsx";
+import IndexIssueChip from "../common/IndexIssueChip.jsx";
 import { useIndexEta } from "../../lib/indexEta.js";
 
 /** A scan that ends this fast never needs a notice. */
@@ -49,11 +50,18 @@ function statusParts(scan, etaText, etaShort) {
  * A small pill that says Luna is still indexing drives, so a missing file
  * might just not have been found yet. It waits a moment before appearing
  * (quick scans stay silent), says when it's finished, and keeps the count
- * and ETA in the chip.
+ * and ETA in the chip. Once a scan stops with a failed drive, the same slot
+ * offers a Rescan instead.
  *
- * @param {{ scan: import("../../lib/fileSearch.js").ScanStatus | null, className?: string }} props
+ * @param {{
+ *   scan: import("../../lib/fileSearch.js").ScanStatus | null,
+ *   failedDrives?: Array<{ id: string, label: string }>,
+ *   onRescan?: (ids: string[]) => void,
+ *   rescanning?: boolean,
+ *   className?: string,
+ * }} props
  */
-export default function FileSearchStatus({ scan, className }) {
+export default function FileSearchStatus({ scan, failedDrives = [], onRescan, rescanning = false, className }) {
   // Indexing names first, then the words inside files: both mean a file
   // might not turn up yet.
   const scanning = Boolean(scan?.scanning || scan?.contents_reading);
@@ -77,20 +85,16 @@ export default function FileSearchStatus({ scan, className }) {
     { active: shown && Boolean(scan?.contents_reading), id: "contents" },
   );
 
-  const failed = scan?.drives_failed ?? 0;
-  if (!shown && failed > 0 && !scanning) {
-    // Stays up: files on that drive can't turn up until it's readable again.
+  if (!scanning && failedDrives.length > 0 && onRescan) {
+    // Stays up until someone rescans: files on that drive can't turn up yet.
     return (
-      <p
-        role="status"
-        data-slot="file-search-status"
-        className={cn("m-late inline-flex items-center gap-2 rounded-chip surface-primary px-3 py-1 text-xs font-mono", className)}
-      >
-        <span aria-hidden="true" className="size-2 shrink-0 rounded-pill border-2 border-accent" />
-        {failed === 1
-          ? "Luna couldn't read 1 drive, so some files may not show up."
-          : `Luna couldn't read ${failed} drives, so some files may not show up.`}
-      </p>
+      <IndexIssueChip
+        failedDrives={failedDrives}
+        onRescan={onRescan}
+        rescanning={rescanning}
+        className={className}
+        dataSlot="file-search-status"
+      />
     );
   }
   if (!shown) return null;

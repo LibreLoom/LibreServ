@@ -129,11 +129,11 @@ async fn status_includes_phase_and_compat_busy_fields() {
     assert!(v.get("found_count").is_some());
     assert!(v.get("drive_id").is_some());
     assert!(v.get("drive_label").is_some());
-    assert!(v.get("last_error").is_some());
+    assert!(v.get("issues").is_some());
 }
 
 #[tokio::test]
-async fn status_names_the_failing_drive_in_last_error() {
+async fn status_reports_a_structured_issue_only_for_visible_drives() {
     let dir = tempfile::tempdir().unwrap();
     let conn = db::open(&dir.path().join("luna.db")).unwrap();
     db::upsert_drive(
@@ -153,10 +153,7 @@ async fn status_names_the_failing_drive_in_last_error() {
         .register("Err", "Err", "hunter22hunter1", "admin")
         .unwrap();
     let token = auth.issue_device_token(&user).unwrap();
-    state.photos.debug_set_error(
-        "d-photos",
-        "Luna couldn't finish looking through {drive}. Open the drive's actions in Files and select Rescan, or unplug the drive and plug it in again.",
-    );
+    state.photos.debug_set_error("d-photos");
     let make_router = || {
         axum::Router::new()
             .merge(super::router())
@@ -188,21 +185,13 @@ async fn status_names_the_failing_drive_in_last_error() {
     };
 
     let v = get_status(make_router()).await;
-    let msg = v["last_error"].as_str().unwrap();
-    assert!(
-        msg.contains("\"Family Photos\""),
-        "last_error should name the drive, got: {msg}"
-    );
-    assert!(!msg.contains("{drive}"));
+    assert_eq!(v["issues"][0]["kind"], "photos_update");
+    assert_eq!(v["issues"][0]["drive_id"], "d-photos");
 
-    // A drive the caller cannot resolve falls back to a generic reference.
-    state
-        .photos
-        .debug_set_error("d-gone", "Luna couldn't finish looking through {drive}.");
+    // A drive the caller cannot resolve exposes no issue at all.
+    state.photos.debug_set_error("d-gone");
     let v = get_status(make_router()).await;
-    let msg = v["last_error"].as_str().unwrap();
-    assert!(msg.contains("this drive"), "got: {msg}");
-    assert!(!msg.contains("{drive}"));
+    assert!(v["issues"].as_array().unwrap().is_empty());
 }
 
 #[test]

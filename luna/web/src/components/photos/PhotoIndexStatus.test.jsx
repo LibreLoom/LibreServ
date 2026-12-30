@@ -1,5 +1,6 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
 import PhotoIndexStatus from "./PhotoIndexStatus.jsx";
 
 function renderStatus(status) {
@@ -62,5 +63,45 @@ describe("PhotoIndexStatus", () => {
       left: null,
     });
     expect(container.querySelector("[data-slot=photos-index-status]")).toBeNull();
+  });
+
+  it("offers Rescan in the chip when a drive failed", async () => {
+    const onRescan = vi.fn();
+    renderStatus({
+      finding: false,
+      reading: false,
+      foundCount: 0,
+      driveLabel: null,
+      left: null,
+      issue: {
+        failedDrives: [{ id: "d1", label: "Family photos" }],
+        onRescan,
+      },
+    });
+    const chip = screen.getByRole("status", { name: /couldn't finish reading Family photos/i });
+    expect(chip).toHaveTextContent("Family photos");
+    await userEvent.click(screen.getByRole("button", { name: "Rescan Family photos" }));
+    expect(onRescan).toHaveBeenCalledWith(["d1"]);
+  });
+
+  it("merges several failed drives into one Rescan-all chip", async () => {
+    const onRescan = vi.fn();
+    renderStatus({
+      finding: false,
+      reading: false,
+      foundCount: 0,
+      driveLabel: null,
+      left: null,
+      issue: {
+        failedDrives: [
+          { id: "d1", label: "Family photos" },
+          { id: "d2", label: "Backup drive" },
+        ],
+        onRescan,
+      },
+    });
+    expect(screen.getByRole("status", { name: /couldn't finish reading 2 drives/i })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Rescan 2 drives" }));
+    expect(onRescan).toHaveBeenCalledWith(["d1", "d2"]);
   });
 });

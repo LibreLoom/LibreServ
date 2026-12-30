@@ -44,7 +44,7 @@ function renderSearch(hits, { searchHold, extra = null, before = null, scan = ID
       });
     }
     if (u.endsWith("/drives")) {
-      return new Response(JSON.stringify([{ id: "d1", label: "Photos Drive" }]), {
+      return new Response(JSON.stringify([{ id: "d1", label: "Photos Drive", state: "as_is" }]), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
@@ -877,13 +877,26 @@ describe("FileSearch", () => {
     }
   });
 
-  it("warns when a drive could not be read", async () => {
-    renderSearch([], { scan: { scanning: false, drives_total: 2, drives_done: 1, drives_failed: 1, dirs_indexed: 0 } });
+  it("offers Rescan in the status chip when a drive could not be read", async () => {
+    const { fetchMock } = renderSearch([], {
+      scan: {
+        scanning: false,
+        drives_total: 2,
+        drives_done: 1,
+        drives_failed: 1,
+        failed_drives: [{ drive_id: "d1", drive_label: "Photos Drive" }],
+        dirs_indexed: 0,
+      },
+    });
     await openSearchOverlay();
     fireEvent.change(screen.getByRole("textbox", { name: "Search for a file" }), { target: { value: "zz" } });
+    const chip = await screen.findByRole("status", { name: /couldn't finish reading Photos Drive/i });
+    expect(chip).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Rescan Photos Drive" }));
     await waitFor(() =>
-      expect(document.querySelector("[data-slot=file-search-status]")).toHaveTextContent(
-        "Luna couldn't read 1 drive, so some files may not show up.",
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/drives/d1/rescan",
+        expect.objectContaining({ method: "POST" }),
       ),
     );
   });

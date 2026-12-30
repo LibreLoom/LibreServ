@@ -149,6 +149,11 @@ PhotosSearchInput.propTypes = {
  *     foundCount: number,
  *     driveLabel: string | null,
  *     left: number | null,
+ *     issue?: {
+ *       failedDrives: Array<{ id: string, label: string }>,
+ *       onRescan: (ids: string[]) => void,
+ *       rescanning?: boolean,
+ *     } | null,
  *   } | null,
  *   isDesktop?: boolean,
  * }} props
@@ -210,7 +215,9 @@ function PhotosToolbar({
   // padding cancel the two flex gaps the extra item adds, so both resting
   // layouts (chip present, chip absent) sit exactly where they did before the
   // slot existed.
-  const chipOpen = Boolean(indexStatus && (indexStatus.finding || indexStatus.reading));
+  const chipOpen = Boolean(
+    indexStatus && (indexStatus.finding || indexStatus.reading || indexStatus.issue?.failedDrives?.length),
+  );
   // The status is owned by the page's query and goes null the moment the scan
   // ends. Keep the chip mounted (faded) for the width transition so the slot
   // still has content to measure while it collapses.
@@ -459,6 +466,14 @@ PhotosToolbar.propTypes = {
     foundCount: PropTypes.number,
     driveLabel: PropTypes.string,
     left: PropTypes.number,
+    issue: PropTypes.shape({
+      failedDrives: PropTypes.arrayOf(PropTypes.shape({
+        id: PropTypes.string.isRequired,
+        label: PropTypes.string.isRequired,
+      })),
+      onRescan: PropTypes.func,
+      rescanning: PropTypes.bool,
+    }),
   }),
   queryReset: PropTypes.number,
   queryDelay: PropTypes.number,
