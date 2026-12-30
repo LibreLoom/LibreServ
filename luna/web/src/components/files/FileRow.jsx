@@ -349,7 +349,10 @@ function FileRow({
         draggable={false}
         ref={nameRef}
         className={buttonClass}
-        onClick={() => api.select(ctx)}
+        onClick={(event) => {
+          event.stopPropagation();
+          api.select(ctx);
+        }}
       >
         {label}
       </button>

@@ -97,7 +97,9 @@ export default function FolderPickerModal({
     }
     return moved.has("");
   }, [browseDriveId, initialDriveId, moved]);
-  const pickFolder = useCallback((ctx) => setPicked(ctx.fullPath), []);
+  const pickFolder = useCallback((ctx) => {
+    setPicked((prev) => (prev === ctx.fullPath ? path : ctx.fullPath));
+  }, [path]);
 
   const capsAt = (p) => (isAdmin
     ? CAP.VIEW | CAP.UPLOAD | CAP.EDIT | CAP.SHARE

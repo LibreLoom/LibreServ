@@ -108,7 +108,7 @@ export default function FilePickerModal({
   }
 
   function chooseCloudFile(fullPath) {
-    setSelected(fullPath);
+    setSelected((prev) => (prev === fullPath ? null : fullPath));
     setStaged(null);
     setError("");
   }
