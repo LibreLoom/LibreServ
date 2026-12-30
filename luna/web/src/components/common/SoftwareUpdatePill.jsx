@@ -24,6 +24,9 @@ export default function SoftwareUpdatePill() {
   } else if (schedule?.status === "failed") {
     label = "Update failed";
     aria = `The update to ${version} didn't install. Open Settings to try again.`;
+  } else if (schedule?.status === "skipped") {
+    label = `${version} ready`;
+    aria = `Software update ${version} is available. Open Settings to install it.`;
   } else if (schedule?.status === "waiting") {
     label = "Update waiting";
     aria = `The update to ${version} is waiting for a quiet moment. Open Settings for details.`;

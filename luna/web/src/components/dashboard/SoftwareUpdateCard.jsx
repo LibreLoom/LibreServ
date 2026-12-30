@@ -27,9 +27,11 @@ export default function SoftwareUpdateCard() {
   const data = updates.data;
   const schedule = data?.schedule;
   const serverInstalling = Boolean(data?.applying);
-  const updating = phase != null || serverInstalling;
-  useReloadWhenLunaIsBack(phase === "restarting" || serverInstalling, {
+  const autoInstalling = schedule?.status === "installing";
+  const updating = phase != null || serverInstalling || autoInstalling;
+  useReloadWhenLunaIsBack(phase === "restarting" || serverInstalling || autoInstalling, {
     giveUp: phase === "restarting",
+    targetVersion: serverInstalling || autoInstalling ? data?.latest_version || "" : "",
   });
 
   const apply = useMutation({
@@ -52,27 +54,26 @@ export default function SoftwareUpdateCard() {
   });
 
   if (!data || data.automatic === false || !data.update_available || !schedule) return null;
-  if (schedule.status === "failed") return null;
+  if (schedule.status === "failed" || schedule.status === "skipped") return null;
 
   const version = data.latest_version || "the update";
-  const timezone = data.quiet_hours?.timezone;
-  const waiting = updating || schedule.status === "waiting" || schedule.status === "installing";
-  const missed = schedule.missed_windows >= 3;
+  const missed = schedule.missed_windows >= 3 && schedule.status === "scheduled";
+  const waiting = schedule.status === "waiting";
 
   let headline;
   let detail;
   if (updating) {
     headline = "Installing the update.";
     detail = "Luna will restart in a moment.";
-  } else if (missed) {
-    headline = `Luna hasn't found a quiet time to install ${version}.`;
-    detail = "It will keep trying each night, or you can install it now.";
   } else if (waiting) {
     headline = `Luna is waiting for a quiet moment to install ${version}.`;
-    detail = `It can still start until ${schedule.window_label} Luna time.`;
+    detail = `It can still start before ${schedule.window_end_label || schedule.window_label}, Luna's local time.`;
+  } else if (missed) {
+    headline = `Luna hasn't found a quiet time to install ${version}.`;
+    detail = "It will keep trying each quiet window, or you can install it now.";
   } else {
     headline = `Version ${version} will install on ${schedule.scheduled_label}.`;
-    detail = `${timezone ? `Times are ${timezone}. ` : ""}If someone is using Luna then, it waits for a quiet moment until ${schedule.window_label}.`;
+    detail = `Times are Luna's local time. If someone is using Luna then, it waits for a quiet moment during ${schedule.window_label}.`;
   }
 
   return (
@@ -96,7 +97,7 @@ export default function SoftwareUpdateCard() {
                 tooltip="Moves the update to the next quiet window."
               >
                 <CalendarClock size={ICON_SIZE.sm} aria-hidden="true" />
-                Delay one night
+                Delay one window
               </Button>
               <Button
                 size="sm"

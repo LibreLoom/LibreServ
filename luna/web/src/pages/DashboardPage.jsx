@@ -119,15 +119,16 @@ export default function DashboardPage() {
     const rolledBack = data.os_update_failed;
     const autoFailed = data.schedule?.status === "failed";
     if (!rolledBack && !autoFailed) return null;
-    const version = rolledBack?.version || data.latest_version || "";
+    const version = rolledBack ? rolledBack.version : data.latest_version || "";
+    const reason = !rolledBack && data.schedule?.error ? `${data.schedule.error} ` : "";
     return /** @type {import("../lib/needsYou.js").NeedsYouItem} */ ({
       id: "update:failed",
       rank: 15,
       tone: "problem",
       title: [rolledBack ? "The last update didn't start" : "Luna couldn't install the update"],
       detail: version
-        ? ["Version ", { name: version }, " wasn't installed. Open System updates to try again."]
-        : "Open System updates to try again.",
+        ? [reason, "Version ", { name: version }, " wasn't installed. Open System updates to try again."]
+        : `${reason}Open System updates to try again.`,
       action: { label: "Open system updates", href: "/settings#about" },
     });
   }, [isAdmin, updates.data]);
@@ -140,7 +141,7 @@ export default function DashboardPage() {
     && updates.data?.update_available
     && updates.data?.automatic !== false
     && updates.data?.schedule
-    && updates.data.schedule.status !== "failed",
+    && !["failed", "skipped"].includes(updates.data.schedule.status),
   );
 
   // Backup row that opened its protect sheet, and whether the recovery phrase check is open.

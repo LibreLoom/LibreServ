@@ -617,17 +617,22 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
                 .last_human_activity
                 .load(std::sync::atomic::Ordering::Relaxed);
             let minute = now / 60;
-            if last > 0
-                && last >= now - 90
-                && activity_state
-                    .activity_recorded_minute
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                    != minute
+            let active = last > 0 && last >= now - 90;
+            if activity_state
+                .activity_recorded_minute
+                .load(std::sync::atomic::Ordering::Relaxed)
+                != minute
             {
                 let db = activity_state.db.clone();
                 let recorded = tokio::task::spawn_blocking(move || {
                     let conn = db.lock().unwrap_or_else(|p| p.into_inner());
-                    lunad::system::update_schedule::record_active_minute(&conn, now)
+                    if active {
+                        lunad::system::update_schedule::record_active_minute(&conn, now)
+                    } else {
+                        // Even a fully quiet day needs an entry so it counts
+                        // toward the seven days of history.
+                        lunad::system::update_schedule::ensure_history_days(&conn, now)
+                    }
                 })
                 .await
                 .unwrap_or(false);
@@ -948,6 +953,11 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
                 .layer(axum::middleware::from_fn(
                     lunad::api::office::pack_security_headers,
                 ))
+                // An open editor is work an update must not interrupt.
+                .layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    touch_io_activity,
+                ))
                 // The editor and its socket stay closed until Luna has its
                 // first account; `/fonts/` stays open (the web app uses it).
                 .layer(axum::middleware::from_fn_with_state(
@@ -1051,16 +1061,23 @@ async fn touch_io_activity(
 ) -> axum::response::Response {
     let path = req.uri().path().to_string();
     let method = req.method().as_str().to_string();
-    if lunad::is_io_path(&path) {
-        state.touch_io_activity();
-    }
-    if lunad::is_human_activity_path(&method, &path) {
-        state.touch_human_activity();
-    }
+    let io = lunad::is_io_path(&path);
+    let human = lunad::is_human_activity_path(&method, &path);
     // Keep the request counted until its handler finishes. Streaming bodies
     // that outlive the handler are still covered by the recent-activity guard.
     let _work = lunad::is_work_path(&path).then(|| state.begin_work());
-    next.run(req).await
+    let response = next.run(req).await;
+    // A rejected or unauthenticated request is not somebody using Luna and
+    // must not teach quiet hours or block an update.
+    if response.status().is_success() {
+        if io {
+            state.touch_io_activity();
+        }
+        if human {
+            state.touch_human_activity();
+        }
+    }
+    response
 }
 
 // OpenRC/systemd stop lunad with SIGTERM, not SIGINT — without terminate()

@@ -8,11 +8,12 @@ const nowSec = () => Math.floor(Date.now() / 1000);
 
 const liveFor = (world, user, notice) =>
   (!notice.expires_at || notice.expires_at > nowSec()) &&
-  Boolean(notice.drive_id) &&
-  hasAnyAccessToDrive(world, user, notice.drive_id) &&
   !(world.noticeDismissals ?? []).some(
     (d) => d.notice_id === notice.id && d.user_id === user.id,
-  );
+  ) &&
+  (notice.drive_id
+    ? hasAnyAccessToDrive(world, user, notice.drive_id)
+    : notice.kind === "luna_updated" && user.role === "admin");
 
 get("/api/v1/me/notices", ({ world, user }) =>
   (world.notices ?? [])
@@ -31,6 +32,9 @@ post("/api/v1/me/notices/:id/dismiss", ({ world, user, params }) => {
   const notice = (world.notices ?? []).find((n) => n.id === params.id);
   if (!notice) return fail(404, "Luna doesn't know this notice.");
   if (notice.drive_id && !hasAnyAccessToDrive(world, user, notice.drive_id)) {
+    return fail(403, "You don't have access to this notice.");
+  }
+  if (!notice.drive_id && (notice.kind !== "luna_updated" || user.role !== "admin")) {
     return fail(403, "You don't have access to this notice.");
   }
   world.noticeDismissals ??= [];

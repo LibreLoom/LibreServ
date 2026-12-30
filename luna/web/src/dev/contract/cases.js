@@ -123,6 +123,39 @@ export const CASES = {
     body: () => ({}),
   },
   "GET /api/v1/system/updates": plain("/api/v1/system/updates"),
+  "PUT /api/v1/system/updates/automatic": {
+    url: () => "/api/v1/system/updates/automatic",
+    body: () => ({ enabled: true }),
+  },
+  "POST /api/v1/system/updates/delay": {
+    url: () => "/api/v1/system/updates/delay",
+    body: () => ({}),
+    prepare: (w) => {
+      w.updates = {
+        ...w.updates, update_available: true, latest_version: "1.5.0", reboot_required: true, automatic: true,
+        schedule: {
+          status: "scheduled", scheduled_for: 1_800_000_000, window_start: 1_800_000_000,
+          window_end: 1_800_010_800, scheduled_label: "Wed 30 Dec at 02:00", short_label: "Wed 02:00",
+          window_label: "02:00 to 05:00", window_end_label: "05:00", missed_windows: 0, error: null,
+        },
+      };
+    },
+  },
+  "POST /api/v1/system/updates/skip": {
+    url: () => "/api/v1/system/updates/skip",
+    body: () => ({}),
+    prepare: (w) => {
+      w.updates = {
+        ...w.updates, update_available: true, latest_version: "1.5.0", reboot_required: true, automatic: true,
+        schedule: {
+          status: "failed", scheduled_for: 1_800_000_000, window_start: 1_800_000_000,
+          window_end: 1_800_010_800, scheduled_label: "Wed 30 Dec at 02:00", short_label: "Wed 02:00",
+          window_label: "02:00 to 05:00", window_end_label: "05:00", missed_windows: 0,
+          error: "Luna couldn't download from the update server.",
+        },
+      };
+    },
+  },
   "GET /api/v1/system/updates/source": plain("/api/v1/system/updates/source"),
   "GET /api/v1/network/status": plain("/api/v1/network/status"),
   "GET /api/v1/network/addresses": plain("/api/v1/network/addresses"),

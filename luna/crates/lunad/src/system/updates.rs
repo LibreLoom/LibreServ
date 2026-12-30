@@ -1769,6 +1769,18 @@ impl UpdateService {
         }
     }
 
+    /// The last feed answer for this running version, if it is still fresh.
+    /// Used when saving a preference or moving a plan while the feed is down.
+    pub fn cached_info(&self, current_version: &str) -> Option<UpdateInfo> {
+        let guard = self.cache.lock().ok()?;
+        let (at, info) = guard.as_ref()?;
+        if at.elapsed() < Duration::from_secs(3600) && info.current_version == current_version {
+            Some(info.clone())
+        } else {
+            None
+        }
+    }
+
     pub fn check(&self, current_version: &str, force: bool) -> Result<UpdateInfo, UpdateError> {
         if !force
             && let Ok(guard) = self.cache.lock()
@@ -1965,21 +1977,33 @@ impl UpdateService {
         });
     }
 
-    pub fn apply(&self, current_version: &str) -> Result<UpdateInfo, UpdateError> {
-        if self
-            .applying
+    /// Take the single install slot. The caller must either call
+    /// [`Self::apply_claimed`] or release it with [`Self::release_apply_claim`].
+    pub fn claim_apply(&self) -> bool {
+        self.applying
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
+            .is_ok()
+    }
+
+    pub fn release_apply_claim(&self) {
+        self.applying.store(false, Ordering::SeqCst);
+    }
+
+    pub fn apply(&self, current_version: &str) -> Result<UpdateInfo, UpdateError> {
+        if !self.claim_apply() {
             return Err(UpdateError::Other(
                 "Luna is already installing an update.".into(),
             ));
         }
+        self.apply_claimed(current_version)
+    }
+
+    /// Install after [`Self::claim_apply`] succeeded. On failure the slot is
+    /// released; on success it stays set because Luna restarts right after.
+    pub fn apply_claimed(&self, current_version: &str) -> Result<UpdateInfo, UpdateError> {
         let result = self.apply_inner(current_version);
-        // On success the flag stays set: Luna restarts right after, and the
-        // new process starts with it cleared.
         if result.is_err() {
-            self.applying.store(false, Ordering::SeqCst);
+            self.release_apply_claim();
         }
         result
     }

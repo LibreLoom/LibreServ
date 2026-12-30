@@ -689,68 +689,121 @@ get("/health", healthBody, { public: true });
 get("/api/v1/health", healthBody, { public: true });
 
 const updatesGate = (user) => requireAdmin(user, "Only an Admin can manage updates.");
-get("/api/v1/system/updates", ({ world, user }) => {
-  updatesGate(user);
+const FAKE_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const FAKE_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const pad2 = (n) => String(n).padStart(2, "0");
+const fakeUpdateLabels = (sec) => {
+  const d = new Date(sec * 1000);
+  return {
+    scheduled_label: `${FAKE_DAYS[d.getDay()]} ${d.getDate()} ${FAKE_MONTHS[d.getMonth()]} at ${pad2(d.getHours())}:${pad2(d.getMinutes())}`,
+    short_label: `${FAKE_DAYS[d.getDay()]} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`,
+  };
+};
+const fakeDefaultSchedule = () => {
+  const start = Math.floor(Date.now() / 1000) + 3600;
+  const end = start + 3 * 3600;
+  const startClock = `${pad2(new Date(start * 1000).getHours())}:00`;
+  const endClock = `${pad2(new Date(end * 1000).getHours())}:00`;
+  return {
+    status: "scheduled", scheduled_for: start, window_start: start, window_end: end,
+    ...fakeUpdateLabels(start), window_label: `${startClock} to ${endClock}`,
+    window_end_label: endClock, missed_windows: 0, error: null,
+  };
+};
+const updatePayload = (world) => {
   const { os_update_failed: failed, ...rest } = world.updates;
   const automatic = rest.automatic !== false;
-  const schedule = automatic && rest.update_available
-    ? (rest.schedule || {
-      status: "scheduled", scheduled_for: Math.floor(Date.now() / 1000) + 3600,
-      window_start: Math.floor(Date.now() / 1000) + 3600,
-      window_end: Math.floor(Date.now() / 1000) + 3600 + 3 * 3600,
-      scheduled_label: "Wed 30 Dec at 02:00", short_label: "Wed 02:00",
-      window_label: "02:00 to 05:00", missed_windows: 0, error: null,
-    })
-    : null;
+  if (!automatic || !rest.update_available) {
+    if (rest.schedule) world.updates = { ...world.updates, schedule: null };
+  } else if (!rest.schedule) {
+    world.updates = { ...world.updates, schedule: fakeDefaultSchedule() };
+  }
+  const schedule = world.updates.schedule || null;
+  const quiet = rest.quiet_hours || {
+    start_hour: 2, end_hour: 5, learned: false, label: "02:00 to 05:00", timezone: "Europe/Berlin",
+  };
   return {
     binary_name: "lunad", checksum: "", reboot_required: false, release_notes: "",
     feed_is_newer: false, from_new_source: false, applying: false,
-    latest_version: rest.current_version, ...rest,
+    latest_version: rest.current_version, ...world.updates,
     automatic,
-    quiet_hours: rest.quiet_hours || {
-      start_hour: 2, end_hour: 5, learned: false, label: "02:00 to 05:00", timezone: "Europe/Berlin",
-    },
+    quiet_hours: quiet,
     schedule,
     os_update_failed: failed ? (typeof failed === "object" ? failed : { version: world.updates.latest_version ?? "" }) : null,
   };
+};
+get("/api/v1/system/updates", ({ world, user }) => {
+  updatesGate(user);
+  return updatePayload(world);
 });
 put("/api/v1/system/updates/automatic", ({ world, user, body }) => {
   updatesGate(user);
   const enabled = body.enabled !== false;
-  world.updates = { ...world.updates, automatic: enabled, schedule: enabled ? world.updates.schedule : null };
-  return { automatic: enabled, schedule: enabled ? world.updates.schedule : null };
+  world.updates = { ...world.updates, automatic: enabled };
+  if (!enabled) world.updates = { ...world.updates, schedule: null };
+  return updatePayload(world);
 });
 post("/api/v1/system/updates/delay", ({ world, user }) => {
   updatesGate(user);
   const old = world.updates.schedule;
-  if (old) {
-    const next = {
+  if (!old) return fail(400, "There is no update scheduled to delay.");
+  if (old.status === "failed" || old.status === "skipped") {
+    return fail(400, "This update won't install automatically. Install it now or wait for a newer version.");
+  }
+  const start = (old.window_start || 0) + 86400;
+  const end = (old.window_end || 0) + 86400;
+  const startClock = `${pad2(new Date(start * 1000).getHours())}:00`;
+  const endClock = `${pad2(new Date(end * 1000).getHours())}:00`;
+  world.updates = {
+    ...world.updates,
+    schedule: {
       ...old,
       scheduled_for: (old.scheduled_for || 0) + 86400,
-      window_start: (old.window_start || 0) + 86400,
-      window_end: (old.window_end || 0) + 86400,
-      scheduled_label: "Thu 31 Dec at 02:00",
-      short_label: "Thu 02:00",
+      window_start: start,
+      window_end: end,
+      ...fakeUpdateLabels(start),
+      window_label: `${startClock} to ${endClock}`,
+      window_end_label: endClock,
       status: "scheduled",
       missed_windows: 0,
-    };
-    world.updates = { ...world.updates, schedule: next };
-  }
-  return { schedule: world.updates.schedule || null };
+    },
+  };
+  return updatePayload(world);
+});
+post("/api/v1/system/updates/skip", ({ world, user }) => {
+  updatesGate(user);
+  if (!world.updates.schedule) return fail(400, "There is no automatic update to skip.");
+  world.updates = {
+    ...world.updates,
+    schedule: { ...world.updates.schedule, status: "skipped", error: null },
+  };
+  return updatePayload(world);
 });
 post("/api/v1/system/updates/apply", ({ world, user, fake }) => {
   updatesGate(user);
   const latest = world.updates.latest_version ?? world.updates.current_version;
   // lunad answers once the new software is installed, then restarts a second later.
   // Its pages go quiet for a few seconds, then come back on the new version.
-  world.updates = { current_version: latest, update_available: false, applying: false };
+  world.updates = { current_version: latest, update_available: false, applying: false, automatic: world.updates.automatic };
+  world.notices ??= [];
+  world.notices.push({
+    id: `luna-updated-${Date.now()}`, kind: "luna_updated", drive_id: "",
+    data: { version: latest }, created_at: Math.floor(Date.now() / 1000),
+    expires_at: Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60,
+  });
   interruptJobs(world);
   fake.restartServer(1000, 4000);
   return { ok: true, latest_version: latest, reboot_required: false, message: "The update is installed. Luna will restart in a moment." };
 });
 post("/api/v1/system/updates/os-failed/clear", ({ world, user }) => {
   updatesGate(user);
-  world.updates = { ...world.updates, os_update_failed: null };
+  world.updates = {
+    ...world.updates,
+    os_update_failed: null,
+    schedule: world.updates.schedule
+      ? { ...world.updates.schedule, status: "skipped", error: null }
+      : null,
+  };
   return { ok: true };
 });
 get("/api/v1/system/updates/source", ({ world, user }) => { updatesGate(user); return world.updateSource; });

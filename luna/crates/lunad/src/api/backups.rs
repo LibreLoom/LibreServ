@@ -264,7 +264,9 @@ async fn run(
     }
 
     let db = state.db.clone();
+    let work_state = state.clone();
     let job = tokio::task::spawn_blocking(move || {
+        let _work = work_state.begin_work();
         let now = db::now_unix();
         if allow_mass_delete {
             drive_backup::run_allowing_mass_delete(&db, &id, now)

@@ -55,7 +55,11 @@ async fn list(
     for row in rows {
         if row.drive_id.is_empty() {
             // System notices are for Admins, who manage Luna's software.
-            if row.kind == crate::notices::LUNA_UPDATED && user.role == "admin" {
+            if row.kind == crate::notices::LUNA_UPDATED
+                && user.role == "admin"
+                && !crate::notices::is_dismissed(&conn, &row.id, &user.id)
+                    .map_err(|_| read_failed())?
+            {
                 out.push(NoticeJson {
                     id: row.id,
                     kind: row.kind,

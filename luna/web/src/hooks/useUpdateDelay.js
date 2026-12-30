@@ -13,13 +13,19 @@ export function useUpdateDelay() {
   return useMutation({
     mutationFn: () => postJson("/api/v1/system/updates/delay", {}),
     onSuccess: (data) => {
+      const before = /** @type {any} */ (queryClient.getQueryData(["system-updates"]));
+      const moved = Boolean(
+        data?.schedule?.scheduled_for
+        && before?.schedule?.scheduled_for
+        && data.schedule.scheduled_for !== before.schedule.scheduled_for,
+      );
       queryClient.setQueryData(["system-updates"], (/** @type {any} */ old) => (old ? { ...old, ...data } : data));
       queryClient.invalidateQueries({ queryKey: ["system-updates"] });
       addToast({
-        type: "success",
-        message: data?.schedule?.scheduled_label
+        type: moved ? "success" : "info",
+        message: moved
           ? `Update moved to ${data.schedule.scheduled_label}.`
-          : "Update moved to the next quiet window.",
+          : "The update is still planned for the next quiet window.",
       });
     },
     onError: (err) => {

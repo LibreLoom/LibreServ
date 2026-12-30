@@ -36,6 +36,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/system/updates/apply", post(apply))
         .route("/api/v1/system/updates/automatic", put(set_automatic))
         .route("/api/v1/system/updates/delay", post(delay))
+        .route("/api/v1/system/updates/skip", post(skip))
         .route(
             "/api/v1/system/updates/os-failed/clear",
             post(clear_os_failed),
@@ -66,7 +67,15 @@ async fn check(
     Ok(Json(payload(&state, info)))
 }
 
-/// The feed answer plus the live install flag and the persisted schedule.
+fn add_schedule(out: &mut Value, state: &AppState, schedule: &update_schedule::ScheduleState) {
+    out["automatic"] = json!(schedule.automatic);
+    out["quiet_hours"] = json!(schedule.quiet_hours);
+    out["schedule"] = json!(schedule.schedule);
+    out["applying"] = json!(state.updates.is_applying());
+    out["os_update_failed"] = os_update_failed_json(state);
+}
+
+/// The full response when the feed answer is known (cached or fresh).
 fn payload(state: &AppState, info: UpdateInfo) -> Value {
     let now = crate::db::now_unix();
     let schedule = {
@@ -74,14 +83,31 @@ fn payload(state: &AppState, info: UpdateInfo) -> Value {
         update_schedule::state_for(&conn, &info, now, state.updates.is_applying())
     };
     let mut out = serde_json::to_value(&info).unwrap_or(json!({}));
-    // Not part of the cached feed answer: it changes when the boot settles.
-    out["os_update_failed"] = os_update_failed_json(state);
-    // Also live: a page opened mid-install must still show it installing.
-    out["applying"] = json!(state.updates.is_applying());
-    out["automatic"] = json!(schedule.automatic);
-    out["quiet_hours"] = json!(schedule.quiet_hours);
-    out["schedule"] = json!(schedule.schedule);
+    add_schedule(&mut out, state, &schedule);
     out
+}
+
+/// The schedule part alone, for a preference change while offline and with no
+/// cached feed answer. The web client merges this into the state it has.
+fn schedule_only(state: &AppState, schedule: &update_schedule::ScheduleState) -> Value {
+    let mut out = json!({ "ok": true });
+    add_schedule(&mut out, state, schedule);
+    out
+}
+
+/// The full response if a recent feed answer is cached, otherwise the
+/// schedule part alone. Never touches the network.
+fn offline_payload(state: &AppState) -> Value {
+    let version = crate::version().to_string();
+    if let Some(info) = state.updates.cached_info(&version) {
+        return payload(state, info);
+    }
+    let now = crate::db::now_unix();
+    let schedule = {
+        let conn = state.db.lock().unwrap_or_else(|p| p.into_inner());
+        update_schedule::state_without_offer(&conn, now)
+    };
+    schedule_only(state, &schedule)
 }
 
 fn check_info(state: &AppState) -> Result<UpdateInfo, (StatusCode, Json<Value>)> {
@@ -97,44 +123,56 @@ async fn set_automatic(
     Json(body): Json<AutomaticBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     require_admin(&user)?;
-    if state.updates.is_applying() {
-        return Err(json_error(
-            StatusCode::CONFLICT,
-            "Luna is installing an update.",
-        ));
-    }
-    let info = tokio::task::spawn_blocking({
-        let state = state.clone();
-        move || check_info(&state)
-    })
-    .await
-    .map_err(|_| {
-        json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Luna couldn't save automatic updates. Try again.",
-        )
-    })??;
-    let now = crate::db::now_unix();
     let db = state.db.clone();
-    let for_save = info.clone();
-    tokio::task::spawn_blocking(move || {
+    let work_state = state.clone();
+    let enabled = body.enabled;
+    let saved = tokio::task::spawn_blocking(move || {
         let conn = db.lock().unwrap_or_else(|p| p.into_inner());
-        update_schedule::set_automatic(&conn, body.enabled, &for_save, now)
+        if work_state.updates.is_applying() {
+            return Err("Luna is installing an update.");
+        }
+        update_schedule::save_automatic(&conn, enabled)
+            .map_err(|_| "Luna couldn't save automatic updates. Try again.")?;
+        if !enabled {
+            update_schedule::clear_plan(&conn);
+        }
+        Ok(())
     })
     .await
-    .map_err(|_| {
-        json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Luna couldn't save automatic updates. Try again.",
-        )
-    })?
     .map_err(|_| {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Luna couldn't save automatic updates. Try again.",
         )
     })?;
-    Ok(Json(payload(&state, info)))
+    if let Err(message) = saved {
+        let status = if message.contains("installing") {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        return Err(json_error(status, message));
+    }
+    if !enabled {
+        // Saving "off" never depends on the update server.
+        return Ok(Json(offline_payload(&state)));
+    }
+    // Try for a fresh answer so a new plan can be made now. If Luna is
+    // offline, the preference is still saved and the next check plans it.
+    if let Ok(info) = tokio::task::spawn_blocking({
+        let state = state.clone();
+        move || check_info(&state)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "check failed",
+        ))
+    }) {
+        return Ok(Json(payload(&state, info)));
+    }
+    Ok(Json(offline_payload(&state)))
 }
 
 async fn delay(
@@ -142,29 +180,15 @@ async fn delay(
     Extension(user): Extension<crate::auth::CurrentUser>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     require_admin(&user)?;
-    if state.updates.is_applying() {
-        return Err(json_error(
-            StatusCode::CONFLICT,
-            "Luna is installing an update.",
-        ));
-    }
-    let info = tokio::task::spawn_blocking({
-        let state = state.clone();
-        move || check_info(&state)
-    })
-    .await
-    .map_err(|_| {
-        json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Luna couldn't delay the update. Try again.",
-        )
-    })??;
     let now = crate::db::now_unix();
     let db = state.db.clone();
-    let for_plan = info.clone();
+    let work_state = state.clone();
     let result = tokio::task::spawn_blocking(move || {
         let conn = db.lock().unwrap_or_else(|p| p.into_inner());
-        update_schedule::delay_plan(&conn, &for_plan, now).map(|_| ())
+        if work_state.updates.is_applying() {
+            return Err("Luna is installing an update.");
+        }
+        update_schedule::delay_stored(&conn, now, None).map(|_| ())
     })
     .await
     .map_err(|_| {
@@ -174,9 +198,52 @@ async fn delay(
         )
     })?;
     if let Err(message) = result {
-        return Err(json_error(StatusCode::BAD_REQUEST, message));
+        let status = if message.contains("installing") {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        return Err(json_error(status, message));
     }
-    Ok(Json(payload(&state, info)))
+    Ok(Json(offline_payload(&state)))
+}
+
+/// Stop automatic attempts for this version while keeping automatic updates
+/// on. A newer version starts with a fresh decision.
+async fn skip(
+    State(state): State<AppState>,
+    Extension(user): Extension<crate::auth::CurrentUser>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_admin(&user)?;
+    let db = state.db.clone();
+    let work_state = state.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        if work_state.updates.is_applying() {
+            return Err("Luna is installing an update.");
+        }
+        if update_schedule::mark_skipped(&conn) {
+            Ok(())
+        } else {
+            Err("There is no automatic update to skip.")
+        }
+    })
+    .await
+    .map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't skip this update. Try again.",
+        )
+    })?;
+    if let Err(message) = result {
+        let status = if message.contains("installing") {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        return Err(json_error(status, message));
+    }
+    Ok(Json(offline_payload(&state)))
 }
 
 /// `{ "version": "…" }` when the last OS update didn't start and Luna went
@@ -199,9 +266,11 @@ async fn clear_os_failed(
         .await
         .map_err(|_| clear_failed())?
         .map_err(|_| clear_failed())?;
-    // A manual retry or a fresh automatic attempt may be planned now.
+    // Dismissing the warning or retrying manually must not make automatic
+    // updates try the same failed version again. A manual retry still works;
+    // a newer version gets a fresh automatic decision.
     let conn = state.db.lock().unwrap_or_else(|p| p.into_inner());
-    update_schedule::clear_plan(&conn);
+    update_schedule::mark_skipped(&conn);
     Ok(Json(json!({ "ok": true })))
 }
 

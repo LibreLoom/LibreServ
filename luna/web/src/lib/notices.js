@@ -32,7 +32,9 @@ export function noticeCopy(notice) {
     const version = notice.data?.version;
     return {
       tone: "info",
-      title: [version ? `Luna updated to ${version}` : "Luna was updated"],
+      title: version
+        ? ["Luna updated to ", { name: version }, "."]
+        : ["Luna was updated"],
       detail: "The update finished and Luna is running the new version.",
     };
   }

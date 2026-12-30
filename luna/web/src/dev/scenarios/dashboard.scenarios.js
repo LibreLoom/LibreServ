@@ -153,11 +153,11 @@ export default [
         schedule: {
           status: "scheduled", scheduled_for: 1_800_000_000, window_start: 1_800_000_000,
           window_end: 1_800_010_800, scheduled_label: "Wed 30 Dec at 02:00", short_label: "Wed 02:00",
-          window_label: "02:00 to 05:00", missed_windows: 0, error: null,
+          window_label: "02:00 to 05:00", window_end_label: "05:00", missed_windows: 0, error: null,
         },
       };
     },
-    check: ["Dashboard says when the update will install", "Delay one night moves it to the next quiet window and says so", "Install now asks before restarting"],
+    check: ["Dashboard says when the update will install", "Delay one window moves it to the next quiet window and says so", "Install now asks before restarting"],
   },
   {
     id: "dashboard/update-waiting",
@@ -170,7 +170,7 @@ export default [
         schedule: {
           status: "waiting", scheduled_for: 1_800_000_000, window_start: 1_800_000_000,
           window_end: 1_800_010_800, scheduled_label: "Wed 30 Dec at 02:00", short_label: "Wed 02:00",
-          window_label: "02:00 to 05:00", missed_windows: 0, error: null,
+          window_label: "02:00 to 05:00", window_end_label: "05:00", missed_windows: 0, error: null,
         },
       };
     },
@@ -191,6 +191,20 @@ export default [
     restart: 8000,
     seed: (w) => { w.updates = { update_available: false, current_version: "1.5.0", latest_version: "1.5.0" }; },
     check: ["For about 8 seconds every request fails, as when lunad restarts", "The app says in plain words that it can't reach Luna, with no raw errors", "When Luna is back the app recovers without a manual reload"],
+  },
+  {
+    id: "dashboard/update-completed-notice",
+    area: "Dashboard",
+    title: "Luna updated overnight",
+    seed: (w) => {
+      w.updates = { update_available: false, current_version: "1.5.0", latest_version: "1.5.0", automatic: true };
+      w.notices = [{
+        id: "luna-updated-1", kind: "luna_updated", drive_id: "",
+        data: { version: "1.5.0" }, created_at: Math.floor(Date.now() / 1000),
+        expires_at: Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60,
+      }];
+    },
+    check: ["The Admin sees one completion notice with the new version", "Dismiss removes it and it stays gone"],
   },
   {
     id: "dashboard/no-internet",

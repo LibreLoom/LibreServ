@@ -109,6 +109,17 @@ pub fn publish_luna_updated(conn: &Connection, version: &str, notes: &str) -> an
     if version.is_empty() {
         return Ok(());
     }
+    let old_ids: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT id FROM notices WHERE kind = ?1 AND drive_id = ''")?;
+        let rows = stmt.query_map(params![LUNA_UPDATED], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<String>>>()?
+    };
+    for id in old_ids {
+        conn.execute(
+            "DELETE FROM notice_dismissals WHERE notice_id = ?1",
+            params![id],
+        )?;
+    }
     conn.execute(
         "DELETE FROM notices WHERE kind = ?1 AND drive_id = ''",
         params![LUNA_UPDATED],

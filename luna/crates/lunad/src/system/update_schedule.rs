@@ -69,6 +69,7 @@ pub struct ScheduleView {
     pub scheduled_label: String,
     pub short_label: String,
     pub window_label: String,
+    pub window_end_label: String,
     pub missed_windows: u32,
     pub error: Option<String>,
 }
@@ -108,10 +109,9 @@ pub fn load_plan(conn: &Connection) -> Option<UpdatePlan> {
     serde_json::from_str(&raw).ok()
 }
 
-fn save_plan(conn: &Connection, plan: &UpdatePlan) {
-    if let Ok(raw) = serde_json::to_string(plan) {
-        let _ = crate::db::set_meta(conn, PLAN_KEY, &raw);
-    }
+fn save_plan(conn: &Connection, plan: &UpdatePlan) -> anyhow::Result<()> {
+    let raw = serde_json::to_string(plan)?;
+    crate::db::set_meta(conn, PLAN_KEY, &raw)
 }
 
 pub fn clear_plan(conn: &Connection) {
@@ -129,10 +129,9 @@ fn load_history(conn: &Connection) -> ActivityHistory {
         .unwrap_or_default()
 }
 
-fn save_history(conn: &Connection, history: &ActivityHistory) {
-    if let Ok(raw) = serde_json::to_string(history) {
-        let _ = crate::db::set_meta(conn, ACTIVITY_KEY, &raw);
-    }
+fn save_history(conn: &Connection, history: &ActivityHistory) -> anyhow::Result<()> {
+    let raw = serde_json::to_string(history)?;
+    crate::db::set_meta(conn, ACTIVITY_KEY, &raw)
 }
 
 fn date_key(tm: &libc::tm) -> String {
@@ -152,14 +151,48 @@ fn is_weekend(weekday: u8) -> bool {
     weekday == 0 || weekday == 6
 }
 
-/// Record one active minute in the current local hour. The caller decides
-/// whether anybody was active; this only stores the count and prunes old days.
+/// Give every day in the retention range an entry, including days with no
+/// activity at all, so quiet days count toward the seven-day minimum.
+fn ensure_recent_days(history: &mut ActivityHistory, now: i64) {
+    for offset in 0..=HISTORY_DAYS {
+        if let Some(tm) = local_tm(now - offset * 86_400) {
+            history
+                .days
+                .entry(date_key(&tm))
+                .or_insert_with(|| DayActivity {
+                    weekday: tm.tm_wday.clamp(0, 6) as u8,
+                    minutes: [0; 24],
+                });
+        }
+    }
+    if let Some(cutoff) = local_tm(now - HISTORY_DAYS * 86_400) {
+        let cutoff = date_key(&cutoff);
+        history
+            .days
+            .retain(|day, _| day.as_str() >= cutoff.as_str());
+    }
+}
+
+/// Keep the rolling calendar range current even on a day nobody used Luna.
+pub fn ensure_history_days(conn: &Connection, now: i64) -> bool {
+    let mut history = load_history(conn);
+    let before = history.days.len();
+    ensure_recent_days(&mut history, now);
+    if history.days.len() == before {
+        return true;
+    }
+    save_history(conn, &history).is_ok()
+}
+
+/// Record one active minute in the current local hour. Returns false when the
+/// count could not be saved, so the caller will retry the same minute.
 pub fn record_active_minute(conn: &Connection, now: i64) -> bool {
     let Some(tm) = local_tm(now) else {
         return false;
     };
     let hour = tm.tm_hour.clamp(0, 23) as usize;
     let mut history = load_history(conn);
+    ensure_recent_days(&mut history, now);
     let key = date_key(&tm);
     let entry = history.days.entry(key).or_insert_with(|| DayActivity {
         weekday: tm.tm_wday.clamp(0, 6) as u8,
@@ -168,14 +201,7 @@ pub fn record_active_minute(conn: &Connection, now: i64) -> bool {
     if entry.minutes[hour] < 60 {
         entry.minutes[hour] += 1;
     }
-    if let Some(cutoff) = local_tm(now - HISTORY_DAYS * 86_400) {
-        let cutoff = date_key(&cutoff);
-        history
-            .days
-            .retain(|day, _| day.as_str() >= cutoff.as_str());
-    }
-    save_history(conn, &history);
-    true
+    save_history(conn, &history).is_ok()
 }
 
 /// The quietest three-hour block for a day, or the fallback without enough
@@ -261,6 +287,9 @@ fn next_window(
         let quiet = quiet_for_weekday(history, day.tm_wday.clamp(0, 6) as u8);
         let start = local_hour_on(&day, quiet.start_hour, false)?;
         let end = local_hour_on(&day, quiet.end_hour, quiet.end_hour <= quiet.start_hour)?;
+        if end <= start {
+            continue;
+        }
         if start > after && start > min_start {
             return Some((start, end, quiet));
         }
@@ -290,10 +319,13 @@ fn new_plan(
 }
 
 /// Read, repair and return the plan for this offer. `None` means automatic
-/// installation is off or there is nothing to install.
+/// installation is off or there is nothing installable.
 pub fn ensure_plan(conn: &Connection, info: &UpdateInfo, now: i64) -> Option<UpdatePlan> {
     let automatic = automatic_enabled(conn);
-    if !automatic || !info.update_available {
+    // `update_available` can stay true for a newer feed while no installable
+    // OS part remains (already pending or rolled back). Only an OS part is an
+    // installable offer here.
+    if !automatic || !info.update_available || !info.reboot_required {
         clear_plan(conn);
         return None;
     }
@@ -301,15 +333,19 @@ pub fn ensure_plan(conn: &Connection, info: &UpdateInfo, now: i64) -> Option<Upd
     if let Some(mut plan) = load_plan(conn) {
         if plan.version != info.latest_version {
             // A different release is a new decision, not a carry-over delay.
-        } else if plan.status == "failed" {
+        } else if plan.status == "failed" || plan.status == "skipped" {
             return Some(plan);
-        } else if plan.attempted_version.as_deref() == Some(info.latest_version.as_str()) {
+        } else if plan.status == "installing"
+            || plan.attempted_version.as_deref() == Some(info.latest_version.as_str())
+        {
+            // Reaching here means this process is not applying it: the attempt
+            // marker is left from a crash, power cut or a failed write-out.
             plan.status = "failed".to_string();
             plan.error = Some("Luna restarted before the update finished.".to_string());
-            save_plan(conn, &plan);
+            let _ = save_plan(conn, &plan);
             return Some(plan);
         } else if now >= plan.window_end {
-            if let Some(mut next) = new_plan(
+            if let Some(next) = new_plan(
                 &history,
                 &info.latest_version,
                 now,
@@ -317,8 +353,7 @@ pub fn ensure_plan(conn: &Connection, info: &UpdateInfo, now: i64) -> Option<Upd
                 plan.window_start,
                 plan.missed_windows.saturating_add(1),
             ) {
-                next.attempted_version = None;
-                save_plan(conn, &next);
+                let _ = save_plan(conn, &next);
                 return Some(next);
             }
         } else {
@@ -329,13 +364,13 @@ pub fn ensure_plan(conn: &Connection, info: &UpdateInfo, now: i64) -> Option<Upd
             };
             if plan.status != status {
                 plan.status = status.to_string();
-                save_plan(conn, &plan);
+                let _ = save_plan(conn, &plan);
             }
             return Some(plan);
         }
     }
     let plan = new_plan(&history, &info.latest_version, now, now, now, 0)?;
-    save_plan(conn, &plan);
+    let _ = save_plan(conn, &plan);
     Some(plan)
 }
 
@@ -348,40 +383,58 @@ pub fn delay_plan(
     let Some(plan) = ensure_plan(conn, info, now) else {
         return Ok(None);
     };
-    if plan.status == "failed" {
-        return Err("This update didn't install. Try it again or turn off automatic updates.");
+    delay_stored(conn, now, Some(plan))
+}
+
+/// Move an already stored plan without needing a fresh feed answer. This is
+/// what the delay endpoint uses, so an Admin can still delay while offline.
+pub fn delay_stored(
+    conn: &Connection,
+    now: i64,
+    known: Option<UpdatePlan>,
+) -> Result<Option<UpdatePlan>, &'static str> {
+    let Some(plan) = known.or_else(|| load_plan(conn)) else {
+        return Ok(None);
+    };
+    if plan.status == "failed" || plan.status == "skipped" {
+        return Err(
+            "This update won't install automatically. Install it now or wait for a newer version.",
+        );
+    }
+    if plan.status == "installing" {
+        return Err("Luna is installing this update now.");
     }
     let history = load_history(conn);
-    let Some(mut next) = new_plan(
-        &history,
-        &info.latest_version,
-        now,
-        now,
-        plan.window_start,
-        0,
-    ) else {
+    let Some(mut next) = new_plan(&history, &plan.version, now, now, plan.window_start, 0) else {
         return Ok(Some(plan));
     };
-    save_plan(conn, &next);
     next.status = if now >= next.window_start {
         "waiting".to_string()
     } else {
         "scheduled".to_string()
     };
-    save_plan(conn, &next);
+    save_plan(conn, &next).map_err(|_| "Luna couldn't save the new update time. Try again.")?;
     Ok(Some(next))
 }
 
-/// Remember that the automatic attempt for this version is starting. This is
-/// written before the install so a crash or power cut does not cause a retry
-/// every night.
-pub fn mark_attempt(conn: &Connection, version: &str) -> Option<UpdatePlan> {
-    let mut plan = load_plan(conn)?;
+/// Remember that the automatic attempt for this exact plan is starting. This
+/// is written before the install so a crash or power cut does not cause a
+/// retry every night. False means the plan changed or could not be saved.
+pub fn mark_attempt(conn: &Connection, version: &str, window_start: i64) -> bool {
+    let Some(mut plan) = load_plan(conn) else {
+        return false;
+    };
+    if plan.version != version
+        || plan.window_start != window_start
+        || !matches!(plan.status.as_str(), "scheduled" | "waiting")
+        || plan.attempted_version.is_some()
+    {
+        return false;
+    }
     plan.attempted_version = Some(version.to_string());
     plan.status = "installing".to_string();
     plan.error = None;
-    save_plan(conn, &plan);
-    Some(plan)
+    save_plan(conn, &plan).is_ok()
 }
 
 pub fn mark_failed(conn: &Connection, version: &str, error: &str) {
@@ -394,7 +447,19 @@ pub fn mark_failed(conn: &Connection, version: &str, error: &str) {
     plan.attempted_version = Some(version.to_string());
     plan.status = "failed".to_string();
     plan.error = Some(error.to_string());
-    save_plan(conn, &plan);
+    let _ = save_plan(conn, &plan);
+}
+
+/// Stop automatic attempts for this version without turning automatic
+/// updates off. A newer version starts with a fresh decision.
+pub fn mark_skipped(conn: &Connection) -> bool {
+    let Some(mut plan) = load_plan(conn) else {
+        return false;
+    };
+    plan.attempted_version = Some(plan.version.clone());
+    plan.status = "skipped".to_string();
+    plan.error = None;
+    save_plan(conn, &plan).is_ok()
 }
 
 /// Turn automatic installs on or off. Turning them off drops the plan;
@@ -463,12 +528,16 @@ fn quiet_view_for(history: &ActivityHistory, weekday: u8) -> QuietView {
     }
 }
 
-fn schedule_view(plan: &UpdatePlan, history: &ActivityHistory) -> ScheduleView {
+fn clock_label(unix: i64) -> String {
+    local_tm(unix)
+        .map(|tm| format!("{:02}:{:02}", tm.tm_hour, tm.tm_min))
+        .unwrap_or_default()
+}
+
+fn schedule_view(plan: &UpdatePlan, _history: &ActivityHistory) -> ScheduleView {
     let (scheduled_label, short_label) = scheduled_label(plan.scheduled_for);
-    let weekday = local_tm(plan.window_start)
-        .map(|tm| tm.tm_wday.clamp(0, 6) as u8)
-        .unwrap_or(0);
-    let quiet = quiet_for_weekday(history, weekday);
+    let window_start_label = clock_label(plan.window_start);
+    let window_end_label = clock_label(plan.window_end);
     ScheduleView {
         status: plan.status.clone(),
         scheduled_for: plan.scheduled_for,
@@ -476,7 +545,10 @@ fn schedule_view(plan: &UpdatePlan, history: &ActivityHistory) -> ScheduleView {
         window_end: plan.window_end,
         scheduled_label,
         short_label,
-        window_label: format!("{:02}:00 to {:02}:00", quiet.start_hour, quiet.end_hour),
+        // Render the hours the plan actually enforces, not today's newly
+        // learned pattern, so the displayed window cannot drift from it.
+        window_label: format!("{window_start_label} to {window_end_label}"),
+        window_end_label,
         missed_windows: plan.missed_windows,
         error: plan.error.clone(),
     }
@@ -507,6 +579,25 @@ pub fn state_for(conn: &Connection, info: &UpdateInfo, now: i64, applying: bool)
     }
 }
 
+/// The schedule fields when no feed answer is available (offline toggle or
+/// delay). Keeps the stored plan and learned hours; never creates a plan.
+pub fn state_without_offer(conn: &Connection, now: i64) -> ScheduleState {
+    let automatic = automatic_enabled(conn);
+    let plan = load_plan(conn);
+    let history = load_history(conn);
+    let weekday = plan
+        .as_ref()
+        .and_then(|p| local_tm(p.window_start))
+        .map(|tm| tm.tm_wday.clamp(0, 6) as u8)
+        .or_else(|| local_noon_plus(now, 0).map(|tm| tm.tm_wday.clamp(0, 6) as u8))
+        .unwrap_or(0);
+    ScheduleState {
+        automatic,
+        quiet_hours: quiet_view_for(&history, weekday),
+        schedule: plan.as_ref().map(|p| schedule_view(p, &history)),
+    }
+}
+
 /// One scheduler pass. Called every half minute by lunad; most passes only
 /// update the stored state or decide that Luna is still in use.
 pub fn run_automatic(state: &crate::AppState) {
@@ -518,49 +609,55 @@ pub fn run_automatic(state: &crate::AppState) {
     if state.updates.is_applying() {
         return;
     }
+    // The plan check, the activity check, claiming the install slot and the
+    // attempt marker all happen under the DB lock. A delay or source change
+    // therefore either lands before this claim (and fails the window match)
+    // or sees the install already applying and refuses to change it.
     let plan = {
         let conn = state.db.lock().unwrap_or_else(|p| p.into_inner());
-        if !automatic_enabled(&conn) || !info.update_available {
+        if !automatic_enabled(&conn) || !info.update_available || !info.reboot_required {
             clear_plan(&conn);
             return;
         }
-        ensure_plan(&conn, &info, now)
-    };
-    let Some(plan) = plan else {
-        return;
-    };
-    if plan.status == "failed"
-        || plan.attempted_version.as_deref() == Some(plan.version.as_str())
-        || now < plan.window_start
-        || now >= plan.window_end
-    {
-        return;
-    }
-    // Somebody used Luna in the last ten minutes, file traffic happened in the
-    // last five, or a request or background job is still running: try again on
-    // the next pass, while the window is open.
-    let last_human = state
-        .last_human_activity
-        .load(std::sync::atomic::Ordering::Relaxed);
-    let last_io = state
-        .last_io_activity
-        .load(std::sync::atomic::Ordering::Relaxed);
-    let active = state.active_work.load(std::sync::atomic::Ordering::SeqCst);
-    if active > 0
-        || (last_human > 0 && now - last_human < 600)
-        || (last_io > 0 && now - last_io < 300)
-    {
-        return;
-    }
-    // Mark the attempt before installing: a power cut or crash mid-install
-    // must not cause another automatic attempt at the same version.
-    {
-        let conn = state.db.lock().unwrap_or_else(|p| p.into_inner());
-        if mark_attempt(&conn, &plan.version).is_none() {
+        let Some(plan) = ensure_plan(&conn, &info, now) else {
+            return;
+        };
+        if !matches!(plan.status.as_str(), "scheduled" | "waiting")
+            || plan.attempted_version.is_some()
+            || now < plan.window_start
+            || now >= plan.window_end
+        {
             return;
         }
-    }
-    match state.updates.apply(&version) {
+        // Somebody used Luna in the last ten minutes, file traffic happened in
+        // the last five, or a request or background job is still running: try
+        // again on the next pass while the window is open.
+        let last_human = state
+            .last_human_activity
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let last_io = state
+            .last_io_activity
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let active = state.active_work.load(std::sync::atomic::Ordering::SeqCst);
+        if active > 0
+            || (last_human > 0 && now - last_human < 600)
+            || (last_io > 0 && now - last_io < 300)
+        {
+            return;
+        }
+        if !state.updates.claim_apply() {
+            return;
+        }
+        // Mark the attempt before installing: a power cut or crash mid-install
+        // must not cause another automatic attempt at the same version. If the
+        // marker cannot be saved, do not install.
+        if !mark_attempt(&conn, &plan.version, plan.window_start) {
+            state.updates.release_apply_claim();
+            return;
+        }
+        plan
+    };
+    match state.updates.apply_claimed(&version) {
         Ok(done) => UpdateService::finish_install(done.reboot_required),
         Err(err) => {
             let text = err.to_string();
@@ -631,7 +728,7 @@ mod tests {
         let conn = conn();
         let now = 1_800_000_000;
         let first = ensure_plan(&conn, &offer("0.2.0"), now).unwrap();
-        mark_attempt(&conn, "0.2.0");
+        mark_attempt(&conn, "0.2.0", first.window_start);
         let after = ensure_plan(&conn, &offer("0.2.0"), first.window_start + 60).unwrap();
         assert_eq!(after.status, "failed");
         assert!(after.error.is_some());
