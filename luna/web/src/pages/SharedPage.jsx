@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
+import { memo, Suspense, useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { ArrowRight, File as FileIcon, Folder, Image as ImageIcon, LogOut, Search, Settings2 } from "lucide-react";
@@ -14,8 +14,8 @@ import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
-import ShareSheet from "../components/share/ShareSheet.jsx";
 import SlidePages from "../components/common/SlidePages.jsx";
+import lazyWithPreload from "../lib/lazyWithPreload.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { apiErrorMessage, deleteJson, getJson } from "../lib/api";
@@ -32,6 +32,11 @@ import {
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import usePageTitle from "../hooks/usePageTitle.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+
+// The share sheet (and the person/link dialogs it owns) only matter after
+// someone presses Manage or Share, so keep its code out of the page's first
+// route change.
+const ShareSheet = lazyWithPreload(() => import("../components/share/ShareSheet.jsx"));
 
 
 function SubjectIcon({ kind, isFile }) {
@@ -321,6 +326,7 @@ export default function SharedPage() {
   const queryClient = useQueryClient();
   const { addToast } = useToast();
   const [managing, setManaging] = useState(null);
+  const [shareMounted, setShareMounted] = useState(false);
   const [leaving, setLeaving] = useState(null);
   const [leaveError, setLeaveError] = useState(null);
   const [chosenTab, setChosenTab] = useState(null);
@@ -365,6 +371,10 @@ export default function SharedPage() {
   const openLeave = useCallback((row) => {
     setLeaveError(null);
     setLeaving(row);
+  }, []);
+  const openShare = useCallback((subject) => {
+    setShareMounted(true);
+    setManaging(subject);
   }, []);
 
   return (
@@ -416,19 +426,26 @@ export default function SharedPage() {
             tab={tab}
             rows={tab === "manage" ? sharing : withMe}
             search={deferredSearch}
-            onManage={setManaging}
+            onManage={openShare}
             onLeave={openLeave}
             onOpen={navigate}
           />
         </div>
       )}
 
-      <ShareSheet
-        open={managing != null}
-        subject={managing}
-        onClose={() => setManaging(null)}
-      />
-
+      {shareMounted && (
+        <Suspense
+          fallback={managing ? (
+            <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center"><Spinner /></div>
+          ) : null}
+        >
+          <ShareSheet
+            open={managing != null}
+            subject={managing}
+            onClose={() => setManaging(null)}
+          />
+        </Suspense>
+      )}
       <ConfirmModal
         open={leaving != null}
         title={leaving ? `Leave ${leaving.name}?` : "Leave this share?"}

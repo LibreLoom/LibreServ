@@ -33,6 +33,8 @@ function renderRow(props = {}) {
 afterEach(() => {
   vi.useRealTimers();
   vi.clearAllMocks();
+  document.documentElement.style.removeProperty("--primary");
+  document.documentElement.style.removeProperty("--secondary");
 });
 
 describe("IconActions", () => {
@@ -149,5 +151,23 @@ describe("IconActions", () => {
     const copy = screen.getByRole("button", { name: "Copy a.txt" });
     expect(copy).toHaveAttribute("tabindex", "-1");
     expect(copy).toHaveAttribute("data-surface", "primary");
+  });
+
+  it("uses a supplied color without subscribing to the theme", async () => {
+    renderRow({ color: "#123abc" });
+    const copy = screen.getByRole("button", { name: "Copy a.txt" });
+    expect(/** @type {HTMLElement} */ (copy.querySelector("[data-icon-image]")).style.backgroundImage)
+      .toContain(encodeURIComponent("#123abc"));
+    await act(async () => {
+      document.documentElement.style.setProperty("--primary", "#abcdef");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(/** @type {HTMLElement} */ (copy.querySelector("[data-icon-image]")).style.backgroundImage)
+      .toContain(encodeURIComponent("#123abc"));
+  });
+
+  it("draws normal SVGs when given a null color", () => {
+    renderRow({ color: null });
+    expect(screen.getByRole("button", { name: "Copy a.txt" }).querySelector("svg")).not.toBeNull();
   });
 });

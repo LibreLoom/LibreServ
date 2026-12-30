@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import PropTypes from "prop-types";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -28,7 +28,7 @@ function readDismissed() {
  * shows on the dashboard after setup, because an app is added from the signed-in
  * browser. It goes away for good when dismissed or when a device is already added.
  */
-export default function DevicesCard() {
+function DevicesCard() {
   const [dismissed, setDismissed] = useState(readDismissed);
   // Unfold only after the card has had a frame at zero height, so the sections
   // below it ease down instead of jumping.
@@ -115,6 +115,8 @@ export default function DevicesCard() {
     </section>
   );
 }
+
+export default memo(DevicesCard);
 
 /** One app: what it does and where to get it, on a panel inside the card. */
 function AppRow({ icon: Icon, title, detail, label, href }) {

@@ -33,16 +33,24 @@ const DRAW_PILL_SHIFT_PX = 12;
 function FitBounds({ points }) {
   const map = useMap();
   const fitted = useRef(false);
+  const lastKey = useRef("");
   useEffect(() => {
-    if (!points.length) return;
+    if (!points.length) {
+      lastKey.current = "";
+      return;
+    }
     // The first fit lands without Leaflet's zoom animation: animating from
     // the initial centre repaints tiles that are still loading on every
     // frame of the zoom, right where the page slide lands. Later fits
     // (filters changing while on the map) keep the animation.
-    const first = !fitted.current;
-    fitted.current = true;
     if (points.length === 1) {
-      map.setView([points[0].lat, points[0].lon], 10, first ? { animate: false } : undefined);
+      const [only] = points;
+      const key = `${only.lat},${only.lon}`;
+      if (lastKey.current === key) return;
+      lastKey.current = key;
+      const first = !fitted.current;
+      fitted.current = true;
+      map.setView([only.lat, only.lon], 10, first ? { animate: false } : undefined);
       return;
     }
     let west = Infinity;
@@ -50,11 +58,16 @@ function FitBounds({ points }) {
     let east = -Infinity;
     let north = -Infinity;
     for (const { lat, lon } of points) {
-      west = Math.min(west, lon);
-      south = Math.min(south, lat);
-      east = Math.max(east, lon);
-      north = Math.max(north, lat);
+      if (lon < west) west = lon;
+      if (lon > east) east = lon;
+      if (lat < south) south = lat;
+      if (lat > north) north = lat;
     }
+    const key = `${west},${south},${east},${north}`;
+    if (lastKey.current === key) return;
+    lastKey.current = key;
+    const first = !fitted.current;
+    fitted.current = true;
     const bounds = bboxToBounds([west, south, east, north]);
     if (bounds) map.fitBounds(bounds, { padding: [40, 40], maxZoom: 12, animate: !first });
   }, [map, points]);
@@ -81,19 +94,47 @@ function InvalidateOnResize() {
   const map = useMap();
   useEffect(() => {
     const container = map.getContainer?.();
+    let frame = 0;
+    let lastWidth = -1;
+    let lastHeight = -1;
     const refresh = () => {
+      frame = 0;
+      if (container) {
+        const width = container.clientWidth;
+        const height = container.clientHeight;
+        if (width === lastWidth && height === lastHeight) return;
+        lastWidth = width;
+        lastHeight = height;
+      }
       map.invalidateSize?.();
+    };
+    const schedule = () => {
+      if (!frame) frame = window.requestAnimationFrame(refresh);
     };
     refresh();
     if (!container || typeof ResizeObserver === "undefined") {
-      return undefined;
+      return () => {
+        if (frame) window.cancelAnimationFrame(frame);
+      };
     }
-    const observer = new ResizeObserver(refresh);
+    const observer = new ResizeObserver(schedule);
     observer.observe(container);
-    return () => observer.disconnect();
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   }, [map]);
   return null;
 }
+
+const CLUSTER_PATH_OPTIONS = {
+  color: "var(--primary)",
+  fillColor: "var(--secondary)",
+  fillOpacity: 1,
+  weight: 3,
+};
+const PLACE_PATH_OPTIONS = { ...CLUSTER_PATH_OPTIONS, weight: 2.5 };
+const CLUSTER_TOOLTIP_OFFSET = /** @type {[number, number]} */ ([0, 0]);
 
 function clusterRadius(count, zoom) {
   const base = 8 + Math.log2(count + 1) * 3.5;
@@ -169,12 +210,14 @@ PlacePopupContent.propTypes = {
   onSelect: PropTypes.func,
 };
 
-function ClusterMarkers({ markers, onSelect }) {
+function ClusterMarkersImpl({ markers, onSelect }) {
   const map = useMap();
   const [viewport, setViewport] = useState(null);
 
   const index = usePlacesIndex(markers);
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- release the old cluster list as soon as the index changes
+    setViewport((prev) => (prev && prev.index !== index ? null : prev));
     if (!index) return undefined;
     let frame = 0;
     let latest = 0;
@@ -229,6 +272,13 @@ function ClusterMarkers({ markers, onSelect }) {
   );
 }
 
+ClusterMarkersImpl.propTypes = {
+  markers: PropTypes.arrayOf(PropTypes.object).isRequired,
+  onSelect: PropTypes.func,
+};
+
+const ClusterMarkers = memo(ClusterMarkersImpl);
+
 /**
  * One map dot. Memoized so panning only redraws the dots that changed, and the
  * popup's place (which walks every photo in a cluster) is built when the popup
@@ -242,8 +292,13 @@ const ClusterMarker = memo(
     const [popupOpen, setPopupOpen] = useState(false);
     const [lon, lat] = cluster.geometry.coordinates;
     const isCluster = Boolean(cluster.properties.cluster);
+    const clusterId = cluster.id;
     const count = isCluster ? cluster.properties.point_count : 1;
     const radius = clusterRadius(count, zoom);
+    const center = useMemo(
+      /** @returns {[number, number]} */ () => [lat, lon],
+      [lat, lon],
+    );
     const [loadedPlace, setLoadedPlace] = useState(null);
     useEffect(() => {
       if (!popupOpen) return undefined;
@@ -261,34 +316,39 @@ const ClusterMarker = memo(
       if (place) popupRef.current?.update();
     }, [place]);
 
+    const eventHandlers = useMemo(
+      () => ({
+        click: () => {
+          haptic("selection");
+        },
+        dblclick: (e) => {
+          if (!isCluster) return;
+          e.originalEvent?.preventDefault?.();
+          haptic("medium");
+          Promise.resolve(index.expansionZoom(clusterId)).then((nextZoom) => {
+            map.setView([lat, lon], Math.min(nextZoom, 18), { animate: true });
+          }).catch(() => {});
+        },
+        popupopen: () => setPopupOpen(true),
+        popupclose: () => setPopupOpen(false),
+      }),
+      [map, index, clusterId, isCluster, lat, lon],
+    );
+
     return (
       <CircleMarker
-        center={[lat, lon]}
+        center={center}
         radius={radius}
-        eventHandlers={{
-          click: () => {
-            haptic("selection");
-          },
-          dblclick: (e) => {
-            if (!isCluster) return;
-            e.originalEvent?.preventDefault?.();
-            haptic("medium");
-            Promise.resolve(index.expansionZoom(cluster.id)).then((nextZoom) => {
-              map.setView([lat, lon], Math.min(nextZoom, 18), { animate: true });
-            }).catch(() => {});
-          },
-          popupopen: () => setPopupOpen(true),
-          popupclose: () => setPopupOpen(false),
-        }}
-        pathOptions={{
-          color: "var(--primary)",
-          fillColor: "var(--secondary)",
-          fillOpacity: 1,
-          weight: isCluster ? 3 : 2.5,
-        }}
+        eventHandlers={eventHandlers}
+        pathOptions={isCluster ? CLUSTER_PATH_OPTIONS : PLACE_PATH_OPTIONS}
       >
         {isCluster && count > 1 && (
-          <Tooltip permanent direction="center" className="places-map-cluster-count" offset={[0, 0]}>
+          <Tooltip
+            permanent
+            direction="center"
+            className="places-map-cluster-count"
+            offset={CLUSTER_TOOLTIP_OFFSET}
+          >
             {count}
           </Tooltip>
         )}
@@ -307,11 +367,6 @@ const ClusterMarker = memo(
     prev.cluster.geometry.coordinates[0] === next.cluster.geometry.coordinates[0] &&
     prev.cluster.geometry.coordinates[1] === next.cluster.geometry.coordinates[1],
 );
-
-ClusterMarkers.propTypes = {
-  markers: PropTypes.arrayOf(PropTypes.object).isRequired,
-  onSelect: PropTypes.func,
-};
 
 /**
  * Full-bleed Leaflet Places map with zoom-based photo clustering and on-map custom area drawing.
@@ -393,6 +448,17 @@ export default function PlacesMap({
     () => (places || []).filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon)),
     [places],
   );
+
+  // Keep the latest callback in a ref so an inline `onSelect` from the page
+  // does not invalidate every memoized marker on unrelated re-renders.
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
+  const handleSelectPlace = useCallback((place) => {
+    onSelectRef.current?.(place);
+  }, []);
+  const handleAreaChange = useCallback((bbox) => {
+    setDrawnBbox(bbox);
+  }, []);
 
   const matchedCount = useMemo(() => {
     if (!drawnBbox) return 0;
@@ -513,7 +579,7 @@ export default function PlacesMap({
                 className="h-6 shrink-0 px-3 text-xs rounded-pill"
                 onClick={() => {
                   haptic("medium");
-                  onSelect?.({
+                  handleSelectPlace({
                     key: `bbox:${drawnBbox.map((n) => n.toFixed(5)).join(",")}`,
                     label: "Custom area",
                     count: matchedCount,
@@ -571,13 +637,11 @@ export default function PlacesMap({
         <InvalidateOnResize />
         <FitBounds points={markers} />
         <EscapeDismiss onCancel={handleCancelDraw} />
-        <ClusterMarkers markers={markers} onSelect={onSelect} />
+        <ClusterMarkers markers={markers} onSelect={handleSelectPlace} />
         <MapAreaDraw
           active={isDrawMode}
           value={drawnBbox}
-          onChange={(bbox) => {
-            setDrawnBbox(bbox);
-          }}
+          onChange={handleAreaChange}
         />
       </MapContainer>
     </Card>

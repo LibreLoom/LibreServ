@@ -6,6 +6,7 @@
  * chained so a slow `export` can never overtake an `exec` that started first.
  *
  * Protocol:
+ *   warm                      -> { warm: true } (load sql.js wasm ahead of open)
  *   open { bytes }            -> { tables }   (bytes is a Uint8Array/ArrayBuffer)
  *   exec { sql, params?, now? } -> { columns, rows, rowCount, changes, truncated }
  *   apply { sql, params?, now? } -> { changes }  (a shared edit from another
@@ -246,6 +247,12 @@ function withClock(now, fn) {
 /** @param {{ type: string, bytes?: any, sql?: string, params?: any[], readOnly?: boolean, now?: number }} message */
 async function handle(message) {
   switch (message.type) {
+    case "warm": {
+      // Start the wasm download/compile while the database file is still
+      // arriving on the main thread; `open` awaits the same cached promise.
+      await loadSql();
+      return { warm: true };
+    }
     case "open": {
       const SQL = await loadSql();
       if (database) {

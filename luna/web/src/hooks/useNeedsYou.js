@@ -92,8 +92,8 @@ export default function useNeedsYou(connectLink = null) {
     () => driveList.map((drive) => driveHealthQueryOptions(drive, isAdmin)),
     [driveList, isAdmin],
   );
-  const { data: summaries, loading: summariesLoading } = useQueries({ queries: summaryOptions, combine: combineData });
-  const { data: health, loading: healthLoading } = useQueries({ queries: healthOptions, combine: combineData });
+  const { data: summaries } = useQueries({ queries: summaryOptions, combine: combineData });
+  const { data: health } = useQueries({ queries: healthOptions, combine: combineData });
 
   const items = useMemo(() => {
     /** @type {Record<string, any>} */
@@ -126,16 +126,16 @@ export default function useNeedsYou(connectLink = null) {
     items,
     isLoading: drives.isLoading || backupRowsResult.isLoading,
     // Every first read the Needs you zone and header pills draw from. The Dashboard waits for this
-    // (briefly) so its sections arrive together instead of one by one.
+    // (briefly) so its sections arrive together instead of one by one. Per-drive summary and
+    // health reads are left out: those cards show their own loading states, and one busy
+    // drive must not hold the whole Dashboard back.
     initialLoading:
       drives.isLoading ||
       backupRowsResult.isLoading ||
       detected.isLoading ||
       network.isLoading ||
       connect.isLoading ||
-      systemChecks.isLoading ||
-      summariesLoading ||
-      healthLoading,
+      systemChecks.isLoading,
     drives,
     driveList,
     pluggedIn,

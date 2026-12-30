@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components -- page exports helpers used by tests */
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Check, Eject, Ellipsis, FolderOpen, HardDrive, Lock, PlugZap, RefreshCw, Shield, Trash2, Unplug, X } from "lucide-react";
@@ -17,11 +17,7 @@ import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import ModalErrorNotice from "@libreloom/ui/components/common/ModalErrorNotice.jsx";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
 import ValueDisplay from "@libreloom/ui/components/common/ValueDisplay.jsx";
-import ShareSheet, { ShareButton } from "../components/share/ShareSheet.jsx";
-import ProtectSheet from "../components/files/ProtectSheet";
 import InspectModal from "../components/files/InspectModal.jsx";
-import FormatDriveFlow from "../components/drives/FormatDriveFlow.jsx";
-import DriveEncryptionSheet from "../components/drives/DriveEncryptionSheet.jsx";
 import UnlockPrompt from "../components/drives/UnlockPrompt.jsx";
 import DriveCard from "../components/drives/DriveCard.jsx";
 import DriveStorageBar from "../components/drives/DriveStorageBar.jsx";
@@ -29,8 +25,9 @@ import useCanProtect from "../hooks/useCanProtect";
 import useNavigationIntent from "../hooks/useNavigationIntent.js";
 import FileSearchButton from "../components/files/FileSearchButton.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
-import { InfoHint, TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
+import { InfoHint, TermHint, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+import lazyWithPreload from "../lib/lazyWithPreload.js";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import useStrandedErrorToast from "../hooks/useStrandedErrorToast";
@@ -49,6 +46,35 @@ import { KIND_ALBUM, canSeeLinks, capsHint, capsLabel, sharedItemAction, sharedI
 import { memberAccessRoots } from "../lib/shareTree.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+
+// These sheets own large trees (the share roster, the protect flow, the format
+// preview) that nobody needs until they open them. Keep each mounted once it has
+// opened, so its animated close still plays.
+const ShareSheet = lazyWithPreload(() => import("../components/share/ShareSheet.jsx"));
+const ProtectSheet = lazyWithPreload(() => import("../components/files/ProtectSheet.jsx"));
+const FormatDriveFlow = lazyWithPreload(() => import("../components/drives/FormatDriveFlow.jsx"));
+const DriveEncryptionSheet = lazyWithPreload(() => import("../components/drives/DriveEncryptionSheet.jsx"));
+
+const sheetFallback = (
+  <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center"><Spinner /></div>
+);
+
+/** The Share action on a member's shared-item card, without the sheet's code. */
+function MemberShareButton({ label, onClick }) {
+  return (
+    <Tooltip content="Share">
+      <Button
+        variant="ghost"
+        surface="secondary"
+        size="iconSm"
+        aria-label={`Sharing for ${label}`}
+        onClick={onClick}
+      >
+        <Share size={ICON_SIZE.sm} />
+      </Button>
+    </Tooltip>
+  );
+}
 
 /** @param {number} n @param {string} one @param {string} many */
 function pluralCount(n, one, many) {
@@ -283,12 +309,16 @@ function DetectedCard({ drive, onOpen, onShowProgress }) {
   const fs = prettyFsType(drive.fs_type);
   const kind = drive.usb ? "USB drive" : drive.removable ? "Removable drive" : "Built-in drive";
   // A read-only look inside (lunad mounts it read-only and lets go again).
+  const queryFn = () => {
+    if (isMockUnknownDrive(drive.name)) {
+      const mock = mockInspectResult();
+      return Promise.resolve({ ...mock, sample: mock.entries });
+    }
+    return getJson(`/api/v1/drives/${encodeURIComponent(drive.name)}/peek`);
+  };
   const peek = useQuery({
     queryKey: ["drive-peek", detectedDriveKey(drive)],
-    queryFn: () =>
-      isMockUnknownDrive(drive.name)
-        ? Promise.resolve({ ...mockInspectResult(), sample: mockInspectResult().entries })
-        : getJson(`/api/v1/drives/${encodeURIComponent(drive.name)}/peek`),
+    queryFn,
     enabled: !empty && !drive.formatting,
     // A good answer is kept for as long as this media stays in; a failed one
     // is tried again so one hiccup doesn't stick until the page reloads.
@@ -671,19 +701,35 @@ export default function FilesPage() {
   const [removeTarget, setRemoveTarget] = useState(null);
   const [actionError, setActionError] = useState(null);
   const [sharingDrive, setSharingDrive] = useState(null);
+  const [shareSheetMounted, setShareSheetMounted] = useState(false);
   const [protectingDrive, setProtectingDrive] = useState(null);
+  const [protectSheetMounted, setProtectSheetMounted] = useState(false);
   // The one erase window. `device` is the disk to look at; `format_id` reopens a run in progress.
   const [eraseDevice, setEraseDevice] = useState(null);
+  const [eraseOpen, setEraseOpen] = useState(false);
+  const [eraseSession, setEraseSession] = useState(0);
   // Set only when the erase is a Protect: the flow turns it into an encrypted drive.
   const [erasePassword, setErasePassword] = useState(/** @type {string | undefined} */ (undefined));
   // Keep the id, not a drive snapshot: the encryption sheet follows live polls
   // when the drive is locked, unlocked, unplugged or erased while it is open.
   const [encryptionDriveId, setEncryptionDriveId] = useState(null);
+  const [encryptionSheetMounted, setEncryptionSheetMounted] = useState(false);
   const encryptionDrive = useMemo(
     () => (drives.data || []).find((drive) => drive.id === encryptionDriveId) || null,
     [drives.data, encryptionDriveId],
   );
-  const closeErase = () => { setEraseDevice(null); setErasePassword(undefined); };
+  const openErase = useCallback((device, password = undefined) => {
+    setErasePassword(password);
+    setEraseDevice(device);
+    setEraseSession((n) => n + 1);
+    setEraseOpen(true);
+  }, []);
+  // Sheets stay mounted after their first open so ModalCard's close animation plays.
+  const closeErase = () => { setEraseOpen(false); setErasePassword(undefined); };
+  const openShare = useCallback((target) => {
+    setShareSheetMounted(true);
+    setSharingDrive(target);
+  }, []);
   const protectAvailable = useCanProtect(isAdmin);
   const unknownDrives = useMemo(
     () => notAddedDrives(withDevMockDetected(detected.data), drives.data),
@@ -756,11 +802,11 @@ export default function FilesPage() {
     openDetectedDrive(ready[0]);
   }, [openAddDrive, consumeOpenAddDrive, unknownDrives, openDetectedDrive]);
   const showDetectedProgress = useCallback((drive) => {
-    setEraseDevice({ name: drive.name, model: drive.model, label: drive.model || "", format_id: drive.format_id });
-  }, []);
+    openErase({ name: drive.name, model: drive.model, label: drive.model || "", format_id: drive.format_id });
+  }, [openErase]);
   const showAdoptedProgress = useCallback((drive) => {
-    setEraseDevice({ name: drive.device, label: drive.label, format_id: drive.format_id });
-  }, []);
+    openErase({ name: drive.device, label: drive.label, format_id: drive.format_id });
+  }, [openErase]);
   // Looking at a drive takes its lock, so let go of the read-only look before
   // the erase window opens. A failed release has no inline home here, so toast it.
   const startEraseHandoff = async (d, password) => {
@@ -776,11 +822,17 @@ export default function FilesPage() {
     setInspectFor(null);
     inspect.reset();
     adopt.reset();
-    setErasePassword(password);
-    setEraseDevice({ name: d.name, model: d.model, label: d.model || "", format_id: d.format_id });
+    openErase({ name: d.name, model: d.model, label: d.model || "", format_id: d.format_id }, password);
   };
-  const shareDrive = useCallback((drive) => setSharingDrive({ id: drive.id, path: "" }), []);
-  const protectDrive = useCallback((drive) => setProtectingDrive({ id: drive.id, path: "" }), []);
+  const shareDrive = useCallback((drive) => openShare({ id: drive.id, path: "" }), [openShare]);
+  const protectDrive = useCallback((drive) => {
+    setProtectSheetMounted(true);
+    setProtectingDrive({ id: drive.id, path: "" });
+  }, []);
+  const openEncryption = useCallback((drive) => {
+    setEncryptionSheetMounted(true);
+    setEncryptionDriveId(drive.id);
+  }, []);
   const grants = useMemo(() => memberAccessRoots(access.data).filter((grant) => grant.kind !== KIND_ALBUM), [access.data]);
   const driveById = useMemo(
     () => new Map((drives.data || []).map((drive) => [drive.id, drive])),
@@ -888,9 +940,9 @@ export default function FilesPage() {
                   </Button>
                   )}
                   {present && canSeeLinks(grant.caps) && (
-                    <ShareButton
+                    <MemberShareButton
                       label={grant.path || grant.drive_label}
-                      onClick={() => setSharingDrive({ id: grant.drive_id, path: grant.path || "" })}
+                      onClick={() => openShare({ id: grant.drive_id, path: grant.path || "" })}
                     />
                   )}
                 </div>
@@ -919,15 +971,19 @@ export default function FilesPage() {
             description="Ask an Admin to share a folder, drive, or file with you."
           />
         )}
-        <ShareSheet
-          open={sharingDrive != null}
-          subject={
-            sharingDrive
-              ? { kind: "path", driveId: sharingDrive.id, path: sharingDrive.path || "" }
-              : null
-          }
-          onClose={() => setSharingDrive(null)}
-        />
+        {shareSheetMounted && (
+          <Suspense fallback={sheetFallback}>
+            <ShareSheet
+              open={sharingDrive != null}
+              subject={
+                sharingDrive
+                  ? { kind: "path", driveId: sharingDrive.id, path: sharingDrive.path || "" }
+                  : null
+              }
+              onClose={() => setSharingDrive(null)}
+            />
+          </Suspense>
+        )}
       </Page>
     );
   }
@@ -942,8 +998,8 @@ export default function FilesPage() {
       onShare={shareDrive}
       onProtect={protectAvailable ? protectDrive : undefined}
       onShowProgress={isAdmin ? showAdoptedProgress : undefined}
-      onEncryption={isAdmin ? (drive) => setEncryptionDriveId(drive.id) : undefined}
-      onRescan={isAdmin ? (drive) => rescan.mutate(drive) : undefined}
+      onEncryption={isAdmin ? openEncryption : undefined}
+      onRescan={isAdmin ? rescan.mutate : undefined}
     />
   );
 
@@ -1009,21 +1065,29 @@ export default function FilesPage() {
         </DriveGroup></div>
       )}
 
-      <ShareSheet
-        open={sharingDrive != null}
-        subject={
-          sharingDrive
-            ? { kind: "path", driveId: sharingDrive.id, path: sharingDrive.path || "" }
-            : null
-        }
-        onClose={() => setSharingDrive(null)}
-      />
-      <ProtectSheet
-        open={protectingDrive != null}
-        driveId={protectingDrive?.id || ""}
-        path={protectingDrive?.path || ""}
-        onClose={() => setProtectingDrive(null)}
-      />
+      {shareSheetMounted && (
+        <Suspense fallback={sheetFallback}>
+          <ShareSheet
+            open={sharingDrive != null}
+            subject={
+              sharingDrive
+                ? { kind: "path", driveId: sharingDrive.id, path: sharingDrive.path || "" }
+                : null
+            }
+            onClose={() => setSharingDrive(null)}
+          />
+        </Suspense>
+      )}
+      {protectSheetMounted && (
+        <Suspense fallback={sheetFallback}>
+          <ProtectSheet
+            open={protectingDrive != null}
+            driveId={protectingDrive?.id || ""}
+            path={protectingDrive?.path || ""}
+            onClose={() => setProtectingDrive(null)}
+          />
+        </Suspense>
+      )}
       <ModalCard
         open={ejectTarget != null}
         title="Eject this drive safely?"
@@ -1110,21 +1174,29 @@ export default function FilesPage() {
         )}
       </ModalCard>
 
-      <DriveEncryptionSheet
-        open={encryptionDrive != null}
-        drive={encryptionDrive}
-        onClose={() => setEncryptionDriveId(null)}
-        // Protect and Remove protection both erase, so they open the one erase window.
-        onProtect={(d, password) => { setErasePassword(password); setEraseDevice({ name: d.device, label: d.label }); }}
-        onRemove={(d) => { setErasePassword(undefined); setEraseDevice({ name: d.device, label: d.label }); }}
-      />
+      {encryptionSheetMounted && (
+        <Suspense fallback={sheetFallback}>
+          <DriveEncryptionSheet
+            open={encryptionDrive != null}
+            drive={encryptionDrive}
+            onClose={() => setEncryptionDriveId(null)}
+            // Protect and Remove protection both erase, so they open the one erase window.
+            onProtect={(d, password) => openErase({ name: d.device, label: d.label }, password)}
+            onRemove={(d) => openErase({ name: d.device, label: d.label })}
+          />
+        </Suspense>
+      )}
       {eraseDevice && (
-        <FormatDriveFlow
-          device={eraseDevice}
-          password={erasePassword}
-          onCancel={closeErase}
-          onDone={(driveId) => { closeErase(); navigate(`/files/${driveId}`); }}
-        />
+        <Suspense fallback={sheetFallback}>
+          <FormatDriveFlow
+            key={eraseSession}
+            device={eraseDevice}
+            password={erasePassword}
+            open={eraseOpen}
+            onCancel={closeErase}
+            onDone={(driveId) => { closeErase(); navigate(`/files/${driveId}`); }}
+          />
+        </Suspense>
       )}
       <InspectModal
         open={inspectFor != null}

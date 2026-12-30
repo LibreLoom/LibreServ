@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
 /**
  * @param {unknown} item
@@ -12,37 +12,102 @@ export function photoSelectionKey(item) {
 }
 
 /**
+ * @template T
+ * @typedef {{
+ *   items: T[],
+ *   keyOf: (item: T) => string,
+ *   keys: string[],
+ *   indices: Map<string, number>,
+ *   hasDuplicates: boolean,
+ * }} SelectionIndex
+ */
+
+/**
+ * Build the full key index for a list.
+ * @template T
+ * @param {T[]} items
+ * @param {(item: T) => string} keyOf
+ * @returns {SelectionIndex<T>}
+ */
+function buildIndex(items, keyOf) {
+  const keys = new Array(items.length);
+  /** @type {Map<string, number>} */
+  const indices = new Map();
+  let hasDuplicates = false;
+  for (let i = 0; i < items.length; i += 1) {
+    const key = keyOf(items[i]);
+    keys[i] = key;
+    if (!key) continue;
+    if (indices.has(key)) hasDuplicates = true;
+    else indices.set(key, i);
+  }
+  return { items, keyOf, keys, indices, hasDuplicates };
+}
+
+/**
+ * Extend an index over items appended to the previous list (same prefix).
+ * Only the new suffix is keyed; the existing map keeps its first-occurrence indices.
+ * @template T
+ * @param {SelectionIndex<T>} prev
+ * @param {T[]} items
+ * @param {(item: T) => string} keyOf
+ * @returns {SelectionIndex<T>}
+ */
+function appendIndex(prev, items, keyOf) {
+  const keys = prev.keys.slice();
+  const indices = prev.indices;
+  let hasDuplicates = prev.hasDuplicates;
+  for (let i = prev.items.length; i < items.length; i += 1) {
+    const key = keyOf(items[i]);
+    keys.push(key);
+    if (!key) continue;
+    if (indices.has(key)) hasDuplicates = true;
+    else indices.set(key, i);
+  }
+  return { items, keyOf, keys, indices, hasDuplicates };
+}
+
+/**
  * Multi-select for photo grids: toggle, range (shift), select-all-in-view, clear.
+ *
+ * The key index is built incrementally: when the caller appends a page to a
+ * loaded list (`appended: true`), only the new items are keyed. Any other list
+ * change rebuilds it. Callbacks read the current index and selection through
+ * refs so their identities stay stable across pages and selection clicks.
  *
  * @template T
  * @param {{
  *   items?: T[],
  *   keyOf?: (item: T) => string,
+ *   appended?: boolean,
  * }} [opts]
  */
-export default function useMultiSelect({ items = [], keyOf = photoSelectionKey } = {}) {
+export default function useMultiSelect({ items = [], keyOf = photoSelectionKey, appended = false } = {}) {
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState(/** @type {Set<string>} */ (new Set()));
   // The range anchor and the visible keys live in refs so `toggle` keeps one
   // identity for the whole session — a toggle that changed on every click would
   // re-render every thumbnail in the grid.
   const anchorRef = useRef(/** @type {string|null} */ (null));
+  /** @type {import("react").MutableRefObject<SelectionIndex<T>|null>} */
+  const indexRef = useRef(null);
+  const itemsRef = useRef(items);
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
 
-  const view = useMemo(() => {
-    const keys = items.map((item) => keyOf(item));
-    /** @type {Map<string, number>} */
-    const indices = new Map();
-    let hasDuplicates = false;
-    keys.forEach((key, index) => {
-      if (!key) return;
-      if (indices.has(key)) hasDuplicates = true;
-      else indices.set(key, index);
-    });
-    return { keys, indices, hasDuplicates };
-  }, [items, keyOf]);
-  const viewRef = useRef(view);
-  viewRef.current = view;
-  const indexOfKey = useCallback((key) => view.indices.get(key) ?? -1, [view]);
+  const index = indexRef.current;
+  if (
+    !index
+    || index.keyOf !== keyOf
+    || (index.items !== items && !(appended && items.length > index.items.length))
+  ) {
+    indexRef.current = buildIndex(items, keyOf);
+  } else if (index.items !== items) {
+    indexRef.current = appendIndex(index, items, keyOf);
+  }
+  itemsRef.current = items;
+
+  const indexOfKey = useCallback((key) => indexRef.current.indices.get(key) ?? -1, []);
 
   const clear = useCallback(() => {
     setSelected((previous) => previous.size ? new Set() : previous);
@@ -65,7 +130,7 @@ export default function useMultiSelect({ items = [], keyOf = photoSelectionKey }
       if (!key) return;
       setSelectMode(true);
       // Read before the updater runs: it executes later, after the anchor moves.
-      const { keys, indices } = viewRef.current;
+      const { keys, indices } = indexRef.current;
       const anchorKey = anchorRef.current;
       setSelected((prev) => {
         if (range && anchorKey) {
@@ -75,9 +140,10 @@ export default function useMultiSelect({ items = [], keyOf = photoSelectionKey }
             const [lo, hi] = a < b ? [a, b] : [b, a];
             let next = prev;
             for (let i = lo; i <= hi; i += 1) {
-              if (!keys[i] || next.has(keys[i])) continue;
+              const k = keys[i];
+              if (!k || next.has(k)) continue;
               if (next === prev) next = new Set(prev);
-              next.add(keys[i]);
+              next.add(k);
             }
             return next;
           }
@@ -94,8 +160,8 @@ export default function useMultiSelect({ items = [], keyOf = photoSelectionKey }
 
   const selectAllInView = useCallback(() => {
     setSelectMode(true);
-    setSelected(new Set(view.indices.keys()));
-  }, [view]);
+    setSelected(new Set(indexRef.current.indices.keys()));
+  }, []);
 
   /** Select a specific list of items (e.g. one day in the timeline). */
   const selectItems = useCallback(
@@ -134,24 +200,24 @@ export default function useMultiSelect({ items = [], keyOf = photoSelectionKey }
 
   // Only bulk actions need the items themselves. Keep the library scan off
   // the selection path and resolve in view order when an action is invoked.
-  const getSelectedItems = useCallback(
-    () => {
-      if (!selected.size) return [];
-      if (view.hasDuplicates || selected.size * 8 > items.length) {
-        return items.filter((_item, index) => selected.has(view.keys[index]));
-      }
-      const positions = [];
-      for (const key of selected) {
-        const index = view.indices.get(key);
-        if (index !== undefined) positions.push(index);
-      }
-      positions.sort((a, b) => a - b);
-      return positions.map((index) => items[index]);
-    },
-    [items, selected, view],
-  );
+  const getSelectedItems = useCallback(() => {
+    const chosen = selectedRef.current;
+    if (!chosen.size) return [];
+    const items = itemsRef.current;
+    const { keys, indices, hasDuplicates } = indexRef.current;
+    if (hasDuplicates || chosen.size * 8 > items.length) {
+      return items.filter((_item, index) => chosen.has(keys[index]));
+    }
+    const positions = [];
+    for (const key of chosen) {
+      const index = indices.get(key);
+      if (index !== undefined) positions.push(index);
+    }
+    positions.sort((a, b) => a - b);
+    return positions.map((index) => items[index]);
+  }, []);
 
-  const isSelected = useCallback((item) => selected.has(keyOf(item)), [keyOf, selected]);
+  const isSelected = useCallback((item) => selectedRef.current.has(keyOf(item)), [keyOf]);
 
   return {
     selectMode,

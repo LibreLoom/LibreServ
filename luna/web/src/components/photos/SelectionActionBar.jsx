@@ -244,6 +244,8 @@ export default function SelectionActionBar({
     };
   }, [mounted]);
 
+  if (!mounted) return null;
+
   // Everything except "Select all" acts on the current selection, so it
   // stays disabled until at least one photo is picked.
   const noneSelected = count <= 0;
@@ -267,8 +269,6 @@ export default function SelectionActionBar({
     onDownload && { key: "download", icon: Download, label: "Download", onClick: onDownload, needsSelection: true },
     onTrash && { key: "trash", icon: Trash2, label: "Trash", onClick: onTrash, needsSelection: true },
   ].filter(Boolean);
-
-  if (!mounted) return null;
 
   // Portal to <body>: position:fixed is resolved against the viewport only
   // when no ancestor creates a containing block (transform/filter/animation).

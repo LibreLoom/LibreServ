@@ -20,6 +20,7 @@ import { joinPath, parentPath, pathBasename } from "../../lib/paths.js";
 import { CollabDocSync } from "./collabDocSync.js";
 import EditorLoadingScreen from "./EditorLoadingScreen.jsx";
 import { sqliteLogAdapter } from "./forms/sqlite/sqliteCollab.js";
+import { prewarmSqliteWorker } from "./forms/sqlite/sqliteClient.js";
 import { SqliteEditorSession } from "./forms/sqlite/SqliteEditor.jsx";
 import { asBytes } from "./forms/sqlite/sqliteModel.js";
 
@@ -110,6 +111,9 @@ export default function SqliteFileEditor({
   useEffect(() => {
     let cancelled = false;
     const hydration = new AbortController();
+    // Start sql.js (worker + wasm) now so it compiles while the file bytes
+    // download and the collab room hydrates; the editor adopts this worker.
+    prewarmSqliteWorker();
     (async () => {
       if (formPath && typeof source.formSqlite === "function") {
         try {

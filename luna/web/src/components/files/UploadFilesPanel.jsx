@@ -14,6 +14,10 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 /** `webkitdirectory` picks a whole folder; React's input types don't list it. */
 const FOLDER_INPUT = { webkitdirectory: "" };
 
+function canPickFolders() {
+  return typeof document !== "undefined" && "webkitdirectory" in document.createElement("input");
+}
+
 /**
  * The picker hands back a flat list of files, so an empty folder inside the
  * picked one never reaches us. Say so where the choice is made.
@@ -45,7 +49,8 @@ export default function UploadFilesPanel({
   const [pickNotice, setPickNotice] = useState(/** @type {string|null} */ (null));
   const fileInputRef = useRef(/** @type {HTMLInputElement|null} */ (null));
   const folderInputRef = useRef(/** @type {HTMLInputElement|null} */ (null));
-  const canPickFolder = typeof document !== "undefined" && "webkitdirectory" in document.createElement("input");
+  // The browser's folder-picker support cannot change while the panel is open.
+  const [canPickFolder] = useState(canPickFolders);
   // Upload problems show in the file tasks card, not here.
   const shownError = error;
 
@@ -65,7 +70,7 @@ export default function UploadFilesPanel({
           if (!isLuna && !hasOsFiles(e)) return;
           e.preventDefault();
           e.dataTransfer.dropEffect = isLuna ? "move" : "copy";
-          setDragOver(true);
+          if (!dragOver) setDragOver(true);
         }}
         onDragLeave={(e) => {
           // Ignore leave events that stay within the zone (child->child).

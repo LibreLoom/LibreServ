@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { Download, ImageOff, VideoOff } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -30,6 +30,9 @@ const RING_STROKE_PX = 5;
 const RING_TRACK_STROKE_PX = 3;
 /** Long edge of the stand-in while a carousel thumbnail is still loading (2x). */
 const THUMB_PLACEHOLDER_PX = 320;
+/** Stable style objects so steady re-renders do not churn inline style props. */
+const HIDDEN_MEDIA_STYLE = { opacity: 0 };
+const SHOWN_MEDIA_STYLE = { opacity: 1 };
 
 /** The frame resize uses the critically damped spatial resize spring so a
  *  retarget mid-flight keeps its velocity without overshooting past the view. */
@@ -139,12 +142,14 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interact
    * }|null} */(null));
   const frameSettle = useRef(() => {});
   const lastReset = useRef(photo.thumb || "");
+  const thumbLoadedForRef = useRef(/** @type {string|null} */ (null));
 
   // A new thumb replays its skeleton, and a recycled/unmounted pane drops any
   // pending skeleton fade.
   const [seenThumb, setSeenThumb] = useState(photo.thumb);
   if (seenThumb !== photo.thumb) {
     setSeenThumb(photo.thumb);
+    thumbLoadedForRef.current = null;
     setThumbLoaded(false);
     setThumbDims(null);
     setSkeleton(Boolean(photo.thumb));
@@ -194,8 +199,9 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interact
     };
     read(undefined);
     if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", () => read(undefined));
-      return undefined;
+      const onResize = () => read(undefined);
+      window.addEventListener("resize", onResize);
+      return () => window.removeEventListener("resize", onResize);
     }
     const ro = new ResizeObserver((entries) => read(entries[entries.length - 1]));
     ro.observe(el);
@@ -392,12 +398,22 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interact
     }
   }, []);
 
+  const isVideo = photo.kind === "video";
+  // The thumb swap exists for transcoded previews (HEIC, TIFF, RAW) that 404 until the backend
+  // preview lands. For anything else a failed load is a real failure — a
+  // stretched thumbnail standing in for the photo reads as a broken render
+  // with no explanation. Already showing the thumb src (or out of retries)
+  // counts as a failure too.
+  const canThumbFallback =
+    !isVideo && !thumbFallback && needsPhotoPreview(photo.name)
+    && photo.thumb && photo.thumb !== src;
+
   /**
    * End a W9 timing once `el` has decoded (luna/perf).
    * @param {string[]} ids
    * @param {Element | null} el
    */
-  function endOnDecode(ids, el) {
+  const endOnDecode = useCallback((ids, el) => {
     if (!timed) return;
     const pending = ids.filter(perfPending);
     if (pending.length === 0) return;
@@ -406,17 +422,48 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interact
     };
     if (el instanceof HTMLImageElement && typeof el.decode === "function") el.decode().then(done, done);
     else done();
-  }
+  }, [timed]);
 
-  function clearSkeleton() {
+  const clearSkeleton = useCallback(() => {
     if (thumbSkeletonTimer.current !== null) {
       clearTimeout(thumbSkeletonTimer.current);
       thumbSkeletonTimer.current = null;
     }
     setSkeleton(false);
-  }
+  }, []);
 
-  function handleReady() {
+  const markThumbLoaded = useCallback((/** @type {HTMLImageElement} */ el) => {
+    const key = photo.thumb || "";
+    if (thumbLoadedForRef.current === key) return;
+    thumbLoadedForRef.current = key;
+    if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+      setThumbDims({ width: el.naturalWidth, height: el.naturalHeight });
+    }
+    setThumbLoaded(true);
+    // Keep the skeleton behind the image until its fade covers it.
+    if (thumbSkeletonTimer.current !== null) {
+      clearTimeout(thumbSkeletonTimer.current);
+    }
+    thumbSkeletonTimer.current = setTimeout(() => {
+      thumbSkeletonTimer.current = null;
+      setSkeleton(false);
+    }, M3_TIME.feedback);
+    endOnDecode(["W9"], el);
+  }, [endOnDecode, photo.thumb]);
+
+  const markThumbLoadedRef = useRef(markThumbLoaded);
+  markThumbLoadedRef.current = markThumbLoaded;
+  const bindThumbRef = useCallback((/** @type {HTMLImageElement|null} */ el) => {
+    thumbRef.current = el;
+    // A cached thumbnail can already be complete before React attaches onLoad;
+    // count it at once instead of leaving the preview hidden until an event.
+    if (el && el.complete && el.naturalWidth > 0) markThumbLoadedRef.current?.(el);
+  }, []);
+  const handleThumbLoad = useCallback((/** @type {import("react").SyntheticEvent<HTMLImageElement>} */ e) => {
+    markThumbLoaded(e.currentTarget);
+  }, [markThumbLoaded]);
+
+  const handleReady = useCallback(() => {
     if (!thumbFallback) {
       endOnDecode(["W9", "W9:full"], mediaRef.current);
     }
@@ -429,37 +476,54 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interact
       return;
     }
     setPhase("primed");
-  }
+  }, [thumbFallback, endOnDecode, phase, clearSkeleton, photo.kind, fromGrid, reduced, stage.w, stage.h]);
 
-  const isVideo = photo.kind === "video";
-  // The thumb swap exists for transcoded previews (HEIC, TIFF, RAW) that 404 until the backend
-  // preview lands. For anything else a failed load is a real failure — a
-  // stretched thumbnail standing in for the photo reads as a broken render
-  // with no explanation. Already showing the thumb src (or out of retries)
-  // counts as a failure too.
-  const canThumbFallback =
-    !isVideo && !thumbFallback && needsPhotoPreview(photo.name)
-    && photo.thumb && photo.thumb !== src;
+  const handleReadyRef = useRef(handleReady);
+  handleReadyRef.current = handleReady;
+  const bindFullRef = useCallback((/** @type {HTMLImageElement|null} */ el) => {
+    mediaRef.current = el;
+    if (el && el.complete && el.naturalWidth > 0) handleReadyRef.current?.();
+  }, []);
+  const bindVideoRef = useCallback((/** @type {HTMLVideoElement|null} */ el) => {
+    mediaRef.current = el;
+    if (el && el.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) handleReadyRef.current?.();
+  }, []);
+  const handleFullError = useCallback(() => {
+    if (canThumbFallback) {
+      setThumbFallback(true);
+    } else {
+      if (timed) perfCancel("W9:full");
+      setFailed(true);
+    }
+  }, [canThumbFallback, timed]);
+  const handleVideoError = useCallback(() => setFailed(true), []);
 
   const ringInset = RING_PAD_PX;
   const ringBoxW = frame.w > 0 && frame.h > 0 ? frame.w : thumbSize.w;
   const ringBoxH = frame.w > 0 && frame.h > 0 ? frame.h : thumbSize.h;
   const hasMeasuredThumb = ringBoxW > 0 && ringBoxH > 0;
-  const boxRadius = frame.w > 0 && frame.h > 0 ? frame.r : THUMB_RADIUS_PX;
-  const thumbRadius = Math.min(boxRadius, ringBoxW / 2, ringBoxH / 2);
-  const ringInnerRadius = Math.max(0, thumbRadius - RING_OVERLAP_PX);
-  const ringInnerPerimeter = roundedRectPerimeter(
-    Math.max(0, ringBoxW - RING_OVERLAP_PX * 2),
-    Math.max(0, ringBoxH - RING_OVERLAP_PX * 2),
-    ringInnerRadius,
-  );
-  const ringPerimeter = ringInnerPerimeter + Math.PI * RING_STROKE_PX;
-  const ringSvgW = ringBoxW + ringInset * 2;
-  const ringSvgH = ringBoxH + ringInset * 2;
   const ringTrackOffset = RING_TRACK_STROKE_PX / 2;
-  const ringVarsStyle = /** @type {any} */ ({
-    "--m-thumb-ring-length": `${ringPerimeter}px`,
-  });
+  const ringVarsStyle = /** @type {any} */ ({});
+  let boxRadius = THUMB_RADIUS_PX;
+  let thumbRadius = 0;
+  let ringInnerRadius = 0;
+  let ringInnerPerimeter = 0;
+  let ringSvgW = 0;
+  let ringSvgH = 0;
+  if (ringMounted) {
+    boxRadius = frame.w > 0 && frame.h > 0 ? frame.r : THUMB_RADIUS_PX;
+    thumbRadius = Math.min(boxRadius, ringBoxW / 2, ringBoxH / 2);
+    ringInnerRadius = Math.max(0, thumbRadius - RING_OVERLAP_PX);
+    ringInnerPerimeter = roundedRectPerimeter(
+      Math.max(0, ringBoxW - RING_OVERLAP_PX * 2),
+      Math.max(0, ringBoxH - RING_OVERLAP_PX * 2),
+      ringInnerRadius,
+    );
+    const ringPerimeter = ringInnerPerimeter + Math.PI * RING_STROKE_PX;
+    ringSvgW = ringBoxW + ringInset * 2;
+    ringSvgH = ringBoxH + ringInset * 2;
+    ringVarsStyle["--m-thumb-ring-length"] = `${ringPerimeter}px`;
+  }
 
   return (
     <div
@@ -538,59 +602,39 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interact
         >
           {photo.thumb ? (
             <img
-              ref={thumbRef}
+              ref={bindThumbRef}
               src={photo.thumb}
               // The grid's size of it, already in the browser cache.
               srcSet={isLunadThumb(photo.thumb) ? stageThumbSrcSet(photo.thumb) : undefined}
               alt=""
               aria-hidden="true"
               draggable={false}
-              onLoad={(e) => {
-                const el = e.currentTarget;
-                if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-                  setThumbDims({ width: el.naturalWidth, height: el.naturalHeight });
-                }
-                setThumbLoaded(true);
-                // Keep the skeleton behind the image until its fade covers it.
-                if (thumbSkeletonTimer.current !== null) {
-                  clearTimeout(thumbSkeletonTimer.current);
-                }
-                thumbSkeletonTimer.current = setTimeout(() => {
-                  thumbSkeletonTimer.current = null;
-                  setSkeleton(false);
-                }, M3_TIME.feedback);
-                endOnDecode(["W9"], el);
-              }}
+              decoding="async"
+              fetchPriority={timed ? "high" : "low"}
+              onLoad={handleThumbLoad}
               onError={clearSkeleton}
               className={`absolute inset-0 h-full w-full ${THUMB_STAGE_CAP} block rounded-large-element object-contain${lite ? "" : " m-fade"}`}
-              style={{
-                opacity:
-                  !thumbLoaded || (!lite && (phase === "grown" || failed)) ? 0 : 1,
-              }}
+              style={
+                !thumbLoaded || (!lite && (phase === "grown" || failed))
+                  ? HIDDEN_MEDIA_STYLE
+                  : SHOWN_MEDIA_STYLE
+              }
             />
           ) : null}
           {!lite && !failed && !isVideo ? (
             <img
               key={src}
-              ref={(el) => {
-                mediaRef.current = el;
-                if (el && el.complete && el.naturalWidth > 0 && phase === "loading") handleReady();
-              }}
+              ref={bindFullRef}
               src={thumbFallback ? photo.thumb : src}
               alt={photo.name}
               data-slot="lightbox-media"
               draggable={false}
+              decoding="async"
+              fetchPriority={timed ? "high" : "low"}
               className="absolute inset-0 h-full w-full max-h-full max-w-full object-contain"
-              style={{ opacity: phase === "loading" ? 0 : 1 }}
+              style={phase === "loading" ? HIDDEN_MEDIA_STYLE : SHOWN_MEDIA_STYLE}
               onLoad={handleReady}
-              onError={() => {
-                if (canThumbFallback) {
-                  setThumbFallback(true);
-                } else {
-                  if (timed) perfCancel("W9:full");
-                  setFailed(true);
-                }
-              }}
+              onError={handleFullError}
             />
           ) : null}
         </div>
@@ -611,13 +655,10 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interact
           interactive={interactive}
           ready={phase !== "loading"}
           mediaClassName={reduced ? "" : "m-fade"}
-          mediaStyle={{ opacity: phase === "loading" ? 0 : 1 }}
-          videoRef={(el) => {
-            mediaRef.current = el;
-            if (el && el.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) handleReady();
-          }}
+          mediaStyle={phase === "loading" ? HIDDEN_MEDIA_STYLE : SHOWN_MEDIA_STYLE}
+          videoRef={bindVideoRef}
           onReady={handleReady}
-          onError={() => setFailed(true)}
+          onError={handleVideoError}
         />
       ) : null}
       {showLoader && (!hasPreview || !hasMeasuredThumb) ? (

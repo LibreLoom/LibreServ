@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Check, CloudUpload, KeyRound, Trash2 } from "lucide-react";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
@@ -15,17 +15,19 @@ import { useOptionalAuth } from "../../context/AuthContext";
 import { apiErrorMessage, deleteJson } from "../../lib/api";
 import { movingPercent } from "../../lib/movingPercent.js";
 import {
-  checkPhraseWords,
   getPhraseStatus,
   PHRASE_CHECKED_TOAST,
   PHRASE_QUERY_KEY,
-  prewarmPhraseKeys,
   replaceErrorMessage,
-  replacePhrase,
-} from "../../lib/cloudPhrase";
-import PhraseReplaceFlow from "./PhraseReplaceFlow.jsx";
-import PhraseSetupModal from "./PhraseSetupModal.jsx";
-import RecoveryPhraseCheck from "./RecoveryPhraseCheck.jsx";
+} from "../../lib/cloudPhraseStatus.js";
+import lazyWithPreload from "../../lib/lazyWithPreload.js";
+
+// The dialogs and the key-derivation module are only needed once someone
+// checks, sets up, or changes the phrase. The card itself just shows status.
+const loadPhrase = () => import("../../lib/cloudPhrase.js");
+const PhraseReplaceFlow = lazyWithPreload(() => import("./PhraseReplaceFlow.jsx"));
+const PhraseSetupModal = lazyWithPreload(() => import("./PhraseSetupModal.jsx"));
+const RecoveryPhraseCheck = lazyWithPreload(() => import("./RecoveryPhraseCheck.jsx"));
 
 /** How often the card asks for status while Luna re-seals backups to the new phrase. */
 const RESEAL_POLL_MS = 5000;
@@ -208,8 +210,10 @@ export default function RecoveryPhraseCard() {
   const [passwordRetry, setPasswordRetry] = useState(0);
 
   const replace = useMutation({
-    mutationFn: (/** @type {any} */ vars) =>
-      replacePhrase({ proof: vars.proof, exposed: vars.exposed, newPhrase: vars.newPhrase, lunaId, userId, signingPublic }),
+    mutationFn: async (/** @type {any} */ vars) => {
+      const { replacePhrase } = await loadPhrase();
+      return replacePhrase({ proof: vars.proof, exposed: vars.exposed, newPhrase: vars.newPhrase, lunaId, userId, signingPublic });
+    },
     onSuccess: (data, { kind, exposed, attempt }) => {
       const stale = attempt !== attemptRef.current;
       const failed = Number(data?.rescope_failed) || 0;
@@ -305,10 +309,18 @@ export default function RecoveryPhraseCard() {
 
   /** Answer to "Check my phrase" in the change flow: refused phrases stop here; a good one is kept in memory for the save. */
   async function proveOldPhrase(phrase) {
+    const { checkPhraseWords } = await loadPhrase();
     const entropy = await checkPhraseWords(phrase, lunaId);
     if (!entropy) return false;
     secrets.current.oldEntropy = entropy;
     return true;
+  }
+
+  /** Derive the phrase keys while the form is idle; imports the key code on first use. */
+  function warmPhraseKeys(phrase) {
+    loadPhrase()
+      .then(({ prewarmPhraseKeys }) => prewarmPhraseKeys(phrase, lunaId))
+      .catch(() => {});
   }
 
   /** The lost flow's password is only checked when the save goes through, so it is kept for that call. */
@@ -479,39 +491,46 @@ export default function RecoveryPhraseCard() {
       </ConfirmModal>
 
       {dialog?.kind === "setup" && (
-        <PhraseSetupModal open onClose={close} />
+        <Suspense fallback={null}><PhraseSetupModal open onClose={close} /></Suspense>
       )}
       {dialog?.kind === "check" && (
-        <RecoveryPhraseCheck
-          verify={(phrase) => checkPhraseWords(phrase, lunaId).then(Boolean)}
-          onPhraseComplete={(phrase) => prewarmPhraseKeys(phrase, lunaId)}
-          words={status.data?.phrase_words ?? 0}
-          onVerified={() => {
-            addToast(PHRASE_CHECKED_TOAST);
-            close();
-          }}
-          onLost={() => setDialog({ kind: "lost" })}
-          onClose={close}
-        />
+        <Suspense fallback={null}>
+          <RecoveryPhraseCheck
+            verify={async (phrase) => {
+              const { checkPhraseWords } = await loadPhrase();
+              return Boolean(await checkPhraseWords(phrase, lunaId));
+            }}
+            onPhraseComplete={warmPhraseKeys}
+            words={status.data?.phrase_words ?? 0}
+            onVerified={() => {
+              addToast(PHRASE_CHECKED_TOAST);
+              close();
+            }}
+            onLost={() => setDialog({ kind: "lost" })}
+            onClose={close}
+          />
+        </Suspense>
       )}
       {(dialog?.kind === "change" || dialog?.kind === "lost") && (
-        <PhraseReplaceFlow
-          key={dialog.kind}
-          kind={dialog.kind}
-          words={status.data?.phrase_words ?? 0}
-          onLost={switchToLost}
-          onClose={closeReplace}
-          onProve={(proof) => ("phrase" in proof ? proveOldPhrase(proof.phrase) : proveLost(proof))}
-          onPhraseTyped={(phrase) => prewarmPhraseKeys(phrase, lunaId)}
-          onSave={saveReplace}
-          busy={replace.isPending}
-          error={replaceError}
-          passwordRetry={passwordRetry}
-          saved={savedExposed}
-          onRetire={() => { setRetireError(""); retireOlder.mutate(); }}
-          retiring={retireOlder.isPending}
-          retireError={retireError}
-        />
+        <Suspense fallback={null}>
+          <PhraseReplaceFlow
+            key={dialog.kind}
+            kind={dialog.kind}
+            words={status.data?.phrase_words ?? 0}
+            onLost={switchToLost}
+            onClose={closeReplace}
+            onProve={(proof) => ("phrase" in proof ? proveOldPhrase(proof.phrase) : proveLost(proof))}
+            onPhraseTyped={warmPhraseKeys}
+            onSave={saveReplace}
+            busy={replace.isPending}
+            error={replaceError}
+            passwordRetry={passwordRetry}
+            saved={savedExposed}
+            onRetire={() => { setRetireError(""); retireOlder.mutate(); }}
+            retiring={retireOlder.isPending}
+            retireError={retireError}
+          />
+        </Suspense>
       )}
     </>
   );

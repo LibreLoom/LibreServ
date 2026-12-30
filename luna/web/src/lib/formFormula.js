@@ -270,20 +270,37 @@ function parseTokens(tokens) {
   return { ast, refs };
 }
 
+/** Parsed formulas are pure, so the same source string can share one AST. Bounded so a long session cannot grow without limit. */
+const PARSE_CACHE_LIMIT = 500;
+/** @type {Map<string, ReturnType<typeof parseFormula>>} */
+const parseCache = new Map();
+
 /**
  * Checks a formula without running it. Errors come back as plain sentences, never as exceptions.
  * @param {string} src
  * @returns {{ ok: true, ast: FormulaNode, refs: string[] } | { ok: false, error: string }}
  */
 export function parseFormula(src) {
+  if (typeof src === "string") {
+    const cached = parseCache.get(src);
+    if (cached) return cached;
+  }
+  /** @type {{ ok: true, ast: FormulaNode, refs: string[] } | { ok: false, error: string }} */
+  let result;
   try {
     if (typeof src !== "string") fail("Write a formula first.");
     const { ast, refs } = parseTokens(tokenize(src));
-    return { ok: true, ast, refs };
+    result = { ok: true, ast, refs };
   } catch (err) {
-    if (err instanceof FormulaError) return { ok: false, error: err.message };
-    return { ok: false, error: "Check the formula." };
+    result = err instanceof FormulaError
+      ? { ok: false, error: err.message }
+      : { ok: false, error: "Check the formula." };
   }
+  if (typeof src === "string") {
+    if (parseCache.size >= PARSE_CACHE_LIMIT) parseCache.clear();
+    parseCache.set(src, result);
+  }
+  return result;
 }
 
 /** Numeric context: unanswered, text that is not a number, and lists all count as 0. */
@@ -561,12 +578,33 @@ export function findCycle(variables) {
  * @returns {Record<string, number | string | boolean>}
  */
 export function evaluateVariables(variables, answers, today) {
+  if (!Array.isArray(variables) || variables.length === 0) return {};
   const ids = new Set(variables.map((v) => v.id));
-  const cyclic = new Set(findCycle(variables) ?? []);
+  // Parse each expression once: dependencies, cycle detection and evaluation all read this.
+  /** @type {Map<string, ReturnType<typeof parseFormula>>} */
+  const parsed = new Map();
   /** @type {Map<string, string[]>} */
-  const deps = new Map(variables.map((v) => [v.id, dependenciesOf(v.expression, ids)]));
-  /** @type {Map<string, string>} */
-  const expressions = new Map(variables.map((v) => [v.id, v.expression]));
+  const deps = new Map();
+  /** @type {Map<string, string[]>} */
+  const graph = new Map();
+  let hasDeps = false;
+  for (const v of variables) {
+    const result = parseFormula(v.expression ?? "");
+    parsed.set(v.id, result);
+    const refs = result.ok
+      ? result.refs.filter((id) => id.startsWith("v_") && ids.has(id))
+      : [];
+    deps.set(v.id, refs);
+    graph.set(v.id, refs);
+    if (refs.length > 0) hasDeps = true;
+  }
+  /** @type {Set<string>} */
+  const cyclic = new Set();
+  if (hasDeps) {
+    for (const id of ids) {
+      if ((graph.get(id)?.length ?? 0) > 0 && reaches(graph, id, id)) cyclic.add(id);
+    }
+  }
   /** @type {Record<string, number | string | boolean>} */
   const result = {};
   for (const id of cyclic) result[id] = 0;
@@ -577,8 +615,10 @@ export function evaluateVariables(variables, answers, today) {
     if (hasOwn(result, id) || visiting.has(id)) return;
     visiting.add(id);
     for (const dep of deps.get(id) ?? []) visit(dep);
-    const parsed = parseFormula(expressions.get(id) ?? "");
-    result[id] = parsed.ok ? evaluateFormula(parsed.ast, { answers, variables: result, today }) : 0;
+    const parsedFormula = parsed.get(id);
+    result[id] = parsedFormula?.ok
+      ? evaluateFormula(parsedFormula.ast, { answers, variables: result, today })
+      : 0;
     visiting.delete(id);
   };
   for (const v of variables) visit(v.id);
@@ -602,9 +642,11 @@ function formatDisplay(v) {
  * @returns {string}
  */
 export function interpolate(text, values, nameToId) {
+  const source = text == null ? "" : typeof text === "string" ? text : String(text);
+  if (!source.includes("{{")) return source;
   const valueById = values ?? {};
   const idByName = nameToId ?? {};
-  return String(text ?? "").replace(/\{\{([^{}]+)\}\}/g, (whole, rawName) => {
+  return source.replace(/\{\{([^{}]+)\}\}/g, (whole, rawName) => {
     const name = String(rawName).trim();
     const id = hasOwn(idByName, name) ? idByName[name] : undefined;
     if (typeof id !== "string") return whole;

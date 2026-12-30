@@ -32,6 +32,9 @@ async function start() {
       installMotionAudit();
     }
   }
+  // Start the current route's page code now: its download runs alongside the
+  // sign-in check instead of waiting for it (W1/W2, and /setup, /login, /s/).
+  App.preloadRoute?.();
   createRoot(document.getElementById("root")).render(
     <StrictMode>
       <App />

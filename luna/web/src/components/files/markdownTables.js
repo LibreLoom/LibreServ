@@ -266,18 +266,28 @@ export class TableController {
     if (this.disposed) return;
     this.from = from;
     this.to = to;
+    let changed = this.editable !== editable;
     this.editable = editable;
-    if (text !== this.source) this._setSource(text);
+    if (text !== this.source) {
+      this._setSource(text);
+      changed = true;
+    }
     const e = this.editing;
     if (e) {
       if (!editable || e.r > this.rows || e.c >= this.cols) {
         this.editing = null;
+        changed = true;
       } else {
         const stored = tableCellValue(this.model, e.r, e.c);
-        if (encodeTableCell(e.text).trim() !== stored) e.text = stored;
+        if (encodeTableCell(e.text).trim() !== stored) {
+          e.text = stored;
+          changed = true;
+        }
       }
     }
-    this._emit();
+    // A pure block move only changes `from`/`to`; the React view renders the
+    // same cells, so skip the re-render.
+    if (changed) this._emit();
   }
 
   _canWrite() {
@@ -356,7 +366,9 @@ export class TableController {
       const change = this._cellChange(e.r, e.c, e.text);
       if (change) this.view.dispatch({ changes: change, userEvent: "input.tableCell" });
     }
-    this._emit();
+    // The dispatch already rebuilt the snapshot through updateBlock when the
+    // cell text reached the document; only emit ourselves when it did not.
+    if (this._snapshot?.editing?.text !== e.text) this._emit();
   }
 
   /**

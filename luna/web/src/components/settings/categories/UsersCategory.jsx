@@ -1,4 +1,4 @@
-import { memo, useCallback, useState } from "react";
+import { Suspense, memo, useCallback, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pencil, Settings2, Shield, Trash2, User, UserPlus, Users, X } from "lucide-react";
@@ -18,12 +18,14 @@ import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { apiErrorMessage, deleteJson, getJson, postJson } from "../../../lib/api";
 import { useAuth } from "../../../context/AuthContext";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
-import EditUserModal from "./EditUserModal.jsx";
-import InviteUserModal from "./InviteUserModal.jsx";
 import PendingInvitesCard from "./PendingInvitesCard.jsx";
+import lazyWithPreload from "../../../lib/lazyWithPreload.js";
 import useStrandedErrorToast from "../../../hooks/useStrandedErrorToast";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+
+const EditUserModal = lazyWithPreload(() => import("./EditUserModal.jsx"));
+const InviteUserModal = lazyWithPreload(() => import("./InviteUserModal.jsx"));
 
 /** @type {"primary"|"secondary"} */
 const DEFAULT_CELL_SURFACE = "secondary";
@@ -273,7 +275,9 @@ export default function UsersCategory() {
   const { user } = useAuth();
   const { addToast } = useToast();
   const [creating, setCreating] = useState(false);
+  const [inviteMounted, setInviteMounted] = useState(false);
   const [editing, setEditing] = useState(null);
+  const [editMounted, setEditMounted] = useState(false);
   const [error, setError] = useState(null);
   const [userToDelete, setUserToDelete] = useState(null);
 
@@ -417,12 +421,20 @@ export default function UsersCategory() {
   const list = users.data || NO_USERS;
   const openCreateUser = useCallback(() => {
     setError(null);
+    setInviteMounted(true);
     setCreating(true);
   }, []);
   const openUser = useCallback((row) => {
     if (row.id === user?.id) navigate(SELF_SECURITY);
-    else setEditing(row);
+    else {
+      setEditMounted(true);
+      setEditing(row);
+    }
   }, [navigate, user?.id]);
+  const openEditor = useCallback((row) => {
+    setEditMounted(true);
+    setEditing(row);
+  }, []);
   const removeUser = useCallback((row) => {
     setUserToDelete({ id: row.id, name: row.display_name || row.username });
   }, []);
@@ -558,20 +570,24 @@ export default function UsersCategory() {
           ready={!users.isLoading && !users.isError}
           removePending={deleteMutation.isPending}
           onCreate={openCreateUser}
-          onEdit={setEditing}
+          onEdit={openEditor}
           onRemove={removeUser}
           onOpen={openUser}
         />
 
       </div>
 
-      <InviteUserModal
-        open={creating}
-        onClose={() => setCreating(false)}
-        onCreateUser={(body) => createMutation.mutate(body)}
-        userBusy={createMutation.isPending}
-        userError={creating ? error : null}
-      />
+      {inviteMounted ? (
+        <Suspense fallback={null}>
+          <InviteUserModal
+            open={creating}
+            onClose={() => setCreating(false)}
+            onCreateUser={(body) => createMutation.mutate(body)}
+            userBusy={createMutation.isPending}
+            userError={creating ? error : null}
+          />
+        </Suspense>
+      ) : null}
 
       <ConfirmModal
         open={!!userToDelete}
@@ -596,7 +612,11 @@ export default function UsersCategory() {
         }}
       />
 
-      <EditUserModal target={editing} onClose={() => setEditing(null)} />
+      {editMounted ? (
+        <Suspense fallback={null}>
+          <EditUserModal target={editing} onClose={() => setEditing(null)} />
+        </Suspense>
+      ) : null}
 
       <ModalCard
         open={!!giveTarget}

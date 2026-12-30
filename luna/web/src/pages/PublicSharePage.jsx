@@ -11,14 +11,13 @@ import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import { getJson } from "../lib/api";
 import { CAP, hasCap } from "../lib/access.js";
 import { FileSourceProvider, fileListKey, shareSource } from "../lib/fileSource.jsx";
-import { takeEarlyShareList, takeEarlyShareMeta } from "../lib/shareEarly.js";
+import { takeEarlyShareAlbum, takeEarlyShareList, takeEarlyShareMeta } from "../lib/shareEarly.js";
 import { parentPath, pathBasename } from "../lib/paths.js";
 import { perfSinceNavigation } from "../lib/perf.js";
 import DriveFileExplorer from "../components/files/DriveFileExplorer.jsx";
 import UploadFilesPanel from "../components/files/UploadFilesPanel.jsx";
 import useFileNavigation from "../hooks/useFileNavigation.js";
-import { useFileOps } from "../context/FileOpsContext.jsx";
-import FileOpsDock from "../components/files/fileOps/FileOpsDock.jsx";
+import { useFileOps, useFileOpsState } from "../context/FileOpsContext.jsx";
 import DocumentLoadingScreen from "../components/files/DocumentLoadingScreen.jsx";
 import PhotoThumb from "../components/photos/PhotoThumb.jsx";
 import PhotoLightbox, {
@@ -32,8 +31,24 @@ import lazyWithPreload from "../lib/lazyWithPreload.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const FormResponder = lazyWithPreload(() => import("../components/files/forms/FormResponder.jsx"));
+// The file task card brings in the animation library; keep it out of the share
+// link's first download (W15) and mount it only when a guest starts an action.
+const FileOpsDock = lazyWithPreload(() => import("../components/files/fileOps/FileOpsDock.jsx"));
+const hasVisibleOps = (/** @type {import("../lib/fileOps/store.js").FileOpsState} */ state) => state.ops.some((op) => op.shown);
 
 /** @typedef {import("../components/photos/PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
+
+function GuestFileOpsDock() {
+  const visible = useFileOpsState(hasVisibleOps);
+  const [wanted, setWanted] = useState(false);
+  if (visible && !wanted) setWanted(true);
+  if (!wanted) return null;
+  return (
+    <Suspense fallback={null}>
+      <FileOpsDock />
+    </Suspense>
+  );
+}
 
 function FormSharePaint() {
   useEffect(() => {
@@ -222,10 +237,28 @@ function PublicShareSession() {
           setFormDoc(data);
           return;
         }
+        // An album's first page may already have been fetched while this page
+        // loaded. Seed the infinite query before it mounts so the guest skips
+        // the second round trip.
+        if (early && data.kind === "album") {
+          const earlyAlbum = takeEarlyShareAlbum(token || "");
+          if (earlyAlbum) {
+            const page = await earlyAlbum.catch(() => null);
+            if (!alive) return;
+            if (page && Array.isArray(page.items)) {
+              queryClient.setQueryData(["public-link-items", token], {
+                pages: [page],
+                pageParams: [0],
+              });
+            }
+          }
+        }
         // Hand the early listing to the folder view before it mounts, so it
         // doesn't ask again. A listing that failed is asked for as usual.
         const startPath = new URLSearchParams(window.location.search).get("path") || "";
-        const earlyList = early && data.kind === "folder" ? takeEarlyShareList(token || "", startPath) : null;
+        const earlyList = early && (data.kind === "folder" || data.kind === "file")
+          ? takeEarlyShareList(token || "", startPath)
+          : null;
         if (earlyList) {
           const src = shareSource({ token: token || "", password: "", kind: data.kind, fileName: data.name || "", caps: data.caps || "" });
           queryClient.prefetchQuery({
@@ -382,7 +415,7 @@ function PublicShareSession() {
     return (
       <div className="min-h-screen surface-primary">
         <Page title={title} titleId="public-album-title">
-          <FileOpsDock />
+          <GuestFileOpsDock />
           {error && <PageNotice variant="error" className="mb-4">{error}</PageNotice>}
           {album.isLoading ? null : (
             <>
@@ -506,7 +539,7 @@ function PublicShareSession() {
         title={meta?.name || "Shared with you"}
         titleId="public-share-title"
       >
-        <FileOpsDock />
+        <GuestFileOpsDock />
         {(error || (needPassword && passwordPrompt)) && (
           <PageNotice variant="error" className="mb-4">{error || passwordPrompt}</PageNotice>
         )}

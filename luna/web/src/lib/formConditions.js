@@ -241,9 +241,6 @@ function isChecked(answer) {
 export function evaluateCondition(condition, answer, otherAnswer, now = new Date()) {
   if (!condition || typeof condition !== "object") return false;
   const expected = condition.valueQuestionId ? otherAnswer : condition.value;
-  const size = toNumber(expected);
-  const number = toNumber(answer);
-  const length = answerLength(answer);
 
   switch (condition.op) {
     case "equals":
@@ -266,20 +263,38 @@ export function evaluateCondition(condition, answer, otherAnswer, now = new Date
       return isEmptyAnswer(answer);
     case "is_not_empty":
       return !isEmptyAnswer(answer);
-    case "length_equals":
-      return !Number.isNaN(size) && length === size;
-    case "length_greater":
-      return !Number.isNaN(size) && length > size;
-    case "length_less":
-      return !Number.isNaN(size) && length < size;
-    case "greater_than":
+    case "length_equals": {
+      const size = toNumber(expected);
+      return !Number.isNaN(size) && answerLength(answer) === size;
+    }
+    case "length_greater": {
+      const size = toNumber(expected);
+      return !Number.isNaN(size) && answerLength(answer) > size;
+    }
+    case "length_less": {
+      const size = toNumber(expected);
+      return !Number.isNaN(size) && answerLength(answer) < size;
+    }
+    case "greater_than": {
+      const size = toNumber(expected);
+      const number = toNumber(answer);
       return !Number.isNaN(number) && !Number.isNaN(size) && number > size;
-    case "less_than":
+    }
+    case "less_than": {
+      const size = toNumber(expected);
+      const number = toNumber(answer);
       return !Number.isNaN(number) && !Number.isNaN(size) && number < size;
-    case "greater_equal":
+    }
+    case "greater_equal": {
+      const size = toNumber(expected);
+      const number = toNumber(answer);
       return !Number.isNaN(number) && !Number.isNaN(size) && number >= size;
-    case "less_equal":
+    }
+    case "less_equal": {
+      const size = toNumber(expected);
+      const number = toNumber(answer);
       return !Number.isNaN(number) && !Number.isNaN(size) && number <= size;
+    }
     case "is_checked":
       return isChecked(answer);
     case "is_not_checked":
@@ -293,6 +308,7 @@ export function evaluateCondition(condition, answer, otherAnswer, now = new Date
     case "on_or_after":
       return compareDates(answer, expected, (a, b) => a >= b);
     case "within_days": {
+      const size = toNumber(expected);
       const day = dayNumber(answer);
       const today = dayNumber(new Date(now));
       if (Number.isNaN(day) || Number.isNaN(today) || Number.isNaN(size)) return false;

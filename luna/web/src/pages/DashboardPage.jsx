@@ -18,7 +18,7 @@ import SoftwareUpdateCard from "../components/dashboard/SoftwareUpdateCard.jsx";
 import TipPill from "../components/common/TipPill.jsx";
 import { KIND_ALBUM } from "../lib/access.js";
 import { memberAccessRoots } from "../lib/shareTree.js";
-import { checkPhraseWords, prewarmPhraseKeys, PHRASE_CHECKED_TOAST, PHRASE_QUERY_KEY } from "../lib/cloudPhrase.js";
+import { PHRASE_CHECKED_TOAST, PHRASE_QUERY_KEY } from "../lib/cloudPhraseStatus.js";
 import { readRecentItems } from "../lib/recentItems.js";
 import { perfAppReady } from "../lib/perf.js";
 import { myAccessQuery, recentsQuery } from "../lib/dashboardData.js";
@@ -145,8 +145,11 @@ export default function DashboardPage() {
   );
 
   // Backup row that opened its protect sheet, and whether the recovery phrase check is open.
+  // Both sheets stay mounted after their first open so their close animations play.
   const [sheet, setSheet] = useState(null);
+  const [sheetMounted, setSheetMounted] = useState(false);
   const [checkingPhrase, setCheckingPhrase] = useState(false);
+  const [phraseCheckMounted, setPhraseCheckMounted] = useState(false);
 
   /**
    * Runs the button on a Needs you row that the page (not a link) handles.
@@ -155,10 +158,15 @@ export default function DashboardPage() {
   const handleAction = useCallback((item) => {
     switch (item.action?.intent) {
       case "open-backup":
+        setSheetMounted(true);
         setSheet(item.action.payload);
+        ProtectSheet.preload().catch(() => {});
         break;
       case "check-phrase":
+        setPhraseCheckMounted(true);
         setCheckingPhrase(true);
+        // The wordlist and crypto live in their own chunk; fetch them while the dialog opens.
+        import("../lib/cloudPhrase.js").catch(() => {});
         break;
       default:
         break;
@@ -204,7 +212,10 @@ export default function DashboardPage() {
 
   // Server-backed recents list: validates existence, follows renames, and omits dead links.
   const recents = useQuery(recentsQuery(user?.username));
-  const recentItems = recents.data ?? (recents.isError ? readRecentItems(user?.username) : []);
+  const recentItems = useMemo(
+    () => recents.data ?? (recents.isError ? readRecentItems(user?.username) : []),
+    [recents.data, recents.isError, user?.username],
+  );
   const myShares = useMemo(
     () => memberAccessRoots(Array.isArray(access.data) ? access.data : []),
     [access.data],
@@ -230,8 +241,9 @@ export default function DashboardPage() {
     if (dashboardSettled) perfAppReady();
   }, [dashboardSettled]);
   // The sections wait for their first reads and arrive together, instead of pushing each other
-  // down one by one. A slow read cannot hold the page back for long.
-  const { ready, waited } = useRevealWhenSettled(!initialLoading && dashboardSettled);
+  // down one by one. A slow read cannot hold the page back for long: per-drive detail reads are
+  // left to the cards' own loading states, and a stubborn read caps the wait.
+  const { ready, waited } = useRevealWhenSettled(!initialLoading && dashboardSettled, 800);
   const memberHasNothingShared =
     !isAdmin &&
     !drives.isLoading &&
@@ -266,11 +278,14 @@ export default function DashboardPage() {
   // pill is passed to the header; otherwise it gets none.
   const updateReady =
     isAdmin && !updates.isLoading && !updates.error && Boolean(updates.data?.update_available);
-  const pillShown =
-    isAdmin &&
-    !systemHealth.isLoading &&
-    !systemHealth.error &&
-    pillChecks(systemHealth.data).length > 0;
+  const pillShown = useMemo(
+    () =>
+      isAdmin &&
+      !systemHealth.isLoading &&
+      !systemHealth.error &&
+      pillChecks(systemHealth.data).length > 0,
+    [isAdmin, systemHealth.isLoading, systemHealth.error, systemHealth.data],
+  );
   const lateClass = waited ? "m-late" : "";
   const headerPills =
     ready && (updateReady || pillShown) ? (
@@ -402,17 +417,26 @@ export default function DashboardPage() {
       )}
 
       <Suspense fallback={<div className="pointer-events-none fixed inset-0 z-50 grid place-items-center"><Spinner /></div>}>
-        {sheet && (
+        {sheetMounted && (
           <ProtectSheet
-            driveId={sheet.source_drive}
-            path={sheet.source_path}
+            open={sheet != null}
+            driveId={sheet?.source_drive || ""}
+            path={sheet?.source_path || ""}
             onClose={() => setSheet(null)}
           />
         )}
-        {checkingPhrase && phrase?.luna_id && (
+        {phraseCheckMounted && phrase?.luna_id && (
           <RecoveryPhraseCheck
-            verify={(words) => checkPhraseWords(words, phrase.luna_id).then(Boolean)}
-            onPhraseComplete={(words) => prewarmPhraseKeys(words, phrase.luna_id)}
+            open={checkingPhrase}
+            verify={(words) =>
+              import("../lib/cloudPhrase.js")
+                .then(({ checkPhraseWords }) => checkPhraseWords(words, phrase.luna_id))
+                .then(Boolean)
+            }
+            onPhraseComplete={(words) =>
+              import("../lib/cloudPhrase.js").then(({ prewarmPhraseKeys }) =>
+                prewarmPhraseKeys(words, phrase.luna_id))
+            }
             words={phrase.phrase_words}
             onVerified={() => {
               addToast(PHRASE_CHECKED_TOAST);

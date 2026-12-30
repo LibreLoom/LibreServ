@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { Crop, Hand, RotateCcw, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -8,6 +8,11 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import MapAreaFields from "./MapAreaFields.jsx";
 import MapPlaceholder from "./MapPlaceholder.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+
+const MODE_OPTIONS = [
+  { value: "pan", label: "Pan map", icon: Hand, title: "Drag to move around the map" },
+  { value: "draw", label: "Draw area", icon: Crop, title: "Drag to select an area" },
+];
 
 /**
  * Chrome shared by the real GeozoneMap and its loading placeholder: mode
@@ -34,17 +39,26 @@ export default function GeozoneMapFrame({
   onModeChange,
   children,
 }) {
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const onModeChangeRef = useRef(onModeChange);
+  onModeChangeRef.current = onModeChange;
+  const handleModeChange = useCallback((v) => {
+    onModeChangeRef.current?.(/** @type {"pan"|"draw"} */ (v));
+  }, []);
+  const handleFieldsChange = useCallback((bbox) => {
+    onChangeRef.current?.(bbox);
+    onModeChangeRef.current("pan");
+  }, []);
+
   return (
     <div className={className} data-slot="geozone-map">
       {/* Mode toolbar */}
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <SegmentedControl
-          options={[
-            { value: "pan", label: "Pan map", icon: Hand, title: "Drag to move around the map" },
-            { value: "draw", label: "Draw area", icon: Crop, title: "Drag to select an area" },
-          ]}
+          options={MODE_OPTIONS}
           value={mode}
-          onChange={(v) => onModeChange(/** @type {"pan"|"draw"} */ (v))}
+          onChange={handleModeChange}
           surface="primary"
           aria-label="Map interaction mode"
         />
@@ -66,10 +80,7 @@ export default function GeozoneMapFrame({
         <MapAreaFields
           idPrefix="geozone-area"
           value={value}
-          onChange={(bbox) => {
-            onChange?.(bbox);
-            onModeChange("pan");
-          }}
+          onChange={handleFieldsChange}
         />
       </CollapsibleSection>
 

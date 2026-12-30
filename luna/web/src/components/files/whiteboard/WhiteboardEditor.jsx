@@ -1,4 +1,4 @@
-import { Component, useCallback, useEffect, useRef, useState } from "react";
+import { Component, memo, useCallback, useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import EditorLoadingScreen from "../EditorLoadingScreen.jsx";
 import EditorFilePicker from "../EditorFilePicker.jsx";
@@ -208,6 +208,52 @@ WhiteboardErrorBoundary.propTypes = {
   onRetry: PropTypes.func,
   children: PropTypes.node,
 };
+
+/**
+ * Keep Excalidraw's own render subtree out of the session's state updates
+ * (presence, connection status, callbacks) — its props only change when the
+ * document theme, name, or write mode actually changes.
+ * @param {{ Component: any, initialData: object, onChange: Function, onPointerUpdate: Function, onExcalidrawAPI: Function, theme: string, name: string, viewModeEnabled: boolean }} props
+ */
+function WhiteboardCanvas({
+  Component: ExcalidrawComponent,
+  initialData,
+  onChange,
+  onPointerUpdate,
+  onExcalidrawAPI,
+  theme,
+  name,
+  viewModeEnabled,
+}) {
+  return (
+    <div className="h-full min-h-0 w-full flex-1">
+      <ExcalidrawComponent
+        excalidrawAPI={onExcalidrawAPI}
+        initialData={initialData}
+        onChange={onChange}
+        onPointerUpdate={onPointerUpdate}
+        theme={theme}
+        name={name}
+        viewModeEnabled={viewModeEnabled}
+        autoFocus
+        UIOptions={UI_OPTIONS}
+      />
+    </div>
+  );
+}
+
+WhiteboardCanvas.propTypes = {
+  Component: PropTypes.any,
+  initialData: PropTypes.object,
+  onChange: PropTypes.func,
+  onPointerUpdate: PropTypes.func,
+  onExcalidrawAPI: PropTypes.func,
+  theme: PropTypes.string,
+  name: PropTypes.string,
+  viewModeEnabled: PropTypes.bool,
+};
+
+const MemoWhiteboardCanvas = memo(WhiteboardCanvas);
 
 /**
  * Fullscreen Excalidraw whiteboard — mounts inside FileViewer's
@@ -821,19 +867,16 @@ function EditorSession({
         />
       ) : null}
       {initialData && Excalidraw ? (
-        <div className="h-full min-h-0 w-full flex-1">
-          <Excalidraw
-            excalidrawAPI={handleExcalidrawAPI}
-            initialData={initialData}
-            onChange={onSceneChange}
-            onPointerUpdate={onPointerUpdate}
-            theme={theme}
-            name={name}
-            viewModeEnabled={!canWrite}
-            autoFocus
-            UIOptions={UI_OPTIONS}
-          />
-        </div>
+        <MemoWhiteboardCanvas
+          Component={Excalidraw}
+          initialData={initialData}
+          onChange={onSceneChange}
+          onPointerUpdate={onPointerUpdate}
+          onExcalidrawAPI={handleExcalidrawAPI}
+          theme={theme}
+          name={name}
+          viewModeEnabled={!canWrite}
+        />
       ) : null}
       <EditorFilePicker
         driveId={driveId}

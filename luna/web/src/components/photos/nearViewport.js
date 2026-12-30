@@ -25,8 +25,8 @@
  * cells on screen after a jump (W8); it loads next, as an ahead load.
  */
 export const NEAR_MARGIN_PX = 0;
-/** How far ahead cells load while nothing near is loading (a share of the screen height). */
-export const AHEAD_MARGIN = "300%";
+/** How far ahead cells are watched (a share of the screen): wide enough for FAST_AHEAD_SCREENS. */
+export const AHEAD_MARGIN = "800%";
 /** Ahead thumbnails in flight at once. */
 export const AHEAD_PARALLEL = 4;
 
@@ -119,6 +119,12 @@ function start(/** @type {Element} */ el, /** @type {Set<Element>} */ set) {
   leave(el);
   nearObserver?.unobserve(el);
   track(el, set);
+  // Whatever is on screen now goes first in the browser's fetch queue. A
+  // jumped-to screen then does not wait behind ahead thumbnails already asked
+  // for (W8 in luna/perf).
+  if (set === nearLoading && el instanceof HTMLImageElement && el.getAttribute("fetchpriority") !== "high") {
+    el.setAttribute("fetchpriority", "high");
+  }
   done();
 }
 
@@ -128,8 +134,10 @@ function pump() {
   // A thumbnail whose cell left the page never fires load; don't wait on it.
   for (const set of [nearLoading, aheadLoading]) for (const el of set) if (settled(el)) set.delete(el);
   const fast = fastLink();
-  const pool = fast ? waiting.keys() : ahead;
-  if ((fast ? waiting.size : ahead.size) === 0) return;
+  // `ahead` only holds cells in day groups near the screen, so a library with
+  // tens of thousands of mounted cells is not walked on every load or scroll.
+  // (The fast range sits inside the ahead observer's margin.)
+  if (ahead.size === 0) return;
   if (nearLoading.size > 0 && !fast) return;
   const free = fast ? Infinity : AHEAD_PARALLEL - aheadLoading.size;
   if (free <= 0) return;
@@ -148,13 +156,27 @@ function pump() {
     }
     return d;
   };
-  [...pool]
-    .filter((el) => el.isConnected)
-    .map((el) => /** @type {[Element, number]} */ ([el, distance(el)]))
-    .filter(([, d]) => d <= reach)
-    .sort((a, b) => a[1] - b[1])
-    .slice(0, free)
-    .forEach(([el]) => start(el, aheadLoading));
+  if (free === Infinity) {
+    for (const el of ahead) {
+      if (el.isConnected && distance(el) <= reach) start(el, aheadLoading);
+    }
+    return;
+  }
+  // Slow link: only the nearest few, found without building and sorting the
+  // whole pool.
+  /** @type {Array<[Element, number]>} */
+  const nearest = [];
+  for (const el of ahead) {
+    if (!el.isConnected) continue;
+    const d = distance(el);
+    if (d > reach) continue;
+    let at = nearest.length;
+    while (at > 0 && nearest[at - 1][1] > d) at -= 1;
+    if (at >= free) continue;
+    nearest.splice(at, 0, [el, d]);
+    if (nearest.length > free) nearest.length = free;
+  }
+  for (const [el] of nearest) start(el, aheadLoading);
 }
 
 function queuePump() {
@@ -243,11 +265,13 @@ export function whenNearViewport(el, onNear) {
   nearObserver?.observe(el);
   join(el);
   fresh.push(el);
-  if (fastLink()) queuePump();
   if (!checkQueued) {
     checkQueued = true;
     queueMicrotask(checkFresh);
   }
+  // After checkFresh, so a cell already on screen starts as near (high
+  // fetch priority) before the ahead pool takes it.
+  if (fastLink()) queuePump();
   return () => {
     if (!waiting.delete(el)) return;
     leave(el);

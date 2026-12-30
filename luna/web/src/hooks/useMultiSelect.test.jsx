@@ -58,4 +58,42 @@ describe("useMultiSelect", () => {
     expect(result.current.selectMode).toBe(false);
     expect(result.current.selectedCount).toBe(0);
   });
+
+  it("indexes only appended items and keeps callbacks stable", () => {
+    const page2 = [
+      { drive_id: "a", path: "4.jpg" },
+      { drive_id: "a", path: "5.jpg" },
+    ];
+    const { result, rerender } = renderHook(
+      ({ items, appended }) => useMultiSelect({ items, appended }),
+      { initialProps: { items: photos, appended: false } },
+    );
+    const { indexOfKey, toggle, getSelectedItems, selectAllInView } = result.current;
+
+    rerender({ items: [...photos, ...page2], appended: true });
+    expect(result.current.indexOfKey).toBe(indexOfKey);
+    expect(result.current.toggle).toBe(toggle);
+    expect(result.current.getSelectedItems).toBe(getSelectedItems);
+    expect(result.current.selectAllInView).toBe(selectAllInView);
+    expect(result.current.indexOfKey(photoSelectionKey(page2[1]))).toBe(4);
+
+    act(() => result.current.toggle(photos[0]));
+    act(() => result.current.toggle(page2[1], { range: true }));
+    expect(result.current.getSelectedItems()).toEqual([...photos, ...page2]);
+    act(() => result.current.exit());
+    act(() => result.current.selectAllInView());
+    expect(result.current.selectedCount).toBe(5);
+  });
+
+  it("rebuilds when the list changes without an append signal", () => {
+    const { result, rerender } = renderHook(
+      ({ items }) => useMultiSelect({ items }),
+      { initialProps: { items: photos } },
+    );
+    act(() => result.current.toggle(photos[2]));
+    const replacement = [{ drive_id: "a", path: "3.jpg" }, photos[0]];
+    rerender({ items: replacement });
+    expect(result.current.indexOfKey(photoSelectionKey(photos[0]))).toBe(1);
+    expect(result.current.getSelectedItems()).toEqual([photos[0]]);
+  });
 });

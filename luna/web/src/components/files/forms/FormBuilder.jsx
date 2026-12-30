@@ -296,6 +296,7 @@ function BuilderSession({
   /** The question that was just added — its label takes focus. */
   const [focusNewId, setFocusNewId] = useState("");
   const syncRef = useRef(/** @type {CollabDocSync | null} */ (null));
+  const snapshotRef = useRef(/** @type {ReturnType<typeof observeForm> | null} */ (null));
 
   const [sync] = useState(
     () =>
@@ -432,6 +433,7 @@ function BuilderSession({
     const hydration = new AbortController();
     let repaired = false;
     const snapshot = observeForm(sync.ydoc);
+    snapshotRef.current = snapshot;
     // Seeding can wait for the hub's welcome, so repair once the doc has content.
     const repairOnce = () => {
       if (repaired || !canWrite || !sync.hydrated) return;
@@ -513,12 +515,23 @@ function BuilderSession({
       sync.ydoc.off("update", pull);
       sync.awareness.off("change", onAware);
       snapshot.dispose();
+      snapshotRef.current = null;
       sync.disconnect();
     };
   }, [sync, driveId, path, source, canWrite]);
 
+  // Serializing the whole form is O(form size); compute it once per document
+  // change and share it with the dirty check and the autosave tick, which runs
+  // four times a second.
+  const serialized = useMemo(() => {
+    if (!doc) return "";
+    const snapshot = snapshotRef.current;
+    return snapshot ? snapshot.serialize() : sync.serialize();
+  }, [doc, sync]);
+  const serializedRef = useRef(serialized);
+  serializedRef.current = serialized;
   const isDirty =
-    canWrite && sync.hydrated && baseline != null && sync.serialize() !== baseline;
+    canWrite && sync.hydrated && baseline != null && serialized !== baseline;
   // Both ways: undoing back to what's saved clears the unsaved mark.
   useEffect(() => {
     onSaveStateChange(isDirty);
@@ -558,7 +571,7 @@ function BuilderSession({
         session != null &&
         session.hydrated &&
         baselineRef.current != null &&
-        session.serialize() !== baselineRef.current;
+        serializedRef.current !== baselineRef.current;
       if (!dirty) {
         dirtySinceRef.current = 0;
         return;
@@ -872,6 +885,20 @@ function BuilderSession({
     [questions],
   );
   const orderedIds = useMemo(() => Array.from(byId.keys()), [byId]);
+  // Each card's logic editor lists the input questions before it. Build every
+  // prefix once per document change instead of slicing and filtering the whole
+  // list for every card on every render.
+  const earlierInputs = useMemo(() => {
+    /** @type {any[][]} */
+    const out = new Array(questions.length);
+    let acc = EMPTY_LIST;
+    for (let i = 0; i < questions.length; i += 1) {
+      out[i] = acc;
+      const question = questions[i];
+      if (isInputType(question.type)) acc = acc.length === 0 ? [question] : [...acc, question];
+    }
+    return out;
+  }, [questions]);
 
 
   // Mount the cards progressively (a screen at a time) on first paint: a
@@ -1151,7 +1178,7 @@ function BuilderSession({
                               hasAnswers={answeredIds.has(id)}
                               sections={sectionList}
                               variables={variableList}
-                              earlier={questions.slice(0, index).filter((q) => isInputType(q.type))}
+                              earlier={earlierInputs[index] || EMPTY_LIST}
                               watchers={watchersById.get(id) || EMPTY_LIST}
                               imageHref={question.image
                                 ? source.formFileHref(driveId, path, question.image)
@@ -2142,7 +2169,7 @@ function sameQuestionCard(prev, next) {
     prev.answerSummary === next.answerSummary &&
     prev.imageHref === next.imageHref &&
     sameItems(prev.responses, next.responses) &&
-    sameItems(prev.earlier, next.earlier) &&
+    sameEarlier(prev.earlier, next.earlier) &&
     sameItems(prev.sections, next.sections) &&
     sameItems(prev.variables, next.variables) &&
     sameItems(prev.watchers, next.watchers)
@@ -2154,6 +2181,40 @@ function sameItems(a, b) {
   if (a === b) return true;
   if (!a || !b || a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/**
+ * The logic editor only reads an earlier question's id, type, label and
+ * options. Editing an earlier question's hint or another setting gives it a
+ * new object; that must not rebuild every card below it.
+ * @param {any} a @param {any} b
+ */
+function sameOptionList(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** @param {any[] | undefined} a @param {any[] | undefined} b */
+function sameEarlier(a, b) {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (x === y) continue;
+    if (!x || !y) return false;
+    if (
+      x.id !== y.id ||
+      x.type !== y.type ||
+      x.label !== y.label ||
+      !sameOptionList(x.config?.options, y.config?.options)
+    ) {
+      return false;
+    }
+  }
   return true;
 }
 

@@ -136,6 +136,21 @@ const markdownKeymap = keymap.of([
   { key: "Enter", run: insertNewlineContinueMarkup },
 ]);
 
+// CodeMirror extensions are immutable and safe to share across editor
+// instances; building them once keeps a mount from re-creating the Markdown
+// parser configuration and plugin definitions.
+const markdownLanguage = markdown({ extensions: [GFM], codeLanguages: languages });
+const drawSelectionExt = drawSelection();
+const highlightActiveLineExt = highlightActiveLine();
+const highlightSelectionMatchesExt = highlightSelectionMatches();
+const searchExt = search({ top: true });
+const baseKeymap = keymap.of([
+  ...yUndoManagerKeymap,
+  ...searchKeymap,
+  indentWithTab,
+  ...defaultKeymap,
+]);
+
 /**
  * @param {{
  *   ytext: import("yjs").Text,
@@ -212,13 +227,11 @@ export function useFileEditor({
           extensions: [
             editorBaseTheme,
             EditorView.lineWrapping,
-            drawSelection(),
-            highlightActiveLine(),
-            highlightSelectionMatches(),
-            search({ top: true }),
-            isMarkdown
-              ? markdown({ extensions: [GFM], codeLanguages: languages })
-              : [],
+            drawSelectionExt,
+            highlightActiveLineExt,
+            highlightSelectionMatchesExt,
+            searchExt,
+            isMarkdown ? markdownLanguage : [],
             modeCompartment.current.of(
               opts.livePreview
                 ? previewExtensions
@@ -231,12 +244,7 @@ export function useFileEditor({
             yCollab(ytext, awareness || undefined, { undoManager }),
             isMarkdown ? markdownKeymap : [],
             isMarkdown ? markdownLinkClicks : [],
-            keymap.of([
-              ...yUndoManagerKeymap,
-              ...searchKeymap,
-              indentWithTab,
-              ...defaultKeymap,
-            ]),
+            baseKeymap,
             EditorView.updateListener.of((update) => {
               if (!update.selectionSet && !update.docChanged) return;
               if (words != null && update.docChanged) {

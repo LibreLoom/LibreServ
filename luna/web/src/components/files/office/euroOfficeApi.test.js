@@ -11,6 +11,8 @@ import {
   restoreEuroOfficeEditing,
   x2tConvert,
   ensureOfficeBundle,
+  prefetchEuroOfficeDocsApi,
+  loadEuroOfficeDocsApi,
   saveEuroOfficeDocument,
   downloadEuroOfficeDocument,
   downloadEuroOfficeCsv,
@@ -1365,6 +1367,20 @@ describe("loadEuroOfficeDocsApi", () => {
         "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js",
       ),
     ).resolves.toBe(true);
+  });
+
+  it("reuses a prefetched DocsAPI body without fetching it again", async () => {
+    const src =
+      "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js";
+    vi.mocked(apiFetch).mockResolvedValueOnce(
+      jsRes(`window.DocsAPI = { version: "prefetched", DocEditor: function() {} };`),
+    );
+
+    prefetchEuroOfficeDocsApi(src);
+    const api = await loadEuroOfficeDocsApi(src, 1000);
+
+    expect(api.version).toBe("prefetched");
+    expect(vi.mocked(apiFetch)).toHaveBeenCalledTimes(1);
   });
 
   it("aborts a stalled bootstrap before execution, preserves timeout, and releases the lock", async () => {

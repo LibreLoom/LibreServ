@@ -11,6 +11,9 @@ const NOTICES_REFRESH_MS = 60_000;
 export const noticesQuery = {
   queryKey: ["notices"],
   queryFn: () => getJson("/api/v1/me/notices"),
+  // Matches the poll, so moving back to the Dashboard within a minute reuses
+  // the cached list instead of asking again.
+  staleTime: NOTICES_REFRESH_MS,
   refetchInterval: NOTICES_REFRESH_MS,
 };
 

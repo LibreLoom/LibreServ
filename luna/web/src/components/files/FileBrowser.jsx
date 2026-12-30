@@ -1,7 +1,7 @@
 import { startTransition, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { defaultRangeExtractor, useWindowVirtualizer } from "@tanstack/react-virtual";
+import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import {
   Archive,
   ArrowUp,
@@ -24,6 +24,7 @@ import {
   UploadCloud,
   X,
 } from "lucide-react";
+import { useToneColor } from "@libreloom/ui/lib/iconImage.js";
 import PropTypes from "prop-types";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
@@ -104,6 +105,7 @@ function folderListingError(error, driveGone = false) {
   return message || "Luna couldn't open this folder. Try again.";
 }
 import { filesFromFileList, takeDropped } from "../../lib/collectUploadFiles.js";
+import { isDiagramFile, isTextFile } from "../../lib/fileKinds.js";
 import {
   LUNA_DRIVE_MIME,
   LUNA_PATHS_MIME,
@@ -217,6 +219,7 @@ function readStoredHidden() {
   }
 }
 const NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const compareNames = NAME_COLLATOR.compare.bind(NAME_COLLATOR);
 
 function readStoredSort() {
   try {
@@ -234,32 +237,53 @@ function extensionOf(name) {
 
 /** @param {FileEntry[]} entries @param {string} sortKey */
 function sortEntries(entries, sortKey) {
-  const byName = (a, b) => NAME_COLLATOR.compare(displayNameOf(a), displayNameOf(b));
+  const n = entries.length;
+  if (n < 2) return [...entries];
+  // Sort integer positions over once-computed fields instead of calling
+  // displayNameOf / Number / extensionOf inside every comparison: a 10,000-row
+  // folder makes ~130,000 comparisons when it opens (W5).
+  const names = new Array(n);
+  const dirs = new Uint8Array(n);
+  const modifieds = sortKey === "date-desc" || sortKey === "date-asc" ? new Array(n) : null;
+  const sizes = sortKey === "size-desc" || sortKey === "size-asc" ? new Array(n) : null;
+  const extensions = sortKey === "kind" ? new Array(n) : null;
+  const order = new Array(n);
+  for (let i = 0; i < n; i += 1) {
+    const entry = entries[i];
+    const name = displayNameOf(entry);
+    names[i] = name;
+    dirs[i] = entry.kind === "dir" ? 1 : 0;
+    if (modifieds) modifieds[i] = Number(entry.modified) || 0;
+    if (sizes) sizes[i] = Number(entry.size) || 0;
+    if (extensions) extensions[i] = extensionOf(name);
+    order[i] = i;
+  }
+  const byName = (a, b) => compareNames(names[a], names[b]);
   let compare = byName;
   switch (sortKey) {
     case "name-desc":
-      compare = (a, b) => byName(b, a);
+      compare = (a, b) => compareNames(names[b], names[a]);
       break;
     case "date-desc":
-      compare = (a, b) => (Number(b.modified) || 0) - (Number(a.modified) || 0) || byName(a, b);
+      compare = (a, b) => modifieds[b] - modifieds[a] || byName(a, b);
       break;
     case "date-asc":
-      compare = (a, b) => (Number(a.modified) || 0) - (Number(b.modified) || 0) || byName(a, b);
+      compare = (a, b) => modifieds[a] - modifieds[b] || byName(a, b);
       break;
     case "size-desc":
-      compare = (a, b) => (Number(b.size) || 0) - (Number(a.size) || 0) || byName(a, b);
+      compare = (a, b) => sizes[b] - sizes[a] || byName(a, b);
       break;
     case "size-asc":
-      compare = (a, b) => (Number(a.size) || 0) - (Number(b.size) || 0) || byName(a, b);
+      compare = (a, b) => sizes[a] - sizes[b] || byName(a, b);
       break;
-    case "kind": {
-      const extensions = new Map();
-      for (const entry of entries) extensions.set(entry, extensionOf(displayNameOf(entry)));
-      compare = (a, b) => NAME_COLLATOR.compare(extensions.get(a), extensions.get(b)) || byName(a, b);
+    case "kind":
+      compare = (a, b) => compareNames(extensions[a], extensions[b]) || byName(a, b);
       break;
-    }
   }
-  return [...entries].sort((a, b) => (Number(b.kind === "dir") - Number(a.kind === "dir")) || compare(a, b));
+  order.sort((a, b) => (dirs[b] - dirs[a]) || compare(a, b));
+  const sorted = new Array(n);
+  for (let i = 0; i < n; i += 1) sorted[i] = entries[order[i]];
+  return sorted;
 }
 
 /**
@@ -357,43 +381,49 @@ function VirtualRowWindow({
     return size;
   }, []);
   const instanceRef = useRef(/** @type {any} */ (null));
+  // The virtualizer treats these option identities as memo keys; keeping them
+  // stable keeps scroll frames from recalculating the range they don't change.
+  const estimateSize = useCallback(() => (dense ? DENSE_ROW_HEIGHT_GUESS : ROW_HEIGHT_GUESS), [dense]);
+  const initialRect = useMemo(
+    () => ({ width: 1024, height: typeof window === "undefined" ? 800 : window.innerHeight }),
+    [],
+  );
+  const rangeExtractor = useCallback((range) => {
+    const instance = instanceRef.current;
+    const direction = instance?.isScrolling ? instance.scrollDirection : null;
+    const behind = Math.min(range.overscan, ROW_OVERSCAN_BEHIND);
+    // Ahead of a scroll in motion, mount several times the resting headroom: a fast
+    // flick (or a slow frame) must not outrun the mounted rows and show a hole.
+    // Until the direction is known (a flick's first frame) both sides get it.
+    const moving = Boolean(instance?.isScrolling);
+    const ahead = moving ? range.overscan * ROW_AHEAD_FACTOR : range.overscan;
+    const before = direction === "forward" ? behind : ahead;
+    const after = direction === "backward" ? behind : ahead;
+    const start = Math.max(0, range.startIndex - before);
+    const end = Math.min(range.count - 1, range.endIndex + after);
+    const base = [];
+    for (let i = start; i <= end; i += 1) base.push(i);
+    // The row being dragged stays mounted: a source node removed mid-drag
+    // never fires dragend.
+    const held = dragIndexRef.current;
+    if (held >= 0 && held < range.count && (held < start || held > end)) {
+      base.push(held);
+      base.sort((a, b) => a - b);
+    }
+    return base;
+  }, [dragIndexRef]);
   const virtualizer = useWindowVirtualizer({
     count,
-    estimateSize: () => (dense ? DENSE_ROW_HEIGHT_GUESS : ROW_HEIGHT_GUESS),
+    estimateSize,
     measureElement: measureRow,
     overscan: fullOverscan ? ROW_OVERSCAN : FIRST_FRAME_OVERSCAN,
     // Scrolling must not synchronously re-render the whole list on every event.
     useFlushSync: false,
     scrollMargin,
     getItemKey: rowKey,
-    initialRect: { width: 1024, height: typeof window === "undefined" ? 800 : window.innerHeight },
+    initialRect,
     // A scroll under way keeps few rows behind it (ROW_OVERSCAN_BEHIND).
-    rangeExtractor: (range) => {
-      const instance = instanceRef.current;
-      const direction = instance?.isScrolling ? instance.scrollDirection : null;
-      const behind = Math.min(range.overscan, ROW_OVERSCAN_BEHIND);
-      // Ahead of a scroll in motion, mount several times the resting headroom: a fast
-      // flick (or a slow frame) must not outrun the mounted rows and show a hole.
-      // Until the direction is known (a flick's first frame) both sides get it.
-      const moving = Boolean(instance?.isScrolling);
-      const ahead = moving ? range.overscan * ROW_AHEAD_FACTOR : range.overscan;
-      const before = direction === "forward" ? behind : ahead;
-      const after = direction === "backward" ? behind : ahead;
-      const base = defaultRangeExtractor({
-        ...range,
-        startIndex: Math.max(0, range.startIndex - before),
-        endIndex: Math.min(range.count - 1, range.endIndex + after),
-        overscan: 0,
-      });
-      // The row being dragged stays mounted: a source node removed mid-drag
-      // never fires dragend.
-      const held = dragIndexRef.current;
-      if (held >= 0 && held < range.count && !base.includes(held)) {
-        base.push(held);
-        base.sort((a, b) => a - b);
-      }
-      return base;
-    },
+    rangeExtractor,
   });
   useLayoutEffect(() => {
     virtualizerRef.current = virtualizer;
@@ -422,26 +452,31 @@ function VirtualRowWindow({
   });
   useEffect(() => slots.trackFocus(), [slots]);
   // The spacers wear the card's row stripes, so a stretch that is not mounted
-  // yet looks like rows still to draw instead of a hole in the page.
+  // yet looks like rows still to draw instead of a hole in the page. Two
+  // styles (even / odd first row) are built once per listing, not per scroll
+  // frame.
   const rowH = dense ? DENSE_ROW_HEIGHT_GUESS : ROW_HEIGHT_GUESS;
-  const stripes = (firstIndex) => {
-    const [first, second] = firstIndex % 2 === 0 ? [cardFill, stripeFill] : [stripeFill, cardFill];
+  const stripeStyles = useMemo(() => {
     // Faint name and detail bars on every row, so a stretch that is not
     // mounted yet reads as rows loading in, not as a blank hole.
     const ink = `color-mix(in oklab, ${inkFill} 12%, transparent)`;
     const bar = (/** @type {number} */ h) =>
       `linear-gradient(to bottom, transparent ${(rowH - h) / 2}px, ${ink} ${(rowH - h) / 2}px ${(rowH + h) / 2}px, transparent ${(rowH + h) / 2}px)`;
-    return {
-      backgroundImage: [
-        bar(10),
-        bar(10),
-        `repeating-linear-gradient(to bottom, ${first} 0 ${rowH}px, ${second} ${rowH}px ${rowH * 2}px)`,
-      ].join(", "),
-      backgroundSize: `min(32%, 260px) ${rowH}px, 72px ${rowH}px, auto`,
-      backgroundPosition: "52px 0, calc(100% - 20px) 0, 0 0",
-      backgroundRepeat: "repeat-y, repeat-y, no-repeat",
+    const make = (/** @type {number} */ firstIndex) => {
+      const [first, second] = firstIndex % 2 === 0 ? [cardFill, stripeFill] : [stripeFill, cardFill];
+      return {
+        backgroundImage: [
+          bar(10),
+          bar(10),
+          `repeating-linear-gradient(to bottom, ${first} 0 ${rowH}px, ${second} ${rowH}px ${rowH * 2}px)`,
+        ].join(", "),
+        backgroundSize: `min(32%, 260px) ${rowH}px, 72px ${rowH}px, auto`,
+        backgroundPosition: "52px 0, calc(100% - 20px) 0, 0 0",
+        backgroundRepeat: "repeat-y, repeat-y, no-repeat",
+      };
     };
-  };
+    return [make(0), make(1)];
+  }, [cardFill, stripeFill, inkFill, rowH]);
   const topPad = items.length ? Math.max(0, items[0].start - scrollMargin) : 0;
   const bottomPad = items.length
     ? Math.max(0, virtualizer.getTotalSize() - (items[items.length - 1].end - scrollMargin))
@@ -458,18 +493,21 @@ function VirtualRowWindow({
       <li
         key={`virtual-gap-${previous.index}-${item.index}`}
         aria-hidden="true"
-        style={{ height: Math.max(0, item.start - previous.end), ...stripes(previous.index + 1) }}
+        style={{ height: Math.max(0, item.start - previous.end), ...stripeStyles[(previous.index + 1) & 1] }}
       />,
       row,
     ];
   }) : rows;
   return (
     <>
-      <li ref={topSpacerRef} aria-hidden="true" style={{ height: topPad, ...stripes(0) }} />
+      <li ref={topSpacerRef} aria-hidden="true" style={{ height: topPad, ...stripeStyles[0] }} />
       {rowsWithGaps}
       <li
         aria-hidden="true"
-        style={{ height: bottomPad, ...stripes(items.length ? items[items.length - 1].index + 1 : 0) }}
+        style={{
+          height: bottomPad,
+          ...stripeStyles[items.length ? (items[items.length - 1].index + 1) & 1 : 0],
+        }}
       />
     </>
   );
@@ -507,6 +545,10 @@ function createRowSlots() {
   let madeBy = null;
   /** @type {unknown} */
   let madeWith = null;
+  /** @type {string[]} reused across scroll steps (React reads children before returning) */
+  let keysBuf = [];
+  /** @type {import("react").ReactNode[]} */
+  let outBuf = [];
   const slots = {
     /** @type {string | null} the file path of the row that last took focus */
     focusedPath: /** @type {string | null} */ (null),
@@ -527,7 +569,7 @@ function createRowSlots() {
           takenAt[slot] = round;
         }
       }
-      const keys = new Array(items.length);
+      const keys = keysBuf.length === items.length ? keysBuf : (keysBuf = new Array(items.length));
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
         const want = item.index & 1;
@@ -569,7 +611,7 @@ function createRowSlots() {
         madeBy = renderRow;
         madeWith = measureRef;
       }
-      const out = new Array(items.length);
+      const out = outBuf.length === items.length ? outBuf : (outBuf = new Array(items.length));
       for (let i = 0; i < items.length; i++) {
         const index = items[i].index;
         const held = made.get(keys[i]);
@@ -738,6 +780,8 @@ export default function FileBrowser({
   const source = useFileSource();
   const queryClient = useQueryClient();
   const isSmUp = useIsSmUp();
+  // Rows share one theme-color subscription instead of one per row (W4).
+  const iconColor = useToneColor(surface === "primary" ? "secondary" : "primary");
 
   const isControlled = controlledPath !== undefined;
   const path = isControlled ? controlledPath : innerPath;
@@ -817,12 +861,30 @@ export default function FileBrowser({
   const savingRowsRef = useRef(/** @type {{ driveId: string, path: string, source: typeof source, names: Set<string> } | null} */ (null));
   useEffect(() => {
     if (!listingShown) return;
-    const entries = listing.data || [];
+    const data = listing.data;
     const previous = savingRowsRef.current;
     const wasSaving = previous?.driveId === driveId && previous.path === path && previous.source === source
       ? previous.names : null;
+    // Most folders have nothing saving: skip walking 10,000 entries just to
+    // find that out (W5). Only a name that was saving a moment ago can turn
+    // into a failed-save notice.
+    if (!anySaving(data)) {
+      if (wasSaving && wasSaving.size && addToast) {
+        for (const e of data || []) {
+          if (e?.save_failed && wasSaving.has(e.name)) {
+            addToast({
+              type: "error",
+              message: `"${e.name}" didn't save.`,
+              description: "Luna couldn't write it to the drive. Upload it again.",
+            });
+          }
+        }
+      }
+      savingRowsRef.current = { driveId, path, source, names: new Set() };
+      return;
+    }
     const names = new Set();
-    for (const e of entries) {
+    for (const e of data || []) {
       if (e?.saving) names.add(e.name);
       if (e?.save_failed && wasSaving?.has(e.name) && addToast) {
         addToast({
@@ -844,15 +906,25 @@ export default function FileBrowser({
   // parse would freeze the scroll. Skipped on Data Saver.
   useEffect(() => {
     if (!listingShown || /** @type {any} */ (navigator).connection?.saveData) return undefined;
-    const hasForm = (listing.data || []).some(
-      (entry) => entry.kind === "file" && /\.lunaform$/i.test(entry.name),
-    );
+    let hasForm = false;
+    let hasTextEditorFile = false;
+    for (const entry of listing.data || []) {
+      if (entry.kind !== "file") continue;
+      if (!hasForm && /\.lunaform$/i.test(entry.name)) hasForm = true;
+      if (!hasTextEditorFile && (isTextFile(entry.name) || isDiagramFile(entry.name))) {
+        hasTextEditorFile = true;
+      }
+    }
     // A form chunk is smaller than the text editor's and its folder is a
     // strong signal; start it with the listing rather than after the idle
     // window, because people open the form the folder is showing straight
     // away. Opening one used to pay the whole chunk parse inside the click
     // (119ms over the viewer's entrance).
     if (hasForm) warmFormBuilder();
+    // The text editor is ~438 KiB of lazy chunks; only warm it when the
+    // listing actually holds a file it can open (hover/focus still warms on
+    // demand). Folders of photos, videos, or archives no longer pay for it.
+    if (!hasTextEditorFile) return undefined;
     return whenIdleAndStill(() => {
       warmTextEditor();
     });
@@ -870,9 +942,11 @@ export default function FileBrowser({
       && rawEntries[0].kind !== "dir"
       && displayNameOf(rawEntries[0]) === pathBasename(path),
   );
+  /** @param {{ signal: AbortSignal }} context */
+  const fetchRootStat = ({ signal }) => /** @type {Promise<FileStat>} */ (source.stat(driveId, path, signal));
   const rootStat = useQuery({
     queryKey: ["file-stat", fileSourceScope(source, driveId), path],
-    queryFn: () => /** @type {Promise<FileStat>} */ (source.stat(driveId, path)),
+    queryFn: fetchRootStat,
     enabled: maybeFileRoot,
   });
   const fileRoot = maybeFileRoot && rootStat.data?.kind === "file";
@@ -920,14 +994,28 @@ export default function FileBrowser({
     [listing.data, showHidden, fileRoot, isPicker, pickFilter],
   );
 
+  // A row's full path, computed only for the rows actually rendered or
+  // touched: building every path up front cost 10,000 string joins on open (W5).
+  const entryPath = (/** @type {FileEntry} */ entry) =>
+    (fileRoot ? path : joinPath(path, entry.name));
+
   // First entry wins for a repeated path, like the linear find this replaces.
-  const entryByPath = useMemo(() => {
-    const map = new Map();
-    for (const entry of entries) {
-      const fullPath = fileRoot ? path : joinPath(path, entry.name);
-      if (!map.has(fullPath)) map.set(fullPath, entry);
-    }
-    return map;
+  // Built lazily: an unfiltered folder with nothing selected never needs it.
+  const entryIndex = useMemo(() => {
+    /** @type {Map<string, FileEntry> | null} */
+    let map = null;
+    return {
+      get() {
+        if (!map) {
+          map = new Map();
+          for (const entry of entries) {
+            const fullPath = fileRoot ? path : joinPath(path, entry.name);
+            if (!map.has(fullPath)) map.set(fullPath, entry);
+          }
+        }
+        return map;
+      },
+    };
   }, [entries, path, fileRoot]);
 
   const [sortKey, setSortKey] = useState(readStoredSort);
@@ -973,14 +1061,28 @@ export default function FileBrowser({
     });
   }, [sortedEntries, nameKeys, deferredKind, deferredFilterText]);
 
-  const visiblePaths = useMemo(
-    () => visibleEntries.map((e) => (fileRoot ? path : joinPath(path, e.name))),
-    [visibleEntries, path, fileRoot],
-  );
-  const visibleIndex = useMemo(
-    () => new Map(visiblePaths.map((p, i) => [p, i])),
-    [visiblePaths],
-  );
+  // Same lazy build for path -> row index (keyboard, drag, deep links).
+  const visibleIndex = useMemo(() => {
+    /** @type {Map<string, number> | null} */
+    let map = null;
+    const build = () => {
+      if (!map) {
+        map = new Map();
+        for (let i = 0; i < visibleEntries.length; i += 1) {
+          const entry = visibleEntries[i];
+          map.set(fileRoot ? path : joinPath(path, entry.name), i);
+        }
+      }
+      return map;
+    };
+    return {
+      has: (/** @type {string} */ p) => build().has(p),
+      get: (/** @type {string} */ p) => build().get(p),
+      get size() {
+        return visibleEntries.length;
+      },
+    };
+  }, [visibleEntries, path, fileRoot]);
   // Long folders mount only the rows near the viewport (the page scrolls on
   // the window). Short folders and pickers render every row.
   const virtualOn = !isPicker && visibleEntries.length > VIRTUALIZE_AFTER;
@@ -1066,10 +1168,12 @@ export default function FileBrowser({
     if (controlledSelected !== undefined || !listingShown || listBusy) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- props/open seed draft UI state
     setInnerSelected((prev) => {
-      const next = prev.filter((p) => parentPath(p) !== path || entryByPath.has(p));
+      if (prev.length === 0) return prev;
+      const byPath = entryIndex.get();
+      const next = prev.filter((p) => parentPath(p) !== path || byPath.has(p));
       return next.length === prev.length ? prev : next;
     });
-  }, [entryByPath, path, controlledSelected, listBusy, listingShown]);
+  }, [entryIndex, path, controlledSelected, listBusy, listingShown]);
 
   // Link navigation (and search deep-links) change `path` without calling setPath,
   // so clear the previous folder's selection unless a fresh `select=` is pending.
@@ -1105,7 +1209,7 @@ export default function FileBrowser({
     }
     if (listBusy) return;
     if (appliedSelectRef.current === selectPath) return;
-    if (!entryByPath.has(selectPath)) {
+    if (!entryIndex.get().has(selectPath)) {
       appliedSelectRef.current = selectPath;
       onSelectPathApplied?.();
       return;
@@ -1119,7 +1223,7 @@ export default function FileBrowser({
     onSelectPathApplied?.();
     // setSelectedPaths is stable enough for this deep-link seed; listing/selectPath drive re-runs.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional seed-once-per-selectPath
-  }, [selectPath, entryByPath, listBusy, onSelectPathApplied, visibleIndex]);
+  }, [selectPath, entryIndex, listBusy, onSelectPathApplied, visibleIndex]);
 
   const up = parentPath(path);
   const segments = path.split("/").filter(Boolean);
@@ -1165,21 +1269,21 @@ export default function FileBrowser({
   }
 
   function moveSelection(delta, extend) {
-    if (visiblePaths.length === 0) return false;
+    if (visibleEntries.length === 0) return false;
     const current = cursorRef.current && selectedSet.has(cursorRef.current)
       ? cursorRef.current
       : selectedPaths[selectedPaths.length - 1];
     const from = current ? (visibleIndex.get(current) ?? -1) : -1;
     const index = from === -1
-      ? (delta > 0 ? 0 : visiblePaths.length - 1)
-      : Math.min(Math.max(from + delta, 0), visiblePaths.length - 1);
-    const next = visiblePaths[index];
+      ? (delta > 0 ? 0 : visibleEntries.length - 1)
+      : Math.min(Math.max(from + delta, 0), visibleEntries.length - 1);
+    const next = entryPath(visibleEntries[index]);
     cursorRef.current = next;
     haptic("selection");
     const anchor = lastClicked && visibleIndex.has(lastClicked) ? lastClicked : next;
     if (extend && multiSelect) {
       const [lo, hi] = [visibleIndex.get(anchor), index].sort((a, b) => a - b);
-      setSelectedPaths(visiblePaths.slice(lo, hi + 1));
+      setSelectedPaths(visibleEntries.slice(lo, hi + 1).map(entryPath));
       if (anchor === next) setLastClicked(next);
     } else {
       setSelectedPaths([next]);
@@ -1209,7 +1313,7 @@ export default function FileBrowser({
     label: "Select several in a row", group: "Files", enabled: keysOn && multiSelect, repeat: true,
   });
   useShortcut("Mod+A", () => {
-    if (visiblePaths.length === 0) return false;
+    if (visibleEntries.length === 0) return false;
     selectAllVisible();
     return true;
   }, { label: "Select everything in this folder", group: "Files", enabled: keysOn && multiSelect });
@@ -1458,7 +1562,7 @@ export default function FileBrowser({
       const b = visibleIndex.get(fullPath) ?? -1;
       if (a >= 0 && b >= 0) {
         const [lo, hi] = a < b ? [a, b] : [b, a];
-        const slice = visiblePaths.slice(lo, hi + 1);
+        const slice = visibleEntries.slice(lo, hi + 1).map(entryPath);
         const merged = new Set(additive ? selectedPaths : []);
         slice.forEach((p) => merged.add(p));
         setSelectedPaths([...merged]);
@@ -1480,7 +1584,7 @@ export default function FileBrowser({
 
   function selectAllVisible() {
     haptic("selection");
-    setSelectedPaths(visiblePaths);
+    setSelectedPaths(visibleEntries.map(entryPath));
   }
 
   function clearSelection() {
@@ -1655,7 +1759,7 @@ export default function FileBrowser({
    */
   const renderRow = (rowIndex, measureRef = undefined, slotKey = undefined) => {
     const entry = visibleEntries[rowIndex];
-    const rowPath = visiblePaths[rowIndex];
+    const rowPath = entryPath(entry);
     return (
       <FileRow
         key={slotKey ?? entry.name}
@@ -1693,6 +1797,7 @@ export default function FileBrowser({
         renderRowSheetActions={renderRowSheetActions}
         folderHref={folderHref}
         fileHref={fileHref}
+        iconColor={iconColor}
         api={rowApi}
         measureRef={measureRef}
         dataIndex={measureRef ? rowIndex : undefined}
@@ -1702,15 +1807,20 @@ export default function FileBrowser({
   };
 
   const padY = dense ? "py-2 min-h-11" : "py-2.5 min-h-12";
-  const allSelected = visiblePaths.length > 0 && selectedSet.size >= visibleIndex.size
-    && visiblePaths.every((p) => selectedSet.has(p));
+  // Rebuilding every path on each dragover/filter render cost O(rows) joins
+  // in a big folder when most rows were selected (W5/W6).
+  const allSelected = useMemo(
+    () => visibleEntries.length > 0 && selectedSet.size >= visibleEntries.length
+      && visibleEntries.every((entry) => selectedSet.has(fileRoot ? path : joinPath(path, entry.name))),
+    [visibleEntries, selectedSet, path, fileRoot],
+  );
   const selectedCount = selectedPaths.length;
   const showSelectionToolbar = !isPicker && multiSelect && selectedCount > 0;
   // Trash on a phone: the selection bar is the count, Clear and one three-dot
   // button, not a row of labeled buttons that runs off the screen.
   const collapseSelection = trashView && !isSmUp;
   const selectedRows = showSelectionToolbar && collapseSelection
-    ? selectedPaths.map((p) => entryByPath.get(p)).filter(Boolean).map((e) => rowContext(e))
+    ? selectedPaths.map((p) => entryIndex.get().get(p)).filter(Boolean).map((e) => rowContext(e))
     : [];
   // The single-item Sharing button: only when exactly one item is selected and
   // the person can at least read it (same rule as the row action — Read shows
@@ -1719,7 +1829,7 @@ export default function FileBrowser({
     if (selectedCount !== 1 || !onShare) return null;
     const fullPath = selectedPaths[0];
     const name = fullPath.split("/").pop() || fullPath;
-    const entry = entryByPath.get(fullPath) || { name, kind: "file" };
+    const entry = entryIndex.get().get(fullPath) || { name, kind: "file" };
     if (!canSeeLinks(entry.caps || "")) return null;
     return { entry, fullPath };
   })();
@@ -1844,7 +1954,7 @@ export default function FileBrowser({
   ) : null;
   const crumbActions = pickerCrumbActions || (crumbActionList.length ? (
     isSmUp ? (
-      <IconActions actions={/** @type {any[]} */ (crumbActionList)} surface={surface} iconSize={ICON_SIZE.sm} />
+      <IconActions actions={/** @type {any[]} */ (crumbActionList)} surface={surface} iconSize={ICON_SIZE.sm} color={iconColor} />
     ) : (
       <RowActionMenu
         label={segments.length > floorSegs.length ? segments[segments.length - 1] : "this folder"}
@@ -2467,7 +2577,7 @@ export default function FileBrowser({
                 {renderSelectionActions?.(
                   selectedPaths,
                   selectedPaths
-                    .map((p) => entryByPath.get(p))
+                    .map((p) => entryIndex.get().get(p))
                     .filter(Boolean)
                     .map((e) => rowContext(e)),
                 )}

@@ -8,6 +8,7 @@ import { FileOpsProvider } from "../context/FileOpsContext.jsx";
 import PhotosPage, {
   downloadErrorMessage,
   downloadFailureDescription,
+  extendPhotoList,
   patchCachedFavorite,
   PhotosDownloadError,
   photosUrl,
@@ -237,6 +238,49 @@ describe("patchCachedFavorite", () => {
     const data = { pages: [{ items: [{ drive_id: "a", path: "one.jpg", favorited: false }] }] };
     expect(patchCachedFavorite(data, { drive_id: "a", path: "other.jpg" }, true)).toBe(data);
     expect(patchCachedFavorite(data, { drive_id: "a", path: "one.jpg" }, false)).toBe(data);
+  });
+});
+
+describe("extendPhotoList", () => {
+  it("extends only the new pages when earlier pages keep their identity", () => {
+    const first = { drive_id: "a", path: "one.jpg", favorited: true };
+    const second = { drive_id: "a", path: "two.jpg", favorited: false };
+    const page1 = { items: [first], next_offset: 1, has_more: true };
+    const page2 = { items: [second], next_offset: 2, has_more: false };
+    const initial = extendPhotoList([page1], {
+      pages: [],
+      photos: [],
+      favoritedByKey: new Map(),
+    });
+    expect(initial.appended).toBe(true);
+    expect(initial.photos).toEqual([first]);
+
+    const next = extendPhotoList([page1, page2], initial);
+    expect(next.appended).toBe(true);
+    expect(next.photos).toEqual([first, second]);
+    expect(next.photos[0]).toBe(first);
+    expect(next.favoritedByKey.get("a\0one.jpg")).toBe(true);
+    expect(next.favoritedByKey.get("a\0two.jpg")).toBe(false);
+
+    const same = extendPhotoList([page1, page2], next);
+    expect(same.appended).toBe(false);
+    expect(same.photos).toBe(next.photos);
+  });
+
+  it("rebuilds when an earlier page was replaced", () => {
+    const one = { drive_id: "a", path: "one.jpg", favorited: false };
+    const page1 = { items: [one], next_offset: 1, has_more: true };
+    const page2 = { items: [{ drive_id: "a", path: "two.jpg" }] };
+    const prior = extendPhotoList([page1, page2], {
+      pages: [],
+      photos: [],
+      favoritedByKey: new Map(),
+    });
+    const patchedPage1 = { ...page1, items: [{ ...one, favorited: true }] };
+    const next = extendPhotoList([patchedPage1, page2], prior);
+    expect(next.appended).toBe(false);
+    expect(next.photos[0].favorited).toBe(true);
+    expect(next.favoritedByKey.get("a\0one.jpg")).toBe(true);
   });
 });
 

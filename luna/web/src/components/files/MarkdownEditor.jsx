@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { QueryClientContext } from "@tanstack/react-query";
 import {
@@ -108,7 +108,7 @@ function insertMarkdownBlock(view, block) {
  *   onStats?: (stats: { line: number, col: number, words: number }) => void,
  * }} props
  */
-export default function MarkdownEditor({
+function MarkdownEditor({
   sync,
   driveId,
   path,
@@ -127,11 +127,25 @@ export default function MarkdownEditor({
     setPrevMode(mode);
     if (mode === "read") setReadText(sync.serialize());
   }
+  const readFrameRef = useRef(/** @type {number | null} */ (null));
   useEffect(() => {
     if (mode !== "read") return undefined;
-    const onUpdate = () => setReadText(sync.serialize());
+    // Coalesce bursts of remote edits into one preview render per frame.
+    const onUpdate = () => {
+      if (readFrameRef.current != null) return;
+      readFrameRef.current = requestAnimationFrame(() => {
+        readFrameRef.current = null;
+        setReadText(sync.serialize());
+      });
+    };
     sync.ydoc.on("update", onUpdate);
-    return () => sync.ydoc.off("update", onUpdate);
+    return () => {
+      sync.ydoc.off("update", onUpdate);
+      if (readFrameRef.current != null) {
+        cancelAnimationFrame(readFrameRef.current);
+        readFrameRef.current = null;
+      }
+    };
   }, [sync, mode]);
 
   // Stable identity — the hook's mode-flip effect depends on it.
@@ -319,3 +333,5 @@ MarkdownEditor.propTypes = {
   fill: PropTypes.bool,
   onStats: PropTypes.func,
 };
+
+export default memo(MarkdownEditor);

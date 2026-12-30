@@ -46,7 +46,10 @@ export default function FilePage() {
     queryFn: getDrives,
     refetchInterval: DRIVE_POLL_MS,
   });
-  const drive = (drives.data || []).find((d) => d.id === id);
+  const drive = useMemo(
+    () => (drives.data || []).find((d) => d.id === id),
+    [drives.data, id],
+  );
   const access = useQuery({
     queryKey: ["my-access"],
     queryFn: () => getJson("/api/v1/me/access"),
@@ -67,8 +70,12 @@ export default function FilePage() {
   const browsable = drive != null && isPresentDrive(drive) && !unopenable;
 
   // Only an Admin sees a drive's health; a failing or worn drive still browses.
-  const health = useDriveHealth(drive ?? { id: id ?? "" }, isAdmin && drive != null);
-  const healthCopy = health.data ? describeDriveHealth(health.data) : null;
+  const emptyDrive = useMemo(() => ({ id: id ?? "" }), [id]);
+  const health = useDriveHealth(drive ?? emptyDrive, isAdmin && drive != null);
+  const healthCopy = useMemo(
+    () => (health.data ? describeDriveHealth(health.data) : null),
+    [health.data],
+  );
   const healthNotice = healthCopy?.needsYou ?? null;
 
   // A bookmark or recent from before a move or rename follows the item.
@@ -82,7 +89,10 @@ export default function FilePage() {
 
   // Same conditions the explorer used for the in-list strip: only when the
   // file browser itself can render and more than one drive is ready.
-  const presentDriveCount = (drives.data || []).filter(isPresentDrive).length;
+  const presentDriveCount = useMemo(
+    () => (drives.data || []).filter(isPresentDrive).length,
+    [drives.data],
+  );
 
   // Members don't get a raw drive picker — their destinations are the
   // shared roots they can put files in. Equity with the admin selector, not
@@ -90,10 +100,13 @@ export default function FilePage() {
   const userId = user?.id;
   const memberDests = useMemo(() => {
     if (isAdmin || !userId) return null;
-    const present = new Set(
-      (drives.data || []).filter(isPresentDrive).map((d) => d.id),
-    );
-    const labelOf = (id) => (drives.data || []).find((d) => d.id === id)?.label;
+    const present = new Set();
+    const labels = new Map();
+    for (const d of drives.data || []) {
+      if (isPresentDrive(d)) present.add(d.id);
+      labels.set(d.id, d.label);
+    }
+    const labelOf = (id) => labels.get(id);
     return memberWritableRoots(access.data, (id) => present.has(id), labelOf)
       .map((r) => ({
         driveId: r.driveId,

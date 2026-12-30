@@ -46,6 +46,36 @@ const DIAGRAM_KINDS = {
   C4Deployment: "Deployment diagram",
 };
 
+/**
+ * One class MutationObserver shared by every diagram on the page, instead of
+ * one observer per diagram all firing on the same theme flip.
+ * @type {Set<() => void>}
+ */
+const themeListeners = new Set();
+/** @type {MutationObserver | null} */
+let themeObserver = null;
+
+/** @param {() => void} listener */
+function subscribeTheme(listener) {
+  themeListeners.add(listener);
+  if (!themeObserver && typeof MutationObserver !== "undefined") {
+    themeObserver = new MutationObserver(() => {
+      for (const notify of themeListeners) notify();
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class"],
+    });
+  }
+  return () => {
+    themeListeners.delete(listener);
+    if (themeListeners.size === 0 && themeObserver) {
+      themeObserver.disconnect();
+      themeObserver = null;
+    }
+  };
+}
+
 /** @param {string} chart */
 function diagramLabel(chart) {
   const first = chart.trim().split(/\s+/)[0].replace(/-(?:v\d+|beta)$/, "");
@@ -66,14 +96,7 @@ export default function MermaidDiagram({ chart }) {
 
   // The app flips themes with a `dark` class on <html>; the rendered SVG holds
   // its own colors, so a flip needs a fresh render.
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeVersion((v) => v + 1));
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class"],
-    });
-    return () => observer.disconnect();
-  }, []);
+  useEffect(() => subscribeTheme(() => setThemeVersion((v) => v + 1)), []);
 
   useEffect(() => {
     if (!chart.trim()) return undefined;
@@ -96,7 +119,7 @@ export default function MermaidDiagram({ chart }) {
 
   const empty = !chart.trim();
   const fresh = rendered.chart === chart && rendered.themeVersion === themeVersion;
-  const svg = fresh ? rendered.svg : cachedMermaidSvg(chart);
+  const svg = empty ? "" : fresh ? rendered.svg : cachedMermaidSvg(chart);
   const failed = fresh && rendered.failed;
 
   return (

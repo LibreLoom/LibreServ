@@ -69,7 +69,8 @@ export function usePickerLocations({ open = true, drives = NO_DRIVES, writable =
     }
     const present = new Set(memberDrives.map((drive) => drive.id));
     const isPresent = (id) => present.has(id);
-    const labelFor = (id) => memberDrives.find((drive) => drive.id === id)?.label || id;
+    const labels = new Map(memberDrives.map((drive) => [drive.id, drive.label]));
+    const labelFor = (id) => labels.get(id) || id;
     return writable
       ? memberWritableRoots(accessRows, isPresent, labelFor)
       : memberReadableRoots(accessRows, isPresent, labelFor);

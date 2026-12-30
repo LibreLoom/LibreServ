@@ -86,7 +86,8 @@ export function listTarEntries(buf) {
   let offset = 0;
   while (offset + 512 <= bytes.length) {
     const block = bytes.subarray(offset, offset + 512);
-    if (block.every((b) => b === 0)) break;
+    // An all-zero 512-byte block marks the end of the archive.
+    if (!hasNonZero(block)) break;
     const name = asciiField(block, 0, 100).replace(/\0+$/, "");
     const sizeOctal = asciiField(block, 124, 12).trim();
     const size = parseInt(sizeOctal, 8) || 0;
@@ -105,18 +106,30 @@ export function listTarEntries(buf) {
   return entries;
 }
 
+/** @param {Uint8Array} block */
+function hasNonZero(block) {
+  for (let i = 0; i < block.length; i += 1) {
+    if (block[i] !== 0) return true;
+  }
+  return false;
+}
+
 /**
  * @param {Uint8Array} block
  * @param {number} start
  * @param {number} len
  */
 function asciiField(block, start, len) {
-  let s = "";
-  for (let i = start; i < start + len; i += 1) {
-    const c = block[i];
-    if (c === 0) break;
-    s += String.fromCharCode(c);
+  let end = Math.min(block.length, start + len);
+  for (let i = start; i < end; i += 1) {
+    if (block[i] === 0) {
+      end = i;
+      break;
+    }
   }
+  if (end <= start) return "";
+  let s = "";
+  for (let i = start; i < end; i += 1) s += String.fromCharCode(block[i]);
   return s;
 }
 

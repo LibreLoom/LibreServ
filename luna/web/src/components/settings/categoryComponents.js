@@ -30,3 +30,12 @@ export function settingsIndexCategories(categories) {
     }];
   });
 }
+
+/** Fetch the code for the categories the person can open, skipping the one already on screen. */
+export function preloadCategoryComponents(ids, activeId) {
+  for (const id of ids) {
+    if (id === activeId) continue;
+    const Component = CATEGORY_COMPONENTS[id];
+    Component?.preload?.().catch(() => {});
+  }
+}

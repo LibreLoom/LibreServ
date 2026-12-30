@@ -1,8 +1,13 @@
+import { memo } from "react";
 import PropTypes from "prop-types";
 import { Minus, Plus } from "lucide-react";
 import { useMap } from "react-leaflet";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { cn } from "@libreloom/ui/lib/utils.js";
+
+const stop = (e) => {
+  e.stopPropagation();
+};
 
 /**
  * Compact monochrome top-left pill zoom control for Leaflet maps.
@@ -12,12 +17,8 @@ import { cn } from "@libreloom/ui/lib/utils.js";
  *
  * @param {{ className?: string }} props
  */
-export default function MapZoomControl({ className = "" }) {
+function MapZoomControl({ className = "" }) {
   const map = useMap();
-
-  const stop = (e) => {
-    e.stopPropagation();
-  };
 
   return (
     <div
@@ -59,3 +60,5 @@ export default function MapZoomControl({ className = "" }) {
 MapZoomControl.propTypes = {
   className: PropTypes.string,
 };
+
+export default memo(MapZoomControl);

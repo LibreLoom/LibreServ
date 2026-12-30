@@ -39,7 +39,7 @@ export default function DevicesAddModal({
 }) {
   const queryClient = useQueryClient();
   const { addToast } = useToast();
-  const { address, pending: addressPending } = useLunaAddress();
+  const { address, pending: addressPending } = useLunaAddress({ enabled: open });
   const [issued, setIssued] = useState(/** @type {{ id: string, code: string, flow: string, name: string, priorIds: string[], createdAt: number | null } | null} */ (null));
   const [error, setError] = useState(/** @type {string | null} */ (null));
   const [errorScope, setErrorScope] = useState(/** @type {"general" | "other"} */ ("general"));

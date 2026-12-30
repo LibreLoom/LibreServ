@@ -190,13 +190,17 @@ function nextBatch(reader) {
  * @returns {Promise<void>}
  */
 export async function walkDropped(dropped, { onFile, onDir, onError, signal }) {
-  /** @param {FileSystemEntry} entry @param {string} prefix */
-  async function walk(entry, prefix) {
+  /**
+   * @param {FileSystemEntry} entry
+   * @param {string} prefix
+   * @param {Promise<File>} [prefetched]
+   */
+  async function walk(entry, prefix, prefetched) {
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (signal?.aborted) return;
     try {
       if (entry.isFile) {
-        const file = await fileOf(/** @type {FileSystemFileEntry} */ (entry));
+        const file = await (prefetched || fileOf(/** @type {FileSystemFileEntry} */ (entry)));
         // Reading a file takes a moment; a cancel that lands meanwhile must
         // not still hand it to the upload queue.
         if (signal?.aborted) return;
@@ -210,7 +214,25 @@ export async function walkDropped(dropped, { onFile, onDir, onError, signal }) {
           if (signal?.aborted) return;
           if (!batch.length) break;
           count += batch.length;
-          for (const child of batch) await walk(child, rel);
+          // Start every file read in this batch together: a browser answers
+          // entry.file() asynchronously, and awaiting them one by one made a
+          // large folder take one round trip per file. Emission stays in the
+          // batch's order below, so the walk reports paths deterministically.
+          /** @type {Map<FileSystemEntry, Promise<File>>} */
+          const reads = new Map();
+          for (const child of batch) {
+            if (signal?.aborted) break;
+            if (!child.isFile) continue;
+            const read = fileOf(/** @type {FileSystemFileEntry} */ (child));
+            // If an abort skips this child before walk() awaits it, keep a
+            // late failure from surfacing as an unhandled rejection.
+            read.catch(() => {});
+            reads.set(child, read);
+          }
+          for (const child of batch) {
+            if (signal?.aborted) return;
+            await walk(child, rel, reads.get(child));
+          }
         }
         if (count === 0) onDir?.(rel);
       }

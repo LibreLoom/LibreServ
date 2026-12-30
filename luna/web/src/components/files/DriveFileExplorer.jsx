@@ -41,6 +41,7 @@ import { FileSourceProvider, fileListKey, fileSourceScope, useFileSource } from 
 import { useIsSmUp } from "./fileRowUtils.js";
 import UploadFilesPanel from "./UploadFilesPanel.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+import { useToneColor } from "@libreloom/ui/lib/iconImage.js";
 import {
   CAP,
   capsOnPath,
@@ -76,6 +77,13 @@ import {
  * or one of the memoized chrome pieces is what actually changes it.
  */
 const MemoFileBrowser = memo(FileBrowser);
+
+/** Shared empty list so a closed viewer keeps the same prop identity. */
+const NO_MEDIA_ITEMS = [];
+/** Shared empty list for a closed folder picker. */
+const EMPTY_PATHS = [];
+/** Shared no-op for a closed overlay's handlers. */
+const noop = () => {};
 
 /**
  * Full file explorer used by the Files page.
@@ -176,7 +184,7 @@ export default function DriveFileExplorer({
   const [emptyTrashOpen, setEmptyTrashOpen] = useState(false);
   const backupsList = useQuery({
     queryKey: ["drive-backups", driveId],
-    queryFn: () => getJson(`/api/v1/drives/${driveId}/backups`),
+    queryFn: ({ signal }) => getJson(`/api/v1/drives/${driveId}/backups`, { signal }),
     enabled: !guest && !!driveId,
   });
   const backupsAvailable = Array.isArray(backupsList.data) && backupsList.data.length > 0;
@@ -200,7 +208,7 @@ export default function DriveFileExplorer({
 
   const access = useQuery({
     queryKey: ["my-access"],
-    queryFn: () => getJson("/api/v1/me/access"),
+    queryFn: ({ signal }) => getJson("/api/v1/me/access", { signal }),
     enabled: !guest && !isAdmin,
   });
   const protectAvailable = useCanProtect(!guest);
@@ -253,7 +261,7 @@ export default function DriveFileExplorer({
   // endpoint reports the folder's pre-trash path ("" at the trash root).
   const trashStat = useQuery({
     queryKey: ["file-stat", fileSourceScope(source, driveId), path],
-    queryFn: () => /** @type {Promise<import("./FileBrowser.jsx").FileStat>} */ (source.stat(driveId, path)),
+    queryFn: ({ signal }) => /** @type {Promise<import("./FileBrowser.jsx").FileStat>} */ (source.stat(driveId, path, signal)),
     enabled: inTrash,
   });
   const trashedFrom = trashStat.data?.trashed_from;
@@ -300,6 +308,29 @@ export default function DriveFileExplorer({
     for (const queryKey of staleKeys(paths)) queryClient.invalidateQueries({ queryKey });
   }
 
+  // Latest values for the stable viewer callbacks below. They only run from
+  // events, so reading through a ref keeps their identity across renders and
+  // lets the closed viewer skip re-rendering when the folder changes (W4/W5).
+  const viewerLive = useRef(/** @type {any} */ ({}));
+  viewerLive.current = { invalidate, setViewerPath, viewerPath };
+  const viewerClose = useCallback(() => viewerLive.current.setViewerPath(null), []);
+  const viewerNavigate = useCallback((next) => viewerLive.current.setViewerPath(next), []);
+  const viewerSaved = useCallback(() => {
+    const live = viewerLive.current;
+    if (live.viewerPath) live.invalidate([live.viewerPath]);
+  }, []);
+  const viewerOpenPath = useCallback((next) => {
+    const live = viewerLive.current;
+    live.invalidate([next]);
+    live.setViewerPath(next);
+  }, []);
+  const viewerShare = useCallback((targetPath) => {
+    setAccessTarget({ path: targetPath || viewerLive.current.viewerPath });
+  }, []);
+  const viewerTrash = useCallback((targetPath) => {
+    setDeletePaths([targetPath]);
+  }, []);
+
   /**
    * Hand an upload to the file task store. It keeps running (and showing in the
    * dock) if this page goes away, and it owns every error and the success toast.
@@ -325,7 +356,7 @@ export default function DriveFileExplorer({
     enabled: viewerIsMedia && Boolean(driveId) && !source.isFile,
   });
   const viewerMediaItems = useMemo(() => {
-    if (!viewerIsMedia || !Array.isArray(viewerListing.data)) return [];
+    if (!viewerIsMedia || !Array.isArray(viewerListing.data)) return NO_MEDIA_ITEMS;
     const viewerInTrash = isTrashPath(viewerFolder);
     /** @type {Array<{ path: string, name: string, kind: "image"|"video", size?: number, modified?: number }>} */
     const items = [];
@@ -795,6 +826,9 @@ export default function DriveFileExplorer({
     return actions;
   }, [access.data, driveId, guest, guestCaps, source, isAdmin, showProtect, canView, inBackups]);
 
+  // One theme subscription for the whole listing, passed down to every row's
+  // IconActions instead of one subscription per row (W4/W6).
+  const iconColor = useToneColor("primary");
   const renderRowActions = useCallback((ctx, extraActions = []) => {
     // Keyed by file: long folders recycle row elements, and a restore error
     // must not carry over to the next file that takes the row.
@@ -803,7 +837,13 @@ export default function DriveFileExplorer({
         <>
           <BackupRowActions key={ctx.fullPath} driveId={driveId} ctx={ctx} onVersions={openVersions} />
           {extraActions.length ? (
-            <IconActions key={`${ctx.fullPath}-extra`} actions={extraActions} surface="secondary" iconSize={ICON_SIZE.sm} />
+            <IconActions
+              key={`${ctx.fullPath}-extra`}
+              actions={extraActions}
+              surface="secondary"
+              iconSize={ICON_SIZE.sm}
+              color={iconColor}
+            />
           ) : null}
         </>
       );
@@ -813,8 +853,15 @@ export default function DriveFileExplorer({
     // One shared tooltip and plain buttons: every row carries these (W4/W6).
     // `extraActions` is the row's own Properties button, kept in the same
     // group so a row mounts one IconActions, not two.
-    return <IconActions actions={[...actions, ...extraActions]} surface="secondary" iconSize={ICON_SIZE.sm} />;
-  }, [rowActionsFor, inBackups, driveId, openVersions]);
+    return (
+      <IconActions
+        actions={[...actions, ...extraActions]}
+        surface="secondary"
+        iconSize={ICON_SIZE.sm}
+        color={iconColor}
+      />
+    );
+  }, [rowActionsFor, inBackups, driveId, openVersions, iconColor]);
 
   // The phone sheet: the same actions as labeled rows, in the shared shape.
   const renderRowSheetActions = useCallback((ctx, close) => {
@@ -852,6 +899,31 @@ export default function DriveFileExplorer({
       }
     };
   }
+
+  // The trash selection actions used to be inline functions on MemoFileBrowser,
+  // so opening a viewer or dialog in Trash re-rendered the whole listing (W4/W5).
+  const restoreSelectionRef = useRef(restoreSelectionFor);
+  restoreSelectionRef.current = restoreSelectionFor;
+  const browserRenderSelectionActions = useCallback((paths, rows) => {
+    const restore = restoreSelectionRef.current(paths, rows);
+    if (!restore) return null;
+    return (
+      <Button
+        variant="outline"
+        surface="secondary"
+        size="sm"
+        className="shrink-0"
+        onClick={restore}
+      >
+        <RotateCcw size={14} aria-hidden="true" />
+        Restore
+      </Button>
+    );
+  }, []);
+  const browserSelectionSheetActions = useCallback((paths, rows) => {
+    const restore = restoreSelectionRef.current(paths, rows);
+    return restore ? [{ key: "restore", label: "Restore", icon: RotateCcw, run: restore }] : null;
+  }, []);
 
   // ---------------------------------------------------------------------
   // Stable props for the browser
@@ -1052,6 +1124,111 @@ export default function DriveFileExplorer({
   const trashHref = showTrashLink && trashVisible && !inTrash ? folderHref(driveId, TRASH_PATH) : null;
   const canEditRows = folderCanEdit && !source.isFile;
 
+  // Closed overlays keep one element identity across folder changes, so React
+  // skips their hooks and bodies on every navigation (W4/W5). They swap to the
+  // real element when opened; each overlay is only cleared after its exit
+  // animation finishes, so the closed element never replaces an exiting one.
+  const pickerDrives = useMemo(
+    () => (writableDrives.length > 0 ? writableDrives : [{ id: driveId, label: driveLabel }]),
+    [writableDrives, driveId, driveLabel],
+  );
+  const closedFolderPicker = useMemo(
+    () => (
+      <FolderPickerModal
+        open={false}
+        title="Copy 0 items"
+        drives={pickerDrives}
+        initialDriveId={driveId}
+        initialPath=""
+        movingPaths={EMPTY_PATHS}
+        confirmLabel="Start copying"
+        busy={false}
+        error={null}
+        onClose={noop}
+        onConfirm={noop}
+      />
+    ),
+    [pickerDrives, driveId],
+  );
+  const closedDeleteModal = useMemo(
+    () => <ModalCard open={false} title="Move to trash?" overlayClassName={NESTED_OVERLAY_CLASS} onClose={noop} />,
+    [],
+  );
+  const closedRestoreModal = useMemo(
+    () => <ModalCard open={false} title="Restore this?" onClose={noop} />,
+    [],
+  );
+  const closedPurgeModal = useMemo(
+    () => <ModalCard open={false} title="Delete permanently?" onClose={noop} />,
+    [],
+  );
+  const closedEmptyTrashModal = useMemo(
+    () => <ModalCard open={false} title="Empty trash?" onClose={noop} />,
+    [],
+  );
+  const closedCreateModal = useMemo(
+    () => <CreateNameModal open={false} title="New" label="Name" value="" confirmLabel="Create" onSubmit={noop} onClose={noop} onChange={noop} />,
+    [],
+  );
+  const closedRenameModal = useMemo(
+    () => <CreateNameModal open={false} title="Rename" label="New name" value="" confirmLabel="Rename" onSubmit={noop} onClose={noop} onChange={noop} />,
+    [],
+  );
+  const closedConfirmModal = useMemo(
+    () => <ConfirmModal open={false} variant="warning" title="" overlayClassName={NESTED_OVERLAY_CLASS} onClose={noop} onConfirm={noop} />,
+    [],
+  );
+  const closedShareSheet = useMemo(
+    () => <ShareSheet open={false} overlayClassName={NESTED_OVERLAY_CLASS} subject={null} onClose={noop} />,
+    [],
+  );
+
+  const viewerOpen = viewerPath != null;
+  const viewerName = viewerPath === "" && source.isFile ? driveLabel : undefined;
+  const viewerCanWrite = !inTrash && (guest
+    ? (guestCaps & CAP.EDIT) !== 0
+    : isAdmin || (capsForPath(viewerPath || "") & CAP.EDIT) !== 0);
+  const viewerCanShare = Boolean(
+    !guest && !inTrash && viewerPath && (isAdmin || canSeeLinks(capsForPath(viewerPath))),
+  );
+  const viewerCanTrash = !guest && !inTrash && canEditRows;
+  const fileViewer = useMemo(
+    () => (
+      <FileViewer
+        open={viewerOpen}
+        driveId={driveId}
+        path={viewerPath || ""}
+        name={viewerName}
+        initialMessageId={initialMessageId}
+        mediaItems={viewerMediaItems}
+        canWrite={viewerCanWrite}
+        onShare={viewerCanShare ? viewerShare : undefined}
+        onTrash={viewerCanTrash ? viewerTrash : undefined}
+        onClose={viewerClose}
+        onSaved={viewerSaved}
+        onNavigateMedia={viewerNavigate}
+        onOpenPath={viewerOpenPath}
+      />
+    ),
+    [
+      viewerOpen,
+      driveId,
+      viewerPath,
+      viewerName,
+      initialMessageId,
+      viewerMediaItems,
+      viewerCanWrite,
+      viewerCanShare,
+      viewerCanTrash,
+      viewerShare,
+      viewerTrash,
+      viewerClose,
+      viewerSaved,
+      viewerNavigate,
+      viewerOpenPath,
+    ],
+  );
+
   return (
     <>
       {!guest && !isAdmin && access.isPending ? (
@@ -1125,26 +1302,8 @@ export default function DriveFileExplorer({
         emptyTitle={inTrash ? "Trash is empty" : inBackups ? "No backups on this drive" : undefined}
         breadcrumbActions={breadcrumbActions}
         headerExtra={headerExtraResolved}
-        renderSelectionActions={inTrash ? (paths, rows) => {
-          const restore = restoreSelectionFor(paths, rows);
-          if (!restore) return null;
-          return (
-            <Button
-              variant="outline"
-              surface="secondary"
-              size="sm"
-              className="shrink-0"
-              onClick={restore}
-            >
-              <RotateCcw size={14} aria-hidden="true" />
-              Restore
-            </Button>
-          );
-        } : undefined}
-        selectionSheetActions={inTrash ? (paths, rows) => {
-          const restore = restoreSelectionFor(paths, rows);
-          return restore ? [{ key: "restore", label: "Restore", icon: RotateCcw, run: restore }] : null;
-        } : undefined}
+        renderSelectionActions={inTrash ? browserRenderSelectionActions : undefined}
+        selectionSheetActions={inTrash ? browserSelectionSheetActions : undefined}
         renderRowActions={renderRowActions}
         renderRowSheetActions={renderRowSheetActions}
       />
@@ -1160,367 +1319,362 @@ export default function DriveFileExplorer({
         />
       )}
 
-      <FileViewer
-        open={viewerPath != null}
-        driveId={driveId}
-        path={viewerPath || ""}
-        name={viewerPath === "" && source.isFile ? driveLabel : undefined}
-        initialMessageId={initialMessageId}
-        mediaItems={viewerMediaItems}
-        canWrite={!inTrash && (guest
-          ? (guestCaps & CAP.EDIT) !== 0
-          : isAdmin || (capsForPath(viewerPath || "") & CAP.EDIT) !== 0)}
-        onShare={!guest && !inTrash && viewerPath && (isAdmin || canSeeLinks(capsForPath(viewerPath)))
-          ? (targetPath) => setAccessTarget({ path: targetPath || viewerPath })
-          : undefined}
-        onTrash={!guest && !inTrash && canEditRows
-          ? (targetPath) => setDeletePaths([targetPath])
-          : undefined}
-        onClose={() => setViewerPath(null)}
-        onSaved={() => viewerPath && invalidate([viewerPath])}
-        onNavigateMedia={(next) => setViewerPath(next)}
-        onOpenPath={(next) => {
-          invalidate([next]);
-          setViewerPath(next);
-        }}
-      />
+      {fileViewer}
 
-      <FolderPickerModal
-        open={transfer != null}
-        title={(() => {
-          // The modal names what is being moved — trash paths show the
-          // display name, never the `{nonce}-` storage name.
-          const one = transfer?.paths.length === 1
-            ? (transfer.label
-                || (isTrashPath(transfer.paths[0])
-                  ? trashDisplayName(transfer.paths[0])
-                  : pathBasename(transfer.paths[0])))
-            : `${transfer?.paths.length || 0} items`;
-          return transfer?.kind === "move" ? `Move ${one}` : `Copy ${one}`;
-        })()}
-        drives={writableDrives.length > 0 ? writableDrives : [{ id: driveId, label: driveLabel }]}
-        initialDriveId={driveId}
-        initialPath={inTrash ? "" : path}
-        movingPaths={transfer?.kind === "move" ? transfer.paths : []}
-        confirmLabel={transfer?.kind === "move" ? "Start moving" : "Start copying"}
-        busy={guestTransferMutation.isPending}
-        error={transfer != null ? actionError : null}
-        onClose={() => {
-          setActionError(null);
-          setTransfer(null);
-        }}
-        onConfirm={(dest, close) => {
-          if (guest) {
-            guestTransferMutation.mutateAsync({ paths: transfer?.paths || [], dest: dest.path })
-              .then(() => close())
-              .catch(() => {});
-            return;
-          }
-          // The file task card owns the copy or move from here, so the picker closes.
-          startTransfer(dest);
-          close();
-        }}
-      />
+      {transfer != null ? (
+        <FolderPickerModal
+          open
+          title={(() => {
+            // The modal names what is being moved — trash paths show the
+            // display name, never the `{nonce}-` storage name.
+            const one = transfer.paths.length === 1
+              ? (transfer.label
+                  || (isTrashPath(transfer.paths[0])
+                    ? trashDisplayName(transfer.paths[0])
+                    : pathBasename(transfer.paths[0])))
+              : `${transfer.paths.length} items`;
+            return transfer.kind === "move" ? `Move ${one}` : `Copy ${one}`;
+          })()}
+          drives={pickerDrives}
+          initialDriveId={driveId}
+          initialPath={inTrash ? "" : path}
+          movingPaths={transfer.kind === "move" ? transfer.paths : EMPTY_PATHS}
+          confirmLabel={transfer.kind === "move" ? "Start moving" : "Start copying"}
+          busy={guestTransferMutation.isPending}
+          error={actionError}
+          onClose={() => {
+            setActionError(null);
+            setTransfer(null);
+          }}
+          onConfirm={(dest, close) => {
+            if (guest) {
+              guestTransferMutation.mutateAsync({ paths: transfer.paths || [], dest: dest.path })
+                .then(() => close())
+                .catch(() => {});
+              return;
+            }
+            // The file task card owns the copy or move from here, so the picker closes.
+            startTransfer(dest);
+            close();
+          }}
+        />
+      ) : closedFolderPicker}
 
-      <ConfirmModal
-        open={broadenRetry != null}
-        variant="warning"
-        title="Restore outside the private folder?"
-        message="Everyone with access to the destination can open it."
-        confirmLabel="Restore anyway"
-        loading={restoreMutation.isPending}
-        overlayClassName={NESTED_OVERLAY_CLASS}
-        onClose={() => setBroadenRetry(null)}
-        onConfirm={() => {
-          if (!broadenRetry) return;
-          broadenRetry.retry()
-            .then(() => {
-              setBroadenRetry(null);
-              setRestoreTarget(null);
-            })
-            .catch(() => setBroadenRetry(null));
-        }}
-      />
+      {broadenRetry != null ? (
+        <ConfirmModal
+          open
+          variant="warning"
+          title="Restore outside the private folder?"
+          message="Everyone with access to the destination can open it."
+          confirmLabel="Restore anyway"
+          loading={restoreMutation.isPending}
+          overlayClassName={NESTED_OVERLAY_CLASS}
+          onClose={() => setBroadenRetry(null)}
+          onConfirm={() => {
+            if (!broadenRetry) return;
+            broadenRetry.retry()
+              .then(() => {
+                setBroadenRetry(null);
+                setRestoreTarget(null);
+              })
+              .catch(() => setBroadenRetry(null));
+          }}
+        />
+      ) : closedConfirmModal}
 
-      <ModalCard
-        open={deletePaths != null}
-        title="Move to trash?"
-        overlayClassName={NESTED_OVERLAY_CLASS}
-        onClose={() => {
-          setActionError(null);
-          setDeletePaths(null);
-        }}
-      >
-        {({ close }) => (
-          <>
-            <p className="text-primary text-sm">
-              <InlinePill>{deleteLabel}</InlinePill> will move to
-              Luna&apos;s trash on this drive. You can get it back later from Trash.
-            </p>
-            {actionHold
-              ? <HoldsPrivateNotice hold={actionHold} />
-              : <ModalErrorNotice error={actionError} />}
-            <div className="mt-4 flex gap-3">
-              <Button
-                variant="danger"
-                loading={removeMutation.isPending}
-                onClick={() => {
-                  if (!deletePaths) return;
-                  if (deletePaths.length > 1) {
-                    // The card shows the progress and any item that fails.
-                    trashPaths(deletePaths);
+      {deletePaths != null ? (
+        <ModalCard
+          open
+          title="Move to trash?"
+          overlayClassName={NESTED_OVERLAY_CLASS}
+          onClose={() => {
+            setActionError(null);
+            setDeletePaths(null);
+          }}
+        >
+          {({ close }) => (
+            <>
+              <p className="text-primary text-sm">
+                <InlinePill>{deleteLabel}</InlinePill> will move to
+                Luna&apos;s trash on this drive. You can get it back later from Trash.
+              </p>
+              {actionHold
+                ? <HoldsPrivateNotice hold={actionHold} />
+                : <ModalErrorNotice error={actionError} />}
+              <div className="mt-4 flex gap-3">
+                <Button
+                  variant="danger"
+                  loading={removeMutation.isPending}
+                  onClick={() => {
+                    if (!deletePaths) return;
+                    if (deletePaths.length > 1) {
+                      // The card shows the progress and any item that fails.
+                      trashPaths(deletePaths);
+                      close();
+                      return;
+                    }
+                    removeMutation.mutateAsync(deletePaths)
+                      .then(() => close())
+                      .catch(() => {});
+                  }}
+                >
+                  <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
+                  Move to trash
+                </Button>
+                <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Keep it</Button>
+              </div>
+            </>
+          )}
+        </ModalCard>
+      ) : closedDeleteModal}
+
+      {restoreTarget != null ? (
+        <ModalCard
+          open
+          title="Restore this?"
+          onClose={() => {
+            setActionError(null);
+            setNameErrorText(null);
+            setRestoreTarget(null);
+          }}
+        >
+          {({ close }) => (
+            <>
+              <p className="text-primary text-sm">
+                Luna moves it out of Trash to{" "}
+                {restoreDestFolder ? <InlinePill>{restoreDestFolder}</InlinePill> : <>the top of <InlinePill>{driveLabel}</InlinePill></>}.
+                Choose a name for it.
+              </p>
+              <ShakeTarget shake={nameError}>
+                <input
+                  className="mt-3 w-full rounded-pill surface-primary border-2 border-secondary/30 px-4 py-2 text-sm outline-none focus:border-accent"
+                  value={restoreName}
+                  maxLength={255}
+                  placeholder="File name"
+                  onChange={(e) => {
+                    setRestoreName(e.target.value);
+                    setNameErrorText(null);
+                  }}
+                  aria-label="Restored file name"
+                />
+              </ShakeTarget>
+              <ModalErrorNotice error={nameError} />
+              <div className="mt-4 flex gap-3">
+                <Button
+                  variant="primary"
+                  loading={restoreMutation.isPending}
+                  onClick={() => {
+                    if (!restoreTarget) return;
+                    // Same ending check as rename; the name dialog stays open behind it.
+                    const warning = renameExtensionWarning(
+                      restoreTarget.displayName,
+                      restoreName,
+                      restoreTarget.isDir,
+                    );
+                    if (warning) {
+                      setRestoreWarning({ ...warning, confirmLabel: "Restore" });
+                      restoreCloseRef.current = close;
+                      return;
+                    }
+                    startRestore(close);
+                  }}
+                >
+                  <RotateCcw size={ICON_SIZE.sm} aria-hidden="true" />
+                  Restore
+                </Button>
+                <Button variant="outline" onClick={close}><X size={ICON_SIZE.sm} aria-hidden="true" /> Not now</Button>
+              </div>
+            </>
+          )}
+        </ModalCard>
+      ) : closedRestoreModal}
+
+      {restoreWarning != null ? (
+        <ConfirmModal
+          open
+          variant="warning"
+          title={restoreWarning.title ?? ""}
+          message={restoreWarning.message}
+          confirmLabel={restoreWarning.confirmLabel ?? "Restore"}
+          loading={restoreMutation.isPending}
+          overlayClassName={NESTED_OVERLAY_CLASS}
+          onClose={() => !restoreMutation.isPending && setRestoreWarning(null)}
+          onConfirm={() => {
+            const close = restoreCloseRef.current ?? (() => setRestoreTarget(null));
+            startRestore(close).finally(() => setRestoreWarning(null));
+          }}
+        />
+      ) : closedConfirmModal}
+
+      {purgeTarget != null ? (
+        <ModalCard
+          open
+          title="Delete permanently?"
+          onClose={() => {
+            setActionError(null);
+            setPurgeTarget(null);
+          }}
+        >
+          {({ close }) => (
+            <>
+              <p className="text-primary text-sm">
+                <InlinePill>{purgeTarget.label}</InlinePill> will be
+                deleted permanently. Luna cannot get it back after this.
+              </p>
+              <div className="mt-4 flex gap-3">
+                <Button
+                  variant="danger"
+                  onClick={() => {
+                    if (!purgeTarget) return;
+                    purgePaths(purgeTarget.paths);
                     close();
-                    return;
-                  }
-                  removeMutation.mutateAsync(deletePaths)
-                    .then(() => close())
-                    .catch(() => {});
-                }}
-              >
-                <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
-                Move to trash
-              </Button>
-              <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Keep it</Button>
-            </div>
-          </>
-        )}
-      </ModalCard>
+                  }}
+                >
+                  <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
+                  Delete permanently
+                </Button>
+                <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Keep in trash</Button>
+              </div>
+            </>
+          )}
+        </ModalCard>
+      ) : closedPurgeModal}
 
-      <ModalCard
-        open={restoreTarget != null}
-        title="Restore this?"
-        onClose={() => {
-          setActionError(null);
-          setNameErrorText(null);
-          setRestoreTarget(null);
-        }}
-      >
-        {({ close }) => (
-          <>
-            <p className="text-primary text-sm">
-              Luna moves it out of Trash to{" "}
-              {restoreDestFolder ? <InlinePill>{restoreDestFolder}</InlinePill> : <>the top of <InlinePill>{driveLabel}</InlinePill></>}.
-              Choose a name for it.
-            </p>
-            <ShakeTarget shake={nameError}>
-              <input
-                className="mt-3 w-full rounded-pill surface-primary border-2 border-secondary/30 px-4 py-2 text-sm outline-none focus:border-accent"
-                value={restoreName}
-                maxLength={255}
-                placeholder="File name"
-                onChange={(e) => {
-                  setRestoreName(e.target.value);
-                  setNameErrorText(null);
-                }}
-                aria-label="Restored file name"
+      {emptyTrashOpen ? (
+        <ModalCard
+          open
+          title="Empty trash?"
+          onClose={() => {
+            setActionError(null);
+            setEmptyTrashOpen(false);
+          }}
+        >
+          {({ close }) => (
+            <>
+              <p className="text-primary text-sm">
+                Everything in Trash will be deleted permanently. Luna cannot get
+                any of it back after this.
+              </p>
+              <div className="mt-4 flex gap-3">
+                <Button
+                  variant="danger"
+                  onClick={() => {
+                    emptyTrash();
+                    close();
+                  }}
+                >
+                  <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
+                  Empty trash
+                </Button>
+                <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Keep it all</Button>
+              </div>
+            </>
+          )}
+        </ModalCard>
+      ) : closedEmptyTrashModal}
+
+      {createKind != null ? (
+        <CreateNameModal
+          open
+          title={createKind.title || "New"}
+          label={createKind.nameLabel || "Name"}
+          placeholder={createKind.placeholder}
+          hint={createKind.private ? (
+            <>
+              A private folder is only visible to you and the people you share it with, no matter who can open the folder it&apos;s in.
+              <InfoHint
+                label="About private folders"
+                content="With physical access to a drive, somebody could read the files inside a private folder."
               />
-            </ShakeTarget>
-            <ModalErrorNotice error={nameError} />
-            <div className="mt-4 flex gap-3">
-              <Button
-                variant="primary"
-                loading={restoreMutation.isPending}
-                onClick={() => {
-                  if (!restoreTarget) return;
-                  // Same ending check as rename; the name dialog stays open behind it.
-                  const warning = renameExtensionWarning(
-                    restoreTarget.displayName,
-                    restoreName,
-                    restoreTarget.isDir,
-                  );
-                  if (warning) {
-                    setRestoreWarning({ ...warning, confirmLabel: "Restore" });
-                    restoreCloseRef.current = close;
-                    return;
-                  }
-                  startRestore(close);
-                }}
-              >
-                <RotateCcw size={ICON_SIZE.sm} aria-hidden="true" />
-                Restore
-              </Button>
-              <Button variant="outline" onClick={close}><X size={ICON_SIZE.sm} aria-hidden="true" /> Not now</Button>
-            </div>
-          </>
-        )}
-      </ModalCard>
+            </>
+          ) : "Luna will put it in the folder you are in now."}
+          value={createName}
+          onChange={(value) => {
+            setCreateName(value);
+            setNameErrorText(null);
+          }}
+          confirmLabel={createKind.confirmLabel || "Create"}
+          busy={mkdirMutation.isPending || createFileMutation.isPending}
+          error={nameError}
+          onSubmit={submitCreate}
+          onClose={() => {
+            setActionError(null);
+            setNameErrorText(null);
+            setCreateKind(null);
+          }}
+        />
+      ) : closedCreateModal}
 
-      <ConfirmModal
-        open={restoreWarning != null}
-        variant="warning"
-        title={restoreWarning?.title ?? ""}
-        message={restoreWarning?.message}
-        confirmLabel={restoreWarning?.confirmLabel ?? "Restore"}
-        loading={restoreMutation.isPending}
-        overlayClassName={NESTED_OVERLAY_CLASS}
-        onClose={() => !restoreMutation.isPending && setRestoreWarning(null)}
-        onConfirm={() => {
-          const close = restoreCloseRef.current ?? (() => setRestoreTarget(null));
-          startRestore(close).finally(() => setRestoreWarning(null));
-        }}
-      />
+      {renameTarget != null ? (
+        <CreateNameModal
+          open
+          title={`Rename ${shownRename?.name || ""}`}
+          label="New name"
+          value={renameValue}
+          onChange={(value) => {
+            setRenameValue(value);
+            setNameErrorText(null);
+          }}
+          keepExtension={!shownRename?.isDir}
+          confirmLabel="Rename"
+          busy={renameMutation.isPending}
+          error={nameError}
+          onSubmit={() => {
+            setNameErrorText(null);
+            if (!renameTarget) return Promise.reject(new Error("Nothing to rename."));
+            const warning = renameExtensionWarning(renameTarget.name, renameValue, renameTarget.isDir);
+            if (warning) {
+              // Keep the name dialog open behind the confirm; Cancel returns to it.
+              setRenameWarning(warning);
+              return Promise.reject(new Error("Confirm the new ending first."));
+            }
+            return renameMutation.mutateAsync({
+              fullPath: renameTarget.fullPath,
+              newName: renameValue,
+            }).then(() => undefined);
+          }}
+          onClose={() => {
+            setActionError(null);
+            setNameErrorText(null);
+            setRenameTarget(null);
+            setRenameWarning(null);
+          }}
+        />
+      ) : closedRenameModal}
 
-      <ModalCard
-        open={purgeTarget != null}
-        title="Delete permanently?"
-        onClose={() => {
-          setActionError(null);
-          setPurgeTarget(null);
-        }}
-      >
-        {({ close }) => (
-          <>
-            <p className="text-primary text-sm">
-              <InlinePill>{purgeTarget?.label}</InlinePill> will be
-              deleted permanently. Luna cannot get it back after this.
-            </p>
-            <div className="mt-4 flex gap-3">
-              <Button
-                variant="danger"
-                onClick={() => {
-                  if (!purgeTarget) return;
-                  purgePaths(purgeTarget.paths);
-                  close();
-                }}
-              >
-                <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
-                Delete permanently
-              </Button>
-              <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Keep in trash</Button>
-            </div>
-          </>
-        )}
-      </ModalCard>
-
-      <ModalCard
-        open={emptyTrashOpen}
-        title="Empty trash?"
-        onClose={() => {
-          setActionError(null);
-          setEmptyTrashOpen(false);
-        }}
-      >
-        {({ close }) => (
-          <>
-            <p className="text-primary text-sm">
-              Everything in Trash will be deleted permanently. Luna cannot get
-              any of it back after this.
-            </p>
-            <div className="mt-4 flex gap-3">
-              <Button
-                variant="danger"
-                onClick={() => {
-                  emptyTrash();
-                  close();
-                }}
-              >
-                <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
-                Empty trash
-              </Button>
-              <Button variant="outline" onClick={close}><Check size={ICON_SIZE.sm} aria-hidden="true" /> Keep it all</Button>
-            </div>
-          </>
-        )}
-      </ModalCard>
-
-      <CreateNameModal
-        open={createKind != null}
-        title={createKind?.title || "New"}
-        label={createKind?.nameLabel || "Name"}
-        placeholder={createKind?.placeholder}
-        hint={createKind?.private ? (
-          <>
-            A private folder is only visible to you and the people you share it with, no matter who can open the folder it&apos;s in.
-            <InfoHint
-              label="About private folders"
-              content="With physical access to a drive, somebody could read the files inside a private folder."
-            />
-          </>
-        ) : "Luna will put it in the folder you are in now."}
-        value={createName}
-        onChange={(value) => {
-          setCreateName(value);
-          setNameErrorText(null);
-        }}
-        confirmLabel={createKind?.confirmLabel || "Create"}
-        busy={mkdirMutation.isPending || createFileMutation.isPending}
-        error={nameError}
-        onSubmit={submitCreate}
-        onClose={() => {
-          setActionError(null);
-          setNameErrorText(null);
-          setCreateKind(null);
-        }}
-      />
-
-      <CreateNameModal
-        open={renameTarget != null}
-        title={`Rename ${shownRename?.name || ""}`}
-        label="New name"
-        value={renameValue}
-        onChange={(value) => {
-          setRenameValue(value);
-          setNameErrorText(null);
-        }}
-        keepExtension={!shownRename?.isDir}
-        confirmLabel="Rename"
-        busy={renameMutation.isPending}
-        error={nameError}
-        onSubmit={() => {
-          setNameErrorText(null);
-          if (!renameTarget) return Promise.reject(new Error("Nothing to rename."));
-          const warning = renameExtensionWarning(renameTarget.name, renameValue, renameTarget.isDir);
-          if (warning) {
-            // Keep the name dialog open behind the confirm; Cancel returns to it.
-            setRenameWarning(warning);
-            return Promise.reject(new Error("Confirm the new ending first."));
-          }
-          return renameMutation.mutateAsync({
-            fullPath: renameTarget.fullPath,
-            newName: renameValue,
-          }).then(() => undefined);
-        }}
-        onClose={() => {
-          setActionError(null);
-          setNameErrorText(null);
-          setRenameTarget(null);
-          setRenameWarning(null);
-        }}
-      />
-
-      <ConfirmModal
-        open={renameWarning != null}
-        variant="warning"
-        title={renameWarning?.title ?? ""}
-        message={renameWarning?.message}
-        confirmLabel={renameWarning?.confirmLabel ?? "Rename"}
-        loading={renameMutation.isPending}
-        overlayClassName={NESTED_OVERLAY_CLASS}
-        onClose={() => !renameMutation.isPending && setRenameWarning(null)}
-        onConfirm={() => {
-          if (!renameTarget) return;
-          renameMutation
-            .mutateAsync({ fullPath: renameTarget.fullPath, newName: renameValue })
-            .then(() => {
-              setRenameWarning(null);
-              setRenameTarget(null);
-            })
-            .catch(() => setRenameWarning(null));
-        }}
-      />
+      {renameWarning != null ? (
+        <ConfirmModal
+          open
+          variant="warning"
+          title={renameWarning.title ?? ""}
+          message={renameWarning.message}
+          confirmLabel={renameWarning.confirmLabel ?? "Rename"}
+          loading={renameMutation.isPending}
+          overlayClassName={NESTED_OVERLAY_CLASS}
+          onClose={() => !renameMutation.isPending && setRenameWarning(null)}
+          onConfirm={() => {
+            if (!renameTarget) return;
+            renameMutation
+              .mutateAsync({ fullPath: renameTarget.fullPath, newName: renameValue })
+              .then(() => {
+                setRenameWarning(null);
+                setRenameTarget(null);
+              })
+              .catch(() => setRenameWarning(null));
+          }}
+        />
+      ) : closedConfirmModal}
 
       {!guest && (
         <>
-          <ShareSheet
-            open={accessTarget != null}
-            overlayClassName={NESTED_OVERLAY_CLASS}
-            subject={
-              accessTarget
-                ? { kind: "path", driveId, path: accessTarget.path || "" }
-                : null
-            }
-            onClose={() => setAccessTarget(null)}
-          />
+          {accessTarget != null ? (
+            <ShareSheet
+              open
+              overlayClassName={NESTED_OVERLAY_CLASS}
+              subject={{ kind: "path", driveId, path: accessTarget.path || "" }}
+              onClose={() => setAccessTarget(null)}
+            />
+          ) : closedShareSheet}
           {protectSheet}
         </>
       )}

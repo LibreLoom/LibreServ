@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
+import { Suspense, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from "react";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { useLocation, useNavigate } from "react-router-dom";
 import { ArrowRight, Check, ChevronLeft, Eye, EyeOff, Lock, RefreshCw, X } from "lucide-react";
@@ -32,10 +32,10 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import SetupCard, { SetupShell, WIZARD_INPUT_CLASS } from "../components/setup/SetupCard.jsx";
-import PreflightStep from "../components/setup/PreflightStep.jsx";
-import DiscoveryPaths from "../components/setup/DiscoveryPaths.jsx";
 import TextLink from "../components/ui/TextLink";
 import PasswordStrengthChecklist from "@libreloom/ui/components/common/PasswordStrengthChecklist.jsx";
+import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
+import lazyWithPreload from "../lib/lazyWithPreload.js";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
@@ -45,6 +45,10 @@ import usePasswordBreachCheck, { BREACHED_PASSWORD_MESSAGE } from "@libreloom/ui
 import { checkPasswordBreach } from "../lib/passwordCheck.js";
 import usePageTitle from "../hooks/usePageTitle.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+
+// Only the steps the person has not reached yet stay out of the first chunk.
+const PreflightStep = lazyWithPreload(() => import("../components/setup/PreflightStep.jsx"));
+const DiscoveryPaths = lazyWithPreload(() => import("../components/setup/DiscoveryPaths.jsx"));
 
 // ─── Step constants ───────────────────────────────────────────────────────────
 const STEP = {
@@ -235,16 +239,19 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
 
   const pw       = form.password;
   const confirm  = form.confirm_password;
-  const strength = strengthInfo(pw);
+  const strength = useMemo(() => strengthInfo(pw), [pw]);
   const meetsPolicy = !!(strength?.ok);
-  const displayNameOk = isValidDisplayName(form.display_name);
-  const usernameOk  = isValidUsername(form.username);
+  // The policy helpers share the same normalization; compute each rule once
+  // per render rather than trimming and validating twice per keystroke.
+  const displayNameFieldError = displayNamePolicyError(form.display_name);
+  const usernameFieldError = usernamePolicyError(form.username);
+  const displayNameOk = !displayNameFieldError && isValidDisplayName(form.display_name);
+  const usernameOk  = !usernameFieldError && isValidUsername(form.username);
   const confirmOk   = confirm === pw && pw !== "";
   // Off the home network with no token saved on Luna: there is nothing to type, so say where to set it up.
   const noDeviceToken = offLan && deviceTokenSet === false;
   const showDeviceTokenField = offLan && !noDeviceToken && (!deviceToken || tokenRefused);
-  const usernameFieldError = usernamePolicyError(form.username);
-  const displayNameFieldError = displayNamePolicyError(form.display_name);
+  const deviceTokenValid = isValidDeviceToken(form.device_token);
 
   const setField = (name, value) => {
     setForm((f) => ({ ...f, [name]: value }));
@@ -307,8 +314,8 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
       type: "text",
       placeholder: "****-****-****-****-****",
       autoComplete: "off",
-      valid: isValidDeviceToken(form.device_token),
-      inlineError: form.device_token.trim() && !isValidDeviceToken(form.device_token)
+      valid: deviceTokenValid,
+      inlineError: form.device_token.trim() && !deviceTokenValid
         ? "A device token has 20 letters and numbers."
         : null,
     });
@@ -817,7 +824,9 @@ function DoneStep({ name, onGoDashboard }) {
       </p>
 
       {/* Discovery paths — where to find Luna after setup */}
-      <DiscoveryPaths name={label} />
+      <Suspense fallback={null}>
+        <DiscoveryPaths name={label} />
+      </Suspense>
 
       <div className="mt-8">
         <Button
@@ -889,6 +898,13 @@ export default function SetupPage() {
   useEffect(() => {
     navigateRef.current = navigate;
   }, [navigate]);
+
+  // Warm the later steps after the welcome paint, so moving forward does not
+  // wait on a fresh chunk.
+  useEffect(() => {
+    PreflightStep.preload().catch(() => {});
+    DiscoveryPaths.preload().catch(() => {});
+  }, []);
 
   // Read the device token before the wizard renders and remove it from the
   // visible URL immediately. Query-string secrets are stripped, never accepted.
@@ -1078,7 +1094,11 @@ export default function SetupPage() {
   if (shownStep === STEP.WELCOME) {
     renderedStep = <WelcomeStep onBegin={handleBegin} advancing={advancing} />;
   } else if (shownStep === STEP.PREFLIGHT) {
-    renderedStep = <PreflightStep onPass={handlePreflightPass} advancing={advancing} />;
+    renderedStep = (
+      <Suspense fallback={<div className="grid min-h-28 place-items-center"><Spinner /></div>}>
+        <PreflightStep onPass={handlePreflightPass} advancing={advancing} />
+      </Suspense>
+    );
   } else if (shownStep === STEP.ACCOUNT) {
     renderedStep = (
       <AccountStep

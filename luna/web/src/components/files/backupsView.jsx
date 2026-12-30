@@ -19,12 +19,21 @@ const DAY_S = 24 * 60 * 60;
 const KEPT_DAYS = 30;
 const NEVER_REPLACE_HINT = "Never replaces anything: if the name is taken, the copy gets a new name.";
 
+const dateFormatters = new Map();
+
 function dateText(unixSeconds) {
-  return new Date(Number(unixSeconds) * 1000).toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
+  const date = new Date(Number(unixSeconds) * 1000);
+  if (Number.isNaN(date.getTime())) return "Invalid Date";
+  let formatter = dateFormatters.get("short");
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    });
+    dateFormatters.set("short", formatter);
+  }
+  return formatter.format(date);
 }
 
 export function VersionsModal({ driveId, backup, file, onClose }) {

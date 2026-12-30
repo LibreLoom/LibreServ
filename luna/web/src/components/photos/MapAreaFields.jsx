@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import PropTypes from "prop-types";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Crop, TriangleAlert } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -26,14 +26,22 @@ const MOVES = [
  *   idPrefix?: string,
  * }} props
  */
-export default function MapAreaFields({ value = null, onChange, idPrefix = "map-area" }) {
+function MapAreaFields({ value = null, onChange, idPrefix = "map-area" }) {
   const [draft, setDraft] = useState(() => toDraft(value));
   const [error, setError] = useState(/** @type {string | null} */ (null));
 
   // A drag on the map (or a nudge) rewrites the fields.
   useEffect(() => {
+    const next = toDraft(value);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- mirror the map's box into the fields
-    setDraft(toDraft(value));
+    setDraft((prev) =>
+      prev.north === next.north &&
+      prev.south === next.south &&
+      prev.west === next.west &&
+      prev.east === next.east
+        ? prev
+        : next,
+    );
     setError(null);
   }, [value]);
 
@@ -126,3 +134,5 @@ MapAreaFields.propTypes = {
   onChange: PropTypes.func.isRequired,
   idPrefix: PropTypes.string,
 };
+
+export default memo(MapAreaFields);

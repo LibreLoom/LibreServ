@@ -139,7 +139,9 @@ const MODEL_EXT = new Set(["stl", "obj", "glb", "gltf", "3mf", "ply", "fbx", "da
 
 /** @param {string} name */
 export function fileExtension(name) {
-  const base = String(name || "").split("/").pop() || "";
+  const str = String(name || "");
+  const slash = str.lastIndexOf("/");
+  const base = slash >= 0 ? str.slice(slash + 1) : str;
   const lower = base.toLowerCase();
   // Compound archives
   if (lower.endsWith(".tar.gz")) return "tar.gz";
@@ -172,11 +174,14 @@ export function needsPhotoPreview(name) {
 
 /** @param {string} name */
 export function isTextFile(name) {
-  const ext = fileExtension(name);
+  const str = String(name || "");
+  const slash = str.lastIndexOf("/");
+  const base = slash >= 0 ? str.slice(slash + 1) : str;
+  const dot = base.lastIndexOf(".");
+  const ext = dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
   if (TEXT_EXT.has(ext)) return true;
   // No extension -> treat as plain text only for short common names.
   if (!ext) {
-    const base = String(name || "").split("/").pop() || "";
     return /^(readme|license|licence|changelog|todo|authors|copying)$/i.test(base);
   }
   return false;
@@ -270,7 +275,9 @@ export function isSqliteFile(name) {
 
 /** @param {string} name */
 export function isDiagramFile(name) {
-  const base = (String(name || "").split("/").pop() || "").toLowerCase();
+  const str = String(name || "");
+  const slash = str.lastIndexOf("/");
+  const base = (slash >= 0 ? str.slice(slash + 1) : str).toLowerCase();
   return (
     DIAGRAM_EXT.has(fileExtension(base)) ||
     base.endsWith(".drawio.svg") ||
@@ -309,34 +316,57 @@ export function viewerNeedsSession(name) {
  * @returns {OpenableKind | null}
  */
 export function openableKind(name) {
+  const str = String(name || "");
+  const slash = str.lastIndexOf("/");
+  const base = slash >= 0 ? str.slice(slash + 1) : str;
+  const lower = base.toLowerCase();
+  let ext;
+  if (lower.endsWith(".tar.gz")) ext = "tar.gz";
+  else if (lower.endsWith(".tar.bz2")) ext = "tar.bz2";
+  else if (lower.endsWith(".tar.xz")) ext = "tar.xz";
+  else {
+    const dot = base.lastIndexOf(".");
+    ext = dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
+  }
   // Form documents are JSON under the hood; classify them before anything
   // text-adjacent can claim them.
-  if (isFormFile(name)) return "form";
+  if (FORM_EXT.has(ext)) return "form";
   // A SQLite container under the hood too; the backup editor reads it.
-  if (isMailbakFile(name)) return "mailbak";
+  if (MAILBAK_EXT.has(ext)) return "mailbak";
   // Before image: `x.drawio.svg`/`.png` are diagrams that happen to render —
   // the editor is the point, the embedded image is just its preview.
-  if (isDiagramFile(name)) return "diagram";
+  if (
+    DIAGRAM_EXT.has(ext) ||
+    lower.endsWith(".drawio.svg") ||
+    lower.endsWith(".drawio.png")
+  ) {
+    return "diagram";
+  }
   // Before text: `.excalidraw` is JSON — the editor, not the text surface.
-  if (isWhiteboardFile(name)) return "whiteboard";
-  if (isSqliteFile(name)) return "sqlite";
-  if (isImageFile(name)) return "image";
-  if (isVideoFile(name)) return "video";
-  if (isOfficeFile(name)) return "office";
-  if (isPdfFile(name)) return "pdf";
-  if (isAudioFile(name)) return "audio";
-  if (isEbookFile(name)) return "ebook";
-  if (isComicFile(name)) return "comic";
-  if (isFontFile(name)) return "font";
-  if (isModelFile(name)) return "model";
-  if (isNotebookFile(name)) return "notebook";
-  if (isGeoFile(name)) return "geo";
-  if (isCalendarFile(name)) return "calendar";
-  if (isContactFile(name)) return "contact";
-  if (isArchiveFile(name)) return "archive";
-  if (isCsvFile(name)) return "csv";
-  if (isMarkdownFile(name)) return "markdown";
-  if (isTextFile(name)) return "text";
+  if (WHITEBOARD_EXT.has(ext)) return "whiteboard";
+  if (SQLITE_EXT.has(ext)) return "sqlite";
+  if (IMAGE_EXT.has(ext)) return "image";
+  if (VIDEO_EXT.has(ext)) return "video";
+  if (Object.hasOwn(OFFICE_FORMATS, ext)) return "office";
+  if (PDF_EXT.has(ext)) return "pdf";
+  if (AUDIO_EXT.has(ext)) return "audio";
+  if (EBOOK_EXT.has(ext)) return "ebook";
+  if (COMIC_EXT.has(ext)) return "comic";
+  if (FONT_EXT.has(ext)) return "font";
+  if (MODEL_EXT.has(ext)) return "model";
+  if (NOTEBOOK_EXT.has(ext)) return "notebook";
+  if (GEO_EXT.has(ext)) return "geo";
+  if (CALENDAR_EXT.has(ext)) return "calendar";
+  if (CONTACT_EXT.has(ext)) return "contact";
+  if (ARCHIVE_EXT.has(ext) || ext === "tar.gz" || ext === "tar.bz2" || ext === "tar.xz") {
+    return "archive";
+  }
+  if (CSV_EXT.has(ext)) return "csv";
+  if (MARKDOWN_EXT.has(ext)) return "markdown";
+  if (TEXT_EXT.has(ext)) return "text";
+  if (!ext && /^(readme|license|licence|changelog|todo|authors|copying)$/i.test(base)) {
+    return "text";
+  }
   return null;
 }
 

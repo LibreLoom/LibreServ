@@ -31,20 +31,20 @@ const FilePage = lazyWithPreload(() => import("./pages/FilePage"));
 const PhotosPage = lazyWithPreload(() => import("./pages/PhotosPage"));
 const SharedPage = lazyWithPreload(() => import("./pages/SharedPage"));
 const DashboardPage = lazyWithPreload(() => import("./pages/DashboardPage"));
-const LoginPage = lazy(() => import("./pages/LoginPage"));
-const SetupPage = lazy(() => import("./pages/SetupPage"));
-const NotFoundPage = lazy(() => import("./pages/NotFoundPage"));
+const LoginPage = lazyWithPreload(() => import("./pages/LoginPage"));
+const SetupPage = lazyWithPreload(() => import("./pages/SetupPage"));
+const NotFoundPage = lazyWithPreload(() => import("./pages/NotFoundPage"));
 const SettingsPage = lazyWithPreload(() => import("./pages/SettingsPage"));
 // The file task card and its animation library stay out of the first download:
 // most page loads never start a file operation.
 const FileOpsDock = lazyWithPreload(() => import("./components/files/fileOps/FileOpsDock.jsx"));
 const FileSearch = lazyWithPreload(() => import("./components/files/FileSearch.jsx"));
-const PublicSharePage = lazy(() => import("./pages/PublicSharePage"));
-const InvitePage = lazy(() => import("./pages/InvitePage"));
-const RecoveryWizardPage = lazy(() => import("./pages/RecoveryWizardPage"));
+const PublicSharePage = lazyWithPreload(() => import("./pages/PublicSharePage"));
+const InvitePage = lazyWithPreload(() => import("./pages/InvitePage"));
+const RecoveryWizardPage = lazyWithPreload(() => import("./pages/RecoveryWizardPage"));
 // Easter eggs, kept out of the first download like the rest of the rare pages.
-const LorePage = lazy(() => import("./pages/LorePage"));
-const PigeonPage = lazy(() => import("./pages/PigeonPage"));
+const LorePage = lazyWithPreload(() => import("./pages/LorePage"));
+const PigeonPage = lazyWithPreload(() => import("./pages/PigeonPage"));
 // Dev only: opens flows that have no button of their own, for the state gallery.
 const FormatFlowHarness = import.meta.env.DEV ? lazy(() => import("./dev/flows/FormatFlowHarness.jsx")) : null;
 
@@ -62,6 +62,16 @@ const NAV_PAGES = {
   "/settings": SettingsPage,
 };
 
+const INITIAL_ROUTE_PAGES = {
+  ...NAV_PAGES,
+  "/login": LoginPage,
+  "/setup": SetupPage,
+  "/recover": RecoveryWizardPage,
+  "/gallery": PhotosPage,
+  "/lore": LorePage,
+  "/pigeon": PigeonPage,
+};
+
 function savesData() {
   return Boolean(/** @type {any} */ (navigator).connection?.saveData);
 }
@@ -70,6 +80,28 @@ function savesData() {
 function preloadNav(to) {
   if (!savesData()) NAV_PAGES[to.split("#")[0]]?.preload().catch(() => {});
 }
+
+/**
+ * Start the current route's code before React renders, so its download runs
+ * alongside the entry bundle and the sign-in check (W1/W2/W15).
+ */
+function preloadCurrentRoute() {
+  if (savesData() || typeof window === "undefined") return;
+  const path = window.location.pathname.replace(/\/+$/, "") || "/";
+  let page = INITIAL_ROUTE_PAGES[path];
+  if (!page) {
+    if (path.startsWith("/files/")) page = FilePage;
+    else if (path.startsWith("/s/")) page = PublicSharePage;
+    else if (path.startsWith("/invite/")) page = InvitePage;
+    else page = NotFoundPage;
+  }
+  page?.preload().catch(() => {});
+}
+
+// main.jsx calls preloadRoute before createRoot so the first route's chunk
+// downloads alongside the entry bundle instead of waiting for React to render.
+const AppWithRoutePreload = Object.assign(App, { preloadRoute: preloadCurrentRoute });
+export default AppWithRoutePreload;
 
 function RouteFallback() {
   return (
@@ -314,7 +346,7 @@ function GalleryToPhotosRedirect() {
   return <Navigate to={{ pathname: "/photos", hash }} replace />;
 }
 
-export default function App() {
+function App() {
   return (
     <ThemeProvider>
       <FaviconColor />
@@ -325,7 +357,7 @@ export default function App() {
           <ToastProvider>
             <FileOpsProvider>
             <ShortcutsProvider>
-            <AuthProvider>
+            <AuthProvider queryClient={queryClient}>
             <RouteErrorBoundary>
             <Suspense fallback={<RouteFallback />}>
             <Routes>

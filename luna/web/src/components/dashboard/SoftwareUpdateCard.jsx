@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { CalendarClock, Download } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
@@ -15,7 +15,7 @@ import { postJson, apiErrorMessage } from "../../lib/api";
  * The calm dashboard row for a scheduled automatic update. Failed installs
  * live in "Needs you" and Settings, not here.
  */
-export default function SoftwareUpdateCard() {
+function SoftwareUpdateCard() {
   const updates = useSoftwareUpdates();
   const { addToast } = useToast();
   const queryClient = useQueryClient();
@@ -132,3 +132,5 @@ export default function SoftwareUpdateCard() {
     </section>
   );
 }
+
+export default memo(SoftwareUpdateCard);

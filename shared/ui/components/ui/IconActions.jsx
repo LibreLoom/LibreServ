@@ -31,7 +31,7 @@ function iconButtonClass(surface) {
  * click, such as closing a panel) or a plain link (`href`, for downloads;
  * `run` is left to other places, such as a phone menu).
  *
- * @param {{
+ * @typedef {{
  *   actions: Array<{
  *     key: string,
  *     label: string,
@@ -45,21 +45,22 @@ function iconButtonClass(surface) {
  *   iconSize?: number,
  *   tabIndex?: number,
  *   className?: string,
+ *   color?: string | null,
  *   [key: string]: any,
- * }} props
+ * }} IconActionsProps
  */
-export default function IconActions({
+
+/** @param {IconActionsProps} props */
+function IconActionsView({
   actions,
   surface = "secondary",
   iconSize = 14,
   tabIndex = undefined,
   className = "",
+  color,
   ...rest
 }) {
   const cls = iconButtonClass(surface);
-  // The ghost button's text color on this backdrop: icons are images in
-  // that color, not inline SVGs (lib/iconImage.js, W6).
-  const color = useToneColor(surface === "primary" ? "secondary" : "primary");
   return (
     <TooltipTargets className={cn("flex items-center gap-0.5 flex-wrap justify-end", className)} {...rest}>
       {actions.map(({ key, label, aria, icon: Icon, run, to, href }) => {
@@ -113,6 +114,25 @@ export default function IconActions({
   );
 }
 
+/**
+ * Pass `color` when a parent already subscribes to the theme tone once for a
+ * whole list: this skips a `useToneColor` subscription on every row (W6).
+ * `null` draws normal SVGs (forced colors or no theme tokens yet).
+ * @param {IconActionsProps} props
+ */
+export default function IconActions({ color = undefined, ...props }) {
+  if (color !== undefined) return <IconActionsView {...props} color={color} />;
+  return <IconActionsThemed {...props} />;
+}
+
+/** @param {IconActionsProps} props */
+function IconActionsThemed(props) {
+  // The ghost button's text color on this backdrop: icons are images in
+  // that color, not inline SVGs (lib/iconImage.js, W6).
+  const color = useToneColor(props.surface === "primary" ? "secondary" : "primary");
+  return <IconActionsView {...props} color={color} />;
+}
+
 IconActions.propTypes = {
   actions: PropTypes.arrayOf(
     PropTypes.shape({
@@ -129,4 +149,5 @@ IconActions.propTypes = {
   iconSize: PropTypes.number,
   tabIndex: PropTypes.number,
   className: PropTypes.string,
+  color: PropTypes.string,
 };

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import PropTypes from "prop-types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, History, Laptop, LogOut, Plus, RefreshCw, Trash2, TriangleAlert, X } from "lucide-react";
@@ -19,8 +19,10 @@ import { formatTimeOfDay } from "../../../lib/timeFormat.js";
 import { useTimeFormat } from "../../../hooks/useTimeFormat.jsx";
 import useNavigationIntent from "../../../hooks/useNavigationIntent.js";
 import useLunaAddress from "../../../hooks/useLunaAddress.js";
+import lazyWithPreload from "../../../lib/lazyWithPreload.js";
 import DeviceCodePanel from "../DeviceCodePanel.jsx";
-import DevicesAddModal from "./DevicesAddModal.jsx";
+
+const DevicesAddModal = lazyWithPreload(() => import("./DevicesAddModal.jsx"));
 
 export { DESKTOP_APP_DOWNLOAD_URL, MOBILE_APP_DOWNLOAD_URL };
 
@@ -273,9 +275,9 @@ DeviceRow.propTypes = {
 export default function DevicesCategory() {
   const { addToast } = useToast();
   const queryClient = useQueryClient();
-  const { address, pending: addressPending } = useLunaAddress();
   const [codes, setCodes] = useState(/** @type {Record<string, string>} */ ({}));
   const [addOpen, setAddOpen] = useState(false);
+  const [addMounted, setAddMounted] = useState(false);
   const [addKey, setAddKey] = useState(0);
   const [reconnectDevice, setReconnectDevice] = useState(/** @type {any} */ (null));
   const [disconnectTarget, setDisconnectTarget] = useState(/** @type {any} */ (null));
@@ -294,6 +296,7 @@ export default function DevicesCategory() {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- opens the flow the dashboard asked for
     setReconnectDevice(null);
     setAddKey((key) => key + 1);
+    setAddMounted(true);
     setAddOpen(true);
   }, [openAddDevice, consumeOpenAddDevice]);
 
@@ -356,6 +359,10 @@ export default function DevicesCategory() {
 
   const list = Array.isArray(devices.data) ? devices.data : [];
   const devicesLoaded = devices.isSuccess && Array.isArray(devices.data);
+  // The address is only shown while a device is waiting to connect; do not
+  // poll the address endpoint for the whole time this category is open.
+  const hasConnecting = list.some((device) => device?.connecting);
+  const { address, pending: addressPending } = useLunaAddress({ enabled: hasConnecting });
   const pendingDisconnectId = disconnect.isPending ? disconnect.variables?.id : "";
   const pendingDisconnectIsPending = Boolean(disconnect.isPending && disconnect.variables?.pending);
 
@@ -381,6 +388,7 @@ export default function DevicesCategory() {
   function openAdd(device = null) {
     setReconnectDevice(device);
     setAddKey((key) => key + 1);
+    setAddMounted(true);
     setAddOpen(true);
   }
 
@@ -522,16 +530,20 @@ export default function DevicesCategory() {
         }}
       />
 
-      <DevicesAddModal
-        key={addKey}
-        open={addOpen}
-        onClose={closeAdd}
-        reconnectName={reconnectDevice?.name || ""}
-        devices={list}
-        devicesLoaded={devicesLoaded}
-        onIssued={handleIssued}
-        onDiscarded={handleDiscarded}
-      />
+      {addMounted ? (
+        <Suspense fallback={null}>
+          <DevicesAddModal
+            key={addKey}
+            open={addOpen}
+            onClose={closeAdd}
+            reconnectName={reconnectDevice?.name || ""}
+            devices={list}
+            devicesLoaded={devicesLoaded}
+            onIssued={handleIssued}
+            onDiscarded={handleDiscarded}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

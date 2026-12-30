@@ -6,6 +6,8 @@ import ClickableCard from "../components/cards/ClickableCard.jsx";
 import Page from "@libreloom/ui/components/ui/Page.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 
+const REHYPE_PLUGINS = [rehypeSanitize];
+
 export default function LorePage() {
   const [loreContent, setLoreContent] = useState("");
   const [loading, setLoading] = useState(true);
@@ -46,7 +48,7 @@ export default function LorePage() {
             <div className="markdown-content m-late">
               {/* Map markdown elements to app typography + spacing. */}
               <ReactMarkdown
-                rehypePlugins={[rehypeSanitize]}
+                rehypePlugins={REHYPE_PLUGINS}
                 components={{
                   h1: (props) => (
                     <h1

@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { Link } from "react-router-dom";
 import { FileText, Folder, History } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
@@ -43,10 +44,16 @@ const KIND_ICONS = {
 export default function RecentsCard({ items, drives = [] }) {
   const isMdUp = useIsMdUp();
 
-  if (!Array.isArray(items)) return null;
   // Drives are not recents; ignore any row an older server still sends.
-  const visible = items.filter(
-    (item) => item?.path && (item.kind === "file" || item.kind === "folder"),
+  const visible = useMemo(
+    () => (Array.isArray(items) ? items.filter(
+      (item) => item?.path && (item.kind === "file" || item.kind === "folder"),
+    ) : []),
+    [items],
+  );
+  const driveLabels = useMemo(
+    () => new Map(drives.map((drive) => [drive.id, drive.label])),
+    [drives],
   );
   if (visible.length === 0) return null;
 
@@ -57,7 +64,7 @@ export default function RecentsCard({ items, drives = [] }) {
       <ul className="space-y-3">
         {visible.slice(0, limit).map((item) => {
           const KindIcon = KIND_ICONS[item.kind] || Folder;
-          const liveLabel = drives.find((d) => d.id === item.driveId)?.label;
+          const liveLabel = driveLabels.get(item.driveId);
           const name = recentItemName(item, liveLabel);
           const locationLine = recentItemLocationLine(item, liveLabel);
           return (

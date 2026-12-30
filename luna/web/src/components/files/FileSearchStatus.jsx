@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import ProgressStatusChip from "@libreloom/ui/components/common/ProgressStatusChip.jsx";
 import IndexIssueChip from "../common/IndexIssueChip.jsx";
@@ -61,7 +61,7 @@ function statusParts(scan, etaText, etaShort) {
  *   className?: string,
  * }} props
  */
-export default function FileSearchStatus({ scan, failedDrives = [], onRescan, rescanning = false, className }) {
+function FileSearchStatus({ scan, failedDrives = [], onRescan, rescanning = false, className }) {
   // Indexing names first, then the words inside files: both mean a file
   // might not turn up yet.
   const scanning = Boolean(scan?.scanning || scan?.contents_reading);
@@ -127,3 +127,5 @@ export default function FileSearchStatus({ scan, failedDrives = [], onRescan, re
     />
   );
 }
+
+export default memo(FileSearchStatus);

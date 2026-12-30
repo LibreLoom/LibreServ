@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Link } from "react-router-dom";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -20,7 +21,7 @@ const MAX_ALBUMS = 8;
  *   albums?: Array<{ id: string, name: string, kind: string, drive_id: string, album_id: string }>,
  * }} props
  */
-export default function SharedAlbumsCard({ albums }) {
+function SharedAlbumsCard({ albums }) {
   if (!Array.isArray(albums) || albums.length === 0) return null;
 
   return (
@@ -45,3 +46,5 @@ export default function SharedAlbumsCard({ albums }) {
     </Card>
   );
 }
+
+export default memo(SharedAlbumsCard);

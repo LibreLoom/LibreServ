@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { AuthProvider, useAuth } from "./AuthContext";
@@ -393,6 +393,84 @@ describe("AuthProvider when Luna is unreachable", () => {
     }));
     renderApp();
     expect(await screen.findByText("LUNA HOME")).toBeInTheDocument();
+    expect(screen.queryByText("SETUP WIZARD")).not.toBeInTheDocument();
+  });
+});
+
+describe("AuthProvider on public share links", () => {
+  const json = (body, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  const signedInFetch = () => vi.fn(async (url) => {
+    const u = String(url);
+    if (u.endsWith("/api/v1/auth/me")) return json({ id: "u1", username: "ada", role: "admin" });
+    if (u.endsWith("/api/v1/auth/status")) return json({ has_admin: true });
+    if (u.endsWith("/api/v1/setup")) return json({ name: "Luna", setup_completed: true });
+    return json({}, 404);
+  });
+
+  function Probe() {
+    const { user, loading } = useAuth();
+    const navigate = useNavigate();
+    return (
+      <div>
+        <span>{loading ? "LOADING" : "READY"}</span>
+        <span>{user ? `USER ${user.username}` : "GUEST"}</span>
+        <button type="button" onClick={() => navigate("/")}>GO HOME</button>
+      </div>
+    );
+  }
+
+  function renderShare() {
+    return render(
+      <MemoryRouter initialEntries={["/s/tok1"]}>
+        <AuthProvider deferredBootstrapDelayMs={60_000}>
+          <Routes>
+            <Route path="/s/:token" element={<Probe />} />
+            <Route path="/" element={<Probe />} />
+            <Route path="/setup" element={<div>SETUP WIZARD</div>} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    );
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("keeps auth reads off a guest share link's critical path (W15)", async () => {
+    window.history.replaceState(null, "", "/s/tok1");
+    const fetchMock = vi.fn(async () => json({}, 404));
+    vi.stubGlobal("fetch", fetchMock);
+    renderShare();
+    expect(screen.getByText("LOADING")).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // A signed-in guest who leaves the link gets their session back before
+    // RequireAuth can show the sign-in form.
+    vi.stubGlobal("fetch", signedInFetch());
+    fireEvent.click(screen.getByText("GO HOME"));
+    expect(await screen.findByText("USER ada")).toBeInTheDocument();
+    expect(screen.getByText("READY")).toBeInTheDocument();
+    expect(screen.queryByText("SETUP WIZARD")).not.toBeInTheDocument();
+  });
+
+  it("restores a signed-in guest on idle without redirecting off the link", async () => {
+    window.history.replaceState(null, "", "/s/tok1");
+    vi.stubGlobal("fetch", signedInFetch());
+    render(
+      <MemoryRouter initialEntries={["/s/tok1"]}>
+        <AuthProvider deferredBootstrapDelayMs={10}>
+          <Routes>
+            <Route path="/s/:token" element={<Probe />} />
+            <Route path="/setup" element={<div>SETUP WIZARD</div>} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    );
+    expect(await screen.findByText("USER ada")).toBeInTheDocument();
+    expect(screen.getByText("READY")).toBeInTheDocument();
     expect(screen.queryByText("SETUP WIZARD")).not.toBeInTheDocument();
   });
 });

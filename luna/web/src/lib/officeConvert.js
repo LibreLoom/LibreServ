@@ -55,12 +55,14 @@ async function epubToDocx(bytes) {
   const chapters = listZipEntries(bytes)
     .filter((e) => /\.(xhtml|html|htm)$/i.test(e.name) && !e.name.endsWith("/"))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-  const parts = [];
-  for (const entry of chapters) {
-    const data = await readZipEntry(bytes, entry);
-    const text = htmlToParagraphs(decodeText(data));
-    if (text) parts.push(text);
-  }
+  // Read and strip the chapters together; order is kept by Promise.all.
+  const texts = await Promise.all(
+    chapters.map(async (entry) => {
+      const data = await readZipEntry(bytes, entry);
+      return htmlToParagraphs(decodeText(data));
+    }),
+  );
+  const parts = texts.filter(Boolean);
   return blankDocx(parts.join("\n\n"));
 }
 

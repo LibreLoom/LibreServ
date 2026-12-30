@@ -24,12 +24,21 @@ export function toDraft(bbox) {
  * @returns {{ bbox: Bbox } | { error: string }}
  */
 export function parseAreaFields(draft) {
-  const nums = EDGES.map((e) => ({ ...e, n: draft[e.key] === "" ? NaN : Number(draft[e.key]) }));
-  const missing = nums.find((e) => !Number.isFinite(e.n));
-  if (missing) return { error: `Type a number for the ${missing.key} edge.` };
-  const bad = nums.find((e) => e.n < e.min || e.n > e.max);
-  if (bad) return { error: `The ${bad.key} edge must be between ${bad.min} and ${bad.max}.` };
-  const [north, south, west, east] = nums.map((e) => e.n);
+  /** @type {Record<string, number>} */
+  const values = {};
+  for (const edge of EDGES) {
+    const raw = draft[edge.key];
+    const n = raw === "" ? NaN : Number(raw);
+    if (!Number.isFinite(n)) return { error: `Type a number for the ${edge.key} edge.` };
+    values[edge.key] = n;
+  }
+  for (const edge of EDGES) {
+    const n = values[edge.key];
+    if (n < edge.min || n > edge.max) {
+      return { error: `The ${edge.key} edge must be between ${edge.min} and ${edge.max}.` };
+    }
+  }
+  const { north, south, west, east } = values;
   if (south >= north) return { error: "The south edge must be below the north edge." };
   if (west >= east) return { error: "The west edge must be left of the east edge." };
   return { bbox: [west, south, east, north] };

@@ -4,6 +4,7 @@ import {
   apiErrorMessage,
   apiFetch,
   deleteJson,
+  getDrives,
   postForm,
   postFormProgress,
   postJson,
@@ -280,6 +281,34 @@ describe("apiFetch cancel", () => {
     const res = await apiFetch("/api/v1/setup", { timeoutMs: 10_000 });
     expect(res.status).toBe(200);
     expect(typeof fetchSpy.mock.calls[0][1].signal?.addEventListener).toBe("function");
+  });
+});
+
+describe("getDrives", () => {
+  it("passes a caller's signal so a superseded drive read cancels", async () => {
+    const controller = new AbortController();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementationOnce(
+      (_url, init) => new Promise((_resolve, reject) => {
+        init.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+      }),
+    );
+    const pending = getDrives({ signal: controller.signal });
+    expect(fetchSpy.mock.calls[0][0]).toBe("/api/v1/drives");
+    expect(fetchSpy.mock.calls[0][1].signal).toBe(controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("ignores unrelated React Query context fields", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      /** @type {any} */ (new Response("[]", { status: 200 })),
+    );
+    expect(await getDrives(/** @type {any} */ ({ queryKey: ["drives"], signal: undefined }))).toEqual([]);
+    expect(fetchSpy.mock.calls[0][1]).toEqual(expect.objectContaining({
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    }));
+    expect(/** @type {any} */ (fetchSpy.mock.calls[0][1]).queryKey).toBeUndefined();
   });
 });
 

@@ -17,13 +17,15 @@ import { getJson } from "../lib/api";
  *   local: AccessAddress[],
  *   lan_blocked: boolean,
  * }} AccessAddressesBody
+ * @param {{ enabled?: boolean }} [options]
  */
-export default function useAccessAddresses() {
+export default function useAccessAddresses({ enabled = true } = {}) {
   return useQuery({
     queryKey: ["access-addresses"],
     queryFn: () => getJson("/api/v1/network/addresses", { cache: "no-store" }),
     refetchInterval: 3000,
     gcTime: 0,
     retry: false,
+    enabled,
   });
 }

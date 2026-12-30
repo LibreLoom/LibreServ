@@ -28,6 +28,65 @@ function defaultWorkerFactory() {
   });
 }
 
+/** @type {Worker | null} */
+let warmWorker = null;
+/** @type {(() => void) | null} */
+let warmCleanup = null;
+
+/**
+ * Boot the SQLite worker (and its sql.js wasm) before the database bytes have
+ * finished downloading; the next `createSqliteClient()` adopts that worker.
+ * Safe to call more than once; waits for warmup to fail quietly otherwise.
+ */
+export function prewarmSqliteWorker() {
+  if (warmWorker || typeof Worker === "undefined") return;
+  /** @type {Worker} */
+  let worker;
+  try {
+    worker = defaultWorkerFactory();
+  } catch {
+    return;
+  }
+  warmWorker = worker;
+  const cleanup = () => {
+    worker.removeEventListener("error", onError);
+    worker.removeEventListener("message", onMessage);
+  };
+  const onError = () => {
+    cleanup();
+    if (warmCleanup === cleanup) warmCleanup = null;
+    if (warmWorker === worker) warmWorker = null;
+    try {
+      worker.terminate();
+    } catch {
+      // already gone
+    }
+  };
+  const onMessage = (event) => {
+    const data = event?.data || {};
+    if (data.id !== 0 || data.ok) return;
+    // Warmup failed (missing/broken wasm) — let the next client start fresh.
+    onError();
+  };
+  warmCleanup = cleanup;
+  worker.addEventListener("error", onError);
+  worker.addEventListener("message", onMessage);
+  try {
+    worker.postMessage({ id: 0, type: "warm" });
+  } catch {
+    onError();
+  }
+}
+
+function takeWarmWorker() {
+  const worker = warmWorker;
+  if (!worker) return defaultWorkerFactory();
+  warmCleanup?.();
+  warmCleanup = null;
+  warmWorker = null;
+  return worker;
+}
+
 export class SqliteClient {
   /**
    * @param {() => Worker} [workerFactory]
@@ -162,5 +221,5 @@ export class SqliteClient {
 }
 
 export function createSqliteClient() {
-  return new SqliteClient();
+  return new SqliteClient(takeWarmWorker);
 }

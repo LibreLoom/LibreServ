@@ -11,7 +11,7 @@ import { apiErrorMessage, postJson } from "../lib/api.js";
 export default function useIndexRescan() {
   const client = useQueryClient();
   const { addToast } = useToast();
-  const mutation = useMutation({
+  const { mutate, isPending } = useMutation({
     /** @param {string[]} ids */
     mutationFn: async (ids) => {
       for (const id of ids) {
@@ -38,6 +38,8 @@ export default function useIndexRescan() {
       });
     },
   });
-  const rescan = useCallback((ids) => mutation.mutate(ids), [mutation]);
-  return { rescan, rescanning: mutation.isPending };
+  // `mutate` keeps one identity across renders; depending on the whole
+  // useMutation result gave memoized consumers a fresh `rescan` every render.
+  const rescan = useCallback((/** @type {string[]} */ ids) => mutate(ids), [mutate]);
+  return { rescan, rescanning: isPending };
 }

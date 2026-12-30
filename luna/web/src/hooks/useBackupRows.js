@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { getJson } from "../lib/api.js";
 import { buildBackupRows } from "../lib/backupRows.js";
-import { getPhraseStatus, PHRASE_QUERY_KEY } from "../lib/cloudPhrase.js";
+import { getPhraseStatus, PHRASE_QUERY_KEY } from "../lib/cloudPhraseStatus.js";
 
 /**
  * The one place that reads drive backups, cloud backups and the recovery phrase

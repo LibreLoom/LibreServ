@@ -249,7 +249,7 @@ function routePhraseApi(/** @type {any} */ options = {}) {
 
 /** Pastes a phrase into the check boxes and continues. */
 async function typePhraseAndContinue(user, phrase, label = "Continue") {
-  await user.click(screen.getByLabelText("Word 1"));
+  await user.click(await screen.findByLabelText("Word 1"));
   await user.paste(phrase);
   await user.click(screen.getByRole("button", { name: label }));
 }

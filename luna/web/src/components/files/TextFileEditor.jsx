@@ -24,6 +24,20 @@ const AUTOSAVE_TICK_MS = 250;
 const HYDRATE_TIMEOUT_MS = 10_000;
 
 /**
+ * True when the shared document differs from the saved baseline. A length
+ * mismatch is already proof of a difference, so the common case (typing adds
+ * or removes characters) skips serializing the whole document. The full
+ * string comparison only runs when the lengths still match.
+ * @param {CollabDocSync | null} session
+ * @param {string | null} baseline
+ */
+function isDirtyAgainst(session, baseline) {
+  if (!session || !session.hydrated || baseline == null) return false;
+  if (session.ytext.length !== baseline.length) return true;
+  return session.serialize() !== baseline;
+}
+
+/**
  * Fullscreen plaintext/markdown editor — the writable counterpart to the
  * modal's read-only text preview. Mounts inside FullscreenEditorFrame and
  * plugs into its save contract: registers an upload thunk once the session
@@ -81,8 +95,6 @@ function EditorSession({
 }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(/** @type {string|null} */ (null));
-  /** What the drive holds — the dirty baseline. Null until the fetch lands. */
-  const [baseline, setBaseline] = useState(/** @type {string|null} */ (null));
   const [peers, setPeers] = useState(/** @type {import("./collabDocSync.js").PeerInfo[]} */ ([]));
   const [connStatus, setConnStatus] = useState("connecting");
   const [mdMode, setMdMode] = useState(/** @type {"write"|"source"|"read"} */ (canWrite ? "write" : "read"));
@@ -91,14 +103,19 @@ function EditorSession({
   // Guests have no session for the collab hub — solo mode seeds the doc
   // straight from the file and saves through the link instead.
   const solo = source.collab === false;
-  // Bump on every document update so dirty state and the read-mode preview
-  // see remote edits, not just local keystrokes.
-  const [, setDocVersion] = useState(0);
   const syncRef = useRef(/** @type {CollabDocSync | null} */ (null));
-  // Autosave bookkeeping. `baselineRef` mirrors the `baseline` state so the
-  // tick reads the latest disk copy without re-arming the interval.
+  // What the drive holds — the dirty baseline. Null until the fetch lands.
+  // Kept in a ref so the document update and autosave listeners read the
+  // latest baseline without re-subscribing; only a dirty-state flip re-renders.
   const baselineRef = useRef(/** @type {string | null} */ (null));
-  baselineRef.current = baseline;
+  const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(false);
+  /** @param {boolean} next */
+  function applyDirty(next) {
+    if (dirtyRef.current === next) return;
+    dirtyRef.current = next;
+    setDirty(next);
+  }
   const lastEditRef = useRef(0);
   const dirtySinceRef = useRef(0);
   const lastSaveAttemptRef = useRef(0);
@@ -117,7 +134,10 @@ function EditorSession({
         // nearly) this document, so our dirty baseline moves with it.
         onPeerSaved: () => {
           const s = syncRef.current;
-          if (s) setBaseline(s.serialize());
+          if (!s) return;
+          const body = s.serialize();
+          baselineRef.current = body;
+          applyDirty(isDirtyAgainst(s, body));
         },
       }),
   );
@@ -127,10 +147,11 @@ function EditorSession({
     let cancelled = false;
     const hydration = new AbortController();
     const onDocUpdate = () => {
-      setDocVersion((v) => v + 1);
       // Remote ops count too — a peer's edit also leaves the doc ahead of
-      // the file on the drive.
+      // the file on the drive. Only a dirty-state flip needs a render: typing
+      // more characters while already dirty leaves the UI unchanged.
       lastEditRef.current = Date.now();
+      applyDirty(isDirtyAgainst(sync, baselineRef.current));
     };
     sync.ydoc.on("update", onDocUpdate);
     sync.connect();
@@ -145,8 +166,9 @@ function EditorSession({
               return res.text();
             })();
         if (cancelled) return;
-        setBaseline(body);
+        baselineRef.current = body;
         sync.adoptContent(body);
+        applyDirty(isDirtyAgainst(sync, body));
         // With the hub, the file seeds the doc only after its welcome. Until
         // then the doc is empty by timing, and typing into it would block the
         // seed and later save over the real file. Keep the loading screen up.
@@ -171,16 +193,11 @@ function EditorSession({
     };
   }, [sync, driveId, path, source]);
 
-  // Dirty only counts once the shared doc is hydrated — between the fetch
-  // resolving (baseline set) and the seed/sync landing, the doc is empty by
-  // timing, not by fact.
-  const isDirty =
-    sync.hydrated && baseline != null && sync.serialize() !== baseline;
   // Report dirty upward; the clean report happens inside save() so the
   // frame's "Saved" pill only shows after a real save, not on load.
   useEffect(() => {
-    if (isDirty && canWrite) onSaveStateChange(true);
-  }, [isDirty, canWrite, onSaveStateChange]);
+    if (dirty && canWrite) onSaveStateChange(true);
+  }, [dirty, canWrite, onSaveStateChange]);
 
   const save = useCallback(async () => {
     const session = syncRef.current;
@@ -193,7 +210,8 @@ function EditorSession({
     try {
       const body = session.serialize();
       await source.saveFile(driveId, path, name, new Blob([body], { type: "text/plain" }));
-      setBaseline(body);
+      baselineRef.current = body;
+      applyDirty(isDirtyAgainst(session, body));
       session.notifySaved(body.length);
       onSaved?.();
       onSaveStateChange(false);
@@ -213,11 +231,7 @@ function EditorSession({
     const id = setInterval(() => {
       const session = syncRef.current;
       const now = Date.now();
-      const dirty =
-        session != null &&
-        session.hydrated &&
-        baselineRef.current != null &&
-        session.serialize() !== baselineRef.current;
+      const dirty = isDirtyAgainst(session, baselineRef.current);
       if (!dirty) {
         dirtySinceRef.current = 0;
         return;
@@ -250,6 +264,19 @@ function EditorSession({
     });
     return () => onRegisterSave(null);
   }, [loading, error, sync, canWrite, save, name, onRegisterSave]);
+
+  // The status-bar numbers change on every cursor move and keystroke; keep
+  // the same state object when they are unchanged so nothing re-renders.
+  const handleStats = useCallback(
+    (/** @type {{ line: number, col: number, words: number }} */ next) => {
+      setStats((prev) =>
+        prev.line === next.line && prev.col === next.col && prev.words === next.words
+          ? prev
+          : next,
+      );
+    },
+    [],
+  );
 
   const peerNames = peers.map((p) => p.username).join(", ");
   const connNote =
@@ -342,7 +369,7 @@ function EditorSession({
             name={name}
             canWrite={canWrite}
             mode={mdMode}
-            onStats={setStats}
+            onStats={handleStats}
             fill
           />
         ) : (
@@ -351,7 +378,7 @@ function EditorSession({
               sync={sync}
               name={name}
               canWrite={canWrite}
-              onStats={setStats}
+              onStats={handleStats}
               fill
             />
           </div>

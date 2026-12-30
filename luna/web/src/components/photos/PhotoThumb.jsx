@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { Check, Heart, Play } from "lucide-react";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
@@ -95,6 +95,23 @@ const ThumbImage = memo(function ThumbImage({ photo, srcSet, sizes, gated }) {
     return whenNearViewport(img, show);
   }, [gated, photo.thumb, srcSet]);
 
+  const imgRefCallback = useCallback((img) => {
+    imgRef.current = img;
+    if (!img) return;
+    if (shownThumb.current !== photo.thumb) {
+      delete img.dataset.thumbLoaded;
+      delete img.dataset.thumbError;
+      shownThumb.current = photo.thumb;
+      if (hideTimer.current !== null) {
+        clearTimeout(hideTimer.current);
+        hideTimer.current = null;
+      }
+    }
+    if (img.getAttribute("src") === photo.thumb && img.complete && img.naturalWidth > 0) {
+      img.dataset.thumbLoaded = "1";
+    }
+  }, [photo.thumb]);
+
   if (!photo.thumb) {
     return (
       <span className="flex h-full w-full items-center justify-center font-mono text-xs">
@@ -112,22 +129,7 @@ const ThumbImage = memo(function ThumbImage({ photo, srcSet, sizes, gated }) {
         />
       ) : null}
       <img
-        ref={(img) => {
-          imgRef.current = img;
-          if (!img) return;
-          if (shownThumb.current !== photo.thumb) {
-            delete img.dataset.thumbLoaded;
-            delete img.dataset.thumbError;
-            shownThumb.current = photo.thumb;
-            if (hideTimer.current !== null) {
-              clearTimeout(hideTimer.current);
-              hideTimer.current = null;
-            }
-          }
-          if (img.getAttribute("src") === photo.thumb && img.complete && img.naturalWidth > 0) {
-            img.dataset.thumbLoaded = "1";
-          }
-        }}
+        ref={imgRefCallback}
         src={gated ? undefined : photo.thumb}
         srcSet={gated ? undefined : srcSet}
         sizes={srcSet ? sizes : undefined}

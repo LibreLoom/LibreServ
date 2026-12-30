@@ -319,6 +319,16 @@ describe("groupByDay", () => {
     expect(b.groups).toHaveLength(1);
     expect(b.groups[0].items.at(-1)).toEqual({ photo: late, index: 5 });
   });
+
+  it("groups only the new suffix when given an append signal", () => {
+    const first = photoList(12);
+    const added = photoList(8, 12);
+    const a = groupByDay(first);
+    const b = groupByDay([...first, ...added], a, true);
+    expect(b).toEqual(groupByDay([...first, ...added]));
+    expect(b.groups[0]).toBe(a.groups[0]);
+    expect(b.groups[1]).toBe(a.groups[1]);
+  });
 });
 
 describe("PhotoTimeline next page", () => {

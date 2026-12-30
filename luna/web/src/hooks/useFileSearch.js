@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getJson } from "../lib/api";
 import { MIN_SEARCH_LENGTH, parseSearchResponse, searchUrl } from "../lib/fileSearch.js";
 
@@ -8,8 +8,9 @@ import { MIN_SEARCH_LENGTH, parseSearchResponse, searchUrl } from "../lib/fileSe
  * waiting even 30 ms showed in W10. A newer request cancels the one still on
  * its way (see `signal` below); lunad still finishes a cancelled one. */
 /** Photos and passages by meaning embed the query with a model (about a
- * second on Luna), so ask for them only once typing pauses. */
-const FULL_DEBOUNCE_MS = 700;
+ * second on Luna), so ask for them only once typing pauses. 400 ms is a pause
+ * between words without firing on every key, and trims W11's wait. */
+const FULL_DEBOUNCE_MS = 400;
 /** How often to ask again while Luna is still reading drives. */
 const SCAN_POLL_MS = 1200;
 /** Reading inside files takes much longer; ask less often meanwhile, but
@@ -27,15 +28,24 @@ const EMPTY_HITS = [];
  * @param {{ enabled?: boolean, kind?: "all" | "dir" | "file" }} [options]
  */
 export default function useFileSearch(typed, { enabled = true, kind = "all" } = {}) {
+  const queryClient = useQueryClient();
   const [fullQ, setFullQ] = useState("");
   const trimmed = typed.trim();
   const q = trimmed;
 
   useEffect(() => {
     if (!enabled || trimmed.length < MIN_SEARCH_LENGTH) return undefined;
-    const full = setTimeout(() => setFullQ(trimmed), FULL_DEBOUNCE_MS);
+    const full = setTimeout(() => {
+      // Start the full search the moment typing pauses, instead of waiting for
+      // the state update and the query's effect a frame later (W11).
+      void queryClient.prefetchQuery({
+        queryKey: ["search", trimmed, kind],
+        queryFn: ({ signal }) => getJson(searchUrl(trimmed, kind), { signal }),
+      });
+      setFullQ(trimmed);
+    }, FULL_DEBOUNCE_MS);
     return () => clearTimeout(full);
-  }, [enabled, trimmed]);
+  }, [enabled, trimmed, kind, queryClient]);
 
   const active = enabled && q.length >= MIN_SEARCH_LENGTH;
 

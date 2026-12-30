@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, CloudUpload, Lock, Play, Shield, Trash2 } from "lucide-react";
@@ -23,8 +23,12 @@ import {
 import { useAuth } from "../../context/AuthContext.jsx";
 import { MovingNote } from "../cloud/RecoveryPhraseCard.jsx";
 import BackupItem from "../protect/BackupItem.jsx";
-import ProtectSheet from "../files/ProtectSheet.jsx";
 import { BACKUPS_PATH, folderHref } from "../../lib/paths.js";
+import lazyWithPreload from "../../lib/lazyWithPreload.js";
+
+// Only opened from a row's Details button, so keep its code (and the phrase
+// dialog it owns) out of the backup list's own chunk.
+const ProtectSheet = lazyWithPreload(() => import("../files/ProtectSheet.jsx"));
 
 const CONNECT_BACKUPS_URL = "https://connect.luna.libreloom.org/backups";
 
@@ -395,11 +399,13 @@ export default function AllBackupsModal({ open, onClose, backups = [] }) {
         <p>Removes every backup of their private items, on drives and in the cloud.</p>
       </ConfirmModal>
       {sheet && (
-        <ProtectSheet
-          driveId={sheet.source_drive}
-          path={sheet.source_path}
-          onClose={() => setSheet(null)}
-        />
+        <Suspense fallback={null}>
+          <ProtectSheet
+            driveId={sheet.source_drive}
+            path={sheet.source_path}
+            onClose={() => setSheet(null)}
+          />
+        </Suspense>
       )}
     </>
   );

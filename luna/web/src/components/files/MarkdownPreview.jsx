@@ -1,11 +1,10 @@
-import { useEffect, useMemo } from "react";
+import { memo, useMemo } from "react";
 import PropTypes from "prop-types";
 import ReactMarkdown from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import MermaidDiagram from "./MermaidDiagram.jsx";
-import { loadMermaid } from "./mermaidSvg.js";
 
 /**
  * The chart text when a `pre` wraps a ```mermaid fence, else null. React
@@ -116,19 +115,13 @@ const markdownComponents = {
  *   resolveHref?: ((href: string) => string | null) | null,
  * }} props
  */
-export default function MarkdownPreview({
+function MarkdownPreview({
   text,
   name,
   className,
   emptyHint,
   resolveHref = null,
 }) {
-  // Warm the diagram engine with the document, so the first diagram does not
-  // pay for the download when it scrolls into view.
-  useEffect(() => {
-    loadMermaid().catch(() => {});
-  }, []);
-
   const components = useMemo(() => {
     if (!resolveHref) return markdownComponents;
     return {
@@ -175,3 +168,5 @@ MarkdownPreview.propTypes = {
   emptyHint: PropTypes.string,
   resolveHref: PropTypes.func,
 };
+
+export default memo(MarkdownPreview);

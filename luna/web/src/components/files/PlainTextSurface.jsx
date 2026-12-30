@@ -1,3 +1,4 @@
+import { memo } from "react";
 import PropTypes from "prop-types";
 import { useFileEditor } from "./useFileEditor.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
@@ -15,7 +16,7 @@ import { cn } from "@libreloom/ui/lib/utils.js";
  *   onStats?: (stats: { line: number, col: number, words: number }) => void,
  * }} props
  */
-export default function PlainTextSurface({ sync, name, canWrite = true, fill = false, onStats }) {
+function PlainTextSurface({ sync, name, canWrite = true, fill = false, onStats }) {
   const { attachHost } = useFileEditor({
     ytext: sync.ytext,
     awareness: sync.awareness,
@@ -41,3 +42,5 @@ PlainTextSurface.propTypes = {
   fill: PropTypes.bool,
   onStats: PropTypes.func,
 };
+
+export default memo(PlainTextSurface);

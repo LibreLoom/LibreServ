@@ -36,6 +36,8 @@ ResultValue.propTypes = {
   value: PropTypes.any,
 };
 
+const MemoResultValue = memo(ResultValue);
+
 /**
  * @param {{
  *   result: {
@@ -56,7 +58,7 @@ function QueryResultTable({ result }) {
     key: `c${index}`,
     label: name || `Column ${index + 1}`,
     render: (/** @type {any} */ row) => (
-      <ResultValue value={row.values[index]} />
+      <MemoResultValue value={row.values[index]} />
     ),
     noRowClick: true,
   })), [result.columns]);

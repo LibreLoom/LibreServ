@@ -3,7 +3,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, u
 import PropTypes from "prop-types";
 import { CalendarDays, CalendarOff, CalendarRange, Check, Save, Trash2, X } from "lucide-react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
+import ModalCard, { EXIT_ANIMATION_MS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
@@ -416,9 +416,21 @@ function PhotosFilterSheet({
   const cameras = Array.isArray(camerasQuery.data?.cameras) ? camerasQuery.data.cameras : EMPTY_LIST;
   const facets = /** @type {PhotosFacets|null} */ (facetsQuery.data && typeof facetsQuery.data === "object" ? facetsQuery.data : null);
   const [saved, setSaved] = useState(readSavedFilters);
-  const [saveName, setSaveName] = useState("");
+  const saveNameRef = useRef(/** @type {HTMLInputElement|null} */ (null));
   const [justCleared, setJustCleared] = useState(false);
   const clearedTimer = useRef(0);
+  // Keep the dialog mounted through its exit, but unmount it while closed so
+  // a closed sheet builds no tree when the page re-renders.
+  const [rendered, setRendered] = useState(open);
+  if (open && !rendered) setRendered(true);
+  useEffect(() => {
+    if (open || !rendered) return undefined;
+    const timer = window.setTimeout(
+      () => setRendered(false),
+      motionIsInstant() ? 0 : EXIT_ANIMATION_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [open, rendered]);
   const [mapNear, setMapNear] = useState(false);
   const [previousOpen, setPreviousOpen] = useState(open);
   if (open !== previousOpen) {
@@ -544,7 +556,7 @@ function PhotosFilterSheet({
   }
 
   function saveCurrent() {
-    const name = saveName.trim();
+    const name = (saveNameRef.current?.value || "").trim();
     if (!name) return;
     const next = [
       { id: `${Date.now()}`, name, filters: { ...draft, formats: [...(draft.formats || [])] } },
@@ -552,7 +564,7 @@ function PhotosFilterSheet({
     ].slice(0, 20);
     writeSavedFilters(next);
     setSaved(next);
-    setSaveName("");
+    if (saveNameRef.current) saveNameRef.current.value = "";
   }
 
   function toggleFormat(fmt) {
@@ -561,6 +573,8 @@ function PhotosFilterSheet({
     else cur.add(fmt);
     patch({ formats: [...cur] });
   }
+
+  if (!rendered) return null;
 
   return (
     <ModalCard
@@ -1094,9 +1108,8 @@ function PhotosFilterSheet({
           <p className="text-sm">Save these filters to use again in this browser.</p>
           <div className="flex flex-wrap gap-2">
             <input
+              ref={saveNameRef}
               type="text"
-              value={saveName}
-              onChange={(e) => setSaveName(e.target.value)}
               placeholder="e.g. Phone only"
               aria-label="Saved filter name"
               className={`flex-1 min-w-[10rem] ${inputClass}`}

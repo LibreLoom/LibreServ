@@ -26,8 +26,14 @@ import { capsBits, CAP } from "./access.js";
 import { contentHref, downloadHref, joinPath, parentPath, pathBasename } from "./paths.js";
 import { sendChunkWithRetry } from "./uploadRetry.js";
 
+// lunad buffers each chunk in RAM (8-16 MiB depending on MemAvailable), so
+// 8 MiB is the one size that always fits. Pipelining chunks hides request
+// latency without raising that ceiling.
 const CHUNK_SIZE = 8 * 1024 * 1024;
 const MULTIPART_LIMIT = 32 * 1024 * 1024;
+const CHUNK_PARALLEL = 3;
+// Leave room on HTTP/1.1's six connections for /complete and status reads.
+const MAX_CHUNK_INFLIGHT = 4;
 
 export async function requireOk(res, fallback) {
   if (res.ok) return res;
@@ -130,7 +136,7 @@ function applyAnswerQuery(params, query = {}) {
  *   downloadHref: (driveId: string, path: string, kind?: string) => string,
  *   collabWsUrl: (driveId: string, path: string) => string,
  *   listDir: (driveId: string, path: string, signal?: AbortSignal) => Promise<object[]>,
- *   stat: (driveId: string, path: string) => Promise<object>,
+ *   stat: (driveId: string, path: string, signal?: AbortSignal) => Promise<object>,
  *   fetchBytes: (driveId: string, path: string, signal?: AbortSignal) => Promise<ArrayBuffer>,
  *   fetchText: (driveId: string, path: string, signal?: AbortSignal) => Promise<string>,
  *   saveFile: (driveId: string, path: string, name: string, blob: Blob, opts?: { headers?: object, coverage?: number, signal?: AbortSignal }) => Promise<unknown>,
@@ -195,6 +201,135 @@ function isNameClash(err) {
 /** @param {unknown} err @param {string} uploadId */
 function keepSessionError(err, uploadId) {
   return Object.assign(/** @type {object} */ (err), { uploadId, completeOnly: true });
+}
+
+/** @type {number} */
+let chunkInflight = 0;
+/** @type {Array<() => void>} */
+const chunkWaiters = [];
+
+function releaseChunkSlot() {
+  chunkInflight -= 1;
+  chunkWaiters.shift()?.();
+}
+
+/**
+ * Cap chunk PUTs across the tab so several large files and several opens
+ * cannot pile up unbounded 8 MiB buffers or fill every browser connection.
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<() => void>}
+ */
+function acquireChunkSlot(signal) {
+  if (signal?.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
+  if (chunkInflight < MAX_CHUNK_INFLIGHT) {
+    chunkInflight += 1;
+    return Promise.resolve(releaseChunkSlot);
+  }
+  return new Promise((resolve, reject) => {
+    /** @type {() => void} */
+    let onAbort = () => {};
+    const grant = () => {
+      signal?.removeEventListener("abort", onAbort);
+      chunkInflight += 1;
+      resolve(releaseChunkSlot);
+    };
+    onAbort = () => {
+      const i = chunkWaiters.indexOf(grant);
+      if (i >= 0) chunkWaiters.splice(i, 1);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    chunkWaiters.push(grant);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Send a blob's chunks with a small window in flight. lunad writes chunks at
+ * their Content-Range offset and only verifies contiguous coverage at
+ * `/complete`, so out-of-order arrivals are safe. A local abort stops sibling
+ * chunks when one fails without turning that failure into "cancelled".
+ *
+ * @param {{
+ *   blob: Blob,
+ *   url: string,
+ *   headers?: Record<string, string>,
+ *   signal?: AbortSignal,
+ *   onProgress?: (loaded: number, total: number) => void,
+ *   onRetry?: (attempt: number) => void,
+ * }} opts
+ */
+async function sendChunks({ blob, url, headers, signal, onProgress, onRetry }) {
+  const size = blob.size;
+  const count = Math.ceil(size / CHUNK_SIZE);
+  /** @type {Map<number, number>} */
+  const loadedByChunk = new Map();
+  let reported = 0;
+  const report = () => {
+    if (!onProgress) return;
+    let loaded = 0;
+    for (const value of loadedByChunk.values()) loaded += value;
+    if (loaded <= reported) return;
+    reported = loaded;
+    onProgress(Math.min(size, loaded), size);
+  };
+
+  const chunkAbort = new AbortController();
+  const onCallerAbort = () => chunkAbort.abort();
+  signal?.addEventListener("abort", onCallerAbort, { once: true });
+  if (signal?.aborted) chunkAbort.abort();
+
+  let next = 0;
+  /** @type {unknown} */
+  let failure = null;
+  async function worker() {
+    for (;;) {
+      if (failure || chunkAbort.signal.aborted) return;
+      const index = next;
+      if (index >= count) return;
+      next += 1;
+      const start = index * CHUNK_SIZE;
+      const end = Math.min(start + CHUNK_SIZE, size) - 1;
+      const chunkLength = end - start + 1;
+      let release;
+      try {
+        release = await acquireChunkSlot(chunkAbort.signal);
+        if (failure || chunkAbort.signal.aborted) return;
+        await sendChunkWithRetry(
+          () =>
+            putBinaryProgress(url, blob.slice(start, end + 1), {
+              signal: chunkAbort.signal,
+              headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${size}` },
+              onProgress: (loaded) => {
+                const prev = loadedByChunk.get(index) || 0;
+                if (loaded > prev) {
+                  loadedByChunk.set(index, Math.min(chunkLength, loaded));
+                  report();
+                }
+              },
+            }),
+          { signal: chunkAbort.signal, onRetry },
+        );
+        loadedByChunk.set(index, chunkLength);
+        report();
+      } catch (err) {
+        if (!failure) {
+          failure = err;
+          chunkAbort.abort();
+        }
+        return;
+      } finally {
+        release?.();
+      }
+    }
+  }
+
+  try {
+    await Promise.all(Array.from({ length: Math.min(CHUNK_PARALLEL, count) }, () => worker()));
+  } finally {
+    signal?.removeEventListener("abort", onCallerAbort);
+  }
+  if (failure) throw failure;
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 }
 
 /**
@@ -273,8 +408,8 @@ export const driveSource = {
     `&path=${encodeURIComponent(path || "")}`,
   listDir: (driveId, path, signal) =>
     getJson(`/api/v1/drives/${driveId}/files?path=${encodeURIComponent(path)}`, { signal }),
-  stat: (driveId, path) =>
-    getJson(`/api/v1/drives/${driveId}/files/stat?path=${encodeURIComponent(path)}`),
+  stat: (driveId, path, signal) =>
+    getJson(`/api/v1/drives/${driveId}/files/stat?path=${encodeURIComponent(path)}`, { signal }),
   async fetchBytes(driveId, path, signal) {
     const res = await apiFetch(contentHref(driveId, path), { signal });
     await requireOk(res, "Luna couldn't open this file.");
@@ -352,21 +487,13 @@ export const driveSource = {
     onSession?.(session.upload_id);
     let completing = false;
     try {
-      for (let start = 0; start < file.size; start += CHUNK_SIZE) {
-        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-        const end = Math.min(start + CHUNK_SIZE, file.size) - 1;
-        const progress = await sendChunkWithRetry(
-          () =>
-            putBinaryProgress(`/api/v1/uploads/${session.upload_id}`, file.slice(start, end + 1), {
-              signal,
-              headers: { "Content-Range": `bytes ${start}-${end}/${file.size}` },
-              onProgress: (loaded) =>
-                onProgress?.(Math.min(file.size, start + loaded), file.size),
-            }),
-          { signal, onRetry },
-        );
-        onProgress?.(Number(progress.received) || end + 1, file.size);
-      }
+      await sendChunks({
+        blob: file,
+        url: `/api/v1/uploads/${session.upload_id}`,
+        signal,
+        onProgress,
+        onRetry,
+      });
       completing = true;
       const conflict = conflictQuery(onConflict);
       return await postJson(
@@ -544,19 +671,14 @@ export function shareSource({ token, password = "", kind = "folder", fileName = 
     onSession?.(uploadId);
     let completing = false;
     try {
-      for (let start = 0; start < blob.size; start += CHUNK_SIZE) {
-        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-        const end = Math.min(start + CHUNK_SIZE, blob.size) - 1;
-        await sendChunkWithRetry(
-          () =>
-            putBinaryProgress(`/s/${token}/upload/${session.upload_id}`, blob.slice(start, end + 1), {
-              signal,
-              headers: { ...reqHeaders(), "Content-Range": `bytes ${start}-${end}/${blob.size}` },
-              onProgress: (loaded) => onProgress?.(Math.min(blob.size, start + loaded), blob.size),
-            }),
-          { signal, onRetry },
-        );
-      }
+      await sendChunks({
+        blob,
+        url: `/s/${token}/upload/${session.upload_id}`,
+        headers: reqHeaders(),
+        signal,
+        onProgress,
+        onRetry,
+      });
       completing = true;
       const complete = new URLSearchParams();
       if (overwrite) complete.set("overwrite", "1");
@@ -694,11 +816,11 @@ export function shareSource({ token, password = "", kind = "folder", fileName = 
       const data = await getJson(`/s/${token}/list?${params}`, { headers: headers(), signal });
       return Array.isArray(data?.entries) ? data.entries : [];
     },
-    stat: (_driveId, path) => {
+    stat: (_driveId, path, signal) => {
       const params = new URLSearchParams();
       const p = rel(path);
       if (p) params.set("path", p);
-      return getJson(`/s/${token}/stat?${params}`, { headers: headers() });
+      return getJson(`/s/${token}/stat?${params}`, { headers: headers(), signal });
     },
     async fetchBytes(_driveId, path, signal) {
       const p = rel(path);

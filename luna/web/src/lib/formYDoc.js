@@ -712,6 +712,8 @@ function readFormWith(ydoc, read) {
 export function observeForm(ydoc) {
   const form = formMap(ydoc);
   const questions = new WeakMap();
+  /** Cached plain questions (no builder-only option ids) for serializing. */
+  const plainQuestions = new WeakMap();
   /** @type {ReturnType<typeof readForm>} */
   let previous = null;
   /** @param {Y.YEvent<any>[]} events */
@@ -723,7 +725,10 @@ export function observeForm(ydoc) {
       while (type.parent && type.parent !== list && type.parent !== form) {
         type = type.parent;
       }
-      if (type.parent === list) questions.delete(type);
+      if (type.parent === list) {
+        questions.delete(type);
+        plainQuestions.delete(type);
+      }
     }
   }
   form.observeDeep(invalidate);
@@ -743,6 +748,18 @@ export function observeForm(ydoc) {
       }
       previous = next;
       return next;
+    },
+    /** Canonical file JSON, reusing unchanged question objects like `read`. */
+    serialize: () => {
+      const next = readFormWith(ydoc, (question) => {
+        let value = plainQuestions.get(question);
+        if (!value) {
+          value = readQuestion(question, false);
+          plainQuestions.set(question, value);
+        }
+        return value;
+      });
+      return next ? serializeFormDocument(next) : "";
     },
     dispose: () => form.unobserveDeep(invalidate),
   };
@@ -881,8 +898,9 @@ function questionIndex(ydoc, id) {
 
 /** @param {Y.Doc} ydoc @param {string} id */
 function questionMap(ydoc, id) {
-  const idx = questionIndex(ydoc, id);
-  return idx >= 0 ? questionsArray(ydoc).get(idx) : null;
+  const list = questionsArray(ydoc);
+  const idx = list.toArray().findIndex((item) => item instanceof Y.Map && item.get("id") === id);
+  return idx >= 0 ? list.get(idx) : null;
 }
 
 /**
@@ -1134,6 +1152,10 @@ export function moveFormQuestion(ydoc, from, to) {
 export function patchFormQuestion(ydoc, id, patch) {
   const map = questionMap(ydoc, id);
   if (!map) return;
+  // Section references only depend on the item's type, its afterSection
+  // setting, or its option list and routes. Typing a label or hint must not
+  // walk every question in the form on each keystroke.
+  let prune = "type" in patch || "afterSection" in patch;
   ydoc.transact(() => {
     if ("label" in patch) setTextField(map, "label", String(patch.label ?? ""));
     if ("help" in patch) setTextField(map, "help", String(patch.help ?? ""));
@@ -1171,6 +1193,7 @@ export function patchFormQuestion(ydoc, id, patch) {
       else map.delete("afterSection");
     }
     if ("config" in patch && isObject(patch.config)) {
+      if (LIST_KEYS.some((key) => key in patch.config) || "routes" in patch.config) prune = true;
       const config = configMap(map);
       // A list key takes null to drop the list (a type change away from
       // choices), or an array of labels to replace it. See replaceList.
@@ -1215,7 +1238,7 @@ export function patchFormQuestion(ydoc, id, patch) {
       if (value === null || value === undefined) map.delete(key);
       else map.set(key, toY(value));
     }
-    pruneSectionReferences(ydoc);
+    if (prune) pruneSectionReferences(ydoc);
   });
 }
 

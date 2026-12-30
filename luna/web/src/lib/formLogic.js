@@ -170,11 +170,18 @@ function variableValuesFor(variables, answers, now) {
  * @returns {Array<{ visible: boolean, required: boolean, enabled: boolean }>}
  */
 function computeStates(items, answers, now, variableValues) {
-  /** @type {Map<string, number>} */
-  const indexById = new Map();
-  items.forEach((item, index) => {
-    if (item && item.id != null && !indexById.has(item.id)) indexById.set(item.id, index);
-  });
+  /** @type {Map<string, number> | null} */
+  let indexById = null;
+  const ensureIndex = () => {
+    if (indexById) return indexById;
+    /** @type {Map<string, number>} */
+    const map = new Map();
+    items.forEach((item, index) => {
+      if (item && item.id != null && !map.has(item.id)) map.set(item.id, index);
+    });
+    indexById = map;
+    return map;
+  };
 
   // Variable ids (`v_`) and question ids (`q_`) never collide, so one scope holds both.
   const hasVariables = Object.keys(variableValues).length > 0;
@@ -192,11 +199,12 @@ function computeStates(items, answers, now, variableValues) {
     if (logic && typeof logic === "object" && Array.isArray(logic.actions)) {
       // Only an earlier input that is still visible can fire a condition. A
       // variable is always readable, because it is computed from all answers.
+      const byId = ensureIndex();
       const getQuestion = (questionId) => {
         if (typeof questionId === "string" && hasOwnKey(variableValues, questionId)) {
           return { id: questionId, variable: true };
         }
-        const earlier = indexById.get(questionId);
+        const earlier = byId.get(questionId);
         if (earlier === undefined || earlier >= index) return undefined;
         const trigger = items[earlier];
         if (!isInput(trigger) || !visible[earlier]) return undefined;
@@ -235,12 +243,13 @@ function computeStates(items, answers, now, variableValues) {
  * @param {Record<string, any>} answers
  * @param {Date | number | string} [now]
  * @param {Array<{ id: string, expression: string }>} [variables] the form's variables, evaluated once per call
+ * @param {Record<string, number | string | boolean>} [precomputedValues] already-evaluated variables for these answers
  * @returns {Map<string, { visible: boolean, required: boolean, enabled: boolean }>}
  */
-export function itemStates(items, answers, now = new Date(), variables = []) {
+export function itemStates(items, answers, now = new Date(), variables = [], precomputedValues = undefined) {
   const list = Array.isArray(items) ? items : [];
   const safeAnswers = answers ?? {};
-  const values = variableValuesFor(variables, safeAnswers, now);
+  const values = precomputedValues ?? variableValuesFor(variables, safeAnswers, now);
   const states = computeStates(list, safeAnswers, now, values);
   const map = new Map();
   list.forEach((item, index) => {
@@ -331,11 +340,16 @@ export function sanitizeLogic(logic, items, index, variables = []) {
       .map((v) => v?.id)
       .filter((id) => typeof id === "string"),
   );
+  /** @type {Map<string, number>} */
+  const firstIndex = new Map();
+  list.forEach((item, index) => {
+    if (item && item.id != null && !firstIndex.has(item.id)) firstIndex.set(item.id, index);
+  });
   const isValid = (questionId) => {
     if (typeof questionId !== "string" || questionId === "") return false;
     if (variableIds.has(questionId)) return true;
-    const earlier = list.findIndex((item) => item && item.id === questionId);
-    return earlier >= 0 && earlier < index && isInput(list[earlier]);
+    const earlier = firstIndex.get(questionId);
+    return earlier !== undefined && earlier < index && isInput(list[earlier]);
   };
 
   const conditions = pruneGroup(logic.conditions, isValid);

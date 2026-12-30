@@ -15,10 +15,10 @@ import { apiErrorMessage, withCsrfHeaders } from "../../../lib/api.js";
 import { useTimeFormat } from "../../../hooks/useTimeFormat.jsx";
 import { cleanRedirectUrl, newEditToken } from "../../../lib/formDocument.js";
 import { clearDraft, draftKey, formFingerprint, loadDraft, saveDraft } from "../../../lib/formDraft.js";
-import { computeFlow, isLayoutType } from "../../../lib/formFlow.js";
+import { computeFlowState, isLayoutType } from "../../../lib/formFlow.js";
 import { prefillFromSearch } from "../../../lib/formPrefill.js";
 import { evaluateFormula, evaluateVariables, interpolate, parseFormula } from "../../../lib/formFormula.js";
-import { buildPages, nextPageIndex, reachablePages } from "../../../lib/formRouting.js";
+import { buildPages, nextPageIndex } from "../../../lib/formRouting.js";
 import { checkAnswer } from "../../../lib/formAnswerShape.js";
 import { isValidAmountMinor } from "../../../lib/formCurrency.js";
 import { LayoutBlock, PageNav, PageProgress, SectionHeader } from "./ResponderBlocks.jsx";
@@ -51,6 +51,10 @@ import {
 } from "./formMotion.js";
 
 const COOKIE_MAX_AGE = 60 * 60 * 24 * 365; // a year
+
+/** Stable empty values so memoized work and child props do not change every render. */
+const NO_VARIABLES = {};
+const NO_PAYMENT_LABELS = {};
 
 /** Types whose option list can be shown in a random order. */
 const SHUFFLED_TYPES = new Set(["choice", "multi_choice", "dropdown", "ranking"]);
@@ -681,8 +685,14 @@ function Responder({
   const [redirectTarget, setRedirectTarget] = useState("");
 
   // Variables are formulas over the answers. Their values fill {{name}} in text, and they are never sent as answers.
-  const variableValues = useMemo(() => evaluateVariables(variables, answers, localToday()), [variables, answers]);
-  const textValues = useMemo(() => ({ ...answers, ...variableValues }), [answers, variableValues]);
+  const variableValues = useMemo(
+    () => (variables.length === 0 ? NO_VARIABLES : evaluateVariables(variables, answers, localToday())),
+    [variables, answers],
+  );
+  const textValues = useMemo(
+    () => (variables.length === 0 ? answers : { ...answers, ...variableValues }),
+    [variables, answers, variableValues],
+  );
   const nameToId = useMemo(() => {
     /** @type {Record<string, string>} */
     const map = {};
@@ -696,8 +706,14 @@ function Responder({
   const fill = (/** @type {unknown} */ text) => interpolate(typeof text === "string" ? text : "", textValues, nameToId);
   /** A layout block with its label and help text filled in. */
   const blockFor = (/** @type {FormQuestion} */ question) => ({ ...question, label: fill(question.label), help: fill(question.help) });
-  // Every item's state for these answers: its own logic plus section routing. An item that is hidden, or on a page the answers route past, is left out of `shown`.
-  const states = useMemo(() => computeFlow(questions, answers, undefined, variables), [questions, answers, variables]);
+  // Every page of the form, one per section, in order (a hidden page stays in the list).
+  const pages = useMemo(() => buildPages(questions), [questions]);
+  // Every item's state for these answers: its own logic plus section routing. An item that is hidden, or on a page the answers route past, is left out of `shown`. The same call also gives the reachable pages, so pages and variables are only worked out once.
+  const flowState = useMemo(
+    () => computeFlowState(questions, answers, undefined, variables, variableValues, pages),
+    [questions, answers, variables, variableValues, pages],
+  );
+  const states = flowState.flow;
   const shown = useMemo(() => questions.filter((q) => stateOf(states, q).visible), [questions, states]);
   const order = useMemo(() => JSON.stringify(shown.map((question) => question.id)), [shown]);
   // The question blocks are only measured and projected when the questions
@@ -706,10 +722,8 @@ function Responder({
   // layout, so projecting every block as well would animate the same change a
   // second time and cost the invalid submit most of its frame budget.
   const layoutRevision = order;
-  // Every page of the form, one per section, in order (a hidden page stays in the list).
-  const pages = useMemo(() => buildPages(questions), [questions]);
   // The pages these answers let the person reach. Page 0 can be empty when a form opens with a section, so the person starts on the first reachable page.
-  const reachable = useMemo(() => reachablePages(pages, answers, states), [pages, answers, states]);
+  const reachable = flowState.reachable;
   const reachableList = useMemo(() => [...reachable].sort((a, b) => a - b), [reachable]);
   const page = (reachable.has(pageIndex) || reachableList.length === 0) ? pageIndex : reachableList[0];
   const nextTarget = nextPageIndex(pages, page, answers, states);
@@ -740,10 +754,15 @@ function Responder({
     return { positions: new Map(inputs.map((q, i) => [q.id, i + 1])), count: inputs.length };
   }, [shown]);
 
-  /** The ids of the payment questions, whose answers are never kept in a draft. */
-  const paymentIds = useMemo(
-    () => new Set(questions.filter((q) => q.type === "payment").map((q) => q.id)),
+  /** The payment questions, whose answers are never kept in a draft. */
+  const paymentQuestions = useMemo(
+    () => questions.filter((q) => q.type === "payment"),
     [questions],
+  );
+  /** The ids of the payment questions. */
+  const paymentIds = useMemo(
+    () => new Set(paymentQuestions.map((q) => q.id)),
+    [paymentQuestions],
   );
 
   /** The payments this browser started, kept in storage so a reload or a second try asks for the same one. */
@@ -761,10 +780,12 @@ function Responder({
   }, [token]);
   /** What each payment question shows as its price right now. */
   const paymentLabels = useMemo(
-    () => Object.fromEntries(
-      questions.filter((q) => q.type === "payment").map((q) => [q.id, paymentAmountLabel(q, answers, variableValues)]),
-    ),
-    [questions, answers, variableValues],
+    () => (paymentQuestions.length === 0
+      ? NO_PAYMENT_LABELS
+      : Object.fromEntries(
+          paymentQuestions.map((q) => [q.id, paymentAmountLabel(q, answers, variableValues)]),
+        )),
+    [paymentQuestions, answers, variableValues],
   );
   /** A payment that went through, or a redirect return to finish one. */
   const anyPaid = useMemo(
@@ -808,7 +829,6 @@ function Responder({
     // The saved payment lives in browser storage, an outside system, so this effect brings the answers in line with it.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (stale.length) unsettlePayments(stale);
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     else if (Object.keys(fill).length) setAnswers((prev) => ({ ...prev, ...fill }));
   }, [isEdit, checkingEdit, paymentIds, payments, paymentLabels, answers, unsettlePayments]);
 
@@ -1402,7 +1422,7 @@ Responder.propTypes = FormResponder.propTypes;
  * the card's contrast.
  * @param {{ question: FormQuestion, token: string, layoutRevision: string, className?: string }} props
  */
-function LayoutItem({ question, token, layoutRevision, className = "" }) {
+function LayoutItemView({ question, token, layoutRevision, className = "" }) {
   return (
     <Motion.section
       layout="position"
@@ -1436,12 +1456,40 @@ function LayoutItem({ question, token, layoutRevision, className = "" }) {
   );
 }
 
-LayoutItem.propTypes = {
+LayoutItemView.propTypes = {
   question: PropTypes.object.isRequired,
   token: PropTypes.string.isRequired,
   layoutRevision: PropTypes.string.isRequired,
   className: PropTypes.string,
 };
+
+/**
+ * Layout blocks are given a fresh filled-in object on every render; compare
+ * what they draw instead so an answer typed elsewhere does not rebuild them.
+ * @param {Record<string, any>} prev @param {Record<string, any>} next
+ */
+function sameLayoutItem(prev, next) {
+  if (
+    prev.token !== next.token ||
+    prev.layoutRevision !== next.layoutRevision ||
+    prev.className !== next.className
+  ) {
+    return false;
+  }
+  const a = prev.question;
+  const b = next.question;
+  return (
+    a.id === b.id &&
+    a.type === b.type &&
+    a.label === b.label &&
+    a.help === b.help &&
+    a.image === b.image &&
+    a.imageAlt === b.imageAlt &&
+    a.config?.url === b.config?.url
+  );
+}
+
+const LayoutItem = memo(LayoutItemView, sameLayoutItem);
 
 const ResponseQuestion = memo(/**
  * @param {{

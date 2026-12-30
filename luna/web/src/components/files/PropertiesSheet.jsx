@@ -516,6 +516,7 @@ function FilePropertiesSheet({
   const location = inTrash
     ? `Trash on ${driveLabel}`
     : locationLabel(driveLabel, parent);
+  const typeText = typeLabel(name, kind);
   const saving = Boolean(data?.saving ?? entry?.saving);
   const hidden = Boolean(data?.hidden ?? entry?.hidden);
   const modified = data?.modified ?? entry?.modified;
@@ -562,7 +563,7 @@ function FilePropertiesSheet({
             <IconCircle icon={HeroIcon} size="lg" variant="default" className="shrink-0" />
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               <Pill variant="accent" className="max-w-full">
-                <span className="truncate">{typeLabel(name, kind)}</span>
+                <span className="truncate">{typeText}</span>
               </Pill>
               {(data?.private ?? entry?.private) ? (
                 <Pill variant="muted">
@@ -692,7 +693,7 @@ function FilePropertiesSheet({
 
           {/* Where it is and what it is. */}
           <Section title="Details">
-            <DetailRow icon={Shapes} label="Type" value={typeLabel(name, kind)} mono />
+            <DetailRow icon={Shapes} label="Type" value={typeText} mono />
             <DetailRow icon={FolderTree} label="Location" value={location} mono />
             {inTrash && data?.trashed_from ? (
               <DetailRow

@@ -53,6 +53,7 @@ export function backupSource(driveId) {
         getJson(`/api/v1/drives/${driveId}/backups`, { signal }).then((r) => (Array.isArray(r) ? r : [])),
         getJson(`${base(driveId, id)}/list?path=${encodeURIComponent(sub)}`, { signal }),
       ]);
+      const backup = backups.find((b) => b.id === id);
       return (Array.isArray(list) ? list : []).map((e) => ({
         name: e.name,
         original_name: e.deleted ? `${e.name} (deleted)` : e.name,
@@ -62,7 +63,7 @@ export function backupSource(driveId) {
         deleted: e.deleted,
         deleted_at: e.deleted_at,
         modified: e.mtime ?? undefined,
-        backup: backups.find((b) => b.id === id),
+        backup,
       }));
     },
     stat: async () => ({ kind: "dir" }),

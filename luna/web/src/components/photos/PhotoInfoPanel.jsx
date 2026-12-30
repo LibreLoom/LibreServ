@@ -1,5 +1,5 @@
 import PropTypes from "prop-types";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   Aperture,
   CalendarDays,
@@ -121,7 +121,14 @@ function useMapColors() {
   const [colors, setColors] = useState(readMapColors);
   useEffect(() => {
     if (typeof MutationObserver === "undefined") return undefined;
-    const sync = () => setColors(readMapColors());
+    const sync = () => {
+      const next = readMapColors();
+      setColors((prev) => (
+        prev.primary === next.primary && prev.secondary === next.secondary && prev.accent === next.accent
+          ? prev
+          : next
+      ));
+    };
     sync();
     const observer = new MutationObserver(sync);
     observer.observe(document.documentElement, {
@@ -136,12 +143,35 @@ function useMapColors() {
 /** Mini map showing where the photo was taken, with other located photos dimmed. */
 function PhotoLocationMap({ lat, lon, photos = [], onSelectPhoto }) {
   const colors = useMapColors();
-  const others = photos.filter(
-    (p) =>
-      Number.isFinite(p.lat) &&
-      Number.isFinite(p.lon) &&
-      !(p.lat === lat && p.lon === lon),
-  );
+  // Only the first 300 other located photos are drawn; stop scanning the
+  // whole album as soon as that cap is reached.
+  const others = useMemo(() => {
+    const list = [];
+    for (const p of photos) {
+      if (list.length >= 300) break;
+      if (!Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
+      if (p.lat === lat && p.lon === lon) continue;
+      list.push(p);
+    }
+    return list;
+  }, [photos, lat, lon]);
+  const otherPathOptions = useMemo(() => ({
+    color: colors.primary,
+    fillColor: colors.accent,
+    fillOpacity: 0.85,
+    weight: 1.5,
+  }), [colors]);
+  const currentOuterPathOptions = useMemo(() => ({
+    color: colors.secondary,
+    fillColor: colors.primary,
+    fillOpacity: 1,
+    weight: 1.5,
+  }), [colors]);
+  const currentInnerPathOptions = useMemo(() => ({
+    stroke: false,
+    fillColor: colors.secondary,
+    fillOpacity: 1,
+  }), [colors]);
   return (
     <div className="overflow-hidden rounded-large-element border-2 border-secondary/30 h-40">
       <MapContainer
@@ -162,7 +192,7 @@ function PhotoLocationMap({ lat, lon, photos = [], onSelectPhoto }) {
           {.../** @type {any} */ ({ fadeAnimation: false })}
         />
         <MapZoomControl />
-        {others.slice(0, 300).map((p) => (
+        {others.map((p) => (
           <CircleMarker
             key={p.path || `${p.lat},${p.lon}`}
             center={[p.lat, p.lon]}
@@ -177,32 +207,18 @@ function PhotoLocationMap({ lat, lon, photos = [], onSelectPhoto }) {
                   }
                 : undefined
             }
-            pathOptions={{
-              color: colors.primary,
-              fillColor: colors.accent,
-              fillOpacity: 0.85,
-              weight: 1.5,
-            }}
+            pathOptions={otherPathOptions}
           />
         ))}
         <CircleMarker
           center={[lat, lon]}
           radius={9}
-          pathOptions={{
-            color: colors.secondary,
-            fillColor: colors.primary,
-            fillOpacity: 1,
-            weight: 1.5,
-          }}
+          pathOptions={currentOuterPathOptions}
         />
         <CircleMarker
           center={[lat, lon]}
           radius={5}
-          pathOptions={{
-            stroke: false,
-            fillColor: colors.secondary,
-            fillOpacity: 1,
-          }}
+          pathOptions={currentInnerPathOptions}
         />
       </MapContainer>
     </div>

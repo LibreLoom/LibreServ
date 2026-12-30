@@ -117,6 +117,63 @@ export async function withEuroOfficeDocsApiLock(fn) {
   }
 }
 
+/** @type {Map<string, Promise<string>>} */
+const docsApiBodies = new Map();
+
+/** Reject `promise` if `signal` aborts first, without cancelling the shared fetch. */
+function abortable(promise, signal) {
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new DOMException("aborted", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function fetchDocsApiBody(targetSrc, signal) {
+  const res = await apiFetch(targetSrc, signal ? { signal } : {});
+  const type = res.headers.get("content-type") || "";
+  if (res.status === 404 || (res.ok && /text\/html/i.test(type))) {
+    throw new EuroOfficeUnavailableError();
+  }
+  if (!res.ok) {
+    throw new Error(LUNA_UNREACHABLE);
+  }
+  if (!/javascript|ecmascript|octet-stream/i.test(type)) {
+    throw new EuroOfficeUnavailableError();
+  }
+  return res.text();
+}
+
+/**
+ * Start fetching DocsAPI's `api.js` ahead of time so its download overlaps
+ * the document fetch and bundle conversion. Shared with `loadEuroOfficeDocsApi`;
+ * failures are dropped from the cache so the next open can retry.
+ * @param {string} [src] versioned DocsAPI bootstrap URL from the session
+ */
+export function prefetchEuroOfficeDocsApi(src = EUROOFFICE_API_SRC) {
+  const targetSrc = src || EUROOFFICE_API_SRC;
+  const cached = docsApiBodies.get(targetSrc);
+  if (cached) return cached;
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = setTimeout(() => ctrl?.abort(), DOCS_API_LOAD_TIMEOUT_MS);
+  const body = fetchDocsApiBody(targetSrc, ctrl?.signal).finally(() => clearTimeout(timer));
+  body.catch(() => {
+    if (docsApiBodies.get(targetSrc) === body) docsApiBodies.delete(targetSrc);
+  });
+  docsApiBodies.set(targetSrc, body);
+  return body;
+}
+
 /** @type {{ src: string, promise: Promise<any> } | null} */
 let docsApiLoad = null;
 
@@ -171,18 +228,10 @@ export async function loadEuroOfficeDocsApi(
     /** @type {string} */
     let code;
     try {
-      const res = await apiFetch(targetSrc, ctrl ? { signal: ctrl.signal } : {});
-      const type = res.headers.get("content-type") || "";
-      if (res.status === 404 || (res.ok && /text\/html/i.test(type))) {
-        throw new EuroOfficeUnavailableError();
-      }
-      if (!res.ok) {
-        throw new Error(LUNA_UNREACHABLE);
-      }
-      if (!/javascript|ecmascript|octet-stream/i.test(type)) {
-        throw new EuroOfficeUnavailableError();
-      }
-      code = await res.text();
+      const cached = docsApiBodies.get(targetSrc);
+      code = cached
+        ? await abortable(cached, ctrl?.signal)
+        : await fetchDocsApiBody(targetSrc, ctrl?.signal);
     } catch (err) {
       if (err instanceof EuroOfficeUnavailableError) throw err;
       if (timedOut) {
@@ -595,6 +644,8 @@ async function collectOfficeMedia(iframe, session, signal) {
 export async function ensureOfficeBundle(driveId, path, session, source = driveSource) {
   if (await bundleHas(session, "Editor.bin")) return { converted: false };
 
+  // Overlap the DocsAPI download with the document fetch and conversion (W12).
+  void prefetchEuroOfficeDocsApi(session?.api_url).catch(() => {});
   // Boot the converter (x2t.wasm download + compile) while the file itself
   // downloads — they used to run one after the other.
   prewarmOfficeConverter(session?.api_url);

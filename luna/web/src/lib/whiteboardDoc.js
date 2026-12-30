@@ -298,11 +298,25 @@ export function applySceneToYDoc(ydoc, scene) {
     cache.order = nextOrder;
   }
 
-  // Scene settings: only the persisted subset, keyed compare.
-  const nextApp = persistedAppState(scene?.appState);
+  // Scene settings: only the persisted subset, keyed compare. Stringify once
+  // directly into the cached form (persistedAppState would stringify twice).
+  const sourceApp = isObject(scene?.appState) ? scene.appState : {};
   for (const key of PERSISTED_APP_STATE_KEYS) {
-    const has = key in nextApp;
-    const json = has ? JSON.stringify(nextApp[key]) : undefined;
+    const value = sourceApp[key];
+    let has = false;
+    /** @type {string | undefined} */
+    let json;
+    if (value !== undefined) {
+      try {
+        const encoded = JSON.stringify(value);
+        if (encoded !== undefined) {
+          has = true;
+          json = encoded;
+        }
+      } catch {
+        // unserializable value — treat as absent
+      }
+    }
     const cachedJson = cache.appState.get(key);
     if (!has) {
       if (cachedJson !== undefined || appState.has(key)) {

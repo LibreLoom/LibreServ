@@ -24,6 +24,7 @@ const SELECTORS = [
   ["n", "Create a new Admin account"],
   ["f", "Use an account or create it if missing"],
 ];
+const SELECTOR_OPTIONS = SELECTORS.map(([value, label]) => ({ value, label }));
 
 export default function RecoveryWizardPage() {
   usePageTitle("Password recovery file");
@@ -106,7 +107,7 @@ export default function RecoveryWizardPage() {
                   </p>
                 </div>
                 <Dropdown
-                  options={SELECTORS.map(([value, label]) => ({ value, label }))}
+                  options={SELECTOR_OPTIONS}
                   value={selectorType}
                   onChange={(value) => {
                     clearFeedback();

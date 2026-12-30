@@ -101,6 +101,25 @@ function completionsFor(tables) {
   return schema;
 }
 
+/** @param {any} awareness */
+function peerTablesFromAwareness(awareness) {
+  /** @type {Map<number, string>} */
+  const byPeer = new Map();
+  for (const state of awareness?.getStates?.().values() ?? []) {
+    if (state?.peerId != null && state.table) byPeer.set(state.peerId, state.table);
+  }
+  return byPeer;
+}
+
+/** @param {Map<number, string>} a @param {Map<number, string>} b */
+function samePeerTables(a, b) {
+  if (a.size !== b.size) return false;
+  for (const [id, table] of b) {
+    if (a.get(id) !== table) return false;
+  }
+  return true;
+}
+
 /** @param {any} table @param {any[]} row */
 function keyValuesFor(table, row) {
   return table.primaryKey.map((/** @type {string} */ name) => {
@@ -483,8 +502,23 @@ export function SqliteEditorSession({
 
   const refreshSchema = useCallback(async (client = clientRef.current) => {
     if (!client) return [];
+    const version = mutationVersionRef.current;
     const result = await client.schema();
     setTables(result.tables);
+    // The schema read already counted every table; reuse those counts so the
+    // table load that follows does not repeat the same COUNT(*) scans.
+    if (version === mutationVersionRef.current) {
+      let counts = countCache.current.get(client);
+      if (!counts) {
+        counts = new Map();
+        countCache.current.set(client, counts);
+      }
+      for (const table of result.tables) {
+        if (typeof table?.rowCount === "number" && Number.isFinite(table.rowCount)) {
+          counts.set(table.name, { total: table.rowCount, version });
+        }
+      }
+    }
     return result.tables;
   }, []);
 
@@ -542,23 +576,30 @@ export function SqliteEditorSession({
     collab?.awareness?.setLocalStateField("table", peerTableKey || null);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- awareness is stable per session
   }, [peerTableKey]);
-  const [awarenessTick, setAwarenessTick] = useState(0);
+  const awareness = collab?.awareness;
+  const [peerState, setPeerState] = useState(() => ({
+    awareness,
+    map: peerTablesFromAwareness(awareness),
+  }));
+  if (peerState.awareness !== awareness) {
+    setPeerState({ awareness, map: peerTablesFromAwareness(awareness) });
+  }
   useEffect(() => {
-    const awareness = collab?.awareness;
     if (!awareness) return undefined;
-    const bump = () => setAwarenessTick((tick) => tick + 1);
-    awareness.on("change", bump);
-    return () => awareness.off("change", bump);
-  }, [collab?.awareness]);
-  const peerTables = useMemo(() => {
-    /** @type {Map<number, string>} */
-    const byPeer = new Map();
-    for (const state of collab?.awareness?.getStates().values() ?? []) {
-      if (state?.peerId != null && state.table) byPeer.set(state.peerId, state.table);
-    }
-    return byPeer;
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- awarenessTick is the change signal
-  }, [collab?.awareness, awarenessTick]);
+    const read = () => {
+      const next = peerTablesFromAwareness(awareness);
+      setPeerState((prev) => {
+        if (prev.awareness !== awareness) return { awareness, map: next };
+        return samePeerTables(prev.map, next) ? prev : { awareness, map: next };
+      });
+    };
+    awareness.on("change", read);
+    return () => awareness.off("change", read);
+  }, [awareness]);
+  const peerTables =
+    peerState.awareness === awareness
+      ? peerState.map
+      : peerTablesFromAwareness(awareness);
 
   const createTable = useCallback(
     async ({ name, columns }) => {
@@ -731,6 +772,19 @@ export function SqliteEditorSession({
         setLoading(false);
         const first = opened.tables[0] || null;
         if (first) {
+          // `open` already counted every table; seed the cache so the first
+          // grid load skips a redundant COUNT(*) query.
+          const version = mutationVersionRef.current;
+          let counts = countCache.current.get(created);
+          if (!counts) {
+            counts = new Map();
+            countCache.current.set(created, counts);
+          }
+          for (const table of opened.tables) {
+            if (typeof table?.rowCount === "number" && Number.isFinite(table.rowCount)) {
+              counts.set(table.name, { total: table.rowCount, version });
+            }
+          }
           selectTable(first.name);
           void loadTable(first, 1, created);
         }
@@ -1291,6 +1345,17 @@ export function SqliteEditorSession({
       setConflict(false);
       setConflictError("");
       if (first) {
+        const version = mutationVersionRef.current;
+        let counts = countCache.current.get(created);
+        if (!counts) {
+          counts = new Map();
+          countCache.current.set(created, counts);
+        }
+        for (const table of opened.tables) {
+          if (typeof table?.rowCount === "number" && Number.isFinite(table.rowCount)) {
+            counts.set(table.name, { total: table.rowCount, version });
+          }
+        }
         selectTable(first.name);
         void loadTable(first, 1, created);
       } else {

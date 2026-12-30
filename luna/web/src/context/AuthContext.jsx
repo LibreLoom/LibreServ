@@ -1,7 +1,8 @@
 /* eslint-disable react-refresh/only-export-components */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { STARTUP_TIMEOUT_MS, UNAUTHORIZED_EVENT, getJson, postJson } from "../lib/api";
+import { drivesQuery, prefetchDashboard } from "../lib/dashboardData";
 
 const AuthContext = createContext(undefined);
 
@@ -13,7 +14,75 @@ const ALLOWED_DURING_SETUP = ["/setup", "/login", "/recover"];
 /** Public invitation links stay reachable before setup completes. */
 const isInvitePath = (path) => /^\/invite\/[^/]+$/.test(path);
 
-export function AuthProvider({ children }) {
+/** Normalize trailing slashes before classifying a path. */
+function cleanPath(path) {
+  return path.length > 1 ? path.replace(/\/+$/, "") : path;
+}
+
+/** Public/onboarding routes that never show the Dashboard's drive list. */
+function isAppPath(path) {
+  const clean = cleanPath(path);
+  return clean !== "/login"
+    && clean !== "/setup"
+    && clean !== "/recover"
+    && !clean.startsWith("/s/")
+    && !clean.startsWith("/invite/");
+}
+
+/** Guest share links: their own requests own the network during first paint (W15). */
+function isSharePath(path) {
+  return cleanPath(path).startsWith("/s/");
+}
+
+/** Keep deferred auth reads behind the share link's meta and listing requests. */
+const DEFERRED_BOOTSTRAP_DELAY_MS = 1200;
+
+/**
+ * Run a deferred bootstrap once the browser is quiet. The short delay plus
+ * requestIdleCallback keeps auth reads off the guest share's critical path; the
+ * idle timeout still runs them on a busy box so a signed-in guest gets their
+ * session back.
+ * @param {() => void} run
+ * @param {number} delayMs
+ * @returns {() => void} cancel
+ */
+function scheduleDeferredBootstrap(run, delayMs) {
+  if (typeof window === "undefined" || delayMs <= 0) {
+    run();
+    return () => {};
+  }
+  let idleId = null;
+  let idleScheduled = false;
+  const timer = window.setTimeout(() => {
+    if (typeof window.requestIdleCallback === "function") {
+      idleScheduled = true;
+      idleId = window.requestIdleCallback(() => run(), { timeout: 3000 });
+    } else {
+      run();
+    }
+  }, delayMs);
+  return () => {
+    window.clearTimeout(timer);
+    if (idleScheduled && typeof window.cancelIdleCallback === "function") {
+      window.cancelIdleCallback(idleId);
+    }
+  };
+}
+
+/**
+ * Watches the router pathname in a leaf so AuthProvider never re-renders the
+ * whole tree on ?file= / #hash changes, while a guest leaving /s/<token> still
+ * starts the auth bootstrap immediately.
+ */
+function AuthRouteBootstrap({ ensureBootstrap }) {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    if (!isSharePath(pathname)) ensureBootstrap(pathname);
+  }, [pathname, ensureBootstrap]);
+  return null;
+}
+
+export function AuthProvider({ children, queryClient = null, deferredBootstrapDelayMs = DEFERRED_BOOTSTRAP_DELAY_MS }) {
   const [user, setUser] = useState(null);
   const [setup, setSetup] = useState(null);
   const [hasAdmin, setHasAdmin] = useState(null);
@@ -46,19 +115,29 @@ export function AuthProvider({ children }) {
   // learned then: the previous state is kept and the other fields are null, so
   // callers must never read them as "no admin, no setup".
   const refresh = useCallback(async () => {
-    let me = null;
-    let meFailed = false;
-    try {
-      me = await getJson("/api/v1/auth/me", { timeoutMs: STARTUP_TIMEOUT_MS });
-    } catch {
-      meFailed = true;
-    }
-    let setupFailed = false;
-    let statusFailed = false;
-    const [setupState, authStatus] = await Promise.all([
-      getJson("/api/v1/setup", { timeoutMs: STARTUP_TIMEOUT_MS }).catch(() => { setupFailed = true; return null; }),
-      getJson("/api/v1/auth/status", { timeoutMs: STARTUP_TIMEOUT_MS }).catch(() => { statusFailed = true; return null; }),
+    // All three startup reads are independent; run them together so the boot
+    // waits for one round trip instead of two. Each keeps its own failure
+    // flag so an unreachable read is still told apart from an empty answer.
+    const [meResult, setupResult, statusResult] = await Promise.all([
+      getJson("/api/v1/auth/me", { timeoutMs: STARTUP_TIMEOUT_MS }).then(
+        (value) => ({ ok: true, value }),
+        () => ({ ok: false, value: null }),
+      ),
+      getJson("/api/v1/setup", { timeoutMs: STARTUP_TIMEOUT_MS }).then(
+        (value) => ({ ok: true, value }),
+        () => ({ ok: false, value: null }),
+      ),
+      getJson("/api/v1/auth/status", { timeoutMs: STARTUP_TIMEOUT_MS }).then(
+        (value) => ({ ok: true, value }),
+        () => ({ ok: false, value: null }),
+      ),
     ]);
+    const me = meResult.value;
+    const meFailed = !meResult.ok;
+    const setupState = setupResult.value;
+    const setupFailed = !setupResult.ok;
+    const authStatus = statusResult.value;
+    const statusFailed = !statusResult.ok;
 
     // Luna unreachable: every request failed, which is what a restart after an
     // update looks like. That is NOT a fresh Luna — reading it as one would
@@ -66,6 +145,15 @@ export function AuthProvider({ children }) {
     // setup. Keep the state we already have and say nothing was learned.
     if (meFailed && setupFailed && statusFailed) {
       return { me: null, setup: null, hasAdmin: null, unreachable: true };
+    }
+
+    if (queryClient) {
+      // Share the bootstrap answer with useConnectActive's query so the
+      // Dashboard and Settings do not ask /auth/status a second time.
+      if (authStatus != null) queryClient.setQueryData(["auth-status"], authStatus);
+      // Known signed-in user: ask for the Dashboard's data while its page
+      // renders instead of after it (W1/W2), as sign-in already does for W3.
+      if (!meFailed && me?.username) prefetchDashboard(queryClient, me);
     }
 
     if (!meFailed) setUser(me || null);
@@ -81,29 +169,31 @@ export function AuthProvider({ children }) {
     const effectiveSetup = setupState || (!adminExists ? { setup_completed: false } : null);
     if (effectiveSetup) setSetup(effectiveSetup);
     return { me: me || null, setup: effectiveSetup, hasAdmin: adminExists, unreachable: false };
-  }, []);
+  }, [queryClient]);
 
-  // Startup-only: restore the session (or send a fresh Luna to the wizard)
-  // exactly once. Deps are stable (refresh never changes), so this runs a
-  // single time on mount — NOT on every route change.
-  useEffect(() => {
-    let alive = true;
-    // Read the path once instead of subscribing to the router: a hook here
-    // re-rendered the provider on every ?file= / #hash change, so opening a
-    // file re-rendered the whole app tree.
-    const path = typeof window !== "undefined" ? window.location.pathname : "";
-    (async () => {
-      const { me, setup: setupState, hasAdmin: adminExists, unreachable } = await refresh();
-      if (!alive) return;
+  // One startup bootstrap per mount, keyed by epoch so a StrictMode double
+  // mount never applies a discarded run's redirects or state.
+  const bootstrapEpochRef = useRef(0);
+  const bootstrapStartedRef = useRef(false);
+  const cancelDeferredRef = useRef(null);
+
+  const bootstrap = useCallback(async (path) => {
+    if (bootstrapStartedRef.current) return;
+    bootstrapStartedRef.current = true;
+    const epoch = bootstrapEpochRef.current;
+    // The drive list needs no username: ask for it alongside the auth reads so
+    // the Dashboard does not wait on it after sign-in state arrives (W1/W2).
+    if (queryClient && isAppPath(path)) queryClient.prefetchQuery(drivesQuery);
+    const { me, setup: setupState, hasAdmin: adminExists, unreachable } = await refresh();
+    if (epoch !== bootstrapEpochRef.current) return;
+    // On a guest share link, restore the signed-in state quietly. Never bounce
+    // a guest to the setup wizard while they are opening someone else's link.
+    if (!unreachable && !isSharePath(path)) {
       // Luna never answered (a restart after an update, or no connection). We
       // know nothing about this Luna, so do not move the user anywhere: the
       // page they are on shows its own "can't reach Luna" state and recovers
       // when Luna is back. Sending them to /setup would say a working Luna
       // had lost its setup.
-      if (unreachable) {
-        setLoading(false);
-        return;
-      }
       const needsSetup = !adminExists || Boolean(setupState && setupState.setup_completed === false);
       if (!adminExists && !me && path !== "/recover" && !isInvitePath(path)) {
         if (path !== "/setup") {
@@ -112,12 +202,40 @@ export function AuthProvider({ children }) {
       } else if (needsSetup && !ALLOWED_DURING_SETUP.includes(path) && !isInvitePath(path)) {
         navigateRef.current("/setup", { replace: true });
       }
-      setLoading(false);
-    })();
+    }
+    setLoading(false);
+  }, [refresh, queryClient]);
+
+  const ensureBootstrap = useCallback((path) => {
+    cancelDeferredRef.current?.();
+    cancelDeferredRef.current = null;
+    void bootstrap(path);
+  }, [bootstrap]);
+
+  // Startup-only: restore the session (or send a fresh Luna to the wizard)
+  // exactly once. Deps are stable, so this runs a single time on mount — NOT on
+  // every route change. On /s/<token> the three auth reads are deferred so they
+  // do not compete with the share's meta and listing requests (W15).
+  useEffect(() => {
+    // Read the path once instead of subscribing to the router: a hook here
+    // re-rendered the provider on every ?file= / #hash change, so opening a
+    // file re-rendered the whole app tree.
+    const path = typeof window !== "undefined" ? window.location.pathname : "";
+    if (isSharePath(path)) {
+      cancelDeferredRef.current = scheduleDeferredBootstrap(
+        () => void bootstrap(path),
+        deferredBootstrapDelayMs,
+      );
+    } else {
+      void bootstrap(path);
+    }
     return () => {
-      alive = false;
+      bootstrapEpochRef.current += 1;
+      bootstrapStartedRef.current = false;
+      cancelDeferredRef.current?.();
+      cancelDeferredRef.current = null;
     };
-  }, [refresh]);
+  }, [bootstrap, deferredBootstrapDelayMs]);
 
   // Any API call that comes back 401 lands here. Ask /auth/me whether the
   // session really ended (a 401 can also be a wrong password or device token);
@@ -191,6 +309,7 @@ export function AuthProvider({ children }) {
 
   return (
     <AuthContext.Provider value={value}>
+      <AuthRouteBootstrap ensureBootstrap={ensureBootstrap} />
       {children}
     </AuthContext.Provider>
   );

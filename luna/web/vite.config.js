@@ -203,8 +203,14 @@ export default defineConfig({
           // the vendor rule it would ride in the preloaded vendor chunk.
           if (/node_modules\/react-dom\/(server|cjs\/react-dom-server)/.test(id)) return undefined;
           if (/node_modules\/(react|react-dom|react-router|react-router-dom|scheduler)\//.test(id)) return "vendor";
-          if (id.includes("node_modules/lucide-react/")) return "ui";
-          if (id.includes("node_modules/@tanstack/")) return "query";
+          // Only React Query belongs in the initial query chunk. Its siblings
+          // (react-virtual, virtual-core) are used only by the lazy file
+          // browser; grouping all of @tanstack here dragged them into first load.
+          if (/node_modules\/@tanstack\/(react-query|query-core)\//.test(id)) return "query";
+          // lucide-react is left to Rollup's automatic splitting: one shared
+          // chunk for every icon would put icons from lazy pages (Settings,
+          // Photos, Files) into the initial download. Icons used by the entry
+          // stay with it; the rest stay in the page chunk that uses them.
           return undefined;
         },
         // Excalidraw is a lazy chunk that only downloads on open. A manual

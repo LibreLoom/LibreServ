@@ -317,22 +317,28 @@ function daySectionEqual(prev, next) {
  * photos are grouped. Any other change groups the whole list again.
  * @param {PhotosPhoto[]} photos
  * @param {DayGrouping | null} [prev]
+ * @param {boolean} [appended] true when the caller extended the previous list
  * @returns {DayGrouping}
  */
-export function groupByDay(photos, prev = null) {
+export function groupByDay(photos, prev = null, appended = false) {
   let from = 0;
   if (prev && prev.photos.length > 0 && prev.photos.length <= photos.length) {
-    const old = prev.photos;
-    let same = true;
-    for (let i = 0; i < old.length; i++) {
-      if (old[i] !== photos[i]) {
-        same = false;
-        break;
+    if (appended) {
+      if (prev.photos.length === photos.length) return { ...prev, photos };
+      from = prev.photos.length;
+    } else {
+      const old = prev.photos;
+      let same = true;
+      for (let i = 0; i < old.length; i++) {
+        if (old[i] !== photos[i]) {
+          same = false;
+          break;
+        }
       }
-    }
-    if (same) {
-      if (old.length === photos.length) return { ...prev, photos };
-      from = old.length;
+      if (same) {
+        if (old.length === photos.length) return { ...prev, photos };
+        from = old.length;
+      }
     }
   }
   const groups = from ? prev.groups.slice() : [];
@@ -452,10 +458,12 @@ function drawnAfter(groups, from, photoChunk, dayChunk) {
  *   onSelectDay?: (photos: PhotosPhoto[]) => void,
  *   onDeselectDay?: (photos: PhotosPhoto[]) => void,
  *   columns?: 3|4|5|6,
+ *   appended?: boolean,
  * }} props
  */
 function PhotoTimeline({
   photos,
+  appended = false,
   hasMore = false,
   loadingMore = false,
   onLoadMore = undefined,
@@ -479,7 +487,7 @@ function PhotoTimeline({
   // The last grouping, so a new page groups only its own photos. Always a
   // complete grouping of some list; groupByDay checks it still applies.
   const lastGrouping = useRef(/** @type {DayGrouping | null} */ (null));
-  const grouping = useMemo(() => groupByDay(photos, lastGrouping.current), [photos]);
+  const grouping = useMemo(() => groupByDay(photos, lastGrouping.current, appended), [photos, appended]);
   lastGrouping.current = grouping;
   const groups = grouping.groups;
   // A single click normally picks only a few keys. Look up their days instead
@@ -770,6 +778,7 @@ PhotoTimeline.propTypes = {
   onSelectDay: PropTypes.func,
   onDeselectDay: PropTypes.func,
   columns: PropTypes.oneOf([3, 4, 5, 6]),
+  appended: PropTypes.bool,
 };
 
 export default memo(PhotoTimeline);

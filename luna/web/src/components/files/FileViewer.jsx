@@ -18,7 +18,6 @@ import { perfStart } from "../../lib/perf.js";
 import lazyWithPreload from "../../lib/lazyWithPreload.js";
 import { FormBuilder } from "./editorWarm.js";
 import { TextFileEditor } from "./editorWarm.js";
-import { warmMermaid } from "./mermaidSvg.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { M3_TIME } from "@libreloom/ui/motion/index.js";
@@ -199,12 +198,6 @@ export default function FileViewer({
     conversionRequest.current?.abort();
     conversionRequest.current = null;
   }, [previewKey]);
-  // Warm the diagram engine while a Markdown file loads: the file's own load
-  // hides the download and Mermaid's first-layout compile, so the first
-  // diagram paints in milliseconds instead of seconds.
-  useEffect(() => {
-    if (isMarkdown) warmMermaid();
-  }, [isMarkdown]);
   // Snapshot of officeMissing for the exit animation — see below.
   const officeMissingViewRef = useRef(false);
   // Frozen identity of the mounted editor, for the same exit window: the

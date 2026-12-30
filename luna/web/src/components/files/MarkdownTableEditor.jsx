@@ -110,7 +110,7 @@ function singleLine(ta) {
  *   c: number,
  * }} props
  */
-function Cell({ controller, snap, r, c }) {
+function CellInner({ controller, snap, r, c }) {
   const editing = snap.editing?.r === r && snap.editing?.c === c;
   const value = tableCellValue(snap.model, r, c);
   const label = r === 0 ? `Column ${c + 1} heading` : `Row ${r}, column ${c + 1}`;
@@ -220,7 +220,42 @@ function Cell({ controller, snap, r, c }) {
   );
 }
 
-Cell.propTypes = {
+/**
+ * A cell only re-renders when something it draws changed — not on every
+ * keystroke in a different cell (the shared snapshot has a new identity each
+ * emit, so the default shallow compare would always miss).
+ * @param {{ controller: any, snap: any, r: number, c: number }} prev
+ * @param {{ controller: any, snap: any, r: number, c: number }} next
+ */
+function cellPropsEqual(prev, next) {
+  if (
+    prev.controller !== next.controller ||
+    prev.r !== next.r ||
+    prev.c !== next.c
+  ) {
+    return false;
+  }
+  const a = prev.snap;
+  const b = next.snap;
+  if (a.editable !== b.editable || a.cols !== b.cols) return false;
+  if (
+    tableCellValue(a.model, prev.r, prev.c) !==
+    tableCellValue(b.model, next.r, next.c)
+  ) {
+    return false;
+  }
+  if ((a.model.align[prev.c] || "") !== (b.model.align[next.c] || "")) {
+    return false;
+  }
+  const editingA = a.editing?.r === prev.r && a.editing?.c === prev.c;
+  const editingB = b.editing?.r === next.r && b.editing?.c === next.c;
+  if (editingA !== editingB) return false;
+  return !editingA || a.editing.text === b.editing.text;
+}
+
+const Cell = memo(CellInner, cellPropsEqual);
+
+CellInner.propTypes = {
   controller: PropTypes.object.isRequired,
   snap: PropTypes.object.isRequired,
   r: PropTypes.number.isRequired,
@@ -228,7 +263,7 @@ Cell.propTypes = {
 };
 
 /** Nextcloud's TableHeaderView actions: align, sort, add / delete column. */
-function ColumnMenu({ controller, snap, c }) {
+function ColumnMenuInner({ controller, snap, c }) {
   const align = snap.model.align[c] || "";
   const options = [
     { value: "align:left", label: "Align left" },
@@ -263,14 +298,23 @@ function ColumnMenu({ controller, snap, c }) {
   );
 }
 
-ColumnMenu.propTypes = {
+const ColumnMenu = memo(
+  ColumnMenuInner,
+  (prev, next) =>
+    prev.controller === next.controller &&
+    prev.c === next.c &&
+    prev.snap.cols === next.snap.cols &&
+    (prev.snap.model.align[prev.c] || "") === (next.snap.model.align[next.c] || ""),
+);
+
+ColumnMenuInner.propTypes = {
   controller: PropTypes.object.isRequired,
   snap: PropTypes.object.isRequired,
   c: PropTypes.number.isRequired,
 };
 
 /** Nextcloud's TableRowView actions: add row above / below, delete row. */
-function RowMenu({ controller, r }) {
+function RowMenuInner({ controller, r }) {
   const run = (v) => {
     if (v === "before") controller.addRowBefore(r);
     else if (v === "after") controller.addRowAfter(r);
@@ -293,13 +337,15 @@ function RowMenu({ controller, r }) {
   );
 }
 
-RowMenu.propTypes = {
+const RowMenu = memo(RowMenuInner);
+
+RowMenuInner.propTypes = {
   controller: PropTypes.object.isRequired,
   r: PropTypes.number.isRequired,
 };
 
 /** Nextcloud's TableView settings menu. */
-function TableMenu({ controller }) {
+function TableMenuInner({ controller }) {
   return (
     <Dropdown
       options={[{ value: "delete", label: "Delete this table" }]}
@@ -315,7 +361,9 @@ function TableMenu({ controller }) {
   );
 }
 
-TableMenu.propTypes = { controller: PropTypes.object.isRequired };
+const TableMenu = memo(TableMenuInner);
+
+TableMenuInner.propTypes = { controller: PropTypes.object.isRequired };
 
 /** @param {{ controller: import("./markdownTables.js").TableController }} props */
 export default function MarkdownTableEditor({ controller }) {

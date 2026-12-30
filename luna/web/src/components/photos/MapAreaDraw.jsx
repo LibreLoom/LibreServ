@@ -1,8 +1,15 @@
 /* eslint-disable react-refresh/only-export-components -- exports bbox helpers */
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { Rectangle, useMap } from "react-leaflet";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+
+const RECT_PATH_OPTIONS = {
+  color: "var(--color-secondary)",
+  weight: 2,
+  fillColor: "var(--color-accent)",
+  fillOpacity: 0.25,
+};
 
 /**
  * @param {[number, number, number, number]|null|undefined} bbox west,south,east,north
@@ -44,7 +51,7 @@ export function boundsToBbox(bounds) {
  *   onDraftChange?: (bbox: [number, number, number, number]|null) => void,
  * }} props
  */
-export default function MapAreaDraw({
+function MapAreaDraw({
   active = true,
   value = null,
   onChange,
@@ -182,20 +189,13 @@ export default function MapAreaDraw({
     };
   }, [map, active]);
 
-  const shown = (active && isDrawingRef.current && draft) || bboxToBounds(value);
+  const shown = useMemo(
+    () => (active && isDrawingRef.current && draft) || bboxToBounds(value),
+    [active, draft, value],
+  );
   if (!shown) return null;
 
-  return (
-    <Rectangle
-      bounds={shown}
-      pathOptions={{
-        color: "var(--color-secondary)",
-        weight: 2,
-        fillColor: "var(--color-accent)",
-        fillOpacity: 0.25,
-      }}
-    />
-  );
+  return <Rectangle bounds={shown} pathOptions={RECT_PATH_OPTIONS} />;
 }
 
 MapAreaDraw.propTypes = {
@@ -204,3 +204,5 @@ MapAreaDraw.propTypes = {
   onChange: PropTypes.func,
   onDraftChange: PropTypes.func,
 };
+
+export default memo(MapAreaDraw);

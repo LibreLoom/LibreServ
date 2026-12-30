@@ -91,8 +91,10 @@ let lastUnauthorizedAt = 0;
 
 function notifyUnauthorized(path) {
   if (typeof window === "undefined") return;
-  // /auth/* answers 401 for bad logins; those never mean the session ended.
-  if (String(path).startsWith("/api/v1/auth/")) return;
+  // /auth/* answers 401 for bad logins; /s/* answers 401 when a share link
+  // needs its password. Neither means the signed-in session ended.
+  const p = String(path);
+  if (p.startsWith("/api/v1/auth/") || p.startsWith("/s/")) return;
   const now = Date.now();
   if (now - lastUnauthorizedAt < UNAUTHORIZED_COALESCE_MS) return;
   lastUnauthorizedAt = now;
@@ -458,8 +460,17 @@ async function request(path, options = {}) {
   }
 }
 
-export function getDrives() {
-  return getJson("/api/v1/drives");
+/**
+ * @param {{ signal?: AbortSignal, timeoutMs?: number } | import("@tanstack/react-query").QueryFunctionContext} [options]
+ *   React Query passes its context directly to `queryFn`, so reading only
+ *   `signal` and `timeoutMs` keeps every `queryFn: getDrives` cancellable.
+ */
+export function getDrives(options = {}) {
+  const { signal, timeoutMs } = /** @type {{ signal?: AbortSignal, timeoutMs?: number }} */ (options || {});
+  return getJson("/api/v1/drives", {
+    ...(signal ? { signal } : {}),
+    ...(timeoutMs ? { timeoutMs } : {}),
+  });
 }
 
 export function getRecents() {

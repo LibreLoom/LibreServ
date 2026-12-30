@@ -57,7 +57,9 @@ const MIME_BY_EXT = {
  * @returns {string}
  */
 export function mimeForName(name) {
-  const base = String(name || "").split("/").pop() || "";
+  const str = String(name || "");
+  const slash = str.lastIndexOf("/");
+  const base = slash >= 0 ? str.slice(slash + 1) : str;
   const dot = base.lastIndexOf(".");
   if (dot < 0) return "";
   return MIME_BY_EXT[base.slice(dot + 1).toLowerCase()] || "";
@@ -69,9 +71,28 @@ function matchesType(pattern, type) {
   const mime = type.split(";")[0].trim().toLowerCase();
   if (pattern === "*/*") return true;
   if (pattern.endsWith("/*")) {
-    return mime.startsWith(`${pattern.slice(0, -1).toLowerCase()}`);
+    return mime.startsWith(`${pattern.slice(0, -1)}`);
   }
   return mime === pattern;
+}
+
+/** Parsed accept lists, keyed by the raw accept string. Pickers filter many rows with one list. */
+const ACCEPT_PATTERNS = new Map();
+
+/** @param {string | undefined | null} accept @returns {string[]} */
+function parseAccept(accept) {
+  const raw = String(accept || "");
+  if (!raw) return [];
+  let patterns = ACCEPT_PATTERNS.get(raw);
+  if (!patterns) {
+    if (ACCEPT_PATTERNS.size >= 100) ACCEPT_PATTERNS.clear();
+    patterns = raw
+      .split(",")
+      .map((part) => part.trim().toLowerCase())
+      .filter(Boolean);
+    ACCEPT_PATTERNS.set(raw, patterns);
+  }
+  return patterns;
 }
 
 /**
@@ -83,13 +104,12 @@ function matchesType(pattern, type) {
  * @returns {boolean}
  */
 export function fileAcceptMatches(accept, file) {
-  const patterns = String(accept || "")
-    .split(",")
-    .map((part) => part.trim().toLowerCase())
-    .filter(Boolean);
+  const patterns = parseAccept(accept);
   if (patterns.length === 0) return true;
 
-  const name = String(file?.name || "").split("/").pop() || "";
+  const rawName = String(file?.name || "");
+  const slash = rawName.lastIndexOf("/");
+  const name = slash >= 0 ? rawName.slice(slash + 1) : rawName;
   const dot = name.lastIndexOf(".");
   const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : "";
   const type = String(file?.type || file?.mime || "").split(";")[0].trim().toLowerCase()

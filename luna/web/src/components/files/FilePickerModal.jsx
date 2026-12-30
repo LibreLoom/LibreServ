@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -70,9 +70,10 @@ export default function FilePickerModal({
 
   const guestDrive = guestDrives.find((drive) => drive.id === driveId);
   const guestLabel = guestDrive?.label || "This share";
-  const rootList = rooted
-    ? (roots || [])
-    : [{ driveId, path: "", label: guestLabel }];
+  const rootList = useMemo(
+    () => (rooted ? (roots || []) : [{ driveId, path: "", label: guestLabel }]),
+    [rooted, roots, driveId, guestLabel],
+  );
   const waiting = loading || (rooted && rootIdx == null);
   const root = rootList[rootIdx ?? 0] || null;
 
@@ -91,12 +92,15 @@ export default function FilePickerModal({
     setError("");
   }, [rooted, roots, driveId, initialPath]);
 
-  const rootOptions = rootList.map((candidate, index) => ({
-    value: String(index),
-    label: candidate.label,
-  }));
+  const rootOptions = useMemo(
+    () => rootList.map((candidate, index) => ({
+      value: String(index),
+      label: candidate.label,
+    })),
+    [rootList],
+  );
 
-  function chooseLocation(value) {
+  const chooseLocation = useCallback((value) => {
     if (!rooted) return;
     const index = Number(value);
     const next = rootList[index];
@@ -106,20 +110,22 @@ export default function FilePickerModal({
     setSelected(null);
     setStaged(null);
     setError("");
-  }
+  }, [rooted, rootList]);
 
-  function chooseCloudFile(fullPath) {
+  const chooseCloudFile = useCallback((fullPath) => {
     setSelected((prev) => (prev === fullPath ? null : fullPath));
     setStaged(null);
     setError("");
-  }
+  }, []);
 
-  function changeFolder(nextPath) {
+  const changeFolder = useCallback((nextPath) => {
     setPath(nextPath);
     setSelected(null);
     setStaged(null);
     setError("");
-  }
+  }, []);
+
+  const handleSelect = useCallback((ctx) => chooseCloudFile(ctx.fullPath), [chooseCloudFile]);
 
   function takeDeviceFile(input) {
     const files = filesFromFileList(input.files);
@@ -170,9 +176,12 @@ export default function FilePickerModal({
       || root?.label || "Drive")
     : guestLabel;
   const selectedName = selected ? pathBasename(selected) : null;
-  const pickFilter = accept
-    ? (entry) => entry.kind === "dir" || fileAcceptMatches(accept, { name: entry.name })
-    : null;
+  const pickFilter = useMemo(
+    () => (accept
+      ? (entry) => entry.kind === "dir" || fileAcceptMatches(accept, { name: entry.name })
+      : null),
+    [accept],
+  );
 
   const footer = ({ close }) => (
     <div className="space-y-4 border-t border-primary/15 pt-4">
@@ -285,7 +294,7 @@ export default function FilePickerModal({
             onPathChange={changeFolder}
             pickerMode="file"
             selectedPath={selected}
-            onSelect={(ctx) => chooseCloudFile(ctx.fullPath)}
+            onSelect={handleSelect}
             pickFilter={pickFilter}
             locationControl={rootOptions.length > 1
               ? <PickerLocationControl options={rootOptions} value={String(rootIdx ?? 0)} onChange={chooseLocation} />

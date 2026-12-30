@@ -118,6 +118,8 @@ GridValue.propTypes = {
   numeric: PropTypes.bool,
 };
 
+const MemoGridValue = memo(GridValue);
+
 /**
  * @param {{
  *   table: any,
@@ -395,7 +397,7 @@ function SqliteGrid({
                             }}
                           />
                         ) : (
-                          <GridValue value={row[colIndex]} numeric={numeric} />
+                          <MemoGridValue value={row[colIndex]} numeric={numeric} />
                         )}
                       </td>
                     );

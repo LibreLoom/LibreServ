@@ -2,6 +2,18 @@
 // 12-hour time. Built from parts so a browser locale cannot flip the cycle or
 // insert narrow spaces before AM/PM.
 const formatters = new Map();
+const dateFormatters = new Map();
+
+function dateFormatter(dateOptions) {
+  const key = JSON.stringify(dateOptions) || "{}";
+  let formatter = dateFormatters.get(key);
+  if (!formatter) {
+    if (dateFormatters.size >= 50) dateFormatters.clear();
+    formatter = new Intl.DateTimeFormat(undefined, dateOptions);
+    dateFormatters.set(key, formatter);
+  }
+  return formatter;
+}
 
 function partsFormatter(timeZone) {
   const key = timeZone || "";
@@ -58,7 +70,7 @@ export function formatDateTime(dateInput, use12Hour = false, dateOptions = {}) {
   if (dateInput == null || dateInput === "") return "";
   const date = dateInput instanceof Date ? dateInput : new Date(dateInput);
   if (Number.isNaN(date.getTime())) return "";
-  const datePart = date.toLocaleDateString(undefined, dateOptions);
+  const datePart = dateFormatter(dateOptions).format(date);
   const timePart = formatTimeOfDay(date, use12Hour, { timeZone: dateOptions.timeZone });
   return datePart ? `${datePart}, ${timePart}` : timePart;
 }

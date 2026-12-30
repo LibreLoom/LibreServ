@@ -40,7 +40,9 @@ Counter.propTypes = { length: PropTypes.number.isRequired, max: PropTypes.number
 /** Mask first, then trim to the length limit. */
 function shape(raw, mask, max) {
   let next = typeof mask === "string" && mask !== "" ? applyMask(raw, mask) : raw;
-  if (max !== undefined) next = Array.from(next).slice(0, max).join("");
+  // A UTF-16 length above the limit is the only case that can need trimming;
+  // skipping the code-point split keeps ordinary typing allocation-free.
+  if (max !== undefined && next.length > max) next = Array.from(next).slice(0, max).join("");
   return next;
 }
 

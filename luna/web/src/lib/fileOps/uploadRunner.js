@@ -18,6 +18,11 @@ function splitRel(relPath) {
   return { dir: parts.join("/"), name };
 }
 
+/** Coalesce small progress events from parallel chunk requests. */
+function progressStep(size) {
+  return Math.max(16 * 1024, Math.ceil(size / 200));
+}
+
 /** @param {any} env */
 export function createUploadRunner(env) {
   const ready = createWorkQueue();
@@ -360,7 +365,8 @@ export function createUploadRunner(env) {
           onProgress: (/** @type {number} */ loaded) => {
             const received = Math.min(loaded, size);
             const finishing = size > 0 && received >= size;
-            if (received === item.received && !item.retrying && !(finishing && item.state === "uploading")) return;
+            const tiny = received <= item.received || received - item.received < progressStep(size);
+            if (tiny && !item.retrying && !(finishing && item.state === "uploading")) return;
             env.patchItem(op, item, {
               received,
               retrying: false,

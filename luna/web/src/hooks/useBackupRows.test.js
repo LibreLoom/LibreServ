@@ -3,7 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildBackupRows } from "../lib/backupRows.js";
-import { PHRASE_QUERY_KEY } from "../lib/cloudPhrase.js";
+import { PHRASE_QUERY_KEY } from "../lib/cloudPhraseStatus.js";
 import useBackupRows from "./useBackupRows.js";
 
 const DAY = 24 * 3600;

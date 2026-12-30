@@ -10,16 +10,18 @@ import {
 } from "../test/dashboardHarness.jsx";
 
 vi.mock("../components/files/ProtectSheet.jsx", () => ({
-  default: ({ driveId, path }) => <div data-testid="protect-sheet">{`${driveId}:${path}`}</div>,
+  default: ({ open = true, driveId, path }) =>
+    open ? <div data-testid="protect-sheet">{`${driveId}:${path}`}</div> : null,
 }));
 
 vi.mock("../components/cloud/RecoveryPhraseCheck.jsx", () => ({
-  default: ({ verify, onClose }) => (
-    <div data-testid="phrase-check">
-      <span>{typeof verify === "function" ? "verify ready" : "no verify"}</span>
-      <button onClick={onClose}>Close check</button>
-    </div>
-  ),
+  default: ({ open = true, verify, onClose }) =>
+    open ? (
+      <div data-testid="phrase-check">
+        <span>{typeof verify === "function" ? "verify ready" : "no verify"}</span>
+        <button onClick={onClose}>Close check</button>
+      </div>
+    ) : null,
 }));
 
 /** Requests an Admin's dashboard makes before the Needs you zone is final. */

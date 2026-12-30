@@ -371,3 +371,131 @@ describe("driveSource", () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe("chunked uploads", () => {
+  const CHUNK = 8 * 1024 * 1024;
+  const settle = async () => {
+    for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+
+  /** A File with a synthetic large size; the fake XHR never reads its bytes. */
+  function bigFile(name, size) {
+    const file = new File(["x"], name);
+    Object.defineProperty(file, "size", { value: size });
+    return file;
+  }
+
+  function fakeXhr() {
+    /** @type {any[]} */
+    const all = [];
+    class FakeXhr {
+      constructor() {
+        this.upload = {};
+        this.headers = {};
+        this.status = 0;
+        this.responseText = "";
+        this.done = false;
+        /** @type {((this: any) => void) | null} */
+        this.onload = null;
+        /** @type {((this: any) => void) | null} */
+        this.onabort = null;
+        /** @type {((this: any) => void) | null} */
+        this.onerror = null;
+        all.push(this);
+      }
+      open(method, url) {
+        this.method = method;
+        this.url = url;
+      }
+      setRequestHeader(key, value) {
+        this.headers[key] = String(value);
+      }
+      send(body) {
+        this.body = body;
+      }
+      progress(loaded) {
+        if (!this.done) this.upload.onprogress?.({ loaded, total: this.body?.size || loaded });
+      }
+      finish(status = 200, response = "{}") {
+        if (this.done) return;
+        this.done = true;
+        this.status = status;
+        this.responseText = response;
+        this.onload?.();
+      }
+      abort() {
+        if (this.done) return;
+        this.done = true;
+        this.onabort?.();
+      }
+    }
+    /** @type {Array<[string, string?]>} */
+    const calls = [];
+    vi.stubGlobal("XMLHttpRequest", FakeXhr);
+    vi.stubGlobal("fetch", vi.fn(async (url, opts) => {
+      calls.push([String(url), opts?.method || "GET"]);
+      if (String(url).endsWith("/complete")) return json({ name: "big.bin" });
+      return json({ upload_id: "u1" });
+    }));
+    return { calls, all, pending: () => all.filter((x) => !x.done) };
+  }
+
+  it("pipelines chunks and keeps progress moving forward", async () => {
+    const api = fakeXhr();
+    const size = CHUNK * 3 + 10;
+    /** @type {number[]} */
+    const progress = [];
+    const upload = driveSource.uploadFile("d1", bigFile("big.bin", size), "", "big.bin", {
+      onProgress: (loaded) => progress.push(loaded),
+    });
+    await settle();
+    expect(api.pending()).toHaveLength(3);
+    expect(api.pending().map((x) => x.headers["Content-Range"])).toEqual([
+      `bytes 0-${CHUNK - 1}/${size}`,
+      `bytes ${CHUNK}-${CHUNK * 2 - 1}/${size}`,
+      `bytes ${CHUNK * 2}-${CHUNK * 3 - 1}/${size}`,
+    ]);
+    api.pending()[0].progress(1024);
+    api.pending()[2].progress(2048);
+    for (const xhr of [...api.pending()]) xhr.finish();
+    await settle();
+    expect(api.pending()).toHaveLength(1);
+    expect(api.pending()[0].headers["Content-Range"]).toBe(
+      `bytes ${CHUNK * 3}-${size - 1}/${size}`,
+    );
+    api.pending()[0].progress(10);
+    api.pending()[0].finish();
+    expect(await upload).toEqual({ name: "big.bin" });
+    expect(progress[progress.length - 1]).toBe(size);
+    for (let i = 1; i < progress.length; i += 1) {
+      expect(progress[i]).toBeGreaterThanOrEqual(progress[i - 1]);
+    }
+    vi.unstubAllGlobals();
+  });
+
+  it("stops sibling chunks on failure and drops the session", async () => {
+    const api = fakeXhr();
+    const upload = driveSource.uploadFile("d1", bigFile("big.bin", CHUNK * 3), "", "big.bin");
+    await settle();
+    expect(api.pending()).toHaveLength(3);
+    api.pending()[0].finish(500, JSON.stringify({ error: "Luna is full." }));
+    await expect(upload).rejects.toMatchObject({ status: 500, name: "ApiError" });
+    expect(api.pending()).toHaveLength(0);
+    expect(api.calls).toContainEqual(["/api/v1/uploads/u1", "DELETE"]);
+    vi.unstubAllGlobals();
+  });
+
+  it("aborts in-flight chunks when the caller cancels", async () => {
+    const api = fakeXhr();
+    const controller = new AbortController();
+    const upload = driveSource.uploadFile("d1", bigFile("big.bin", CHUNK * 3), "", "big.bin", {
+      signal: controller.signal,
+    });
+    await settle();
+    expect(api.pending()).toHaveLength(3);
+    controller.abort();
+    await expect(upload).rejects.toMatchObject({ name: "AbortError" });
+    expect(api.pending()).toHaveLength(0);
+    vi.unstubAllGlobals();
+  });
+});

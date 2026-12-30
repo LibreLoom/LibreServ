@@ -4,7 +4,11 @@
 // must use the same keys and fetchers: they live here, once.
 import { getDrives, getJson, getRecents } from "./api.js";
 
-export const drivesQuery = { queryKey: ["drives"], queryFn: getDrives };
+export const drivesQuery = {
+  queryKey: ["drives"],
+  /** @param {{ signal?: AbortSignal }} context */
+  queryFn: ({ signal }) => getDrives({ signal }),
+};
 
 /** @param {string | undefined} username */
 export function recentsQuery(username) {

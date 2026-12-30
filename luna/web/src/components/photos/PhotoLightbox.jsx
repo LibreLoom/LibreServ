@@ -36,6 +36,7 @@ import { contentHref, downloadHref, folderHref } from "../../lib/paths.js";
 import { needsPhotoPreview } from "../../lib/fileKinds.js";
 import { Link } from "react-router-dom";
 import { lockBodyScroll } from "../../utils/bodyScrollLock.js";
+import { whenIdleAndStill } from "../../lib/whenStill.js";
 import { photoSelectionKey } from "../../hooks/useMultiSelect.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import useDialogFocus from "@libreloom/ui/hooks/useDialogFocus.js";
@@ -525,6 +526,10 @@ export default function PhotoLightbox({
     setEditingKey(currentPhotoKey);
     if (editing) setEditing(false);
   }
+  // The details panel (and its Leaflet map chunk) is heavy; mount it only
+  // after the viewer settles or when someone asks for details, never during
+  // the photo's opening animation and first decode.
+  const [infoPanelMounted, setInfoPanelMounted] = useState(false);
   const [fromGridKey] = useState(() => (originEl && photo ? photoSelectionKey(photo) : null));
   const [gridFlightActive, setGridFlightActive] = useState(() => Boolean(originEl && photo));
   // Carousel layout anchor: the index the panes render around. It lags the
@@ -1001,7 +1006,9 @@ export default function PhotoLightbox({
           schedule();
           return;
         }
-        onIndexChangeRef.current?.(index >= photos.length - 1 ? 0 : index + 1);
+        onIndexChangeRef.current?.(
+          live.current.index >= live.current.photosLength - 1 ? 0 : live.current.index + 1,
+        );
       }, 4000);
     }
     schedule();
@@ -1010,7 +1017,7 @@ export default function PhotoLightbox({
       clearTimeout(tick);
       document.removeEventListener("visibilitychange", schedule);
     };
-  }, [slideshow, isClosing, index, photos.length]);
+  }, [slideshow, isClosing, photos.length]);
 
   /** Width of one pane + gap — the distance of a full slide step. */
   const slideStep = useCallback(() => {
@@ -1087,6 +1094,12 @@ export default function PhotoLightbox({
 
   /** Close the details panel. Stable for the same reason. */
   const closeInfo = useCallback(() => setInfoOpen(false), []);
+
+  /** Show or hide details; mounts the lazy panel on first request. */
+  const toggleInfo = useCallback(() => {
+    setInfoPanelMounted(true);
+    setInfoOpen((v) => !v);
+  }, []);
 
   const finishSettle = useCallback(() => {
     const s = settleRef.current;
@@ -1216,6 +1229,12 @@ export default function PhotoLightbox({
   );
 
   const viewing = Boolean(photo);
+  // Warm the details panel once the viewer is still, so its lazy chunk and
+  // Leaflet evaluation stay out of the open-photo path.
+  useEffect(() => {
+    if (!viewing || infoPanelMounted) return undefined;
+    return whenIdleAndStill(() => setInfoPanelMounted(true), { quietMs: 700, timeout: 2200 });
+  }, [viewing, infoPanelMounted]);
   // The heart stays in flight until the parent's onFavorite promise settles:
   // PhotosPage resolves it only after the favorite endpoint and a list refresh
   // have both confirmed the stored state.
@@ -1323,7 +1342,7 @@ export default function PhotoLightbox({
   useShortcut("i", () => {
     if (isClosingRef.current || editingRef.current || !isTopmostDialog()) return false;
     haptic("light");
-    setInfoOpen((v) => !v);
+    toggleInfo();
   }, { label: "Show or hide photo details", group: "Photos", enabled: viewing && !editing, allowInModal: true });
   const canEditCurrent = Boolean(viewing && !editing && canEditPhoto);
   useShortcut("e", () => {
@@ -2098,7 +2117,7 @@ export default function PhotoLightbox({
               aria-pressed={infoOpen}
               onClick={() => {
                 haptic("light");
-                setInfoOpen((v) => !v);
+                toggleInfo();
               }}
             >
               <Info size={18} />
@@ -2383,16 +2402,18 @@ export default function PhotoLightbox({
           {canEditPhoto && <PhotoEditorMobilePanel session={editor} open={editing} />}
         </div>
         {canEditPhoto && <PhotoEditorDesktopPanel session={editor} open={editing} />}
-        <Suspense fallback={null}>
-          <PhotoInfoPanel
-            photo={photo}
-            open={infoOpen}
-            onClose={closeInfo}
-            photos={photos}
-            onSelectPhoto={selectFromPanel}
-            showOpenFolder={showOpenFolder}
-          />
-        </Suspense>
+        {infoPanelMounted ? (
+          <Suspense fallback={null}>
+            <PhotoInfoPanel
+              photo={photo}
+              open={infoOpen}
+              onClose={closeInfo}
+              photos={photos}
+              onSelectPhoto={selectFromPanel}
+              showOpenFolder={showOpenFolder}
+            />
+          </Suspense>
+        ) : null}
       </div>
       <PhotoEditorDiscardModal session={editor} />
       <div

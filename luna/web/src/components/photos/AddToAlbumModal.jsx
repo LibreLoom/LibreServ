@@ -2,7 +2,8 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { Check, Minus, Plus, Search, X } from "lucide-react";
-import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
+import ModalCard, { EXIT_ANIMATION_MS } from "@libreloom/ui/components/cards/ModalCard.jsx";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ModalErrorNotice from "@libreloom/ui/components/common/ModalErrorNotice.jsx";
 import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
@@ -61,6 +62,16 @@ export default function AddToAlbumModal({
   const [membershipLoading, setMembershipLoading] = useState(false);
   const [membershipError, setMembershipError] = useState(null);
   const searchRef = useRef(/** @type {HTMLInputElement|null} */ (null));
+  // Keep the dialog mounted through its exit, but unmount it entirely while
+  // closed so a closed modal builds no tree when the page re-renders.
+  const [rendered, setRendered] = useState(open);
+  if (open && !rendered) setRendered(true);
+
+  useEffect(() => {
+    if (open || !rendered) return undefined;
+    const timer = setTimeout(() => setRendered(false), motionIsInstant() ? 0 : EXIT_ANIMATION_MS);
+    return () => clearTimeout(timer);
+  }, [open, rendered]);
 
   const photoKeys = useMemo(() => photos.map(photoSelectionKey), [photos]);
   const selected = useMemo(() => new Set(photoKeys), [photoKeys]);
@@ -184,6 +195,8 @@ export default function AddToAlbumModal({
       : photos.length > 1
         ? "No albums yet. Create one to add these photos."
         : "No albums yet. Create one to add photos to it.";
+
+  if (!rendered) return null;
 
   return (
     <ModalCard

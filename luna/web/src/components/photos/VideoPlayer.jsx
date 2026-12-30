@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components -- exports formatVideoTime helper used by tests */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import {
   Check,
@@ -29,6 +29,19 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const FULLSCREEN_HIDE_DELAY_MS = 2500;
 const VOLUME_STORAGE_KEY = "luna-video-audio";
+
+// Feature detection does not change during a page's life; resolve it once
+// instead of on every player render.
+const CAN_PICTURE_IN_PICTURE =
+  typeof document !== "undefined" &&
+  Boolean(document.pictureInPictureEnabled) &&
+  typeof HTMLVideoElement !== "undefined" &&
+  typeof HTMLVideoElement.prototype.requestPictureInPicture === "function";
+const CAN_FULLSCREEN =
+  typeof document !== "undefined" &&
+  (document.fullscreenEnabled !== false ||
+    (typeof HTMLVideoElement !== "undefined" &&
+      "webkitEnterFullscreen" in HTMLVideoElement.prototype));
 
 /**
  * Format seconds as `m:ss` (or `h:mm:ss` for videos an hour or longer).
@@ -114,7 +127,7 @@ ControlTooltip.propTypes = {
  *   onError?: () => void,
  * }} props
  */
-export default function VideoPlayer({
+function VideoPlayer({
   src,
   name = "",
   autoPlay = true,
@@ -202,8 +215,11 @@ export default function VideoPlayer({
     };
   }, [speedOpen]);
 
-  // Track browser fullscreen state for this player container.
+  // Track browser fullscreen state for this player container. Off-center
+  // carousel panes are not interactive, so they skip the document listener
+  // until they slide into the center.
   useEffect(() => {
+    if (!interactive) return undefined;
     function onFullscreenChange() {
       const container = containerRef.current;
       const video = internalVideoRef.current;
@@ -213,23 +229,27 @@ export default function VideoPlayer({
       setIsFullscreen(active);
       if (active) setFullscreenChromeAwake(true);
     }
+    onFullscreenChange();
     document.addEventListener("fullscreenchange", onFullscreenChange);
     return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
-  }, []);
+  }, [interactive]);
 
   // Track Picture-in-Picture state.
   useEffect(() => {
+    if (!interactive) return undefined;
     const video = internalVideoRef.current;
     if (!video) return undefined;
+    const sync = () => setIsPip(document.pictureInPictureElement === video);
     const onEnter = () => setIsPip(true);
     const onLeave = () => setIsPip(false);
+    sync();
     video.addEventListener("enterpictureinpicture", onEnter);
     video.addEventListener("leavepictureinpicture", onLeave);
     return () => {
       video.removeEventListener("enterpictureinpicture", onEnter);
       video.removeEventListener("leavepictureinpicture", onLeave);
     };
-  }, [src]);
+  }, [src, interactive]);
 
   // Auto-hide fullscreen controls during uninterrupted playback.
   const wakeFullscreenChrome = useCallback(() => {
@@ -386,17 +406,8 @@ export default function VideoPlayer({
   const effectiveVolume = effectiveMuted ? 0 : volume;
   const controlsVisible = !isFullscreen || !playing || speedOpen || scrubTime !== null || fullscreenChromeAwake;
 
-  const canPip =
-    typeof document !== "undefined" &&
-    Boolean(document.pictureInPictureEnabled) &&
-    typeof HTMLVideoElement !== "undefined" &&
-    typeof HTMLVideoElement.prototype.requestPictureInPicture === "function";
-
-  const canFullscreen =
-    typeof document !== "undefined" &&
-    (document.fullscreenEnabled !== false ||
-      (typeof HTMLVideoElement !== "undefined" &&
-        "webkitEnterFullscreen" in HTMLVideoElement.prototype));
+  const canPip = CAN_PICTURE_IN_PICTURE;
+  const canFullscreen = CAN_FULLSCREEN;
 
   const playLabel = ended ? "Replay" : playing ? "Pause" : "Play";
 
@@ -804,3 +815,5 @@ VideoPlayer.propTypes = {
   onReady: PropTypes.func,
   onError: PropTypes.func,
 };
+
+export default memo(VideoPlayer);

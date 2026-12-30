@@ -11,19 +11,21 @@ import {
 } from "../test/dashboardHarness.jsx";
 
 vi.mock("../components/files/ProtectSheet.jsx", () => ({
-  default: ({ driveId, path }) => <div data-testid="protect-sheet">{`${driveId}:${path}`}</div>,
+  default: ({ open = true, driveId, path }) =>
+    open ? <div data-testid="protect-sheet">{`${driveId}:${path}`}</div> : null,
 }));
 
 vi.mock("../components/cloud/RecoveryPhraseCheck.jsx", () => ({
-  default: ({ lunaId, words, onVerified, onLost, onClose }) => (
-    <div data-testid="phrase-check">
-      <span>{lunaId}</span>
-      <span data-testid="phrase-check-words">{words}</span>
-      <button onClick={onVerified}>Phrase verified</button>
-      <button onClick={onLost}>Lost phrase</button>
-      <button onClick={onClose}>Close check</button>
-    </div>
-  ),
+  default: ({ open = true, lunaId, words, onVerified, onLost, onClose }) =>
+    open ? (
+      <div data-testid="phrase-check">
+        <span>{lunaId}</span>
+        <span data-testid="phrase-check-words">{words}</span>
+        <button onClick={onVerified}>Phrase verified</button>
+        <button onClick={onLost}>Lost phrase</button>
+        <button onClick={onClose}>Close check</button>
+      </div>
+    ) : null,
 }));
 
 const PHOTOS_DRIVE = { id: "d1", label: "Photos Drive", state: "as_is", device: "sda1", fs_type: "exfat" };

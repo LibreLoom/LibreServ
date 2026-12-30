@@ -40,6 +40,29 @@ describe("startShareEarly", () => {
     expect(calls.some((u) => u.includes("/s/tok1/list?path=a"))).toBe(true);
   });
 
+  it("asks for a file link's meta and listing before the share page loads", async () => {
+    const { mod, calls } = await load("/s/tok3?path=docs", {
+      "/s/tok3/list": () => json({ entries: [{ name: "report.pdf" }] }),
+      "/s/tok3?meta=1": () => json({ kind: "file", caps: "view" }),
+    });
+    expect(await (await mod.takeEarlyShareMeta("tok3")).json()).toEqual({ kind: "file", caps: "view" });
+    expect(await mod.takeEarlyShareList("tok3", "docs")).toEqual([{ name: "report.pdf" }]);
+    expect(calls.some((u) => u.includes("/s/tok3/list?path=docs"))).toBe(true);
+  });
+
+  it("asks for an album link's first page before the share page loads", async () => {
+    const page = { items: [{ name: "beach.jpg" }], has_more: true, next_offset: 80 };
+    const { mod, calls } = await load("/s/tok4", {
+      "/s/tok4/items": () => json(page),
+      "/s/tok4?meta=1": () => json({ kind: "album", caps: "view" }),
+    });
+    expect(await (await mod.takeEarlyShareMeta("tok4")).json()).toEqual({ kind: "album", caps: "view" });
+    expect(await mod.takeEarlyShareAlbum("tok4")).toEqual(page);
+    expect(mod.takeEarlyShareAlbum("tok4")).toBeNull();
+    expect(mod.takeEarlyShareList("tok4", "")).toBeNull();
+    expect(calls.some((u) => u.includes("/s/tok4/items?limit=80&offset=0"))).toBe(true);
+  });
+
   it("sends nothing extra for a link that needs a password", async () => {
     const { mod, calls } = await load("/s/tok2", {
       "/s/tok2?meta=1": () => json({ error: "password" }, 401),

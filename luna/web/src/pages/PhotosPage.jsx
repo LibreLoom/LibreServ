@@ -59,6 +59,8 @@ import DayJumpModal, {
 } from "../components/photos/DayJumpModal.jsx";
 import PhotoThumb from "../components/photos/PhotoThumb.jsx";
 import { fetchListingAhead, takeListingPage } from "../components/photos/listingAhead.js";
+import { whenNearIdle } from "../components/photos/nearViewport.js";
+import { gridThumbSrcSet, isLunadThumb } from "../components/photos/thumbSrc.js";
 import SlidePages from "../components/common/SlidePages.jsx";
 import { useFlipList } from "@libreloom/ui/motion/useFlip.js";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
@@ -250,7 +252,54 @@ const placesUrlFor = (listUrl) =>
 const NO_PLACES = [];
 const NO_ALBUMS = [];
 const NO_PHOTOS = [];
+const NO_PAGES = [];
 const ALBUM_NAME_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base" });
+
+/**
+ * Extend a flattened photo list and its favorite lookup when an infinite query
+ * only appended pages. Every earlier page and item keeps its identity, so a
+ * deep scroll pays for the new page instead of flattening and re-indexing all
+ * loaded photos on each append.
+ *
+ * @param {any[]} pages
+ * @param {{ pages: any[], photos: PhotosPhoto[], favoritedByKey: Map<string, boolean> }} prev
+ * @returns {{ pages: any[], photos: PhotosPhoto[], favoritedByKey: Map<string, boolean>, appended: boolean }}
+ */
+export function extendPhotoList(pages, prev) {
+  const oldPages = prev.pages;
+  let appended = pages !== oldPages && pages.length > oldPages.length;
+  if (appended) {
+    for (let i = 0; i < oldPages.length; i += 1) {
+      if (pages[i] !== oldPages[i]) {
+        appended = false;
+        break;
+      }
+    }
+  }
+  if (appended) {
+    const photos = prev.photos.slice();
+    const favoritedByKey = prev.favoritedByKey;
+    for (let i = oldPages.length; i < pages.length; i += 1) {
+      const items = pages[i]?.items;
+      if (!Array.isArray(items)) continue;
+      for (let j = 0; j < items.length; j += 1) {
+        const photo = items[j];
+        photos.push(photo);
+        const key = photoSelectionKey(photo);
+        if (key && !favoritedByKey.has(key)) favoritedByKey.set(key, Boolean(photo.favorited));
+      }
+    }
+    return { pages, photos, favoritedByKey, appended: true };
+  }
+  if (pages === oldPages) return { ...prev, appended: false };
+  const photos = /** @type {PhotosPhoto[]} */ (pages.flatMap((p) => p.items || []));
+  const favoritedByKey = new Map();
+  for (let i = 0; i < photos.length; i += 1) {
+    const key = photoSelectionKey(photos[i]);
+    if (key && !favoritedByKey.has(key)) favoritedByKey.set(key, Boolean(photos[i].favorited));
+  }
+  return { pages, photos, favoritedByKey, appended: false };
+}
 
 const PlacesMap = lazyWithPreload(() => import("../components/photos/PlacesMap.jsx"));
 const albumsQuery = {
@@ -934,14 +983,39 @@ export default function PhotosPage() {
     () => (duplicates.data?.groups || []).flatMap((g) => g.items || []),
     [duplicates.data],
   );
+  const duplicateFavoritedByKey = useMemo(() => {
+    const map = new Map();
+    for (const photo of duplicatePhotos) {
+      const key = photoSelectionKey(photo);
+      if (key && !map.has(key)) map.set(key, Boolean(photo.favorited));
+    }
+    return map;
+  }, [duplicatePhotos]);
 
-  const photos = useMemo(
-    () =>
-      duplicatesView
-        ? duplicatePhotos
-        : (photoQuery.data?.pages || []).flatMap((p) => p.items || []),
-    [duplicatesView, duplicatePhotos, photoQuery.data],
-  );
+  const listingRef = useRef(null);
+  if (!listingRef.current) {
+    listingRef.current = { pages: NO_PAGES, photos: NO_PHOTOS, favoritedByKey: new Map() };
+  }
+  const listingPages = photoQuery.data?.pages || NO_PAGES;
+  const listing = duplicatesView
+    ? { pages: NO_PAGES, photos: duplicatePhotos, favoritedByKey: duplicateFavoritedByKey, appended: false }
+    : extendPhotoList(listingPages, listingRef.current);
+  if (!duplicatesView && listingRef.current.pages !== listing.pages) {
+    listingRef.current = {
+      pages: listing.pages,
+      photos: listing.photos,
+      favoritedByKey: listing.favoritedByKey,
+    };
+  }
+  const photos = listing.photos;
+  const favoritedByKey = listing.favoritedByKey;
+  // Keep the append hint stable for the life of this `photos` array: another
+  // render with the same list must not re-run the timeline's grouping check.
+  const appendedRef = useRef({ photos, appended: !duplicatesView && listing.appended });
+  if (appendedRef.current.photos !== photos) {
+    appendedRef.current = { photos, appended: !duplicatesView && listing.appended };
+  }
+  const photosAppended = appendedRef.current.appended;
 
   // Newest/oldest loaded day keys (YYYY-MM-DD). Pages load contiguously from
   // the top (taken_at DESC, undated last), so once `oldest` reaches the jump
@@ -970,13 +1044,20 @@ export default function PhotosPage() {
   }, [jumpTarget, photos]);
 
   // Keep multi-select items in sync with visible photos.
-  const selection = useMultiSelect({ items: photos });
-  const selectedPhotos = useMemo(
-    () => selection.getSelectedItems(),
-    [selection.getSelectedItems],
-  );
-  const allSelectedFavorited =
-    selectedPhotos.length > 0 && selectedPhotos.every((photo) => photo.favorited);
+  const selection = useMultiSelect({ items: photos, appended: photosAppended });
+  // Checking the incremental favorite lookup short-circuits on the first
+  // non-favorite without resolving every selected photo into an array on each
+  // click and page append.
+  const allSelectedFavorited = useMemo(() => {
+    if (selection.selectedCount === 0) return false;
+    let inView = 0;
+    for (const key of selection.selected) {
+      if (!favoritedByKey.has(key)) continue;
+      inView += 1;
+      if (!favoritedByKey.get(key)) return false;
+    }
+    return inView > 0;
+  }, [selection.selected, selection.selectedCount, favoritedByKey]);
 
   useEffect(() => {
     selection.exit();
@@ -1401,6 +1482,33 @@ export default function PhotosPage() {
     onError: (err) => setError(apiErrorMessage(err)),
   });
 
+  // Stable handlers for AddToAlbumModal: its effects key on onClose/onApply,
+  // so inline closures would re-run album membership checks on page appends.
+  const albumPickRef = useRef(albumPick);
+  albumPickRef.current = albumPick;
+  const { mutate: applyAlbumPickMutate } = applyAlbumPick;
+  const handleAlbumPickClose = useCallback(() => {
+    setAlbumPick(null);
+    setError(null);
+    const pending = pendingCreateAlbumRef.current;
+    pendingCreateAlbumRef.current = null;
+    if (pending) {
+      setShareAfterCreate(false);
+      setNewAlbumName("");
+      setAlbumError(null);
+      setNewAlbumSeed(pending);
+      setNewAlbumOpen(true);
+    }
+  }, []);
+  const handleAlbumPickCreate = useCallback((picked, close) => {
+    pendingCreateAlbumRef.current = picked;
+    close();
+  }, []);
+  const handleAlbumPickApply = useCallback((changes, close) => {
+    if (!albumPickRef.current?.length) return;
+    applyAlbumPickMutate({ changes, close });
+  }, [applyAlbumPickMutate]);
+
   const removeFromAlbum = useMutation({
     /** @param {PhotosPhoto[]} items */
     mutationFn: async (items) => {
@@ -1551,9 +1659,11 @@ export default function PhotosPage() {
   // person. The grid behind still refreshes, and the viewer sees the new
   // photos the next time it opens.
   const lightboxPhotos = useSnapshotList(photos, lightbox != null, photoSelectionKey);
-  const lightboxIndex = lightbox
-    ? lightboxPhotos.findIndex((p) => photoSelectionKey(p) === lightbox.key)
-    : -1;
+  const lightboxKey = lightbox?.key || "";
+  const lightboxIndex = useMemo(
+    () => (lightboxKey ? lightboxPhotos.findIndex((p) => photoSelectionKey(p) === lightboxKey) : -1),
+    [lightboxPhotos, lightboxKey],
+  );
   const lightboxName = lightboxPhotos[lightboxIndex]?.name;
   usePageTitle(lightboxName || albumView?.name || viewLabel || "Photos");
 
@@ -1822,13 +1932,33 @@ export default function PhotosPage() {
     !detailChrome &&
     !search &&
     !onThisDayDismissed;
+  // The probe only feeds the dismissable pill, so it waits until the first
+  // screen of timeline thumbnails has loaded (or a short fallback time). Its
+  // JSON and thumbnail no longer compete with the thumbnails W7 waits for.
+  const [memoriesReady, setMemoriesReady] = useState(false);
+  useEffect(() => {
+    if (!showOnThisDayPeek || !timelineShown || memoriesReady) return undefined;
+    let cancelIdle = () => {};
+    const fallback = setTimeout(() => {
+      cancelIdle();
+      setMemoriesReady(true);
+    }, 3000);
+    cancelIdle = whenNearIdle(() => {
+      clearTimeout(fallback);
+      setMemoriesReady(true);
+    });
+    return () => {
+      cancelIdle();
+      clearTimeout(fallback);
+    };
+  }, [showOnThisDayPeek, timelineShown, memoriesReady]);
   const memories = useQuery({
     queryKey: ["photos-memories", todaySpec.mmdd],
     queryFn: () =>
       getJson(
         photosUrl({ monthDay: todaySpec.mmdd, to: todaySpec.to, limit: 80 }),
       ),
-    enabled: showOnThisDayPeek,
+    enabled: showOnThisDayPeek && memoriesReady,
   });
   const memoriesCount = memories.data?.items?.length || 0;
   const memoriesThumb =
@@ -2117,6 +2247,8 @@ export default function PhotosPage() {
               {memoriesThumb ? (
                 <img
                   src={memoriesThumb}
+                  srcSet={isLunadThumb(memoriesThumb) ? gridThumbSrcSet(memoriesThumb) : undefined}
+                  sizes={isLunadThumb(memoriesThumb) ? "24px" : undefined}
                   alt=""
                   className="h-6 w-6 rounded-full object-cover"
                 />
@@ -2368,6 +2500,7 @@ export default function PhotosPage() {
       {showTimeline && photos.length > 0 && (
         <PhotoTimeline
           photos={photos}
+          appended={photosAppended}
           hasMore={!!photoQuery.hasNextPage}
           loadingMore={photoQuery.isFetchingNextPage}
           onLoadMore={loadMore}
@@ -2488,7 +2621,7 @@ export default function PhotosPage() {
       {lightbox && (
         <PhotoLightbox
           photos={lightboxPhotos}
-          index={Math.max(0, lightboxIndex)}
+          photoKey={lightboxKey}
           originEl={lightbox.originEl || null}
           onClose={() => {
             // A pushed `?p=` entry pops — Forward can reopen the photo.
@@ -2696,27 +2829,9 @@ export default function PhotosPage() {
         applying={applyAlbumPick.isPending}
         error={albumPick ? error : null}
         overlayClassName={ABOVE_LIGHTBOX_OVERLAY_CLASS}
-        onClose={() => {
-          setAlbumPick(null);
-          setError(null);
-          const pending = pendingCreateAlbumRef.current;
-          pendingCreateAlbumRef.current = null;
-          if (pending) {
-            setShareAfterCreate(false);
-            setNewAlbumName("");
-            setAlbumError(null);
-            setNewAlbumSeed(pending);
-            setNewAlbumOpen(true);
-          }
-        }}
-        onCreateAlbum={(picked, close) => {
-          pendingCreateAlbumRef.current = picked;
-          close();
-        }}
-        onApply={(changes, close) => {
-          if (!albumPick?.length) return;
-          applyAlbumPick.mutate({ changes, close });
-        }}
+        onClose={handleAlbumPickClose}
+        onCreateAlbum={handleAlbumPickCreate}
+        onApply={handleAlbumPickApply}
       />
 
       <ShareSheet

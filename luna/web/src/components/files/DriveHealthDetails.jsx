@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import PropTypes from "prop-types";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
@@ -25,7 +25,10 @@ import { describeDriveHealth } from "../../lib/driveHealth.js";
  */
 export default function DriveHealthDetails({ health, defaultOpen = false, surface = "secondary" }) {
   const [built, setBuilt] = useState(defaultOpen);
-  const copy = health ? describeDriveHealth(health) : null;
+  const copy = useMemo(
+    () => (health ? describeDriveHealth(health) : null),
+    [health],
+  );
   if (!copy || copy.verdict === "checking") return null;
 
   return (

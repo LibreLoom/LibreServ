@@ -30,8 +30,25 @@ import MermaidDiagram from "./MermaidDiagram.jsx";
 import { loadMermaid } from "./mermaidSvg.js";
 
 const hide = Decoration.replace({});
-const lineDeco = (cls) => Decoration.line({ attributes: { class: cls } });
-const markDeco = (cls) => Decoration.mark({ class: cls });
+/** Decorations are immutable and reusable; build one per class, not per span. */
+const lineDecos = new Map();
+const markDecos = new Map();
+const lineDeco = (cls) => {
+  let deco = lineDecos.get(cls);
+  if (!deco) {
+    deco = Decoration.line({ attributes: { class: cls } });
+    lineDecos.set(cls, deco);
+  }
+  return deco;
+};
+const markDeco = (cls) => {
+  let deco = markDecos.get(cls);
+  if (!deco) {
+    deco = Decoration.mark({ class: cls });
+    markDecos.set(cls, deco);
+  }
+  return deco;
+};
 
 /** Task-list checkbox — a real input so clicking toggles `[ ]` <-> `[x]`. */
 class CheckboxWidget extends WidgetType {
@@ -309,8 +326,9 @@ function buildDecorations(view, resolveImage) {
     }
   };
 
+  const tree = syntaxTree(state);
   for (const { from, to } of view.visibleRanges) {
-    syntaxTree(state).iterate({
+    tree.iterate({
       from,
       to,
       enter(node) {
@@ -524,6 +542,9 @@ function scanMermaidBlocks(state) {
       if (node.name !== "FencedCode") return;
       const chart = mermaidChartOf(node, state);
       if (!chart) return;
+      // The document actually has a diagram: start the engine download now
+      // instead of on every Markdown file, most of which have none.
+      loadMermaid().catch(() => {});
       blocks.push({ from: node.from, to: node.to, chart });
       return false;
     },
@@ -808,9 +829,6 @@ const tableEntryPlugin = ViewPlugin.fromClass(
  */
 export function markdownLivePreview(opts = {}) {
   const { resolveImage } = opts;
-  // Start the diagram engine with the editor: the download and parse overlap
-  // with the user reading, instead of blocking the first diagram.
-  loadMermaid().catch(() => {});
   const plugin = ViewPlugin.fromClass(
     class {
       /** @param {EditorView} view */

@@ -1,5 +1,4 @@
 import { Heart, Coffee } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ValueDisplay from "@libreloom/ui/components/common/ValueDisplay.jsx";
@@ -9,16 +8,13 @@ import UpdateSourceCard from "./UpdateSourceCard.jsx";
 import AccessAddressesCard from "./AccessAddressesCard.jsx";
 import OpenSourceLicenses from "./OpenSourceLicenses.jsx";
 import ResetLunaCard from "./ResetLunaCard.jsx";
-import { getJson } from "../../../lib/api";
+import { useAuth } from "../../../context/AuthContext";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 export default function AboutCategory() {
-  const setup = useQuery({
-    queryKey: ["setup"],
-    queryFn: () => getJson("/api/v1/setup"),
-  });
-
-  const deviceName = setup.data?.name || "Luna";
+  // AuthContext already fetched /api/v1/setup at boot; reuse its answer.
+  const { setup } = useAuth();
+  const deviceName = setup?.name || "Luna";
 
   return (
     <div className="space-y-4" data-slot="about-category">

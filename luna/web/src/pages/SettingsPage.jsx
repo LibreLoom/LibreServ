@@ -10,6 +10,8 @@ import { findSettingsTarget } from "@libreloom/ui/lib/settingsSearch.js";
 import SettingsContent from "../components/settings/SettingsContent";
 import useSettingsSearch from "../components/settings/useSettingsSearch.jsx";
 import { visibleCategories } from "../components/settings/settingsCategories";
+import { preloadCategoryComponents } from "../components/settings/categoryComponents";
+import { whenIdleAndStill } from "../lib/whenStill.js";
 import { useAuth } from "../context/AuthContext";
 import { useDeviceTokenSet } from "../hooks/useConnectActive";
 import useNavigationIntent from "../hooks/useNavigationIntent.js";
@@ -105,6 +107,16 @@ export default function SettingsPage() {
   }
   const activeLabel = categories.find((c) => c.id === activeCategory)?.label;
   usePageTitle(activeLabel ? `${activeLabel} settings` : "Settings");
+
+  // Warm the other category chunks while the page is quiet, so the first tap
+  // on Devices, Users, Security, or About does not suspend behind a spinner.
+  useEffect(() => {
+    if (typeof navigator !== "undefined" && /** @type {any} */ (navigator).connection?.saveData) return undefined;
+    return whenIdleAndStill(
+      () => preloadCategoryComponents(allowedCategoryIds, activeCategory),
+      { quietMs: 800, timeout: 2500 },
+    );
+  }, [allowedCategoryIds, activeCategory]);
 
   const selectCategory = useCallback((category) => {
     setPendingHit(null);
@@ -246,6 +258,21 @@ export default function SettingsPage() {
     : null;
   // Typing changes this page's state; the rail does not depend on the query, so
   // keep one element for it and let React skip that subtree on every keystroke.
+  // Keep the mobile back button's identity stable so SettingsContent's memo
+  // still holds while the page re-renders (for example on every search key).
+  const mobileBackButton = useMemo(() => (
+    <Button
+      variant="ghost"
+      surface="primary"
+      size="icon"
+      onClick={goMobileHome}
+      className="-ml-2"
+      tooltip="Back"
+    >
+      <ArrowLeft size={ICON_SIZE.xxl} />
+    </Button>
+  ), [goMobileHome]);
+
   const sidebar = useMemo(() => (
     <SettingsSidebar
       user={user}
@@ -313,18 +340,7 @@ export default function SettingsPage() {
               <div ref={categoryRef} className="pt-6">
                 <SettingsContent
                   category={activeCategory}
-                  leading={(
-                    <Button
-                      variant="ghost"
-                      surface="primary"
-                      size="icon"
-                      onClick={goMobileHome}
-                      className="-ml-2"
-                      tooltip="Back"
-                    >
-                      <ArrowLeft size={ICON_SIZE.xxl} />
-                    </Button>
-                  )}
+                  leading={mobileBackButton}
                 />
               </div>
             </div>

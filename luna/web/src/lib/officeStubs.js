@@ -5,6 +5,20 @@
 
 import { listZipEntries, readZipEntry } from "./archiveReader.js";
 
+const UTF8 = new TextEncoder();
+/** Standard CRC-32 table (polynomial 0xedb88320), built once. */
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
 /**
  * @param {Array<[string, string|Uint8Array]>} entries
  * @returns {Blob}
@@ -17,8 +31,8 @@ export function buildStoreZip(entries) {
   let offset = 0;
 
   for (const [name, body] of entries) {
-    const nameBytes = new TextEncoder().encode(name);
-    const data = typeof body === "string" ? new TextEncoder().encode(body) : body;
+    const nameBytes = UTF8.encode(name);
+    const data = typeof body === "string" ? UTF8.encode(body) : body;
     const crc = crc32(data);
     const local = new Uint8Array(30 + nameBytes.length + data.length);
     const view = new DataView(local.buffer);
@@ -80,10 +94,7 @@ export function buildStoreZip(entries) {
 function crc32(buf) {
   let c = 0xffffffff;
   for (let i = 0; i < buf.length; i += 1) {
-    c ^= buf[i];
-    for (let k = 0; k < 8; k += 1) {
-      c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
-    }
+    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
   }
   return (c ^ 0xffffffff) >>> 0;
 }

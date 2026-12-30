@@ -22,13 +22,24 @@ export const LUNA_DRIVE_MIME = "application/x-luna-drive";
  */
 export const SPRING_LOAD_MS = 800;
 
+/** @param {DataTransfer | undefined | null} dataTransfer @param {string} mime */
+function hasType(dataTransfer, mime) {
+  const types = /** @type {any} */ (dataTransfer?.types);
+  if (!types) return false;
+  if (typeof types.includes === "function") return types.includes(mime);
+  if (typeof types.contains === "function") return types.contains(mime);
+  for (let i = 0; i < types.length; i += 1) {
+    if (types[i] === mime) return true;
+  }
+  return false;
+}
+
 /**
  * Whether a drag event carries an internal Luna file-drag payload.
  * @param {{ dataTransfer?: DataTransfer | null }} event
  */
 export function hasLunaPaths(event) {
-  const types = event.dataTransfer?.types;
-  return Boolean(types) && Array.from(types).includes(LUNA_PATHS_MIME);
+  return hasType(event.dataTransfer, LUNA_PATHS_MIME);
 }
 
 /**
@@ -36,8 +47,7 @@ export function hasLunaPaths(event) {
  * @param {{ dataTransfer?: DataTransfer | null }} event
  */
 export function hasOsFiles(event) {
-  const types = event.dataTransfer?.types;
-  return Boolean(types) && Array.from(types).includes("Files");
+  return hasType(event.dataTransfer, "Files");
 }
 
 /**

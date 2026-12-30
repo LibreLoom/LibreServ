@@ -237,7 +237,9 @@ export function sanitizeBookHtml(source, mediaType = "application/xhtml+xml") {
     return emptyBookDocument(type);
   }
 
-  for (const el of [...doc.querySelectorAll("*")]) {
+  // NodeList is static, so removing elements or attributes during the walk
+  // does not disturb it and no intermediate array copy is needed.
+  for (const el of doc.querySelectorAll("*")) {
     if (DROPPED_ELEMENTS.has(elementName(el))) {
       el.remove();
       continue;
