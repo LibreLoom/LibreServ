@@ -55,31 +55,32 @@ Generated from `src/dev/scenarios/*.scenarios.js`. Start a case with the
 | Edit user | `settings/edit-user-save-fails` | `/settings#users` | Saving a person fails |
 | Edit user | `settings/edit-user-self` | `/settings#users` | Editing yourself |
 | Encryption | `encryption/add-blank-protect` | `/files` | Blank drive: protect it while adding |
-| Encryption | `encryption/add-encrypted` | `/files` | Add a protected drive Luna hasn't added |
+| Encryption | `encryption/add-encrypted` | `/files` | Unlock and add a protected stick Luna hasn't added |
 | Encryption | `encryption/add-encrypted-forgotten` | `/files` | Forgot the password: erase and start over |
 | Encryption | `encryption/add-readable-no-protect` | `/files` | A readable drive is added as it is |
-| Encryption | `encryption/backup-to-locked-refused` | `/files` | Back up to a locked drive |
+| Encryption | `encryption/backup-to-disconnected-refused` | `/files` | Back up to a disconnected drive |
 | Encryption | `encryption/backup-to-plain-refused` | `/files` | Back up a protected drive to a plain one |
+| Encryption | `encryption/backup-waiting-disconnected` | `/files` | Backup list while its drive is disconnected |
 | Encryption | `encryption/change-password` | `/files` | Change the password |
-| Encryption | `encryption/dashboard-one-locked` | `/` | Dashboard: one drive locked, no backups |
-| Encryption | `encryption/dashboard-two-locked` | `/` | Dashboard: two drives locked, backups paused |
+| Encryption | `encryption/dashboard-disconnected` | `/` | Dashboard: a protected drive is not connected |
+| Encryption | `encryption/dashboard-two-disconnected` | `/` | Dashboard: two protected drives disconnected, backup untouched |
 | Encryption | `encryption/lock-busy` | `/files` | Lock refused: files are open |
-| Encryption | `encryption/locked-card` | `/files` | A locked drive's card (Admin) |
-| Encryption | `encryption/locked-card-dark` | `/files` | A locked drive's card, dark |
-| Encryption | `encryption/locked-file-page` | `/files/d1` | Open a locked drive straight from a link |
-| Encryption | `encryption/locked-member` | `/files` | A Member whose shared drive is locked |
-| Encryption | `encryption/locked-member-dashboard` | `/` | Dashboard for a Member: drive locked |
-| Encryption | `encryption/locked-section` | `/files` | An added locked drive and a password-protected one Luna hasn't added |
+| Encryption | `encryption/locked-card` | `/files` | A locked stick on the Files page (Admin) |
+| Encryption | `encryption/locked-card-dark` | `/files` | A locked stick's card, dark |
+| Encryption | `encryption/locked-file-page` | `/files/d1` | Open a disconnected protected drive straight from a link |
+| Encryption | `encryption/locked-member` | `/files` | A Member whose shared drive is disconnected |
+| Encryption | `encryption/locked-member-dashboard` | `/` | Dashboard for a Member: protected drive not connected |
+| Encryption | `encryption/locked-section` | `/files` | An added locked stick and one Luna hasn't added |
+| Encryption | `encryption/locked-unplugged` | `/files` | The stick is unplugged: a remembered drive, no password prompt |
 | Encryption | `encryption/member-cannot-manage` | `/files` | A Member can't lock or change protection |
-| Encryption | `encryption/paused-backups` | `/files` | Backups list while a drive is locked |
 | Encryption | `encryption/protect-plain-drive` | `/files` | Protect a plain drive with a password |
 | Encryption | `encryption/remove-protection` | `/files` | Remove protection (erases the drive) |
-| Encryption | `encryption/sheet-locked` | `/files` | Sheet on a locked drive |
+| Encryption | `encryption/sheet-disconnected` | `/files` | Sheet on a disconnected protected drive |
 | Encryption | `encryption/sheet-plain` | `/files` | Sheet on a drive with no password |
 | Encryption | `encryption/sheet-unlocked` | `/files` | Sheet on a protected, unlocked drive |
 | Encryption | `encryption/sheet-unplugged` | `/files` | Sheet on an unplugged protected drive |
 | Encryption | `encryption/too-many-tries` | `/files` | Already locked out after wrong tries |
-| Encryption | `encryption/unlock-busy` | `/files` | Unlock refused: Luna is working on the drive |
+| Encryption | `encryption/unlock-busy` | `/files` | Unlock refused: Luna is working on the stick |
 | Encryption | `encryption/wrong-password` | `/files` | Wrong password |
 | Files | `files/backups-browse` | `/files/d2` | Browse a backup drive's Backups folder |
 | Files | `files/backups-no-versions` | `/files/d2` | Backed up file with no older versions |
@@ -91,7 +92,7 @@ Generated from `src/dev/scenarios/*.scenarios.js`. Start a case with the
 | Files | `files/deep-nesting` | `/files/d1?path=level1%2Flevel2%2Flevel3%2Flevel4%2Flevel5%2Flevel6%2Flevel7%2Flevel8%2Flevel9%2Flevel10%2Flevel11%2Flevel12%2Flevel13%2Flevel14%2Flevel15%2Flevel16%2Flevel17%2Flevel18%2Flevel19%2Flevel20%2Flevel21%2Flevel22%2Flevel23%2Flevel24%2Flevel25` | Folders nested 25 deep |
 | Files | `files/delete-to-trash` | `/files/d1?path=Documents` | Delete a file, then find it in Trash |
 | Files | `files/drive-database-missing` | `/files/d1` | Drive plugged in but Luna's database for it is gone |
-| Files | `files/drive-encrypted` | `/files` | Plugged-in encrypted drive |
+| Files | `files/drive-encrypted` | `/files` | Locked encrypted stick |
 | Files | `files/drive-healthy-details` | `/files/d1` | Healthy drive, a little warm |
 | Files | `files/drive-needs-setup` | `/files` | Plugged-in drive Luna can't use yet (blank or installer) |
 | Files | `files/drive-rescan` | `/files` | Rescan one drive from its actions |
@@ -165,6 +166,7 @@ Generated from `src/dev/scenarios/*.scenarios.js`. Start a case with the
 | Files | `files/restore-backup-slow` | `/files/d2` | Restoring a folder from a backup takes a while |
 | Files | `files/search-drive-unplugged` | `/files` | Search with one drive unplugged |
 | Files | `files/search-error` | `/files` | Search fails |
+| Files | `files/search-index-failed` | `/files` | Drive scan failed, shown in the universal search status chip |
 | Files | `files/search-indexing` | `/files` | Search while drives are still being scanned |
 | Files | `files/search-many` | `/files` | Search with thousands of matches |
 | Files | `files/search-none` | `/files` | Search finds nothing |
