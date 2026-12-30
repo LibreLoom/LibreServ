@@ -594,15 +594,10 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interact
             />
           ) : null}
         </div>
-        {hasPreview && showLoader ? (
+        {hasPreview && showLoader && hasMeasuredThumb ? (
           <span className="sr-only" role="status">
             {loadingLabel}
           </span>
-        ) : null}
-        {hasPreview && showLoader && !hasMeasuredThumb ? (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <Spinner size="lg" label={loadingLabel} />
-          </div>
         ) : null}
       </div>
       {/* Keep controls outside the clipped thumbnail frame. */}
@@ -625,8 +620,13 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interact
           onError={() => setFailed(true)}
         />
       ) : null}
-      {!hasPreview && showLoader ? (
-        <Spinner size="lg" label={loadingLabel} />
+      {showLoader && (!hasPreview || !hasMeasuredThumb) ? (
+        <div
+          data-slot="lightbox-loading-spinner"
+          className="pointer-events-none absolute inset-0 flex items-center justify-center"
+        >
+          <Spinner size="lg" label={loadingLabel} />
+        </div>
       ) : null}
       {!lite && failed ? (
         <div

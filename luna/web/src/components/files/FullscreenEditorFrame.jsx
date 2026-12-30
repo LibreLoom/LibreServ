@@ -658,7 +658,7 @@ export default function FullscreenEditorFrame({
                         size="icon"
                         smoothResize={false}
                         haptic="light"
-                        onClick={onShare}
+                        onClick={() => onShare()}
                         aria-label="Share"
                         tooltip="Share"
                       >

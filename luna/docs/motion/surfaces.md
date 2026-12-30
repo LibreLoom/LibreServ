@@ -52,7 +52,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Needs-you card | Expanded list | `useSpringExpand` rows; inserted rows `m-late` |
 | Notices card | Row arrives | `PageNotice` (`Card late`) |
 | Devices card | Dismiss / fold | `m-expand-margin` |
-| Drive home card | Locked, unplugged, summary or ready body | `m-late` per branch |
+| Drive home card | Unplugged, ejected, summary or ready body | `m-late` per branch |
 | Recents and Drives grid | First data | Stays still by design (test-pinned) |
 | Header pills | A pill appears after its query | `m-late` |
 | Greeting name | User identity resolves | `m-rise` |
@@ -62,7 +62,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Surface | Change | Recipe |
 | --- | --- | --- |
 | Files page drive groups | Loaded, locked, unrecognized | `m-late` per group |
-| Drive card body | Lock, unlock, unplug, ready | `m-late` per branch |
+| Drive card body | Problem alert, ready summary or locked-stick prompt | `m-late` per branch |
 | Drive explorer branches | Access spinner, upload-only, browser | `m-late` |
 | File browser folder change | New listing | keyed `m-late`; first folder still |
 | Selection bar / browse bar | Flip between modes | `m-late` / `m-late-down` |

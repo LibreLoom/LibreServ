@@ -344,4 +344,20 @@ describe("FullscreenEditorFrame desktop rail", () => {
     act(() => saveButton.focus());
     expect(await screen.findByRole("tooltip")).toHaveTextContent("Unsaved");
   });
+
+  it("calls onShare with no arguments from the desktop rail Share button", async () => {
+    const onShare = vi.fn();
+    render(
+      <ToastProvider>
+        <FullscreenEditorFrame name="Letter.docx" sessionKey="s" onShare={onShare} onClose={vi.fn()}>
+          {() => <div />}
+        </FullscreenEditorFrame>
+      </ToastProvider>,
+    );
+
+    const rail = /** @type {HTMLElement} */ (document.querySelector('[data-slot="editor-rail"]'));
+    await userEvent.click(within(rail).getByRole("button", { name: "Share" }));
+    expect(onShare).toHaveBeenCalledTimes(1);
+    expect(onShare).toHaveBeenCalledWith();
+  });
 });
