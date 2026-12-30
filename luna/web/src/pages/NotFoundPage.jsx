@@ -1,11 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
   Compass,
-  File as FileIcon,
-  Folder,
   HardDrive,
   Home,
   Image as ImageIcon,
@@ -22,10 +19,7 @@ import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import { notfound as quips } from "../lib/greetings.jsx";
 import { useAuth } from "../context/AuthContext";
 import Navbar from "../components/ui/Navbar";
-import { getDrives, getJson } from "../lib/api";
-import { parentPath, searchResultHref } from "../lib/paths";
-import { parseSearchResponse, searchUrl } from "../lib/fileSearch.js";
-import { memberSearchHref } from "../lib/shareTree.js";
+import { openFileSearch } from "../lib/fileSearch.js";
 import {
   bestDistinctMatches,
   guessSearchTerm,
@@ -40,11 +34,11 @@ import {
 
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Page from "@libreloom/ui/components/ui/Page.jsx";
+import Button from "@libreloom/ui/components/ui/Button.jsx";
 import CardButton from "@libreloom/ui/components/ui/CardButton.jsx";
 import IconCircle from "@libreloom/ui/components/ui/IconCircle.jsx";
-import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
-import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import usePageTitle from "../hooks/usePageTitle.js";
 
@@ -235,113 +229,6 @@ function MoonHero({ shownPath }) {
 }
 
 /* ======================================================================
-   Find the file an old link pointed at
-   ====================================================================== */
-
-function locationOf(item, driveLabel) {
-  const folder = item.parent != null ? item.parent : parentPath(item.path) ?? "";
-  return folder ? `${driveLabel} / ${folder}` : driveLabel;
-}
-
-function FindFile({ initialTerm, user, className }) {
-  const [typed, setTyped] = useState(initialTerm);
-  const [q, setQ] = useState(initialTerm);
-
-  useEffect(() => {
-    const t = setTimeout(() => setQ(typed.trim()), 250);
-    return () => clearTimeout(t);
-  }, [typed]);
-
-  const drives = useQuery({ queryKey: ["drives"], queryFn: getDrives });
-  const labels = Object.fromEntries(
-    (drives.data || []).map((d) => [d.id, d.label]),
-  );
-
-  // Members can't always browse a hit's parent folder; route through the
-  // same helper the main search uses.
-  const isMember = Boolean(user?.role) && user.role !== "admin";
-  const memberAccess = useQuery({
-    queryKey: ["my-access"],
-    queryFn: () => getJson("/api/v1/me/access"),
-    enabled: isMember,
-  });
-
-  const results = useQuery({
-    queryKey: ["search", q, "all"],
-    queryFn: () => getJson(searchUrl(q)),
-    enabled: q.length >= 2,
-  });
-
-  const hits = parseSearchResponse(results.data).hits.slice(0, 5);
-  const searched = q.length >= 2 && results.isSuccess;
-
-  return (
-    <Card icon={Search} title="Find a file" className={className} noHeightAnim={false}>
-      <label className="flex items-center gap-2 rounded-pill border-2 border-transparent surface-primary px-4 py-2 m-state focus-within:border-accent">
-        <Search size={16} aria-hidden="true" className="shrink-0" />
-        <input
-          type="search"
-          value={typed}
-          onChange={(e) => setTyped(e.target.value)}
-          placeholder="Search your files"
-          aria-label="Search your files"
-          autoComplete="off"
-          className="min-w-0 flex-1 appearance-none border-0 bg-transparent text-sm text-secondary outline-none no-focus-outline"
-        />
-        {results.isFetching && <Spinner size="sm" />}
-      </label>
-
-      <div aria-live="polite">
-        {results.isError && (
-          <p className="mt-3 text-sm text-primary">
-            Luna couldn't search right now. Open Files and browse instead.
-          </p>
-        )}
-
-        {searched && hits.length === 0 && (
-          <p className="mt-3 text-sm text-primary">
-            Nothing matched “{q}”. Try part of the name.
-          </p>
-        )}
-
-        {hits.length > 0 && (
-          <ul className="mt-3 grid gap-2">
-            {hits.map((item) => {
-              const isDir = item.kind === "dir";
-              const Icon = isDir ? Folder : FileIcon;
-              const href =
-                isMember && memberAccess.data
-                  ? memberSearchHref(memberAccess.data, item)
-                  : searchResultHref(item);
-              return (
-                <li
-                  key={`${item.drive_id}:${item.path}`}
-                >
-                  <Link
-                    to={href}
-                    onClick={() => haptic("medium")}
-                    className="flex items-center gap-3 rounded-large-element surface-primary px-4 py-2.5 m-state hover:ring-2 hover:ring-accent focus-visible:ring-2 focus-visible:ring-accent"
-                  >
-                    <Icon size={18} aria-hidden="true" className="shrink-0" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm">{item.name}</span>
-                      <span className="block truncate text-xs text-secondary">
-                        {isDir ? "Folder" : "File"} in{" "}
-                        {locationOf(item, labels[item.drive_id] || "a drive")}
-                      </span>
-                    </span>
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
-    </Card>
-  );
-}
-
-/* ======================================================================
    Page
    ====================================================================== */
 
@@ -405,12 +292,21 @@ export default function NotFoundPage() {
 
         <div className={cn("mx-auto grid gap-4", grid)}>
           {showFind && (
-            <FindFile
-              key={searchTerm}
-              initialTerm={searchTerm}
-              user={user}
-              className={cardCount === 3 ? "md:col-span-2" : ""}
-            />
+            <div
+              className={cn(
+                "flex items-center justify-center",
+                cardCount === 3 ? "md:col-span-2" : "",
+              )}
+            >
+              <Button
+                variant="secondary"
+                surface="primary"
+                onClick={() => openFileSearch({ initialQuery: searchTerm })}
+              >
+                <Search size={ICON_SIZE.sm} aria-hidden="true" />
+                Search for a file
+              </Button>
+            </div>
           )}
 
           {suggestions.length > 0 && (

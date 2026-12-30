@@ -231,16 +231,26 @@ const hasVisibleOps = (/** @type {import("./lib/fileOps/store.js").FileOpsState}
 
 /** Keep the first search action available while leaving its UI out of startup. */
 function FileSearchSlot() {
-  const [request, setRequest] = useState(/** @type {{ focus: HTMLElement | null } | null} */ (null));
-  const open = useCallback(() => {
-    setRequest({ focus: document.activeElement instanceof HTMLElement ? document.activeElement : null });
+  const [request, setRequest] = useState(/** @type {{ focus: HTMLElement | null, initialQuery?: string } | null} */ (null));
+  const open = useCallback((/** @type {string} */ initialQuery = undefined) => {
+    setRequest({
+      focus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      ...(initialQuery === undefined ? {} : { initialQuery }),
+    });
     haptic("medium");
   }, []);
-  useShortcut(["/", "Alt+/"], open, { label: "Search all your files", group: "Search", enabled: !request });
+  useShortcut(["/", "Alt+/"], () => open(), { label: "Search all your files", group: "Search", enabled: !request });
   useEffect(() => {
     if (request) return undefined;
-    window.addEventListener(OPEN_FILE_SEARCH_EVENT, open);
-    return () => window.removeEventListener(OPEN_FILE_SEARCH_EVENT, open);
+    function onOpen(event) {
+      const initialQuery =
+        event instanceof CustomEvent && typeof event.detail?.initialQuery === "string"
+          ? event.detail.initialQuery
+          : undefined;
+      open(initialQuery);
+    }
+    window.addEventListener(OPEN_FILE_SEARCH_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_FILE_SEARCH_EVENT, onOpen);
   }, [request, open]);
 
   if (!request) return null;

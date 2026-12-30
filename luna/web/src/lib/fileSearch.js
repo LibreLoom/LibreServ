@@ -2,8 +2,14 @@
 // the header button, a keyboard shortcut — by sending this event.
 export const OPEN_FILE_SEARCH_EVENT = "luna:open-file-search";
 
-export function openFileSearch() {
-  window.dispatchEvent(new Event(OPEN_FILE_SEARCH_EVENT));
+/**
+ * Open the universal search overlay, optionally prefilled with a query.
+ * @param {{ initialQuery?: string }} [options]
+ */
+export function openFileSearch(options) {
+  const initialQuery = typeof options?.initialQuery === "string" ? options.initialQuery : undefined;
+  const detail = initialQuery === undefined ? undefined : { initialQuery };
+  window.dispatchEvent(new CustomEvent(OPEN_FILE_SEARCH_EVENT, { detail }));
 }
 
 /** Shortest text Luna will search for. */

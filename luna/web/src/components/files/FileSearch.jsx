@@ -135,13 +135,13 @@ const FolderPickerModal = lazy(() => import("./FolderPickerModal"));
  * Each hit includes the same actions you get on a file row (open, download,
  * share, copy, move, trash) so a match is never just a name you can't use.
  */
-/** @param {{ initialRequest?: { focus: HTMLElement | null } }} props */
+/** @param {{ initialRequest?: { focus: HTMLElement | null, initialQuery?: string } }} props */
 export default function FileSearch({ initialRequest }) {
   const queryClient = useQueryClient();
   const { addToast } = useToast();
   const { user } = useAuth();
   const fileOps = useFileOps();
-  const [typed, setTyped] = useState("");
+  const [typed, setTyped] = useState(initialRequest?.initialQuery ?? "");
   const [kind, setKind] = useState(loadSearchKind);
   const [actionError, setActionErrorText] = useState(null);
   // A delete refused because private items sit inside has its own wording.
@@ -397,14 +397,26 @@ export default function FileSearch({ initialRequest }) {
     setActionError(null);
   }, []);
 
-  const openOverlay = useCallback(() => {
-    if (present && !isClosing) return;
+  const openOverlay = useCallback((event) => {
+    const initialQuery =
+      event instanceof CustomEvent && typeof event.detail?.initialQuery === "string"
+        ? event.detail.initialQuery
+        : undefined;
+    if (present && !isClosing) {
+      if (initialQuery !== undefined) {
+        setTyped(initialQuery);
+        inputRef.current?.focus({ preventScroll: true });
+        inputRef.current?.select();
+      }
+      return;
+    }
     if (exitTimerRef.current != null) {
       clearTimeout(exitTimerRef.current);
       exitTimerRef.current = null;
     }
     isClosingRef.current = false;
     returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (initialQuery !== undefined) setTyped(initialQuery);
     setIsClosing(false);
     setPresent(true);
     haptic("medium");

@@ -7,6 +7,7 @@ import { AuthProvider } from "../../context/AuthContext";
 import { FileOpsProvider } from "../../context/FileOpsContext.jsx";
 import FileSearch from "./FileSearch";
 import FileSearchButton from "./FileSearchButton.jsx";
+import { openFileSearch } from "../../lib/fileSearch.js";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import { ShortcutsProvider, useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
 
@@ -122,6 +123,31 @@ describe("FileSearch", () => {
     // No cycling example text on top of it.
     expect(document.querySelector("[data-slot=file-search-example]")).toBeNull();
     expect(screen.getByRole("button", { name: "Close search" })).toBeInTheDocument();
+  });
+
+  it("opens prefilled with a query and selects it", async () => {
+    renderSearch([]);
+    act(() => {
+      openFileSearch({ initialQuery: "Tax 2024" });
+    });
+    expect(await screen.findByRole("dialog", { name: "Search for a file" })).toBeInTheDocument();
+    const input = /** @type {HTMLInputElement} */ (screen.getByRole("textbox", { name: "Search for a file" }));
+    expect(input).toHaveValue("Tax 2024");
+    expect(input).toHaveFocus();
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe("Tax 2024".length);
+  });
+
+  it("applies a new query when the overlay is already open", async () => {
+    renderSearch([]);
+    await openSearchOverlay();
+    const input = screen.getByRole("textbox", { name: "Search for a file" });
+    expect(input).toHaveValue("");
+    act(() => {
+      openFileSearch({ initialQuery: "summer trip" });
+    });
+    expect(input).toHaveValue("summer trip");
+    expect(input).toHaveFocus();
   });
 
   it("groups ranked matches by type", async () => {

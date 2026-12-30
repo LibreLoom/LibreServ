@@ -1,33 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import NotFoundPage from "./NotFoundPage";
+import { OPEN_FILE_SEARCH_EVENT } from "../lib/fileSearch.js";
 
 const auth = vi.hoisted(() => ({ value: { user: null, loading: false } }));
-const api = vi.hoisted(() => ({ getJson: vi.fn(), getDrives: vi.fn() }));
 
 vi.mock("../context/AuthContext", () => ({ useAuth: () => auth.value }));
 vi.mock("../components/ui/Navbar", () => ({
   default: () => <nav aria-label="Main navigation" />,
 }));
-vi.mock("../lib/api", () => api);
 
 function renderAt(path) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[path]}>
-        <NotFoundPage />
-      </MemoryRouter>
-    </QueryClientProvider>,
+    <MemoryRouter initialEntries={[path]}>
+      <NotFoundPage />
+    </MemoryRouter>,
   );
 }
 
 beforeEach(() => {
   auth.value = { user: null, loading: false };
-  api.getJson.mockReset();
-  api.getDrives.mockReset().mockResolvedValue([{ id: "d1", label: "Big Drive" }]);
 });
 
 describe("NotFoundPage", () => {
@@ -62,7 +55,6 @@ describe("NotFoundPage", () => {
 
   it("hides admin pages from members", () => {
     auth.value = { user: { role: "member" }, loading: false };
-    api.getJson.mockResolvedValue([]);
     renderAt("/users");
     expect(screen.queryByRole("link", { name: "Users" })).toBeNull();
   });
@@ -73,36 +65,28 @@ describe("NotFoundPage", () => {
       "href",
       "/login",
     );
-    expect(screen.queryByText("Find a file")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Search for a file" })).toBeNull();
     expect(screen.queryByRole("navigation", { name: "Main navigation" })).toBeNull();
-    expect(api.getJson).not.toHaveBeenCalled();
   });
 
-  it("searches for the file an old link pointed at", async () => {
+  it("opens universal search with the guessed file name", () => {
     auth.value = { user: { role: "admin" }, loading: false };
-    api.getJson.mockResolvedValue({
-      hits: [
-        { drive_id: "d1", path: "Taxes/Tax 2024.pdf", parent: "Taxes", name: "Tax 2024.pdf", kind: "file" },
-      ],
-    });
-    renderAt("/documents/Tax%202024.pdf");
+    const listener = vi.fn();
+    window.addEventListener(OPEN_FILE_SEARCH_EVENT, listener);
+    try {
+      renderAt("/documents/Tax%202024.pdf");
 
-    expect(screen.getByLabelText("Search your files")).toHaveValue("Tax 2024.pdf");
-    const hit = await screen.findByRole("link", { name: /Tax 2024\.pdf/ });
-    expect(hit).toHaveAttribute("href", expect.stringContaining("select="));
-    expect(await screen.findByText(/in Big Drive \/ Taxes/)).toBeTruthy();
-    expect(api.getJson).toHaveBeenCalledWith("/api/v1/search?q=Tax%202024.pdf");
-    // The folder hint still shows alongside the search.
-    expect(screen.getByRole("link", { name: "Files" })).toHaveAttribute("href", "/files");
-    expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute("href", "/");
-    expect(screen.getByRole("navigation", { name: "Main navigation" })).toBeTruthy();
-  });
+      expect(screen.queryByText("Find a file")).toBeNull();
+      expect(screen.getByRole("link", { name: "Files" })).toHaveAttribute("href", "/files");
+      expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute("href", "/");
+      expect(screen.getByRole("navigation", { name: "Main navigation" })).toBeTruthy();
 
-  it("says plainly when nothing matched", async () => {
-    auth.value = { user: { role: "admin" }, loading: false };
-    api.getJson.mockResolvedValue([]);
-    renderAt("/summer-trip");
-    expect(await screen.findByText(/Nothing matched “summer trip”/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Search for a file" }));
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(listener.mock.calls[0][0].detail).toEqual({ initialQuery: "Tax 2024.pdf" });
+    } finally {
+      window.removeEventListener(OPEN_FILE_SEARCH_EVENT, listener);
+    }
   });
 
   it("hides Go back when this is the first page in the tab", () => {
