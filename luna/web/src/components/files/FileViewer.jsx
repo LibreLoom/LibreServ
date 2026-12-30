@@ -33,7 +33,7 @@ const DiagramEditor = lazyWithPreload(() => import("./diagram/DiagramEditor.jsx"
 const WhiteboardEditor = lazyWithPreload(() => import("./whiteboard/WhiteboardEditor.jsx"));
 const SqliteFileEditor = lazyWithPreload(() => import("./SqliteFileEditor.jsx"));
 const MailbakEditor = lazyWithPreload(() => import("./mailbak/MailbakEditor.jsx"));
-const PhotoEditor = lazy(() => import("../photos/PhotoEditor.jsx"));
+const PhotoEditor = lazyWithPreload(() => import("../photos/PhotoEditor.jsx"));
 
 // The frame holds back the editor until its opening fade is over, so the
 // editor's code is fetched the moment a file is opened instead of when the
@@ -362,6 +362,9 @@ export default function FileViewer({
   useEffect(() => {
     if (editorActive) void EDITOR_BY_KIND[editorKindKey].preload().catch(() => {});
   }, [editorActive, editorKindKey]);
+  useEffect(() => {
+    if (open && isMedia && !guest && canWrite) void PhotoEditor.preload().catch(() => {});
+  }, [open, isMedia, guest, canWrite]);
   // Fullscreen shells animate out after `open` drops — keep them mounted
   // until the exit keyframes finish.
   const editorOverlay = useOverlayPresence(editorActive);

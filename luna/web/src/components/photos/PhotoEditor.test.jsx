@@ -102,13 +102,18 @@ describe("photoEditorMath", () => {
     expect(moved.w).toBeCloseTo(0.5, 5);
   });
 
-  it("applies pixel tone adjustments deterministically", () => {
+  it("applies pixel tone adjustments deterministically and supports bipolar vignette", () => {
     const pixels = new Uint8ClampedArray([100, 120, 140, 255]);
     const mono = resolveToneParams({ ...DEFAULT_EDITS, filter: "mono" });
     applyToneToPixels(pixels, mono);
     expect(pixels[0]).toBe(pixels[1]);
     expect(pixels[1]).toBe(pixels[2]);
     expect(pixels[3]).toBe(255);
+
+    expect(resolveToneParams({ ...DEFAULT_EDITS, vignette: 60 }).vignette).toBe(60);
+    expect(resolveToneParams({ ...DEFAULT_EDITS, vignette: -60 }).vignette).toBe(-60);
+    expect(resolveToneParams({ ...DEFAULT_EDITS, vignette: -150 }).vignette).toBe(-100);
+    expect(hasEdits({ ...DEFAULT_EDITS, vignette: -25 })).toBe(true);
   });
 });
 

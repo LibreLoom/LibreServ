@@ -29,7 +29,7 @@ import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
-import { M3_TIME } from "@libreloom/ui/motion/index.js";
+import { M3_SPRING, M3_TIME, springStateAt } from "@libreloom/ui/motion/index.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { apiErrorMessage, apiFetch, postForm } from "../../lib/api.js";
 import { joinPath, parentPath } from "../../lib/paths.js";
@@ -64,10 +64,12 @@ const EDITOR_Z_CLASS = "z-[90]";
 const EDITOR_MODAL_Z_CLASS = "z-[100]";
 const EDITOR_TOOLTIP_Z_CLASS = "z-[110]";
 const MAX_HISTORY = 40;
+/** Spring used for 90-degree rotations and horizontal/vertical flips. */
+const TRANSFORM_SPRING = M3_SPRING.spatialDefault;
 /** Cap live preview canvas pixels so pixel adjustments stay interactive. */
 const PREVIEW_MAX_DIM = 1280;
-/** Filter swatch preview size (px). */
-const SWATCH_MAX_DIM = 144;
+/** Filter swatch preview size (px) rendered as a small version of the full image. */
+const SWATCH_MAX_DIM = 320;
 
 const TABS = [
   { value: "adjust", label: "Adjust", icon: SlidersHorizontal },
@@ -80,7 +82,7 @@ const ADJUST_CONTROLS = [
   { key: "contrast", label: "Contrast", min: -100, max: 100, step: 1 },
   { key: "saturation", label: "Saturation", min: -100, max: 100, step: 1 },
   { key: "warmth", label: "Warmth", min: -100, max: 100, step: 1 },
-  { key: "vignette", label: "Vignette", min: 0, max: 100, step: 1 },
+  { key: "vignette", label: "Vignette", min: -100, max: 100, step: 1 },
 ];
 
 /** @type {readonly { id: "nw"|"n"|"ne"|"e"|"se"|"s"|"sw"|"w", label: string, posClass: string, cursorClass: string }[]} */
@@ -220,8 +222,27 @@ export default function PhotoEditor({ photo, src, onClose, onSaved }) {
   const closeButtonRef = useRef(/** @type {HTMLButtonElement|null} */ (null));
   const canvasRef = useRef(/** @type {HTMLCanvasElement|null} */ (null));
   const cropFrameRef = useRef(/** @type {HTMLDivElement|null} */ (null));
+  const closeTimerRef = useRef(/** @type {ReturnType<typeof setTimeout>|null} */ (null));
+  const prevTransformRef = useRef(
+    /** @type {{ rotation: number, flipH: boolean, flipV: boolean, w: number, h: number }|null} */ (null),
+  );
+  const transformAnimRef = useRef(
+    /** @type {{
+     *   raf: number,
+     *   startT: number,
+     *   rz: number, vrz: number,
+     *   rx: number, vrx: number,
+     *   ry: number, vry: number,
+     *   sc: number, vsc: number,
+     * }|null} */ (null),
+  );
 
-  const [isClosing, setIsClosing] = useState(false);
+  // Animate in on the next paint frame and animate back out before unmount.
+  const [phase, setPhase] = useState(
+    () => /** @type {"entering"|"open"|"closing"} */ (motionIsInstant() ? "open" : "entering"),
+  );
+  const visible = phase === "open";
+  const isClosing = phase === "closing";
   const [tab, setTab] = useState(/** @type {"adjust"|"crop"|"filters"} */ ("adjust"));
   const [comparing, setComparing] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
@@ -283,6 +304,32 @@ export default function PhotoEditor({ photo, src, onClose, onSaved }) {
   // Lock page scrolling while open.
   useEffect(() => lockBodyScroll(), []);
 
+  // Commit the initial off-axis state first, then spring into the open state.
+  useEffect(() => {
+    if (phase !== "entering") return undefined;
+    let frame2 = 0;
+    const frame1 = requestAnimationFrame(() => {
+      frame2 = requestAnimationFrame(() => {
+        setPhase((cur) => (cur === "entering" ? "open" : cur));
+      });
+    });
+    return () => {
+      cancelAnimationFrame(frame1);
+      if (frame2) cancelAnimationFrame(frame2);
+    };
+  }, [phase]);
+
+  useEffect(() => () => {
+    if (closeTimerRef.current != null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    if (transformAnimRef.current != null) {
+      cancelAnimationFrame(transformAnimRef.current.raf);
+      transformAnimRef.current = null;
+    }
+  }, []);
+
   // Load the source image via authenticated fetch -> blob URL so the canvas
   // stays untainted and session cookies are always included.
   useEffect(() => {
@@ -322,27 +369,56 @@ export default function PhotoEditor({ photo, src, onClose, onSaved }) {
     };
   }, [effectiveSrc, reloadNonce]);
 
-  // Build small filter preview thumbnails once the source image loads.
+  // Build crisp small previews from the full edited image when the Filters tab
+  // is open. Depends on geometry and slider values (not the selected filter)
+  // so picking different filters does not regenerate the swatches.
   const swatches = useMemo(() => {
     /** @type {Record<string, string>} */
     const next = {};
-    if (!image || typeof document === "undefined") return next;
+    if (!image || tab !== "filters" || typeof document === "undefined") return next;
+    const baseEdits = {
+      rotation: edits.rotation,
+      straighten: edits.straighten,
+      flipH: edits.flipH,
+      flipV: edits.flipV,
+      crop: edits.crop,
+      aspect: edits.aspect,
+      brightness: edits.brightness,
+      contrast: edits.contrast,
+      saturation: edits.saturation,
+      warmth: edits.warmth,
+      vignette: edits.vignette,
+    };
     const canvas = document.createElement("canvas");
     for (const preset of FILTER_PRESETS) {
       renderEditedCanvas(
         canvas,
         image,
-        { ...DEFAULT_EDITS, filter: preset.id },
+        { ...baseEdits, filter: preset.id },
         { applyCrop: true, maxDimension: SWATCH_MAX_DIM },
       );
       try {
-        next[preset.id] = canvas.toDataURL("image/jpeg", 0.78);
+        next[preset.id] = canvas.toDataURL("image/jpeg", 0.85);
       } catch {
         next[preset.id] = "";
       }
     }
     return next;
-  }, [image]);
+  }, [
+    image,
+    tab,
+    edits.rotation,
+    edits.straighten,
+    edits.flipH,
+    edits.flipV,
+    edits.crop,
+    edits.aspect,
+    edits.brightness,
+    edits.contrast,
+    edits.saturation,
+    edits.warmth,
+    edits.vignette,
+  ]);
 
   // Render the live canvas whenever edits, tab, or comparison state change.
   useLayoutEffect(() => {
@@ -355,6 +431,131 @@ export default function PhotoEditor({ photo, src, onClose, onSaved }) {
       maxDimension: PREVIEW_MAX_DIM,
     });
   }, [image, edits, tab, comparing]);
+
+  // Animate 90-degree rotations and horizontal/vertical flips on the M3
+  // Expressive spatial spring. Rapid clicks accumulate onto the live spring
+  // state so chained rotations spin smoothly without snapping.
+  useLayoutEffect(() => {
+    const frame = cropFrameRef.current;
+    const canvas = canvasRef.current;
+    if (!frame || !canvas || !image || loadState !== "ready") return undefined;
+
+    const cur = {
+      rotation: comparing ? 0 : edits.rotation,
+      flipH: comparing ? false : edits.flipH,
+      flipV: comparing ? false : edits.flipV,
+      w: canvas.offsetWidth,
+      h: canvas.offsetHeight,
+    };
+
+    const prev = prevTransformRef.current;
+    prevTransformRef.current = cur;
+    if (!prev || motionIsInstant()) {
+      frame.style.transform = "";
+      return undefined;
+    }
+
+    let dRot = (cur.rotation - prev.rotation) % 360;
+    if (dRot > 180) dRot -= 360;
+    if (dRot < -180) dRot += 360;
+    const flippedH = cur.flipH !== prev.flipH;
+    const flippedV = cur.flipV !== prev.flipV;
+
+    if (dRot === 0 && !flippedH && !flippedV) return undefined;
+
+    const now = performance.now();
+    let rz = 0;
+    let vrz = 0;
+    let rx = 0;
+    let vrx = 0;
+    let ry = 0;
+    let vry = 0;
+    let sc = 0;
+    let vsc = 0;
+
+    // Sample any in-flight transform spring so rapid clicks blend seamlessly.
+    const live = transformAnimRef.current;
+    if (live) {
+      cancelAnimationFrame(live.raf);
+      const elapsed = Math.max(0, (now - live.startT) / 1000);
+      const sRz = springStateAt(TRANSFORM_SPRING, { from: live.rz, to: 0, velocity: live.vrz }, elapsed);
+      const sRx = springStateAt(TRANSFORM_SPRING, { from: live.rx, to: 0, velocity: live.vrx }, elapsed);
+      const sRy = springStateAt(TRANSFORM_SPRING, { from: live.ry, to: 0, velocity: live.vry }, elapsed);
+      const sSc = springStateAt(TRANSFORM_SPRING, { from: live.sc, to: 0, velocity: live.vsc }, elapsed);
+      rz = sRz.value;
+      vrz = sRz.velocity;
+      rx = sRx.value;
+      vrx = sRx.velocity;
+      ry = sRy.value;
+      vry = sRy.velocity;
+      sc = sSc.value;
+      vsc = sSc.velocity;
+    }
+
+    // Offset backwards to match the previous visual frame, then spring to 0.
+    rz -= dRot;
+    if (flippedH) ry += 180;
+    if (flippedV) rx += 180;
+    if (Math.abs(dRot) === 90 && prev.w > 0 && cur.h > 0) {
+      const ratio = Math.min(2, Math.max(0.5, prev.w / cur.h));
+      sc = ratio - 1;
+    }
+
+    const anim = {
+      raf: 0,
+      startT: now,
+      rz,
+      vrz,
+      rx,
+      vrx,
+      ry,
+      vry,
+      sc,
+      vsc,
+    };
+    transformAnimRef.current = anim;
+
+    const applyTransform = (z, x, y, scaleOffset) => {
+      const parts = [];
+      if (Math.abs(x) > 0.05 || Math.abs(y) > 0.05) {
+        parts.push("perspective(1200px)");
+      }
+      if (Math.abs(z) > 0.05) parts.push(`rotateZ(${z.toFixed(2)}deg)`);
+      if (Math.abs(y) > 0.05) parts.push(`rotateY(${y.toFixed(2)}deg)`);
+      if (Math.abs(x) > 0.05) parts.push(`rotateX(${x.toFixed(2)}deg)`);
+      if (Math.abs(scaleOffset) > 0.001) parts.push(`scale(${(1 + scaleOffset).toFixed(4)})`);
+      frame.style.transform = parts.join(" ");
+    };
+
+    applyTransform(rz, rx, ry, sc);
+
+    const tick = (t) => {
+      if (transformAnimRef.current !== anim) return;
+      const elapsed = Math.max(0, (t - anim.startT) / 1000);
+      const sRz = springStateAt(TRANSFORM_SPRING, { from: anim.rz, to: 0, velocity: anim.vrz }, elapsed);
+      const sRx = springStateAt(TRANSFORM_SPRING, { from: anim.rx, to: 0, velocity: anim.vrx }, elapsed);
+      const sRy = springStateAt(TRANSFORM_SPRING, { from: anim.ry, to: 0, velocity: anim.vry }, elapsed);
+      const sSc = springStateAt(TRANSFORM_SPRING, { from: anim.sc, to: 0, velocity: anim.vsc }, elapsed);
+
+      const done =
+        Math.abs(sRz.value) < 0.15 && Math.abs(sRz.velocity) < 2 &&
+        Math.abs(sRx.value) < 0.15 && Math.abs(sRx.velocity) < 2 &&
+        Math.abs(sRy.value) < 0.15 && Math.abs(sRy.velocity) < 2 &&
+        Math.abs(sSc.value) < 0.002 && Math.abs(sSc.velocity) < 0.05;
+
+      if (done || elapsed > 1.2) {
+        transformAnimRef.current = null;
+        frame.style.transform = "";
+        return;
+      }
+
+      applyTransform(sRz.value, sRx.value, sRy.value, sSc.value);
+      anim.raf = requestAnimationFrame(tick);
+    };
+
+    anim.raf = requestAnimationFrame(tick);
+    return undefined;
+  }, [image, loadState, comparing, edits.rotation, edits.flipH, edits.flipV]);
 
   const commitChange = useCallback((/** @type {(cur: PhotoEditState) => PhotoEditState} */ updater) => {
     setSaveError(null);
@@ -426,9 +627,12 @@ export default function PhotoEditor({ photo, src, onClose, onSaved }) {
 
   const finishClose = useCallback(() => {
     if (isClosing) return;
-    setIsClosing(true);
-    const delay = motionIsInstant() ? 0 : M3_TIME.feedback;
-    window.setTimeout(() => onClose(), delay);
+    setPhase("closing");
+    const delay = motionIsInstant() ? 0 : M3_TIME.surfaceExit;
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
+      onClose();
+    }, delay);
   }, [isClosing, onClose]);
 
   const requestClose = useCallback(() => {
@@ -630,11 +834,15 @@ export default function PhotoEditor({ photo, src, onClose, onSaved }) {
         aria-label={`Edit ${photo.name}`}
         data-slot="photo-editor"
         data-contrast-surface="primary"
-        data-state={isClosing ? "closed" : "open"}
-        className={`m-layer fixed inset-0 ${EDITOR_Z_CLASS} flex flex-col overscroll-none surface-primary`}
+        data-state={visible ? "open" : "closed"}
+        className={`m-layer fixed inset-0 ${EDITOR_Z_CLASS} flex flex-col overscroll-none surface-primary ${isClosing ? "pointer-events-none" : ""}`}
       >
         {/* Top bar */}
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-secondary/15 px-4 py-3">
+        <header
+          className={`m-handoff flex flex-wrap items-center justify-between gap-2 border-b border-secondary/15 px-4 py-3 ${
+            visible ? "translate-y-0 opacity-100" : "-translate-y-3 opacity-0"
+          }`}
+        >
           <div className="flex min-w-0 items-center gap-3">
             <Button
               ref={closeButtonRef}
@@ -768,12 +976,22 @@ export default function PhotoEditor({ photo, src, onClose, onSaved }) {
           {/* Canvas stage */}
           <div
             data-slot="photo-editor-stage"
-            className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4 lg:p-6"
+            className={`m-panel-in relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4 lg:p-6 ${
+              visible ? "scale-100 opacity-100" : "scale-[0.97] opacity-0"
+            }`}
           >
             {loadState === "loading" && (
-              <div className="flex flex-col items-center gap-3 text-secondary">
-                <Spinner size="md" label="Loading photo" />
-                <p className="font-mono text-sm">Loading photo...</p>
+              <div className="relative flex max-h-full max-w-full flex-col items-center justify-center gap-3 text-secondary">
+                <img
+                  src={effectiveSrc}
+                  alt=""
+                  draggable={false}
+                  className="block max-h-[calc(100vh-22rem)] max-w-full object-contain lg:max-h-[calc(100vh-8rem)]"
+                />
+                <div className="m-late absolute bottom-3 flex items-center gap-2 rounded-pill surface-secondary px-3 py-1.5">
+                  <Spinner size="sm" label="Loading photo" />
+                  <span className="font-mono text-xs">Preparing editor...</span>
+                </div>
               </div>
             )}
 
@@ -800,7 +1018,7 @@ export default function PhotoEditor({ photo, src, onClose, onSaved }) {
                 <canvas
                   ref={canvasRef}
                   data-slot="photo-editor-canvas"
-                  className="block max-h-[calc(100vh-22rem)] max-w-full rounded-sm object-contain lg:max-h-[calc(100vh-8rem)]"
+                  className="block max-h-[calc(100vh-22rem)] max-w-full object-contain lg:max-h-[calc(100vh-8rem)]"
                 />
 
                 {comparing && (
@@ -908,7 +1126,11 @@ export default function PhotoEditor({ photo, src, onClose, onSaved }) {
           {/* Controls panel */}
           <aside
             data-slot="photo-editor-controls"
-            className="shrink-0 p-3 pt-0 lg:w-84 lg:p-4 lg:pl-0"
+            className={`m-panel-in shrink-0 p-3 pt-0 lg:w-84 lg:p-4 lg:pl-0 ${
+              visible
+                ? "translate-x-0 translate-y-0 scale-100 opacity-100"
+                : "translate-y-6 scale-[0.98] opacity-0 lg:translate-y-0 lg:translate-x-10"
+            }`}
           >
             <div className="flex max-h-[38vh] flex-col gap-4 overflow-y-auto rounded-large-element surface-secondary p-4 lg:h-full lg:max-h-none">
               <SegmentedControl
@@ -1098,13 +1320,13 @@ export default function PhotoEditor({ photo, src, onClose, onSaved }) {
                             : "surface-secondary border-primary/20 hover:border-primary"
                         }`}
                       >
-                        <div className="aspect-[4/3] w-full overflow-hidden rounded-xl surface-primary">
+                        <div className="flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-xl surface-primary p-1">
                           {thumb ? (
                             <img
                               src={thumb}
                               alt=""
                               draggable={false}
-                              className="h-full w-full object-cover"
+                              className="max-h-full max-w-full object-contain"
                             />
                           ) : (
                             <div className="h-full w-full" />

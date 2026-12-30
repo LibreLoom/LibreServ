@@ -477,7 +477,7 @@ export function resolveToneParams(edits) {
     sepia: preset.sepia,
     fade: preset.fade,
     grayscale: preset.grayscale,
-    vignette: clamp(edits.vignette, 0, 100),
+    vignette: clamp(edits.vignette, -100, 100),
   };
 }
 
@@ -644,17 +644,18 @@ export function renderEditedCanvas(canvas, image, edits, opts = {}) {
     ctx.putImageData(imgData, 0, 0);
   }
 
-  if (tone.vignette > 0) {
-    const strength = (tone.vignette / 100) * 0.72;
+  if (tone.vignette !== 0) {
+    const strength = (Math.abs(tone.vignette) / 100) * 0.78;
     const cx = outW / 2;
     const cy = outH / 2;
     const inner = Math.min(outW, outH) * 0.28;
     const outer = Math.hypot(cx, cy);
     const grad = ctx.createRadialGradient(cx, cy, inner, cx, cy, outer);
-    // color-scan: ignore-next-line -- photographic vignette radial darkening on image canvas
-    grad.addColorStop(0, "rgba(0, 0, 0, 0)");
-    // color-scan: ignore-next-line -- photographic vignette radial darkening on image canvas
-    grad.addColorStop(1, `rgba(0, 0, 0, ${strength.toFixed(3)})`);
+    const lightEdges = tone.vignette < 0;
+    // color-scan: ignore-next-line -- photographic vignette radial gradient on image canvas
+    grad.addColorStop(0, lightEdges ? "rgba(255, 255, 255, 0)" : "rgba(0, 0, 0, 0)");
+    // color-scan: ignore-next-line -- photographic vignette radial gradient on image canvas
+    grad.addColorStop(1, lightEdges ? `rgba(255, 255, 255, ${strength.toFixed(3)})` : `rgba(0, 0, 0, ${strength.toFixed(3)})`);
     ctx.save();
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, outW, outH);
