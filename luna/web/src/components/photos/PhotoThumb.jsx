@@ -7,6 +7,7 @@ import PrivateBadge from "../private/PrivateBadge.jsx";
 import { gridThumbSrcSet, isLunadThumb } from "./thumbSrc.js";
 import { canWatchNearViewport, whenNearViewport } from "./nearViewport.js";
 import { getSelectMode } from "./selectModeStore.js";
+import { usePhotoRevision, withPhotoRevision } from "./photoRevisionStore.js";
 
 const LONG_PRESS_MS = 450;
 /** Cells that fade in one after another when a grid first appears. */
@@ -189,7 +190,11 @@ function PhotoThumb({
   style = undefined,
   sizes = undefined,
 }) {
-  const srcSet = sizes && isLunadThumb(photo.thumb) ? gridThumbSrcSet(photo.thumb) : undefined;
+  const revision = usePhotoRevision(photo.drive_id, photo.path);
+  const displayPhoto = revision && photo.thumb
+    ? { ...photo, thumb: withPhotoRevision(photo.thumb, photo.drive_id, photo.path) }
+    : photo;
+  const srcSet = sizes && isLunadThumb(displayPhoto.thumb) ? gridThumbSrcSet(displayPhoto.thumb) : undefined;
   // The image is asked for once the cell nears the screen (nearViewport.js),
   // so a jump loads what is in view first. Its src is set on the element,
   // not through a render; `data-thumb-pending` marks it until then (W7/W8).
@@ -299,7 +304,7 @@ function PhotoThumb({
  }`}
       aria-label={[photo.name, photo.private && "private", photo.favorited && "favorite"].filter(Boolean).join(", ")}
     >
-      <ThumbImage photo={photo} srcSet={srcSet} sizes={sizes} gated={gated} />
+      <ThumbImage photo={displayPhoto} srcSet={srcSet} sizes={sizes} gated={gated} />
       {photo.kind === "video" && (
         <span className="absolute bottom-2 left-2 flex h-7 w-7 items-center justify-center rounded-pill surface-primary">
           <Play size={14} fill="currentColor" aria-hidden="true" />

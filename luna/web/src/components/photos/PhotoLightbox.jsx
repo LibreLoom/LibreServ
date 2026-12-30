@@ -11,6 +11,7 @@ import {
   Images,
   Info,
   Play,
+  SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
@@ -20,6 +21,8 @@ import FavoriteHeart from "@libreloom/ui/components/ui/FavoriteHeart.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { ActionTooltipGroup, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import LightboxMedia from "./LightboxMedia.jsx";
+import { isEditablePhoto } from "./photoEditorMath.js";
+import { usePhotoRevision, withPhotoRevision } from "./photoRevisionStore.js";
 import { fitPhotoSize, fittedPhotoRect, mediaNaturalSize, photoIntrinsicSize } from "./photoFit.js";
 import { contentHref, downloadHref, folderHref } from "../../lib/paths.js";
 import { needsPhotoPreview } from "../../lib/fileKinds.js";
@@ -456,6 +459,7 @@ export function resolveDownloadSrc(photo, opts = {}) {
  *   onClose: () => void,
  *   onIndexChange: (index: number) => void,
  *   onFavorite?: (photo: PhotosPhoto) => Promise<unknown> | void,
+ *   onEdit?: (photo: PhotosPhoto) => void,
  *   onShare?: (photo: PhotosPhoto) => void,
  *   onAlbum?: (photo: PhotosPhoto) => void,
  *   onTrash?: (photo: PhotosPhoto) => void,
@@ -478,6 +482,7 @@ export default function PhotoLightbox({
   onClose,
   onIndexChange,
   onFavorite,
+  onEdit,
   onShare,
   onAlbum,
   onTrash,
@@ -497,6 +502,7 @@ export default function PhotoLightbox({
 
   const index = Math.max(0, Math.min(resolvedIndex, Math.max(photos.length - 1, 0)));
   const photo = photos[index];
+  const currentRevision = usePhotoRevision(photo?.drive_id, photo?.path);
   const [isClosing, setIsClosing] = useState(false);
   const [favoriteSlow, setFavoriteSlow] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -1272,6 +1278,13 @@ export default function PhotoLightbox({
     haptic("light");
     setInfoOpen((v) => !v);
   }, { label: "Show or hide photo details", group: "Photos", enabled: viewing, allowInModal: true });
+  const canEditCurrent = Boolean(viewing && !guest && onEdit && isEditablePhoto(photo));
+  useShortcut("e", () => {
+    if (isClosingRef.current || !isTopmostDialog()) return false;
+    if (!photo || !onEdit || !isEditablePhoto(photo)) return false;
+    haptic("light");
+    onEdit(photo);
+  }, { label: "Edit photo", group: "Photos", enabled: canEditCurrent, allowInModal: true });
   useShortcut("Delete", () => {
     if (isClosingRef.current || !isTopmostDialog()) return false;
     onTrash?.(photo);
@@ -2121,7 +2134,11 @@ export default function PhotoLightbox({
               {photos.slice(firstPane, lastPane + 1).map((p, paneI) => {
                 const paneIndex = firstPane + paneI;
                 const isCurrent = paneIndex === index;
-                const paneSrc = isCurrent && contentSrc ? contentSrc : srcFor(p);
+                const rawPaneSrc = isCurrent && contentSrc ? contentSrc : srcFor(p);
+                const paneSrc = withPhotoRevision(rawPaneSrc, p.drive_id, p.path);
+                const displayPanePhoto = p.thumb && currentRevision >= 0
+                  ? { ...p, thumb: withPhotoRevision(p.thumb, p.drive_id, p.path) }
+                  : p;
                 // Transit panes (whipped past during chained navigation) mount only
                 // their thumbnail — the full-res fetch waits until the destination
                 // holds still, so a 10-click sprint never loads 10 photos.
@@ -2140,7 +2157,7 @@ export default function PhotoLightbox({
                     aria-hidden={!isCurrent || undefined}
                   >
                     <LightboxMedia
-                      photo={p}
+                      photo={displayPanePhoto}
                       src={paneSrc}
                       downloadSrc={isCurrent && downloadSrc ? downloadSrc : resolveDownloadSrc(p)}
                       autoPlay={isCurrent ? !slideshow : false}
@@ -2202,6 +2219,21 @@ export default function PhotoLightbox({
                     {favoriteSlow ? (
                       <Spinner size={12} label="Loading" className="m-favorite-spinner" />
                     ) : null}
+                  </Button>
+                </Tooltip>
+              )}
+              {!guest && onEdit && isEditablePhoto(photo) && (
+                <Tooltip content="Edit photo" popupClassName="z-[100]">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      haptic("light");
+                      onEdit(photo);
+                    }}
+                    aria-label="Edit photo"
+                  >
+                    <SlidersHorizontal size={18} />
                   </Button>
                 </Tooltip>
               )}
@@ -2319,6 +2351,7 @@ PhotoLightbox.propTypes = {
   onClose: PropTypes.func.isRequired,
   onIndexChange: PropTypes.func.isRequired,
   onFavorite: PropTypes.func,
+  onEdit: PropTypes.func,
   onShare: PropTypes.func,
   onAlbum: PropTypes.func,
   onTrash: PropTypes.func,

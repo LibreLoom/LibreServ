@@ -438,6 +438,15 @@ fn remove_preview_in(thumb_dir: &Path, drive_id: &str, rel: &str) {
     }
 }
 
+/// Remove cached thumbnail files for a photo whose contents changed on disk
+/// so the next read or indexer pass builds a fresh thumbnail.
+pub fn invalidate_thumb_files(root: &Path, drive_id: &str, rel: &str) {
+    if let Some(dir) = thumbs_dir(root) {
+        remove_preview_in(&dir, drive_id, rel);
+    }
+    crate::drives::ram_cache::thumb_replaced(drive_id, rel);
+}
+
 /// The thumbnail URL for a photo row, or "" without one. A preview's URL
 /// differs from the full one's: browsers keep a thumbnail for an hour
 /// (`THUMB_CACHE_CONTROL`), and the upgrade must not hide behind that.
@@ -1554,14 +1563,17 @@ pub fn index_one_meta(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<
         "image"
     };
     let mut conn = open_drive_db(root)?;
-    if let Ok(Some((old_size, old_mtime, old_has_thumb))) = photo_cache_row(&conn, rel)
-        && let Some(dest) = thumb_path(root, drive_id, rel)
-        && old_size == size
-        && old_mtime == mtime
-        && old_has_thumb
-        && dest.exists()
-    {
-        return Ok(Some(()));
+    if let Ok(Some((old_size, old_mtime, old_has_thumb))) = photo_cache_row(&conn, rel) {
+        if let Some(dest) = thumb_path(root, drive_id, rel)
+            && old_size == size
+            && old_mtime == mtime
+            && old_has_thumb
+            && dest.exists()
+        {
+            return Ok(Some(()));
+        }
+        // The file changed on disk; drop the stale thumbnail so finish_thumb rebuilds it.
+        invalidate_thumb_files(root, drive_id, rel);
     }
     let mut meta = crate::photos::exif::capture_meta(&path_buf).unwrap_or_default();
     let video = if kind == "video" {

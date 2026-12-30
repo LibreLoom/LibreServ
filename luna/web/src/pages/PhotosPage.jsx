@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components -- page exports helpers used by tests */
-import { startTransition, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, startTransition, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -50,8 +50,11 @@ import ShareSheet from "../components/share/ShareSheet.jsx";
 import PhotoTimeline, { dayKey } from "../components/photos/PhotoTimeline.jsx";
 import PhotoLightbox, {
   ABOVE_LIGHTBOX_OVERLAY_CLASS,
+  resolveDisplaySrc,
 } from "../components/photos/PhotoLightbox.jsx";
 import AddToAlbumModal from "../components/photos/AddToAlbumModal.jsx";
+
+const PhotoEditor = lazy(() => import("../components/photos/PhotoEditor.jsx"));
 
 import SelectionActionBar from "../components/photos/SelectionActionBar.jsx";
 import DayJumpModal, {
@@ -537,6 +540,7 @@ export default function PhotosPage() {
   const [onThisDayDismissed, setOnThisDayDismissed] = useState(readOnThisDayDismissed);
   const [lightbox, setLightbox] = useState(/** @type {{ key: string, originEl?: HTMLElement|null }|null} */ (null));
   const [slideshow, setSlideshow] = useState(false);
+  const [editPhoto, setEditPhoto] = useState(/** @type {PhotosPhoto|null} */ (null));
   const [sharePhoto, setSharePhoto] = useState(null);
   const [trashPhoto, setTrashPhoto] = useState(null);
   const [trashBulk, setTrashBulk] = useState(/** @type {object[]|null} */ (null));
@@ -2518,6 +2522,10 @@ export default function PhotosPage() {
             }
           }}
           onFavorite={(p) => favorite.mutateAsync(p)}
+          onEdit={(p) => {
+            setSlideshow(false);
+            setEditPhoto(p);
+          }}
           onShare={setSharePhoto}
           onAlbum={(p) => setAlbumPick([p])}
           onTrash={setTrashPhoto}
@@ -2525,6 +2533,23 @@ export default function PhotosPage() {
           slideshow={slideshow}
           onSlideshowChange={setSlideshow}
         />
+      )}
+
+      {editPhoto && (
+        <Suspense fallback={null}>
+          <PhotoEditor
+            photo={editPhoto}
+            src={resolveDisplaySrc(editPhoto)}
+            onClose={() => setEditPhoto(null)}
+            onSaved={(saved) => {
+              queryClient.invalidateQueries({ queryKey: ["photos"] });
+              queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
+              queryClient.invalidateQueries({ queryKey: ["photos-places"] });
+              queryClient.invalidateQueries({ queryKey: ["photos-status"] });
+              invalidateFilesFor([{ drive_id: saved.driveId }]);
+            }}
+          />
+        </Suspense>
       )}
 
       {sharePhoto && (

@@ -2062,11 +2062,15 @@ async fn upload(
                                 .map(|d| d.as_secs() as i64)
                                 .unwrap_or(0);
                             invalidate_parent_listing(&state, &id, &rel);
+                            if may_overwrite {
+                                state.ram_cache.invalidate_thumb(&id, &rel);
+                            }
                             let flush_state = state.clone();
                             let flush_id = id.clone();
                             let flush_rel = rel.clone();
                             let flush_user = user.id.clone();
                             let flush_coverage = query.coverage.clone();
+                            let flush_overwrite = may_overwrite;
                             let rt = tokio::runtime::Handle::current();
                             tokio::task::spawn_blocking(move || {
                                 let mount = {
@@ -2112,6 +2116,14 @@ async fn upload(
                                         flush_state.ram_cache.mark_failed(&flush_id, &flush_rel);
                                         return;
                                     }
+                                }
+                                if flush_overwrite {
+                                    crate::photos::invalidate_thumb_files(
+                                        &mount, &flush_id, &flush_rel,
+                                    );
+                                    flush_state
+                                        .ram_cache
+                                        .invalidate_thumb(&flush_id, &flush_rel);
                                 }
                                 flush_state.photos.upsert(&flush_id, &flush_rel);
                                 flush_state.touch_io_activity();
@@ -2206,6 +2218,14 @@ async fn upload(
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
+                if may_overwrite {
+                    crate::photos::invalidate_thumb_files(
+                        std::path::Path::new(&drive_root.mount_point),
+                        &id,
+                        &rel,
+                    );
+                    state.ram_cache.invalidate_thumb(&id, &rel);
+                }
                 state.photos.upsert(&id, &rel);
                 invalidate_parent_listing(&state, &id, &rel);
                 state.touch_io_activity();
