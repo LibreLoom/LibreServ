@@ -33,7 +33,6 @@ const DiagramEditor = lazyWithPreload(() => import("./diagram/DiagramEditor.jsx"
 const WhiteboardEditor = lazyWithPreload(() => import("./whiteboard/WhiteboardEditor.jsx"));
 const SqliteFileEditor = lazyWithPreload(() => import("./SqliteFileEditor.jsx"));
 const MailbakEditor = lazyWithPreload(() => import("./mailbak/MailbakEditor.jsx"));
-const PhotoEditor = lazyWithPreload(() => import("../photos/PhotoEditor.jsx"));
 
 // The frame holds back the editor until its opening fade is over, so the
 // editor's code is fetched the moment a file is opened instead of when the
@@ -180,7 +179,6 @@ export default function FileViewer({
   const [error, setError] = useState(/** @type {string|null} */ (null));
   const [converting, setConverting] = useState(false);
   const [slideshow, setSlideshow] = useState(false);
-  const [editPhoto, setEditPhoto] = useState(/** @type {any} */ (null));
   // The email backup's own phone-menu actions (Settings, Sync now). The editor
   // registers them; the frame draws them beside Save, Share and Close.
   const [editorMenuItems, setEditorMenuItems] = useState(
@@ -229,10 +227,7 @@ export default function FileViewer({
 
   if (resetScope !== previewKey) {
     setResetScope(previewKey);
-    if (!open || !isMedia) {
-      setSlideshow(false);
-      setEditPhoto(null);
-    }
+    if (!open || !isMedia) setSlideshow(false);
     setError(null);
     setConverting(false);
     setOfficeMissing(false);
@@ -362,9 +357,6 @@ export default function FileViewer({
   useEffect(() => {
     if (editorActive) void EDITOR_BY_KIND[editorKindKey].preload().catch(() => {});
   }, [editorActive, editorKindKey]);
-  useEffect(() => {
-    if (open && isMedia && !guest && canWrite) void PhotoEditor.preload().catch(() => {});
-  }, [open, isMedia, guest, canWrite]);
   // Fullscreen shells animate out after `open` drops — keep them mounted
   // until the exit keyframes finish.
   const editorOverlay = useOverlayPresence(editorActive);
@@ -549,49 +541,34 @@ export default function FileViewer({
   if (isMedia) {
     if (!open || dismissed || lightboxPhotos.length === 0) return null;
     return (
-      <>
-        <PhotoLightbox
-          photos={lightboxPhotos}
-          index={lightboxIndex}
-          mode={guest ? "guest" : "owner"}
-          srcFor={lightboxSrcFor}
-          showOpenFolder={false}
-          slideshow={slideshow}
-          onSlideshowChange={lightboxPhotos.length > 1 ? setSlideshow : undefined}
-          onClose={() => {
-            setSlideshow(false);
-            setEditPhoto(null);
-            handleClose();
-          }}
-          onIndexChange={(nextIndex) => {
-            const next = lightboxPhotos[nextIndex];
-            if (next && next.path !== path) {
-              (onNavigateMedia || onOpenPath)?.(next.path);
-            }
-          }}
-          onEdit={!guest && canWrite ? (p) => {
-            setSlideshow(false);
-            setEditPhoto(p);
-          } : undefined}
-          onShare={onShare ? (p) => onShare(p.path) : undefined}
-          onTrash={onTrash ? (p) => onTrash(p.path) : undefined}
-        />
-        {editPhoto && (
-          <Suspense fallback={null}>
-            <PhotoEditor
-              photo={editPhoto}
-              src={lightboxSrcFor(editPhoto)}
-              onClose={() => setEditPhoto(null)}
-              onSaved={(saved) => {
-                onSaved?.();
-                if (saved.mode === "copy" && onOpenPath) {
-                  onOpenPath(saved.path);
-                }
-              }}
-            />
-          </Suspense>
-        )}
-      </>
+      <PhotoLightbox
+        photos={lightboxPhotos}
+        index={lightboxIndex}
+        mode={guest ? "guest" : "owner"}
+        srcFor={lightboxSrcFor}
+        showOpenFolder={false}
+        slideshow={slideshow}
+        onSlideshowChange={lightboxPhotos.length > 1 ? setSlideshow : undefined}
+        onClose={() => {
+          setSlideshow(false);
+          handleClose();
+        }}
+        onIndexChange={(nextIndex) => {
+          const next = lightboxPhotos[nextIndex];
+          if (next && next.path !== path) {
+            (onNavigateMedia || onOpenPath)?.(next.path);
+          }
+        }}
+        canEdit={!guest && canWrite}
+        onPhotoSaved={(saved) => {
+          onSaved?.();
+          if (saved.mode === "copy" && onOpenPath) {
+            onOpenPath(saved.path);
+          }
+        }}
+        onShare={onShare ? (p) => onShare(p.path) : undefined}
+        onTrash={onTrash ? (p) => onTrash(p.path) : undefined}
+      />
     );
   }
 

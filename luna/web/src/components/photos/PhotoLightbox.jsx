@@ -21,6 +21,14 @@ import FavoriteHeart from "@libreloom/ui/components/ui/FavoriteHeart.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { ActionTooltipGroup, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import LightboxMedia from "./LightboxMedia.jsx";
+import {
+  PhotoEditorDesktopPanel,
+  PhotoEditorDiscardModal,
+  PhotoEditorHeaderActions,
+  PhotoEditorMobilePanel,
+  PhotoEditorStage,
+  usePhotoEditorSession,
+} from "./PhotoEditor.jsx";
 import { isEditablePhoto } from "./photoEditorMath.js";
 import { usePhotoRevision, withPhotoRevision } from "./photoRevisionStore.js";
 import { fitPhotoSize, fittedPhotoRect, mediaNaturalSize, photoIntrinsicSize } from "./photoFit.js";
@@ -459,6 +467,8 @@ export function resolveDownloadSrc(photo, opts = {}) {
  *   onClose: () => void,
  *   onIndexChange: (index: number) => void,
  *   onFavorite?: (photo: PhotosPhoto) => Promise<unknown> | void,
+ *   canEdit?: boolean,
+ *   onPhotoSaved?: (result: { mode: "overwrite" | "copy", driveId: string, path: string, name: string }) => void,
  *   onEdit?: (photo: PhotosPhoto) => void,
  *   onShare?: (photo: PhotosPhoto) => void,
  *   onAlbum?: (photo: PhotosPhoto) => void,
@@ -482,6 +492,8 @@ export default function PhotoLightbox({
   onClose,
   onIndexChange,
   onFavorite,
+  canEdit = false,
+  onPhotoSaved,
   onEdit,
   onShare,
   onAlbum,
@@ -506,6 +518,13 @@ export default function PhotoLightbox({
   const [isClosing, setIsClosing] = useState(false);
   const [favoriteSlow, setFavoriteSlow] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const currentPhotoKey = photo ? photoSelectionKey(photo) : "";
+  const [editingKey, setEditingKey] = useState(currentPhotoKey);
+  if (editingKey !== currentPhotoKey) {
+    setEditingKey(currentPhotoKey);
+    if (editing) setEditing(false);
+  }
   const [fromGridKey] = useState(() => (originEl && photo ? photoSelectionKey(photo) : null));
   const [gridFlightActive, setGridFlightActive] = useState(() => Boolean(originEl && photo));
   // Carousel layout anchor: the index the panes render around. It lags the
@@ -1206,6 +1225,31 @@ export default function PhotoLightbox({
     onToggle: onFavorite && photo ? () => onFavorite(photo) : undefined,
   });
   const favoriteLabel = favoriteAction.displayFavorited ? "Remove from favorites" : "Favorite";
+  const currentSrcForEditor = photo ? (contentSrc || srcFor(photo)) : "";
+  const editor = usePhotoEditorSession({
+    active: editing && !isClosing,
+    photo,
+    src: currentSrcForEditor,
+    onExit: () => setEditing(false),
+    onSaved: onPhotoSaved,
+  });
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  const editorRequestCloseRef = useRef(editor.requestClose);
+  editorRequestCloseRef.current = editor.requestClose;
+  const canEditPhoto = Boolean(!guest && (canEdit || onEdit) && isEditablePhoto(photo));
+  const openEditor = useCallback(() => {
+    if (!photo || !isEditablePhoto(photo)) return;
+    if (onEdit) {
+      onEdit(photo);
+      return;
+    }
+    setInfoOpen(false);
+    resetZoom();
+    onSlideshowChange?.(false);
+    setEditing(true);
+  }, [photo, onEdit, resetZoom, onSlideshowChange]);
+
   const detailsShowing = useRef(infoOpen);
   detailsShowing.current = infoOpen;
   useEffect(() => {
@@ -1221,7 +1265,10 @@ export default function PhotoLightbox({
         (node) => typeof node.checkVisibility !== "function" || node.checkVisibility({ visibilityProperty: true }),
       );
       if (modals.length > 0 && modals.at(-1) !== dialogRef.current) return;
-      if (detailsShowing.current) {
+      if (editingRef.current) {
+        haptic("light");
+        editorRequestCloseRef.current?.();
+      } else if (detailsShowing.current) {
         haptic("light");
         setInfoOpen(false);
       } else {
@@ -1249,7 +1296,7 @@ export default function PhotoLightbox({
   // The rest of the lightbox keys go through the shared shortcut layer so the
   // `?` sheet lists them. Dialog-safe: this lightbox is itself the open dialog.
   useShortcut("ArrowLeft", () => {
-    if (isClosingRef.current || !isTopmostDialog()) return false;
+    if (isClosingRef.current || editingRef.current || !isTopmostDialog()) return false;
     // Navigate from the committed destination, not the rendered prop —
     // held/rapid keys keep accumulating instead of waiting on animations.
     if (pendingRef.current > 0) {
@@ -1258,37 +1305,36 @@ export default function PhotoLightbox({
     } else {
       haptic("rigid");
     }
-  }, { label: "Previous photo", group: "Photos", enabled: viewing, allowInModal: true, repeat: true });
+  }, { label: "Previous photo", group: "Photos", enabled: viewing && !editing, allowInModal: true, repeat: true });
   useShortcut("ArrowRight", () => {
-    if (isClosingRef.current || !isTopmostDialog()) return false;
+    if (isClosingRef.current || editingRef.current || !isTopmostDialog()) return false;
     if (pendingRef.current < photos.length - 1) {
       haptic("selection");
       commitTo(pendingRef.current + 1, 0, true);
     } else {
       haptic("rigid");
     }
-  }, { label: "Next photo", group: "Photos", enabled: viewing, allowInModal: true, repeat: true });
+  }, { label: "Next photo", group: "Photos", enabled: viewing && !editing, allowInModal: true, repeat: true });
   useShortcut("f", () => {
-    if (isClosingRef.current || !isTopmostDialog()) return false;
+    if (isClosingRef.current || editingRef.current || !isTopmostDialog()) return false;
     haptic("selection");
     favoriteAction.toggle();
-  }, { label: "Favorite or unfavorite", group: "Photos", enabled: viewing && !guest, allowInModal: true });
+  }, { label: "Favorite or unfavorite", group: "Photos", enabled: viewing && !guest && !editing, allowInModal: true });
   useShortcut("i", () => {
-    if (isClosingRef.current || !isTopmostDialog()) return false;
+    if (isClosingRef.current || editingRef.current || !isTopmostDialog()) return false;
     haptic("light");
     setInfoOpen((v) => !v);
-  }, { label: "Show or hide photo details", group: "Photos", enabled: viewing, allowInModal: true });
-  const canEditCurrent = Boolean(viewing && !guest && onEdit && isEditablePhoto(photo));
+  }, { label: "Show or hide photo details", group: "Photos", enabled: viewing && !editing, allowInModal: true });
+  const canEditCurrent = Boolean(viewing && !editing && canEditPhoto);
   useShortcut("e", () => {
-    if (isClosingRef.current || !isTopmostDialog()) return false;
-    if (!photo || !onEdit || !isEditablePhoto(photo)) return false;
+    if (isClosingRef.current || editingRef.current || !isTopmostDialog()) return false;
     haptic("light");
-    onEdit(photo);
+    openEditor();
   }, { label: "Edit photo", group: "Photos", enabled: canEditCurrent, allowInModal: true });
   useShortcut("Delete", () => {
-    if (isClosingRef.current || !isTopmostDialog()) return false;
+    if (isClosingRef.current || editingRef.current || !isTopmostDialog()) return false;
     onTrash?.(photo);
-  }, { label: "Move to trash", group: "Photos", enabled: viewing && !guest, allowInModal: true });
+  }, { label: "Move to trash", group: "Photos", enabled: viewing && !guest && !editing, allowInModal: true });
   const viewingVideo = viewing && photo?.kind === "video";
   useShortcut(["Space", "k"], (event) => {
     if (isClosingRef.current || gestureRef.current || settleRef.current || !isTopmostDialog()) return false;
@@ -1705,7 +1751,7 @@ export default function PhotoLightbox({
   }
 
   function onTouchStart(e) {
-    if (isClosingRef.current) return;
+    if (isClosingRef.current || editingRef.current) return;
     if (e.target instanceof Element && e.target.closest("[data-video-controls]")) return;
     const changed = Array.from(e.changedTouches || []);
     if (!changed.length) return;
@@ -2017,6 +2063,9 @@ export default function PhotoLightbox({
             );
           })}
         </div>
+        {editing ? (
+          <PhotoEditorHeaderActions session={editor} />
+        ) : (
         <ActionTooltipGroup className="flex items-center gap-1 shrink-0">
           {!guest && onSlideshowChange && (
             <Tooltip
@@ -2069,6 +2118,7 @@ export default function PhotoLightbox({
             </Button>
           </Tooltip>
         </ActionTooltipGroup>
+        )}
       </div>
 
       <div ref={bodyRef} className="relative z-10 flex min-h-0 flex-1">
@@ -2082,6 +2132,7 @@ export default function PhotoLightbox({
             onTouchEnd={(e) => endGesture(e, false)}
             onTouchCancel={(e) => endGesture(e, true)}
             onDoubleClick={(e) => {
+              if (editingRef.current) return;
               if (photoRef.current?.kind === "video") return;
               if (e.target instanceof Element && e.target.closest("button, [data-video-controls]")) return;
               // A touch double-tap already handled this pair — the browser
@@ -2099,7 +2150,7 @@ export default function PhotoLightbox({
               }
             }}
           >
-            {index > 0 && (
+            {!editing && index > 0 && (
               <Tooltip content="Previous photo" popupClassName="z-[100]" className="absolute left-2 z-10">
                 <Button
                   variant="ghost"
@@ -2125,7 +2176,7 @@ export default function PhotoLightbox({
             <div
               ref={trackElRef}
               data-slot="photo-lightbox-track"
-              className="flex h-full w-full"
+              className={`flex h-full w-full ${editing && editor.loadState === "ready" ? "pointer-events-none opacity-0" : ""}`}
               // transform is owned entirely by the imperative path (drag writes,
               // spring ticks, and the window-shift compensation effect) — React
               // must never write it, or a mid-flight prop write teleports the track.
@@ -2170,7 +2221,13 @@ export default function PhotoLightbox({
                 );
               })}
             </div>
-            {index < photos.length - 1 && (
+            {editing && (
+              <PhotoEditorStage
+                session={editor}
+                className="absolute inset-0 z-10"
+              />
+            )}
+            {!editing && index < photos.length - 1 && (
               <Tooltip content="Next photo" popupClassName="z-[100]" className="absolute right-2 z-10">
                 <Button
                   variant="ghost"
@@ -2195,6 +2252,12 @@ export default function PhotoLightbox({
             )}
           </div>
 
+          <div
+            className="m-expand shrink-0"
+            data-open={editing ? "false" : "true"}
+            aria-hidden={editing || undefined}
+            inert={editing || undefined}
+          >
           <div
             data-slot="photo-lightbox-actions"
             className="flex flex-wrap items-center justify-center gap-2 px-4 py-4"
@@ -2222,14 +2285,14 @@ export default function PhotoLightbox({
                   </Button>
                 </Tooltip>
               )}
-              {!guest && onEdit && isEditablePhoto(photo) && (
+              {canEditPhoto && (
                 <Tooltip content="Edit photo" popupClassName="z-[100]">
                   <Button
                     variant="ghost"
                     size="sm"
                     onClick={() => {
                       haptic("light");
-                      onEdit(photo);
+                      openEditor();
                     }}
                     aria-label="Edit photo"
                   >
@@ -2316,7 +2379,10 @@ export default function PhotoLightbox({
               )}
             </ActionTooltipGroup>
           </div>
+          </div>
+          {canEditPhoto && <PhotoEditorMobilePanel session={editor} open={editing} />}
         </div>
+        {canEditPhoto && <PhotoEditorDesktopPanel session={editor} open={editing} />}
         <Suspense fallback={null}>
           <PhotoInfoPanel
             photo={photo}
@@ -2328,6 +2394,7 @@ export default function PhotoLightbox({
           />
         </Suspense>
       </div>
+      <PhotoEditorDiscardModal session={editor} />
       <div
         ref={cloneLayerRef}
         data-slot="photo-lightbox-clone-layer"
@@ -2351,6 +2418,8 @@ PhotoLightbox.propTypes = {
   onClose: PropTypes.func.isRequired,
   onIndexChange: PropTypes.func.isRequired,
   onFavorite: PropTypes.func,
+  canEdit: PropTypes.bool,
+  onPhotoSaved: PropTypes.func,
   onEdit: PropTypes.func,
   onShare: PropTypes.func,
   onAlbum: PropTypes.func,

@@ -9,6 +9,7 @@ import {
   applyToneToPixels,
   canOverwriteOriginal,
   computeOutputDimensions,
+  cropContextBounds,
   cropForAspect,
   exportSpecForName,
   flipCrop,
@@ -75,10 +76,22 @@ describe("photoEditorMath", () => {
     expect(computeOutputDimensions(2000, 1000, cropped)).toEqual({ width: 1000, height: 500 });
   });
 
-  it("computes straighten cover scale without leaving empty corners", () => {
+  it("computes straighten cover scale and Lightroom crop context bounds", () => {
     expect(straightenCoverScale(1000, 1000, 0)).toBe(1);
     expect(straightenCoverScale(1000, 1000, 45)).toBeCloseTo(Math.SQRT2, 5);
     expect(straightenCoverScale(2000, 1000, 10)).toBeGreaterThan(1.3);
+
+    const flat = cropContextBounds(1600, 900, DEFAULT_EDITS);
+    expect(flat.frameLeft).toBeCloseTo(0, 5);
+    expect(flat.frameWidth).toBeCloseTo(1, 5);
+
+    const tilted = cropContextBounds(1600, 900, { ...DEFAULT_EDITS, straighten: 15 });
+    expect(tilted.bboxW).toBeGreaterThan(tilted.fullW);
+    expect(tilted.bboxH).toBeGreaterThan(tilted.fullH);
+    expect(tilted.frameLeft).toBeGreaterThan(0);
+    expect(tilted.frameTop).toBeGreaterThan(0);
+    expect(tilted.frameWidth).toBeLessThan(1);
+    expect(tilted.frameHeight).toBeLessThan(1);
   });
 
   it("rotates, flips, fits aspect ratios, and resizes crop rects inside bounds", () => {

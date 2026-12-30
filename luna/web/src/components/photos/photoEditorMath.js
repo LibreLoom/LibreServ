@@ -568,32 +568,84 @@ export function applyToneToPixels(data, tone) {
 }
 
 /**
+ * Bounding geometry for Lightroom-style crop and straighten context: the full
+ * rotated image (`bboxW x bboxH`) surrounds the axis-aligned inscribed frame
+ * (`fullW x fullH`) where normalized crop coordinates live.
+ *
+ * @param {number} naturalW
+ * @param {number} naturalH
+ * @param {PhotoEditState} edits
+ */
+export function cropContextBounds(naturalW, naturalH, edits) {
+  const oriented = orientedSize(naturalW, naturalH, edits.rotation);
+  const fullW = oriented.width;
+  const fullH = oriented.height;
+  if (!(fullW > 0 && fullH > 0)) {
+    return {
+      fullW: 0,
+      fullH: 0,
+      bboxW: 0,
+      bboxH: 0,
+      cover: 1,
+      frameLeft: 0,
+      frameTop: 0,
+      frameWidth: 1,
+      frameHeight: 1,
+    };
+  }
+  const cover = straightenCoverScale(fullW, fullH, edits.straighten);
+  const rad = (Math.abs(edits.straighten) * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const bboxW = cover * (fullW * cos + fullH * sin);
+  const bboxH = cover * (fullW * sin + fullH * cos);
+  return {
+    fullW,
+    fullH,
+    bboxW,
+    bboxH,
+    cover,
+    frameLeft: (bboxW - fullW) / (2 * bboxW),
+    frameTop: (bboxH - fullH) / (2 * bboxH),
+    frameWidth: fullW / bboxW,
+    frameHeight: fullH / bboxH,
+  };
+}
+
+/**
  * Draw the edited image onto `canvas`.
  *
- * When `applyCrop` is false (Crop tab preview), the full oriented frame is
- * drawn so the user can see the cropped-out margins behind the crop box.
- * When `applyCrop` is true (Adjust/Filters preview and full-res export), the
- * canvas is sized to the cropped region.
+ * - When `cropContext` is true (Crop tab preview), the canvas shows the entire
+ *   rotated and straightened image as context (including tilted corners that
+ *   extend outside the crop frame) and dims everything outside `edits.crop`.
+ * - When `applyCrop` is true (Adjust/Filters preview and full-res export), the
+ *   canvas is sized tightly to the cropped output region.
  *
  * @param {HTMLCanvasElement} canvas
  * @param {HTMLImageElement} image
  * @param {PhotoEditState} edits
- * @param {{ applyCrop?: boolean, maxDimension?: number }} [opts]
+ * @param {{ applyCrop?: boolean, cropContext?: boolean, maxDimension?: number }} [opts]
  */
 export function renderEditedCanvas(canvas, image, edits, opts = {}) {
-  const applyCrop = opts.applyCrop !== false;
+  const cropContext = opts.cropContext === true;
+  const applyCrop = !cropContext && opts.applyCrop !== false;
   const maxDimension = opts.maxDimension || 0;
   const natW = image.naturalWidth || image.width;
   const natH = image.naturalHeight || image.height;
   if (!(natW > 0 && natH > 0)) return;
 
-  const oriented = orientedSize(natW, natH, edits.rotation);
-  const fullW = oriented.width;
-  const fullH = oriented.height;
+  const bounds = cropContextBounds(natW, natH, edits);
+  const fullW = bounds.fullW;
+  const fullH = bounds.fullH;
+  const cover = bounds.cover;
   const crop = applyCrop ? edits.crop : FULL_CROP;
 
-  let outW = Math.max(1, Math.round(fullW * crop.w));
-  let outH = Math.max(1, Math.round(fullH * crop.h));
+  let outW = cropContext
+    ? Math.max(1, Math.round(bounds.bboxW))
+    : Math.max(1, Math.round(fullW * crop.w));
+  let outH = cropContext
+    ? Math.max(1, Math.round(bounds.bboxH))
+    : Math.max(1, Math.round(fullH * crop.h));
   let scale = 1;
   if (maxDimension > 0 && Math.max(outW, outH) > maxDimension) {
     scale = maxDimension / Math.max(outW, outH);
@@ -612,12 +664,10 @@ export function renderEditedCanvas(canvas, image, edits, opts = {}) {
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
 
-  // Map the center of the full oriented image into the cropped output space.
-  const centerX = (0.5 - crop.x) * fullW * scale;
-  const centerY = (0.5 - crop.y) * fullH * scale;
+  const centerX = cropContext ? outW / 2 : (0.5 - crop.x) * fullW * scale;
+  const centerY = cropContext ? outH / 2 : (0.5 - crop.y) * fullH * scale;
   ctx.translate(centerX, centerY);
 
-  const cover = straightenCoverScale(fullW, fullH, edits.straighten);
   ctx.scale(
     (edits.flipH ? -1 : 1) * cover * scale,
     (edits.flipV ? -1 : 1) * cover * scale,
@@ -627,8 +677,6 @@ export function renderEditedCanvas(canvas, image, edits, opts = {}) {
   ctx.restore();
 
   const tone = resolveToneParams(edits);
-  if (!hasToneChanges(tone)) return;
-
   const needsPixels =
     tone.brightness !== 0 ||
     tone.contrast !== 0 ||
@@ -644,12 +692,21 @@ export function renderEditedCanvas(canvas, image, edits, opts = {}) {
     ctx.putImageData(imgData, 0, 0);
   }
 
+  const cropX = cropContext
+    ? (bounds.frameLeft + bounds.frameWidth * edits.crop.x) * outW
+    : 0;
+  const cropY = cropContext
+    ? (bounds.frameTop + bounds.frameHeight * edits.crop.y) * outH
+    : 0;
+  const cropW = cropContext ? bounds.frameWidth * edits.crop.w * outW : outW;
+  const cropH = cropContext ? bounds.frameHeight * edits.crop.h * outH : outH;
+
   if (tone.vignette !== 0) {
     const strength = (Math.abs(tone.vignette) / 100) * 0.78;
-    const cx = outW / 2;
-    const cy = outH / 2;
-    const inner = Math.min(outW, outH) * 0.28;
-    const outer = Math.hypot(cx, cy);
+    const cx = cropX + cropW / 2;
+    const cy = cropY + cropH / 2;
+    const inner = Math.min(cropW, cropH) * 0.28;
+    const outer = Math.hypot(cropW / 2, cropH / 2);
     const grad = ctx.createRadialGradient(cx, cy, inner, cx, cy, outer);
     const lightEdges = tone.vignette < 0;
     // color-scan: ignore-next-line -- photographic vignette radial gradient on image canvas
@@ -657,8 +714,25 @@ export function renderEditedCanvas(canvas, image, edits, opts = {}) {
     // color-scan: ignore-next-line -- photographic vignette radial gradient on image canvas
     grad.addColorStop(1, lightEdges ? `rgba(255, 255, 255, ${strength.toFixed(3)})` : `rgba(0, 0, 0, ${strength.toFixed(3)})`);
     ctx.save();
+    if (cropContext) {
+      ctx.beginPath();
+      ctx.rect(cropX, cropY, cropW, cropH);
+      ctx.clip();
+    }
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, outW, outH);
+    ctx.fillRect(cropX, cropY, cropW, cropH);
+    ctx.restore();
+  }
+
+  if (cropContext) {
+    // Dim the cropped-out area and rotated corners as Lightroom-style context.
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, outW, outH);
+    ctx.rect(cropX, cropY, cropW, cropH);
+    // color-scan: ignore-next-line -- Lightroom-style dimmed crop context overlay on canvas
+    ctx.fillStyle = "rgba(0, 0, 0, 0.56)";
+    ctx.fill("evenodd");
     ctx.restore();
   }
 }
