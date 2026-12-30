@@ -50,7 +50,8 @@ import ToastContext from "@libreloom/ui/context/ToastContext.jsx";
 import { fileListKey, fileSourceScope, useFileSource } from "../../lib/fileSource.jsx";
 import { BUSY_DRIVE_MESSAGE, isBusyDriveError } from "../../lib/drives.js";
 import { canSeeLinks } from "../../lib/access.js";
-import { openFileSearch } from "../../lib/fileSearch.js";
+import { MIN_SEARCH_LENGTH, openFileSearch } from "../../lib/fileSearch.js";
+import { apiErrorMessage } from "../../lib/api";
 
 const UNPLUGGED_DRIVE_MESSAGE =
   "Luna can't find this drive. Make sure it's plugged in. If it is, unplug it and plug it back in.";
@@ -119,6 +120,8 @@ import FileRow from "./FileRow.jsx";
 import { perfSinceNavigation } from "../../lib/perf.js";
 import { whenIdleAndStill } from "../../lib/whenStill.js";
 import usePerfJourney from "../../hooks/usePerfJourney.js";
+import useFileSearch from "../../hooks/useFileSearch.js";
+import FileSearchStatus from "./FileSearchStatus.jsx";
 import { warmFormBuilder, warmTextEditor } from "./editorWarm.js";
 import { canOpenRow, displayNameOf, forwardRowClick, useIsSmUp } from "./fileRowUtils.js";
 import PrivateBadge from "../private/PrivateBadge.jsx";
@@ -1021,6 +1024,12 @@ export default function FileBrowser({
   const [sortKey, setSortKey] = useState(readStoredSort);
   const [kindFilter, setKindFilter] = useState("all");
   const [filterText, setFilterText] = useState("");
+  // The same search as universal search, scoped to this folder's rows: the
+  // quick pass finds names and text, the full pass adds meaning and photos.
+  const folderSearch = useFileSearch(filterText, {
+    enabled: Boolean(driveId) && !trashView,
+    scope: { kind: "folder", driveId, path },
+  });
 
   function changeSort(next) {
     // The sort is drawn from `deferredSort`, so an urgent `setSortKey` would
@@ -1046,6 +1055,14 @@ export default function FileBrowser({
     [entries, deferredSort],
   );
   const nameKeys = useMemo(() => new WeakMap(), []);
+  const serverMatchedPaths = useMemo(() => {
+    const set = new Set();
+    for (const hit of folderSearch.hits) {
+      if (hit.path) set.add(hit.path);
+      else if (hit.name) set.add(joinPath(hit.parent || "", hit.name));
+    }
+    return set;
+  }, [folderSearch.hits]);
   const visibleEntries = useMemo(() => {
     const query = deferredFilterText.trim().toLowerCase();
     if (!query && deferredKind === "all") return sortedEntries;
@@ -1057,9 +1074,23 @@ export default function FileBrowser({
         name = displayNameOf(entry).toLowerCase();
         nameKeys.set(entry, name);
       }
-      return name.includes(query);
+      // Local name matches stay instant. Content, meaning and photo matches
+      // (and a child folder holding one) come from the server's answer.
+      if (name.includes(query)) return true;
+      if (!folderSearch.active) return false;
+      const rowPath = fileRoot ? path : joinPath(path, entry.name);
+      return serverMatchedPaths.has(rowPath);
     });
-  }, [sortedEntries, nameKeys, deferredKind, deferredFilterText]);
+  }, [
+    sortedEntries,
+    nameKeys,
+    deferredKind,
+    deferredFilterText,
+    folderSearch.active,
+    serverMatchedPaths,
+    path,
+    fileRoot,
+  ]);
 
   // Same lazy build for path -> row index (keyboard, drag, deep links).
   const visibleIndex = useMemo(() => {
@@ -2606,6 +2637,9 @@ export default function FileBrowser({
                       autoCapitalize="off"
                       spellCheck={false}
                     />
+                    {folderSearch.active && (folderSearch.isLoading || folderSearch.isUpdating) ? (
+                      <Spinner size="sm" label="Searching this folder" className={wellFg} />
+                    ) : null}
                     {narrowed ? (
                       <span className="shrink-0 font-mono text-xs">
                         {visibleEntries.length} of {entries.length}
@@ -2632,6 +2666,12 @@ export default function FileBrowser({
                     </Button>
                   </div>
                 </div>
+                {!trashView && filterText.trim().length >= MIN_SEARCH_LENGTH ? (
+                  <FileSearchStatus
+                    scan={folderSearch.scan}
+                    surface={surface === "primary" ? "secondary" : "primary"}
+                  />
+                ) : null}
                 <div className={isPicker ? "flex w-full flex-wrap items-center justify-between gap-3" : "contents"}>
                 {!isPicker || pickerMode === "any" ? (
                 <SegmentedControl
@@ -2930,27 +2970,69 @@ export default function FileBrowser({
               className={`flex flex-col items-center justify-center py-16 px-3 text-center select-none ${fg}`}
             >
               <div className="mb-3">
-                <SearchX size={32} aria-hidden="true" />
+                {filterText.trim() && folderSearch.active && folderSearch.searching
+                  ? <Spinner size="lg" decorative className={fg} />
+                  : <SearchX size={32} aria-hidden="true" />}
               </div>
-              <p className="font-mono text-base mb-4">
-                {filterText.trim()
-                  ? `Nothing matches "${filterText.trim()}" in this folder`
-                  : kindFilter === "dir"
-                    ? "No folders in this folder"
-                    : "No files in this folder"}
-              </p>
-              <Button
-                variant="outline"
-                surface={surface}
-                size="sm"
-                onClick={() => {
-                  setFilterText("");
-                  setKindFilter("all");
-                }}
-              >
-                <X size={ICON_SIZE.sm} aria-hidden="true" />
-                Show everything
-              </Button>
+              {filterText.trim() && folderSearch.active && folderSearch.isError ? (
+                <>
+                  <p className="font-mono text-base mb-1" role="alert">Luna couldn&apos;t search this folder.</p>
+                  <p className="text-sm mb-4 max-w-prose">
+                    {apiErrorMessage(folderSearch.error, "Try again in a moment.")}
+                  </p>
+                </>
+              ) : filterText.trim() && folderSearch.active && folderSearch.searching ? (
+                <>
+                  <p className="font-mono text-base mb-1">Searching this folder…</p>
+                  <p className="text-sm mb-4 max-w-prose">Looking for matches in the files here.</p>
+                </>
+              ) : filterText.trim() && folderSearch.active && folderSearch.incomplete ? (
+                <>
+                  <p className="font-mono text-base mb-1">Luna couldn&apos;t check every match.</p>
+                  <p className="text-sm mb-4 max-w-prose">Try again, or type more words.</p>
+                </>
+              ) : filterText.trim() && folderSearch.active && (folderSearch.scan?.scanning || folderSearch.scan?.contents_reading) ? (
+                <>
+                  <p className="font-mono text-base mb-1">Nothing yet</p>
+                  <p className="text-sm mb-4 max-w-prose">
+                    Luna is still reading your drives and files. Matches in this folder appear as they&apos;re found.
+                  </p>
+                </>
+              ) : (
+                <p className="font-mono text-base mb-4">
+                  {filterText.trim()
+                    ? `Nothing matches "${filterText.trim()}" in this folder`
+                    : kindFilter === "dir"
+                      ? "No folders in this folder"
+                      : "No files in this folder"}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {filterText.trim() && folderSearch.active && (folderSearch.isError || folderSearch.incomplete) ? (
+                  <Button
+                    variant="outline"
+                    surface={surface}
+                    size="sm"
+                    disabled={folderSearch.isLoading}
+                    onClick={() => folderSearch.retry()}
+                  >
+                    <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
+                    Try again
+                  </Button>
+                ) : null}
+                <Button
+                  variant="outline"
+                  surface={surface}
+                  size="sm"
+                  onClick={() => {
+                    setFilterText("");
+                    setKindFilter("all");
+                  }}
+                >
+                  <X size={ICON_SIZE.sm} aria-hidden="true" />
+                  Show everything
+                </Button>
+              </div>
             </li>
           ) : (
             <li

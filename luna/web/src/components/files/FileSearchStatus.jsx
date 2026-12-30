@@ -58,10 +58,18 @@ function statusParts(scan, etaText, etaShort) {
  *   failedDrives?: Array<{ id: string, label: string }>,
  *   onRescan?: (ids: string[]) => void,
  *   rescanning?: boolean,
+ *   surface?: "primary" | "secondary",
  *   className?: string,
  * }} props
  */
-function FileSearchStatus({ scan, failedDrives = [], onRescan, rescanning = false, className }) {
+function FileSearchStatus({
+  scan,
+  failedDrives = [],
+  onRescan,
+  rescanning = false,
+  surface = "primary",
+  className,
+}) {
   // Indexing names first, then the words inside files: both mean a file
   // might not turn up yet.
   const scanning = Boolean(scan?.scanning || scan?.contents_reading);
@@ -92,6 +100,7 @@ function FileSearchStatus({ scan, failedDrives = [], onRescan, rescanning = fals
         failedDrives={failedDrives}
         onRescan={onRescan}
         rescanning={rescanning}
+        surface={surface}
         className={className}
         dataSlot="file-search-status"
       />
@@ -104,12 +113,16 @@ function FileSearchStatus({ scan, failedDrives = [], onRescan, rescanning = fals
         role="status"
         data-slot="file-search-status"
         className={cn(
-          "inline-flex items-center gap-2 rounded-chip surface-primary px-3 py-1 text-xs font-mono",
+          "inline-flex items-center gap-2 rounded-chip px-3 py-1 text-xs font-mono",
+          surface === "primary" ? "surface-primary" : "surface-secondary",
           "m-late",
           className,
         )}
       >
-        <span aria-hidden="true" className="size-2 shrink-0 rounded-pill border-2 border-accent surface-secondary" />
+        <span
+          aria-hidden="true"
+          className={`size-2 shrink-0 rounded-pill border-2 border-accent ${surface === "primary" ? "surface-secondary" : "surface-primary"}`}
+        />
         <span>Finished indexing your drives</span>
       </p>
     );
@@ -121,7 +134,7 @@ function FileSearchStatus({ scan, failedDrives = [], onRescan, rescanning = fals
       label={parts.label}
       detail={parts.detail}
       ariaLabel={parts.summary}
-      surface="primary"
+      surface={surface}
       className={cn("m-late", className)}
       dataSlot="file-search-status"
     />

@@ -822,6 +822,172 @@ pub(super) async fn me_access(
     Ok(Json(out))
 }
 
+/// Key for one shareable subject: kind, drive, path, album.
+pub(crate) type SubjectKey = (String, String, String, String);
+
+/// One share row search should look through, keyed the same way as the rows
+/// `/api/v1/access/mine` returns for the active tab.
+pub(crate) struct ShareSearchTarget {
+    pub(crate) kind: String,
+    pub(crate) drive_id: String,
+    pub(crate) path: String,
+    pub(crate) album_id: String,
+    pub(crate) is_file: bool,
+}
+
+struct AccessGroups {
+    order: Vec<SubjectKey>,
+    members: std::collections::HashMap<SubjectKey, Vec<AccessMemberRow>>,
+    links: std::collections::HashMap<SubjectKey, Vec<AccessLinkRow>>,
+}
+
+fn subject_key(kind: &str, drive_id: &str, path: &str, album_id: &str) -> SubjectKey {
+    (
+        kind.to_string(),
+        drive_id.to_string(),
+        path.to_string(),
+        album_id.to_string(),
+    )
+}
+
+fn access_groups(conn: &rusqlite::Connection) -> Result<AccessGroups, ApiError> {
+    let members = db::list_all_access_members(conn).map_err(|_| busy())?;
+    let links = db::list_access_links(conn).map_err(|_| busy())?;
+    let mut order: Vec<SubjectKey> = Vec::new();
+    let mut group_members: std::collections::HashMap<SubjectKey, Vec<AccessMemberRow>> =
+        std::collections::HashMap::new();
+    let mut group_links: std::collections::HashMap<SubjectKey, Vec<AccessLinkRow>> =
+        std::collections::HashMap::new();
+    for m in members {
+        let k = subject_key(&m.subject_kind, &m.drive_id, &m.path, &m.album_id);
+        if !group_members.contains_key(&k) && !group_links.contains_key(&k) {
+            order.push(k.clone());
+        }
+        group_members.entry(k).or_default().push(m);
+    }
+    for l in links {
+        let k = subject_key(&l.subject_kind, &l.drive_id, &l.path, &l.album_id);
+        if !group_links.contains_key(&k) && !group_members.contains_key(&k) {
+            order.push(k.clone());
+        }
+        group_links.entry(k).or_default().push(l);
+    }
+    Ok(AccessGroups {
+        order,
+        members: group_members,
+        links: group_links,
+    })
+}
+
+struct ManagedGroup {
+    subject: Option<Subject>,
+    mine: Caps,
+    sees_roster: bool,
+    manages_members: bool,
+    manages_links: bool,
+}
+
+fn managed_group(
+    conn: &rusqlite::Connection,
+    user: &CurrentUser,
+    is_admin: bool,
+    k: &SubjectKey,
+    ms: &[AccessMemberRow],
+    ls: &[AccessLinkRow],
+) -> ManagedGroup {
+    let admin_here = is_admin && !(k.0 == KIND_PATH && path_is_private(conn, &k.1, &k.2));
+    let subject = resolve_subject(conn, &k.0, &k.1, &k.2, &k.3).ok();
+    let mine = subject
+        .as_ref()
+        .map(|s| my_caps(conn, user, s))
+        .unwrap_or(0);
+    // The roster only surfaces to share-managers — content access alone
+    // never reveals who else is here, even when the caller may manage
+    // the subject's links.
+    let sees_roster = admin_here || mine & CAP_SHARE != 0;
+    let manages_members = sees_roster
+        && (admin_here
+            || ms.iter().any(|m| caps_cover(mine, m.caps))
+            || ls.iter().any(|l| caps_cover(mine, l.caps)));
+    let manages_links = ls.iter().any(|l| may_manage_link(conn, user, l));
+    ManagedGroup {
+        subject,
+        mine,
+        sees_roster,
+        manages_members,
+        manages_links,
+    }
+}
+
+/// The share rows the caller sees on the Shared page for `tab`, reduced to
+/// what search needs to key a match back to those rows.
+pub(crate) fn share_search_targets(
+    conn: &rusqlite::Connection,
+    user: &CurrentUser,
+    tab: &str,
+) -> Result<Vec<ShareSearchTarget>, ApiError> {
+    let mut targets: Vec<ShareSearchTarget> = Vec::new();
+    let mut seen: std::collections::HashSet<SubjectKey> = std::collections::HashSet::new();
+    let mut push = |target: ShareSearchTarget| {
+        let key = subject_key(
+            &target.kind,
+            &target.drive_id,
+            &target.path,
+            &target.album_id,
+        );
+        if seen.insert(key) {
+            targets.push(target);
+        }
+    };
+    if tab == "manage" {
+        let is_admin = user.role == "admin";
+        let groups = access_groups(conn)?;
+        for k in &groups.order {
+            let ms = groups.members.get(k).map(Vec::as_slice).unwrap_or(&[]);
+            let ls = groups.links.get(k).map(Vec::as_slice).unwrap_or(&[]);
+            let g = managed_group(conn, user, is_admin, k, ms, ls);
+            if !(g.manages_members || g.manages_links) {
+                continue;
+            }
+            let is_file = g.subject.as_ref().is_some_and(|s| s.is_file);
+            push(ShareSearchTarget {
+                kind: k.0.clone(),
+                drive_id: k.1.clone(),
+                path: k.2.clone(),
+                album_id: k.3.clone(),
+                is_file,
+            });
+        }
+    } else {
+        // Every explicit row the caller holds, exactly as `mine` lists it.
+        let rows = db::list_access_members_for_user(conn, &user.id).map_err(|_| busy())?;
+        for row in rows {
+            if row.subject_kind == KIND_PATH
+                && crate::auth::caps_on_path(user, conn, &row.drive_id, &row.path) == 0
+            {
+                continue;
+            }
+            let subject = resolve_subject(
+                conn,
+                &row.subject_kind,
+                &row.drive_id,
+                &row.path,
+                &row.album_id,
+            )
+            .ok();
+            let is_file = subject.as_ref().is_some_and(|s| s.is_file);
+            push(ShareSearchTarget {
+                kind: row.subject_kind,
+                drive_id: row.drive_id,
+                path: row.path,
+                album_id: row.album_id,
+                is_file,
+            });
+        }
+    }
+    Ok(targets)
+}
+
 /// Sharing inventory: subjects the caller created access rows on (admins see
 /// everything), plus everything shared *with* the caller.
 pub(super) async fn mine(
@@ -830,8 +996,7 @@ pub(super) async fn mine(
 ) -> Result<Json<Value>, ApiError> {
     let conn = state.db.lock().map_err(|_| busy())?;
     let is_admin = user.role == "admin";
-    let members = db::list_all_access_members(&conn).map_err(|_| busy())?;
-    let links = db::list_access_links(&conn).map_err(|_| busy())?;
+    let groups = access_groups(&conn)?;
     let labels = drive_labels(&conn);
     let names = user_names(&conn);
 
@@ -839,60 +1004,15 @@ pub(super) async fn mine(
     // admin sees all; a share-manager sees subjects where they cover at
     // least one row; anyone sees subjects with a link they may manage.
     // Who made a row never counts — only what the caller holds now.
-    let mut order: Vec<(String, String, String, String)> = Vec::new();
-    let mut group_members: std::collections::HashMap<
-        (String, String, String, String),
-        Vec<&AccessMemberRow>,
-    > = std::collections::HashMap::new();
-    let mut group_links: std::collections::HashMap<
-        (String, String, String, String),
-        Vec<&AccessLinkRow>,
-    > = std::collections::HashMap::new();
-    let key = |kind: &str, d: &str, p: &str, a: &str| {
-        (
-            kind.to_string(),
-            d.to_string(),
-            p.to_string(),
-            a.to_string(),
-        )
-    };
-    for m in &members {
-        let k = key(&m.subject_kind, &m.drive_id, &m.path, &m.album_id);
-        if !group_members.contains_key(&k) {
-            order.push(k.clone());
-        }
-        group_members.entry(k).or_default().push(m);
-    }
-    for l in &links {
-        let k = key(&l.subject_kind, &l.drive_id, &l.path, &l.album_id);
-        if !group_links.contains_key(&k) && !group_members.contains_key(&k) {
-            order.push(k.clone());
-        }
-        group_links.entry(k).or_default().push(l);
-    }
-
     let mut sharing: Vec<Value> = Vec::new();
-    for k in order {
-        let ms = group_members.get(&k).cloned().unwrap_or_default();
-        let ls = group_links.get(&k).cloned().unwrap_or_default();
-        let admin_here = is_admin && !(k.0 == KIND_PATH && path_is_private(&conn, &k.1, &k.2));
-        let mine = match resolve_subject(&conn, &k.0, &k.1, &k.2, &k.3) {
-            Ok(subj) => my_caps(&conn, &user, &subj),
-            Err(_) => 0,
-        };
-        // The roster only surfaces to share-managers — content access alone
-        // never reveals who else is here, even when the caller may manage
-        // the subject's links.
-        let sees_roster = admin_here || mine & CAP_SHARE != 0;
-        let manages_members = sees_roster
-            && (admin_here
-                || ms.iter().any(|m| caps_cover(mine, m.caps))
-                || ls.iter().any(|l| caps_cover(mine, l.caps)));
-        let manages_links = ls.iter().any(|l| may_manage_link(&conn, &user, l));
-        if !(manages_members || manages_links) {
+    for k in &groups.order {
+        let ms = groups.members.get(k).map(Vec::as_slice).unwrap_or(&[]);
+        let ls = groups.links.get(k).map(Vec::as_slice).unwrap_or(&[]);
+        let g = managed_group(&conn, &user, is_admin, k, ms, ls);
+        if !(g.manages_members || g.manages_links) {
             continue;
         }
-        let subj = resolve_subject(&conn, &k.0, &k.1, &k.2, &k.3).ok();
+        let subj = g.subject;
         let (name, exists, is_file, item_count) = match &subj {
             Some(s) => (s.name.clone(), s.exists, s.is_file, s.item_count),
             None => (
@@ -908,10 +1028,13 @@ pub(super) async fn mine(
                 0,
             ),
         };
-        let mine_caps = subj
-            .as_ref()
-            .map(|s| my_caps(&conn, &user, s))
-            .unwrap_or(if is_admin { access::CAP_MANAGE } else { 0 });
+        let mine_caps = if subj.is_some() {
+            g.mine
+        } else if is_admin {
+            access::CAP_MANAGE
+        } else {
+            0
+        };
         sharing.push(json!({
             "kind": k.0,
             "drive_id": k.1,
@@ -923,7 +1046,7 @@ pub(super) async fn mine(
             "is_file": is_file,
             "item_count": item_count,
             "my_caps": caps_to_str(mine_caps),
-            "members": if sees_roster {
+            "members": if g.sees_roster {
                 ms.iter().map(|m| member_json(m, &names)).collect::<Vec<_>>()
             } else {
                 Vec::new()

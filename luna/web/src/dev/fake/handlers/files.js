@@ -729,6 +729,133 @@ function fakeSnippet(text, words) {
   return parts;
 }
 
+/** Candidates used by the scoped search routes. Every node the caller can open
+ * whose name or text holds all the query words, best kinds first. */
+export function fakeSearchCandidates(world, user, raw) {
+  const q = String(raw || "").toLowerCase().trim();
+  const words = q.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2);
+  if (!words.length) return [];
+  const out = [];
+  for (const driveId of Object.keys(world.fs || {})) {
+    if (!driveReady(world, driveId)) continue;
+    for (const [p, n] of Object.entries(world.fs[driveId].nodes)) {
+      if (!hasCap(world, user, driveId, p, CAP_VIEW)) continue;
+      const name = base(p).toLowerCase();
+      const priv = privateBoundary(world, driveId, p);
+      const row = {
+        driveId,
+        path: p,
+        node: n,
+        private: Boolean(priv),
+        in_private: Boolean(priv && priv.path !== p),
+      };
+      if (words.every((w) => name.includes(w))) {
+        out.push({ ...row, match: "name", snippet: null });
+        continue;
+      }
+      const text = n.kind === "dir" ? "" : String(n.text || "");
+      if (text && words.every((w) => text.toLowerCase().includes(w))) {
+        out.push({ ...row, match: "content", snippet: fakeSnippet(text, words) });
+      }
+    }
+  }
+  return out;
+}
+
+function searchScan(world, o) {
+  const contents = o.contentsLeft
+    ? { contents_reading: true, contents_left: o.contentsLeft }
+    : { contents_reading: false, contents_left: 0 };
+  const failedDrives = Array.isArray(o.failedDrives) ? o.failedDrives : [];
+  const scan = o.scanning
+    ? { scanning: true, drives_total: 2, drives_done: 1, dirs_indexed: 1200, ...contents }
+    : { scanning: false, drives_total: 1, drives_done: 1, dirs_indexed: 100, ...contents };
+  return { ...scan, drives_failed: failedDrives.length, failed_drives: failedDrives };
+}
+
+// Scoped folder search: the current folder's immediate rows. A child folder
+// matches when any file anywhere inside it matches; nested hits never become
+// rows of their own.
+get("/api/v1/search/folder", async ({ world, user, query }) => {
+  const o = fsOpts(world).search;
+  if (o.delayMs) await new Promise((r) => setTimeout(r, o.delayMs));
+  if (o.error) throw fail(500, o.error);
+  const q = String(query.q || "").toLowerCase().trim();
+  if (q.length < 2) throw fail(400, "Type at least 2 letters to search.");
+  const driveId = String(query.drive_id || "").trim();
+  if (!driveId) throw fail(400, "Pick which drive this is on.");
+  if (!driveRow(world, driveId)) throw fail(404, "Luna doesn't know this drive.");
+  const scope = clean(query.path);
+  if (!canInspectPath(world, user, driveId, scope)) {
+    throw fail(403, "You don't have permission to open this.");
+  }
+  const prefix = scope ? `${scope}/` : "";
+  const seen = new Set();
+  const hits = [];
+  for (const c of fakeSearchCandidates(world, user, q)) {
+    if (c.driveId !== driveId) continue;
+    let childName;
+    let childPath;
+    let descendant;
+    if (!scope) {
+      const cut = c.path.indexOf("/");
+      if (cut >= 0) {
+        childName = c.path.slice(0, cut);
+        childPath = childName;
+        descendant = true;
+      } else {
+        childName = base(c.path);
+        childPath = c.path;
+        descendant = false;
+      }
+    } else if (c.path === scope) {
+      childName = base(scope);
+      childPath = scope;
+      descendant = false;
+    } else if (c.path.startsWith(prefix)) {
+      const rest = c.path.slice(prefix.length);
+      const cut = rest.indexOf("/");
+      if (cut >= 0) {
+        childName = rest.slice(0, cut);
+        childPath = `${scope}/${childName}`;
+        descendant = true;
+      } else {
+        childName = base(c.path);
+        childPath = c.path;
+        descendant = false;
+      }
+    } else {
+      continue;
+    }
+    if (descendant && c.node.kind === "dir") continue;
+    if (seen.has(childPath)) continue;
+    if (descendant && !hasCap(world, user, driveId, childPath, CAP_VIEW)) continue;
+    seen.add(childPath);
+    const priv = privateBoundary(world, driveId, childPath);
+    hits.push({
+      drive_id: driveId,
+      path: childPath,
+      parent: parentOf(childPath),
+      name: childName,
+      kind: descendant ? "dir" : c.node.kind,
+      size: descendant ? 0 : c.node.size || 0,
+      modified: descendant ? 0 : c.node.modified,
+      match: c.match,
+      private: Boolean(priv),
+      in_private: Boolean(priv && priv.path !== childPath),
+      snippet: descendant ? null : c.snippet,
+    });
+  }
+  const closeOnly = hits.length > 0 && hits.every((h) => h.match === "close");
+  return {
+    hits,
+    close_only: closeOnly,
+    truncated: false,
+    incomplete: false,
+    scan: searchScan(world, o),
+  };
+});
+
 get("/api/v1/search", async ({ world, user, query }) => {
   const o = fsOpts(world).search;
   if (o.delayMs) await new Promise((r) => setTimeout(r, o.delayMs));

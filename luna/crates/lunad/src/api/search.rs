@@ -2,7 +2,7 @@ use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde::Deserialize;
@@ -38,6 +38,8 @@ struct FactoryResetBody {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/search", get(search))
+        .route("/api/v1/search/folder", get(search_folder))
+        .route("/api/v1/access/search", get(search_shared))
         .route("/api/v1/system/factory-reset", post(factory_reset))
 }
 
@@ -116,10 +118,23 @@ async fn search(
     .map_err(|_| busy())?;
 
     let close_only = !hits.is_empty() && hits.iter().all(|h| h["match"] == "close");
+    let scan = scan_status_json(&state, &user);
+    Ok(Json(json!({
+        "hits": hits,
+        "close_only": close_only,
+        // More visible matches exist than `limit` returned.
+        "truncated": truncated,
+        "incomplete": incomplete,
+        "scan": scan,
+    })))
+}
+
+/// Drive-indexing progress in the shape every search answer carries. Failed
+/// drives are only named when the caller can open them.
+fn scan_status_json(state: &AppState, user: &crate::auth::CurrentUser) -> Value {
     let status = state.search_index.status();
     let content = state.search_index.content_status();
     let admin = user.role == "admin";
-    // Failed drives are only named when the caller can open them.
     let failed_drives: Vec<Value> = state
         .db
         .lock()
@@ -131,32 +146,25 @@ async fn search(
                     crate::db::get_drive(&conn, id)
                         .ok()
                         .flatten()
-                        .filter(|row| crate::auth::has_drive_access(&user, &conn, id))
+                        .filter(|_| crate::auth::has_drive_access(user, &conn, id))
                         .map(|row| json!({ "drive_id": id, "drive_label": row.label }))
                 })
                 .collect()
         })
         .unwrap_or_default();
-    Ok(Json(json!({
-        "hits": hits,
-        "close_only": close_only,
-        // More visible matches exist than `limit` returned.
-        "truncated": truncated,
-        "incomplete": incomplete,
-        "scan": {
-            "scanning": status.scanning,
-            "drives_total": status.drives_total,
-            "drives_done": status.drives_done,
-            "drives_failed": failed_drives.len(),
-            "failed_drives": failed_drives,
-            // Folder counts across every drive are for Admins.
-            "dirs_indexed": if admin { Some(status.dirs_indexed) } else { None },
-            // Files whose words aren't searchable yet. A count, like the
-            // folder count, says how big the drives are: Admins only.
-            "contents_reading": content.reading,
-            "contents_left": if admin { Some(content.files_left) } else { None },
-        },
-    })))
+    json!({
+        "scanning": status.scanning,
+        "drives_total": status.drives_total,
+        "drives_done": status.drives_done,
+        "drives_failed": failed_drives.len(),
+        "failed_drives": failed_drives,
+        // Folder counts across every drive are for Admins.
+        "dirs_indexed": if admin { Some(status.dirs_indexed) } else { None },
+        // Files whose words aren't searchable yet. A count, like the
+        // folder count, says how big the drives are: Admins only.
+        "contents_reading": content.reading,
+        "contents_left": if admin { Some(content.files_left) } else { None },
+    })
 }
 
 /// Whether `full` is itself a private item, and whether it is an ordinary
@@ -201,34 +209,28 @@ impl<'a> Visibility<'a> {
         }
     }
 
-    /// The hit's path on its drive when the caller may open it.
-    fn path(&mut self, hit: &crate::files::search::SearchHit) -> Option<String> {
-        let full = if hit.parent.is_empty() {
-            hit.name.clone()
-        } else {
-            format!("{}/{}", hit.parent, hit.name)
-        };
+    /// Whether the caller may open the path on this drive.
+    fn visible(&mut self, drive_id: &str, full: &str) -> bool {
         // Anything inside a hidden folder is hidden too.
-        if full.split('/').any(|part| part.starts_with('.'))
-            || crate::files::is_internal_temp(&full)
+        if full.split('/').any(|part| part.starts_with('.')) || crate::files::is_internal_temp(full)
         {
-            return None;
+            return false;
         }
         let conn = self.conn;
         let mount = self
             .mounts
-            .entry(hit.drive_id.clone())
-            .or_insert_with(|| mount_of(conn, &hit.drive_id))
+            .entry(drive_id.to_string())
+            .or_insert_with(|| mount_of(conn, drive_id))
             .as_deref();
-        let caps = crate::auth::caps_on_path_rows_at(
-            self.user,
-            conn,
-            &hit.drive_id,
-            &full,
-            &self.grants,
-            mount,
-        );
-        (caps & crate::access::CAP_VIEW == crate::access::CAP_VIEW).then_some(full)
+        let caps =
+            crate::auth::caps_on_path_rows_at(self.user, conn, drive_id, full, &self.grants, mount);
+        caps & crate::access::CAP_VIEW == crate::access::CAP_VIEW
+    }
+
+    /// The hit's path on its drive when the caller may open it.
+    fn path(&mut self, hit: &crate::files::search::SearchHit) -> Option<String> {
+        let full = full_path(hit);
+        self.visible(&hit.drive_id, &full).then_some(full)
     }
 }
 
@@ -287,28 +289,14 @@ fn visible_hits(
             .as_deref();
         let (private, in_private) = private_flags(root, &full);
         // Snippets are read here, after the access check, never before.
-        let snippet = match (candidate.doc, root) {
-            (Some(doc), Some(root)) => drive_dbs
-                .entry(hit.drive_id.clone())
-                .or_insert_with(|| crate::drives::drive_db::open(root).ok())
-                .as_ref()
-                .and_then(|db| match candidate.passage {
-                    Some(passage) => {
-                        crate::files::content::meaning::passage_snippet(db, doc, passage)
-                            .map(|text| vec![(text, false)])
-                    }
-                    None => {
-                        expr.and_then(|expr| crate::files::content::query::snippet(db, doc, expr))
-                    }
-                })
-                .map(|parts| {
-                    parts
-                        .into_iter()
-                        .map(|(text, hit)| json!({ "text": text, "hit": hit }))
-                        .collect::<Vec<_>>()
-                }),
-            _ => None,
-        };
+        let snippet = snippet_value(
+            conn,
+            &mut drive_dbs,
+            &hit.drive_id,
+            candidate.doc,
+            candidate.passage,
+            expr,
+        );
         out.push(json!({
             "drive_id": hit.drive_id,
             "path": full,
@@ -340,6 +328,434 @@ fn match_label(tier: Tier) -> &'static str {
         Tier::Photo => "photo",
         _ => "name",
     }
+}
+
+fn search_busy_error() -> (StatusCode, Json<Value>) {
+    json_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Luna couldn't finish this search. Try again.",
+    )
+}
+
+fn full_path(hit: &crate::files::search::SearchHit) -> String {
+    if hit.parent.is_empty() {
+        hit.name.clone()
+    } else {
+        format!("{}/{}", hit.parent, hit.name)
+    }
+}
+
+/// Read the snippet for a content or meaning match. Call only after the
+/// access check: the text comes straight from the file.
+fn snippet_value(
+    conn: &rusqlite::Connection,
+    drive_dbs: &mut HashMap<String, Option<rusqlite::Connection>>,
+    drive_id: &str,
+    doc: Option<i64>,
+    passage: Option<(i64, i64)>,
+    expr: Option<&str>,
+) -> Option<Vec<Value>> {
+    let doc = doc?;
+    let root = crate::files::drive_root(conn, drive_id)
+        .ok()
+        .map(|d| PathBuf::from(d.mount_point))?;
+    let db = drive_dbs
+        .entry(drive_id.to_string())
+        .or_insert_with(|| crate::drives::drive_db::open(&root).ok())
+        .as_ref()?;
+    let parts = match passage {
+        Some(passage) => crate::files::content::meaning::passage_snippet(db, doc, passage)
+            .map(|text| vec![(text, false)]),
+        None => expr.and_then(|expr| crate::files::content::query::snippet(db, doc, expr)),
+    }?;
+    Some(
+        parts
+            .into_iter()
+            .map(|(text, hit)| json!({ "text": text, "hit": hit }))
+            .collect(),
+    )
+}
+
+#[derive(Deserialize)]
+struct FolderSearchQuery {
+    q: String,
+    drive_id: String,
+    #[serde(default)]
+    path: String,
+    /// `1`: names and text only, without the neural passes.
+    quick: Option<u8>,
+}
+
+/// Search inside one folder for its immediate rows.
+///
+/// A file row matches by its own name or its own text, OCR, meaning, or
+/// photo. A folder row matches by its own name or when any file anywhere
+/// inside it matches; deeper hits are promoted to that child folder and
+/// never returned as rows of their own. Access is checked with the same
+/// rules as `/api/v1/search` before a match or snippet is returned.
+async fn search_folder(
+    State(state): State<AppState>,
+    Extension(user): Extension<crate::auth::CurrentUser>,
+    Query(query): Query<FolderSearchQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let raw = query.q.trim().to_string();
+    if raw.chars().nth(1).is_none() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Type at least 2 letters to search.",
+        ));
+    }
+    let quick = query.quick;
+    let drive_id = query.drive_id.trim().to_string();
+    if drive_id.is_empty() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Pick which drive this is on.",
+        ));
+    }
+    let scope = crate::access::normalize_subject_path(&query.path);
+
+    let work_state = state.clone();
+    let work_user = user.clone();
+    let work_scope = scope.clone();
+    let work_drive = drive_id.clone();
+    let (hits, incomplete) = tokio::task::spawn_blocking(
+        move || -> Result<(Vec<Value>, bool), (StatusCode, Json<Value>)> {
+            let conn = work_state.db.lock().map_err(|_| search_busy_error())?;
+            if crate::db::get_drive(&conn, &work_drive)
+                .map_err(|_| search_busy_error())?
+                .is_none()
+            {
+                return Err(json_error(
+                    StatusCode::NOT_FOUND,
+                    "Luna doesn't know this drive.",
+                ));
+            }
+            if !crate::auth::can_inspect_path(&work_user, &conn, &work_drive, &work_scope) {
+                return Err(json_error(
+                    StatusCode::FORBIDDEN,
+                    "You don't have permission to open this.",
+                ));
+            }
+            let drives: Vec<_> = indexable_drives(&conn, false)
+                .into_iter()
+                .filter(|drive| drive.id == work_drive)
+                .collect();
+            drop(conn);
+            let parsed = NameQuery::new(&raw);
+            if parsed.is_empty() {
+                return Ok((Vec::new(), false));
+            }
+            let expr = crate::files::content::query::fts_expr(&parsed);
+            let neural = quick != Some(1);
+            let (candidates, incomplete) =
+                search_all_with(&drives, &parsed, KindFilter::All, neural, |_| false).map_err(
+                    |e| {
+                        tracing::warn!(error = %e, "folder search failed");
+                        search_busy_error()
+                    },
+                )?;
+            let conn = work_state.db.lock().map_err(|_| search_busy_error())?;
+            let hits = folder_hits(
+                &conn,
+                &work_user,
+                &work_drive,
+                &work_scope,
+                candidates,
+                expr.as_deref(),
+            );
+            Ok((hits, incomplete))
+        },
+    )
+    .await
+    .map_err(|_| search_busy_error())??;
+
+    let close_only = !hits.is_empty() && hits.iter().all(|h| h["match"] == "close");
+    let scan = scan_status_json(&state, &user);
+    Ok(Json(json!({
+        "hits": hits,
+        "close_only": close_only,
+        "truncated": false,
+        "incomplete": incomplete,
+        "scan": scan,
+    })))
+}
+
+/// Map ranked drive candidates to the current folder's immediate children.
+fn folder_hits(
+    conn: &rusqlite::Connection,
+    user: &crate::auth::CurrentUser,
+    drive_id: &str,
+    scope: &str,
+    candidates: Vec<Candidate>,
+    expr: Option<&str>,
+) -> Vec<Value> {
+    let mut visibility = Visibility::new(conn, user);
+    let mut roots: HashMap<String, Option<PathBuf>> = HashMap::new();
+    let mut drive_dbs: HashMap<String, Option<rusqlite::Connection>> = HashMap::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    let scope_prefix = if scope.is_empty() {
+        String::new()
+    } else {
+        format!("{scope}/")
+    };
+    for candidate in candidates {
+        let Candidate {
+            hit,
+            rank,
+            doc,
+            passage,
+        } = candidate;
+        if hit.drive_id != drive_id {
+            continue;
+        }
+        let full = full_path(&hit);
+        let (child_name, child_path, is_descendant) = if scope.is_empty() {
+            match full.split_once('/') {
+                Some((first, _)) => (first.to_string(), first.to_string(), true),
+                None => (hit.name.clone(), full.clone(), false),
+            }
+        } else if full == scope {
+            // A file grant opened as its own root row.
+            let name = scope.rsplit('/').next().unwrap_or(scope).to_string();
+            (name, full.clone(), false)
+        } else if let Some(rest) = full.strip_prefix(&scope_prefix) {
+            match rest.split_once('/') {
+                Some((first, _)) => (first.to_string(), format!("{scope}/{first}"), true),
+                None => (hit.name.clone(), full.clone(), false),
+            }
+        } else {
+            continue;
+        };
+        // Only files inside a child folder promote to the folder row; a
+        // nested folder's own name is not a file match.
+        if is_descendant && hit.kind == "dir" {
+            continue;
+        }
+        if seen.contains(&child_path) {
+            continue;
+        }
+        if is_descendant {
+            if !visibility.visible(drive_id, &child_path) || !visibility.visible(drive_id, &full) {
+                continue;
+            }
+        } else if !visibility.visible(drive_id, &full) {
+            continue;
+        }
+        let root = roots
+            .entry(drive_id.to_string())
+            .or_insert_with(|| {
+                crate::files::drive_root(conn, drive_id)
+                    .ok()
+                    .map(|d| PathBuf::from(d.mount_point))
+            })
+            .as_deref();
+        let (private, in_private) = private_flags(root, &child_path);
+        // A folder promoted from a deeper file says how it matched but does
+        // not expose the nested file's text.
+        let snippet = if is_descendant {
+            None
+        } else {
+            snippet_value(conn, &mut drive_dbs, drive_id, doc, passage, expr)
+        };
+        let parent = child_path
+            .rsplit_once('/')
+            .map(|(p, _)| p.to_string())
+            .unwrap_or_default();
+        seen.insert(child_path.clone());
+        out.push(json!({
+            "drive_id": drive_id,
+            "path": child_path,
+            "parent": parent,
+            "name": child_name,
+            "kind": if is_descendant { "dir" } else { hit.kind.as_str() },
+            "size": if is_descendant { 0 } else { hit.size },
+            "modified": if is_descendant { 0 } else { hit.modified },
+            "match": match_label(rank.tier),
+            "private": private,
+            "in_private": in_private,
+            "snippet": snippet,
+        }));
+    }
+    out
+}
+
+#[derive(Deserialize)]
+struct SharedSearchQuery {
+    q: String,
+    /// `with_me` (default) or `manage` — the Shared page tab being searched.
+    tab: Option<String>,
+    /// `1`: names and text only, without the neural passes.
+    quick: Option<u8>,
+}
+
+/// Search the Shared page's active tab: match a share row when any file
+/// under its subject matches, keyed by subject so the page maps it back to
+/// the rows it shows. Individual files inside shared folders are never rows
+/// of their own here.
+async fn search_shared(
+    State(state): State<AppState>,
+    Extension(user): Extension<crate::auth::CurrentUser>,
+    Query(query): Query<SharedSearchQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let raw = query.q.trim().to_string();
+    if raw.chars().nth(1).is_none() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Type at least 2 letters to search.",
+        ));
+    }
+    let tab = match query.tab.as_deref() {
+        None | Some("with_me") => "with_me",
+        Some("manage") => "manage",
+        Some(_) => {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "Luna doesn't recognize that shared list.",
+            ));
+        }
+    };
+    let quick = query.quick;
+
+    let work_state = state.clone();
+    let work_user = user.clone();
+    let (hits, incomplete) = tokio::task::spawn_blocking(
+        move || -> Result<(Vec<Value>, bool), (StatusCode, Json<Value>)> {
+            let conn = work_state.db.lock().map_err(|_| search_busy_error())?;
+            let targets = crate::api::access::share_search_targets(&conn, &work_user, tab)?;
+            let drives = indexable_drives(&conn, false);
+            drop(conn);
+            let parsed = NameQuery::new(&raw);
+            if parsed.is_empty() {
+                return Ok((Vec::new(), false));
+            }
+            let neural = quick != Some(1);
+            let (candidates, incomplete) =
+                search_all_with(&drives, &parsed, KindFilter::All, neural, |_| false).map_err(
+                    |e| {
+                        tracing::warn!(error = %e, "shared search failed");
+                        search_busy_error()
+                    },
+                )?;
+            let conn = work_state.db.lock().map_err(|_| search_busy_error())?;
+            let hits = shared_hits(&conn, &work_user, &targets, candidates);
+            Ok((hits, incomplete))
+        },
+    )
+    .await
+    .map_err(|_| search_busy_error())??;
+
+    let close_only = !hits.is_empty() && hits.iter().all(|h| h["match"] == "close");
+    let scan = scan_status_json(&state, &user);
+    Ok(Json(json!({
+        "hits": hits,
+        "close_only": close_only,
+        "truncated": false,
+        "incomplete": incomplete,
+        "scan": scan,
+    })))
+}
+
+/// Map ranked drive candidates to the share subjects in `targets`.
+fn shared_hits(
+    conn: &rusqlite::Connection,
+    user: &crate::auth::CurrentUser,
+    targets: &[crate::api::access::ShareSearchTarget],
+    candidates: Vec<Candidate>,
+) -> Vec<Value> {
+    let mut by_drive: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut album_by_item: HashMap<(String, String), Vec<usize>> = HashMap::new();
+    for (i, target) in targets.iter().enumerate() {
+        if target.kind == crate::access::KIND_ALBUM {
+            let Some(drive) = crate::db::get_drive(conn, &target.drive_id).ok().flatten() else {
+                continue;
+            };
+            if drive.mount_point.is_empty() {
+                continue;
+            }
+            let Ok(refs) = crate::photos::list_album_item_refs(
+                std::path::Path::new(&drive.mount_point),
+                &target.album_id,
+            ) else {
+                continue;
+            };
+            for (drive_id, path) in refs {
+                album_by_item.entry((drive_id, path)).or_default().push(i);
+            }
+        } else {
+            by_drive
+                .entry(target.drive_id.as_str())
+                .or_default()
+                .push(i);
+        }
+    }
+
+    let mut visibility = Visibility::new(conn, user);
+    let mut seen: HashSet<usize> = HashSet::new();
+    let mut found: Vec<(usize, &'static str)> = Vec::new();
+    for candidate in candidates {
+        let tier = candidate.rank.tier;
+        let hit = candidate.hit;
+        let full = full_path(&hit);
+        let label = match_label(tier);
+        let mut matched: Vec<usize> = Vec::new();
+        if let Some(list) = by_drive.get(hit.drive_id.as_str()) {
+            for &i in list {
+                if seen.contains(&i) {
+                    continue;
+                }
+                let target = &targets[i];
+                let inside = if target.is_file {
+                    full == target.path
+                } else {
+                    full == target.path
+                        || (crate::access::path_contains(&target.path, &full) && hit.kind != "dir")
+                };
+                if inside {
+                    matched.push(i);
+                }
+            }
+            if !matched.is_empty() && !visibility.visible(&hit.drive_id, &full) {
+                // Every path match for this hit needs the same access check
+                // as universal search; never leak a private or ungranted file.
+                matched.clear();
+            }
+        }
+        if hit.kind != "dir"
+            && let Some(list) = album_by_item.get(&(hit.drive_id.clone(), full.clone()))
+        {
+            // An album row grants view of its own items; a private item still
+            // needs the caller's own access.
+            let album_ok = !crate::auth::inside_private(conn, &hit.drive_id, &full)
+                || visibility.visible(&hit.drive_id, &full);
+            if album_ok {
+                for &i in list {
+                    if !seen.contains(&i) && !matched.contains(&i) {
+                        matched.push(i);
+                    }
+                }
+            }
+        }
+        for i in matched {
+            if seen.insert(i) {
+                found.push((i, label));
+            }
+        }
+    }
+    found
+        .into_iter()
+        .map(|(i, label)| {
+            let target = &targets[i];
+            json!({
+                "kind": target.kind,
+                "drive_id": target.drive_id,
+                "path": target.path,
+                "album_id": target.album_id,
+                "match": label,
+            })
+        })
+        .collect()
 }
 
 /// Wipe all accounts, shares, and settings and return the box to first-run,
@@ -764,6 +1180,134 @@ mod tests {
         assert_eq!(match_label(Tier::Exact), "name");
         assert_eq!(match_label(Tier::AllWords), "name");
         assert_eq!(match_label(Tier::Close), "close");
+    }
+
+    #[test]
+    fn folder_search_promotes_a_deep_file_to_its_child_folder_only() {
+        let (_dir, conn, member) = member_setup();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g1".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "d1".into(),
+                path: "shared".into(),
+                album_id: String::new(),
+                user_id: "u1".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "a".into(),
+            },
+        )
+        .unwrap();
+        let ranked = vec![
+            // No grant on docs: the folder itself never matches.
+            candidate("d1", "", "docs", "dir", Tier::Prefix),
+            candidate("d1", "shared/deep", "report.txt", "file", Tier::Content),
+            // A deeper file in the same child folder dedupes to that folder.
+            candidate("d1", "shared/deep/more", "other.txt", "file", Tier::Content),
+            // A nested folder's own name is not a file match.
+            candidate("d1", "shared/deep", "sub", "dir", Tier::Prefix),
+            // A top-level file is its own row.
+            candidate("d1", "", "top.txt", "file", Tier::Prefix),
+            // The immediate file repeats the child folder `shared`; deduped.
+            candidate("d1", "shared", "report.txt", "file", Tier::Prefix),
+        ];
+        let hits = super::folder_hits(&conn, &member, "d1", "", ranked, None);
+        let paths: Vec<&str> = hits.iter().map(|h| h["path"].as_str().unwrap()).collect();
+        assert_eq!(paths, ["shared", "top.txt"]);
+        assert_eq!(hits[0]["kind"], "dir");
+        assert_eq!(hits[0]["name"], "shared");
+        assert_eq!(hits[0]["match"], "content");
+        assert!(
+            hits.iter()
+                .all(|h| h["path"].as_str().unwrap() != "shared/deep/report.txt")
+        );
+    }
+
+    #[test]
+    fn folder_search_never_promotes_a_private_descendant() {
+        let (dir, conn, _member) = member_setup();
+        let root = dir.path().join("d1");
+        crate::db::insert_user(&conn, "owner", "owner", "owner", "unused", "user").unwrap();
+        std::fs::create_dir(root.join("Private")).unwrap();
+        crate::private::privatize(&root, "Private", "owner").unwrap();
+        let admin = crate::auth::CurrentUser {
+            id: "a".into(),
+            username: "admin".into(),
+            role: "admin".into(),
+        };
+        let ranked = vec![candidate(
+            "d1",
+            "Private/deep",
+            "secret.txt",
+            "file",
+            Tier::Content,
+        )];
+        let hits = super::folder_hits(&conn, &admin, "d1", "", ranked, None);
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn shared_search_matches_a_folder_by_files_inside_only() {
+        let (_dir, conn, member) = member_setup();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g1".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "d1".into(),
+                path: "shared".into(),
+                album_id: String::new(),
+                user_id: "u1".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "a".into(),
+            },
+        )
+        .unwrap();
+        let targets = crate::api::access::share_search_targets(&conn, &member, "with_me").unwrap();
+        assert!(targets.iter().any(|t| t.path == "shared"));
+        let ranked = vec![
+            candidate("d1", "shared/deep", "notes.txt", "file", Tier::Content),
+            candidate("d1", "shared/deep", "sub", "dir", Tier::Prefix),
+            candidate("d1", "docs", "outside.txt", "file", Tier::Content),
+        ];
+        let hits = super::shared_hits(&conn, &member, &targets, ranked);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["kind"], "path");
+        assert_eq!(hits[0]["path"], "shared");
+        assert_eq!(hits[0]["match"], "content");
+    }
+
+    #[test]
+    fn shared_search_matches_a_single_shared_file_by_its_content() {
+        let (dir, conn, member) = member_setup();
+        std::fs::write(dir.path().join("d1/shared/report.pdf"), b"pdf").unwrap();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g1".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "d1".into(),
+                path: "shared/report.pdf".into(),
+                album_id: String::new(),
+                user_id: "u1".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "a".into(),
+            },
+        )
+        .unwrap();
+        let targets = crate::api::access::share_search_targets(&conn, &member, "with_me").unwrap();
+        let ranked = vec![candidate(
+            "d1",
+            "shared",
+            "report.pdf",
+            "file",
+            Tier::Content,
+        )];
+        let hits = super::shared_hits(&conn, &member, &targets, ranked);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["path"], "shared/report.pdf");
+        assert_eq!(hits[0]["match"], "content");
     }
 
     #[tokio::test]

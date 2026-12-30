@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getJson } from "../lib/api";
 import { MIN_SEARCH_LENGTH, parseSearchResponse, searchUrl } from "../lib/fileSearch.js";
@@ -18,56 +18,90 @@ const SCAN_POLL_MS = 1200;
 const CONTENT_POLL_MS = 3000;
 const EMPTY_HITS = [];
 
+/** @param {import("../lib/fileSearch.js").SearchScope | null} scope */
+function scopeIdentity(scope) {
+  if (!scope) return "";
+  if (scope.kind === "folder") return `folder:${scope.driveId}:${scope.path || ""}`;
+  return `shared:${scope.tab}`;
+}
+
+function searchKey(q, kind, scopeKey, quick) {
+  const key = ["search", q, kind];
+  if (quick) key.push("quick");
+  if (scopeKey) key.push(scopeKey);
+  return key;
+}
+
+/** Keep the old answer only while the same folder or tab is searched. */
+function keepPreviousInScope(scopeKey) {
+  return (previousData, previousQuery) => {
+    const key = previousQuery?.queryKey;
+    return Array.isArray(key) && key[key.length - 1] === scopeKey ? previousData : undefined;
+  };
+}
+
 /**
  * Debounced file search that keeps working while Luna is still reading
  * drives: it asks again every moment until the scan finishes, and the
  * previous answer stays on screen until the next one lands, so rows slide in
  * instead of the list blinking away.
  *
+ * With `scope` it runs the same two-step search (quick names and text, then
+ * the full answer after a pause) for one folder's rows or one Shared page tab.
+ * Universal search passes no scope.
+ *
  * @param {string} typed what's in the search box
- * @param {{ enabled?: boolean, kind?: "all" | "dir" | "file" }} [options]
+ * @param {{
+ *   enabled?: boolean,
+ *   kind?: "all" | "dir" | "file",
+ *   scope?: import("../lib/fileSearch.js").SearchScope | null,
+ * }} [options]
  */
-export default function useFileSearch(typed, { enabled = true, kind = "all" } = {}) {
+export default function useFileSearch(typed, { enabled = true, kind = "all", scope = null } = {}) {
   const queryClient = useQueryClient();
-  const [fullQ, setFullQ] = useState("");
+  const scopeKey = scopeIdentity(scope);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  const [full, setFull] = useState({ q: "", scopeKey: "" });
   const trimmed = typed.trim();
   const q = trimmed;
 
   useEffect(() => {
     if (!enabled || trimmed.length < MIN_SEARCH_LENGTH) return undefined;
-    const full = setTimeout(() => {
+    const fullTimer = setTimeout(() => {
       // Start the full search the moment typing pauses, instead of waiting for
       // the state update and the query's effect a frame later (W11).
+      const currentScope = scopeRef.current;
       void queryClient.prefetchQuery({
-        queryKey: ["search", trimmed, kind],
-        queryFn: ({ signal }) => getJson(searchUrl(trimmed, kind), { signal }),
+        queryKey: searchKey(trimmed, kind, scopeKey, false),
+        queryFn: ({ signal }) => getJson(searchUrl(trimmed, kind, { scope: currentScope }), { signal }),
       });
-      setFullQ(trimmed);
+      setFull({ q: trimmed, scopeKey });
     }, FULL_DEBOUNCE_MS);
-    return () => clearTimeout(full);
-  }, [enabled, trimmed, kind, queryClient]);
+    return () => clearTimeout(fullTimer);
+  }, [enabled, trimmed, kind, queryClient, scopeKey]);
 
   const active = enabled && q.length >= MIN_SEARCH_LENGTH;
 
   const quickQuery = useQuery({
-    queryKey: ["search", q, kind, "quick"],
+    queryKey: searchKey(q, kind, scopeKey, true),
     // The signal aborts this request once newer text replaces it, so fast
     // typing doesn't leave a queue of stale answers on the connection.
     // Carry the answer's text through placeholderData so its existing rows
     // keep the same highlights while the next answer is on its way.
     queryFn: async ({ signal }) => ({
       q,
-      data: await getJson(searchUrl(q, kind, { quick: true }), { signal }),
+      data: await getJson(searchUrl(q, kind, { quick: true, scope }), { signal }),
     }),
     enabled: active,
-    placeholderData: keepPreviousData,
+    placeholderData: scopeKey ? keepPreviousInScope(scopeKey) : keepPreviousData,
   });
   // The full answer (with photos and meaning) for the same text replaces the
   // quick one once it lands; it alone keeps polling while drives are read.
-  const fullActive = active && fullQ === q;
+  const fullActive = active && full.q === q && full.scopeKey === scopeKey;
   const fullQuery = useQuery({
-    queryKey: ["search", fullQ, kind],
-    queryFn: ({ signal }) => getJson(searchUrl(fullQ, kind), { signal }),
+    queryKey: searchKey(full.q, kind, scopeKey, false),
+    queryFn: ({ signal }) => getJson(searchUrl(full.q, kind, { scope }), { signal }),
     enabled: fullActive,
     refetchInterval: (state) => {
       const scan = state.state.data?.scan;
@@ -83,7 +117,7 @@ export default function useFileSearch(typed, { enabled = true, kind = "all" } = 
   return {
     /** The text being searched (the box, trimmed). */
     q,
-    resultQ: useFull ? fullQ : quickQuery.data?.q ?? q,
+    resultQ: useFull ? full.q : quickQuery.data?.q ?? q,
     active,
     hits: active ? hits : EMPTY_HITS,
     closeOnly: active && closeOnly,

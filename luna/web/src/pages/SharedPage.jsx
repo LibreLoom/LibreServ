@@ -1,7 +1,7 @@
 import { memo, Suspense, useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowRight, File as FileIcon, Folder, Image as ImageIcon, LogOut, Search, Settings2 } from "lucide-react";
+import { ArrowRight, File as FileIcon, Folder, Image as ImageIcon, LogOut, RefreshCw, Search, Settings2 } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
@@ -11,6 +11,7 @@ import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import Table from "@libreloom/ui/components/common/Table.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
+import LinearProgress from "@libreloom/ui/components/common/LinearProgress.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
@@ -31,6 +32,9 @@ import {
 } from "../lib/access.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import usePageTitle from "../hooks/usePageTitle.js";
+import useFileSearch from "../hooks/useFileSearch.js";
+import FileSearchStatus from "../components/files/FileSearchStatus.jsx";
+import { MIN_SEARCH_LENGTH, sharedSubjectKey } from "../lib/fileSearch.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 // The share sheet (and the person/link dialogs it owns) only matter after
@@ -228,21 +232,88 @@ const SharedItems = memo(/**
  *   tab: string,
  *   rows: any[],
  *   search: string,
+ *   matchedKeys: Set<string>,
+ *   searching: boolean,
+ *   scanning: boolean,
+ *   incomplete: boolean,
+ *   failed: boolean,
  *   onManage: (subject: import("../lib/access.js").ShareSubject) => void,
  *   onLeave: (row: any) => void,
  *   onOpen: (href: string) => void,
  * }} props
- */ function SharedItems({ tab, rows, search, onManage, onLeave, onOpen }) {
+ */ function SharedItems({
+  tab,
+  rows,
+  search,
+  matchedKeys,
+  searching,
+  scanning,
+  incomplete,
+  failed,
+  onManage,
+  onLeave,
+  onOpen,
+}) {
   const query = search.toLowerCase();
   const keyed = useMemo(
     () => (tab === "manage" ? keyedSubjects(rows) : rows),
     [tab, rows],
   );
-  const shownItems = useMemo(() => (query ? keyed.filter((row) =>
-    (row.name || "").toLowerCase().includes(query)
-    || (row.path || "").toLowerCase().includes(query)
-    || (row.drive_label || "").toLowerCase().includes(query),
-  ) : keyed), [keyed, query]);
+  const shownItems = useMemo(() => {
+    if (!query) return keyed;
+    return keyed.filter((row) =>
+      (row.name || "").toLowerCase().includes(query)
+      || (row.path || "").toLowerCase().includes(query)
+      || (row.drive_label || "").toLowerCase().includes(query)
+      || matchedKeys.has(sharedSubjectKey(row)),
+    );
+  }, [keyed, query, matchedKeys]);
+  /** @param {string} idleTitle @param {string} idleText @param {string} noneText */
+  const emptyFor = (idleTitle, idleText, noneText) => {
+    if (searching) {
+      return (
+        <EmptyState
+          icon={Search}
+          title="Searching…"
+          description="Looking for matches in the files you can open."
+        />
+      );
+    }
+    if (query && scanning) {
+      return (
+        <EmptyState
+          icon={Search}
+          title="Nothing yet"
+          description="Luna is still reading your drives and files. Matches appear here as they're found."
+        />
+      );
+    }
+    if (query && incomplete) {
+      return (
+        <EmptyState
+          icon={Search}
+          title="Luna couldn't check every match"
+          description="Try again, or type more words."
+        />
+      );
+    }
+    if (query && failed) {
+      return (
+        <EmptyState
+          icon={Search}
+          title="Luna couldn't search shared items"
+          description="Try again in a moment."
+        />
+      );
+    }
+    return (
+      <EmptyState
+        icon={Share}
+        title={query ? "Nothing matches" : idleTitle}
+        description={query ? noneText : idleText}
+      />
+    );
+  };
   const withMeColumns = useMemo(() => WITH_ME_COLUMNS(onManage, onLeave), [onManage, onLeave]);
   const manageColumns = useMemo(() => MANAGE_COLUMNS(onManage), [onManage]);
 
@@ -250,13 +321,11 @@ const SharedItems = memo(/**
     <SlidePages pageKey={tab} position={tab === "manage" ? 1 : 0} bleed="calc(var(--spacing) * 8)">
       {tab === "with_me" && (
         shownItems.length === 0 ? (
-          <EmptyState
-            icon={Share}
-            title={query ? "Nothing matches" : "Nothing shared with you yet"}
-            description={query
-              ? `Nothing shared with you matches "${search}".`
-              : "When someone shares a file, folder, drive, or album with you, it shows here."}
-          />
+          emptyFor(
+            "Nothing shared with you yet",
+            "When someone shares a file, folder, drive, or album with you, it shows here.",
+            `Nothing shared with you matches "${search}".`,
+          )
         ) : (
           <Card
             surface="primary"
@@ -287,13 +356,11 @@ const SharedItems = memo(/**
 
       {tab === "manage" && (
         shownItems.length === 0 ? (
-          <EmptyState
-            icon={Share}
-            title={query ? "Nothing matches" : "Nothing shared yet"}
-            description={query
-              ? `Nothing you manage matches "${search}".`
-              : "Use the share button on a file, folder, drive, or album. Everything you share shows here."}
-          />
+          emptyFor(
+            "Nothing shared yet",
+            "Use the share button on a file, folder, drive, or album. Everything you share shows here.",
+            `Nothing you manage matches "${search}".`,
+          )
         ) : (
           <Card
             surface="primary"
@@ -368,6 +435,15 @@ export default function SharedPage() {
   const withMe = mine.data?.with_me || NO_ITEMS;
   const tab = chosenTab ?? (isAdmin && withMe.length === 0 ? "manage" : "with_me");
   const deferredSearch = useDeferredValue(search.trim());
+  const sharedSearch = useFileSearch(deferredSearch, {
+    enabled: mine.isSuccess,
+    scope: { kind: "shared", tab: tab === "manage" ? "manage" : "with_me" },
+  });
+  const matchedKeys = useMemo(
+    () => new Set(sharedSearch.hits.map(sharedSubjectKey)),
+    [sharedSearch.hits],
+  );
+  const scanning = Boolean(sharedSearch.scan?.scanning || sharedSearch.scan?.contents_reading);
   const openLeave = useCallback((row) => {
     setLeaveError(null);
     setLeaving(row);
@@ -419,13 +495,43 @@ export default function SharedPage() {
                 autoCapitalize="off"
                 spellCheck={false}
               />
+              {sharedSearch.active && (sharedSearch.isLoading || sharedSearch.isUpdating) ? (
+                <Spinner size="sm" label="Searching shared items" />
+              ) : null}
             </label>
+            {deferredSearch.length >= MIN_SEARCH_LENGTH ? (
+              <FileSearchStatus scan={sharedSearch.scan} surface="secondary" />
+            ) : null}
           </div>
+
+          <LinearProgress
+            active={sharedSearch.isUpdating}
+            delayMs={150}
+            surface="primary"
+            label="Updating results"
+            className="mb-3"
+          />
+          {sharedSearch.isError && (
+            <PageNotice variant="error" className="mb-4">
+              <span className="flex flex-wrap items-center justify-between gap-2">
+                {apiErrorMessage(sharedSearch.error, "Luna couldn't search shared items right now.")}
+                <Button variant="outline" surface="primary" size="sm" onClick={() => sharedSearch.retry()}>
+                  <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
+                  Try again
+                </Button>
+              </span>
+            </PageNotice>
+          )}
 
           <SharedItems
             tab={tab}
             rows={tab === "manage" ? sharing : withMe}
             search={deferredSearch}
+            matchedKeys={matchedKeys}
+            searching={sharedSearch.searching}
+            scanning={scanning}
+            incomplete={sharedSearch.incomplete}
+            failed={sharedSearch.isError}
             onManage={openShare}
             onLeave={openLeave}
             onOpen={navigate}

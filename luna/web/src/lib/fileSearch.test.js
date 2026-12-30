@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { locationParts, parseSearchResponse, searchWhen } from "./fileSearch.js";
+import { locationParts, parseSearchResponse, searchUrl, searchWhen, sharedSubjectKey } from "./fileSearch.js";
 
 describe("locationParts", () => {
   it("shows the drive alone for the top level", () => {
@@ -34,6 +34,29 @@ describe("searchWhen", () => {
     expect(searchWhen(old, now)).toMatch(/2023/);
     const thisYear = Math.floor(Date.UTC(2026, 0, 4, 12) / 1000);
     expect(searchWhen(thisYear, now)).not.toMatch(/2026/);
+  });
+});
+
+describe("searchUrl", () => {
+  it("keeps universal search URLs unchanged", () => {
+    expect(searchUrl("notes")).toBe("/api/v1/search?q=notes");
+    expect(searchUrl("notes", "dir", { quick: true })).toBe("/api/v1/search?q=notes&kind=dir&quick=1");
+  });
+
+  it("asks the scoped routes for a folder and the active shared tab", () => {
+    expect(searchUrl("sink", "all", { scope: { kind: "folder", driveId: "d1", path: "docs/2024" }, quick: true }))
+      .toBe("/api/v1/search/folder?q=sink&drive_id=d1&path=docs%2F2024&quick=1");
+    expect(searchUrl("sink", "all", { scope: { kind: "shared", tab: "manage" } }))
+      .toBe("/api/v1/access/search?q=sink&tab=manage");
+  });
+});
+
+describe("sharedSubjectKey", () => {
+  it("keys a share row and its search hit the same way", () => {
+    const row = { kind: "path", drive_id: "d1", path: "docs", album_id: "" };
+    const hit = /** @type {any} */ ({ ...row, name: "docs", match: "content" });
+    expect(sharedSubjectKey(row)).toBe(sharedSubjectKey(hit));
+    expect(sharedSubjectKey(row)).not.toBe(sharedSubjectKey({ ...row, path: "docs/report.pdf" }));
   });
 });
 

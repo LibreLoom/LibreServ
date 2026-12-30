@@ -470,6 +470,7 @@ mod access_admin;
 mod access_public;
 mod access_stream;
 use access_admin::*;
+pub(crate) use access_admin::{ShareSearchTarget, share_search_targets};
 pub(crate) use access_public::*;
 use access_stream::*;
 

@@ -9,13 +9,26 @@ import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import Toaster from "@libreloom/ui/components/common/Toaster.jsx";
 import FileBrowser from "./FileBrowser.jsx";
 
-function stubListing(byPath) {
+function stubListing(byPath, search = {}) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url) => {
       const u = String(url);
       try {
         const parsed = new URL(u, "http://luna.test");
+        if (parsed.pathname === "/api/v1/search/folder") {
+          const result = typeof search === "function" ? search(parsed) : search;
+          return new Response(JSON.stringify({
+            hits: result?.hits || [],
+            close_only: Boolean(result?.close_only),
+            truncated: Boolean(result?.truncated),
+            incomplete: Boolean(result?.incomplete),
+            scan: result?.scan || { scanning: false, drives_total: 1, drives_done: 1, dirs_indexed: 0 },
+          }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
         if (parsed.pathname.includes("/files")) {
           const path = parsed.searchParams.get("path") || "";
           return new Response(JSON.stringify(byPath[path] || []), {
@@ -2029,6 +2042,54 @@ describe("FileBrowser sorting and filtering", () => {
     fireEvent.click(screen.getByLabelText("Select all in this folder"));
     expect(await screen.findByText("1 selected")).toBeInTheDocument();
     expect(screen.getByLabelText("Select a.txt")).toBeChecked();
+  });
+
+  it("keeps local name matches and adds content matches from the server", async () => {
+    stubListing({
+      "": [
+        { name: "plumbing.txt", kind: "file", size: 10, hidden: false },
+        { name: "notes.txt", kind: "file", size: 10, hidden: false },
+        { name: "beach.jpg", kind: "file", size: 10, hidden: false },
+      ],
+    }, (url) => ({
+      hits: url.searchParams.get("q") === "plumb"
+        ? [{
+          drive_id: "d1", path: "notes.txt", parent: "", name: "notes.txt",
+          kind: "file", size: 10, modified: 0, match: "content",
+        }]
+        : [],
+    }));
+    renderBrowser({ multiSelect: true });
+    const input = await screen.findByLabelText("Find in this folder");
+    fireEvent.change(input, { target: { value: "plumb" } });
+    expect(screen.getByText("plumbing.txt")).toBeInTheDocument();
+    expect(await screen.findByText("notes.txt")).toBeInTheDocument();
+    expect(screen.queryByText("beach.jpg")).not.toBeInTheDocument();
+    expect(screen.getByText("2 of 3")).toBeInTheDocument();
+  });
+
+  it("shows a child folder when a file inside it matches, without listing the file", async () => {
+    stubListing({
+      "": [
+        { name: "album", kind: "dir", size: 0, hidden: false },
+        { name: "beach.jpg", kind: "file", size: 10, hidden: false },
+      ],
+      album: [{ name: "hidden-beach.jpg", kind: "file", size: 10, hidden: false }],
+    }, (url) => ({
+      hits: url.searchParams.get("q") === "harbor"
+        ? [{
+          drive_id: "d1", path: "album", parent: "", name: "album",
+          kind: "dir", size: 0, modified: 0, match: "content",
+        }]
+        : [],
+    }));
+    renderBrowser({ multiSelect: true });
+    const input = await screen.findByLabelText("Find in this folder");
+    fireEvent.change(input, { target: { value: "harbor" } });
+    expect(await screen.findByText("album")).toBeInTheDocument();
+    expect(screen.queryByText("beach.jpg")).not.toBeInTheDocument();
+    expect(screen.queryByText("hidden-beach.jpg")).not.toBeInTheDocument();
+    expect(screen.getByText("1 of 2")).toBeInTheDocument();
   });
 
   it("opens a properties modal with details instead of inline columns", async () => {

@@ -40,13 +40,24 @@ const SHARING = [
   },
 ];
 
-function stubApi({ role = "user", mine = { sharing: SHARING, with_me: WITH_ME } } = {}) {
+/** @param {{ role?: string, mine?: any, search?: any }} [options] */
+function stubApi({ role = "user", mine = { sharing: SHARING, with_me: WITH_ME }, search = { hits: [] } } = {}) {
   const calls = [];
   vi.stubGlobal("fetch", vi.fn(async (url, init = {}) => {
     const u = String(url);
     calls.push([init.method || "GET", u]);
     if (u.endsWith("/api/v1/auth/me")) return json({ id: "u9", username: "me", role });
     if (u.endsWith("/api/v1/auth/status")) return json({ has_admin: true });
+    if (u.includes("/api/v1/access/search")) {
+      const result = typeof search === "function" ? search(new URL(u, "http://luna.test")) : search;
+      return json({
+        hits: result?.hits || [],
+        close_only: false,
+        truncated: false,
+        incomplete: Boolean(result?.incomplete),
+        scan: result?.scan || { scanning: false, drives_total: 1, drives_done: 1, dirs_indexed: 0 },
+      });
+    }
     if (u.endsWith("/api/v1/access/mine")) return json(mine);
     if (u.match(/\/api\/v1\/access\/members\/[^/]+$/) && init.method === "DELETE") {
       return json({ ok: true });
@@ -110,6 +121,74 @@ describe("SharedPage", () => {
     expect(screen.getByText("1 link")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Find a shared item"), { target: { value: "zz" } });
     expect(await screen.findByText(/Nothing you manage matches/i)).toBeInTheDocument();
+  });
+
+  it("matches a shared folder by a file inside it without listing the file", async () => {
+    const calls = stubApi({
+      search: (url) => ({
+        hits: url.searchParams.get("q") === "sink"
+          ? [{ kind: "path", drive_id: "d1", path: "docs", album_id: "", match: "content" }]
+          : [],
+      }),
+    });
+    renderPage();
+    await screen.findByText("docs");
+    fireEvent.change(screen.getByLabelText("Find a shared item"), { target: { value: "sink" } });
+    await waitFor(() => {
+      expect(calls.some(([, url]) => url.includes("/api/v1/access/search") && url.includes("q=sink"))).toBe(true);
+    });
+    expect(await screen.findByText("docs")).toBeInTheDocument();
+    expect(screen.queryByText("report.pdf")).not.toBeInTheDocument();
+    expect(screen.queryByText("old")).not.toBeInTheDocument();
+  });
+
+  it("matches a shared single file by its content", async () => {
+    const calls = stubApi({
+      search: (url) => ({
+        hits: url.searchParams.get("q") === "sink"
+          ? [{ kind: "path", drive_id: "d1", path: "docs/report.pdf", album_id: "", match: "content" }]
+          : [],
+      }),
+    });
+    renderPage();
+    await screen.findByText("report.pdf");
+    fireEvent.change(screen.getByLabelText("Find a shared item"), { target: { value: "sink" } });
+    await waitFor(() => {
+      expect(calls.some(([, url]) => url.includes("/api/v1/access/search") && url.includes("q=sink"))).toBe(true);
+    });
+    expect(await screen.findByText("report.pdf")).toBeInTheDocument();
+    expect(screen.queryByText("docs")).not.toBeInTheDocument();
+    expect(screen.queryByText("old")).not.toBeInTheDocument();
+  });
+
+  it("says nothing yet while Luna is still indexing", async () => {
+    stubApi({
+      search: {
+        hits: [],
+        scan: { scanning: true, drives_total: 2, drives_done: 1, dirs_indexed: 10 },
+      },
+    });
+    renderPage();
+    await screen.findByText("report.pdf");
+    fireEvent.change(screen.getByLabelText("Find a shared item"), { target: { value: "sink" } });
+    expect(await screen.findByText("Nothing yet")).toBeInTheDocument();
+  });
+
+  it("searches the active tab and keeps local name matches", async () => {
+    const calls = stubApi({ search: { hits: [] } });
+    renderPage();
+    await screen.findByText("report.pdf");
+    fireEvent.change(screen.getByLabelText("Find a shared item"), { target: { value: "report" } });
+    expect(await screen.findByText("report.pdf")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(calls.some(([, url]) => url.includes("/api/v1/access/search") && url.includes("tab=with_me"))).toBe(true);
+    });
+    fireEvent.click(screen.getByRole("radio", { name: "Manage sharing" }));
+    fireEvent.change(screen.getByLabelText("Find a shared item"), { target: { value: "fam" } });
+    expect(await screen.findByText("family")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(calls.some(([, url]) => url.includes("/api/v1/access/search") && url.includes("tab=manage"))).toBe(true);
+    });
   });
 
   it("asks before leaving, and cancels cleanly", async () => {

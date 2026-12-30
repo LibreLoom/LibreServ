@@ -23,8 +23,10 @@ import { del, fail, get, json, patch, post, put } from "../engine.js";
 import { raw as rawFile } from "../router.js";
 import { nextId } from "../world.js";
 import { photoKey } from "../photos.js";
+import { fsOpts } from "../fsmodel.js";
 import { CAP, CAP_MANAGE, canMakeLinks, canSeeLinks, capsBits, capsCover } from "../../../lib/access.js";
-import { safeUploadName } from "./files.js";
+import { pathContains } from "../policy.js";
+import { fakeSearchCandidates, safeUploadName } from "./files.js";
 
 const sharing = (w) => {
   if (!w.sharing) w.sharing = { subjects: [], withMe: [] };
@@ -293,9 +295,9 @@ function myRows(w, user) {
   return [...rows, ...sh.withMe.map((r) => ({ created_by: "", ...r }))];
 }
 
-get("/api/v1/access/mine", ({ world, user }) => {
+function mineSharing(world, user) {
   const sh = sharing(world);
-  const sharingRows = sh.subjects
+  return sh.subjects
     .filter((s) => !s.pristine && (s.owner_id === user.id || user.role === "admin") && (s.members.length || s.links.length || s.keepEmpty))
     .map((s) => forCaller(world, s, user))
     .map((s) => ({
@@ -306,7 +308,94 @@ get("/api/v1/access/mine", ({ world, user }) => {
       members: s.members.map((m) => ({ id: m.id, user_id: m.user_id, name: userName(world, m.user_id), caps: m.caps })),
       links: canSeeLinks(s.my_caps) ? s.links.map((l) => linkRow(s, l)) : [],
     }));
-  return { sharing: sharingRows, with_me: myRows(world, user) };
+}
+
+get("/api/v1/access/mine", ({ world, user }) => ({
+  sharing: mineSharing(world, user),
+  with_me: myRows(world, user),
+}));
+
+// Scoped shared search (api/search.rs search_shared): match share rows by
+// files under them, keyed by subject; individual files never become rows.
+get("/api/v1/access/search", async ({ world, user, query }) => {
+  const o = fsOpts(world).search;
+  if (o.delayMs) await new Promise((r) => setTimeout(r, o.delayMs));
+  if (o.error) throw fail(500, o.error);
+  const q = String(query.q || "").toLowerCase().trim();
+  if (q.length < 2) throw fail(400, "Type at least 2 letters to search.");
+  const tab = query.tab == null ? "with_me" : String(query.tab);
+  if (tab !== "with_me" && tab !== "manage") {
+    throw fail(400, "Luna doesn't recognize that shared list.");
+  }
+  const rows = tab === "manage" ? mineSharing(world, user) : myRows(world, user);
+  const seenKeys = new Set();
+  const targets = [];
+  for (const row of rows) {
+    const target = {
+      kind: row.kind,
+      drive_id: row.drive_id || "",
+      path: row.path || "",
+      album_id: row.album_id || "",
+      is_file: Boolean(row.is_file),
+    };
+    const key = `${target.kind}\u0000${target.drive_id}\u0000${target.path}\u0000${target.album_id}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    targets.push(target);
+  }
+  const byDrive = new Map();
+  const albumByItem = new Map();
+  targets.forEach((t, i) => {
+    if (t.kind === "album") {
+      for (const key of world.albumItems?.[t.album_id] || []) {
+        const list = albumByItem.get(key) || [];
+        list.push(i);
+        albumByItem.set(key, list);
+      }
+    } else {
+      const list = byDrive.get(t.drive_id) || [];
+      list.push(i);
+      byDrive.set(t.drive_id, list);
+    }
+  });
+  const matched = new Map();
+  for (const c of fakeSearchCandidates(world, user, q)) {
+    const indices = [];
+    for (const i of byDrive.get(c.driveId) || []) {
+      if (matched.has(i)) continue;
+      const t = targets[i];
+      const inside = t.is_file
+        ? c.path === t.path
+        : c.path === t.path || (pathContains(t.path, c.path) && c.node.kind !== "dir");
+      if (inside) indices.push(i);
+    }
+    if (c.node.kind !== "dir") {
+      for (const i of albumByItem.get(photoKey({ drive_id: c.driveId, path: c.path })) || []) {
+        if (!matched.has(i)) indices.push(i);
+      }
+    }
+    for (const i of indices) {
+      if (!matched.has(i)) matched.set(i, c.match);
+    }
+  }
+  const hits = [...matched.entries()].map(([i, match]) => {
+    const t = targets[i];
+    return { kind: t.kind, drive_id: t.drive_id, path: t.path, album_id: t.album_id, match };
+  });
+  const contents = o.contentsLeft
+    ? { contents_reading: true, contents_left: o.contentsLeft }
+    : { contents_reading: false, contents_left: 0 };
+  const failedDrives = Array.isArray(o.failedDrives) ? o.failedDrives : [];
+  const scan = o.scanning
+    ? { scanning: true, drives_total: 2, drives_done: 1, dirs_indexed: 1200, ...contents }
+    : { scanning: false, drives_total: 1, drives_done: 1, dirs_indexed: 100, ...contents };
+  return {
+    hits,
+    close_only: hits.length > 0 && hits.every((h) => h.match === "close"),
+    truncated: false,
+    incomplete: false,
+    scan: { ...scan, drives_failed: failedDrives.length, failed_drives: failedDrives },
+  };
 });
 
 get("/api/v1/me/access", ({ world, user }) => [

@@ -16,15 +16,38 @@ export function openFileSearch(options) {
 export const MIN_SEARCH_LENGTH = 2;
 
 /**
+ * Where a scoped search asks: the current folder's immediate rows, or the
+ * Shared page's active tab. `null` is universal search.
+ * @typedef {{ kind: "folder", driveId: string, path?: string } | { kind: "shared", tab: "with_me" | "manage" }} SearchScope
+ */
+
+/**
  * @param {string} q
  * @param {"all" | "dir" | "file"} [kind]
+ * @param {{ quick?: boolean, scope?: SearchScope | null }} [options]
  */
-export function searchUrl(q, kind = "all", { quick = false } = {}) {
-  let url = `/api/v1/search?q=${encodeURIComponent(q)}`;
-  if (kind !== "all") url += `&kind=${kind}`;
+export function searchUrl(q, kind = "all", { quick = false, scope = null } = {}) {
+  let url;
+  if (scope?.kind === "folder") {
+    url = `/api/v1/search/folder?q=${encodeURIComponent(q)}&drive_id=${encodeURIComponent(scope.driveId)}&path=${encodeURIComponent(scope.path || "")}`;
+  } else if (scope?.kind === "shared") {
+    url = `/api/v1/access/search?q=${encodeURIComponent(q)}&tab=${encodeURIComponent(scope.tab)}`;
+  } else {
+    url = `/api/v1/search?q=${encodeURIComponent(q)}`;
+    if (kind !== "all") url += `&kind=${kind}`;
+  }
   // Names and text only: the neural passes cost about a second per new query.
   if (quick) url += "&quick=1";
   return url;
+}
+
+/**
+ * Stable key for one share row or scoped share hit, so search can map its
+ * server matches back to the loaded rows.
+ * @param {{ kind?: string, drive_id?: string, path?: string, album_id?: string }} row
+ */
+export function sharedSubjectKey(row) {
+  return `${row.kind || ""}\u0000${row.drive_id || ""}\u0000${row.path || ""}\u0000${row.album_id || ""}`;
 }
 
 /**

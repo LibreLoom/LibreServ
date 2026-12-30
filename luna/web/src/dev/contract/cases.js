@@ -197,6 +197,7 @@ export const CASES = {
   },
   "GET /api/v1/drives/:id/files/content": { skip: "file bytes, not JSON" },
   "GET /api/v1/search": plain("/api/v1/search?q=notes"),
+  "GET /api/v1/search/folder": { skip: "New scoped folder search; the contract fixture is rewritten by a full luna run." },
 
   // Jobs
   "GET /api/v1/jobs": plain("/api/v1/jobs"),
@@ -249,6 +250,7 @@ export const CASES = {
   // Sharing and forms
   "GET /api/v1/access/subject": onDrive((w, d) => `/api/v1/access/subject?kind=path&drive_id=${q(d)}&path=${q("Documents")}`),
   "GET /api/v1/access/mine": plain("/api/v1/access/mine"),
+  "GET /api/v1/access/search": { skip: "New scoped shared search; the contract fixture is rewritten by a full luna run." },
   "GET /api/v1/me/access": plain("/api/v1/me/access"),
   "GET /api/v1/forms/responses": onDrive((w, d) => `/api/v1/forms/responses?drive_id=${q(d)}&path=${q("Documents/form.lform")}`),
   "GET /api/v1/forms/summary": { skip: "New route; the contract fixture is rewritten by a full luna run." },
