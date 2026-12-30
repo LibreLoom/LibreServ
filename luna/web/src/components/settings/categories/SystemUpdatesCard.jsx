@@ -1,4 +1,4 @@
-import { Children, isValidElement, useEffect, useId, useRef, useState } from "react";
+import { Children, isValidElement, useId, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -13,15 +13,19 @@ import {
 } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
+import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
+import Toggle from "@libreloom/ui/components/common/Toggle.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
-import { getJson, postJson, apiErrorMessage } from "../../../lib/api";
+import { getJson, postJson, putJson, apiErrorMessage } from "../../../lib/api";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import useReloadWhenLunaIsBack from "../../../hooks/useReloadWhenLunaIsBack.js";
+import { useUpdateDelay } from "../../../hooks/useUpdateDelay.js";
 
 /** Number of bullet items shown in release notes before folding the rest. */
 const VISIBLE_CHANGES_LIMIT = 25;
@@ -114,55 +118,6 @@ const RELEASE_NOTES_COMPONENTS = {
   a: (props) => <a className="link-accent-card" {...props} />,
 };
 
-/** How often to ask Luna whether it is back after the restart. */
-const HEALTH_POLL_MS = 2000;
-/** Luna answers /health once it is up. If it never looked down (the restart was quick), reload after this long. */
-const HEALTH_GIVE_UP_DOWN_MS = 20_000;
-
-/**
- * Waits for Luna to restart: reloads the page once /health answers again after a gap.
- * @param {boolean} active
- * @param {{ giveUp?: boolean }} [options] giveUp: reload even if Luna never looked down (false while an install is still running)
- */
-function useReloadWhenLunaIsBack(active, { giveUp = true } = {}) {
-  const fallback = useRef(giveUp);
-  fallback.current = giveUp;
-  useEffect(() => {
-    if (!active) return undefined;
-    const lifetime = new AbortController();
-    let sawDown = false;
-    const startedAt = Date.now();
-    /** @type {ReturnType<typeof setTimeout> | undefined} */
-    let timer;
-    async function poll() {
-      const attempt = new AbortController();
-      const timeout = setTimeout(() => attempt.abort(), HEALTH_POLL_MS * 2);
-      const cancel = () => attempt.abort();
-      lifetime.signal.addEventListener("abort", cancel, { once: true });
-      try {
-        const res = await fetch("/health", { cache: "no-store", signal: attempt.signal });
-        if (lifetime.signal.aborted) return;
-        if (res.ok && (sawDown || (fallback.current && Date.now() - startedAt > HEALTH_GIVE_UP_DOWN_MS))) {
-          window.location.reload();
-          return;
-        }
-        if (!res.ok) sawDown = true;
-      } catch {
-        if (!attempt.signal.aborted) sawDown = true;
-      } finally {
-        clearTimeout(timeout);
-        lifetime.signal.removeEventListener("abort", cancel);
-      }
-      if (!lifetime.signal.aborted) timer = setTimeout(poll, HEALTH_POLL_MS);
-    }
-    timer = setTimeout(poll, HEALTH_POLL_MS);
-    return () => {
-      lifetime.abort();
-      clearTimeout(timer);
-    };
-  }, [active]);
-}
-
 export default function SystemUpdatesCard({ index = 0 }) {
   const { addToast } = useToast();
   const queryClient = useQueryClient();
@@ -173,12 +128,20 @@ export default function SystemUpdatesCard({ index = 0 }) {
   // "installing" while lunad downloads and installs; "restarting" once it has answered and is going down.
   const [phase, setPhase] = useState(/** @type {null | "installing" | "restarting"} */ (null));
   const installRequested = useRef(false);
+  const delay = useUpdateDelay();
 
   const updates = useQuery({
     queryKey: ["system-updates"],
     queryFn: ({ signal }) => getJson("/api/v1/system/updates", { signal }),
     // While an install runs (even one started before a page refresh), keep asking.
-    refetchInterval: (query) => (query.state.data?.applying ? 3000 : 60 * 60 * 1000),
+    // Near the planned window, check often enough to show it starting.
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      if (data?.applying) return 3000;
+      const start = data?.schedule?.window_start;
+      if (start && start * 1000 - Date.now() < 15 * 60 * 1000) return 30_000;
+      return 60 * 60 * 1000;
+    },
   });
   // A page opened mid-install has no `phase`; lunad's `applying` flag stands in for it.
   const serverInstalling = Boolean(updates.data?.applying);
@@ -232,6 +195,26 @@ export default function SystemUpdatesCard({ index = 0 }) {
     onError: installFailed,
   });
 
+  const automatic = useMutation({
+    mutationFn: (/** @type {boolean} */ enabled) =>
+      putJson("/api/v1/system/updates/automatic", { enabled }),
+    onSuccess: (data, enabled) => {
+      queryClient.setQueryData(["system-updates"], (/** @type {any} */ old) => (old ? { ...old, ...data } : data));
+      queryClient.invalidateQueries({ queryKey: ["system-updates"] });
+      addToast({
+        type: "success",
+        message: enabled ? "Automatic updates are on." : "Automatic updates are off.",
+      });
+    },
+    onError: (err) => {
+      addToast({
+        type: "error",
+        message: "Luna couldn't save automatic updates.",
+        description: apiErrorMessage(err, "Try again."),
+      });
+    },
+  });
+
   // Forget the failed system update so it is offered again, then install it.
   const retry = useMutation({
     mutationFn: async () => {
@@ -281,6 +264,10 @@ export default function SystemUpdatesCard({ index = 0 }) {
   const checking = check.isPending || (updates.isLoading && !updateInfo);
   const updating = phase != null || apply.isPending || retry.isPending || serverInstalling;
   const failedUpdate = updateInfo?.os_update_failed;
+  const automaticOn = updateInfo?.automatic !== false;
+  const quiet = updateInfo?.quiet_hours;
+  const schedule = updateInfo?.schedule;
+  const autoFailed = schedule?.status === "failed";
 
   const getVersionDisplay = () => {
     if (!updateInfo) return "…";
@@ -299,6 +286,58 @@ export default function SystemUpdatesCard({ index = 0 }) {
   return (
     <div data-slot="system-updates-card">
       <SettingsCard icon={Download} title="System updates" padding={false} index={index} noHeightAnim={false}>
+        <SettingsRow
+          label="Install updates automatically"
+          description={
+            automaticOn
+              ? "Luna installs updates during quiet hours and waits while someone is using it."
+              : "Turn this on to let Luna install updates during quiet hours."
+          }
+        >
+          <Toggle
+            checked={automaticOn}
+            onChange={(next) => {
+              if (!automatic.isPending) automatic.mutate(next);
+            }}
+            disabled={!updateInfo || automatic.isPending || updating}
+            ariaLabel="Install updates automatically"
+            iconOn={CheckCircle}
+            iconOff={Download}
+          />
+        </SettingsRow>
+        {quiet && (
+          <SettingsRow
+            label="Quiet hours"
+            description={
+              quiet.learned
+                ? "Luna picked these hours from recent use."
+                : "Luna is still learning when this Luna is quiet, so it uses this time for now."
+            }
+          >
+            <span className="text-sm font-mono">{quiet.label}</span>
+          </SettingsRow>
+        )}
+        {automaticOn && hasUpdate && schedule && !autoFailed && (
+          <SettingsRow
+            label="Next update"
+            description={
+              schedule.status === "waiting" || schedule.status === "installing"
+                ? `Waiting for a quiet moment until ${schedule.window_label}.`
+                : `Will install on ${schedule.scheduled_label}. Luna waits if someone is using it.`
+            }
+          >
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => delay.mutate()}
+              loading={delay.isPending}
+              disabled={updating}
+              tooltip="Moves the update to the next quiet window."
+            >
+              Delay one night
+            </Button>
+          </SettingsRow>
+        )}
         <div className="px-5 py-5">
           <div className="flex items-start justify-between gap-4 mb-4">
             <div className="flex-1">
@@ -342,7 +381,9 @@ export default function SystemUpdatesCard({ index = 0 }) {
             {hasUpdate && (
               <span className="m-late inline-flex items-center gap-1.5 px-3 py-1 rounded-chip text-xs font-medium bg-warning/20 border-2 border-warning/30 text-primary">
                 <AlertCircle size={ICON_SIZE.xs} aria-hidden="true" />
-                {updateInfo.latest_version} available
+                {automaticOn && schedule && !autoFailed
+                  ? `${updateInfo.latest_version} scheduled`
+                  : `${updateInfo.latest_version} available`}
               </span>
             )}
           </div>
@@ -352,6 +393,29 @@ export default function SystemUpdatesCard({ index = 0 }) {
               You changed where Luna gets its updates. This is the version from that source.
               {olderThanRunning ? " It is older than the version Luna runs now." : ""}
             </p>
+          )}
+
+          {autoFailed && (
+            <PageNotice variant="warning" className="mb-4">
+              <div className="space-y-3">
+                <p>
+                  Luna couldn&apos;t install this update automatically. It won&apos;t try this
+                  version again unless you ask it to.
+                </p>
+                <Button
+                  variant="secondary"
+                  surface="primary"
+                  onClick={() => {
+                    setRetrying(true);
+                    setShowUpdateModal(true);
+                  }}
+                  disabled={updating}
+                >
+                  <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
+                  Try again
+                </Button>
+              </div>
+            </PageNotice>
           )}
 
           {failedUpdate && (
@@ -470,7 +534,9 @@ export default function SystemUpdatesCard({ index = 0 }) {
           )}
 
           <p className="mt-4 text-sm">
-            Luna only installs updates when you tell it to.
+            {automaticOn
+              ? "Luna installs updates automatically during quiet hours. You can still install one now."
+              : "Luna only installs updates when you tell it to."}
           </p>
         </div>
       </SettingsCard>

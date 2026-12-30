@@ -1952,6 +1952,19 @@ impl UpdateService {
         self.applying.load(Ordering::SeqCst)
     }
 
+    /// Leave the running process after an install: reboot for an OS image, or
+    /// exit so the service manager starts the new binary. Runs on its own
+    /// thread so the HTTP answer or scheduler can finish first.
+    pub fn finish_install(reboot: bool) {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if reboot {
+                let _ = std::process::Command::new("reboot").status();
+            }
+            std::process::exit(0);
+        });
+    }
+
     pub fn apply(&self, current_version: &str) -> Result<UpdateInfo, UpdateError> {
         if self
             .applying

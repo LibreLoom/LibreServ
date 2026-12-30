@@ -12,4 +12,5 @@ pub mod staticweb;
 pub mod storage;
 pub mod system_health;
 mod update_host;
+pub mod update_schedule;
 pub mod updates;

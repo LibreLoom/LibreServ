@@ -16,7 +16,15 @@ export function useSoftwareUpdates(refreshInterval = REFRESH_MS) {
     queryKey: ["system-updates"],
     queryFn: () => getJson("/api/v1/system/updates"),
     enabled: isAdmin,
-    refetchInterval: isAdmin ? refreshInterval : false,
+    refetchInterval: (query) => {
+      if (!isAdmin) return false;
+      const data = query.state.data;
+      if (data?.applying) return 3000;
+      const start = data?.schedule?.window_start;
+      // The page is about to watch an automatic install start.
+      if (start && start * 1000 - Date.now() < 15 * 60 * 1000) return 30_000;
+      return refreshInterval;
+    },
     retry: (count, err) => {
       if (err instanceof ApiError && (err.status === 403 || err.status === 401)) {
         return false;

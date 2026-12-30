@@ -15,6 +15,22 @@ export default function SoftwareUpdatePill() {
   if (isLoading || error || !data?.update_available) return null;
 
   const version = data.latest_version || "Update";
+  const schedule = data.automatic !== false ? data.schedule : null;
+  let label = `${version} ready`;
+  let aria = `Software update ${version} available. Open Settings to install.`;
+  if (data.applying || schedule?.status === "installing") {
+    label = "Updating";
+    aria = "Luna is installing an update.";
+  } else if (schedule?.status === "failed") {
+    label = "Update failed";
+    aria = `The update to ${version} didn't install. Open Settings to try again.`;
+  } else if (schedule?.status === "waiting") {
+    label = "Update waiting";
+    aria = `The update to ${version} is waiting for a quiet moment. Open Settings for details.`;
+  } else if (schedule?.scheduled_label) {
+    label = `Update ${schedule.short_label || "scheduled"}`;
+    aria = `The update to ${version} will install on ${schedule.scheduled_label}. Open Settings for details.`;
+  }
 
   return (
     <Link
@@ -23,11 +39,11 @@ export default function SoftwareUpdatePill() {
       data-slot="software-update-pill"
       data-header-item
       className="rounded-pill no-focus-outline focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 m-press"
-      aria-label={`Software update ${version} available. Open Settings to install.`}
+      aria-label={aria}
     >
       <Pill variant="warning" className="hover:brightness-110">
         <Download size={ICON_SIZE.xs} strokeWidth={2.5} aria-hidden="true" />
-        <span className="font-medium">{version} ready</span>
+        <span className="font-medium">{label}</span>
       </Pill>
     </Link>
   );

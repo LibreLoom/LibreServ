@@ -143,6 +143,40 @@ export default [
     check: ["The dashboard shows the new version in plain words", "Settings -> System updates -> Install: the dialog closes, Luna goes quiet for a few seconds (as lunad restarts), then the page reloads on version 1.5.0", "After the restart you are still signed in"],
   },
   {
+    id: "dashboard/update-scheduled",
+    area: "Dashboard",
+    title: "Automatic update scheduled for tonight",
+    seed: (w) => {
+      w.updates = {
+        update_available: true, current_version: "1.4.2", latest_version: "1.5.0",
+        release_notes: "Faster photo scanning.", automatic: true,
+        schedule: {
+          status: "scheduled", scheduled_for: 1_800_000_000, window_start: 1_800_000_000,
+          window_end: 1_800_010_800, scheduled_label: "Wed 30 Dec at 02:00", short_label: "Wed 02:00",
+          window_label: "02:00 to 05:00", missed_windows: 0, error: null,
+        },
+      };
+    },
+    check: ["Dashboard says when the update will install", "Delay one night moves it to the next quiet window and says so", "Install now asks before restarting"],
+  },
+  {
+    id: "dashboard/update-waiting",
+    area: "Dashboard",
+    title: "Automatic update waiting for a quiet moment",
+    seed: (w) => {
+      w.updates = {
+        update_available: true, current_version: "1.4.2", latest_version: "1.5.0",
+        automatic: true,
+        schedule: {
+          status: "waiting", scheduled_for: 1_800_000_000, window_start: 1_800_000_000,
+          window_end: 1_800_010_800, scheduled_label: "Wed 30 Dec at 02:00", short_label: "Wed 02:00",
+          window_label: "02:00 to 05:00", missed_windows: 0, error: null,
+        },
+      };
+    },
+    check: ["The dashboard says Luna is waiting for a quiet moment", "The end of the window is shown", "Delay and Install now remain available"],
+  },
+  {
     id: "dashboard/update-failed",
     area: "Dashboard",
     title: "System update failed earlier",

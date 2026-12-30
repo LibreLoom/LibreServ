@@ -1,17 +1,23 @@
 use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::api::response::json_error;
-use crate::system::updates::{UpdateError, UpdateSettings};
+use crate::system::update_schedule;
+use crate::system::updates::{UpdateError, UpdateInfo, UpdateService, UpdateSettings};
 
 #[derive(Deserialize, Default)]
 struct CheckQuery {
     force: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct AutomaticBody {
+    enabled: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -28,6 +34,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/system/updates", get(check))
         .route("/api/v1/system/updates/apply", post(apply))
+        .route("/api/v1/system/updates/automatic", put(set_automatic))
+        .route("/api/v1/system/updates/delay", post(delay))
         .route(
             "/api/v1/system/updates/os-failed/clear",
             post(clear_os_failed),
@@ -55,12 +63,120 @@ async fn check(
             )
         })?
         .map_err(|e| map_err(e, "Luna couldn't check for updates. Try again."))?;
-    let mut out = serde_json::to_value(info).unwrap_or(json!({}));
+    Ok(Json(payload(&state, info)))
+}
+
+/// The feed answer plus the live install flag and the persisted schedule.
+fn payload(state: &AppState, info: UpdateInfo) -> Value {
+    let now = crate::db::now_unix();
+    let schedule = {
+        let conn = state.db.lock().unwrap_or_else(|p| p.into_inner());
+        update_schedule::state_for(&conn, &info, now, state.updates.is_applying())
+    };
+    let mut out = serde_json::to_value(&info).unwrap_or(json!({}));
     // Not part of the cached feed answer: it changes when the boot settles.
-    out["os_update_failed"] = os_update_failed_json(&state);
+    out["os_update_failed"] = os_update_failed_json(state);
     // Also live: a page opened mid-install must still show it installing.
     out["applying"] = json!(state.updates.is_applying());
-    Ok(Json(out))
+    out["automatic"] = json!(schedule.automatic);
+    out["quiet_hours"] = json!(schedule.quiet_hours);
+    out["schedule"] = json!(schedule.schedule);
+    out
+}
+
+fn check_info(state: &AppState) -> Result<UpdateInfo, (StatusCode, Json<Value>)> {
+    let svc = state.updates.clone();
+    let version = crate::version().to_string();
+    svc.check(&version, false)
+        .map_err(|e| map_err(e, "Luna couldn't check for updates. Try again."))
+}
+
+async fn set_automatic(
+    State(state): State<AppState>,
+    Extension(user): Extension<crate::auth::CurrentUser>,
+    Json(body): Json<AutomaticBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_admin(&user)?;
+    if state.updates.is_applying() {
+        return Err(json_error(
+            StatusCode::CONFLICT,
+            "Luna is installing an update.",
+        ));
+    }
+    let info = tokio::task::spawn_blocking({
+        let state = state.clone();
+        move || check_info(&state)
+    })
+    .await
+    .map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't save automatic updates. Try again.",
+        )
+    })??;
+    let now = crate::db::now_unix();
+    let db = state.db.clone();
+    let for_save = info.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        update_schedule::set_automatic(&conn, body.enabled, &for_save, now)
+    })
+    .await
+    .map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't save automatic updates. Try again.",
+        )
+    })?
+    .map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't save automatic updates. Try again.",
+        )
+    })?;
+    Ok(Json(payload(&state, info)))
+}
+
+async fn delay(
+    State(state): State<AppState>,
+    Extension(user): Extension<crate::auth::CurrentUser>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_admin(&user)?;
+    if state.updates.is_applying() {
+        return Err(json_error(
+            StatusCode::CONFLICT,
+            "Luna is installing an update.",
+        ));
+    }
+    let info = tokio::task::spawn_blocking({
+        let state = state.clone();
+        move || check_info(&state)
+    })
+    .await
+    .map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't delay the update. Try again.",
+        )
+    })??;
+    let now = crate::db::now_unix();
+    let db = state.db.clone();
+    let for_plan = info.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        update_schedule::delay_plan(&conn, &for_plan, now).map(|_| ())
+    })
+    .await
+    .map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't delay the update. Try again.",
+        )
+    })?;
+    if let Err(message) = result {
+        return Err(json_error(StatusCode::BAD_REQUEST, message));
+    }
+    Ok(Json(payload(&state, info)))
 }
 
 /// `{ "version": "…" }` when the last OS update didn't start and Luna went
@@ -83,6 +199,9 @@ async fn clear_os_failed(
         .await
         .map_err(|_| clear_failed())?
         .map_err(|_| clear_failed())?;
+    // A manual retry or a fresh automatic attempt may be planned now.
+    let conn = state.db.lock().unwrap_or_else(|p| p.into_inner());
+    update_schedule::clear_plan(&conn);
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -111,16 +230,6 @@ async fn apply(
                 )
             })?
             .map_err(|e| map_err(e, "Luna couldn't install the update. Try again."))?;
-        let reboot = info.reboot_required;
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            if reboot {
-                let _ = std::process::Command::new("reboot").status();
-                // If reboot is unavailable (dev), fall back to process exit.
-                std::process::exit(0);
-            }
-            std::process::exit(0);
-        });
         Ok::<_, (StatusCode, Json<Value>)>(info)
     })
     .await
@@ -132,6 +241,7 @@ async fn apply(
     })??;
     let reboot = info.reboot_required;
     let latest = info.latest_version.clone();
+    UpdateService::finish_install(reboot);
     Ok(Json(json!({
         "ok": true,
         "latest_version": latest,
@@ -247,8 +357,12 @@ async fn save_source(
     state
         .updates
         .reconfigure(effective.feed_url, effective.channel, effective.keys);
-    let stored =
-        crate::system::updates::load_settings(&state.db.lock().unwrap()).unwrap_or_default();
+    // A new channel or source may offer a different version. The next check
+    // plans that offer afresh rather than keeping the old version's date.
+    let conn = state.db.lock().unwrap_or_else(|p| p.into_inner());
+    update_schedule::clear_plan(&conn);
+    let stored = crate::system::updates::load_settings(&conn).unwrap_or_default();
+    drop(conn);
     let mut out = source_json(&state, &stored);
     out["ok"] = json!(true);
     Ok(Json(out))

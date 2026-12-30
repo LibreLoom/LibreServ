@@ -60,6 +60,22 @@ describe("SoftwareUpdatePill", () => {
     expect(container.querySelector('[data-slot="software-update-pill"]')).toBeNull();
   });
 
+  it("shows the scheduled time instead of a manual prompt", () => {
+    vi.mocked(useSoftwareUpdates).mockReturnValue(/** @type {any} */({
+      data: {
+        update_available: true,
+        latest_version: "0.2.0",
+        automatic: true,
+        schedule: { status: "scheduled", scheduled_label: "Wed 30 Dec at 02:00", short_label: "Wed 02:00" },
+      },
+      isLoading: false,
+      error: null,
+    }));
+    renderPill();
+    expect(screen.getByText("Update Wed 02:00")).toBeInTheDocument();
+    expect(screen.getByRole("link")).toHaveAccessibleName(/will install on Wed 30 Dec at 02:00/);
+  });
+
   it("shows the update version when an update is available", () => {
     vi.mocked(useSoftwareUpdates).mockReturnValue(/** @type {any} */({
       data: { update_available: true, latest_version: "0.2.0" },

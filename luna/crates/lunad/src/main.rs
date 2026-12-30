@@ -147,6 +147,20 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
     connect.restore_tunnel_from_disk();
     let state = AppState::new(conn, drive_manager, &cfg.data_dir).with_connect(connect.clone());
 
+    // A changed running version means an update finished. Leave Admins one
+    // dashboard notice, including after an unattended automatic update.
+    {
+        let conn = state.db.lock().expect("db");
+        let version = lunad::version();
+        let previous = lunad::db::get_meta(&conn, "updates.last_running_version")
+            .ok()
+            .flatten();
+        if previous.as_deref().is_some_and(|old| old != version) {
+            let _ = lunad::notices::publish_luna_updated(&conn, version, "");
+        }
+        let _ = lunad::db::set_meta(&conn, "updates.last_running_version", version);
+    }
+
     // One-shot: pull pre-microdb index/hash/upload rows out of luna.db into
     // each mounted drive's marker database before photos catch-up or search
     // fans out.
@@ -591,19 +605,74 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
         }
     }));
 
+    // Quiet-hours history: one active minute at a time while somebody has
+    // used Luna in the last 90 seconds. No request details are kept.
+    let activity_state = state.clone();
+    bg_tasks.push(tokio::spawn(async move {
+        let mut ticker = lunad::clock::interval(std::time::Duration::from_secs(30));
+        ticker.tick().await;
+        loop {
+            let now = lunad::db::now_unix();
+            let last = activity_state
+                .last_human_activity
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let minute = now / 60;
+            if last > 0
+                && last >= now - 90
+                && activity_state
+                    .activity_recorded_minute
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    != minute
+            {
+                let db = activity_state.db.clone();
+                let recorded = tokio::task::spawn_blocking(move || {
+                    let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+                    lunad::system::update_schedule::record_active_minute(&conn, now)
+                })
+                .await
+                .unwrap_or(false);
+                if recorded {
+                    activity_state
+                        .activity_recorded_minute
+                        .store(minute, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            ticker.tick().await;
+        }
+    }));
+
+    // Automatic system updates: check the persisted plan every half minute.
+    // The update check itself is cached for an hour, so this is not a feed poll.
+    let schedule_state = state.clone();
+    bg_tasks.push(tokio::spawn(async move {
+        let mut ticker = lunad::clock::interval(std::time::Duration::from_secs(30));
+        ticker.tick().await;
+        loop {
+            let state = schedule_state.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                lunad::system::update_schedule::run_automatic(&state);
+            })
+            .await;
+            ticker.tick().await;
+        }
+    }));
+
     // Cloud backups: copy every active backup to Luna Connect every 6 hours,
     // and check a sample of each one once a day. Each loop awaits its own run
     // before waiting again, so runs never overlap.
     let cloud_db = state.db.clone();
     let cloud_connect = state.connect.clone();
     let cloud_health = state.health_cache.clone();
+    let cloud_work = state.clone();
     bg_tasks.push(tokio::spawn(async move {
         let mut ticker = lunad::clock::interval(std::time::Duration::from_secs(6 * 60 * 60));
         loop {
             ticker.tick().await;
             let db = cloud_db.clone();
             let connect = cloud_connect.clone();
+            let work_state = cloud_work.clone();
             let changed = tokio::task::spawn_blocking(move || {
+                let _work = work_state.begin_work();
                 let store = lunad::api::cloud_backups::connect_store(&connect, &db);
                 let store_ref = store
                     .as_ref()
@@ -642,6 +711,7 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
     // once at start, then run every active backup every 30 minutes.
     let backups_db = state.db.clone();
     let backups_health = state.health_cache.clone();
+    let backups_work = state.clone();
     bg_tasks.push(tokio::spawn(async move {
         let db = backups_db.clone();
         let rebuilt = tokio::task::spawn_blocking(move || {
@@ -666,7 +736,9 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
                 continue;
             }
             let db = backups_db.clone();
+            let work_state = backups_work.clone();
             let changed = tokio::task::spawn_blocking(move || {
+                let _work = work_state.begin_work();
                 lunad::backup::drive_backup::run_all(&db, lunad::db::now_unix())
             })
             .await
@@ -721,7 +793,9 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
             }
             let db = scrub_state.db.clone();
             let flag = scrub_state.scrub_running.clone();
+            let work_state = scrub_state.clone();
             let _ = tokio::task::spawn_blocking(move || {
+                let _work = work_state.begin_work();
                 let _ = lunad::drives::scrub::scrub_all_drives_unlocked(&db);
                 if let Ok(conn) = db.lock() {
                     let _ = lunad::db::set_meta(&conn, "last_periodic_scrub_at", &now.to_string());
@@ -767,7 +841,9 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
                 continue;
             }
             let db = trim_state.db.clone();
+            let work_state = trim_state.clone();
             let _ = tokio::task::spawn_blocking(move || {
+                let _work = work_state.begin_work();
                 // Snapshot the registry, then trim without the lock: a trim
                 // can take minutes and every request needs that lock.
                 let Some(drives) = db.lock().ok().and_then(|c| lunad::db::list_drives(&c).ok())
@@ -973,9 +1049,17 @@ async fn touch_io_activity(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    if lunad::is_io_path(req.uri().path()) {
+    let path = req.uri().path().to_string();
+    let method = req.method().as_str().to_string();
+    if lunad::is_io_path(&path) {
         state.touch_io_activity();
     }
+    if lunad::is_human_activity_path(&method, &path) {
+        state.touch_human_activity();
+    }
+    // Keep the request counted until its handler finishes. Streaming bodies
+    // that outlive the handler are still covered by the recent-activity guard.
+    let _work = lunad::is_work_path(&path).then(|| state.begin_work());
     next.run(req).await
 }
 

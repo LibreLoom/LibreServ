@@ -692,12 +692,51 @@ const updatesGate = (user) => requireAdmin(user, "Only an Admin can manage updat
 get("/api/v1/system/updates", ({ world, user }) => {
   updatesGate(user);
   const { os_update_failed: failed, ...rest } = world.updates;
+  const automatic = rest.automatic !== false;
+  const schedule = automatic && rest.update_available
+    ? (rest.schedule || {
+      status: "scheduled", scheduled_for: Math.floor(Date.now() / 1000) + 3600,
+      window_start: Math.floor(Date.now() / 1000) + 3600,
+      window_end: Math.floor(Date.now() / 1000) + 3600 + 3 * 3600,
+      scheduled_label: "Wed 30 Dec at 02:00", short_label: "Wed 02:00",
+      window_label: "02:00 to 05:00", missed_windows: 0, error: null,
+    })
+    : null;
   return {
     binary_name: "lunad", checksum: "", reboot_required: false, release_notes: "",
     feed_is_newer: false, from_new_source: false, applying: false,
     latest_version: rest.current_version, ...rest,
+    automatic,
+    quiet_hours: rest.quiet_hours || {
+      start_hour: 2, end_hour: 5, learned: false, label: "02:00 to 05:00", timezone: "Europe/Berlin",
+    },
+    schedule,
     os_update_failed: failed ? (typeof failed === "object" ? failed : { version: world.updates.latest_version ?? "" }) : null,
   };
+});
+put("/api/v1/system/updates/automatic", ({ world, user, body }) => {
+  updatesGate(user);
+  const enabled = body.enabled !== false;
+  world.updates = { ...world.updates, automatic: enabled, schedule: enabled ? world.updates.schedule : null };
+  return { automatic: enabled, schedule: enabled ? world.updates.schedule : null };
+});
+post("/api/v1/system/updates/delay", ({ world, user }) => {
+  updatesGate(user);
+  const old = world.updates.schedule;
+  if (old) {
+    const next = {
+      ...old,
+      scheduled_for: (old.scheduled_for || 0) + 86400,
+      window_start: (old.window_start || 0) + 86400,
+      window_end: (old.window_end || 0) + 86400,
+      scheduled_label: "Thu 31 Dec at 02:00",
+      short_label: "Thu 02:00",
+      status: "scheduled",
+      missed_windows: 0,
+    };
+    world.updates = { ...world.updates, schedule: next };
+  }
+  return { schedule: world.updates.schedule || null };
 });
 post("/api/v1/system/updates/apply", ({ world, user, fake }) => {
   updatesGate(user);

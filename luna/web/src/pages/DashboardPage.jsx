@@ -14,6 +14,7 @@ import { useAuth } from "../context/AuthContext.jsx";
 import { dashboard as greetingMessages } from "../lib/greetings.jsx";
 import SystemHealthPill from "../components/common/SystemHealthPill.jsx";
 import SoftwareUpdatePill from "../components/common/SoftwareUpdatePill.jsx";
+import SoftwareUpdateCard from "../components/dashboard/SoftwareUpdateCard.jsx";
 import TipPill from "../components/common/TipPill.jsx";
 import { KIND_ALBUM } from "../lib/access.js";
 import { memberAccessRoots } from "../lib/shareTree.js";
@@ -109,6 +110,38 @@ export default function DashboardPage() {
   const updates = useSoftwareUpdates();
   const access = useQuery(myAccessQuery(!isAdmin));
   const notices = useQuery(noticesQuery);
+
+  // A failed system update is something an Admin can act on, so it joins
+  // "Needs you" rather than waiting to be found in Settings.
+  const updateFailure = useMemo(() => {
+    const data = updates.data;
+    if (!isAdmin || !data) return null;
+    const rolledBack = data.os_update_failed;
+    const autoFailed = data.schedule?.status === "failed";
+    if (!rolledBack && !autoFailed) return null;
+    const version = rolledBack?.version || data.latest_version || "";
+    return /** @type {import("../lib/needsYou.js").NeedsYouItem} */ ({
+      id: "update:failed",
+      rank: 15,
+      tone: "problem",
+      title: [rolledBack ? "The last update didn't start" : "Luna couldn't install the update"],
+      detail: version
+        ? ["Version ", { name: version }, " wasn't installed. Open System updates to try again."]
+        : "Open System updates to try again.",
+      action: { label: "Open system updates", href: "/settings#about" },
+    });
+  }, [isAdmin, updates.data]);
+  const needsItems = useMemo(
+    () => (updateFailure ? [...items, updateFailure].sort((a, b) => a.rank - b.rank) : items),
+    [items, updateFailure],
+  );
+  const showUpdateCard = Boolean(
+    isAdmin
+    && updates.data?.update_available
+    && updates.data?.automatic !== false
+    && updates.data?.schedule
+    && updates.data.schedule.status !== "failed",
+  );
 
   // Backup row that opened its protect sheet, and whether the recovery phrase check is open.
   const [sheet, setSheet] = useState(null);
@@ -262,9 +295,15 @@ export default function DashboardPage() {
     >
       {ready && (
       <div className={cn("flex flex-col gap-8", lateClass)}>
-        {items.length > 0 && (
+        {needsItems.length > 0 && (
           <div className={cn("px-8", lateClass)}>
-            <NeedsYouCard items={items} onAction={handleAction} />
+            <NeedsYouCard items={needsItems} onAction={handleAction} />
+          </div>
+        )}
+
+        {showUpdateCard && (
+          <div className={cn("px-8", lateClass)}>
+            <SoftwareUpdateCard />
           </div>
         )}
 

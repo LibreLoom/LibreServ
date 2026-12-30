@@ -53,8 +53,18 @@ async fn list(
 
     let mut out = Vec::new();
     for row in rows {
-        // A notice with no drive is not delivered by this route yet.
         if row.drive_id.is_empty() {
+            // System notices are for Admins, who manage Luna's software.
+            if row.kind == crate::notices::LUNA_UPDATED && user.role == "admin" {
+                out.push(NoticeJson {
+                    id: row.id,
+                    kind: row.kind,
+                    drive_id: row.drive_id,
+                    drive_label: String::new(),
+                    data: serde_json::from_str(&row.data).unwrap_or_else(|_| json!({})),
+                    created_at: row.created_at,
+                });
+            }
             continue;
         }
         let Some(drive) = crate::db::get_drive(&conn, &row.drive_id).map_err(|_| read_failed())?
@@ -92,9 +102,14 @@ async fn dismiss(
             "Luna doesn't know this notice.",
         ));
     };
-    if !row.drive_id.is_empty()
-        && !crate::auth::has_any_access_to_drive(&user, &conn, &row.drive_id)
-    {
+    if row.drive_id.is_empty() {
+        if row.kind != crate::notices::LUNA_UPDATED || user.role != "admin" {
+            return Err(json_error(
+                StatusCode::FORBIDDEN,
+                "You don't have access to this notice.",
+            ));
+        }
+    } else if !crate::auth::has_any_access_to_drive(&user, &conn, &row.drive_id) {
         return Err(json_error(
             StatusCode::FORBIDDEN,
             "You don't have access to this notice.",

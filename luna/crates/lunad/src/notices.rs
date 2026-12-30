@@ -22,6 +22,9 @@ pub const NOTICE_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 /// A drive Luna opened after it was not shut down properly.
 pub const DRIVE_REPAIR: &str = "drive_repair";
 
+/// Luna's own software was updated. Delivered to Admins only.
+pub const LUNA_UPDATED: &str = "luna_updated";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoticeRow {
     pub id: String,
@@ -91,6 +94,33 @@ pub fn publish_drive_repair(
             uuid::Uuid::new_v4().to_string(),
             DRIVE_REPAIR,
             drive_id,
+            data,
+            now,
+            now + NOTICE_TTL_SECS
+        ],
+    )?;
+    Ok(())
+}
+
+/// Record that Luna now runs `version`. Only the newest completion notice is
+/// kept, so two updates close together do not stack up on the dashboard.
+pub fn publish_luna_updated(conn: &Connection, version: &str, notes: &str) -> anyhow::Result<()> {
+    let version = version.trim();
+    if version.is_empty() {
+        return Ok(());
+    }
+    conn.execute(
+        "DELETE FROM notices WHERE kind = ?1 AND drive_id = ''",
+        params![LUNA_UPDATED],
+    )?;
+    let now = crate::db::now_unix();
+    let data = serde_json::json!({ "version": version, "notes": notes }).to_string();
+    conn.execute(
+        "INSERT INTO notices (id, kind, drive_id, data, created_at, expires_at)
+         VALUES (?1, ?2, '', ?3, ?4, ?5)",
+        params![
+            uuid::Uuid::new_v4().to_string(),
+            LUNA_UPDATED,
             data,
             now,
             now + NOTICE_TTL_SECS

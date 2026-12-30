@@ -28,6 +28,14 @@ export async function dismissNotice(id) {
  * @returns {{ tone: "info" | "problem", title: Array<string | { name: string }>, detail: string } | null}
  */
 export function noticeCopy(notice) {
+  if (notice?.kind === "luna_updated") {
+    const version = notice.data?.version;
+    return {
+      tone: "info",
+      title: [version ? `Luna updated to ${version}` : "Luna was updated"],
+      detail: "The update finished and Luna is running the new version.",
+    };
+  }
   if (notice?.kind !== "drive_repair") return null;
   const drive = { name: notice.drive_label };
   const outcome = notice.data?.outcome;

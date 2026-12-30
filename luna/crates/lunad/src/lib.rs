@@ -192,6 +192,13 @@ pub struct AppState {
     pub health_cache: crate::system::system_health::HealthCache,
     pub ram_cache: crate::drives::ram_cache::RamCache,
     pub last_io_activity: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    /// Last request that looked like a person using Luna (not a poll or job).
+    pub last_human_activity: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    /// Requests and background jobs currently doing work that a restart
+    /// should not interrupt.
+    pub active_work: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Last wall-clock minute already counted in the quiet-hours history.
+    pub activity_recorded_minute: std::sync::Arc<std::sync::atomic::AtomicI64>,
     pub scrub_running: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Reads whole drives into the file index so search finds every folder.
     pub search_index: Arc<crate::files::search_indexer::SearchIndexer>,
@@ -318,6 +325,9 @@ impl AppState {
             health_cache: crate::system::system_health::HealthCache::default(),
             ram_cache: crate::drives::ram_cache::RamCache::new(),
             last_io_activity: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            last_human_activity: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            active_work: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            activity_recorded_minute: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             scrub_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             search_index,
             collab: Arc::new(crate::office::collab::CollabHub::new()),
@@ -340,6 +350,74 @@ impl AppState {
         self.last_io_activity
             .store(crate::db::now_unix(), std::sync::atomic::Ordering::Relaxed);
     }
+
+    pub fn touch_human_activity(&self) {
+        self.last_human_activity
+            .store(crate::db::now_unix(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Count work that a system update should let finish before restarting.
+    pub fn begin_work(&self) -> WorkGuard {
+        self.active_work
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        WorkGuard {
+            active: self.active_work.clone(),
+        }
+    }
+}
+
+/// Keeps an in-flight request or job counted until it finishes.
+pub struct WorkGuard {
+    active: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Drop for WorkGuard {
+    fn drop(&mut self) {
+        self.active
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// A request that looks like somebody using Luna, rather than a poll, a
+/// background job or a device sync. Quiet hours learn from these only.
+pub fn is_human_activity_path(method: &str, path: &str) -> bool {
+    const NOT_HUMAN: [&str; 16] = [
+        "/dav/",
+        "/api/v1/jobs",
+        "/api/v1/uploads",
+        "/api/v1/system/updates",
+        "/api/v1/system/health",
+        "/api/v1/me/notices",
+        "/api/v1/connect/",
+        "/api/v1/network/status",
+        "/api/v1/setup",
+        "/api/v1/auth/me",
+        "/api/v1/health",
+        "/api/v1/drives/detected",
+        "/api/v1/drives/health",
+        "/api/v1/me/access",
+        "/api/v1/me/recents",
+        "/api/v1/backups",
+    ];
+    if NOT_HUMAN.iter().any(|prefix| path.starts_with(prefix)) {
+        return false;
+    }
+    if path.starts_with("/s/") || is_io_path(path) {
+        return true;
+    }
+    if !matches!(method, "GET" | "HEAD" | "OPTIONS") {
+        return true;
+    }
+    path.starts_with("/api/v1/office/")
+        || path.starts_with("/api/v1/forms")
+        || path.starts_with("/api/v1/photos")
+        || path.starts_with("/api/v1/drives/")
+}
+
+/// Requests that move file data or hold a long-lived session. They count as
+/// work until their handler returns, and keep the nightly scrub from starting.
+pub fn is_work_path(path: &str) -> bool {
+    is_io_path(path) || path.starts_with("/api/v1/office/") || path.starts_with("/eurooffice/")
 }
 
 /// Does a request path move or read file data? Such requests keep the nightly
