@@ -168,8 +168,8 @@ export default function SegmentedControl({
             disabled
               ? cn(idleTextClass, "opacity-50 cursor-not-allowed")
               : value === optValue
-                ? selectedTextClass
-                : idleTextClass
+                ? cn(selectedTextClass, "cursor-pointer")
+                : cn(idleTextClass, "cursor-pointer")
           )}
           role="radio"
           // The selected button sits on the sliding indicator, a sibling —

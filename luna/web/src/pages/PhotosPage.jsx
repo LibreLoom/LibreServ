@@ -2510,6 +2510,14 @@ export default function PhotosPage() {
             }
           }}
           onFavorite={(p) => favorite.mutateAsync(p)}
+          canEdit
+          onPhotoSaved={(saved) => {
+            queryClient.invalidateQueries({ queryKey: ["photos"] });
+            queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
+            queryClient.invalidateQueries({ queryKey: ["photos-places"] });
+            queryClient.invalidateQueries({ queryKey: ["photos-status"] });
+            invalidateFilesFor([{ drive_id: saved.driveId }]);
+          }}
           onShare={setSharePhoto}
           onAlbum={(p) => setAlbumPick([p])}
           onTrash={setTrashPhoto}

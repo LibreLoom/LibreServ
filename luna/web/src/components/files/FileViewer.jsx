@@ -559,6 +559,13 @@ export default function FileViewer({
             (onNavigateMedia || onOpenPath)?.(next.path);
           }
         }}
+        canEdit={!guest && canWrite}
+        onPhotoSaved={(saved) => {
+          onSaved?.();
+          if (saved.mode === "copy" && onOpenPath) {
+            onOpenPath(saved.path);
+          }
+        }}
         onShare={onShare ? (p) => onShare(p.path) : undefined}
         onTrash={onTrash ? (p) => onTrash(p.path) : undefined}
       />
