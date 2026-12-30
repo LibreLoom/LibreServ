@@ -415,6 +415,27 @@ describe("FileViewer text editor (fullscreen)", () => {
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     expect(screen.queryByText(/convert it to a/i)).not.toBeInTheDocument();
   });
+
+  it("passes the file path to onShare when clicking Share in the editor rail", async () => {
+    mockTextFetch();
+    const onShare = vi.fn();
+
+    render(
+      <FileViewer
+        open
+        driveId="d1"
+        path="notes/note.txt"
+        onShare={onShare}
+        onClose={() => {}}
+      />,
+    );
+
+    await screen.findByLabelText("Contents of note.txt");
+    const rail = /** @type {HTMLElement} */ (document.querySelector('[data-slot="editor-rail"]'));
+    fireEvent.click(within(rail).getByRole("button", { name: "Share" }));
+    expect(onShare).toHaveBeenCalledTimes(1);
+    expect(onShare).toHaveBeenCalledWith("notes/note.txt");
+  });
 });
 
 describe("FileViewer markdown editor", () => {

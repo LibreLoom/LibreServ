@@ -430,7 +430,7 @@ export default function FileViewer({
         sessionKey={frameView.key}
         isClosing={editorOverlay.isClosing}
         canWrite={canWrite}
-        onShare={onShare}
+        onShare={onShare ? () => onShare(frameView.path) : undefined}
         menuItems={editorMenuItems}
         editorKind={frameView.isOffice ? "office" : frameView.isForm ? "form" : frameView.isDiagram ? "diagram" : frameView.isWhiteboard ? "whiteboard" : frameView.isMailbak ? "mailbak" : "text"}
         onClose={handleClose}
