@@ -5,6 +5,7 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ModalErrorNotice from "@libreloom/ui/components/common/ModalErrorNotice.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
+import SlideCollapse from "@libreloom/ui/components/common/SlideCollapse.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { Check, Upload, X } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -200,40 +201,42 @@ export default function FilePickerModal({
           aria-label="Choose a file from this device"
           onChange={(event) => takeDeviceFile(event.currentTarget)}
         />
-        {staged ? (
-          <Pill variant="default" className="max-w-full">
-            <InlinePill className="truncate">{staged.name}</InlinePill>
-            <span className="text-xs text-primary">{formatBytes(staged.size)}</span>
-            <button
-              type="button"
-              disabled={busy}
-              aria-label={`Remove ${staged.name}`}
-              className="ml-0.5 rounded-pill p-0.5 text-primary hover:bg-primary/10"
-              onClick={() => {
-                setStaged(null);
-                setError("");
-              }}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
-          </Pill>
-        ) : selectedName ? (
-          <Pill variant="default" className="max-w-full">
-            <InlinePill className="truncate">{selectedName}</InlinePill>
-            <button
-              type="button"
-              disabled={busy}
-              aria-label={`Remove ${selectedName}`}
-              className="ml-0.5 rounded-pill p-0.5 text-primary hover:bg-primary/10"
-              onClick={() => {
-                setSelected(null);
-                setError("");
-              }}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
-          </Pill>
-        ) : null}
+        <SlideCollapse show={Boolean(staged || selectedName)} gap="0.75rem">
+          {staged ? (
+            <Pill variant="default" className="max-w-full">
+              <InlinePill className="truncate">{staged.name}</InlinePill>
+              <span className="text-xs text-primary">{formatBytes(staged.size)}</span>
+              <button
+                type="button"
+                disabled={busy}
+                aria-label={`Remove ${staged.name}`}
+                className="ml-0.5 rounded-pill p-0.5 text-primary hover:bg-primary/10"
+                onClick={() => {
+                  setStaged(null);
+                  setError("");
+                }}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </Pill>
+          ) : selectedName ? (
+            <Pill variant="default" className="max-w-full">
+              <InlinePill className="truncate">{selectedName}</InlinePill>
+              <button
+                type="button"
+                disabled={busy}
+                aria-label={`Remove ${selectedName}`}
+                className="ml-0.5 rounded-pill p-0.5 text-primary hover:bg-primary/10"
+                onClick={() => {
+                  setSelected(null);
+                  setError("");
+                }}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </Pill>
+          ) : null}
+        </SlideCollapse>
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
