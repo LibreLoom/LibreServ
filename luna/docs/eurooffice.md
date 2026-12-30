@@ -63,6 +63,31 @@ client-side; lunad is a thin storage + collaboration relay.
    No `/downloadas` request is made — nothing in Luna converts document
    formats to PDF.
 
+## Version history
+
+Version history is on for every office open. Each checkpoint keeps a snapshot
+of the file before the next save:
+
+- the first save of a file always keeps the original as version 1;
+- later saves by the same person coalesce until 10 minutes have passed;
+- an explicit restore checkpoints the current file first, so a restore can be
+  undone from the same panel.
+
+Snapshots live on the drive in `{prefix}-versions/` with metadata in the
+`office_versions` table of the drive's microdb. ZIP-based formats (OOXML/ODF)
+are stored as deduplicated, zstd-compressed ZIP members, so an edit that
+changes one part costs only that part. RTF falls back to one compressed
+whole-file blob. Each file keeps the newest 20 versions; older ones and unused
+blobs are pruned. Renames and moves carry a file's history with it, and
+deleting a file drops it.
+
+The editor's callbacks ride inside the session's bundle URL: `GET
+/s/office-bundle/{key}/{bundle_id}/__history` lists versions,
+`/__history/<version>/v.<ext>` serves one for preview (and `/__history/current`
+serves the live file), and `PUT .../__history/restore/<version>` restores one
+with the office token's write permission. A view-only session can browse and
+preview history but does not get the restore callback.
+
 ## Installing the pack (required to edit)
 
 EuroOffice is AGPL-3.0. Sol does **not** ship the binaries in git.

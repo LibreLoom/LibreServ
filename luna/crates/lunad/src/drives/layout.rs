@@ -9,6 +9,7 @@
 //! | `{p}-thumbs/`                   | photos thumbnails                  |
 //! | `{p}-shared-albums/`            | shared album image copies           |
 //! | `{p}-backups/`                  | drive backups stored on this drive  |
+//! | `{p}-versions/`                 | office document version snapshots   |
 //! | `{p}-upload.<id>.part`          | in-flight uploads                   |
 //! | `{p}.tmp.<pid>.<nonce>`         | marker temp files                   |
 //!
@@ -146,6 +147,11 @@ impl Layout {
         format!("{}-backups", self.prefix)
     }
 
+    /// Office document versions directory name.
+    pub fn versions_name(&self) -> String {
+        format!("{}-versions", self.prefix)
+    }
+
     /// In-flight upload temp name for upload id `id`.
     pub fn upload_part_name(&self, id: &str) -> String {
         format!("{}-upload.{id}.part", self.prefix)
@@ -165,6 +171,10 @@ impl Layout {
 
     pub fn backups_dir(&self, root: &Path) -> PathBuf {
         root.join(self.backups_name())
+    }
+
+    pub fn versions_dir(&self, root: &Path) -> PathBuf {
+        root.join(self.versions_name())
     }
 
     /// Is `name` (a single path segment, or basename of a rel path) inside

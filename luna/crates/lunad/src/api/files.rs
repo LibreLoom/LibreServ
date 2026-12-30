@@ -2039,6 +2039,23 @@ async fn upload(
                 }
 
                 let rel = crate::photos::photos_indexer::join_rel(&dest_rel, &name);
+                let snapshot_existing = |dest: &std::path::Path| {
+                    if !(may_overwrite && dest.exists()) {
+                        return;
+                    }
+                    let root = std::path::Path::new(&drive_root.mount_point);
+                    let author_id = format!("user:{}", user.id);
+                    if let Err(err) = crate::office::versions::checkpoint_before_write(
+                        root,
+                        &rel,
+                        dest,
+                        &author_id,
+                        &user.username,
+                        false,
+                    ) {
+                        tracing::warn!(error = %err, "office version snapshot failed");
+                    }
+                };
                 let max_dirty =
                     crate::budget::cache_budget_from(crate::budget::meminfo().available_bytes)
                         .dirty_max_file_bytes;
@@ -2051,6 +2068,7 @@ async fn upload(
 
                 match buffer_field_up_to(&mut field, max_dirty, &temp).await {
                     Ok(Some(bytes)) => {
+                        snapshot_existing(&dest);
                         if state
                             .ram_cache
                             .accept_dirty(&id, &rel, &name, bytes.clone(), may_overwrite)
@@ -2180,6 +2198,7 @@ async fn upload(
                     }
                     Ok(None) => {
                         // Already fully spilled to `temp` by buffer_field_up_to.
+                        snapshot_existing(&dest);
                     }
                     Err(e) => {
                         let _ = tokio::fs::remove_file(&temp).await;

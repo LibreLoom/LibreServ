@@ -11,6 +11,7 @@ import { perfEnd } from "../../../lib/perf.js";
 import {
   canSaveOfficeExt,
   createEuroOfficeSession,
+  bundleUrl,
   emitEuroOfficeSaved,
   getEuroOfficeHistoryIndex,
   resetEuroOfficeModified,
@@ -18,6 +19,9 @@ import {
   requestEuroOfficeSaveLock,
   releaseEuroOfficeSaveLock,
   restoreEuroOfficeEditing,
+  listEuroOfficeVersions,
+  euroOfficeVersionPreviewUrl,
+  restoreEuroOfficeVersion,
   ensureOfficeBundle,
   euroOfficeDocumentType,
   isEuroOfficeApiUrlCurrent,
@@ -50,6 +54,15 @@ const AUTOSAVE_TICK_MS = 250;
 // still release the save lock — otherwise autosave and the Save button
 // stay wedged forever behind savingRef.
 const SAVE_TIMEOUT_MS = 180_000;
+
+/**
+ * @typedef {{
+ *   destroyEditor?: () => void,
+ *   refreshHistory?: (data: any) => void,
+ *   setHistoryData?: (data: any) => void,
+ *   showMessage?: (title: string, msg?: string) => void,
+ * }} EuroOfficeEditor
+ */
 
 /**
  * Absolute URL for a public Luna web asset (DocsAPI logo must be absolute).
@@ -96,7 +109,7 @@ export default function EuroOfficeHost({
   const mountId = useId().replace(/:/g, "");
   const placeholderId = `luna-eurooffice-${mountId}`;
   const mountRef = useRef(/** @type {HTMLDivElement | null} */ (null));
-  const editorRef = useRef(/** @type {{ destroyEditor?: () => void } | null} */ (null));
+  const editorRef = useRef(/** @type {EuroOfficeEditor | null} */ (null));
   const dirtyRef = useRef(false);
   const dirtySinceRef = useRef(0);
   // Bumped on every edit (local or foreign). A save only clears the dirty
@@ -215,7 +228,7 @@ export default function EuroOfficeHost({
     let cancelled = false;
     let timedOut = false;
     const isExpired = () => cancelled || timedOut;
-    let editor = /** @type {{ destroyEditor?: () => void } | null} */ (null);
+    let editor = /** @type {EuroOfficeEditor | null} */ (null);
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let timeoutId;
     /** @type {ReturnType<typeof setInterval> | undefined} */
@@ -244,6 +257,8 @@ export default function EuroOfficeHost({
     let recoveryPending = false;
     let recoveryInFlight = false;
     let canSave = false;
+    /** @type {{ currentVersion: number, history: any[] } | null} */
+    let officeHistory = null;
     const hasLiveUnsavedEdits = () => {
       if (dirtyRef.current) return true;
       const liveFrame = /** @type {HTMLIFrameElement | null} */ (
@@ -546,6 +561,101 @@ export default function EuroOfficeHost({
                     // coded "stale" drop — without this callback it falls back to
                     // setViewModeDisconnect and permanently flips the app to view
                     // mode. Remounting against the current bundle is our refresh.
+                    requestReload();
+                  },
+                  // Version history is on by default: DocsAPI enables it only
+                  // when this callback exists. Earlier versions are listed from
+                  // Luna's drive store, previewed through the session's scoped
+                  // URL, and restored server-side.
+                  onRequestHistory: () => {
+                    if (isExpired()) return;
+                    void (async () => {
+                      try {
+                        const data = await listEuroOfficeVersions(session);
+                        if (isExpired()) return;
+                        officeHistory = data;
+                        editor?.refreshHistory?.(data);
+                      } catch (err) {
+                        if (isExpired()) return;
+                        editor?.refreshHistory?.({
+                          error:
+                            err instanceof Error
+                              ? err.message
+                              : "Couldn't load version history. Try again.",
+                        });
+                      }
+                    })();
+                  },
+                  onRequestHistoryData: (event) => {
+                    if (isExpired()) return;
+                    const payload =
+                      event && typeof event === "object" && "data" in event
+                        ? event.data
+                        : event;
+                    const version = Number(payload);
+                    if (!Number.isFinite(version)) return;
+                    void (async () => {
+                      try {
+                        const data = officeHistory ?? (await listEuroOfficeVersions(session));
+                        if (isExpired()) return;
+                        officeHistory = data;
+                        const entry = data.history?.find((v) => v.version === version);
+                        if (!entry) throw new Error("That version is no longer available.");
+                        const fileType = entry.fileType || session.file_type || ext;
+                        const isCurrent = version === data.currentVersion;
+                        const url = isCurrent
+                          ? bundleUrl(session, `origin.${fileType}`)
+                          : euroOfficeVersionPreviewUrl(session, version, fileType);
+                        editor?.setHistoryData?.({
+                          version,
+                          key: entry.key,
+                          url,
+                          fileType,
+                          token: session.token,
+                        });
+                      } catch (err) {
+                        if (isExpired()) return;
+                        editor?.setHistoryData?.({
+                          error:
+                            err instanceof Error
+                              ? err.message
+                              : "Couldn't load that version. Try again.",
+                        });
+                      }
+                    })();
+                  },
+                  ...(write
+                    ? {
+                        onRequestRestore: (event) => {
+                          const payload =
+                            event && typeof event === "object" && "data" in event
+                              ? event.data
+                              : event;
+                          const version = Number(payload?.version ?? payload);
+                          if (!Number.isFinite(version)) return;
+                          void (async () => {
+                            try {
+                              if (dirtyRef.current && saveFnRef.current) {
+                                await saveFnRef.current().catch(() => false);
+                              }
+                              if (isExpired()) return;
+                              await restoreEuroOfficeVersion(session, version);
+                              if (isExpired()) return;
+                              requestReload({ force: true });
+                            } catch (err) {
+                              editor?.showMessage?.(
+                                err instanceof Error
+                                  ? err.message
+                                  : "Couldn't restore that version. Try again.",
+                              );
+                            }
+                          })();
+                        },
+                      }
+                    : {}),
+                  onRequestHistoryClose: () => {
+                    // Leaving history mode remounts against the current bundle;
+                    // requestReload flushes any unsaved edits first.
                     requestReload();
                   },
                   onError: (event) => {

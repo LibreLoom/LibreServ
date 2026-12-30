@@ -751,7 +751,232 @@ async fn scoped_bundle_get_inner(
     if current_office_access(state, &claims).is_none() {
         return Err(forbidden());
     }
+    if name == crate::office::versions::HISTORY_PREFIX
+        || name.starts_with(&format!("{}/", crate::office::versions::HISTORY_PREFIX))
+    {
+        return office_history_get(state, &claims, name, head_only).await;
+    }
     bundle_read(state, key, name, head_only).await
+}
+
+/// Version history requests ride inside the session's bundle URL so the
+/// iframe's path-scoped `luna_office` cookie reaches preview downloads.
+async fn office_history_get(
+    state: &AppState,
+    claims: &OfficeClaims,
+    name: &str,
+    head_only: bool,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    use crate::office::versions;
+
+    let (root, abs, modified) = {
+        let conn = state.db.lock().map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna couldn't open this document right now. Try again.",
+            )
+        })?;
+        let drive =
+            files::drive_root(&conn, &claims.drive_id).map_err(crate::api::files::map_files_err)?;
+        let (abs, meta) = files::file_path(&conn, &claims.drive_id, &claims.path)
+            .map_err(crate::api::files::map_files_err)?;
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        (std::path::PathBuf::from(drive.mount_point), abs, modified)
+    };
+
+    if name == versions::HISTORY_PREFIX {
+        let rel = claims.path.clone();
+        let root_list = root.clone();
+        let rows = tokio::task::spawn_blocking(move || versions::list(&root_list, &rel))
+            .await
+            .map_err(|_| {
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Luna couldn't load the version history. Try again.",
+                )
+            })?
+            .map_err(|_| {
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Luna couldn't load the version history. Try again.",
+                )
+            })?;
+        let base_key = claims.key.clone().unwrap_or_else(|| "document".to_string());
+        let current_author = versions::author_name_for_claims(state, claims);
+        let ext = claims
+            .path
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        let mut history = Vec::with_capacity(rows.len() + 1);
+        for row in &rows {
+            history.push(json!({
+                "version": row.version,
+                "versionGroup": row.version,
+                "created": versions::iso_utc(row.created_at),
+                "user": { "id": row.author_id, "name": row.author_name },
+                "key": format!("{base_key}-v{}", row.version),
+                "fileType": row.file_type,
+            }));
+        }
+        let current_version = rows.last().map(|r| r.version).unwrap_or(0) + 1;
+        history.push(json!({
+            "version": current_version,
+            "versionGroup": current_version,
+            "created": versions::iso_utc(modified),
+            "user": { "id": claims.sub, "name": current_author },
+            "key": base_key,
+            "fileType": ext,
+        }));
+        let mut res = Json(json!({
+            "currentVersion": current_version,
+            "history": history,
+        }))
+        .into_response();
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return Ok(res);
+    }
+
+    let rest = name
+        .strip_prefix(&format!("{}/", versions::HISTORY_PREFIX))
+        .unwrap_or("");
+    let (version_part, file_part) = rest.split_once('/').ok_or_else(|| {
+        json_error(
+            StatusCode::BAD_REQUEST,
+            "That version request is not valid.",
+        )
+    })?;
+    let bytes = if version_part == "current" {
+        tokio::task::spawn_blocking(move || std::fs::read(&abs))
+            .await
+            .map_err(|_| {
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Luna couldn't read that version. Try again.",
+                )
+            })?
+            .map_err(|_| {
+                json_error(
+                    StatusCode::NOT_FOUND,
+                    "That version of this document is no longer available.",
+                )
+            })?
+    } else {
+        let version: i64 = version_part.parse().map_err(|_| {
+            json_error(
+                StatusCode::BAD_REQUEST,
+                "That version request is not valid.",
+            )
+        })?;
+        let rel = claims.path.clone();
+        let root_read = root.clone();
+        tokio::task::spawn_blocking(move || versions::read_version(&root_read, &rel, version))
+            .await
+            .map_err(|_| {
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Luna couldn't read that version. Try again.",
+                )
+            })?
+            .map_err(|_| {
+                json_error(
+                    StatusCode::NOT_FOUND,
+                    "That version of this document is no longer available.",
+                )
+            })?
+    };
+    let builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_LENGTH, bytes.len().to_string())
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_TYPE, bundle_mime(file_part));
+    if head_only {
+        return Ok(builder.body(Body::empty()).unwrap());
+    }
+    Ok(builder.body(Body::from(bytes)).unwrap())
+}
+
+async fn office_history_restore(
+    state: &AppState,
+    claims: &OfficeClaims,
+    version: i64,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    use crate::office::versions;
+
+    let (root, abs) = {
+        let conn = state.db.lock().map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna couldn't open this document right now. Try again.",
+            )
+        })?;
+        let drive =
+            files::drive_root(&conn, &claims.drive_id).map_err(crate::api::files::map_files_err)?;
+        let (abs, _meta) = files::file_path(&conn, &claims.drive_id, &claims.path)
+            .map_err(crate::api::files::map_files_err)?;
+        (std::path::PathBuf::from(drive.mount_point), abs)
+    };
+    let author_name = versions::author_name_for_claims(state, claims);
+    let author_id = claims.sub.clone();
+    let rel = claims.path.clone();
+    let root_restore = root.clone();
+    tokio::task::spawn_blocking(move || {
+        let bytes = versions::read_version(&root_restore, &rel, version)?;
+        // Keep the state we are about to replace so the restore itself can
+        // be undone from the history panel.
+        let _ = versions::checkpoint_before_write(
+            &root_restore,
+            &rel,
+            &abs,
+            &author_id,
+            &author_name,
+            true,
+        );
+        let temp = abs.with_file_name(format!(
+            ".luna-{}.office-restore.tmp",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::write(&temp, &bytes)?;
+        if let Ok(f) = std::fs::OpenOptions::new().read(true).open(&temp) {
+            let _ = f.sync_all();
+        }
+        if let Err(err) = files::install_temp(&temp, &abs, true) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(anyhow::Error::from(err));
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't restore that version. Try again.",
+        )
+    })?
+    .map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't restore that version. Try again.",
+        )
+    })?;
+    if let Ok(conn) = state.db.lock() {
+        crate::files::note_write(&conn, &claims.drive_id, &claims.path);
+    }
+    state.photos.upsert(&claims.drive_id, &claims.path);
+    crate::api::files::invalidate_parent_listing(state, &claims.drive_id, &claims.path);
+    state.touch_io_activity();
+    state
+        .office_docs
+        .forget_live_key(&claims.drive_id, &claims.path)
+        .await;
+    Ok(Json(json!({ "ok": true, "version": version })))
 }
 
 async fn scoped_bundle_get(
@@ -831,6 +1056,18 @@ async fn scoped_bundle_put_inner(
     } else {
         None
     };
+    if let Some(version) = name.strip_prefix("__history/restore/") {
+        if !claims.write {
+            return Err(forbidden());
+        }
+        let version: i64 = version.parse().map_err(|_| {
+            json_error(
+                StatusCode::BAD_REQUEST,
+                "That version request is not valid.",
+            )
+        })?;
+        return office_history_restore(state, &claims, version).await;
+    }
     bundle_write(state, key, name, query, body, saver).await
 }
 
@@ -961,6 +1198,10 @@ fn bundle_mime(name: &str) -> &'static str {
         Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        Some("odt") => "application/vnd.oasis.opendocument.text",
+        Some("ods") => "application/vnd.oasis.opendocument.spreadsheet",
+        Some("odp") => "application/vnd.oasis.opendocument.presentation",
+        Some("rtf") => "application/rtf",
         Some("png") => "image/png",
         Some("jpg") | Some("jpeg") => "image/jpeg",
         Some("gif") => "image/gif",

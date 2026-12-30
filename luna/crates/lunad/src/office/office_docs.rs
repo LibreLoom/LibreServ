@@ -347,6 +347,23 @@ impl OfficeDocHub {
         Some(key)
     }
 
+    /// Drop every live room bound to this file — after restoring an older
+    /// version, none of the old in-memory ops or bundle state may be reused.
+    pub async fn forget_live_key(&self, drive_id: &str, path: &str) {
+        let mut evicted = Vec::new();
+        {
+            let mut hub = self.inner.lock().await;
+            hub.sessions.retain(|key, session| {
+                let drop = session.binding.drive_id == drive_id && session.binding.path == path;
+                if drop {
+                    evicted.push(key.clone());
+                }
+                !drop
+            });
+        }
+        self.drop_bus_entries(&evicted).await;
+    }
+
     #[cfg(test)]
     pub async fn expire_claim(&self, key: &str) {
         let mut hub = self.inner.lock().await;

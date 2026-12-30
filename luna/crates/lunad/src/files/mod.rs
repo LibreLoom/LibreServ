@@ -1937,6 +1937,7 @@ pub fn delete_to_trash(
     // Trash is a revoke, not a move: grants on the trashed subject die here
     // and restoring the file never brings them back.
     crate::access::drop_subjects_under(conn, drive_id, &trash_rel).map_err(FilesError::Db)?;
+    crate::office::versions::on_delete(&root, &trash_rel);
     note_write(conn, drive_id, &trash_rel);
     // Photo previews are keyed by the path the item just left. Left behind,
     // they keep serving a deleted picture (including one from a private
@@ -2832,6 +2833,7 @@ pub fn rename(
     let parent_rel = api_rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
     let new_rel = crate::photos::photos_indexer::join_rel(parent_rel, &dest_name);
     crate::access::repath_subjects(conn, drive_id, &api_rel, &new_rel).map_err(FilesError::Db)?;
+    crate::office::versions::on_rename(&root, &api_rel, &new_rel);
     // A top-level entry's origin retitles with it: `docs/old` trashed and
     // renamed to `new` restores as `docs/new`.
     if let Some(old_entry) = top_entry
@@ -2946,6 +2948,7 @@ pub fn move_rel(
             // link on a trash item points at wherever it lands.
             crate::access::repath_subjects(conn, drive_id, &api_from, &api_to)
                 .map_err(FilesError::Db)?;
+            crate::office::versions::on_rename(&root, &api_from, &api_to);
             note_write(conn, drive_id, &api_from);
             note_write(conn, drive_id, &api_to);
             Ok(())

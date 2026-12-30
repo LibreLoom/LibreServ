@@ -497,6 +497,24 @@ pub fn complete(
         }
     }
     let dest = files::entry_path(&dir, &name);
+    if may_overwrite && dest.exists() {
+        let rel_api = crate::photos::photos_indexer::join_rel(&upload.path, &name);
+        if let Ok(drive) = files::drive_root(&conn, &upload.drive_id) {
+            let root = std::path::Path::new(&drive.mount_point);
+            let (author_id, author_name) =
+                crate::office::versions::author_for_principal(&conn, &row.principal);
+            if let Err(err) = crate::office::versions::checkpoint_before_write(
+                root,
+                &rel_api,
+                &dest,
+                &author_id,
+                &author_name,
+                false,
+            ) {
+                tracing::warn!(error = %err, "office version snapshot failed");
+            }
+        }
+    }
     // Effective overwrite comes from the recheck, never the caller's flag:
     // upload-only sessions land on install_temp's atomic no-overwrite path
     // even if a destination raced into existence after the check above.

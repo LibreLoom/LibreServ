@@ -649,7 +649,24 @@ pub fn migrate_schema(conn: &Connection) -> anyhow::Result<()> {
             last_error TEXT
          );
          CREATE INDEX IF NOT EXISTS mailbaks_file
-            ON mailbaks(file_id);",
+            ON mailbaks(file_id);
+         -- Office document versions. Each row is one saved snapshot; the
+         -- content is kept in the drive's {prefix}-versions store as
+         -- deduplicated ZIP members (or a compressed whole file for RTF).
+         CREATE TABLE IF NOT EXISTS office_versions (
+            path TEXT NOT NULL,
+            version INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            author_id TEXT NOT NULL,
+            author_name TEXT NOT NULL,
+            file_type TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            manifest TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            PRIMARY KEY (path, version)
+         );
+         CREATE INDEX IF NOT EXISTS office_versions_path
+            ON office_versions(path);",
     )?;
     ensure_search_fts(conn)?;
     crate::files::content::store::ensure_schema(conn)?;

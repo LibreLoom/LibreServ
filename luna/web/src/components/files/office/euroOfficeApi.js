@@ -755,6 +755,64 @@ export async function saveEuroOfficeDocument(
   return { bytes: out.length };
 }
 
+// ---------- version history ----------
+
+/** @param {Response} res @param {string} fallback */
+async function officeErrorMessage(res, fallback) {
+  try {
+    const data = await res.json();
+    if (typeof data?.error === "string" && data.error) return data.error;
+  } catch {
+    /* non-JSON body */
+  }
+  return fallback;
+}
+
+/**
+ * List saved versions of this office document. Returns the refreshHistory
+ * payload `{ currentVersion, history }` with entries oldest first.
+ * @param {{ bundle_url: string, token: string }} session
+ */
+export async function listEuroOfficeVersions(session) {
+  const res = await apiFetch(`${session.bundle_url}/__history`, {
+    headers: bundleHeaders(session),
+  });
+  if (!res.ok) {
+    throw new Error(await officeErrorMessage(res, "Couldn't load version history. Try again."));
+  }
+  return await res.json();
+}
+
+/**
+ * URL the editor previews an earlier version from (same-origin, so the
+ * session's path-scoped office cookie authorizes the read).
+ * @param {{ bundle_url: string }} session
+ * @param {number} version
+ * @param {string} fileType
+ */
+export function euroOfficeVersionPreviewUrl(session, version, fileType) {
+  return `${session.bundle_url}/__history/${version}/v.${encodeURIComponent(fileType)}`;
+}
+
+/**
+ * Restore an earlier saved version over the file. The server snapshots the
+ * current file first, so a restore can itself be undone.
+ * @param {{ bundle_url: string, token: string }} session
+ * @param {number} version
+ */
+export async function restoreEuroOfficeVersion(session, version) {
+  const res = await apiFetch(
+    `${session.bundle_url}/__history/restore/${encodeURIComponent(String(version))}`,
+    {
+      method: "PUT",
+      headers: bundleHeaders(session),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(await officeErrorMessage(res, "Couldn't restore that version. Try again."));
+  }
+}
+
 // ---------- in-editor downloads (File -> Download / Download As) ----------
 
 /**
