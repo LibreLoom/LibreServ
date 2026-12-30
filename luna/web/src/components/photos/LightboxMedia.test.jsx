@@ -367,7 +367,7 @@ describe("LightboxMedia loading ring", () => {
     }
   });
 
-  it("falls back to a centered spinner when the photo has no thumbnail", () => {
+  it("falls back to a centered spinner overlay when the photo has no thumbnail", () => {
     vi.useFakeTimers();
     try {
       const { container } = renderMedia({ photo: { thumb: undefined }, timed: true });
@@ -375,13 +375,19 @@ describe("LightboxMedia loading ring", () => {
       act(() => {
         vi.advanceTimersByTime(0);
       });
-      expect(container.querySelector('[data-slot="spinner"]')).toBeTruthy();
+      const stage = container.querySelector('[data-slot="lightbox-media-stage"]');
+      const overlay = container.querySelector('[data-slot="lightbox-loading-spinner"]');
+      expect(overlay).toBeTruthy();
+      expect(overlay.parentElement).toBe(stage);
+      expect(overlay).toHaveClass("absolute", "inset-0", "flex", "items-center", "justify-center");
+      expect(overlay.querySelector('[data-slot="spinner"]')).toBeTruthy();
+      expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("falls back to a centered spinner when a thumbnail has no measured size yet", () => {
+  it("falls back to a centered spinner overlay when a thumbnail has no measured size yet", () => {
     vi.useFakeTimers();
     const restoreGeometry = stubThumbGeometry(0, 0);
     try {
@@ -389,7 +395,13 @@ describe("LightboxMedia loading ring", () => {
       act(() => {
         vi.advanceTimersByTime(0);
       });
-      expect(container.querySelector('[data-slot="spinner"]')).toBeTruthy();
+      const stage = container.querySelector('[data-slot="lightbox-media-stage"]');
+      const overlay = container.querySelector('[data-slot="lightbox-loading-spinner"]');
+      expect(overlay).toBeTruthy();
+      expect(overlay.parentElement).toBe(stage);
+      expect(overlay).toHaveClass("absolute", "inset-0", "flex", "items-center", "justify-center");
+      expect(overlay.querySelector('[data-slot="spinner"]')).toBeTruthy();
+      expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
     } finally {
       restoreGeometry();
       vi.useRealTimers();
