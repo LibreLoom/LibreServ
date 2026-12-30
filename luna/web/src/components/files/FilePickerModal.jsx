@@ -176,72 +176,81 @@ export default function FilePickerModal({
   const footer = ({ close }) => (
     <div className="space-y-4 border-t border-primary/15 pt-4">
       {note ? <p className="text-sm text-primary">{note}</p> : null}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <Button
-            variant="outline"
-            surface="secondary"
-            size="sm"
-            disabled={busy}
-            onClick={() => {
-              setError("");
-              deviceInputRef.current?.click();
-            }}
-          >
-            <Upload size={ICON_SIZE.sm} aria-hidden="true" />
-            Upload from this device
-          </Button>
-          <input
-            ref={deviceInputRef}
-            data-luna-picker-input="true"
-            type="file"
-            accept={accept || undefined}
-            className="sr-only"
-            tabIndex={-1}
-            aria-label="Choose a file from this device"
-            onChange={(event) => takeDeviceFile(event.currentTarget)}
-          />
-          {staged ? (
-            <Pill variant="default" className="max-w-full">
-              <InlinePill className="truncate">{staged.name}</InlinePill>
-              <span className="text-xs text-primary">{formatBytes(staged.size)}</span>
-              <button
-                type="button"
-                disabled={busy}
-                aria-label={`Remove ${staged.name}`}
-                className="ml-0.5 rounded-pill p-0.5 text-primary hover:bg-primary/10"
-                onClick={() => {
-                  setStaged(null);
-                  setError("");
-                }}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-            </Pill>
-          ) : selectedName ? (
-            <span className="flex items-center gap-2 text-xs text-primary">
-              <span>Picked</span>
-              <InlinePill>{selectedName}</InlinePill>
-            </span>
-          ) : null}
-        </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button
+          variant="outline"
+          surface="secondary"
+          size="sm"
+          disabled={busy}
+          onClick={() => {
+            setError("");
+            deviceInputRef.current?.click();
+          }}
+        >
+          <Upload size={ICON_SIZE.sm} aria-hidden="true" />
+          Upload from this device
+        </Button>
+        <input
+          ref={deviceInputRef}
+          data-luna-picker-input="true"
+          type="file"
+          accept={accept || undefined}
+          className="sr-only"
+          tabIndex={-1}
+          aria-label="Choose a file from this device"
+          onChange={(event) => takeDeviceFile(event.currentTarget)}
+        />
+        {staged ? (
+          <Pill variant="default" className="max-w-full">
+            <InlinePill className="truncate">{staged.name}</InlinePill>
+            <span className="text-xs text-primary">{formatBytes(staged.size)}</span>
+            <button
+              type="button"
+              disabled={busy}
+              aria-label={`Remove ${staged.name}`}
+              className="ml-0.5 rounded-pill p-0.5 text-primary hover:bg-primary/10"
+              onClick={() => {
+                setStaged(null);
+                setError("");
+              }}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </Pill>
+        ) : selectedName ? (
+          <Pill variant="default" className="max-w-full">
+            <InlinePill className="truncate">{selectedName}</InlinePill>
+            <button
+              type="button"
+              disabled={busy}
+              aria-label={`Remove ${selectedName}`}
+              className="ml-0.5 rounded-pill p-0.5 text-primary hover:bg-primary/10"
+              onClick={() => {
+                setSelected(null);
+                setError("");
+              }}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </Pill>
+        ) : null}
+      </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="primary"
-            surface="secondary"
-            loading={busy}
-            disabled={busy || (!selected && !staged)}
-            onClick={() => handOver(close)}
-          >
-            <Check size={ICON_SIZE.sm} aria-hidden="true" />
-            {confirmLabel}
-          </Button>
-          <Button variant="outline" surface="secondary" disabled={busy} onClick={close}>
-            <X size={ICON_SIZE.sm} aria-hidden="true" />
-            Cancel
-          </Button>
-        </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button
+          variant="primary"
+          surface="secondary"
+          loading={busy}
+          disabled={busy || (!selected && !staged)}
+          onClick={() => handOver(close)}
+        >
+          <Check size={ICON_SIZE.sm} aria-hidden="true" />
+          {confirmLabel}
+        </Button>
+        <Button variant="outline" surface="secondary" disabled={busy} onClick={close}>
+          <X size={ICON_SIZE.sm} aria-hidden="true" />
+          Cancel
+        </Button>
       </div>
     </div>
   );
