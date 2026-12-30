@@ -174,7 +174,7 @@ export default function FilePickerModal({
     : null;
 
   const footer = ({ close }) => (
-    <div className="space-y-3 border-t border-primary/15 pt-4">
+    <div className="space-y-4 border-t border-primary/15 pt-4">
       {note ? <p className="text-sm text-primary">{note}</p> : null}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -278,7 +278,7 @@ export default function FilePickerModal({
             locationControl={rootOptions.length > 1
               ? <PickerLocationControl options={rootOptions} value={String(rootIdx ?? 0)} onChange={chooseLocation} />
               : null}
-            listViewportClassName="min-h-[32vh] max-h-[52vh] overflow-y-auto overscroll-contain"
+            listViewportClassName="max-h-[52vh] overflow-y-auto overscroll-contain"
             multiSelect={false}
             enableDownload={false}
             enableUploadDrop={false}

@@ -2025,7 +2025,7 @@ export default function FileBrowser({
           // Do not use overflow-x-hidden here. CSS couples the axes, so a
           // hidden X makes Y compute to auto and clips the card's left edge.
           // The measure probe is already clipped in its own 0×0 box.
-          className="relative mb-3"
+          className={isPicker ? "relative mb-4" : "relative mb-3"}
           data-slot={
             folderChromeSplit
               ? "file-browser-folder-chrome-split"

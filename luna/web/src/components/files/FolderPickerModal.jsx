@@ -258,7 +258,7 @@ export default function FolderPickerModal({
             locationControl={locationOptions.length > 1
               ? <PickerLocationControl options={locationOptions} value={locationValue} onChange={changeLocation} />
               : null}
-            listViewportClassName="min-h-[32vh] max-h-[52vh] overflow-y-auto overscroll-contain"
+            listViewportClassName="max-h-[52vh] overflow-y-auto overscroll-contain"
             multiSelect={false}
             enableDownload={false}
             enableUploadDrop={false}
