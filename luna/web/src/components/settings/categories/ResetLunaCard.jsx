@@ -41,12 +41,13 @@ export default function ResetLunaCard({ index = 0 }) {
   }
 
   return (
-    <SettingsCard icon={RotateCcw} title="Reset this Luna" padding={false} index={index}>
+    <SettingsCard icon={RotateCcw} title="Reset this Luna" padding={false} index={index} keywords={["reset", "factory reset", "erase", "wipe", "start over", "accounts", "settings"]}>
       <SettingsRow
         label="Erase accounts and settings"
         description="Removes every account, share, backup setting, and drive from Luna, then starts setup again. Files on your drives are not deleted."
         hideDivider
         stack
+        keywords={["factory reset", "wipe", "erase", "start over", "fresh setup", "accounts", "settings"]}
       >
         <Button variant="accent" onClick={() => setOpen(true)}>
           <RotateCcw size={ICON_SIZE.sm} aria-hidden="true" />

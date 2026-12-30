@@ -302,11 +302,18 @@ function useLivePalette(commit) {
 const ThemeCard = memo(function ThemeCard() {
   const { theme, setTheme } = useTheme();
   return (
-    <SettingsCard icon={Palette} title="Theme" padding={false} index={0}>
+    <SettingsCard
+      icon={Palette}
+      title="Theme"
+      padding={false}
+      index={0}
+      keywords={["appearance", "dark mode", "night mode", "light mode", "system", "color scheme", "colour scheme", "display"]}
+    >
       <SettingsRow
         label="Color scheme"
         description="Choose light, dark, or your device's setting."
         stack
+        keywords={["dark", "night", "light", "theme", "color", "colour", "mode", "appearance", "system"]}
       >
         <SegmentedControl
           options={THEME_OPTIONS}
@@ -383,7 +390,13 @@ const ColorsCard = memo(function ColorsCard() {
   const readable = getContrastRatio(palette.primary, palette.secondary) >= 4.5;
 
   return (
-    <SettingsCard icon={Palette} title="Colors" padding={false} index={1}>
+    <SettingsCard
+      icon={Palette}
+      title="Colors"
+      padding={false}
+      index={1}
+      keywords={["colour", "color", "palette", "theme", "appearance", "custom", "preset", "accent", "background", "text color"]}
+    >
       <div className="flex flex-col gap-4 p-4">
         <div
           className="flex flex-wrap gap-2"
@@ -471,6 +484,7 @@ const ColorsCard = memo(function ColorsCard() {
           }
           hideDivider
           stack
+          keywords={["dark", "night", "dark theme", "color", "colour", "flipped", "separate"]}
         >
           <SegmentedControl
             aria-label="Dark mode colors"
@@ -491,7 +505,13 @@ const ColorsCard = memo(function ColorsCard() {
 const TimeCard = memo(function TimeCard() {
   const { use12HourTime, setUse12HourTime } = useTheme();
   return (
-    <SettingsCard icon={Clock} title="Time" padding={false} index={2}>
+    <SettingsCard
+      icon={Clock}
+      title="Time"
+      padding={false}
+      index={2}
+      keywords={["clock", "12-hour", "24-hour", "time format", "am pm", "appearance"]}
+    >
       <div className="px-4 py-4">
         <Toggle
           checked={Boolean(use12HourTime)}
@@ -510,7 +530,13 @@ const TimeCard = memo(function TimeCard() {
 const AnimationsCard = memo(function AnimationsCard() {
   const motionEnabled = useMotionEnabled();
   return (
-    <SettingsCard icon={Sparkles} title="Animations" padding={false} index={3}>
+    <SettingsCard
+      icon={Sparkles}
+      title="Animations"
+      padding={false}
+      index={3}
+      keywords={["motion", "animation", "movement", "reduce motion", "still", "appearance"]}
+    >
       <div className="px-4 py-4">
         <Toggle
           checked={motionEnabled}
@@ -532,7 +558,13 @@ const AnimationsCard = memo(function AnimationsCard() {
 const HapticsCard = memo(function HapticsCard() {
   const hapticsEnabled = useHapticsEnabled();
   return (
-    <SettingsCard icon={Vibrate} title="Haptics" padding={false} index={4}>
+    <SettingsCard
+      icon={Vibrate}
+      title="Haptics"
+      padding={false}
+      index={4}
+      keywords={["vibration", "vibrate", "buzz", "haptic", "touch feedback", "appearance"]}
+    >
       <div className="px-4 py-4">
         <Toggle
           checked={hapticsEnabled}
@@ -551,7 +583,13 @@ const HapticsCard = memo(function HapticsCard() {
 const TipsCard = memo(function TipsCard() {
   const tips = useTipState();
   return (
-    <SettingsCard icon={Lightbulb} title="Tips" padding={false} index={5}>
+    <SettingsCard
+      icon={Lightbulb}
+      title="Tips"
+      padding={false}
+      index={5}
+      keywords={["hints", "home tips", "show tips", "hidden tips", "appearance"]}
+    >
       <div className="px-4 py-4 space-y-4">
         <Toggle
           checked={tips.enabled}

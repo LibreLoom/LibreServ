@@ -16,6 +16,7 @@ export default function AccessAddressesCard({ index = 2 }) {
     <SettingsCard
       icon={MapPin}
       title="Where to open Luna"
+      keywords={["address", "addresses", "url", "link", "local network", "network", "lan", "ip", "hostname", "open luna", "access"]}
       headerActions={
         <InfoHint
           label="What a Luna address is"

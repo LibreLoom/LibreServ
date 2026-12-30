@@ -320,7 +320,8 @@ describe("SettingsPage", () => {
       const results = await screen.findByRole("heading", { level: 1, name: "Search results" });
       expect(results).toBeTruthy();
       const hit = await screen.findByRole("button", { name: /Haptics/ });
-      expect(hit).toHaveTextContent("Appearance");
+      expect(hit).toHaveTextContent("Haptics");
+      expect(screen.getByRole("button", { name: "Open Appearance settings" })).toBeTruthy();
 
       // From another category, picking a hit opens its category.
       await user.clear(screen.getByRole("searchbox", { name: "Search settings" }));
@@ -331,6 +332,38 @@ describe("SettingsPage", () => {
       expect(screen.queryByRole("heading", { name: "Search results" })).toBeNull();
       const card = await screen.findByRole("heading", { level: 2, name: "Haptics" });
       await waitFor(() => expect(card.closest("[data-settings-item]")).toHaveClass("ring-2"));
+    });
+
+    it("finds settings by everyday aliases and groups them by category", async () => {
+      stubFetch("admin");
+      const user = userEvent.setup();
+      renderPage();
+      await screen.findByText("max");
+
+      const box = screen.getByRole("searchbox", { name: "Search settings" });
+      await user.type(box, "night");
+      expect(await screen.findByRole("heading", { level: 1, name: "Search results" })).toBeTruthy();
+      expect(await screen.findByRole("button", { name: /Color scheme/ })).toHaveTextContent("Theme");
+      expect(screen.getByRole("button", { name: "Open Appearance settings" })).toBeTruthy();
+      expect(screen.getByRole("status")).toHaveTextContent(/settings? in 1 category|1 category/);
+
+      // Clicking the category header opens the category without flashing a row.
+      await user.click(screen.getByRole("button", { name: "Open Appearance settings" }));
+      expect(await screen.findByRole("heading", { level: 1, name: "Appearance" })).toBeTruthy();
+      expect(screen.queryByRole("heading", { name: "Search results" })).toBeNull();
+      const row = screen.getByText("Color scheme").closest("[data-settings-item]");
+      expect(row).not.toHaveClass("ring-2");
+    });
+
+    it("finds a category by an everyday alias and lists its settings", async () => {
+      stubFetch("admin");
+      const user = userEvent.setup();
+      renderPage();
+      await screen.findByText("max");
+
+      await user.type(screen.getByRole("searchbox", { name: "Search settings" }), "password");
+      expect(await screen.findByRole("button", { name: "Open Security settings" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /^Password/ })).toBeTruthy();
     });
 
     it("says so when nothing matches", async () => {

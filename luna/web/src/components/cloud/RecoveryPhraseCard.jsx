@@ -433,6 +433,7 @@ export default function RecoveryPhraseCard() {
             stack
             label="Old phrase backups"
             description={oldCopiesLine}
+            keywords={["old phrase", "backups", "delete backups", "cloud", "recovery phrase"]}
           >
             <Button variant="outline" size="sm" onClick={() => setConfirmingDelete(true)}>
               <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
@@ -462,6 +463,7 @@ export default function RecoveryPhraseCard() {
         title="Recovery phrase"
         padding={false}
         noHeightAnim={false}
+        keywords={["recovery", "phrase", "recovery words", "backup", "cloud", "key", "words", "24 words", "private backup"]}
         headerActions={
           <InfoHint
             label="What the recovery phrase is"

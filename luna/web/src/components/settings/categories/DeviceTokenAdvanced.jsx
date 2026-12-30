@@ -188,6 +188,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
         ref={sectionRef}
         data-settings-item="row"
         data-settings-focus="device-token"
+        data-settings-keywords="device token token pairing setup code connect luna connect advanced"
         className={className}
       >
         <span data-settings-label className="sr-only" aria-hidden="true">Device token</span>

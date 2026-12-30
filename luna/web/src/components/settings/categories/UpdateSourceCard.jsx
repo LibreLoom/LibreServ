@@ -75,7 +75,7 @@ export default function UpdateSourceCard({ index = 3 }) {
   });
 
   return (
-    <SettingsCard icon={SlidersHorizontal} title="Advanced" padding={false} index={index} noHeightAnim={false}>
+    <SettingsCard icon={SlidersHorizontal} title="Advanced" padding={false} index={index} noHeightAnim={false} keywords={["advanced", "update channel", "update source", "feed", "signing keys", "device token", "beta", "stable", "developer"]}>
       <div className="px-5 py-4 space-y-4">
         {/* One section for everything about updates: the channel the release
             comes down from and where Luna reads it. Each control is its own

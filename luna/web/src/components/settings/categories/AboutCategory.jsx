@@ -20,7 +20,7 @@ export default function AboutCategory() {
     <div className="space-y-4" data-slot="about-category">
       <SystemUpdatesCard index={0} />
 
-      <SettingsCard icon={Coffee} title="Support Luna" padding={false} index={1}>
+      <SettingsCard icon={Coffee} title="Support Luna" padding={false} index={1} keywords={["support", "donate", "donation", "ko-fi", "coffee", "contribution", "open source"]}>
         <div className="px-5 py-4">
           <p className="text-sm leading-relaxed">
             Luna is free and open source. If it helps you, a small, optional contribution keeps it
@@ -43,7 +43,7 @@ export default function AboutCategory() {
 
       <SystemChecksCard index={4} />
 
-      <SettingsCard icon={Heart} title="Luna" padding={false} index={5}>
+      <SettingsCard icon={Heart} title="Luna" padding={false} index={5} keywords={["about", "version", "device name", "licence", "license", "open source licenses", "credits", "made with love"]}>
         <div className="px-5 py-4">
           <p className="text-sm leading-relaxed">
             Luna is your home file box. It keeps your photos, documents, and backups on your own

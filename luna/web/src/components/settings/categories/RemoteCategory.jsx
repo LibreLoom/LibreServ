@@ -68,6 +68,7 @@ export default function RemoteCategory() {
       title="Pairing and address"
       padding={false}
       noHeightAnim={false}
+      keywords={["pair", "pairing", "connect", "luna connect", "address", "public address", "remote access", "link", "domain", "url", "network"]}
       headerActions={<Pill variant={pill.variant}>{pill.label}</Pill>}
     >
       <div className="px-5 py-4">

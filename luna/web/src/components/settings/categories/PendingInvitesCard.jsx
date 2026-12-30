@@ -64,6 +64,7 @@ export default function PendingInvitesCard() {
       title="Pending invitations"
       late
       className="mb-4"
+      keywords={["invite", "invitation", "invitations", "pending", "links", "users", "admin", "member"]}
     >
       <ul className="space-y-2" aria-label="Pending invitations">
         {rows.map((invite) => {

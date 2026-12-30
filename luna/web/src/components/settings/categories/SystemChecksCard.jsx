@@ -127,7 +127,7 @@ export default function SystemChecksCard({ index = 1 }) {
   }
 
   return (
-    <SettingsCard icon={Activity} title="System checks" padding={false} index={index} noHeightAnim={false}>
+    <SettingsCard icon={Activity} title="System checks" padding={false} index={index} noHeightAnim={false} keywords={["health", "diagnostics", "status", "warnings", "issues", "disk space", "storage", "checks"]}>
       <div ref={outerRef} data-slot="system-checks-body" className="overflow-hidden">
         <div ref={innerRef}>{body}</div>
       </div>

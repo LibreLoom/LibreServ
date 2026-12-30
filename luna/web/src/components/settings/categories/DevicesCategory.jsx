@@ -415,7 +415,7 @@ export default function DevicesCategory() {
 
   return (
     <div className="space-y-4" data-slot="devices-category">
-      <SettingsCard icon={Laptop} title="Your devices" index={0} noHeightAnim={false}>
+      <SettingsCard icon={Laptop} title="Your devices" index={0} noHeightAnim={false} keywords={["device", "phone", "mobile", "android", "computer", "desktop", "app", "add device", "download", "backup", "sync", "connect"]}>
         <p className="text-primary text-sm">
           Back up photos and contacts from your phone, and backup &amp; sync files with your computer.
         </p>
@@ -490,12 +490,13 @@ export default function DevicesCategory() {
         </p>
       </SettingsCard>
 
-      <SettingsCard icon={LogOut} title="Apps and devices" padding={false} index={1} noHeightAnim={false}>
+      <SettingsCard icon={LogOut} title="Apps and devices" padding={false} index={1} noHeightAnim={false} keywords={["apps", "devices", "sign out", "logout", "sessions", "codes", "disconnect", "tokens"]}>
         <SettingsRow
           label="Sign out all apps and devices"
           description="Stops every app and device from working. Each one then needs a new code."
           hideDivider
           stack
+          keywords={["logout", "log out", "revoke", "sign out everywhere", "apps", "devices", "sessions"]}
         >
           <Button
             variant="accent"

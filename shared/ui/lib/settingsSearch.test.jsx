@@ -8,13 +8,18 @@ import {
   findSettingsTarget,
   normalize,
   searchSettings,
+  stem,
 } from "./settingsSearch.js";
 
 function Appearance() {
   return (
     <div>
-      <SettingsCard title="Theme" padding={false}>
-        <SettingsRow label="Color Scheme" description="Choose light, dark, or follow system preference">
+      <SettingsCard title="Theme" padding={false} keywords={["display", "theme"]}>
+        <SettingsRow
+          label="Color Scheme"
+          description="Choose light, dark, or follow system preference"
+          keywords="night colour"
+        >
           <span />
         </SettingsRow>
       </SettingsCard>
@@ -77,6 +82,94 @@ describe("settings search", () => {
 
   it("ignores case and accents", () => {
     expect(normalize("  Café  MODE ")).toBe("cafe mode");
+  });
+
+  it("reads keywords from cards and rows, and lets rows inherit their card's keywords", async () => {
+    const doc = new DOMParser().parseFromString(
+      '<div data-settings-item="card" data-settings-keywords="dark night"><h2>Theme</h2><section data-settings-item="row" data-settings-keywords="colour scheme"><span data-settings-label>Color</span><p data-settings-description>Pick a scheme</p></section></div>',
+      "text/html",
+    );
+    expect(extractSettingsItems(doc.body)).toEqual([
+      { kind: "card", title: "Theme", cardTitle: "", text: "", keywords: "dark night" },
+      {
+        kind: "row",
+        title: "Color",
+        cardTitle: "Theme",
+        text: "Pick a scheme",
+        keywords: "colour scheme",
+        cardKeywords: "dark night",
+      },
+    ]);
+  });
+
+  it("matches everyday aliases on categories, cards, and rows", async () => {
+    const index = await buildSettingsIndex(
+      [
+        {
+          id: "appearance",
+          label: "Appearance",
+          keywords: ["display", "look and feel"],
+          Component: Appearance,
+        },
+        { id: "devices", label: "Devices", Component: Devices },
+      ],
+      (node) => node,
+    );
+    expect(searchSettings(index, "night")[0]).toMatchObject({ title: "Color Scheme" });
+    expect(searchSettings(index, "colour").map((h) => h.title)).toContain("Color Scheme");
+    expect(searchSettings(index, "look").map((h) => h.title)).toContain("Color Scheme");
+  });
+
+  it("matches categories first and prefers names and keywords over the small print", async () => {
+    function Security() {
+      return (
+        <div>
+          <SettingsCard title="Password" keywords="sign in">
+            <p>Change the password here.</p>
+          </SettingsCard>
+          <SettingsCard title="Other">
+            <p>This small print mentions a password once.</p>
+          </SettingsCard>
+        </div>
+      );
+    }
+    const icon = () => null;
+    const index = await buildSettingsIndex(
+      [
+        {
+          id: "security",
+          label: "Security",
+          keywords: ["password", "login"],
+          icon,
+          Component: Security,
+        },
+      ],
+      (node) => node,
+    );
+    const hits = searchSettings(index, "password");
+    expect(hits[0]).toMatchObject({ kind: "category", categoryId: "security", categoryIcon: icon });
+    expect(hits.findIndex((h) => h.title === "Password")).toBeLessThan(
+      hits.findIndex((h) => h.title === "Other"),
+    );
+    expect(searchSettings(index, "display")).toEqual([]);
+  });
+
+  it("matches simple word endings and every word in a multi-word query", async () => {
+    function Updates() {
+      return (
+        <SettingsCard title="System updates">
+          <p>Pick a release channel.</p>
+        </SettingsCard>
+      );
+    }
+    const index = await buildSettingsIndex(
+      [{ id: "about", label: "About", Component: Updates }],
+      (node) => node,
+    );
+    expect(stem("updates")).toBe(stem("update"));
+    expect(searchSettings(index, "updating").map((h) => h.title)).toEqual(["System updates"]);
+    expect(searchSettings(index, "system updates").map((h) => h.title)).toEqual(["System updates"]);
+    expect(searchSettings(index, "system password")).toEqual([]);
   });
 
   it("finds the same card or row again in the live page", async () => {

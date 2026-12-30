@@ -1,7 +1,7 @@
 import { cn } from "../../lib/utils.js";
 
 /**
- * @param {{ label: any, description?: any, children: any, className?: string, hideDivider?: boolean, compact?: boolean, mono?: boolean, stack?: boolean }} _
+ * @param {{ label: any, description?: any, children: any, className?: string, hideDivider?: boolean, compact?: boolean, mono?: boolean, stack?: boolean, keywords?: string | string[] }} _
  */
 export default function SettingsRow({
   label,
@@ -12,11 +12,14 @@ export default function SettingsRow({
   compact = false,
   mono = false,
   stack = false,
+  keywords,
 }) {
+  const searchWords = (Array.isArray(keywords) ? keywords.join(" ") : keywords || "").trim();
   return (
     <div
       data-slot="settings-row"
       data-settings-item="row"
+      data-settings-keywords={searchWords || undefined}
       className={cn(
         stack
           ? "flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between"

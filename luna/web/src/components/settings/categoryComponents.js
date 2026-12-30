@@ -15,14 +15,16 @@ export const CATEGORY_COMPONENTS = {
   about: lazyWithPreload(() => import("./categories/AboutCategory.jsx")),
 };
 
-/** @param {{ id: string, label: string }[]} categories */
+/** @param {{ id: string, label: string, keywords?: string | string[], icon?: any }[]} categories */
 export function settingsIndexCategories(categories) {
-  return categories.flatMap(({ id, label }) => {
+  return categories.flatMap(({ id, label, keywords, icon }) => {
     const Component = CATEGORY_COMPONENTS[id];
     if (!Component) return [];
     return [{
       id,
       label,
+      keywords,
+      icon,
       Component,
       loadComponent: Component.preload
         ? () => Component.preload().then((module) => module.default)

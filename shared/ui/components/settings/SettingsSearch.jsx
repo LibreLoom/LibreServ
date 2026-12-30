@@ -65,15 +65,44 @@ export function SettingsSearchField({ value, onChange, onSubmit, inputRef, class
   );
 }
 
-/** "Appearance › Theme" style trail for a hit. @param {import("../../lib/settingsSearch.js").SettingsHit} hit */
-function trail(hit) {
-  if (hit.kind === "category") return "Settings section";
-  return [hit.categoryLabel, hit.kind === "row" ? hit.cardTitle : ""].filter(Boolean).join(" › ");
+/**
+ * Group ranked hits by category, keeping the order the categories first
+ * appeared in the ranked list. A category hit becomes the group's clickable
+ * header rather than another result row.
+ * @param {import("../../lib/settingsSearch.js").SettingsHit[]} results
+ */
+function groupResults(results) {
+  /** @type {{ categoryId: string, categoryLabel: string, categoryIcon?: any, categoryHit?: import("../../lib/settingsSearch.js").SettingsHit, items: import("../../lib/settingsSearch.js").SettingsHit[] }[]} */
+  const groups = [];
+  /** @type {Map<string, (typeof groups)[number]>} */
+  const byCategory = new Map();
+  for (const hit of results) {
+    let group = byCategory.get(hit.categoryId);
+    if (!group) {
+      group = {
+        categoryId: hit.categoryId,
+        categoryLabel: hit.categoryLabel,
+        categoryIcon: hit.categoryIcon,
+        items: [],
+      };
+      byCategory.set(hit.categoryId, group);
+      groups.push(group);
+    }
+    if (hit.categoryIcon && !group.categoryIcon) group.categoryIcon = hit.categoryIcon;
+    if (hit.kind === "category") {
+      group.categoryHit = hit;
+      group.categoryLabel = hit.categoryLabel || group.categoryLabel;
+    } else {
+      group.items.push(hit);
+    }
+  }
+  return groups;
 }
 
-/** @param {string} text */
-function preview(text) {
-  return text.length > 110 ? `${text.slice(0, 110).trimEnd()}…` : text;
+/** @param {import("../../lib/settingsSearch.js").SettingsHit} hit */
+function secondaryLine(hit) {
+  if (hit.kind === "row") return hit.cardTitle || hit.categoryLabel;
+  return "";
 }
 
 /**
@@ -87,14 +116,25 @@ function preview(text) {
  */
 export function SettingsSearchResults({ query, results, onPick }) {
   const listRef = useRef(/** @type {HTMLUListElement|null} */ (null));
-  const order = (results || []).map((hit) => `${hit.categoryId}/${hit.kind}/${hit.cardTitle}/${hit.title}`).join("\u0000");
+  const groups = results ? groupResults(results) : [];
+  const settingCount = results ? results.filter((hit) => hit.kind !== "category").length : 0;
+  const order = results
+    ? results.map((hit) => `${hit.categoryId}/${hit.kind}/${hit.cardTitle}/${hit.title}`).join("\u0000")
+    : "";
   useFlipList(listRef, order);
+  let status = "Searching settings";
+  if (results) {
+    if (results.length === 0) status = "No matches";
+    else if (settingCount === 0) {
+      status = `${groups.length} ${groups.length === 1 ? "category" : "categories"}`;
+    } else {
+      status = `${settingCount} ${settingCount === 1 ? "setting" : "settings"} in ${groups.length} ${groups.length === 1 ? "category" : "categories"}`;
+    }
+  }
   return (
     <div data-slot="settings-search-results" className="space-y-4">
       <h1 className="sticky top-0 z-10 surface-primary pt-1 text-2xl font-mono font-normal text-secondary">Search results</h1>
-      <p role="status" className="sr-only">
-        {results ? `${results.length} ${results.length === 1 ? "match" : "matches"}` : "Searching settings"}
-      </p>
+      <p role="status" className="sr-only">{status}</p>
       {results && results.length === 0 ? (
         <EmptyState
           icon={SearchX}
@@ -104,22 +144,62 @@ export function SettingsSearchResults({ query, results, onPick }) {
       ) : null}
       {results && results.length > 0 ? (
         <ul ref={listRef} className="m-late grid gap-2 pb-16 md:pb-20">
-          {results.map((hit) => (
-            <li key={`${hit.categoryId}/${hit.kind}/${hit.cardTitle}/${hit.title}`} data-flip-key={`${hit.categoryId}/${hit.kind}/${hit.cardTitle}/${hit.title}`}>
-              <button
-                type="button"
-                onClick={() => {
-                  haptic("selection");
-                  onPick(hit);
-                }}
-                className="block w-full rounded-large-element surface-secondary px-4 py-3 text-left hover:ring-2 hover:ring-accent focus-visible:ring-2 focus-visible:ring-accent m-state"
+          {groups.map((group) => {
+            const Icon = group.categoryIcon;
+            const categoryHit = group.categoryHit || {
+              kind: "category",
+              categoryId: group.categoryId,
+              categoryLabel: group.categoryLabel,
+              title: group.categoryLabel,
+              cardTitle: "",
+              text: "",
+              ...(group.categoryIcon ? { categoryIcon: group.categoryIcon } : {}),
+            };
+            return (
+              <li
+                key={`category/${group.categoryId}`}
+                data-flip-key={`category/${group.categoryId}`}
+                data-settings-search-group={group.categoryId}
+                className="rounded-large-element surface-secondary p-2"
               >
-                <span className="block font-mono">{hit.title}</span>
-                <span className="block text-sm">{trail(hit)}</span>
-                {hit.text ? <span className="mt-1 block text-sm">{preview(hit.text)}</span> : null}
-              </button>
-            </li>
-          ))}
+                <button
+                  type="button"
+                  aria-label={`Open ${group.categoryLabel} settings`}
+                  onClick={() => {
+                    haptic("selection");
+                    onPick(categoryHit);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-pill px-3 py-2 text-left hover:ring-2 hover:ring-accent focus-visible:ring-2 focus-visible:ring-accent m-state m-press"
+                >
+                  {Icon ? <Icon size={ICON_SIZE.md} className="shrink-0" aria-hidden="true" /> : null}
+                  <span className="font-mono">{group.categoryLabel}</span>
+                </button>
+                {group.items.length > 0 ? (
+                  <ul className="mt-1 grid gap-1">
+                    {group.items.map((hit) => {
+                      const secondary = secondaryLine(hit);
+                      const flipKey = `${hit.categoryId}/${hit.kind}/${hit.cardTitle}/${hit.title}`;
+                      return (
+                        <li key={flipKey} data-flip-key={flipKey}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              haptic("selection");
+                              onPick(hit);
+                            }}
+                            className="block w-full rounded-large-element surface-primary px-4 py-2.5 text-left hover:ring-2 hover:ring-accent focus-visible:ring-2 focus-visible:ring-accent m-state m-press"
+                          >
+                            <span className="block font-mono">{hit.title}</span>
+                            {secondary ? <span className="block text-sm">{secondary}</span> : null}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : null}
+              </li>
+            );
+          })}
         </ul>
       ) : null}
     </div>

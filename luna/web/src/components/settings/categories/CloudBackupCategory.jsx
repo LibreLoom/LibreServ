@@ -261,6 +261,7 @@ export default function CloudBackupCategory() {
           icon={Cloud}
           title="Cloud backup"
           noHeightAnim={false}
+          keywords={["backup", "backups", "cloud", "storage", "remote backup", "copies", "sync", "files"]}
           headerActions={
             <InfoHint
               label="What cloud backup means"

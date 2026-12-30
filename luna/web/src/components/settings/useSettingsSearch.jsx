@@ -27,7 +27,7 @@ export function settingsIndexWrapper(queryClient) {
  * rendering the categories once (see `buildSettingsIndex`), the first time the
  * search is used, so nothing here lists individual settings.
  *
- * @param {{ id: string, label: string }[]} categories
+ * @param {{ id: string, label: string, keywords?: string | string[], icon?: any }[]} categories
  * @param {string} query
  */
 export default function useSettingsSearch(categories, query) {

@@ -215,7 +215,14 @@ export default function SystemUpdatesCard({ index = 0 }) {
 
   return (
     <div data-slot="system-updates-card">
-      <SettingsCard icon={Download} title="System updates" padding={false} index={index} noHeightAnim={false}>
+      <SettingsCard
+        icon={Download}
+        title="System updates"
+        padding={false}
+        index={index}
+        noHeightAnim={false}
+        keywords={["update", "updates", "upgrade", "software", "version", "install update", "check for updates", "automatic updates", "quiet hours", "release notes", "restart"]}
+      >
         {automaticKnown && (
           <SettingsRow
             label="Install updates automatically"
@@ -224,6 +231,7 @@ export default function SystemUpdatesCard({ index = 0 }) {
                 ? "Luna installs updates during quiet hours and waits while someone is using it."
                 : "Turn this on to let Luna install updates during quiet hours."
             }
+            keywords={["automatic updates", "auto update", "install updates", "quiet hours"]}
           >
             <Toggle
               checked={automaticOn}
@@ -245,6 +253,7 @@ export default function SystemUpdatesCard({ index = 0 }) {
                 ? "Luna picked these hours from recent use."
                 : "Luna is still learning when this Luna is quiet, so it uses this time for now."
             }
+            keywords={["quiet time", "do not disturb", "update window", "automatic updates"]}
           >
             <InlinePill>{quietLabel}</InlinePill>
           </SettingsRow>
@@ -260,6 +269,7 @@ export default function SystemUpdatesCard({ index = 0 }) {
                   ? `Waiting for a quiet moment during ${schedule.window_label}.`
                   : `Will install on ${schedule.scheduled_label}. Luna waits if someone is using it.`
             }
+            keywords={["scheduled update", "delay update", "update window", "automatic updates"]}
           >
             {!updating && schedule.status !== "installing" && (
               <Button

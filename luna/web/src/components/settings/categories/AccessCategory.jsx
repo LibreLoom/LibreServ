@@ -111,7 +111,13 @@ function ProfileCard() {
   }
 
   return (
-    <SettingsCard icon={UserRound} title="You" index={-1} noHeightAnim={false}>
+    <SettingsCard
+      icon={UserRound}
+      title="You"
+      index={-1}
+      noHeightAnim={false}
+      keywords={["profile", "account", "user", "name", "password", "sign in", "login", "credentials", "security"]}
+    >
       {user && (
         <div className="flex items-center gap-3">
           <div className="h-12 w-12 rounded-full surface-primary flex items-center justify-center flex-shrink-0">
@@ -152,6 +158,7 @@ function ProfileCard() {
             description="The name other people see when you share or get shared with."
             className="px-0"
             stack
+            keywords={["display name", "profile", "account", "username", "change name"]}
           >
             <div className="flex justify-end">
               <Button variant="outline" size="sm" onClick={openName}>
@@ -166,6 +173,7 @@ function ProfileCard() {
             className="px-0"
             stack
             hideDivider
+            keywords={["passcode", "credentials", "sign in", "login", "change password", "security"]}
           >
             <div className="flex justify-end">
               <Button variant="outline" size="sm" onClick={openPassword}>
@@ -290,12 +298,20 @@ export default function AccessCategory() {
     <div className="space-y-4">
       <ProfileCard />
 
-      <SettingsCard icon={Globe2} title="Browsers" padding={false} index={0} noHeightAnim={false}>
+      <SettingsCard
+        icon={Globe2}
+        title="Browsers"
+        padding={false}
+        index={0}
+        noHeightAnim={false}
+        keywords={["browser", "browsers", "sessions", "sign out", "logout", "log out", "security"]}
+      >
         <SettingsRow
           label="Sign out of Luna in every browser"
           description="Signs you out in every browser, including this one. Apps and devices keep working."
           hideDivider
           stack
+          keywords={["logout", "log out", "sign out everywhere", "revoke sessions", "browsers"]}
         >
           <Button
             variant="accent"

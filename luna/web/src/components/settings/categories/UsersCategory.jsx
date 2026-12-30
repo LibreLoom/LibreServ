@@ -91,7 +91,7 @@ function PeopleCardBase({
   const showEmpty = ready && list.length === 0;
   return (
     <section className="mt-5" aria-label="User list">
-      <SettingsCard icon={Users} title="People on this Luna" noHeightAnim={false}>
+      <SettingsCard icon={Users} title="People on this Luna" noHeightAnim={false} keywords={["people", "users", "members", "accounts", "add user", "invite", "role", "admin", "member", "remove user"]}>
         {showEmpty && (
           <EmptyState
             icon={User}
