@@ -96,30 +96,38 @@ affected backup rules are cleared (lift `invalidate_formatted_contents`).
 
 ### Encryption system (separate)
 
-- `GET /drives/{id}/encryption`, `POST /drives/{id}/unlock`, `/lock`, `/password`,
-  plus unlock-and-add for an encrypted drive Luna hasn't registered yet.
+- `GET /drives/{id}/encryption` (anyone who can see the drive); `POST
+  /drives/{name}/unlock` (Admin, `name` is a physical device; `/unlock-and-add`
+  is an alias) opens the container, proves identity from the marker and adds a
+  new drive (`added: true`) or updates the existing one's placement;
+  `POST /drives/{id}/lock` and `/password` (Admin).
 - LUKS2 profile as before: AES-XTS 512-bit, Argon2id with memory = 1/8 RAM clamped
   to 32 MiB..1 GiB (the 2 GiB Wyse OOM). One keyslot. **No recovery:** forget the
   password, lose the files, and the UI says so plainly before formatting.
 - Password change: add new keyslot, verify, remove old (Admin, needs current one).
-- Who: **unlock** is open to anyone who can see the drive; **lock** and **change
-  password** are Admin only.
-- Startup never mounts an encrypted drive; after a boot they're all locked.
-  After a daemon-only restart, check mapper + mount + marker before deciding.
-  Locked drives must be visible: a dashboard notice ("2 drives are locked, so
-  backups are paused") so nobody finds out weeks later. Any LUKS drive that is
-  not open belongs in the Locked drives section, whether or not Luna has added
-  it; unlocking and adding an unregistered one is Admin only.
-- One gate: `vault`'s locked-state set and `db::drive_is_locked` refuse a locked
-  drive with HTTP 423, code `drive_locked`, and `DRIVE_LOCKED_MSG`.
-  `files::drive_root()` checks it before the mount-point check, and it is applied
-  consistently to files, WebDAV, uploads, jobs, public shares, drive backups,
-  cloud backups, backup-folder restore, rescan, drive summary, and format
-  quiesce. Access checks come first, so strangers still get 403.
-- Per-user, per-drive unlock rate limit (five tries).
+- Who: **unlock**, **lock** and **change password** are Admin only. A closed LUKS
+  container has no known identity until its password opens it.
+- Registered drive rows have no `locked` state. A closed encrypted drive is
+  simply disconnected (`state = "missing"`, no mount point), so files, WebDAV,
+  uploads, jobs, shares, backups, desktop and Android handle it through their
+  ordinary disconnected paths; there is no 423 or `drive_locked` gate.
+- "Locked" belongs only to detected physical devices: `/drives/detected`
+  reports `locked: true` for an unmapped LUKS partition. On Files (Admin only)
+  these render under **Locked drives** by hardware model and size, never with a
+  remembered label and never under Unrecognized drives.
+- Startup never mounts an encrypted drive; after a boot a remembered encrypted
+  drive is disconnected. After a daemon-only restart, check mapper + mount +
+  marker before deciding. Reconcile never unmounts, closes, or reads markers
+  from an open, mounted encrypted drive; it tolerates repeated unclear mount
+  checks before recording the row disconnected.
+- Marker reads open SQLite read-only with a 300 ms timeout and no `journal_mode`
+  write; a corrupt marker returns an error and recovery treats an unreadable
+  marker as adopted.
+- Per-user, per-physical-device unlock rate limit (five tries; only wrong
+  passwords count).
 - Backups refuse an encrypted source with a plain target, at creation and every run.
 - **No `converting` column.** "Formatting" is the in-memory run, not DB state.
-  `drives.encrypted` and `drives.locked` come back.
+  `drives.encrypted` stays and `drives.locked` is gone.
 
 ### exFAT is now the default: audit before shipping
 
@@ -173,8 +181,11 @@ button anywhere; the flow only appears as a step inside a task that needs it.
 ### Encryption UI (separate)
 
 `DriveEncryptionSheet`: state, Protect / Remove protection (both hand off to the
-flow), Change password, Lock. Unlock is a small prompt on the drive card and in
-the Add-drive window. "Locked" pill in `DriveStatusPill`.
+flow), Change password, Lock. A disconnected drive shows "Protected · Not
+connected" with its actions disabled. Unlock is a small prompt on a locked
+physical stick card (Files -> Locked drives) and in the Add-drive window. A
+locked stick's card has a "Locked" pill; `DriveStatusPill` has no locked-drive
+branch.
 
 Both components follow the AGENTS.md rules (plain words, tokens, haptics from the
 primitives, toasts only for finished results, render tests for each).
