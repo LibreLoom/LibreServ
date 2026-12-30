@@ -20,13 +20,17 @@ use crate::drives::drive_db;
 use crate::drives::layout::Layout;
 
 /// Consecutive autosaves by the same person inside this window coalesce into
-/// one snapshot; explicit saves and restore always checkpoint.
+/// one snapshot. A restore passes `explicit = true` to checkpoint the state it
+/// replaces regardless of the interval.
 pub const CHECKPOINT_INTERVAL_SECS: i64 = 10 * 60;
 /// Keep this many snapshots per file (oldest pruned first).
 pub const MAX_VERSIONS_PER_FILE: i64 = 20;
 /// Matches the bundle upload ceiling: larger files never open for editing.
 const MAX_SNAPSHOT_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 50_000;
+/// Cap inflated ZIP members so a crafted document cannot exhaust memory while
+/// building a snapshot manifest.
+const MAX_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 
 /// URL-name prefix inside a session's bundle path (`/s/office-bundle/.../__history`).
 pub const HISTORY_PREFIX: &str = "__history";
@@ -140,6 +144,7 @@ fn build_manifest(root: &Path, bytes: &[u8]) -> anyhow::Result<Manifest> {
         _ => return fallback(),
     };
     let mut entries = Vec::with_capacity(archive.len());
+    let mut inflated: u64 = 0;
     for i in 0..archive.len() {
         let mut entry = match archive.by_index(i) {
             Ok(e) => e,
@@ -150,10 +155,13 @@ fn build_manifest(root: &Path, bytes: &[u8]) -> anyhow::Result<Manifest> {
             Err(_) => return fallback(),
         };
         let stored = entry.compression() == CompressionMethod::Stored;
+        let remaining = MAX_UNCOMPRESSED_BYTES.saturating_sub(inflated);
         let mut data = Vec::new();
-        if entry.read_to_end(&mut data).is_err() {
+        let mut limited = (&mut entry).take(remaining + 1);
+        if limited.read_to_end(&mut data).is_err() || data.len() as u64 > remaining {
             return fallback();
         }
+        inflated += data.len() as u64;
         let blob = match store_blob(root, &data) {
             Ok(h) => h,
             Err(_) => return fallback(),
@@ -315,21 +323,26 @@ fn gc_blobs(conn: &Connection, root: &Path) -> anyhow::Result<()> {
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
+        let old = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age.as_secs() >= 3_600);
+        if name.starts_with(".tmp-") {
+            if old {
+                let _ = std::fs::remove_file(entry.path());
+            }
+            continue;
+        }
         if name.len() == 64
             && name.bytes().all(|b| b.is_ascii_hexdigit())
             && !referenced.contains(&name)
+            && old
         {
             // A snapshot just wrote this blob and has not inserted its
             // manifest row yet; leave recent files for the next sweep.
-            let recent = entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.elapsed().ok())
-                .is_some_and(|age| age.as_secs() < 3_600);
-            if !recent {
-                let _ = std::fs::remove_file(entry.path());
-            }
+            let _ = std::fs::remove_file(entry.path());
         }
     }
     Ok(())
@@ -480,7 +493,7 @@ pub fn author_name_for_claims(
         .unwrap_or_else(|| "Member".to_string())
 }
 
-/// Author id/name for an upload session principal (`user:...` / `link:...`).
+/// Stable author id for an upload session principal (`user:...` / `link:...`).
 pub fn author_for_principal(conn: &Connection, principal: &str) -> (String, String) {
     if let Some(uid) = principal.strip_prefix("user:") {
         let name = crate::db::get_user(conn, uid)
@@ -494,12 +507,22 @@ pub fn author_for_principal(conn: &Connection, principal: &str) -> (String, Stri
                 }
             })
             .unwrap_or_else(|| "Member".to_string());
-        return (principal.to_string(), name);
+        return (uid.to_string(), name);
     }
     if principal.starts_with("link:") {
         return (principal.to_string(), "Guest".to_string());
     }
     (principal.to_string(), "Member".to_string())
+}
+
+/// The same author id shape for an office token, so saves and restores by
+/// one person compare equal when deciding whether to coalesce snapshots.
+pub fn author_id_for_claims(claims: &crate::auth::OfficeClaims) -> String {
+    if let Some(link_id) = claims.link_id.as_deref() {
+        format!("link:{link_id}")
+    } else {
+        claims.sub.clone()
+    }
 }
 
 /// ISO-8601 UTC timestamp for the editor's history list.

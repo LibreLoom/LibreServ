@@ -2044,7 +2044,7 @@ async fn upload(
                         return;
                     }
                     let root = std::path::Path::new(&drive_root.mount_point);
-                    let author_id = format!("user:{}", user.id);
+                    let author_id = user.id.clone();
                     if let Err(err) = crate::office::versions::checkpoint_before_write(
                         root,
                         &rel,

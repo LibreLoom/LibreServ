@@ -829,7 +829,7 @@ async fn office_history_get(
             "version": current_version,
             "versionGroup": current_version,
             "created": versions::iso_utc(modified),
-            "user": { "id": claims.sub, "name": current_author },
+            "user": { "id": versions::author_id_for_claims(claims), "name": current_author },
             "key": base_key,
             "fileType": ext,
         }));
@@ -924,21 +924,22 @@ async fn office_history_restore(
         (std::path::PathBuf::from(drive.mount_point), abs)
     };
     let author_name = versions::author_name_for_claims(state, claims);
-    let author_id = claims.sub.clone();
+    let author_id = versions::author_id_for_claims(claims);
     let rel = claims.path.clone();
     let root_restore = root.clone();
     tokio::task::spawn_blocking(move || {
         let bytes = versions::read_version(&root_restore, &rel, version)?;
         // Keep the state we are about to replace so the restore itself can
-        // be undone from the history panel.
-        let _ = versions::checkpoint_before_write(
+        // be undone from the history panel. Refuse the restore if that
+        // safeguard cannot be written.
+        versions::checkpoint_before_write(
             &root_restore,
             &rel,
             &abs,
             &author_id,
             &author_name,
             true,
-        );
+        )?;
         let temp = abs.with_file_name(format!(
             ".luna-{}.office-restore.tmp",
             Uuid::new_v4().simple()
@@ -976,6 +977,12 @@ async fn office_history_restore(
         .office_docs
         .forget_live_key(&claims.drive_id, &claims.path)
         .await;
+    // The new session key is derived from size + mtime, which can collide
+    // with the old key after a fast restore. Remove the old bundle so the
+    // remounted editor always converts the restored file afresh.
+    if let Some(key) = claims.key.as_deref() {
+        let _ = tokio::fs::remove_dir_all(state.data_dir.join("office_bundles").join(key)).await;
+    }
     Ok(Json(json!({ "ok": true, "version": version })))
 }
 

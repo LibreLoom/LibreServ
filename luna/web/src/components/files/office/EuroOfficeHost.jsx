@@ -571,6 +571,19 @@ export default function EuroOfficeHost({
                     if (isExpired()) return;
                     void (async () => {
                       try {
+                        // Flush any save already running, then unsaved edits,
+                        // so the list's current version matches what the
+                        // person sees.
+                        if (activeSaveRef.current) {
+                          await activeSaveRef.current.catch(() => false);
+                        }
+                        if (dirtyRef.current && saveFnRef.current) {
+                          await saveFnRef.current().catch(() => false);
+                        }
+                        if (activeSaveRef.current) {
+                          await activeSaveRef.current.catch(() => false);
+                        }
+                        if (isExpired()) return;
                         const data = await listEuroOfficeVersions(session);
                         if (isExpired()) return;
                         officeHistory = data;
@@ -635,8 +648,14 @@ export default function EuroOfficeHost({
                           if (!Number.isFinite(version)) return;
                           void (async () => {
                             try {
+                              if (activeSaveRef.current) {
+                                await activeSaveRef.current.catch(() => false);
+                              }
                               if (dirtyRef.current && saveFnRef.current) {
                                 await saveFnRef.current().catch(() => false);
+                              }
+                              if (activeSaveRef.current) {
+                                await activeSaveRef.current.catch(() => false);
                               }
                               if (isExpired()) return;
                               await restoreEuroOfficeVersion(session, version);
