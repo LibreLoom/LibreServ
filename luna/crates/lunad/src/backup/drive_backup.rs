@@ -431,6 +431,15 @@ fn run_inner(
         with_conn(db, |c| {
             db::set_protection_state(c, id, db::PROTECTION_ACTIVE, "")
         })?;
+        // A bigger backup may have taken over while this folder was gone.
+        if let Some((_, message)) = with_conn(db, |c| {
+            db::get_protection(c, id)
+                .ok()
+                .flatten()
+                .and_then(|row| covered_by(c, &row))
+        }) {
+            return Ok(problem_outcome(&message));
+        }
     }
 
     // Step 5: the folder moved somewhere a backup can't follow.
@@ -1197,6 +1206,11 @@ fn unreadable_source(
 /// The backup of a parent folder that has taken over `row`, and a plain sentence saying so.
 /// None when nothing covers it.
 pub fn covered_by(conn: &Connection, row: &ProtectionRow) -> Option<(ProtectionRow, String)> {
+    // Only a running backup can be paused by a bigger one. A stopped or
+    // source-gone row keeps its own lifecycle status and explanation.
+    if row.state != db::PROTECTION_ACTIVE {
+        return None;
+    }
     let mut parent = db::covering_protection(conn, row).ok().flatten()?;
     // A parent that is itself included in a bigger backup is not the one doing
     // the copying; name the running backup that holds the files.
@@ -2686,6 +2700,33 @@ mod tests {
             delete(&s.db, &conn, &row).unwrap();
         }
         assert_eq!(run(&s.db, &child, NOW).unwrap().problem, None);
+    }
+
+    #[test]
+    fn a_stopped_child_keeps_its_stopped_status_instead_of_covered() {
+        let s = setup();
+        write(&docs(&s).join("Sub/a.txt"), "hello");
+        let (child, parent) = {
+            let conn = s.db.lock().unwrap();
+            let child = create(&conn, &s.admin, &s.src, "Docs/Sub", &s.tgt)
+                .unwrap()
+                .id;
+            let parent = create(&conn, &s.admin, &s.src, "Docs", &s.tgt).unwrap().id;
+            (child, parent)
+        };
+        run(&s.db, &parent, NOW).unwrap();
+        {
+            let conn = s.db.lock().unwrap();
+            db::set_protection_state(
+                &conn,
+                &child,
+                db::PROTECTION_STOPPED,
+                "This folder is now in the trash.",
+            )
+            .unwrap();
+            let row = db::get_protection(&conn, &child).unwrap().unwrap();
+            assert!(covered_by(&conn, &row).is_none());
+        }
     }
 
     #[test]

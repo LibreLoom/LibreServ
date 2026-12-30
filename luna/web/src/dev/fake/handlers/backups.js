@@ -80,7 +80,7 @@ function backupJson(world, row, user, includeResume = false) {
     waiting_since: waiting && error === row.last_error && row.failing_since > 0
       ? Math.max(row.failing_since, row.created_at || 0)
       : null,
-    covered_by: parent ? { path: parent.source_path, name: folderName(parent.source_path, srcLabel) } : null,
+    covered_by: covered ? { path: parent.source_path, name: folderName(parent.source_path, srcLabel) } : null,
     source_drive_name: row.source_drive_name ?? srcLabel,
     source_name: row.source_name ?? folderName(row.source_path, srcLabel),
     ...(row.kind === "cloud" ? { next_check: (row.last_checked_at ? row.last_checked_at + 14 * 86400 : now), size: row.size ?? 0, old_phrase_copies: row.old_phrase_copies ?? null } : { hard: row.hard ?? false, source_missing: Boolean(sourceMissing), target_drive_name: row.target_drive_name ?? label(world, row.target_drive) }),

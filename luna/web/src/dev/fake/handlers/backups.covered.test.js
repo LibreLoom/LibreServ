@@ -61,4 +61,19 @@ describe("fake GET /api/v1/backups (db::covering_protection)", () => {
     expect(row.status).toBe("paused");
     expect(row.can_resume).toBe(false);
   });
+
+  it("keeps a stopped child stopped instead of reporting it as covered", async () => {
+    startFake((w) => {
+      addDir(w, "d1", "Docs/Sub");
+      w.backups.push(backup({ id: "b-docs", source_path: "Docs", source_name: "Docs" }));
+      w.backups.push(backup({ id: "b-sub", source_path: "Docs/Sub", source_name: "Sub", status: "stopped", stop_reason: "This folder is now in the trash." }));
+    });
+
+    const rows = await (await window.fetch("/api/v1/backups?drive=d1&path=Docs/Sub")).json();
+
+    const row = rows.find((b) => b.id === "b-sub");
+    expect(row).toBeDefined();
+    expect(row.status).toBe("stopped");
+    expect(row.covered_by).toBeNull();
+  });
 });
