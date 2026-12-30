@@ -2324,7 +2324,7 @@ export default function FileBrowser({
             data-slot="file-browser-column-header"
             ref={headerRef}
             style={showSelectionToolbar && browseHeaderHeight ? { minHeight: browseHeaderHeight } : undefined}
-            className={`min-h-11 flex flex-wrap items-center gap-2 px-3 py-1 border-b ${hairline}/20 m-state ${
+            className={`min-h-11 flex flex-wrap items-center ${isPicker ? "gap-3 p-3" : "gap-2 px-3 py-1"} border-b ${hairline}/20 m-state ${
               showSelectionToolbar ? "bg-current/10" : ""
             }`}
             // The column header is not a drop target: swallow dragovers before
@@ -2478,9 +2478,9 @@ export default function FileBrowser({
             ) : (
               <div
                 key="browsing"
-                className="m-late-down flex min-w-0 flex-1 flex-wrap items-center gap-2"
+                className={`m-late-down flex min-w-0 flex-1 flex-wrap items-center ${isPicker ? "gap-3" : "gap-2"}`}
               >
-                <div className={`flex min-w-36 flex-1 items-center gap-2 rounded-pill border-2 border-transparent ${wellSurface} px-3 py-1 focus-within:border-accent m-state`}>
+                <div className={`flex ${isPicker ? "w-full" : "min-w-36 flex-1"} items-center gap-2 rounded-pill border-2 border-transparent ${wellSurface} px-3 py-1 focus-within:border-accent m-state`}>
                   <label className="flex min-w-0 flex-1 items-center gap-2">
                     <Search size={14} className="shrink-0" aria-hidden="true" />
                     <input
@@ -2522,6 +2522,7 @@ export default function FileBrowser({
                     </Button>
                   </div>
                 </div>
+                <div className={isPicker ? "flex w-full flex-wrap items-center justify-between gap-3" : "contents"}>
                 {!isPicker || pickerMode === "any" ? (
                 <SegmentedControl
                   surface={surface}
@@ -2564,6 +2565,7 @@ export default function FileBrowser({
                 >
                   {showHidden ? <Eye size={14} /> : <EyeOff size={14} />}
                 </Button>
+                </div>
               </div>
             )}
           </div>
