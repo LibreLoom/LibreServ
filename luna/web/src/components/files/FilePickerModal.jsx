@@ -1,12 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ModalErrorNotice from "@libreloom/ui/components/common/ModalErrorNotice.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
-import { M3_TIME } from "@libreloom/ui/motion/index.js";
-import { usePresence } from "@libreloom/ui/motion/usePresence.js";
+import SlideCollapse from "@libreloom/ui/components/common/SlideCollapse.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { Check, Upload, X } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -21,55 +20,6 @@ import { pathBasename } from "../../lib/paths.js";
 import { pathContains } from "../../lib/shareTree.js";
 
 const NO_DRIVES = [];
-
-/**
- * Animate the chosen-file pill without shifting neighbours mid-animation:
- * the layout move lands in the very commit that toggles `show` (in flow on
- * enter, lifted out of flow at its last coordinates on exit), and only the
- * pill's own opacity glides afterwards. The same DOM node stays mounted across
- * the exit so the transition runs, and usePresence skips the exit timer when
- * motion is off.
- */
-function PickerChoicePill({ show, children }) {
-  const { present } = usePresence(show, { exit: M3_TIME.feedback });
-  const boxRef = useRef(/** @type {HTMLDivElement | null} */ (null));
-  const lastRect = useRef({ left: 0, top: 0, width: 0 });
-  const lastChildren = useRef(children);
-  if (show) lastChildren.current = children;
-
-  useLayoutEffect(() => {
-    if (show && boxRef.current) {
-      const el = boxRef.current;
-      lastRect.current = { left: el.offsetLeft, top: el.offsetTop, width: el.offsetWidth };
-    }
-  }, [show, children]);
-
-  if (!present) return null;
-
-  const rect = lastRect.current;
-  return (
-    <div
-      ref={boxRef}
-      className={show
-        ? "m-late min-w-0 max-w-full"
-        : "m-late pointer-events-none absolute min-w-0 max-w-full opacity-0"}
-      style={show ? undefined : { left: rect.left, top: rect.top, width: rect.width }}
-      // useAnimatedHeight (inside ModalCard) pins the dialog height in one step
-      // instead of starting an outer height glide while a descendant carries
-      // this marker, so only this pill animates and nothing shifts mid-flight.
-      data-height-animating=""
-      inert={show ? undefined : true}
-      aria-hidden={show ? undefined : true}
-    >
-      {lastChildren.current}
-    </div>
-  );
-}
-
-PickerChoicePill.propTypes = {
-  show: PropTypes.bool.isRequired,
-  children: PropTypes.node,
-};
 
 /**
  * Pick one file already on Luna, or one from this device.
@@ -227,7 +177,7 @@ export default function FilePickerModal({
   const footer = ({ close }) => (
     <div className="space-y-4 border-t border-primary/15 pt-4">
       {note ? <p className="text-sm text-primary">{note}</p> : null}
-      <div className="relative flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <Button
           variant="outline"
           surface="secondary"
@@ -251,7 +201,7 @@ export default function FilePickerModal({
           aria-label="Choose a file from this device"
           onChange={(event) => takeDeviceFile(event.currentTarget)}
         />
-        <PickerChoicePill show={Boolean(staged || selectedName)}>
+        <SlideCollapse show={Boolean(staged || selectedName)} gap="0.75rem">
           {staged ? (
             <Pill variant="default" className="max-w-full">
               <InlinePill className="truncate">{staged.name}</InlinePill>
@@ -286,7 +236,7 @@ export default function FilePickerModal({
               </button>
             </Pill>
           ) : null}
-        </PickerChoicePill>
+        </SlideCollapse>
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
