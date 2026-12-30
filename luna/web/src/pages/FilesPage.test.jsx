@@ -1434,7 +1434,7 @@ describe("FilesPage", () => {
     // health section's own pill once that section is opened.
     expect(await screen.findAllByText(/^Failing$/)).toHaveLength(1);
     expect(screen.queryByText(/^Ready$/)).not.toBeInTheDocument();
-    expect(screen.getByText(/This drive is failing\. Copy your files to another drive now\./)).toBeInTheDocument();
+    expect(screen.getByText(/Copy your files to another drive now\./)).toBeInTheDocument();
     expect(screen.queryByText(/needs attention/i)).not.toBeInTheDocument();
     expect(document.getElementById("drive-d1")).not.toBeNull();
     const { default: userEvent } = await import("@testing-library/user-event");
@@ -1460,7 +1460,7 @@ describe("FilesPage", () => {
   it("shows a drive Luna can't open without Open or storage", async () => {
     stubDrivesApi({ fetch: driveFetch({ ...D1, mounted: false }, OK_HEALTH) });
     renderPage();
-    expect(await screen.findByText(/Luna can't open this drive right now, so its files and free space aren't available\./)).toBeInTheDocument();
+    expect(await screen.findByText(/Its files and free space aren't available\./)).toBeInTheDocument();
     expect(screen.getByText(/^Can't open$/)).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Open" })).not.toBeInTheDocument();
     expect(screen.queryByText(/Storage will show/i)).not.toBeInTheDocument();

@@ -2,7 +2,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Check, Eject, FolderOpen, HardDrive, Lock, PlugZap, RefreshCw, Shield, Trash2, Unplug, X } from "lucide-react";
+import { ArrowRight, Check, Eject, Ellipsis, FolderOpen, HardDrive, Lock, PlugZap, RefreshCw, Shield, Trash2, Unplug, X } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Page from "@libreloom/ui/components/ui/Page.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
@@ -310,7 +310,7 @@ function DetectedCard({ drive, onOpen, onShowProgress }) {
     : detectedFacts(peek);
 
   return (
-    <DriveCard icon={<HardDrive size={ICON_SIZE.lg} />} title={title} action={action}>
+    <DriveCard icon={<HardDrive size={ICON_SIZE.lg} />} title={title} action={action} className="max-w-3xl">
       <div className="flex flex-col gap-2">
         <DriveFacts
           rows={[
@@ -365,6 +365,7 @@ const LockedPhysicalCard = memo(
           </Pill>
         )}
         action={action}
+        className="max-w-3xl"
       >
         <div className="flex flex-col gap-2">
           <ValueDisplay
@@ -381,8 +382,6 @@ const LockedPhysicalCard = memo(
   },
 );
 
-const CANT_OPEN_MESSAGE =
-  "Luna can't open this drive right now, so its files and free space aren't available.";
 const ERASING_MESSAGE =
   "Being erased and set up. This drive is unavailable until that finishes.";
 const CANT_OPEN_HINT =
@@ -448,8 +447,8 @@ function AdoptedCard({ drive, showHealth, onEject, onRemove, onShare, onProtect,
   });
   // The status pill's trailing segment opens this drive's rare actions.
   const copy = showHealth && health.data ? describeDriveHealth(health.data) : null;
-  const showSummary = copy && ["failing", "watch", "unknown"].includes(copy.verdict);
-  const statusMessage = driveStatusMessage(drive);
+  const alert = driveStatusAlert(drive, copy);
+  const [actionsOpen, setActionsOpen] = useState(false);
   const hashId = `drive-${drive.id}`;
   const targeted = location.hash === `#${hashId}`;
   /** @type {import("@libreloom/ui/components/ui/RowActionMenu.jsx").RowAction[]} */
@@ -493,33 +492,53 @@ function AdoptedCard({ drive, showHealth, onEject, onRemove, onShare, onProtect,
         icon={<HardDrive size={ICON_SIZE.lg} />}
         title={drive.label}
         status={
-          /* One LayeredPill: the drive's status, with its rare actions as the
-             pill's trailing segment. It sits in the panel's top-right corner;
-             the arrow disc on the tray opens the drive. */
-          <DriveStatusSheet drive={drive} health={health.data} actions={actions} />
+          alert ? undefined : (
+            /* One LayeredPill: the drive's status, with its rare actions as the
+               pill's trailing segment. It sits in the panel's top-right corner;
+               the arrow disc on the tray opens the drive. */
+            <DriveStatusSheet drive={drive} health={health.data} actions={actions} />
+          )
         }
         action={shelf}
+        className="max-w-3xl"
       >
-        {statusMessage ? (
-          <p className="text-sm">
-            {statusMessage}
-            {unopenable ? <> <InfoHint content={CANT_OPEN_HINT} surface="primary" /></> : null}
-          </p>
-        ) : null}
-        {showSummary ? (
-          <p className={`text-sm${statusMessage ? " mt-2" : ""}`}>
-            {copy.summary}
-            {copy.hint ? <> <InfoHint content={copy.hint} surface="primary" /></> : null}
-          </p>
+        {alert ? (
+          /* One structured alert replaces the corner pill for problem states:
+             mono title, tone icon, explanation, and the actions button. */
+          <Callout
+            tone={alert.tone}
+            surface="primary"
+            title={alert.title}
+            action={actions.length > 0 ? (
+              <Button
+                type="button"
+                size="iconSm"
+                variant="outline"
+                surface="primary"
+                tooltip={`Actions for ${drive.label || "this drive"}`}
+                onClick={() => setActionsOpen(true)}
+              >
+                <Ellipsis size={ICON_SIZE.sm} aria-hidden="true" />
+              </Button>
+            ) : null}
+          >
+            {alert.body}
+            {alert.hint ? <> <InfoHint content={alert.hint} surface="primary" /></> : null}
+          </Callout>
         ) : null}
         {ready ? (
-          <div className={statusMessage || showSummary ? "mt-3 space-y-3" : "space-y-3"}>
+          <div className={alert ? "mt-3 space-y-3" : "space-y-3"}>
             <DriveStorageBar summary={summary} />
             {copy ? <DriveHealthDetails health={health.data} defaultOpen={targeted} surface="primary" /> : null}
             <AdoptedDriveDetails drive={drive} />
           </div>
         ) : null}
       </DriveCard>
+      {alert ? (
+        <ModalCard open={actionsOpen} title={drive.label} size="sm" onClose={() => setActionsOpen(false)}>
+          {({ close }) => <RowActionSheet actions={actions} close={close} />}
+        </ModalCard>
+      ) : null}
     </div>
   );
 });
@@ -537,22 +556,69 @@ function removeKeepsDriveDatabase(drive) {
   return "";
 }
 
-/** Status line for non-ready drives, or the read-only note. Ready drives use Drive details instead. */
-function driveStatusMessage(drive) {
+/**
+ * One structured alert for a drive that needs attention, or null when it's
+ * fine. The title names the state; the body gives the one thing to do or know.
+ * @param {any} drive
+ * @param {ReturnType<typeof describeDriveHealth>} copy
+ * @returns {{ title: string, tone: "warning" | "error", body: string, hint?: string } | null}
+ */
+function driveStatusAlert(drive, copy) {
   if (drive.state === "missing") {
-    return drive.encrypted
-      ? "Not connected. Plug it in and unlock it from Locked drives on the Files page."
-      : "Unplugged. Plug it in. If it is already plugged in, unplug it and plug it in again.";
+    return {
+      title: drive.encrypted ? "Not connected" : "Unplugged",
+      tone: "warning",
+      body: drive.encrypted
+        ? "Plug it in and unlock it from Locked drives on the Files page."
+        : "Plug it in. If it is already plugged in, unplug it and plug it in again.",
+    };
   }
   if (drive.state === "ejected") {
-    return drive.encrypted
-      ? "Ejected. Unplug it and plug it back in, then unlock it with its password."
-      : "Ejected. To use its files again, unplug it and plug it back in.";
+    return {
+      title: "Ejected",
+      tone: "warning",
+      body: drive.encrypted
+        ? "Unplug it and plug it back in, then unlock it with its password."
+        : "To use its files again, unplug it and plug it back in.",
+    };
   }
-  if (drive.formatting) return ERASING_MESSAGE;
-  if (isUnopenable(drive)) return CANT_OPEN_MESSAGE;
+  if (drive.formatting) {
+    return {
+      title: "Being erased and set up",
+      tone: "warning",
+      body: ERASING_MESSAGE.replace("Being erased and set up. ", ""),
+    };
+  }
+  if (isUnopenable(drive)) {
+    return {
+      title: "Can't open",
+      tone: "error",
+      body: "Its files and free space aren't available.",
+      hint: CANT_OPEN_HINT,
+    };
+  }
+  if (copy && copy.verdict === "failing") {
+    return {
+      title: copy.pill.label,
+      tone: "error",
+      body: copy.summary.replace(/^This drive is failing\.\s*/, ""),
+      hint: copy.hint,
+    };
+  }
+  if (copy && copy.verdict === "watch") {
+    return {
+      title: copy.pill.label,
+      tone: "warning",
+      body: copy.summary,
+      hint: copy.hint,
+    };
+  }
   if (drive.state === "readonly") {
-    return "Read only: Luna tried to save a test file here and could not. A write-lock switch on the drive or a file system error can cause this.";
+    return {
+      title: "Read only",
+      tone: "warning",
+      body: "Luna tried to save a test file here and could not. A write-lock switch on the drive or a file system error can cause this.",
+    };
   }
   return null;
 }
@@ -578,7 +644,7 @@ function DriveGroup({ id, title, hint, headingRef, children }) {
         <h2 id={titleId} className="font-mono text-sm text-secondary">{title}</h2>
         <InfoHint surface="primary" content={hint} />
       </div>
-      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 md:grid-cols-2">
+      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 md:grid-cols-[repeat(auto-fit,minmax(min(100%,28rem),1fr))]">
         {children}
       </div>
     </section>
@@ -917,7 +983,7 @@ export default function FilesPage() {
       )}
 
       {otherDrives.length > 0 && (
-        <div className="m-late grid grid-cols-[minmax(0,1fr)] items-start gap-5 md:grid-cols-2 mb-6">
+        <div className="m-late grid grid-cols-[minmax(0,1fr)] items-start gap-5 md:grid-cols-[repeat(auto-fit,minmax(min(100%,28rem),1fr))] mb-6">
           {otherDrives.map(renderDrive)}
         </div>
       )}
