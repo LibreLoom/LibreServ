@@ -41,8 +41,9 @@ birthday cake), if that still seems worth building after people ship.
 | Who can name | Only picture editors: a user with Write access to the photos being changed. Viewers can see people, hide people for themselves, and filter by them, but cannot name, merge or split. |
 | Who can turn off / delete | Admin only. |
 | People filter | Several people at once in v1: pick two or more and see photos showing all of them. |
-| Unnamed groups | Unnamed stacks show in the People row only once at least two faces cluster together. Lone ungrouped faces wait in the all-people view. |
-| Names in search | Typing a person's name matches their photos in Photos search and in the main file search bar. |
+| Unnamed groups | Unnamed stacks show in the People row only once at least two faces cluster together. The all-people view has no cap: it lists every unnamed group of 2+ faces and lone ungrouped faces at the end. |
+| Hide for me | Any viewer can hide a person for themselves; naming and grouping stay editor-only. |
+| Names in search | Typing a person's name matches their photos in Photos search and in the main file search bar. In the main search they appear as ordinary photo results, with no separate people row or chip. |
 | Face scan input | Pick the largest scan input that fits 1 GB comfortably, measured. Start at 640 px longest side and test 800 and 1024 on a 1 GB box; adopt the biggest that leaves headroom. |
 
 ## What already exists to build on
@@ -286,8 +287,9 @@ photos the caller can see. New or changed handlers in `api/photos.rs` and
   for groups of two or more faces, plus a "Show all" entry. Hidden people are left
   out. Appears once groups exist; no first-run banner. An Admin sees Turn off and
   Delete face data in the People menu.
-- **People view**: named people, unnamed groups, and lone ungrouped faces, with a
-  name search and visible photo counts.
+- **People view**: named people, every unnamed group of 2+ faces, and lone
+  ungrouped faces at the end (no cap), with a name search and visible photo
+  counts.
 - **Naming sheet**: type a name; while typing or after saving, show likely
   matching unnamed faces and groups ("Looks like the same person") with merge.
   Editing controls (name, merge, split, not-this-person) render only for users
@@ -301,7 +303,8 @@ photos the caller can see. New or changed handlers in `api/photos.rs` and
   people can be checked; results show photos containing all checked people, with
   removable chips in the toolbar.
 - **Search**: Photos free-text search and the main search bar both match people
-  names without a model pass. Matching photos appear in the name tier.
+  names without a model pass. Matching photos appear in the name tier; in the
+  main search they are ordinary photo results, not a separate people row or chip.
 - **Dialogs**: Admin Turn off confirmation (stops scanning, hides people, keeps
   data) and Admin Delete face data confirmation (erases all of it; leaves people
   off). Both explain what changes in plain language.
@@ -378,10 +381,5 @@ rules. First check whether they earn their place next to existing photo search:
 
 ## Open questions
 
-- Hidden people: hiding for myself is assumed available to any viewer, not only
-  picture editors. Confirm when the hide control is built.
-- Should uncontrolled unnamed groups be capped or filtered by a minimum size in
-  the all-people view, so a large event library does not fill it with strangers?
-- Should people be available as a column or chip in the main file-search result
-  list, or only as photo matches in the result grid?
-- Go/no-go on object tags once people ships.
+- Go/no-go on object tags once people ships. Everything else in this plan is
+  settled as of the decisions table above.
