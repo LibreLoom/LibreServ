@@ -134,7 +134,6 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Setup card | Step change, loader | `m-axis-x`, `m-fade`; the shared static `Card` sizes with its content in real time |
 | Recovery wizard | Selector changes | `Callout` and `InlineError` late; outer `Card` sizes in real time |
 | Public share | Loading to album / files, locked card | `m-late`, `Card late` |
-| NotFound results | Search resolves | `m-late` on the list/result blocks |
 
 ## Shared UI primitives
 
