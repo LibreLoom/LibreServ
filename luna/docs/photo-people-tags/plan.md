@@ -29,16 +29,21 @@ birthday cake), if that still seems worth building after people ship.
 - Photos inside `.lunamailbak` email backups are skipped in v1 (they do not exist
   as drive files and would pull mail attachments into biometric processing).
 
-## Decisions to settle before Phase 0 ends
+## Settled decisions
 
-| Decision | Recommended default |
+| Decision | Choice |
 | --- | --- |
+| On or off | On by default on every Luna. Admin-only switch turns it off. Turning off stops scanning and hides the People UI but keeps existing faces, groups and names; a separate Admin-only Delete face data action erases them. |
+| Notice | Quiet background. No first-run notice or modal; people appear as groups form, with the switch in the People menu. |
 | Model licence | Block the feature unless both pretrained models pass licence review. Fallback is training on cleared data, which is expensive; do not ship research-only weights. |
-| Opt-in | Off by default. An Admin turns it on from Photos -> People; the turn-on explains what is stored and on which drive. Turning it off stops work; deleting removes all of it. |
-| Cross-drive identity | One house-wide `people` table in `luna.db`, holding names and links to drive-local anonymous face groups. Embeddings stay in drive microdbs. A moved disk keeps its faces and groups but loses the names until linked again; that matches how albums behave. |
-| Who can do what | Any user who can view a photo may name or merge people their visible photos show. "Hide this person" is per user. Turning the feature on/off and deleting data is Admin. |
-| Face scan resolution | Target 1024 px longest side for the face pass, 32 px minimum face size. Measure group-shot recall and Atom timing; drop to 800 or 640 on slow boxes only if the measured loss is acceptable. |
-| Object tags | Decide after people ship. Prototype with existing TinyCLIP vectors first (days) before committing to a dedicated tagger. |
+| Hardware baseline | Everything, including face scanning, must work on a 1 GB box. Do not set a 2 GB floor or skip low-memory boxes. |
+| Cross-drive identity | One named person across all drives the viewer can see. Names and links live in `luna.db`; embeddings and anonymous groups stay in each drive microdb. A moved disk keeps its faces and groups but loses the names until linked again. |
+| Who can name | Only picture editors: a user with Write access to the photos being changed. Viewers can see people, hide people for themselves, and filter by them, but cannot name, merge or split. |
+| Who can turn off / delete | Admin only. |
+| People filter | Several people at once in v1: pick two or more and see photos showing all of them. |
+| Unnamed groups | Unnamed stacks show in the People row only once at least two faces cluster together. Lone ungrouped faces wait in the all-people view. |
+| Names in search | Typing a person's name matches their photos in Photos search and in the main file search bar. |
+| Face scan input | Pick the largest scan input that fits 1 GB comfortably, measured. Start at 640 px longest side and test 800 and 1024 on a 1 GB box; adopt the biggest that leaves headroom. |
 
 ## What already exists to build on
 
@@ -46,10 +51,12 @@ birthday cake), if that still seems worth building after people ship.
 | --- | --- | --- |
 | ONNX worker pattern | `luna/os/clip/luna-clip.cpp`, `crates/lunad/src/files/content/clip.rs` | New `luna-face` worker, same sandbox, memory cap, readiness byte, failure rest, `LUNA_FACE_BIN` test override |
 | Models pack | `luna/scripts/build-models-pack.sh`, `crates/lunad/src/packs.rs` | Pin the two face models by revision and sha256; ship in the OS image |
-| Drive database | `crates/lunad/src/drives/drive_db.rs` | `photos`, `favorites`, `albums` live here; add `faces`, `face_scans`, `face_people` |
+| Drive database | `crates/lunad/src/drives/drive_db.rs` | `photos`, `favorites`, `albums` live here; add `faces`, `face_scans`, `face_groups` |
 | Photo pipeline | `crates/lunad/src/photos/photos_indexer.rs`, `photos/mod.rs` | Change detection, renames, removals, excluded folders, read-only drives, progress pill |
 | Background reader | `crates/lunad/src/files/content/indexer.rs` | Follow the same queue/pacing shape for the face pass |
+| Memory budgeting | `crates/lunad/src/budget.rs` | Same free-memory checks that pace content reading, tuned for 1 GB boxes |
 | Photo API and access | `crates/lunad/src/api/photos.rs` | Same `can_view_photos_path` checks and member/guest JSON split |
+| Photos search | `crates/lunad/src/api/search.rs`, `files/search.rs` | Match person names in Photos and the main search bar |
 | Gallery UI | `luna/web/src/pages/PhotosPage.jsx`, `components/photos/` | People row, filter sheet, lightbox info, search |
 | Precedent for a model comparison | `luna/docs/research/tinyclip/` | Same kind of licence and measurement writeup for face models |
 
@@ -63,10 +70,10 @@ vector -> compare with people -> assign silently | suggest | leave ungrouped
 ### The worker: `luna-face`
 
 One program, same shape as `luna-clip`, linked against Alpine's ONNX Runtime and
-started by lunad as `nobody` under an address-space cap (start with 512 MiB; both
-models are small). It loads a detector (SCRFD/RetinaFace-class, int8) and an
-embedder (ArcFace/MobileFaceNet-class, int8) once and serves one request at a time.
-Unlike `luna-clip`, the reply is variable length, so the protocol needs a count.
+started by lunad as `nobody` under an address-space cap sized for a 1 GB box.
+It loads a detector (SCRFD/RetinaFace-class, int8) and an embedder
+(ArcFace/MobileFaceNet-class, int8) once and serves one request at a time. Unlike
+`luna-clip`, the reply is variable length, so the protocol needs a count.
 
 - Request from lunad: width, height, then RGB8 pixels, no alpha (or the
   preprocessed float tensor, whichever calibration prefers). lunad does file
@@ -81,15 +88,23 @@ Unlike `luna-clip`, the reply is variable length, so the protocol needs a count.
   surface it in the system check. `LUNA_FACE_BIN` lets daemon tests use a stub
   worker with deterministic boxes and vectors, so no test needs a real model.
 
-### Resolution and decoding
+### Resolution, memory and decoding
 
-The 640 px gallery thumb is enough for portraits but misses faces in group and
-wide shots. The face pass works from the original at up to 1024 px. To avoid
-decoding a HEIC or RAW twice, the photos indexer sends its already-decoded image
-to the face worker when it is generating a thumbnail; a photo that already has a
-thumbnail but no face scan is decoded once by the face pass. Faces under 32 px at
-the scan size, or below the detector's confidence floor, are stored as "looked,
-no usable faces"; they are not embedded.
+The memory budget is 1 GB total, so the worker and the image decode cannot both
+be large. The models are small and the worker cap stays tight; lunad decodes and
+shrinks the photo, the worker holds one resized image at a time, and the face
+pass stops while free memory is below its floor. Calibration measures peak RSS on
+a 1 GB box and sets the input size, worker cap and free-memory floor together.
+
+The scan input is deliberately smaller than a camera original; faces in wide and
+group shots may be missed. That trade is accepted so the feature works on every
+box. Detection runs on the original decoded at the scan input size, not on the
+640 px gallery thumb, unless measurement says the thumb is free and sufficient.
+When the photos indexer is already decoding an original for a thumbnail, it hands
+the same decoded image to the face pass to avoid a second HEIC/RAW decode. A photo
+that already has a thumbnail but no face scan is decoded once by the face pass.
+Faces under the minimum face size at the scan size, or below the detector's
+confidence floor, count as "looked, no usable faces" and are not embedded.
 
 ### Models and licence gate
 
@@ -99,7 +114,8 @@ Strong face embedders are usually trained on research-only identity datasets
 inherit research-only terms. Phase 0 follows the TinyCLIP comparison format:
 
 - shortlist at least two detector and two embedder candidates whose model cards
-  and training-data terms allow redistribution in a sold appliance;
+  and training-data terms allow redistribution in a sold appliance, and whose
+  memory and CPU cost fit a 1 GB box;
 - pin revisions and sha256 in `build-models-pack.sh`;
 - record sizes, verification accuracy, licence and source in
   `docs/research/face-models/model-comparison.md` and in THIRD_PARTY notices;
@@ -112,11 +128,11 @@ If nothing clears, the feature stops before any UI work.
 Grouping is arithmetic in Rust over rows in the drive microdb, not a network.
 
 - Each face vector is compared by cosine similarity with existing groups.
-- `ASSIGN_MIN` (silent assignment) and `SUGGEST_MIN` (offered in the naming UI)
-  are per-model constants, calibrated and documented with the data behind them.
-  Start conservative: a wrong merge is much worse than two groups of one person.
-- Compare against the group's average / several members, not a single
-  neighbour, so one lookalike cannot chain two people together.
+- `ASSIGN_MIN` (silent assignment) and `SUGGEST_MIN` (offered when naming) are
+  per-model constants, calibrated and documented with the data behind them. Start
+  conservative: a wrong merge is much worse than two groups of one person.
+- Compare against the group's average / several members, not a single neighbour,
+  so one lookalike cannot chain two people together.
 - A face matching no group starts an unnamed group. Unnamed groups can merge with
   each other by the same rule; named or user-touched groups are never merged or
   split automatically, though new faces may still be assigned to them.
@@ -197,74 +213,98 @@ CREATE TABLE IF NOT EXISTS person_hidden (
 );
 ```
 
-- A group with no link is an unnamed cluster shown as one unnamed face stack. Once
-  named, a `people` row is created and linked; merging two people relinks groups.
+- A group with no link is an unnamed cluster shown as one unnamed face stack in
+  the all-people view. Once named, a `people` row is created and linked; merging
+  two people relinks groups. The People row shows an unnamed stack only when at
+  least two faces are in it.
 - Face crops are not stored as files. The UI draws a square crop from the existing
   640 px photo thumbnail using the stored box; the API serves the thumbnail with
   the usual access check.
 - Cleanup must reuse the existing photo removal and rename hooks
   (`remove_indexed_path`, `rename_indexed_path`, album/cleanup walks) so a
   deleted, renamed or replaced photo leaves no faces, scans or dangling covers.
-- No migrations: early development, add the tables in the schema.
+- No migrations: early development, add the tables in the schema. Also store the
+  enabled flag in `luna.db` (default true) so an Admin turning it off survives
+  restarts.
 
 ## Indexing lifecycle
 
 A new face scanner following `files/content/indexer.rs`:
 
-- Enabled only after opt-in. It queues photos with no current `face_scans` row,
-  oldest first, one at a time.
-- Waits when free memory is low (use the same ~320 MiB floor as the content
-  reader) and stops when a drive disappears.
+- Starts by default. Once photos are indexed, the scanner queues photos with no
+  current `face_scans` row, oldest first, one at a time.
+- Pauses while free memory is below the measured floor; must stay inside a 1 GB
+  box with lunad, the web UI and the OS running. Stops when a drive disappears.
 - Read-only drives are visible but never scanned or written.
 - Hidden folders, Luna's own folders and `.nomedia` exclusions keep applying.
 - Videos and `.lunamailbak` photos are skipped.
 - Per-photo timeout and cap on faces; failure records `error` in `face_scans` and
   retries with backoff, never blocking other photos.
-- Progress appears in the existing Photos indexing pill ("Finding people in
-  photos") while work remains. A system check row reports ready, off, missing
-  models, too little memory, or paused after repeated worker failures.
-- Turning the feature off stops new scans. "Delete face data" removes the drive
-  tables, crops and house links/names/hides, and bumps a stored opt-in state so
-  nothing restarts by accident.
+- Quiet progress: no banner or prompt. The People view and the existing indexing
+  status show a brief "Finding people in photos" line while work remains. A
+  system check row reports ready, off, missing models, too little memory, or
+  paused after repeated worker failures.
+- Turning the feature off (Admin) stops new scans and hides the People UI; faces,
+  groups and names stay in the databases so turning it back on resumes without
+  rescanning. Delete face data removes the drive tables, crops and house
+  links/names/hides, and leaves the feature off until an Admin turns it on again.
 
 ## API
 
 All routes use the same photo access checks as today; every count only includes
-photos the caller can see. New or changed handlers in `api/photos.rs`:
+photos the caller can see. New or changed handlers in `api/photos.rs` and
+`api/search.rs`:
 
-- `GET /api/v1/photos/people` - named and unnamed groups the caller can see,
-  visible photo count, cover face URL, hidden marker for the caller.
+- `GET /api/v1/photos/people` - named people and unnamed groups of at least two
+  faces the caller can see, visible photo count, cover face URL, hidden marker
+  for the caller. All-people view also returns lone ungrouped faces.
 - `GET /api/v1/photos/people/:id` - a person's visible photo count and a link
   into the normal photo listing filter.
 - `PUT /api/v1/photos/people/:id/name` - name or rename; creates a `people` row
-  if the id is a local group.
+  if the id is a local group. Requires Write access to the photos being changed.
 - `POST /api/v1/photos/people/merge` - merge chosen people/groups; pins faces.
+  Requires Write access to the photos being changed.
 - `POST /api/v1/photos/people/:id/split` - move chosen faces to a new group.
+  Requires Write access to the faces being split.
 - `POST /api/v1/photos/faces/:face/not-person` - detach from a person and block
-  re-suggestion.
-- `PUT /api/v1/photos/people/:id/hidden` - per-user show/hide.
-- `PUT /api/v1/photos/people/settings` - Admin: enabled, delete-all.
-- `GET /api/v1/photos` gains a `person` filter (and the filter-facets response
-  gains visible people with counts); the search path matches person names at
-  the name tier so it stays fast.
+  re-suggestion. Requires Write access to that photo.
+- `PUT /api/v1/photos/people/:id/hidden` - per-user show/hide for any viewer.
+- `PUT /api/v1/photos/people/settings` - Admin: enabled (default true).
+  `DELETE /api/v1/photos/people` - Admin: delete face data.
+- `GET /api/v1/photos` gains a `person` filter accepting several ids (photos
+  showing all of them); filter-facets returns visible people with counts. The
+  `q` path matches person names at the name tier so it stays fast in Photos.
+  `api/search.rs` runs the same name match so the main search bar finds their
+  photos.
 - `GET /api/v1/photos/:id` gains the visible face boxes and their person names
-  for the lightbox. Public album responses stay unchanged.
+  for the lightbox, plus whether the caller may edit them. Public album responses
+  stay unchanged.
 
 ## UI
 
-- **People row** at the top of Photos: face circles with names (or a stack for
-  unnamed groups), plus a "Show all" view. Hidden people are left out. Empty
-  state offers to turn finding people on and explains what is stored.
-- **Person view**: the existing photo grid filtered by person, with rename, merge,
-  hide and delete actions in a small menu.
-- **Naming flow**: type a name; while typing or after saving, show likely
+- **People row** at the top of Photos: face circles with names, unnamed stacks
+  for groups of two or more faces, plus a "Show all" entry. Hidden people are left
+  out. Appears once groups exist; no first-run banner. An Admin sees Turn off and
+  Delete face data in the People menu.
+- **People view**: named people, unnamed groups, and lone ungrouped faces, with a
+  name search and visible photo counts.
+- **Naming sheet**: type a name; while typing or after saving, show likely
   matching unnamed faces and groups ("Looks like the same person") with merge.
-- **Lightbox**: face tags in the info panel and tappable faces on the photo to
-  name or open that person. Same rule for known and unnamed faces.
-- **Filter sheet**: a People section with visible names and counts.
-- **Search**: gallery free-text search matches people names without a model pass.
-- **Settings**: the on/off, explanation and delete-all live in the Photos People
-  area, not a new Settings category unless placement testing says otherwise.
+  Editing controls (name, merge, split, not-this-person) render only for users
+  with Write access to the relevant photos.
+- **Person view**: the existing photo grid filtered by person and a header with
+  cover face, name, count. Menu: Rename, Merge into another person, Hide for me;
+  for an Admin also Turn off people and Delete face data.
+- **Lightbox**: face boxes on the photo that can be tapped to open or name that
+  person, and a "People in this photo" list in the info panel.
+- **Filter sheet**: a People section with visible names and counts. Multiple
+  people can be checked; results show photos containing all checked people, with
+  removable chips in the toolbar.
+- **Search**: Photos free-text search and the main search bar both match people
+  names without a model pass. Matching photos appear in the name tier.
+- **Dialogs**: Admin Turn off confirmation (stops scanning, hides people, keeps
+  data) and Admin Delete face data confirmation (erases all of it; leaves people
+  off). Both explain what changes in plain language.
 - All copy follows the plain-language rules: one short sentence, no biometrics
   jargon, say what is stored and that it never leaves Luna.
 
@@ -274,34 +314,37 @@ photos the caller can see. New or changed handlers in `api/photos.rs`:
   live in `luna.db`. Neither is sent to Connect, backups make of the box, or any
   network request.
 - A person's visible photo count and cover come only from photos the caller may
-  see; naming through a photo in a restricted folder must not reveal that folder
-  exists.
+  see; naming or splitting through a photo in a restricted folder must not reveal
+  that folder exists. Only users with Write access to the photos being changed
+  can change names, merges and splits; everyone else sees people read-only.
 - Guests and public album links never receive people fields, face boxes or names.
   The guest projection in `photos/mod.rs` keeps serializing only media metadata.
 - Excluded and hidden folders are never scanned. Deleting a photo removes its
-  face rows through the normal cleanup path; password-protected drives that are
-  locked are not scanned or queried.
+  face rows through the normal cleanup path; locked drives are not scanned or
+  queried.
 - The delete-all path must be tested as a complete erasure: drive tables, house
   links, names, hides, in-memory caches.
 
 ## Verification and measurement
 
 - **Daemon tests**: grouping math and threshold bands, chaining guard, pinned
-  corrections across rescans and model bumps, merge/split/not-person, rename and
-  remove cleanup, hidden/excluded and read-only drives, per-user visibility and
-  guest responses, enable/delete lifecycle. Use a stub `luna-face` worker via
+  corrections across rescans and model bumps, merge/split/not-person, Write-access
+  checks on every edit route, multi-person AND filter, rename and remove cleanup,
+  hidden/excluded and read-only drives, per-user visibility, guest responses,
+  on-by-default and off/delete lifecycle. Use a stub `luna-face` worker via
   `LUNA_FACE_BIN` for pipeline and API tests.
-- **Web tests**: People row, naming and merge flow, hide, filter sheet, lightbox
-  faces, search matching a person name, empty/off states, contrast checks. Run
-  `npm run scan:colors` after UI work.
+- **Web tests**: People row, naming and merge flow, editor-only controls, hide,
+  multi-person filter, lightbox faces, search matching a person name, empty/off
+  states, contrast checks. Run `npm run scan:colors` after UI work.
 - **Calibration**: a small harness and a private household-like photo set (not
   committed) plus openly licensed faces, measuring verification separation and
   cluster precision/recall by threshold, including children, glasses, profiles
   and multi-year gaps. Record chosen thresholds and sample sizes in
   `docs/research/face-models/`.
-- **Hardware timing**: per-photo cost and first-pass time for 1,000 and 20,000
-  photos on the test PC and a Wyse 3040 (2 GB). Check the models-pack addition
-  against the OS image slot budget.
+- **Hardware**: peak memory and per-photo cost on a 1 GB box (the baseline every
+  box must meet), then timing for 1,000 and 20,000 photos there and on the test
+  PC. Tune scan input, worker cap and free-memory floor to fit 1 GB with headroom.
+  Check the models-pack addition against the OS image slot budget.
 - **Checks**: `./ci check -r` after edits; a full `./ci run -p luna` only when
   authorized. Update `search-content-design.md` for people-name matching in
   search and add model licences to third-party notices.
@@ -314,16 +357,16 @@ Single experienced developer, estimate ranges; the model work is a small part.
 | --- | --- | --- |
 | 0 | Candidate models, licence review, ONNX exports, pinned pack entries, comparison doc | 2-4 days plus licence review |
 | 1 | `luna-face` worker, protocol, sandbox wiring, stub worker, pack build | 4-6 days |
-| 2 | Face tables, scanner lifecycle, opt-in, settings, progress and health rows | 4-6 days |
-| 3 | Grouping, thresholds, pinned corrections, model-upgrade matching, API and access checks | 7-10 days |
-| 4 | People row, person view, naming and merge flow, lightbox, filter, search | 5-8 days |
-| 5 | Privacy/erasure paths, calibration harness, tuning on real photos, hardware timing, tests, docs | 6-10 days |
+| 2 | Face tables, scanner lifecycle, on-by-default with Admin off and delete, quiet progress and health rows | 4-6 days |
+| 3 | Grouping, thresholds, pinned corrections, model-upgrade matching, multi-person filter, name search in Photos and main search, API and Write-access checks | 8-11 days |
+| 4 | People row and people view, naming and merge flow, editor-only controls, lightbox, filter, search | 5-8 days |
+| 5 | Privacy/erasure paths, calibration harness, tuning on real photos, 1 GB hardware tuning and timing, tests, docs | 7-11 days |
 | 6 | Later, optional: object tags | 2-4 weeks |
 
-Total for people: roughly **6-10 weeks**, dominated by calibration, corrections
-and access/privacy edge cases. Object tags share the tag tables, scanner, filter
-and correction UI, and have no clustering, naming or biometric rules. First check
-whether they earn their place next to existing photo search:
+Total for people: roughly **6-10 weeks**, dominated by calibration, corrections,
+access rules and making it fit a 1 GB box. Object tags share the tag tables,
+scanner, filter and correction UI, and have no clustering, naming or biometric
+rules. First check whether they earn their place next to existing photo search:
 
 - **Cheap prototype:** reuse `photo_vecs` and the existing text encoder to score
   a curated tag list against every indexed photo, no new model or image pass.
@@ -335,11 +378,10 @@ whether they earn their place next to existing photo search:
 
 ## Open questions
 
-- Do people need a "photos of Emma and Maya together" filter, or is one person
-  at a time enough for v1? One is simpler.
-- Should unnamed groups expire or be capped so a library of strangers does not
-  fill the People row? Show only groups above a small size threshold and let
-  the rest stay ungrouped.
-- Should people be available in file search results too, or only the gallery?
-- Is a prompt on first opening Photos enough to discover the feature, given it
-  stays off until turned on?
+- Hidden people: hiding for myself is assumed available to any viewer, not only
+  picture editors. Confirm when the hide control is built.
+- Should uncontrolled unnamed groups be capped or filtered by a minimum size in
+  the all-people view, so a large event library does not fill it with strangers?
+- Should people be available as a column or chip in the main file-search result
+  list, or only as photo matches in the result grid?
+- Go/no-go on object tags once people ships.
