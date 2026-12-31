@@ -1,6 +1,6 @@
 # Searching document contents and photos
 
-Every search bar that searches files or photos (file search, the not-found page's "Find a file", the gallery) also finds files by the words inside them, by what their text is about, and photos by what they show. Each bar keeps the scope it had: the same drives, folders, filters and access checks. There is no separate search and no new settings. Code: `crates/lunad/src/files/content/`.
+Every search bar that searches files or photos — universal file search, a folder's search, the Shared page's search, and Photos — also finds files by the words inside them, by what their text is about, and photos by what they show. Each keeps its own scope: the same drives, folders, filters and access checks. The 404 page's "Search for a file" button opens universal search. There is no separate search and no new settings. Code: `crates/lunad/src/files/content/`.
 
 ## What is searched
 
@@ -11,7 +11,9 @@ Every search bar that searches files or photos (file search, the not-found page'
 | Meaning | Text that's about what was typed in other words ("lease" finds a tenancy agreement) | Model2Vec potion-base-8M, in-process | Every Luna with the models pack |
 | Photo content | Photos and videos (by thumbnail) that show what was typed | TinyCLIP in `luna-clip` workers | Lunas with at least 1.5 GB of memory |
 
-Results come in tiers: names, then words inside files, then near-miss names, then meaning matches, then photo matches. Looser matches sit under their own heading in the result list ("Found in the text", "Close in meaning", "Seen in photos"). Content and meaning matches show the passage that matched. Snippets are read only after the access check passes. The gallery uses photo content and text read from photos only to widen what its free-text words match; its other filters and its date order don't change.
+Results are grouped under headings for how they matched: Best match, then Names, Similar names, Found in the text, Close in meaning and Seen in photos, with Emails last. Content and meaning matches show the passage that matched; snippets are read only after the access check passes. Folder and Shared page searches run the same ranked passes within the current folder's rows or the Shared page's active tab: a deeper match promotes to its immediate child folder or shared subject and never becomes a row of its own.
+
+Search runs in two passes. While someone types, the quick pass matches names and text (and, in Photos, dates, places and filters). After a short pause the full pass adds meaning, text read from photos, and what photos show. Photo free-text results are ranked and grouped by match reason (name, text in photo, meaning, what the photo shows, place/date/filters), with that reason on each tile and a short snippet for content or meaning matches. A Photos query that is only a date, place or filter keeps the normal timeline order.
 
 ## Storage and lifecycle
 
