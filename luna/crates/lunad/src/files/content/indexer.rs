@@ -46,6 +46,8 @@ const PACE: Duration = Duration::from_millis(15);
 const MEANING_STEP: usize = 16;
 /// Photos embedded per step of the photo-search top-up.
 const PHOTO_STEP: usize = 8;
+/// Photos face-scanned per step, so unmounts and low memory stop it soon.
+const FACE_STEP: usize = 2;
 /// The largest raw message parsed for its words. The sync keeps messages
 /// under its own 64 MiB literal cap; anything past this is not worth a read.
 const MAX_MESSAGE_BYTES: u64 = 64 * 1024 * 1024;
@@ -95,6 +97,9 @@ pub struct ContentStatus {
 struct Shared {
     mounts: Mutex<HashMap<String, PathBuf>>,
     progress: Mutex<HashMap<String, DriveProgress>>,
+    /// House database, used to link named people across drives while
+    /// scanning faces. Locked only around each save, never during inference.
+    house_db: Mutex<Option<Arc<crate::Db>>>,
 }
 
 /// The email backups one pass has opened, plus the message bodies it has
@@ -164,6 +169,15 @@ impl ContentIndexer {
             .expect("spawn content indexer");
         *NUDGE.lock().unwrap() = Some(tx.clone());
         Arc::new(Self { tx, shared })
+    }
+
+    /// Give the content worker the house database for people scanning.
+    pub fn set_house_db(&self, db: Arc<crate::Db>) {
+        *self
+            .shared
+            .house_db
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(db);
     }
 
     pub fn watch_mount(&self, drive_id: &str, mount: PathBuf) {
@@ -445,15 +459,71 @@ fn pass(
             break;
         }
     }
+    // People in photos: scan thumbnails once Photos has made them. Runs only
+    // with the worker, models and memory for the 1 GB tier; a missing worker
+    // costs nothing at boot.
+    let mut face_retry = false;
+    if super::faces::available() && crate::photos::faces::runtime_enabled() {
+        let mounts: Vec<(String, PathBuf)> = shared
+            .mounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(id, mount)| (id.clone(), mount.clone()))
+            .collect();
+        let house_db = shared
+            .house_db
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        loop {
+            if !still_mounted(shared, drive_id, root) {
+                return Ok(false);
+            }
+            if !crate::photos::faces::runtime_enabled() {
+                break;
+            }
+            if super::faces::pending_count(&conn) == 0 {
+                break;
+            }
+            if !wait_for_memory() {
+                anyhow::bail!("not enough free memory for people scanning");
+            }
+            let mounted = || still_mounted(shared, drive_id, root);
+            let done = super::faces::backfill(
+                &conn,
+                house_db.as_ref(),
+                &mounts,
+                drive_id,
+                root,
+                FACE_STEP,
+                &mounted,
+            )?;
+            if done == 0 {
+                // A resting worker or low-memory start check leaves photos
+                // pending; retry soon instead of waiting for another kick.
+                if super::faces::pending_count(&conn) > 0 {
+                    face_retry = true;
+                }
+                break;
+            }
+        }
+    }
     if full {
         photos::sweep(&conn)?;
+        if let Err(e) = crate::photos::faces::sweep_missing(&conn) {
+            tracing::warn!(error = %e, "could not sweep face data for removed photos");
+        }
         let gone = store::sweep_orphans(&conn, drive_id)?;
         if gone > 0 {
             tracing::debug!(drive_id, gone, "dropped text of deleted files");
         }
     }
     set_progress(shared, drive_id, |p| p.left = 0);
-    Ok((photo_retry || photos::retryable_backlog(&conn)) && still_mounted(shared, drive_id, root))
+    Ok(
+        (photo_retry || face_retry || photos::retryable_backlog(&conn))
+            && still_mounted(shared, drive_id, root),
+    )
 }
 
 fn wait_for_memory() -> bool {

@@ -10,10 +10,11 @@ Every search bar that searches files or photos — universal file search, a fold
 | Text in pictures (OCR) | Scans, screenshots, scanned PDFs, photos of documents | Tesseract, English only | Every Luna |
 | Meaning | Text that's about what was typed in other words ("lease" finds a tenancy agreement) | Model2Vec potion-base-8M, in-process | Every Luna with the models pack |
 | Photo content | Photos and videos (by thumbnail) that show what was typed | TinyCLIP in `luna-clip` workers | Lunas with at least 1.5 GB of memory |
+| People | Photos of a person whose name was typed, when People in Photos is on | Names from the house `people` table matched against linked face groups; no model pass at search time | Every Luna with People in Photos on |
 
 Results are grouped under headings for how they matched: Best match, then Names, Similar names, Found in the text, Close in meaning and Seen in photos, with Emails last. Content and meaning matches show the passage that matched; snippets are read only after the access check passes. Folder and Shared page searches run the same ranked passes within the current folder's rows or the Shared page's active tab: a deeper match promotes to its immediate child folder or shared subject and never becomes a row of its own.
 
-Search runs in two passes. While someone types, the quick pass matches names and text (and, in Photos, dates, places and filters). After a short pause the full pass adds meaning, text read from photos, and what photos show. Photo free-text results are ranked and grouped by match reason (name, text in photo, meaning, what the photo shows, place/date/filters), with that reason on each tile and a short snippet for content or meaning matches. A Photos query that is only a date, place or filter keeps the normal timeline order.
+Search runs in two passes. While someone types, the quick pass matches names and text (and, in Photos, dates, places and filters). Person names in People in Photos join the name pass, without waiting for a model. After a short pause the full pass adds meaning, text read from photos, and what photos show. Photo free-text results are ranked and grouped by match reason (name, person, text in photo, meaning, what the photo shows, place/date/filters), with that reason on each tile and a short snippet for content or meaning matches. A Photos query that is only a date, place or filter keeps the normal timeline order.
 
 ## Storage and lifecycle
 

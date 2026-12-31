@@ -334,8 +334,28 @@ get("/api/v1/photos/status", ({ world }) => {
       if (g.scanFailsAtEnd) g.issues = [{ kind: "drive_read", drive_id: "d1" }];
     }
   }
-  return { busy: Boolean(g.busy), scanning: Boolean(g.busy), phase: g.phase ?? (g.busy ? "scanning" : "idle"), pending: g.pending ?? 0, search_reading: Boolean(g.searchReading), photos_unread: g.searchReading ? (g.photosUnread ?? 120) : 0, files_unread: g.searchReading ? (g.filesUnread ?? 140) : 0, drive_id: null, drive_label: g.drive_label || null, found_count: g.found_count || 0, issues: g.issues || [] };
+  const peopleReading = Boolean(g.peopleReading);
+  return { busy: Boolean(g.busy), scanning: Boolean(g.busy), phase: g.phase ?? (g.busy ? "scanning" : "idle"), pending: g.pending ?? 0, search_reading: Boolean(g.searchReading), photos_unread: g.searchReading ? (g.photosUnread ?? 120) : 0, files_unread: g.searchReading ? (g.filesUnread ?? 140) : 0, people_reading: peopleReading, people_left: peopleReading ? (g.peopleLeft ?? 0) : null, drive_id: null, drive_label: g.drive_label || null, found_count: g.found_count || 0, issues: g.issues || [] };
 });
+
+get("/api/v1/photos/people", () => ({
+  enabled: true,
+  memory_ok: true,
+  scanning: false,
+  left: 0,
+  people: [],
+  hidden_people: [],
+}));
+
+get("/api/v1/photos/people/settings", () => ({
+  enabled: true,
+  memory_ok: true,
+  has_data: false,
+  pending_drives: [],
+  scan: { left: 0, paused: null },
+}));
+
+get("/api/v1/photos/faces", () => ({ faces: [], can_edit: true }));
 
 get("/api/v1/photos/cameras", ({ world }) => {
   const g = state(world);
@@ -353,7 +373,7 @@ get("/api/v1/photos/filter-facets", ({ world }) => {
   const g = state(world);
   if (g.facets !== undefined) return g.facets;
   const lenses = [...new Set(world.photos.map((p) => p.lens).filter(Boolean))];
-  return { lenses, formats: [...new Set(world.photos.map((p) => p.name.split(".").pop().toLowerCase()))], iso: true, focal: true, flash: true };
+  return { lenses, formats: [...new Set(world.photos.map((p) => p.name.split(".").pop().toLowerCase()))], iso: true, focal: true, flash: true, people: [] };
 });
 
 get("/api/v1/photos/duplicates", ({ world }) => {

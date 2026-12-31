@@ -1,5 +1,6 @@
 import PropTypes from "prop-types";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { QueryClientContext, useQuery } from "@tanstack/react-query";
 import {
   Aperture,
   CalendarDays,
@@ -11,6 +12,8 @@ import {
   FolderOpen,
   Heart,
   MapPin,
+  UserX,
+  Users,
   X,
 } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -19,15 +22,22 @@ import "leaflet/dist/leaflet.css";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
-import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
+import { TermHint, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { fmtSize, folderHref } from "../../lib/paths.js";
 import { explainFocalMm, explainIso } from "../../lib/cameraMeta.js";
+import { apiErrorMessage } from "../../lib/api.js";
+import {
+  invalidatePeopleQueries,
+  peopleApi,
+  photosFacesQuery,
+} from "../../lib/photosPeople.js";
 import { useTimeFormat } from "../../hooks/useTimeFormat.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { M3_TIME } from "@libreloom/ui/motion/index.js";
 import MapPlaceholder from "./MapPlaceholder.jsx";
 import MapZoomControl from "./MapZoomControl.jsx";
+import FaceCrop from "./FaceCrop.jsx";
 
 /** Same layer as other dialogs stacked over PhotoLightbox (its z-[80]). */
 const PANEL_Z_CLASS = "z-[90]";
@@ -232,7 +242,140 @@ PhotoLocationMap.propTypes = {
   onSelectPhoto: PropTypes.func,
 };
 
-function PhotoInfoBodyView({ photo, photos, onSelectPhoto, showMap = true, showOpenFolder = true }) {
+/** Build a FaceCrop cover from this photo and one of its face boxes. */
+function faceCoverFor(photo, face) {
+  const box = face?.box && typeof face.box === "object" ? face.box : face;
+  return {
+    thumb: photo.thumb || "",
+    x1: box?.x1,
+    y1: box?.y1,
+    x2: box?.x2,
+    y2: box?.y2,
+    width: photo.width,
+    height: photo.height,
+    face: face?.id,
+  };
+}
+
+/**
+ * The People section in the details panel. Only mounted when the caller is an
+ * owner (not a guest) and a query provider exists, so standalone renders stay
+ * quiet and never request faces.
+ */
+function PhotoPeopleSection({ photo, queryClient, onOpenPerson, onNameFace }) {
+  const { data } = useQuery({
+    ...photosFacesQuery(photo.drive_id, photo.path),
+    enabled: Boolean(photo.drive_id && photo.path && photo.kind !== "video"),
+  });
+  const [pendingId, setPendingId] = useState(/** @type {string|null} */ (null));
+  const [error, setError] = useState("");
+  const faces = Array.isArray(data?.faces) ? data.faces : [];
+  const topCanEdit = data?.can_edit === true;
+  const visible = [];
+  faces.forEach((face, index) => {
+    if (!face) return;
+    const named = Boolean(face.person && (face.person.id || face.person.name));
+    const canEdit = Boolean(face.can_edit ?? topCanEdit);
+    if (!named && !canEdit) return;
+    visible.push({ face, named, canEdit, index });
+  });
+  if (visible.length === 0) return null;
+
+  async function removeFace(face) {
+    const personId = face?.person?.id;
+    const faceId = face?.id;
+    if (!faceId || !personId || pendingId) return;
+    setPendingId(faceId);
+    setError("");
+    try {
+      await peopleApi.notPerson(faceId, personId);
+      invalidatePeopleQueries(queryClient);
+    } catch (err) {
+      setError(apiErrorMessage(err, "Luna couldn't remove that face. Try again."));
+    } finally {
+      setPendingId(null);
+    }
+  }
+
+  return (
+    <Section icon={Users} title="People">
+      <ul className="space-y-1">
+        {visible.map(({ face, named, canEdit, index }) => {
+          const person = face.person || null;
+          const name = person?.name || "";
+          const target = { id: person?.id || "", name };
+          return (
+            <li key={face.id || `face-${index}`} className="flex items-center gap-1">
+              {named ? (
+                <button
+                  type="button"
+                  className="flex min-w-0 flex-1 items-center gap-2.5 rounded-pill p-1 text-left m-state m-press outline-none no-focus-outline hover:bg-secondary/10 focus-visible:ring-2 focus-visible:ring-accent"
+                  onClick={() => {
+                    haptic("selection");
+                    onOpenPerson?.(target);
+                  }}
+                >
+                  <FaceCrop cover={faceCoverFor(photo, face)} size={32} />
+                  <span className="min-w-0 truncate font-mono text-sm">
+                    {name || "Unnamed person"}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="flex w-full min-w-0 items-center gap-2.5 rounded-pill p-1 text-left m-state m-press outline-none no-focus-outline hover:bg-secondary/10 focus-visible:ring-2 focus-visible:ring-accent"
+                  onClick={() => {
+                    haptic("selection");
+                    onNameFace?.(face);
+                  }}
+                >
+                  <FaceCrop cover={faceCoverFor(photo, face)} size={32} />
+                  <span className="font-mono text-sm">Add name</span>
+                </button>
+              )}
+              {named && canEdit && person?.id ? (
+                <Tooltip content={`Not ${name || "this person"}`}>
+                  <Button
+                    variant="ghost"
+                    size="iconSm"
+                    surface="primary"
+                    className="shrink-0 rounded-full"
+                    aria-label={`Not ${name || "this person"}`}
+                    loading={pendingId === face.id}
+                    disabled={pendingId != null && pendingId !== face.id}
+                    onClick={() => removeFace(face)}
+                  >
+                    <UserX size={14} aria-hidden="true" />
+                  </Button>
+                </Tooltip>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+      {error ? <p role="alert" className="text-xs">{error}</p> : null}
+    </Section>
+  );
+}
+
+PhotoPeopleSection.propTypes = {
+  photo: PropTypes.object.isRequired,
+  queryClient: PropTypes.object.isRequired,
+  onOpenPerson: PropTypes.func,
+  onNameFace: PropTypes.func,
+};
+
+function PhotoInfoBodyView({
+  photo,
+  photos,
+  onSelectPhoto,
+  showMap = true,
+  showOpenFolder = true,
+  allowPeople = true,
+  queryClient = null,
+  onOpenPerson,
+  onNameFace,
+}) {
   const { formatDateTime } = useTimeFormat();
   const hasCoords = Number.isFinite(photo.lat) && Number.isFinite(photo.lon);
   const folder = (photo.path || "").split("/").slice(0, -1).join("/");
@@ -264,6 +407,15 @@ function PhotoInfoBodyView({ photo, photos, onSelectPhoto, showMap = true, showO
           </div>
         </div>
       </div>
+
+      {allowPeople && queryClient && photo.kind !== "video" && photo.drive_id && photo.path ? (
+        <PhotoPeopleSection
+          photo={photo}
+          queryClient={queryClient}
+          onOpenPerson={onOpenPerson}
+          onNameFace={onNameFace}
+        />
+      ) : null}
 
       <Section
         icon={CalendarDays}
@@ -392,6 +544,10 @@ PhotoInfoBodyView.propTypes = {
   onSelectPhoto: PropTypes.func,
   showMap: PropTypes.bool,
   showOpenFolder: PropTypes.bool,
+  allowPeople: PropTypes.bool,
+  queryClient: PropTypes.object,
+  onOpenPerson: PropTypes.func,
+  onNameFace: PropTypes.func,
 };
 
 /** Memoized body: with the panel closed, PhotoInfoPanel hands it the last photo
@@ -410,10 +566,25 @@ const PhotoInfoBody = memo(PhotoInfoBodyView);
  *   photos?: object[],
  *   onSelectPhoto?: (photo: object) => void,
  *   showOpenFolder?: boolean,
+ *   allowPeople?: boolean,
+ *   onOpenPerson?: (person: { id?: string, name?: string|null }) => void,
+ *   onNameFace?: (face: object) => void,
  * }} props
  */
-export default function PhotoInfoPanel({ photo, open, onClose, photos, onSelectPhoto, showOpenFolder = true }) {
+export default function PhotoInfoPanel({
+  photo,
+  open,
+  onClose,
+  photos,
+  onSelectPhoto,
+  showOpenFolder = true,
+  allowPeople = true,
+  onOpenPerson,
+  onNameFace,
+}) {
   const isDesktop = useIsDesktop();
+  // Optional so render tests and embeds without a query provider keep working.
+  const queryClient = useContext(QueryClientContext);
   // The map is the expensive part of this panel. Mount it after the width
   // glide (never on the glide's first frame) and keep it mounted afterwards:
   // a closed panel is clipped to width 0, and rebuilding Leaflet on every
@@ -443,6 +614,10 @@ export default function PhotoInfoPanel({ photo, open, onClose, photos, onSelectP
           photos={photos}
           onSelectPhoto={onSelectPhoto}
           showOpenFolder={showOpenFolder}
+          allowPeople={allowPeople}
+          queryClient={queryClient}
+          onOpenPerson={onOpenPerson}
+          onNameFace={onNameFace}
         />
       </ModalCard>
     );
@@ -503,6 +678,10 @@ export default function PhotoInfoPanel({ photo, open, onClose, photos, onSelectP
           onSelectPhoto={onSelectPhoto}
           showMap={mapReady}
           showOpenFolder={showOpenFolder}
+          allowPeople={allowPeople}
+          queryClient={queryClient}
+          onOpenPerson={onOpenPerson}
+          onNameFace={onNameFace}
         />
         </div>
       </div>
@@ -517,4 +696,7 @@ PhotoInfoPanel.propTypes = {
   photos: PropTypes.arrayOf(PropTypes.object),
   onSelectPhoto: PropTypes.func,
   showOpenFolder: PropTypes.bool,
+  allowPeople: PropTypes.bool,
+  onOpenPerson: PropTypes.func,
+  onNameFace: PropTypes.func,
 };

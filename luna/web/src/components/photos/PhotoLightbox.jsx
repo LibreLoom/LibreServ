@@ -1,7 +1,8 @@
 /* eslint-disable react-refresh/only-export-components -- lightbox exports URL helpers used by the Photos pages and tests */
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import PropTypes from "prop-types";
+import { QueryClientContext, useQuery } from "@tanstack/react-query";
 import {
   ChevronLeft,
   ChevronRight,
@@ -21,6 +22,8 @@ import FavoriteHeart from "@libreloom/ui/components/ui/FavoriteHeart.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { ActionTooltipGroup, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import LightboxMedia from "./LightboxMedia.jsx";
+import FaceOverlay from "./FaceOverlay.jsx";
+import NamePersonModal from "./NamePersonModal.jsx";
 import {
   PhotoEditorDesktopPanel,
   PhotoEditorDiscardModal,
@@ -33,6 +36,12 @@ import { isEditablePhoto } from "./photoEditorMath.js";
 import { usePhotoRevision, withPhotoRevision } from "./photoRevisionStore.js";
 import { fitPhotoSize, fittedPhotoRect, mediaNaturalSize, photoIntrinsicSize } from "./photoFit.js";
 import { contentHref, downloadHref, folderHref } from "../../lib/paths.js";
+import { apiErrorMessage } from "../../lib/api.js";
+import {
+  invalidatePeopleQueries,
+  peopleApi,
+  photosFacesQuery,
+} from "../../lib/photosPeople.js";
 import { needsPhotoPreview } from "../../lib/fileKinds.js";
 import { Link } from "react-router-dom";
 import { lockBodyScroll } from "../../utils/bodyScrollLock.js";
@@ -453,6 +462,60 @@ export function resolveDownloadSrc(photo, opts = {}) {
   return photo?.thumb || "";
 }
 
+function useIsDesktop() {
+  const read = () =>
+    typeof window === "undefined" || typeof window.matchMedia !== "function"
+      ? true
+      : window.matchMedia("(min-width: 768px)").matches;
+  const [desktop, setDesktop] = useState(read);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return undefined;
+    const mq = window.matchMedia("(min-width: 768px)");
+    const onChange = () => setDesktop(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return desktop;
+}
+
+/** Fetch the current photo's faces and draw boxes over the fitted image. */
+function PhotoFaceBoxes({ photo, onSelectFace }) {
+  const { data } = useQuery({
+    ...photosFacesQuery(photo.drive_id, photo.path),
+    enabled: Boolean(photo.drive_id && photo.path && photo.kind !== "video"),
+  });
+  const faces = Array.isArray(data?.faces) ? data.faces : [];
+  if (!faces.length) return null;
+  const shown = [];
+  for (const face of faces) {
+    if (!face || !(face.id || face.face_uid)) continue;
+    const named = Boolean(face.person && (face.person.id || face.person.name));
+    const canEdit = Boolean(face.can_edit ?? data?.can_edit);
+    if (!named && !canEdit) continue;
+    shown.push({ ...face, can_edit: canEdit });
+  }
+  if (!shown.length) return null;
+  return <FaceOverlay faces={shown} onSelect={onSelectFace} className="z-10" />;
+}
+
+PhotoFaceBoxes.propTypes = {
+  photo: PropTypes.object.isRequired,
+  onSelectFace: PropTypes.func,
+};
+
+/** Warm the current photo's face query as soon as the owner lightbox opens. */
+function PhotoFacesWatcher({ photo }) {
+  useQuery({
+    ...photosFacesQuery(photo.drive_id, photo.path),
+    enabled: Boolean(photo.drive_id && photo.path && photo.kind !== "video"),
+  });
+  return null;
+}
+
+PhotoFacesWatcher.propTypes = {
+  photo: PropTypes.object.isRequired,
+};
+
 /**
  * Immersive full-screen photo/video viewer.
  *
@@ -479,6 +542,9 @@ export function resolveDownloadSrc(photo, opts = {}) {
  *   onSlideshowChange?: (on: boolean) => void,
  *   showOpenFolder?: boolean,
  *   originEl?: HTMLElement|null,
+ *   onOpenPerson?: (person: { id?: string, name?: string|null }) => void,
+ *   onNameFace?: (face: object) => void,
+ *   onPeopleChanged?: () => void,
  * }} props
  */
 export default function PhotoLightbox({
@@ -504,6 +570,9 @@ export default function PhotoLightbox({
   onSlideshowChange,
   showOpenFolder = true,
   originEl = null,
+  onOpenPerson,
+  onNameFace,
+  onPeopleChanged,
 }) {
   const resolvedIndex = useMemo(() => {
     if (photoKey) {
@@ -541,6 +610,12 @@ export default function PhotoLightbox({
   // finger so a long pull travels across many photos without hitting a wall.
   const [reach, setReach] = useState(/** @type {{first:number,last:number}|null} */ (null));
   const guest = mode === "guest";
+  // Optional so standalone lightbox tests without the app query provider still mount.
+  const queryClient = useContext(QueryClientContext);
+  const isDesktop = useIsDesktop();
+  const [nameFaceTarget, setNameFaceTarget] = useState(/** @type {any} */ (null));
+  const [faceNameBusy, setFaceNameBusy] = useState(false);
+  const [faceNameError, setFaceNameError] = useState("");
   const isClosingRef = useRef(false);
   const exitTimerRef = useRef(/** @type {ReturnType<typeof setTimeout> | null} */ (null));
   const onCloseRef = useRef(onClose);
@@ -1100,6 +1175,73 @@ export default function PhotoLightbox({
     setInfoPanelMounted(true);
     setInfoOpen((v) => !v);
   }, []);
+
+  const openFaceName = useCallback((face) => {
+    if (!face) return;
+    if (onNameFace) {
+      onNameFace(face);
+      return;
+    }
+    const current = photoRef.current;
+    const faceId = face.id || face.face_uid;
+    if (!current || !faceId) return;
+    const box = face.box && typeof face.box === "object" ? face.box : face;
+    setFaceNameError("");
+    setNameFaceTarget({
+      id: faceId,
+      kind: "face",
+      name: null,
+      count: 1,
+      can_edit: true,
+      cover: {
+        thumb: current.thumb || "",
+        x1: box?.x1,
+        y1: box?.y1,
+        x2: box?.x2,
+        y2: box?.y2,
+        width: current.width,
+        height: current.height,
+        face: faceId,
+      },
+    });
+  }, [onNameFace]);
+
+  const handleFaceSelect = useCallback((face) => {
+    if (!face) return;
+    if (face.person && face.person.id) {
+      onOpenPerson?.(face.person);
+      return;
+    }
+    if (!face.can_edit) return;
+    openFaceName(face);
+  }, [onOpenPerson, openFaceName]);
+
+  const handleNameFace = useCallback((face) => {
+    openFaceName(face);
+  }, [openFaceName]);
+
+  const closeFaceName = useCallback(() => {
+    if (faceNameBusy) return;
+    setNameFaceTarget(null);
+    setFaceNameError("");
+  }, [faceNameBusy]);
+
+  const saveFaceName = useCallback(async (name) => {
+    const target = nameFaceTarget;
+    if (!target?.id || faceNameBusy) return;
+    setFaceNameBusy(true);
+    setFaceNameError("");
+    try {
+      await peopleApi.rename(target.id, name);
+      invalidatePeopleQueries(queryClient);
+      onPeopleChanged?.();
+      setNameFaceTarget(null);
+    } catch (err) {
+      setFaceNameError(apiErrorMessage(err, "Luna couldn't save that name. Try again."));
+    } finally {
+      setFaceNameBusy(false);
+    }
+  }, [nameFaceTarget, faceNameBusy, queryClient, onPeopleChanged]);
 
   const finishSettle = useCallback(() => {
     const s = settleRef.current;
@@ -2037,6 +2179,15 @@ export default function PhotoLightbox({
 
   const dl = resolveDownloadSrc(photo, { downloadSrc });
   const folder = (photo.path || "").split("/").slice(0, -1).join("/");
+  const showFaceBoxes = Boolean(
+    queryClient &&
+      isDesktop &&
+      infoOpen &&
+      !slideshow &&
+      !editing &&
+      !guest &&
+      photo.kind !== "video",
+  );
 
   return createPortal(
     <div
@@ -2061,6 +2212,9 @@ export default function PhotoLightbox({
         aria-hidden="true"
         className="absolute inset-0 z-0 surface-primary"
       />
+      {queryClient && !guest && photo.kind !== "video" ? (
+        <PhotoFacesWatcher photo={photo} />
+      ) : null}
       <div ref={headerRef} className="relative z-10 flex items-center justify-between gap-3 px-4 py-3">
         <div
           ref={filenameViewportRef}
@@ -2235,6 +2389,11 @@ export default function PhotoLightbox({
                       lite={lite}
                       timed={isCurrent}
                       fromGrid={gridFlight}
+                      overlay={
+                        showFaceBoxes && isCurrent ? (
+                          <PhotoFaceBoxes photo={displayPanePhoto} onSelectFace={handleFaceSelect} />
+                        ) : null
+                      }
                     />
                   </div>
                 );
@@ -2411,11 +2570,24 @@ export default function PhotoLightbox({
               photos={photos}
               onSelectPhoto={selectFromPanel}
               showOpenFolder={showOpenFolder}
+              allowPeople={!guest}
+              onOpenPerson={onOpenPerson}
+              onNameFace={handleNameFace}
             />
           </Suspense>
         ) : null}
       </div>
       <PhotoEditorDiscardModal session={editor} />
+      <NamePersonModal
+        open={Boolean(nameFaceTarget)}
+        mode="name"
+        target={nameFaceTarget}
+        busy={faceNameBusy}
+        error={faceNameError}
+        onClose={closeFaceName}
+        onSave={saveFaceName}
+        overlayClassName={ABOVE_LIGHTBOX_OVERLAY_CLASS}
+      />
       <div
         ref={cloneLayerRef}
         data-slot="photo-lightbox-clone-layer"
@@ -2450,6 +2622,9 @@ PhotoLightbox.propTypes = {
   onSlideshowChange: PropTypes.func,
   showOpenFolder: PropTypes.bool,
   originEl: PropTypes.shape({ getBoundingClientRect: PropTypes.func }),
+  onOpenPerson: PropTypes.func,
+  onNameFace: PropTypes.func,
+  onPeopleChanged: PropTypes.func,
 };
 
 PhotoLightbox.defaultProps = {

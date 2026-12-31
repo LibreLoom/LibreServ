@@ -19,7 +19,7 @@ const THUMB_CACHE_CONTROL: &str = "private, max-age=3600, must-revalidate";
 const PHOTOS_DOWNLOAD_ZIP_MAX: usize = 200;
 
 type ApiError = (StatusCode, Json<Value>);
-type DriveMounts = Vec<(String, PathBuf)>;
+pub(crate) type DriveMounts = Vec<(String, PathBuf)>;
 
 fn is_admin(user: &crate::auth::CurrentUser) -> bool {
     user.role == "admin"
@@ -108,7 +108,7 @@ fn path_grants_for_user(
 }
 
 /// Path access, Admin, or album membership (for viewing shared album photos).
-fn can_view_photos_path(
+pub(crate) fn can_view_photos_path(
     state: &AppState,
     user: &crate::auth::CurrentUser,
     drive_id: &str,
@@ -229,6 +229,9 @@ struct PhotosQuery {
     /// with `to` to keep today's own photos out.
     #[serde(default)]
     month_day: Option<String>,
+    /// Comma-separated person/group tokens; a photo must show every one.
+    #[serde(default)]
+    person: Option<String>,
     /// `1` / `true`: names, dates, places and filters only — no photo
     /// content, OCR text, or meaning matching (the fast pass while typing).
     #[serde(default)]
@@ -324,7 +327,7 @@ pub fn router() -> Router<AppState> {
         )
 }
 
-fn accessible_mounts(
+pub(crate) fn accessible_mounts(
     state: &AppState,
     user: &crate::auth::CurrentUser,
     only: Option<&str>,
@@ -394,7 +397,7 @@ fn writable_mounts(
     Ok(out)
 }
 
-fn all_mounted(state: &AppState) -> Result<DriveMounts, ApiError> {
+pub(crate) fn all_mounted(state: &AppState) -> Result<DriveMounts, ApiError> {
     let conn = state.db.lock().map_err(|_| {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -414,7 +417,10 @@ fn all_mounted(state: &AppState) -> Result<DriveMounts, ApiError> {
         .collect())
 }
 
-fn resolve_mount(state: &AppState, drive_id: &str) -> Result<PathBuf, (StatusCode, Json<Value>)> {
+pub(crate) fn resolve_mount(
+    state: &AppState,
+    drive_id: &str,
+) -> Result<PathBuf, (StatusCode, Json<Value>)> {
     let conn = state.db.lock().map_err(|_| {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -462,9 +468,87 @@ fn member_photo_json(p: &photos::Photo, private: bool) -> Value {
     v
 }
 
-fn list_filter(query: &PhotosQuery, user: &crate::auth::CurrentUser) -> ListFilter {
-    ListFilter {
-        q: query.q.clone().filter(|s| !s.trim().is_empty()),
+fn resolve_person_groups(
+    state: &AppState,
+    raw: Option<&str>,
+) -> Result<Vec<Vec<(String, String)>>, ApiError> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let mut tokens: Vec<String> = Vec::new();
+    for part in raw.split(',') {
+        let token = part.trim();
+        if !token.is_empty() && !tokens.iter().any(|seen| seen == token) {
+            tokens.push(token.to_string());
+        }
+    }
+    if tokens.is_empty() {
+        return Ok(Vec::new());
+    }
+    let busy = || {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna's index is busy. Try again.",
+        )
+    };
+    let failed = || {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't load people filters.",
+        )
+    };
+    let conn = state.db.lock().map_err(|_| busy())?;
+    crate::photos::faces::ensure_house_schema(&conn).map_err(|_| failed())?;
+    let mut out = Vec::new();
+    for token in tokens {
+        if let Some(person_id) = token.strip_prefix("p:") {
+            let person_id = person_id.trim();
+            if person_id.is_empty() {
+                continue;
+            }
+            if crate::photos::faces::get_person(&conn, person_id)
+                .map_err(|_| failed())?
+                .is_none()
+            {
+                // A saved filter for a deleted person drops out quietly.
+                continue;
+            }
+            let links =
+                crate::photos::faces::person_links(&conn, person_id).map_err(|_| failed())?;
+            let mut seen: std::collections::HashSet<(String, String)> =
+                std::collections::HashSet::new();
+            let pairs: Vec<(String, String)> = links
+                .into_iter()
+                .map(|link| (link.drive_id, link.group_id))
+                .filter(|pair| seen.insert(pair.clone()))
+                .collect();
+            out.push(pairs);
+        } else if let Some(rest) = token.strip_prefix("g:")
+            && let Some((drive_id, group_id)) = rest.split_once(':')
+        {
+            let drive_id = drive_id.trim();
+            let group_id = group_id.trim();
+            if !drive_id.is_empty() && !group_id.is_empty() {
+                out.push(vec![(drive_id.to_string(), group_id.to_string())]);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn list_filter(
+    state: &AppState,
+    query: &PhotosQuery,
+    user: &crate::auth::CurrentUser,
+) -> Result<ListFilter, ApiError> {
+    let q = query.q.clone().filter(|s| !s.trim().is_empty());
+    let person_groups = resolve_person_groups(state, query.person.as_deref())?;
+    let q_person_groups = match q.as_deref() {
+        Some(text) => crate::api::people::q_person_groups(state, user, text)?,
+        None => Vec::new(),
+    };
+    Ok(ListFilter {
+        q,
         from: query.from,
         to: query.to,
         favorites_user: if query.favorites.unwrap_or(false) {
@@ -512,11 +596,13 @@ fn list_filter(query: &PhotosQuery, user: &crate::auth::CurrentUser) -> ListFilt
             .map(str::to_ascii_lowercase)
             .filter(|s| s == "none" || s == "any"),
         month_day: query.month_day.clone().filter(|s| !s.trim().is_empty()),
+        person_groups,
+        q_person_groups,
         quick: matches!(
             query.quick.as_deref().map(str::trim),
             Some("1" | "true" | "TRUE" | "True")
         ),
-    }
+    })
 }
 
 async fn timeline(
@@ -591,7 +677,7 @@ async fn timeline(
     };
     let limit = query.limit.unwrap_or(80).clamp(1, 500);
     let offset = query.offset.unwrap_or(0);
-    let filter = list_filter(&query, &user);
+    let filter = list_filter(&state, &query, &user)?;
     let drive_filter = query.drive_id.clone();
 
     // Reading every drive's photo index and the per-photo access checks are
@@ -761,8 +847,8 @@ fn places_sync(
     query: &PhotosQuery,
 ) -> Result<Json<Vec<photos::PlaceMarker>>, (StatusCode, Json<Value>)> {
     let mounts = accessible_mounts(state, user, None)?;
-    let filter = list_filter(query, user);
-    let markers = if filter == list_filter(&PhotosQuery::default(), user) {
+    let filter = list_filter(state, query, user)?;
+    let markers = if filter == list_filter(state, &PhotosQuery::default(), user)? {
         photos::list_place_markers(&mounts)
     } else {
         // Same filters as the photo list, so the map shows what the list would.
@@ -855,7 +941,7 @@ async fn cameras(
 async fn filter_facets(
     State(state): State<AppState>,
     Extension(user): Extension<crate::auth::CurrentUser>,
-) -> Result<Json<photos::FilterFacets>, (StatusCode, Json<Value>)> {
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let mounts = accessible_mounts(&state, &user, None)?;
     let grants = path_grants_for_user(&state, &user)?;
     let visible = |drive: &str, path: &str| {
@@ -869,7 +955,17 @@ async fn filter_facets(
             "Luna couldn't load photo filters.",
         )
     })?;
-    Ok(Json(facets))
+    let people = crate::api::people::visible_people_for_filter(&state, &user, &mounts)?;
+    let mut value = serde_json::to_value(&facets).map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't load photo filters.",
+        )
+    })?;
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("people".into(), json!(people));
+    }
+    Ok(Json(value))
 }
 
 #[derive(Deserialize)]
@@ -982,6 +1078,47 @@ async fn status(
         .map(|conn| crate::files::content::photos::pending_count(&conn))
         .unwrap_or(0);
     let admin = is_admin(&user);
+    let (people_reading, people_left) = {
+        let enabled_and_ok = state
+            .db
+            .lock()
+            .map(|conn| {
+                (
+                    crate::photos::faces::enabled_in_db(&conn),
+                    crate::photos::faces::memory_supports_scan(),
+                )
+            })
+            .unwrap_or((false, false));
+        if enabled_and_ok.0
+            && enabled_and_ok.1
+            && crate::files::content::face_worker::installed()
+        {
+            let drives: Vec<PathBuf> = state
+                .db
+                .lock()
+                .map(|conn| {
+                    crate::db::list_drives(&conn)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|d| d.state == "as_is" && !d.mount_point.is_empty())
+                        .map(|d| PathBuf::from(d.mount_point))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut total: u64 = 0;
+            for root in drives {
+                if let Ok(conn) = photos::open_drive_db(&root)
+                    && let Ok(left) = crate::photos::faces::pending_count(&conn)
+                {
+                    total = total.saturating_add(left);
+                }
+            }
+            let reading = total > 0;
+            (reading, if admin { Some(total) } else { None })
+        } else {
+            (false, None)
+        }
+    };
     Json(json!({
         "scanning": st.scanning,
         "pending": st.pending,
@@ -989,6 +1126,8 @@ async fn status(
         "search_reading": shows_left > 0 || content.reading,
         "photos_unread": if admin { Some(shows_left) } else { None },
         "files_unread": if admin { Some(content.files_left) } else { None },
+        "people_reading": people_reading,
+        "people_left": people_left,
         "phase": st.phase,
         "drive_id": drive_id,
         "drive_label": drive_label,

@@ -106,8 +106,67 @@ async fn search(
         } else {
             crate::files::content::query::fts_expr(&parsed)
         };
+        let person_photos = if kind == KindFilter::Folders {
+            Vec::new()
+        } else {
+            crate::api::people::matching_people_photo_hits(&work_state, &work_user, &raw)
+                .unwrap_or_default()
+        };
         let conn = work_state.db.lock().map_err(|_| ())?;
-        let (hits, truncated) = visible_hits(&conn, &work_user, candidates, limit, expr.as_deref());
+        let (mut hits, mut truncated) =
+            visible_hits(&conn, &work_user, candidates, limit, expr.as_deref());
+        if !person_photos.is_empty() {
+            let mut seen: HashSet<(String, String)> = hits
+                .iter()
+                .filter_map(|hit| {
+                    Some((
+                        hit.get("drive_id")?.as_str()?.to_string(),
+                        hit.get("path")?.as_str()?.to_string(),
+                    ))
+                })
+                .collect();
+            let mut roots: HashMap<String, Option<PathBuf>> = HashMap::new();
+            for photo in person_photos {
+                if !seen.insert((photo.drive_id.clone(), photo.path.clone())) {
+                    continue;
+                }
+                if hits.len() >= limit {
+                    truncated = true;
+                    break;
+                }
+                let root = roots
+                    .entry(photo.drive_id.clone())
+                    .or_insert_with(|| {
+                        crate::files::drive_root(&conn, &photo.drive_id)
+                            .ok()
+                            .map(|drive| PathBuf::from(drive.mount_point))
+                    })
+                    .as_deref();
+                let (private, in_private) = private_flags(root, &photo.path);
+                let parent = photo
+                    .path
+                    .rsplit_once('/')
+                    .map(|(parent, _)| parent.to_string())
+                    .unwrap_or_default();
+                hits.push(json!({
+                    "drive_id": photo.drive_id,
+                    "path": photo.path,
+                    "parent": parent,
+                    "name": photo.name,
+                    "kind": "file",
+                    "size": photo.size,
+                    "modified": photo.modified,
+                    "container": Value::Null,
+                    "message_id": Value::Null,
+                    "subject": Value::Null,
+                    "match_detail": Value::Null,
+                    "match": "person",
+                    "private": private,
+                    "in_private": in_private,
+                    "snippet": Value::Null,
+                }));
+            }
+        }
         perf.field("drives", drives.len());
         perf.field("hits", hits.len());
         perf.field("incomplete", incomplete);

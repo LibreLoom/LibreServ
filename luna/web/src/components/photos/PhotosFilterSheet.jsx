@@ -12,6 +12,7 @@ import { InfoHint, TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { getJson } from "../../lib/api";
 import { photosPlacesQuery } from "../../lib/photosPlaces.js";
 import { GeozoneMapPlaceholder } from "./GeozoneMapFrame.jsx";
+import FaceCrop from "./FaceCrop.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const GeozoneMap = lazy(() => import("./GeozoneMap.jsx"));
@@ -58,6 +59,7 @@ export const SAVED_FILTERS_KEY = "luna.photos.savedFilters";
  *   hourFrom?: string,
  *   hourTo?: string,
  *   timePreset?: ""|"morning"|"afternoon"|"evening"|"night",
+ *   personIds?: string[],
  * }} PhotosFilters */
 
 /**
@@ -83,6 +85,12 @@ export const SAVED_FILTERS_KEY = "luna.photos.savedFilters";
  *   iso?: boolean,
  *   focal?: boolean,
  *   flash?: boolean,
+ *   people?: Array<{
+ *     id: string,
+ *     name?: string|null,
+ *     count?: number,
+ *     cover?: import("./FaceCrop.jsx").FaceCover|null,
+ *   }>,
  * }} PhotosFacets
  */
 
@@ -112,6 +120,7 @@ export const EMPTY_FILTERS = /** @type {PhotosFilters} */ ({
   hourFrom: "",
   hourTo: "",
   timePreset: "",
+  personIds: [],
 });
 
 /**
@@ -145,6 +154,7 @@ export function countActiveFilters(filters) {
   ) {
     n += 1;
   }
+  if (filters.personIds?.length) n += 1;
   return n;
 }
 
@@ -161,11 +171,19 @@ export function monthDayLabel(value) {
   return `Every ${new Date(2000, m - 1, d).toLocaleDateString(undefined, { month: "long", day: "numeric" })}`;
 }
 
+/** @param {string[]} names */
+function joinPeopleNames(names) {
+  if (names.length <= 1) return names.join("");
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
 /**
  * @param {PhotosFilters} filters
+ * @param {Record<string, string>|null} [peopleNames]
  * @returns {Array<{ id: string, label: string }>}
  */
-export function filterChipList(filters) {
+export function filterChipList(filters, peopleNames = null) {
   /** @type {Array<{ id: string, label: string }>} */
   const chips = [];
   if (!filters) return chips;
@@ -178,6 +196,16 @@ export function filterChipList(filters) {
   }
   if (filters.monthDay) {
     chips.push({ id: "monthDay", label: monthDayLabel(filters.monthDay) });
+  }
+  if (filters.personIds?.length) {
+    const names = filters.personIds
+      .map((id) => (peopleNames && typeof peopleNames === "object" ? peopleNames[id] : ""))
+      .filter(Boolean);
+    const label =
+      names.length === filters.personIds.length && names.length > 0
+        ? `People: ${joinPeopleNames(names)}`
+        : "People";
+    chips.push({ id: "people", label });
   }
   if (filters.placeBbox?.length === 4) {
     chips.push({ id: "placeBbox", label: "Map area" });
@@ -257,8 +285,15 @@ export function filterChipList(filters) {
  * @param {string} chipId
  */
 export function clearFilterChip(filters, chipId) {
-  const next = { ...filters, formats: [...(filters.formats || [])] };
+  const next = {
+    ...filters,
+    formats: [...(filters.formats || [])],
+    personIds: [...(filters.personIds || [])],
+  };
   switch (chipId) {
+    case "people":
+      next.personIds = [];
+      break;
     case "dates":
       next.dateFrom = "";
       next.dateTo = "";
@@ -466,6 +501,7 @@ function PhotosFilterSheet({
       ...EMPTY_FILTERS,
       ...value,
       formats: [...(value?.formats || [])],
+      personIds: [...(value?.personIds || [])],
       placeBbox: value?.placeBbox ? [...value.placeBbox] : null,
       place: value?.place
         ? {
@@ -549,7 +585,7 @@ function PhotosFilterSheet({
   }
 
   function clearAll() {
-    setDraft({ ...EMPTY_FILTERS, formats: [] });
+    setDraft({ ...EMPTY_FILTERS, formats: [], personIds: [] });
     setJustCleared(true);
     window.clearTimeout(clearedTimer.current);
     clearedTimer.current = window.setTimeout(() => setJustCleared(false), 1500);
@@ -559,7 +595,15 @@ function PhotosFilterSheet({
     const name = (saveNameRef.current?.value || "").trim();
     if (!name) return;
     const next = [
-      { id: `${Date.now()}`, name, filters: { ...draft, formats: [...(draft.formats || [])] } },
+      {
+        id: `${Date.now()}`,
+        name,
+        filters: {
+          ...draft,
+          formats: [...(draft.formats || [])],
+          personIds: [...(draft.personIds || [])],
+        },
+      },
       ...saved.filter((s) => s.name !== name),
     ].slice(0, 20);
     writeSavedFilters(next);
@@ -573,6 +617,18 @@ function PhotosFilterSheet({
     else cur.add(fmt);
     patch({ formats: [...cur] });
   }
+
+  function togglePerson(id) {
+    const cur = draft.personIds || [];
+    patch({
+      personIds: cur.includes(id) ? cur.filter((personId) => personId !== id) : [...cur, id],
+    });
+  }
+
+  const peopleFacets = Array.isArray(facets?.people)
+    ? facets.people.filter((person) => person && person.id)
+    : EMPTY_LIST;
+  const selectedPeople = draft.personIds || EMPTY_LIST;
 
   if (!rendered) return null;
 
@@ -712,6 +768,49 @@ function PhotosFilterSheet({
             )}
           </div>
         </section>
+
+        {peopleFacets.length > 0 && (
+          <section className={sectionClass} aria-labelledby="filter-people-heading" id="filter-people">
+            <div className="flex items-start justify-between gap-2">
+              <h3 id="filter-people-heading" className="font-mono text-sm">People</h3>
+              {selectedPeople.length > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  surface="primary"
+                  onClick={() => patch({ personIds: [] })}
+                >
+                  <X size={ICON_SIZE.sm} aria-hidden="true" />
+                  Clear
+                </Button>
+              )}
+            </div>
+            <p className="text-sm">Luna shows photos that include everyone you pick.</p>
+            <div className="max-h-48 overflow-y-auto pr-1">
+              <div className="flex flex-wrap gap-2">
+                {peopleFacets.map((person) => {
+                  const active = selectedPeople.includes(person.id);
+                  return (
+                    <Button
+                      key={person.id}
+                      type="button"
+                      size="sm"
+                      variant={active ? "secondary" : "outline"}
+                      aria-pressed={Boolean(active)}
+                      surface="primary"
+                      onClick={() => togglePerson(person.id)}
+                    >
+                      <FaceCrop cover={person.cover} size={24} />
+                      <span className="max-w-[10rem] truncate">{person.name || "Unnamed person"}</span>
+                      <span className="shrink-0 text-xs">{Number(person.count) || 0}</span>
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+        )}
 
         <section className={sectionClass} aria-labelledby="filter-where-heading" id="filter-where">
           <h3 id="filter-where-heading" className="font-mono text-sm flex items-center gap-2">
@@ -1136,6 +1235,7 @@ function PhotosFilterSheet({
                           ...EMPTY_FILTERS,
                           ...item.filters,
                           formats: [...(item.filters?.formats || [])],
+                          personIds: [...(item.filters?.personIds || [])],
                         })
                       }
                     >

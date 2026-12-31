@@ -6,22 +6,28 @@ import {
   ArrowLeft,
   ArrowRight,
   Crop,
+  EyeOff,
   FolderPlus,
+  GitMerge,
   Image as ImageIcon,
   Images,
   ListChecks,
+  MoreHorizontal,
   Pencil,
   PlugZap,
   Plus,
+  Power,
   RefreshCw,
   Save,
   Sparkles,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import { Link } from "react-router-dom";
 import PathTrail from "@libreloom/ui/components/common/PathTrail.jsx";
+import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import Page from "@libreloom/ui/components/ui/Page.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
@@ -52,6 +58,22 @@ import PhotoLightbox, {
   ABOVE_LIGHTBOX_OVERLAY_CLASS,
 } from "../components/photos/PhotoLightbox.jsx";
 import AddToAlbumModal from "../components/photos/AddToAlbumModal.jsx";
+import FaceCrop from "../components/photos/FaceCrop.jsx";
+import PeopleRow from "../components/photos/PeopleRow.jsx";
+import PeopleView from "../components/photos/PeopleView.jsx";
+import NamePersonModal from "../components/photos/NamePersonModal.jsx";
+import MergePeopleModal from "../components/photos/MergePeopleModal.jsx";
+import PersonFacesModal from "../components/photos/PersonFacesModal.jsx";
+import {
+  DeleteFaceDataDialog,
+  TurnOffPeopleDialog,
+} from "../components/photos/PeopleDialogs.jsx";
+import {
+  findPersonEntry,
+  invalidatePeopleQueries,
+  normalizePeopleData,
+  peopleApi,
+} from "../lib/photosPeople.js";
 
 import SelectionActionBar from "../components/photos/SelectionActionBar.jsx";
 import DayJumpModal, {
@@ -256,6 +278,7 @@ const NO_PLACES = [];
 const NO_ALBUMS = [];
 const NO_PHOTOS = [];
 const NO_PAGES = [];
+const NO_PEOPLE = [];
 const ALBUM_NAME_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base" });
 
 /**
@@ -396,6 +419,7 @@ function readOnThisDayDismissed() {
  *   undated?: boolean,
  *   albumMembership?: string,
  *   monthDay?: string,
+ *   person?: string | string[],
  *   quick?: boolean,
  *   limit?: number,
  *   offset?: number,
@@ -430,6 +454,7 @@ export function photosUrl({
   undated,
   albumMembership,
   monthDay,
+  person,
   quick,
   limit,
   offset,
@@ -473,6 +498,10 @@ export function photosUrl({
     params.set("album_membership", albumMembership);
   }
   if (monthDay) params.set("month_day", monthDay);
+  if (person) {
+    const value = Array.isArray(person) ? person.filter(Boolean).join(",") : String(person);
+    if (value) params.set("person", value);
+  }
   return `/api/v1/photos?${params}`;
 }
 
@@ -492,7 +521,7 @@ export function photoHashParam(key) {
  * Parse Photos deep-link hash without breaking segment ids. Any head may carry
  * `?y=<scrollY>` and `p=<drive>|<path>` so reloads restore scroll + open photo.
  * @param {string} hash
- * @returns {{ segment: string, day?: string, albumHome?: string, albumId?: string, onThisDay?: boolean, y?: number, photo?: string }}
+ * @returns {{ segment: string, day?: string, albumHome?: string, albumId?: string, onThisDay?: boolean, people?: boolean, personId?: string, y?: number, photo?: string }}
  */
 export function parsePhotosHash(hash) {
   const raw = (hash || "").replace(/^#/, "");
@@ -523,6 +552,18 @@ export function parsePhotosHash(hash) {
     return { segment: "library", day, ...extra };
   }
   if (head === "onthisday") return { segment: "library", onThisDay: true, ...extra };
+  if (head === "people") return { segment: "library", people: true, ...extra };
+  if (head.startsWith("person/")) {
+    const id = head.slice("person/".length);
+    if (id) {
+      try {
+        return { segment: "library", personId: decodeURIComponent(id), ...extra };
+      } catch {
+        /* ignore */
+      }
+    }
+    return { segment: "library", ...extra };
+  }
   if (head.startsWith("albums/")) {
     const rest = head.slice("albums/".length);
     const [home, id] = rest.split("/");
@@ -583,6 +624,7 @@ export default function PhotosPage() {
       /** @type {import("../components/photos/PhotosFilterSheet.jsx").PhotosFilters} */ ({
         ...EMPTY_FILTERS,
         monthDay: initialHash.onThisDay ? "today" : "",
+        personIds: initialHash.personId ? [initialHash.personId] : [],
       });
     // `#day/YYYY-MM-DD` is just a single-day date range.
     if (initialHash.day && dayBoundsLocal(initialHash.day)) {
@@ -596,6 +638,32 @@ export default function PhotosPage() {
   // Cosmetic only — a smart album IS its filters; this just keeps its name
   // in the detail chrome and album-name prefill.
   const [viewLabel, setViewLabel] = useState(/** @type {string|null} */ (null));
+  const [peopleView, setPeopleView] = useState(
+    /** @type {"people"|null} */ (initialHash.people ? "people" : null),
+  );
+  const [personViewEntry, setPersonViewEntry] = useState(
+    /** @type {import("../components/photos/PeopleRow.jsx").PersonEntry|null} */ (null),
+  );
+  const pendingPersonRef = useRef(initialHash.personId || null);
+  const [nameTarget, setNameTarget] = useState(
+    /** @type {import("../components/photos/PeopleRow.jsx").PersonEntry|null} */ (null),
+  );
+  const [nameMode, setNameMode] = useState(/** @type {"name"|"rename"} */ ("name"));
+  const [nameError, setNameError] = useState("");
+  const [mergePerson, setMergePerson] = useState(
+    /** @type {import("../components/photos/PeopleRow.jsx").PersonEntry|null} */ (null),
+  );
+  const [mergeError, setMergeError] = useState("");
+  const [facesTarget, setFacesTarget] = useState(
+    /** @type {import("../components/photos/PeopleRow.jsx").PersonEntry|null} */ (null),
+  );
+  const [facesError, setFacesError] = useState("");
+  const [turnOffOpen, setTurnOffOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [peopleAdminError, setPeopleAdminError] = useState("");
+  const [peoplePendingDrives, setPeoplePendingDrives] = useState(
+    /** @type {Array<string|object>} */ ([]),
+  );
   const [onThisDayDismissed, setOnThisDayDismissed] = useState(readOnThisDayDismissed);
   const [lightbox, setLightbox] = useState(/** @type {{ key: string, originEl?: HTMLElement|null }|null} */ (null));
   const [slideshow, setSlideshow] = useState(false);
@@ -642,7 +710,7 @@ export default function PhotosPage() {
       : null,
   );
   const hashStateRef = useRef(
-    /** @type {{ activeSegment: string, albumView: PhotosAlbum|null, viewLabel: string|null, filters: import("../components/photos/PhotosFilterSheet.jsx").PhotosFilters, duplicatesView: boolean, lightbox: { key: string }|null }|null} */ (null),
+    /** @type {{ activeSegment: string, albumView: PhotosAlbum|null, viewLabel: string|null, filters: import("../components/photos/PhotosFilterSheet.jsx").PhotosFilters, duplicatesView: boolean, lightbox: { key: string }|null, peopleView: "people"|null, personViewEntry: import("../components/photos/PeopleRow.jsx").PersonEntry|null }|null} */ (null),
   );
   hashStateRef.current = {
     activeSegment,
@@ -651,6 +719,8 @@ export default function PhotosPage() {
     filters,
     duplicatesView,
     lightbox,
+    peopleView,
+    personViewEntry,
   };
 
   // Compose + write the deep-link hash. `?y=`/`p=` ride on list views only and
@@ -669,6 +739,8 @@ export default function PhotosPage() {
         : null;
     if (singleDay) base = `#day/${singleDay}`;
     else if (s.filters?.monthDay && s.activeSegment === "library") base = "#onthisday";
+    else if (s.peopleView === "people") base = "#people";
+    else if (s.personViewEntry?.id) base = `#person/${encodeURIComponent(s.personViewEntry.id)}`;
     else if (s.albumView?.home_drive_id && s.albumView?.id) {
       base = `#albums/${s.albumView.home_drive_id}/${s.albumView.id}`;
     }
@@ -695,9 +767,14 @@ export default function PhotosPage() {
     // place.
     const curHead = window.location.hash.split("?")[0];
     const detail = (h) => h.length > 1 && !SEGMENT_IDS.includes(h.slice(1));
+    const isPeopleHead = (h) => h === "#people" || h.startsWith("#person/");
+    const openingPeople =
+      isPeopleHead(base) &&
+      !isPeopleHead(curHead) &&
+      (s.peopleView === "people" || Boolean(s.personViewEntry));
     const openingPhoto =
       s.lightbox && !parsePhotosHash(window.location.hash).photo;
-    if ((detail(base) && !detail(curHead)) || openingPhoto) {
+    if ((detail(base) && !detail(curHead)) || openingPhoto || openingPeople) {
       window.history.pushState({ lunaPhotosDetail: true }, "", next);
     } else {
       const isDetailEntry = detail(base) || s.lightbox;
@@ -717,7 +794,7 @@ export default function PhotosPage() {
   useEffect(() => {
     if (!restoreRef.current.done) return;
     writeHash();
-  }, [activeSegment, albumView, viewLabel, filters, duplicatesView, lightbox, writeHash]);
+  }, [activeSegment, albumView, viewLabel, filters, duplicatesView, lightbox, peopleView, personViewEntry, writeHash]);
 
   const tryOpenAlbum = useCallback(
     /** @param {PhotosAlbum} album */
@@ -745,6 +822,13 @@ export default function PhotosPage() {
         // A named-place view only lives on the Places segment; a drawn
         // `placeBbox` is an ordinary filter and rides along anywhere.
         if (parsed.segment !== "places") next.place = null;
+        // People views are separate pushed details; leaving one clears the
+        // person filter, and Forward back into `#person/<id>` restores it.
+        next.personIds = parsed.personId ? [parsed.personId] : [];
+        const prevPeople = prev.personIds || [];
+        const peopleSame =
+          prevPeople.length === next.personIds.length &&
+          prevPeople.every((id, index) => id === next.personIds[index]);
         // Our own hash writes echo back here; keep the same object when
         // nothing changed so the page doesn't re-render and re-query.
         const same =
@@ -752,9 +836,34 @@ export default function PhotosPage() {
           next.dateFrom === prev.dateFrom &&
           next.dateTo === prev.dateTo &&
           next.undated === prev.undated &&
-          next.place === prev.place;
+          next.place === prev.place &&
+          peopleSame;
         return same ? prev : next;
       });
+      if (parsed.people) {
+        pendingPersonRef.current = null;
+        setPeopleView("people");
+        setPersonViewEntry(null);
+        setDuplicatesView(false);
+      } else if (parsed.personId) {
+        setPeopleView(null);
+        const found = findPersonEntry(
+          queryClient.getQueryData(["photos-people"]),
+          parsed.personId,
+        );
+        if (found) {
+          pendingPersonRef.current = null;
+          setPersonViewEntry(found);
+        } else {
+          pendingPersonRef.current = parsed.personId;
+          setPersonViewEntry(null);
+        }
+        setDuplicatesView(false);
+      } else {
+        pendingPersonRef.current = null;
+        setPeopleView(null);
+        setPersonViewEntry(null);
+      }
       if (!parsed.photo) {
         setLightbox(null);
         setSlideshow(false);
@@ -793,17 +902,39 @@ export default function PhotosPage() {
 
   const handleSegmentChange = useCallback(
     (next) => {
-      if (!SEGMENT_IDS.includes(next) || next === activeSegment) return;
+      if (!SEGMENT_IDS.includes(next)) return;
+      if (next === activeSegment) {
+        if (!peopleView && !personViewEntry) return;
+        pendingPersonRef.current = null;
+        setPeopleView(null);
+        setPersonViewEntry(null);
+        setFilters({ ...EMPTY_FILTERS, personIds: [] });
+        window.location.hash = next;
+        return;
+      }
       if (next === "places") PlacesMap.preload().catch(() => {});
       setPlacesDrawMode(false);
       setAlbumView(null);
       setViewLabel(null);
       setDuplicatesView(false);
-      setFilters({ ...EMPTY_FILTERS });
+      setPeopleView(null);
+      setPersonViewEntry(null);
+      pendingPersonRef.current = null;
+      setFilters({ ...EMPTY_FILTERS, personIds: [] });
       window.location.hash = next;
       setSegment(next);
     },
-    [activeSegment, setPlacesDrawMode, setAlbumView, setViewLabel, setDuplicatesView, setFilters, setSegment],
+    [
+      activeSegment,
+      peopleView,
+      personViewEntry,
+      setPlacesDrawMode,
+      setAlbumView,
+      setViewLabel,
+      setDuplicatesView,
+      setFilters,
+      setSegment,
+    ],
   );
 
   const drives = useQuery({ queryKey: ["drives"], queryFn: getDrives });
@@ -812,9 +943,90 @@ export default function PhotosPage() {
     queryFn: () => getJson("/api/v1/photos/status"),
     // Reading for search runs after the scan, and its count drives the pill's
     // progress and ETA, so keep asking while either job is live.
-    refetchInterval: (query) =>
-      query.state.data?.busy || query.state.data?.search_reading ? 1500 : 8000,
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      if (data?.busy || data?.search_reading) return 1500;
+      if (data?.people_reading) return 5000;
+      return 8000;
+    },
   });
+  const peopleQuery = useQuery({
+    queryKey: ["photos-people"],
+    queryFn: ({ signal }) =>
+      getJson("/api/v1/photos/people?all=1&hidden=1", signal ? { signal } : undefined),
+    retry: false,
+    refetchInterval: (query) => (query.state.data?.scanning ? 5000 : false),
+  });
+  const peopleData = useMemo(() => normalizePeopleData(peopleQuery.data), [peopleQuery.data]);
+  const peopleAvailable = peopleData.enabled && peopleData.memoryOk;
+  const peopleEntries = peopleAvailable ? peopleData.people : NO_PEOPLE;
+  const hiddenPeopleEntries = peopleAvailable ? peopleData.hiddenPeople : NO_PEOPLE;
+  /** @type {Record<string, string>} */
+  const peopleFacetNames = {};
+  const cachedFacets = /** @type {any} */ (queryClient.getQueryData(["photos-filter-facets"]));
+  if (cachedFacets && Array.isArray(cachedFacets.people)) {
+    for (const person of cachedFacets.people) {
+      if (person?.id && person.name) peopleFacetNames[person.id] = person.name;
+    }
+  }
+  for (const entry of [...peopleEntries, ...hiddenPeopleEntries]) {
+    if (entry?.id && entry.name) peopleFacetNames[entry.id] = entry.name;
+  }
+  const peopleDisabled =
+    peopleQuery.isSuccess && (!peopleData.enabled || !peopleData.memoryOk);
+  if (
+    peopleDisabled &&
+    (peopleView || personViewEntry || (filters.personIds?.length ?? 0) > 0)
+  ) {
+    pendingPersonRef.current = null;
+    if (peopleView) setPeopleView(null);
+    if (personViewEntry) setPersonViewEntry(null);
+    if (filters.personIds?.length) setFilters({ ...filters, personIds: [] });
+  }
+
+  useEffect(() => {
+    const pending = pendingPersonRef.current;
+    if (!pending || !peopleQuery.isSuccess) return;
+    const found = findPersonEntry(peopleQuery.data, pending);
+    pendingPersonRef.current = null;
+    if (found) {
+      setPeopleView(null);
+      setPersonViewEntry(found);
+      setFilters((prev) => ({ ...prev, personIds: [found.id] }));
+    } else {
+      setFilters((prev) =>
+        prev.personIds?.length ? { ...prev, personIds: [] } : prev,
+      );
+    }
+  }, [peopleQuery.data, peopleQuery.isSuccess]);
+
+  const suggestionsQuery = useQuery({
+    queryKey: ["photos-people-suggestions", nameTarget?.id || ""],
+    queryFn: ({ signal }) =>
+      nameTarget?.id
+        ? peopleApi.suggestions(nameTarget.id, signal ? { signal } : undefined)
+        : Promise.resolve({ suggestions: [] }),
+    enabled: Boolean(nameTarget?.id && nameMode === "name"),
+    retry: false,
+  });
+  const nameSuggestions = Array.isArray(suggestionsQuery.data?.suggestions)
+    ? suggestionsQuery.data.suggestions
+    : NO_PEOPLE;
+  const personFacesQuery = useQuery({
+    queryKey: ["photos-person-faces", facesTarget?.id || ""],
+    queryFn: ({ signal }) =>
+      facesTarget?.id
+        ? peopleApi.faces(facesTarget.id, signal ? { signal } : undefined)
+        : Promise.resolve({ faces: [] }),
+    enabled: Boolean(facesTarget?.id && facesTarget?.can_edit),
+    retry: false,
+  });
+  const personFaces = Array.isArray(personFacesQuery.data?.faces)
+    ? personFacesQuery.data.faces
+    : NO_PEOPLE;
+  const personFacesError = personFacesQuery.isError
+    ? apiErrorMessage(personFacesQuery.error, "Luna couldn't load faces. Try again.")
+    : "";
   const drivesEmpty =
     !drives.isLoading && Array.isArray(drives.data) && drives.data.length === 0;
   // Members may have shared albums with no folder grants — probe albums before
@@ -878,7 +1090,7 @@ export default function PhotosPage() {
     !filters.place &&
     !placeBboxParam &&
     !duplicatesView;
-  const filterChips = filterChipList(filters);
+  const filterChips = filterChipList(filters, peopleFacetNames);
 
   const listKey = useMemo(
     () => [
@@ -888,6 +1100,7 @@ export default function PhotosPage() {
       filters.place?.key || "",
       placeBboxParam,
       albumView ? `${albumView.home_drive_id}:${albumView.id}` : "",
+      (filters.personIds || []).join(","),
       effectiveFrom ?? "",
       effectiveTo ?? "",
       filters.undated ? "1" : "",
@@ -953,6 +1166,7 @@ export default function PhotosPage() {
     undated: filters.undated || undefined,
     albumMembership: filters.albumMembership || undefined,
     monthDay: monthDayParam || undefined,
+    person: filters.personIds?.length ? filters.personIds.join(",") : undefined,
   };
 
   // The map plots the photos the filters keep, so it takes the list's filters
@@ -966,7 +1180,7 @@ export default function PhotosPage() {
     enabled: activeSegment === "places",
   });
 
-  const canList = !placesMapOverview && !duplicatesView;
+  const canList = !placesMapOverview && !duplicatesView && !peopleView;
   const searchPollMs = () => {
     if (!search) return false;
     if (photosStatus.data?.busy) return 1200;
@@ -1159,6 +1373,10 @@ export default function PhotosPage() {
   // Finding photos is quick; reading what they show and the text in them
   // runs on after, so a search can miss photos for a while.
   const searchReading = !!photosStatus.data?.search_reading;
+  const peopleReading = !!photosStatus.data?.people_reading;
+  const peopleLeftRaw = photosStatus.data?.people_left;
+  const peopleLeft =
+    typeof peopleLeftRaw === "number" && peopleLeftRaw > 0 ? peopleLeftRaw : null;
   const photosUnread = Number(photosStatus.data?.photos_unread) || 0;
   const filesUnread = Number(photosStatus.data?.files_unread) || 0;
   // `photos_unread` counts photo vectors; `files_unread` is the content
@@ -1281,6 +1499,7 @@ export default function PhotosPage() {
     activeSegment === "library" &&
     !search &&
     !albumView &&
+    !peopleView &&
     filterActiveCount === 0;
   const albumOnlyLibraryEmpty =
     memberAlbumOnly &&
@@ -1290,10 +1509,12 @@ export default function PhotosPage() {
     activeSegment === "library" &&
     !search &&
     !albumView &&
+    !peopleView &&
     filterActiveCount === 0;
   // Empty states are mutually exclusive: layered search+filters gets its own
   // card, then search alone, filters alone, then the bare context cards.
   const scopedEmpty =
+    !peopleView &&
     !photoQuery.isLoading &&
     !photoQuery.isError &&
     photos.length === 0 &&
@@ -1308,8 +1529,9 @@ export default function PhotosPage() {
     !placesMapOverview &&
     !search &&
     filterActiveCount > 0 &&
-    (driveList.length > 0 || !!albumView || !!viewLabel || activeSegment === "albums" || activeSegment === "places");
+    (driveList.length > 0 || !!albumView || !!viewLabel || !!personViewEntry || activeSegment === "albums" || activeSegment === "places");
   const noFavorites =
+    !peopleView &&
     !photoQuery.isLoading &&
     !photoQuery.isError &&
     photos.length === 0 &&
@@ -1319,6 +1541,7 @@ export default function PhotosPage() {
     filterActiveCount === 0;
   const searchEmpty = scopedEmpty && !!search && filterActiveCount === 0;
   const albumEmpty =
+    !peopleView &&
     !photoQuery.isLoading &&
     !photoQuery.isError &&
     photos.length === 0 &&
@@ -1337,11 +1560,17 @@ export default function PhotosPage() {
   const indexIssue = failedDrives.length
     ? { failedDrives, onRescan: rescan, rescanning }
     : null;
+  const peopleOnly = peopleReading && !indexing && !searchReading;
   const indexStatus =
-    indexing || searchReading || indexIssue
+    indexing || searchReading || peopleReading || indexIssue
       ? {
-          finding: indexing,
+          // The toolbar opens its chip slot when `finding` is true; a
+          // people-only scan marks `peopleOnly` so the chip reports people.
+          finding: indexing || peopleOnly,
+          peopleOnly,
           reading: searchReading,
+          peopleReading,
+          peopleLeft,
           foundCount,
           driveLabel: indexingDriveLabel,
           left: searchLeft,
@@ -1679,6 +1908,252 @@ export default function PhotosPage() {
     onError: (err) => setError(apiErrorMessage(err)),
   });
 
+  const resetPeopleDetailToLibrary = useCallback(() => {
+    pendingPersonRef.current = null;
+    setPeopleView(null);
+    setPersonViewEntry(null);
+    setAlbumView(null);
+    setViewLabel(null);
+    setDuplicatesView(false);
+    replaceSearch("");
+    setFilters({ ...EMPTY_FILTERS, personIds: [] });
+  }, [replaceSearch]);
+
+  const openPerson = useCallback((entry) => {
+    if (!entry?.id) return;
+    pendingPersonRef.current = null;
+    setPeopleView(null);
+    setPersonViewEntry(entry);
+    setAlbumView(null);
+    setViewLabel(null);
+    setDuplicatesView(false);
+    setPlacesDrawMode(false);
+    setFiltersOpen(false);
+    setFilterFocus("");
+    setLightbox(null);
+    setSlideshow(false);
+    replaceSearch("");
+    setSegment("library");
+    setFilters({ ...EMPTY_FILTERS, personIds: [entry.id] });
+  }, [replaceSearch]);
+
+  const openPersonFromFace = useCallback((person) => {
+    if (!person?.id) return;
+    const found = findPersonEntry(peopleQuery.data, person.id);
+    openPerson(
+      found || {
+        id: person.id,
+        kind: "person",
+        name: person.name || null,
+        count: photos.length,
+        can_edit: Boolean(person.can_edit),
+        cover: null,
+      },
+    );
+  }, [peopleQuery.data, openPerson, photos.length]);
+
+  const openNameGroup = useCallback((entry) => {
+    if (!entry?.id || entry.can_edit === false) return;
+    setNameError("");
+    setNameMode("name");
+    setNameTarget(entry);
+  }, []);
+
+  const openRenamePerson = useCallback((entry) => {
+    if (!entry?.id || entry.can_edit === false) return;
+    setNameError("");
+    setNameMode("rename");
+    setNameTarget(entry);
+  }, []);
+
+  const openFacesPerson = useCallback((entry) => {
+    if (!entry?.id || entry.can_edit === false) return;
+    setFacesError("");
+    setFacesTarget(entry);
+  }, []);
+
+  const openMergePerson = useCallback((entry) => {
+    if (!entry?.id || entry.can_edit === false) return;
+    setMergeError("");
+    setMergePerson(entry);
+  }, []);
+
+  const namePerson = useMutation({
+    /** @param {{ target: any, name: string, mode: "name"|"rename" }} vars */
+    mutationFn: ({ target, name }) => peopleApi.rename(target.id, name),
+    onSuccess: (_data, { target, name, mode }) => {
+      setNameTarget(null);
+      setNameError("");
+      addToast({
+        type: "success",
+        message: mode === "rename" ? "Person renamed." : "Name saved.",
+      });
+      setPersonViewEntry((current) =>
+        current && current.id === target.id
+          ? { ...current, kind: "person", name }
+          : current,
+      );
+      invalidatePeopleQueries(queryClient);
+    },
+    onError: (err) => {
+      setNameError(apiErrorMessage(err, "Luna couldn't save that name. Try again."));
+    },
+  });
+
+  const mergePeople = useMutation({
+    /** @param {{ source: any, target: any, from: "name"|"merge" }} vars */
+    mutationFn: ({ source, target }) => peopleApi.merge(source.id, target.id),
+    onSuccess: (_data, { source, target }) => {
+      setNameTarget(null);
+      setMergePerson(null);
+      setNameError("");
+      setMergeError("");
+      addToast({
+        type: "success",
+        message: "People merged.",
+        description: target?.name ? (
+          <>
+            Merged with <InlinePill>{target.name}</InlinePill>.
+          </>
+        ) : undefined,
+      });
+      setPersonViewEntry((current) =>
+        current && current.id === source.id ? target : current,
+      );
+      setFilters((prev) => {
+        if (!prev.personIds?.includes(source.id)) return prev;
+        return { ...prev, personIds: [target.id] };
+      });
+      invalidatePeopleQueries(queryClient);
+    },
+    onError: (err, vars) => {
+      const message = apiErrorMessage(err, "Luna couldn't merge those people. Try again.");
+      if (vars?.from === "merge") setMergeError(message);
+      else setNameError(message);
+    },
+  });
+
+  const splitFaces = useMutation({
+    /** @param {{ target: any, faces: string[] }} vars */
+    mutationFn: ({ target, faces }) => peopleApi.split(target.id, faces),
+    onSuccess: () => {
+      setFacesTarget(null);
+      setFacesError("");
+      addToast({ type: "success", message: "Faces removed." });
+      invalidatePeopleQueries(queryClient);
+    },
+    onError: (err) => {
+      setFacesError(apiErrorMessage(err, "Luna couldn't remove those faces. Try again."));
+    },
+  });
+
+  const hidePerson = useMutation({
+    /** @param {any} entry */
+    mutationFn: (entry) => peopleApi.setHidden(entry.id, true),
+    onSuccess: () => {
+      addToast({
+        type: "success",
+        message: "Hidden for you.",
+        description: (
+          <>
+            You can show them again in People with{" "}
+            <InlinePill>Show hidden people</InlinePill>.
+          </>
+        ),
+      });
+      resetPeopleDetailToLibrary();
+      invalidatePeopleQueries(queryClient);
+    },
+    onError: (err) => {
+      setError(apiErrorMessage(err, "Luna couldn't hide this person. Try again."));
+    },
+  });
+
+  const unhidePerson = useMutation({
+    /** @param {any} entry */
+    mutationFn: (entry) => peopleApi.setHidden(entry.id, false),
+    onSuccess: () => {
+      addToast({ type: "success", message: "Shown again." });
+      invalidatePeopleQueries(queryClient);
+    },
+    onError: (err) => {
+      setError(apiErrorMessage(err, "Luna couldn't show this person. Try again."));
+    },
+  });
+
+  const turnOffPeople = useMutation({
+    mutationFn: () => peopleApi.setSettings(false),
+    onSuccess: () => {
+      setPeopleAdminError("");
+      setTurnOffOpen(false);
+      addToast({ type: "success", message: "People in photos turned off." });
+      resetPeopleDetailToLibrary();
+      invalidatePeopleQueries(queryClient);
+    },
+    onError: (err) => {
+      setPeopleAdminError(
+        apiErrorMessage(err, "Luna couldn't turn off people in photos. Try again."),
+      );
+    },
+  });
+
+  const deletePeopleData = useMutation({
+    mutationFn: () => peopleApi.deleteAll(),
+    onSuccess: (data) => {
+      setPeoplePendingDrives(
+        Array.isArray(data?.pending_drives) ? data.pending_drives : [],
+      );
+      setPeopleAdminError("");
+      setDeleteOpen(false);
+      addToast({ type: "success", message: "Face data deleted." });
+      resetPeopleDetailToLibrary();
+      invalidatePeopleQueries(queryClient);
+    },
+    onError: (err) => {
+      setPeopleAdminError(
+        apiErrorMessage(err, "Luna couldn't delete face data. Try again."),
+      );
+    },
+  });
+
+  const handlePeopleBack = useCallback(() => {
+    if (window.history.state?.lunaPhotosDetail) {
+      window.history.back();
+      return;
+    }
+    pendingPersonRef.current = null;
+    setPeopleView(null);
+    setPersonViewEntry(null);
+    setFilters((prev) => (prev.personIds?.length ? { ...prev, personIds: [] } : prev));
+  }, []);
+
+  const personEntry = personViewEntry;
+  const personCount = personEntry
+    ? (Number.isFinite(Number(personEntry.count)) ? Number(personEntry.count) : photos.length)
+    : 0;
+  const personCountLabel = `${personCount} ${personCount === 1 ? "photo" : "photos"}`;
+  const namedPeopleCandidates = useMemo(
+    () =>
+      peopleEntries.filter(
+        (entry) =>
+          entry &&
+          entry.kind === "person" &&
+          Boolean(entry.name) &&
+          entry.id !== mergePerson?.id,
+      ),
+    [peopleEntries, mergePerson?.id],
+  );
+  const peoplePendingDriveNames = peoplePendingDrives
+    .map((drive) => {
+      if (typeof drive === "string") return drive;
+      if (drive && typeof drive === "object") {
+        const record = /** @type {{ name?: string, label?: string, path?: string }} */ (drive);
+        return record.name || record.label || record.path || "";
+      }
+      return "";
+    })
+    .filter(Boolean);
+
   const [downloadingSelected, setDownloadingSelected] = useState(false);
 
   async function downloadSelected(items) {
@@ -1823,8 +2298,16 @@ export default function PhotosPage() {
     setJumpOpen(true);
   }, []);
   const handleApplyFilters = useCallback((next) => {
+    setPeopleView(null);
+    setPersonViewEntry(null);
+    pendingPersonRef.current = null;
     setDuplicatesView(false);
-    setFilters({ ...EMPTY_FILTERS, ...next, formats: [...(next.formats || [])] });
+    setFilters({
+      ...EMPTY_FILTERS,
+      ...next,
+      formats: [...(next.formats || [])],
+      personIds: [...(next.personIds || [])],
+    });
     setFiltersOpen(false);
     setFilterFocus("");
   }, []);
@@ -1832,23 +2315,38 @@ export default function PhotosPage() {
     setFilterFocus("");
     setFiltersOpen(true);
   }, []);
+  const clearAllFilters = useCallback(() => {
+    pendingPersonRef.current = null;
+    setPeopleView(null);
+    setPersonViewEntry(null);
+    setFilters({ ...EMPTY_FILTERS, personIds: [] });
+  }, []);
   const handleQueryInput = useCallback((text) => {
     if (activeSegment === "places" && text.trim()) handleSegmentChange("library");
   }, [activeSegment, handleSegmentChange]);
   const handleQueryChange = useCallback((event) => {
     const value = String(event.target.value || "");
     const next = value.trim();
+    if (next && (peopleView || personViewEntry)) {
+      pendingPersonRef.current = null;
+      setPeopleView(null);
+      setPersonViewEntry(null);
+      setFilters((prev) =>
+        prev.personIds?.length ? { ...prev, personIds: [] } : prev,
+      );
+    }
     setQueryCommand((previous) =>
       previous.text === value ? previous : { ...previous, text: value },
     );
     setSearch(next);
     if (!next) setFullSearch("");
     if (activeSegment === "places" && next) handleSegmentChange("library");
-  }, [activeSegment, handleSegmentChange]);
+  }, [activeSegment, handleSegmentChange, peopleView, personViewEntry]);
 
   // Boolean() because the album/label terms are truthiness tests, not booleans.
   const showTimeline = Boolean(
     !duplicatesView &&
+      !peopleView &&
       (activeSegment === "library" ||
         activeSegment === "favorites" ||
         (activeSegment === "places" && !placesMapOverview) ||
@@ -1938,32 +2436,62 @@ export default function PhotosPage() {
     || renameAlbum != null
     || jumpOpen
     || lightbox != null
-    || filtersOpen;
+    || filtersOpen
+    || nameTarget != null
+    || mergePerson != null
+    || facesTarget != null
+    || turnOffOpen
+    || deleteOpen;
   useStrandedErrorToast(error, actionModalOpen, () => setError(null));
 
-  // One rail for every scoped view: albums, smart albums, and any active
-  // filter (dates, places, kind, month-day…) show the same Back + label +
-  // Save-as-album bar.
-  const detailChrome =
-    albumView ||
-    viewLabel ||
-    duplicatesView ||
-    (filterActiveCount > 0 && !placesMapOverview);
+  // One rail for every scoped view: albums, smart albums, any active filter
+  // (dates, places, kind, month-day…) and the pushed People views show a
+  // Back + title bar.
+  const detailChrome = Boolean(
+    peopleView ||
+      personViewEntry ||
+      albumView ||
+      viewLabel ||
+      duplicatesView ||
+      (filterActiveCount > 0 && !placesMapOverview),
+  );
 
   // One key per page inside Photos. Detail views push in from the right; the
   // four segments follow the direction the multiway selector moved.
-  const pageKey = duplicatesView
-    ? "duplicates"
-    : albumView
-      ? `album:${albumView.id}`
-      : viewLabel
-        ? `view:${viewLabel}`
-        : `${activeSegment}:${
-            filters.place?.key
-            || (filters.monthDay ? "month-day" : "")
-            // On Places, a drawn area swaps the map for its photos: a new page.
-            || (activeSegment === "places" && placeBboxParam ? "area" : "")
-          }`;
+  const pageKey = peopleView === "people"
+    ? "people"
+    : personViewEntry
+      ? `person:${personViewEntry.id}`
+      : duplicatesView
+        ? "duplicates"
+        : albumView
+          ? `album:${albumView.id}`
+          : viewLabel
+            ? `view:${viewLabel}`
+            : `${activeSegment}:${
+                filters.place?.key
+                || (filters.monthDay ? "month-day" : "")
+                // On Places, a drawn area swaps the map for its photos: a new page.
+                || (activeSegment === "places" && placeBboxParam ? "area" : "")
+              }`;
+
+  const peopleRowEntries = useMemo(
+    () => peopleEntries.filter((entry) => entry && entry.kind !== "face"),
+    [peopleEntries],
+  );
+  const showPeopleRow = Boolean(
+    peopleAvailable &&
+      activeSegment === "library" &&
+      !search.trim() &&
+      filterActiveCount === 0 &&
+      !albumView &&
+      !duplicatesView &&
+      !viewLabel &&
+      !placesMapOverview &&
+      !peopleView &&
+      !personViewEntry &&
+      peopleRowEntries.length > 0,
+  );
   const reduceMotion = useMotionInstant();
 
   // Where this page sits for the slide (SlidePages): detail views sit past
@@ -2171,6 +2699,11 @@ export default function PhotosPage() {
                 className="m-late inline-flex items-center gap-2 rounded-pill surface-secondary border-2 border-primary/20 px-3 py-1.5 text-sm font-mono hover:border-accent m-state"
                 onClick={() => {
                   haptic("light");
+                  if (chip.id === "people") {
+                    pendingPersonRef.current = null;
+                    setPeopleView(null);
+                    setPersonViewEntry(null);
+                  }
                   setFilters((prev) => clearFilterChip(prev, chip.id));
                 }}
                 aria-label={`Remove filter ${chip.label}`}
@@ -2187,7 +2720,7 @@ export default function PhotosPage() {
               className="m-late"
               onClick={() => {
                 haptic("light");
-                setFilters({ ...EMPTY_FILTERS });
+                clearAllFilters();
               }}
             >
               <X size={ICON_SIZE.sm} aria-hidden="true" />
@@ -2224,8 +2757,139 @@ export default function PhotosPage() {
           <span>{searchStatusText}</span>
         </div>
       )}
+      {peoplePendingDriveNames.length > 0 && (
+        <PageNotice variant="info" className="mb-4">
+          <p>
+            Face data will be removed from{" "}
+            {peoplePendingDriveNames.map((name, index) => (
+              <span key={`${name}-${index}`}>
+                {index > 0 ? (index === peoplePendingDriveNames.length - 1 ? " and " : ", ") : null}
+                <InlinePill>{name}</InlinePill>
+              </span>
+            ))}{" "}
+            when next connected and unlocked.
+          </p>
+        </PageNotice>
+      )}
 
-      {detailChrome && (
+      {peopleView === "people" && !personEntry ? (
+        <div
+          key="people"
+          data-slot="photos-detail-chrome"
+          className="m-late mb-4 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <Button
+              variant="outline"
+              surface="primary"
+              size="sm"
+              onClick={handlePeopleBack}
+            >
+              <ArrowLeft size={14} aria-hidden="true" /> Back
+            </Button>
+            <p className="truncate font-mono text-sm">People</p>
+          </div>
+        </div>
+      ) : personEntry ? (
+        <div
+          key={`person:${personEntry.id}`}
+          data-slot="photos-detail-chrome"
+          className="m-late mb-4 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <Button
+              variant="outline"
+              surface="primary"
+              size="sm"
+              onClick={handlePeopleBack}
+            >
+              <ArrowLeft size={14} aria-hidden="true" /> Back
+            </Button>
+            <FaceCrop cover={personEntry.cover} size={32} />
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <p className="max-w-[14rem] truncate font-mono text-sm sm:max-w-xs">
+                {personEntry.name || "Unnamed group"}
+              </p>
+              <p className="text-sm text-secondary">{personCountLabel}</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {personEntry.can_edit && (
+              <>
+                <Button
+                  variant="secondary"
+                  surface="primary"
+                  size="sm"
+                  onClick={() => openRenamePerson(personEntry)}
+                >
+                  <Pencil size={ICON_SIZE.sm} aria-hidden="true" /> Rename
+                </Button>
+                <Button
+                  variant="secondary"
+                  surface="primary"
+                  size="sm"
+                  onClick={() => openFacesPerson(personEntry)}
+                >
+                  <Users size={ICON_SIZE.sm} aria-hidden="true" /> Faces
+                </Button>
+                <Button
+                  variant="secondary"
+                  surface="primary"
+                  size="sm"
+                  onClick={() => openMergePerson(personEntry)}
+                >
+                  <GitMerge size={ICON_SIZE.sm} aria-hidden="true" /> Merge
+                </Button>
+              </>
+            )}
+            <Button
+              variant="outline"
+              surface="primary"
+              size="sm"
+              loading={hidePerson.isPending}
+              onClick={() => hidePerson.mutate(personEntry)}
+            >
+              <EyeOff size={ICON_SIZE.sm} aria-hidden="true" /> Hide for me
+            </Button>
+            {isAdmin && (
+              <Dropdown
+                menu
+                align="end"
+                menuLabel="People options"
+                options={[
+                  { value: "turn-off", label: "Turn off people", icon: Power },
+                  { value: "delete", label: "Delete face data", icon: Trash2 },
+                ]}
+                value=""
+                onChange={(choice) => {
+                  setPeopleAdminError("");
+                  if (choice === "turn-off") setTurnOffOpen(true);
+                  else if (choice === "delete") setDeleteOpen(true);
+                }}
+                renderTrigger={({ open, toggle, onKeyDown }) => (
+                  <Button
+                    type="button"
+                    size="iconSm"
+                    variant={open ? "primary" : "ghost"}
+                    surface="primary"
+                    className="shrink-0"
+                    haptic={false}
+                    aria-label="More options"
+                    aria-haspopup="menu"
+                    aria-expanded={open}
+                    onClick={toggle}
+                    onKeyDown={onKeyDown}
+                  >
+                    <MoreHorizontal size={16} aria-hidden="true" />
+                  </Button>
+                )}
+              />
+            )}
+          </div>
+        </div>
+      ) : null}
+
+      {detailChrome && !peopleView && !personEntry && (
         <div
           key={
             filters.place?.key
@@ -2235,6 +2899,7 @@ export default function PhotosPage() {
             || viewLabel
             || filters.kind
             || rangeFromFilters?.label
+            || (filters.personIds?.length ? filters.personIds.join(",") : "")
             || "filter"
           }
           data-slot="photos-detail-chrome"
@@ -2246,21 +2911,25 @@ export default function PhotosPage() {
               surface="primary"
               size="sm"
               onClick={() => {
-                // Album views push a history entry — pop it so Back lands on
-                // the albums grid through the same path browser Back takes.
+                // Album and People views push a history entry — pop it so Back
+                // lands on the previous view through the same path browser
+                // Back takes.
                 if (window.history.state?.lunaPhotosDetail) {
                   window.history.back();
                   return;
                 }
                 pendingAlbumRef.current = null;
+                pendingPersonRef.current = null;
                 setAlbumView(null);
                 setViewLabel(null);
                 setDuplicatesView(false);
-                setFilters({ ...EMPTY_FILTERS });
+                setPeopleView(null);
+                setPersonViewEntry(null);
+                setFilters({ ...EMPTY_FILTERS, personIds: [] });
                 replaceSearch("");
               }}
             >
-              <ArrowLeft size={14} /> Back
+              <ArrowLeft size={14} aria-hidden="true" /> Back
             </Button>
             <p className="font-mono text-sm truncate">
               {duplicatesView
@@ -2341,11 +3010,38 @@ export default function PhotosPage() {
         </div>
       )}
 
-      {photoQuery.isLoading && photos.length === 0 && activeSegment === "library" && (
-        <PhotosLoadingStatus label={search ? "Searching…" : "Loading library…"} spinnerFirst={!!search} />
+      {peopleView === "people" && !personEntry && (
+        <PeopleView
+          people={peopleEntries}
+          hiddenPeople={hiddenPeopleEntries}
+          onOpenPerson={openPerson}
+          onNameGroup={openNameGroup}
+          onUnhide={(entry) => {
+            setError(null);
+            unhidePerson.mutate(entry);
+          }}
+        />
       )}
 
-      {indexing && photos.length === 0 && !photoQuery.isLoading && activeSegment === "library" && (
+      {showPeopleRow && (
+        <div className="mb-4">
+          <PeopleRow
+            people={peopleRowEntries}
+            onOpenPerson={openPerson}
+            onNameGroup={openNameGroup}
+            onShowAll={() => setPeopleView("people")}
+          />
+        </div>
+      )}
+
+      {photoQuery.isLoading && photos.length === 0 && activeSegment === "library" && !peopleView && (
+        <PhotosLoadingStatus
+          label={search ? "Searching…" : personEntry ? "Loading photos…" : "Loading library…"}
+          spinnerFirst={!!search}
+        />
+      )}
+
+      {indexing && photos.length === 0 && !photoQuery.isLoading && activeSegment === "library" && !peopleView && (
         <Card className="mb-4" noHeightAnim={false}>
           <p className="font-mono text-sm">Looking through your drives</p>
           <p className="mt-2 text-sm">
@@ -2442,7 +3138,7 @@ export default function PhotosPage() {
               <Button
                 variant="primary"
                 onClick={() => {
-                  setFilters({ ...EMPTY_FILTERS });
+                  clearAllFilters();
                 }}
               >
                 <X size={ICON_SIZE.sm} aria-hidden="true" />
@@ -2531,6 +3227,7 @@ export default function PhotosPage() {
                 ...EMPTY_FILTERS,
                 ...saved.filters,
                 formats: [...(saved.filters?.formats || [])],
+                personIds: [...(saved.filters?.personIds || [])],
               });
               return;
             }
@@ -2617,7 +3314,7 @@ export default function PhotosPage() {
             <Button
               variant="primary"
               onClick={() => {
-                setFilters({ ...EMPTY_FILTERS });
+                clearAllFilters();
               }}
             >
               <X size={ICON_SIZE.sm} aria-hidden="true" />
@@ -2788,8 +3485,100 @@ export default function PhotosPage() {
           onSetCover={albumView ? (p) => setAlbumCover.mutate(p) : undefined}
           slideshow={slideshow}
           onSlideshowChange={setSlideshow}
+          onOpenPerson={openPersonFromFace}
+          onPeopleChanged={() => invalidatePeopleQueries(queryClient)}
         />
       )}
+
+      <NamePersonModal
+        open={Boolean(nameTarget)}
+        mode={nameMode}
+        target={nameTarget}
+        suggestions={nameMode === "name" ? nameSuggestions : NO_PEOPLE}
+        busy={
+          namePerson.isPending ||
+          (mergePeople.isPending && mergePeople.variables?.from === "name")
+        }
+        error={nameError}
+        onClose={() => {
+          if (namePerson.isPending || mergePeople.isPending) return;
+          setNameTarget(null);
+          setNameError("");
+        }}
+        onSave={(name) => {
+          if (!nameTarget) return;
+          setNameError("");
+          namePerson.mutate({ target: nameTarget, name, mode: nameMode });
+        }}
+        onMerge={(suggestion) => {
+          if (!nameTarget) return;
+          setNameError("");
+          mergePeople.mutate({ source: nameTarget, target: suggestion, from: "name" });
+        }}
+        overlayClassName={ABOVE_LIGHTBOX_OVERLAY_CLASS}
+      />
+
+      <MergePeopleModal
+        open={Boolean(mergePerson)}
+        person={mergePerson}
+        candidates={namedPeopleCandidates}
+        busy={mergePeople.isPending && mergePeople.variables?.from === "merge"}
+        error={mergeError}
+        onClose={() => {
+          if (mergePeople.isPending) return;
+          setMergePerson(null);
+          setMergeError("");
+        }}
+        onMerge={(candidate) => {
+          if (!mergePerson) return;
+          setMergeError("");
+          mergePeople.mutate({ source: mergePerson, target: candidate, from: "merge" });
+        }}
+        overlayClassName={ABOVE_LIGHTBOX_OVERLAY_CLASS}
+      />
+
+      <PersonFacesModal
+        open={Boolean(facesTarget)}
+        person={facesTarget}
+        faces={personFaces}
+        busy={splitFaces.isPending}
+        error={facesError || personFacesError}
+        onClose={() => {
+          if (splitFaces.isPending) return;
+          setFacesTarget(null);
+          setFacesError("");
+        }}
+        onRemove={(faceIds) => {
+          if (!facesTarget) return;
+          setFacesError("");
+          splitFaces.mutate({ target: facesTarget, faces: faceIds });
+        }}
+        overlayClassName={ABOVE_LIGHTBOX_OVERLAY_CLASS}
+      />
+
+      <TurnOffPeopleDialog
+        open={turnOffOpen}
+        busy={turnOffPeople.isPending}
+        error={peopleAdminError}
+        onClose={() => {
+          if (turnOffPeople.isPending) return;
+          setTurnOffOpen(false);
+          setPeopleAdminError("");
+        }}
+        onConfirm={() => turnOffPeople.mutate()}
+      />
+      <DeleteFaceDataDialog
+        open={deleteOpen}
+        busy={deletePeopleData.isPending}
+        error={peopleAdminError}
+        pendingDrives={peoplePendingDrives}
+        onClose={() => {
+          if (deletePeopleData.isPending) return;
+          setDeleteOpen(false);
+          setPeopleAdminError("");
+        }}
+        onConfirm={() => deletePeopleData.mutate()}
+      />
 
       {sharePhoto && (
         <ShareSheet
@@ -2984,12 +3773,20 @@ export default function PhotosPage() {
           jumpPagesRef.current = 0;
           const bounds = dayBoundsLocal(ymd);
           // Jumping scrolls the timeline — leave single-day/duplicates/month-day
-          // views first so there is a timeline position to land on.
-          setFilters((prev) =>
-            prev.monthDay || (prev.dateFrom && prev.dateFrom === prev.dateTo)
-              ? { ...prev, monthDay: "", dateFrom: "", dateTo: "" }
-              : prev,
-          );
+          // and person views first so there is a timeline position to land on.
+          pendingPersonRef.current = null;
+          setPeopleView(null);
+          setPersonViewEntry(null);
+          setFilters((prev) => {
+            const next = {
+              ...prev,
+              ...(prev.monthDay || (prev.dateFrom && prev.dateFrom === prev.dateTo)
+                ? { monthDay: "", dateFrom: "", dateTo: "" }
+                : {}),
+              personIds: [],
+            };
+            return next;
+          });
           setDuplicatesView(false);
           if (!showTimeline) handleSegmentChange("library");
           setJumpTarget({ ymd, label: bounds?.label || ymd });

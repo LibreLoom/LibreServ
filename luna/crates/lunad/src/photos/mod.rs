@@ -77,6 +77,8 @@ pub struct Photo {
 pub enum PhotoMatchKind {
     /// Name, camera/lens, place text, or an album name held the words.
     Name,
+    /// A person's name matched through faces in this photo.
+    Person,
     /// Words read from the photo (OCR).
     Content,
     /// A passage read from the photo is about the query.
@@ -91,6 +93,7 @@ impl PhotoMatchKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Name => "name",
+            Self::Person => "person",
             Self::Content => "content",
             Self::Meaning => "meaning",
             Self::Photo => "photo",
@@ -225,6 +228,13 @@ pub struct ListFilter {
     /// `MM-DD` (UTC) match on effective capture time — powers the "On this
     /// day" view (same month-day across years).
     pub month_day: Option<String>,
+    /// People filter: a photo must show every selected person (AND across
+    /// the outer list). Each inner list is one person's local
+    /// `(drive_id, group_id)` groups (OR within one person).
+    pub person_groups: Vec<Vec<(String, String)>>,
+    /// Person-name `q` matches: a photo showing any local group in any inner
+    /// list is a `PhotoMatchKind::Person` name-tier match.
+    pub q_person_groups: Vec<Vec<(String, String)>>,
     /// `true`: names/dates/places/filters only, without photo content, OCR,
     /// or meaning matching (the fast pass while someone is typing).
     pub quick: bool,
@@ -998,6 +1008,9 @@ pub fn scan_drive(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
         for path in &stale {
             remove_preview_in(&thumb_dir, drive_id, path);
         }
+        if let Err(e) = faces::sweep_missing(&conn) {
+            tracing::warn!(error = %e, "could not sweep face data for removed photos");
+        }
     }
     Ok(report)
 }
@@ -1161,6 +1174,9 @@ pub fn reconcile_drive(
             delete_photo_paths(&conn, &thumb_dir, drive_id, &pruned, &valid)?;
             report.pruned += pruned.len() as u64;
         }
+        if let Err(e) = faces::sweep_missing(&conn) {
+            tracing::warn!(error = %e, "could not sweep face data for removed photos");
+        }
     }
     Ok((report, mailbaks, pruned))
 }
@@ -1215,6 +1231,9 @@ pub fn apply_folder_policy(
         let valid =
             || still_mounted() && crate::drives::drive_db::verify_id(root, drive_id).is_ok();
         delete_photo_paths(&conn, &thumb_dir, drive_id, &stale, &valid)?;
+        if let Err(e) = faces::sweep_missing(&conn) {
+            tracing::warn!(error = %e, "could not sweep face data for excluded photos");
+        }
     }
     Ok(stale)
 }
@@ -1252,6 +1271,9 @@ fn delete_photo_paths(
     }
     tx.commit()?;
     for path in paths {
+        if let Err(e) = faces::cleanup_photo(conn, path) {
+            tracing::warn!(error = %e, path, "could not remove face data for removed photo");
+        }
         remove_preview_in(thumb_dir, drive_id, path);
     }
     Ok(())
@@ -1860,6 +1882,9 @@ pub fn remove_indexed_path(root: &Path, drive_id: &str, rel: &str) -> anyhow::Re
     let conn = open_drive_db(root)?;
     conn.execute("DELETE FROM photos WHERE path = ?1", params![rel])?;
     conn.execute("DELETE FROM favorites WHERE path = ?1", params![rel])?;
+    if let Err(e) = faces::cleanup_photo(&conn, rel) {
+        tracing::warn!(error = %e, path = rel, "could not remove face data for deleted photo");
+    }
     drop(conn);
     // Refresh album covers when this path was a cover on this drive's albums.
     let _ = remove_album_items_for_path(root, drive_id, rel);
@@ -1902,6 +1927,9 @@ pub fn rename_indexed_path(
         "UPDATE album_items SET path = ?1 WHERE drive_id = ?2 AND path = ?3",
         params![to, drive_id, from],
     )?;
+    if let Err(e) = faces::rename_photo(&conn, from, to) {
+        tracing::warn!(error = %e, from, to, "could not rename face data for moved photo");
+    }
     if let (Some(old_thumb), Some(new_thumb)) = (
         thumb_path(root, drive_id, from),
         thumb_path(root, drive_id, to),
@@ -3018,7 +3046,42 @@ fn query_drive_photos(
         term_paths.push(serde_json::to_string(&paths).unwrap_or_else(|_| "[]".into()));
     }
 
-    let mut sql = "SELECT p.path, p.name, p.size, COALESCE(NULLIF(p.taken_at, 0), p.mtime),
+    let mut q_person_groups: Vec<String> = Vec::new();
+    for person_groups in &filter.q_person_groups {
+        for (drive, group) in person_groups {
+            if drive == drive_id && !group.is_empty() {
+                q_person_groups.push(group.clone());
+            }
+        }
+    }
+    q_person_groups.sort_unstable();
+    q_person_groups.dedup();
+    let mut q_person_binds: Vec<Value> = Vec::new();
+    let q_person_match_sql: Option<String> = if q_person_groups.is_empty() {
+        None
+    } else {
+        let mut placeholders = Vec::with_capacity(q_person_groups.len());
+        let mut param = 33usize;
+        for group_id in &q_person_groups {
+            param += 1;
+            placeholders.push(format!("?{param}"));
+            q_person_binds.push(Value::Text(group_id.clone()));
+        }
+        Some(format!(
+            "EXISTS (SELECT 1 FROM faces pf WHERE pf.path = p.path \
+             AND pf.size = p.size AND pf.mtime = p.mtime \
+             AND pf.version = {} AND pf.group_id IN ({}))",
+            faces::FACE_VERSION,
+            placeholders.join(",")
+        ))
+    };
+    let q_person_or = q_person_match_sql
+        .as_deref()
+        .map(|pm| format!(" OR ({pm})"))
+        .unwrap_or_default();
+    let q_person_select = q_person_match_sql.as_deref().unwrap_or("0");
+    let mut sql = format!(
+        "SELECT p.path, p.name, p.size, COALESCE(NULLIF(p.taken_at, 0), p.mtime),
                 p.width, p.height, p.kind, p.lat, p.lon, p.place_label, p.has_thumb,
                 CASE WHEN f.path IS NOT NULL THEN 1 ELSE 0 END,
                 COALESCE(p.duration_secs, 0),
@@ -3026,14 +3089,15 @@ fn query_drive_photos(
                 COALESCE(p.lens, ''), COALESCE(p.iso, 0), COALESCE(p.focal_mm, 0),
                 COALESCE(p.flash, -1), p.taken_at = 0,
                 COALESCE(p.place_city, ''), COALESCE(p.place_region, ''),
-                COALESCE(p.place_country, '')
+                COALESCE(p.place_country, ''),
+                CASE WHEN {q_person_select} THEN 1 ELSE 0 END
          FROM photos p
          LEFT JOIN favorites f ON f.path = p.path AND f.user_id = ?1
          LEFT JOIN json_each(?33) cm ON cm.key = p.path
          WHERE (?2 = '' OR p.name LIKE ?2 COLLATE NOCASE OR p.path LIKE ?2 COLLATE NOCASE
                 OR p.camera_make LIKE ?2 COLLATE NOCASE OR p.camera_model LIKE ?2 COLLATE NOCASE
                 OR p.lens LIKE ?2 COLLATE NOCASE
-                OR p.path IN (SELECT value FROM json_each(?32)))
+                OR p.path IN (SELECT value FROM json_each(?32)){q_person_or})
            AND (?3 = 0 OR COALESCE(NULLIF(p.taken_at, 0), p.mtime) >= ?3)
            AND (?4 = 0 OR COALESCE(NULLIF(p.taken_at, 0), p.mtime) <= ?4)
            AND (?5 = '' OR (p.lat IS NOT NULL AND p.lon IS NOT NULL
@@ -3087,7 +3151,7 @@ fn query_drive_photos(
                 ))
            ))
            AND (?31 = '' OR strftime('%m-%d', COALESCE(NULLIF(p.taken_at, 0), p.mtime), 'unixepoch') = ?31)"
-    .to_string();
+    );
     let mut binds: Vec<Value> = vec![
         uid.to_string().into(),
         q_pat.into(),
@@ -3123,17 +3187,59 @@ fn query_drive_photos(
         widened.into(),
         combined_rank_json.into(),
     ];
+    binds.extend(q_person_binds);
     let fallback_name_cond = plan.fallback.as_ref().map(|_| {
-        "p.name LIKE ?2 COLLATE NOCASE OR p.path LIKE ?2 COLLATE NOCASE \
+        let base = "p.name LIKE ?2 COLLATE NOCASE OR p.path LIKE ?2 COLLATE NOCASE \
          OR p.camera_make LIKE ?2 COLLATE NOCASE OR p.camera_model LIKE ?2 COLLATE NOCASE \
-         OR p.lens LIKE ?2 COLLATE NOCASE"
-            .to_string()
+         OR p.lens LIKE ?2 COLLATE NOCASE";
+        match q_person_match_sql.as_deref() {
+            Some(pm) => format!("({base}) OR ({pm})"),
+            None => base.to_string(),
+        }
     });
     let name_cond = if let Some(pq) = parsed_q {
-        append_query_clauses(&mut sql, &mut binds, pq, &term_paths)
+        append_query_clauses(
+            &mut sql,
+            &mut binds,
+            pq,
+            &term_paths,
+            q_person_match_sql.as_deref(),
+        )
     } else {
         fallback_name_cond
     };
+    let mut next_param = binds.len();
+    if !filter.person_groups.is_empty() {
+        for person_groups in &filter.person_groups {
+            let mut groups: Vec<&str> = person_groups
+                .iter()
+                .filter(|(drive, _)| drive == drive_id)
+                .map(|(_, group)| group.as_str())
+                .filter(|group| !group.is_empty())
+                .collect();
+            groups.sort_unstable();
+            groups.dedup();
+            if groups.is_empty() {
+                sql.push_str(" AND 0");
+                continue;
+            }
+            sql.push_str(&format!(
+                " AND EXISTS (SELECT 1 FROM faces pf WHERE pf.path = p.path \
+                 AND pf.size = p.size AND pf.mtime = p.mtime \
+                 AND pf.version = {} AND pf.group_id IN (",
+                faces::FACE_VERSION
+            ));
+            for (i, group_id) in groups.iter().enumerate() {
+                if i > 0 {
+                    sql.push(',');
+                }
+                next_param += 1;
+                sql.push_str(&format!("?{next_param}"));
+                binds.push(Value::Text((*group_id).to_string()));
+            }
+            sql.push_str("))");
+        }
+    }
     // Format filter: refine in Rust when a format was requested — the
     // `format` param and `q` format words ("heic", "raw") both apply.
     let mut allowed: HashSet<String> = format
@@ -3181,6 +3287,7 @@ fn query_drive_photos(
     let mut rows = stmt.query(params_from_iter(binds))?;
     let mut photos = Vec::new();
     let has_q = filter.q.as_deref().is_some_and(|q| !q.trim().is_empty());
+    let person_filter_active = !filter.person_groups.is_empty();
     while let Some(row) = rows.next()? {
         let path = row.get_ref(0)?.as_str()?;
         if album_paths.is_some_and(|paths| !paths.contains(path))
@@ -3202,12 +3309,37 @@ fn query_drive_photos(
         let place_city: String = row.get(20)?;
         let place_region: String = row.get(21)?;
         let place_country: String = row.get(22)?;
+        let person_hit: bool = row.get::<_, i64>(23)? != 0;
         let search_match = if !has_q {
-            None
-        } else if !plan.ranked {
-            Some(PhotoSearchMatch {
+            person_filter_active.then_some(PhotoSearchMatch {
                 kind: PhotoMatchKind::Filter,
                 rank_key: FILTER_RANK_KEY,
+                doc: None,
+                passage: None,
+                snippet_expr: None,
+            })
+        } else if !plan.ranked {
+            if person_hit {
+                Some(PhotoSearchMatch {
+                    kind: PhotoMatchKind::Person,
+                    rank_key: 0,
+                    doc: None,
+                    passage: None,
+                    snippet_expr: None,
+                })
+            } else {
+                Some(PhotoSearchMatch {
+                    kind: PhotoMatchKind::Filter,
+                    rank_key: FILTER_RANK_KEY,
+                    doc: None,
+                    passage: None,
+                    snippet_expr: None,
+                })
+            }
+        } else if person_hit {
+            Some(PhotoSearchMatch {
+                kind: PhotoMatchKind::Person,
+                rank_key: 0,
                 doc: None,
                 passage: None,
                 snippet_expr: None,
@@ -3345,19 +3477,23 @@ fn photo_text_matches(
     })
 }
 
-/// Append `q`-parser predicates to the base query. Binds continue at `?34`
-/// (the base statement uses `?1..=?33`; `?30` is the drive id, `?31` the
-/// month-day filter, `?32` the fallback content list, `?33` the content rank
-/// map, and each leftover term gets its own text pattern plus content list).
+/// Append `q`-parser predicates to the base query. Binds continue after the
+/// base statement's `?1..=?33` (`?30` is the drive id, `?31` the month-day
+/// filter, `?32` the fallback content list, `?33` the content rank map),
+/// including any `person_match_sql` binds already added, and each leftover
+/// term gets its own text pattern plus content list. `person_match_sql`
+/// widens each leftover term so a photo showing a named person also matches.
 /// Returns the SQL condition for "all leftover words matched the photo's
-/// own text/metadata" so ORDER BY can rank name hits above content hits.
-/// Values the parser produced as integers are inlined — only user text goes
-/// through binds, so there is no injection surface.
+/// own text/metadata" (or a person name match) so ORDER BY can rank name
+/// hits above content hits. Values the parser produced as integers are
+/// inlined — only user text goes through binds, so there is no injection
+/// surface.
 fn append_query_clauses(
     sql: &mut String,
     binds: &mut Vec<Value>,
     pq: &crate::search_query::ParsedQuery,
     term_paths: &[String],
+    person_match_sql: Option<&str>,
 ) -> Option<String> {
     const EFF: &str = "COALESCE(NULLIF(p.taken_at, 0), p.mtime)";
     let like = |s: &str| -> Value {
@@ -3378,7 +3514,10 @@ fn append_query_clauses(
                         WHERE ai.drive_id = ?30 AND ai.path = p.path)"
         )
     };
-    let mut n = 33usize;
+    let mut n = binds.len();
+    let person_or = person_match_sql
+        .map(|pm| format!(" OR ({pm})"))
+        .unwrap_or_default();
     let mut name_parts: Vec<String> = Vec::with_capacity(pq.like_terms.len());
     for (i, term) in pq.like_terms.iter().enumerate() {
         n += 1;
@@ -3388,7 +3527,7 @@ fn append_query_clauses(
         binds.push(like(term));
         n += 1;
         sql.push_str(&format!(
-            " AND (({text}) OR p.path IN (SELECT value FROM json_each(?{n})))"
+            " AND (({text}) OR p.path IN (SELECT value FROM json_each(?{n})){person_or})"
         ));
         binds.push(Value::Text(
             term_paths
@@ -3589,7 +3728,15 @@ fn append_query_clauses(
     if pq.has_gps {
         sql.push_str(" AND p.lat IS NOT NULL AND p.lon IS NOT NULL");
     }
-    (!name_parts.is_empty()).then(|| name_parts.join(" AND "))
+    if name_parts.is_empty() {
+        None
+    } else {
+        let joined = name_parts.join(" AND ");
+        Some(match person_match_sql {
+            Some(pm) => format!("({joined}) OR ({pm})"),
+            None => joined,
+        })
+    }
 }
 
 pub fn list_places(mounts: &[(String, PathBuf)]) -> anyhow::Result<Vec<PlaceCluster>> {
@@ -4565,6 +4712,7 @@ fn uuid_v4() -> String {
 mod tests;
 
 pub mod exif;
+pub mod faces;
 pub mod formats;
 pub mod heif;
 pub mod photos_indexer;

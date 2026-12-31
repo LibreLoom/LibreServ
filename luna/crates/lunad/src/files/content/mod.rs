@@ -11,6 +11,8 @@
 pub mod clip;
 pub mod clip_tok;
 pub mod extract;
+pub mod face_worker;
+pub mod faces;
 pub mod formats;
 pub mod indexer;
 pub mod m2v;

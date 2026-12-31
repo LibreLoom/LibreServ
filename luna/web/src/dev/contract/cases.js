@@ -351,6 +351,9 @@ export const CASES = {
   "GET /api/v1/photos/cameras": plain("/api/v1/photos/cameras"),
   "GET /api/v1/photos/filter-facets": plain("/api/v1/photos/filter-facets"),
   "GET /api/v1/photos/duplicates": plain("/api/v1/photos/duplicates"),
+  "GET /api/v1/photos/people": plain("/api/v1/photos/people"),
+  "GET /api/v1/photos/people/settings": plain("/api/v1/photos/people/settings"),
+  "GET /api/v1/photos/faces": plain("/api/v1/photos/faces"),
   "GET /api/v1/photos/preview": { skip: "image bytes, not JSON" },
 };
 

@@ -666,7 +666,53 @@ pub fn migrate_schema(conn: &Connection) -> anyhow::Result<()> {
             PRIMARY KEY (path, version)
          );
          CREATE INDEX IF NOT EXISTS office_versions_path
-            ON office_versions(path);",
+            ON office_versions(path);
+         -- People in photos: detector results, anonymous/named local
+         -- groups and per-person rejections stay on the drive, so vectors
+         -- travel inside its encryption and never reach luna.db.
+         CREATE TABLE IF NOT EXISTS face_scans (
+            path TEXT PRIMARY KEY,
+            size INTEGER NOT NULL,
+            mtime INTEGER NOT NULL,
+            version INTEGER NOT NULL,
+            count INTEGER,
+            error TEXT NOT NULL DEFAULT '',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            retry_at INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS faces (
+            path TEXT NOT NULL,
+            face_uid TEXT NOT NULL,
+            idx INTEGER NOT NULL,
+            size INTEGER NOT NULL,
+            mtime INTEGER NOT NULL,
+            version INTEGER NOT NULL,
+            x1 REAL NOT NULL,
+            y1 REAL NOT NULL,
+            x2 REAL NOT NULL,
+            y2 REAL NOT NULL,
+            score REAL NOT NULL,
+            embedding BLOB NOT NULL,
+            embedding_scale REAL NOT NULL DEFAULT 1.0,
+            group_id TEXT,
+            PRIMARY KEY (path, face_uid)
+         );
+         CREATE INDEX IF NOT EXISTS faces_group ON faces(group_id);
+         CREATE TABLE IF NOT EXISTS face_groups (
+            id TEXT PRIMARY KEY,
+            pinned INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            cover_path TEXT NOT NULL DEFAULT '',
+            cover_uid TEXT NOT NULL DEFAULT ''
+         );
+         CREATE TABLE IF NOT EXISTS face_rejections (
+            person_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            face_uid TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (person_id, path, face_uid)
+         );",
     )?;
     ensure_search_fts(conn)?;
     crate::files::content::store::ensure_schema(conn)?;

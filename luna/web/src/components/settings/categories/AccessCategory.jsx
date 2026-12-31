@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Globe2, KeyRound, LogOut, Pencil, Save, Shield, User, UserRound } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -9,7 +9,13 @@ import PasswordStrengthChecklist from "@libreloom/ui/components/common/PasswordS
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
 import FormInput from "../../common/forms/FormInput";
-import { postJson, patchJson, apiErrorMessage } from "../../../lib/api";
+import PeopleSettingsCard from "./PeopleSettingsCard.jsx";
+import {
+  DeleteFaceDataDialog,
+  TurnOffPeopleDialog,
+} from "../../photos/PeopleDialogs.jsx";
+import { deleteJson, getJson, postJson, patchJson, putJson, apiErrorMessage } from "../../../lib/api";
+import { invalidatePeopleQueries } from "../../../lib/photosPeople.js";
 import { meetsPasswordPolicy, passwordPolicyError } from "@libreloom/ui/lib/passwordPolicy.js";
 import useStrandedErrorToast from "../../../hooks/useStrandedErrorToast";
 import usePasswordBreachCheck from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
@@ -277,9 +283,124 @@ function ProfileCard() {
   );
 }
 
+/**
+ * Admin-only People in photos controls: the feature switch, low-memory note,
+ * delete face data and its two confirmation dialogs.
+ */
+function PeopleSettingsSection() {
+  const queryClient = useQueryClient();
+  const { addToast } = useToast();
+  const [turnOffOpen, setTurnOffOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [pendingDrives, setPendingDrives] = useState(/** @type {Array<string|object>} */ ([]));
+  const [error, setError] = useState("");
+
+  const settingsQuery = useQuery({
+    queryKey: ["photos-people-settings"],
+    queryFn: ({ signal }) => getJson("/api/v1/photos/people/settings", { signal }),
+    retry: false,
+  });
+
+  function refreshPeopleQueries() {
+    invalidatePeopleQueries(queryClient);
+  }
+
+  const setEnabled = useMutation({
+    /** @param {boolean} enabled */
+    mutationFn: (enabled) => putJson("/api/v1/photos/people/settings", { enabled }),
+    onSuccess: (_data, enabled) => {
+      setError("");
+      setTurnOffOpen(false);
+      if (enabled) setPendingDrives([]);
+      addToast({
+        type: "success",
+        message: enabled ? "People in photos turned on." : "People in photos turned off.",
+      });
+      refreshPeopleQueries();
+    },
+    onError: (err, enabled) => {
+      setError(
+        apiErrorMessage(
+          err,
+          enabled
+            ? "Luna couldn't turn on people in photos. Try again."
+            : "Luna couldn't turn off people in photos. Try again.",
+        ),
+      );
+    },
+  });
+
+  const deleteData = useMutation({
+    mutationFn: () => deleteJson("/api/v1/photos/people"),
+    onSuccess: (data) => {
+      setError("");
+      setPendingDrives(Array.isArray(data?.pending_drives) ? data.pending_drives : []);
+      setDeleteOpen(false);
+      addToast({ type: "success", message: "Face data deleted." });
+      refreshPeopleQueries();
+    },
+    onError: (err) => {
+      setError(apiErrorMessage(err, "Luna couldn't delete face data. Try again."));
+    },
+  });
+
+  const busy = setEnabled.isPending || deleteData.isPending;
+  const queryError = settingsQuery.isError
+    ? apiErrorMessage(settingsQuery.error, "Luna couldn't load people in photos settings. Try again.")
+    : "";
+  const settings =
+    settingsQuery.data && typeof settingsQuery.data === "object" && !Array.isArray(settingsQuery.data)
+      ? settingsQuery.data
+      : {};
+
+  return (
+    <>
+      <PeopleSettingsCard
+        settings={settings}
+        pendingDrives={pendingDrives}
+        busy={busy || (settingsQuery.isLoading && !settingsQuery.data)}
+        error={error || queryError}
+        onToggle={(next) => {
+          setError("");
+          if (next) setEnabled.mutate(true);
+          else setTurnOffOpen(true);
+        }}
+        onDelete={() => {
+          setError("");
+          setDeleteOpen(true);
+        }}
+      />
+      <TurnOffPeopleDialog
+        open={turnOffOpen}
+        busy={setEnabled.isPending}
+        error={error}
+        onClose={() => {
+          if (setEnabled.isPending) return;
+          setTurnOffOpen(false);
+          setError("");
+        }}
+        onConfirm={() => setEnabled.mutate(false)}
+      />
+      <DeleteFaceDataDialog
+        open={deleteOpen}
+        busy={deleteData.isPending}
+        error={error}
+        pendingDrives={pendingDrives}
+        onClose={() => {
+          if (deleteData.isPending) return;
+          setDeleteOpen(false);
+          setError("");
+        }}
+        onConfirm={() => deleteData.mutate()}
+      />
+    </>
+  );
+}
+
 export default function AccessCategory() {
   const { addToast } = useToast();
-  const { endSession } = useOptionalAuth() || {};
+  const { user, endSession } = useOptionalAuth() || {};
+  const isAdmin = user?.role === "admin";
   const [error, setError] = useState(null);
 
   const signOutBrowsers = useMutation({
@@ -297,6 +418,8 @@ export default function AccessCategory() {
   return (
     <div className="space-y-4">
       <ProfileCard />
+
+      {isAdmin && <PeopleSettingsSection />}
 
       <SettingsCard
         icon={Globe2}

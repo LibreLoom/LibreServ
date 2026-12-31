@@ -201,6 +201,11 @@ impl SearchIndexer {
         *self.shared.photos.lock().unwrap() = Some(photos);
     }
 
+    /// Give the content worker the house database for people scanning.
+    pub fn set_house_db(&self, db: Arc<crate::Db>) {
+        self.content.set_house_db(db);
+    }
+
     /// Start (or refresh) reading a mounted drive. A working watcher on the
     /// same mount stays in place; only a changed path or missing watch arms a
     /// new one. Folders that haven't changed cost one stat each.

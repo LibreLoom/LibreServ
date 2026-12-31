@@ -40,6 +40,7 @@ pub mod jobs;
 pub mod notices;
 pub mod office;
 pub mod office_ws;
+pub mod people;
 pub mod photos;
 pub mod uploads;
 
@@ -69,6 +70,7 @@ pub fn router() -> Router<AppState> {
         .merge(collab::router())
         .merge(files::router())
         .merge(photos::router())
+        .merge(people::router())
         .merge(uploads::router())
         .merge(jobs::router())
         .merge(notices::router())

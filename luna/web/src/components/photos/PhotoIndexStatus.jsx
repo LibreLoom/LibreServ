@@ -12,6 +12,9 @@ import { useIndexEta } from "../../lib/indexEta.js";
  *   status: {
  *     finding: boolean,
  *     reading: boolean,
+ *     peopleReading?: boolean,
+ *     peopleLeft?: number | null,
+ *     peopleOnly?: boolean,
  *     foundCount: number,
  *     driveLabel: string | null,
  *     left: number | null,
@@ -25,16 +28,23 @@ import { useIndexEta } from "../../lib/indexEta.js";
  * }} props
  */
 export default function PhotoIndexStatus({ status, className }) {
-  const finding = Boolean(status?.finding);
+  // `peopleOnly` lets the toolbar open its chip slot for a people-only scan
+  // while this chip still reports the people pass, not a photo scan.
+  const finding = Boolean(status?.finding) && !status?.peopleOnly;
   const reading = Boolean(status?.reading);
+  const peopleReading = Boolean(status?.peopleReading);
   const left = typeof status?.left === "number" && status.left > 0 ? status.left : null;
+  const peopleLeft =
+    typeof status?.peopleLeft === "number" && status.peopleLeft > 0
+      ? status.peopleLeft
+      : null;
   const { etaText, etaShort } = useIndexEta(reading ? left : null, {
     active: reading,
     id: "photos",
   });
 
   if (!status) return null;
-  if (!finding && !reading && status.issue?.failedDrives?.length) {
+  if (!finding && !reading && !peopleReading && status.issue?.failedDrives?.length) {
     return (
       <IndexIssueChip
         failedDrives={status.issue.failedDrives}
@@ -45,19 +55,27 @@ export default function PhotoIndexStatus({ status, className }) {
       />
     );
   }
-  if (!finding && !reading) return null;
+  if (!finding && !reading && !peopleReading) return null;
 
-  const label = reading ? "Indexing photos" : "Finding photos";
+  const label = reading
+    ? "Indexing photos"
+    : finding
+      ? "Finding photos"
+      : "Finding people";
   const detail = reading
     ? left
       ? `${left.toLocaleString()} left${etaShort ? ` · ${etaShort}` : ""}`
       : null
-    : status.foundCount > 0
-      ? `${status.foundCount.toLocaleString()} found`
-      : null;
+    : finding
+      ? status.foundCount > 0
+        ? `${status.foundCount.toLocaleString()} found`
+        : null
+      : peopleLeft
+        ? `${peopleLeft.toLocaleString()} left`
+        : null;
 
   const summary = [];
-  if (status.finding) {
+  if (finding) {
     summary.push(
       status.foundCount > 0
         ? `Finding photos, ${status.foundCount.toLocaleString()} found${status.driveLabel ? ` on ${status.driveLabel}` : ""}`
@@ -67,6 +85,11 @@ export default function PhotoIndexStatus({ status, className }) {
   if (reading) {
     summary.push(
       `Indexing photos for search${left ? `, ${left.toLocaleString()} left` : ""}${etaText ? `, ${etaText}` : ""}`,
+    );
+  }
+  if (peopleReading) {
+    summary.push(
+      `Finding people${peopleLeft ? `, ${peopleLeft.toLocaleString()} left` : ""}`,
     );
   }
 

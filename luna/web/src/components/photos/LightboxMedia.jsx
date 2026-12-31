@@ -103,9 +103,9 @@ function sampleFrame(anim, now) {
  * luna/perf (preview decoded, then full photo decoded) and is the only pane
  * that shows the thumbnail loading ring.
  *
- * @param {{ photo: PhotosPhoto, src: string, downloadSrc?: string, autoPlay?: boolean, interactive?: boolean, lite?: boolean, timed?: boolean, fromGrid?: boolean }} props
+ * @param {{ photo: PhotosPhoto, src: string, downloadSrc?: string, autoPlay?: boolean, interactive?: boolean, lite?: boolean, timed?: boolean, fromGrid?: boolean, overlay?: import("react").ReactNode }} props
  */
-function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interactive = true, lite = false, timed = false, fromGrid = false }) {
+function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interactive = true, lite = false, timed = false, fromGrid = false, overlay = null }) {
   // "loading" (thumbnail only) -> "primed" (full media visible, frame growing) -> "grown".
   const [phase, setPhase] = useState("loading");
   const [failed, setFailed] = useState(false);
@@ -638,6 +638,14 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interact
             />
           ) : null}
         </div>
+        {overlay ? (
+          <div
+            data-slot="lightbox-media-overlay"
+            className="pointer-events-none absolute inset-0"
+          >
+            {overlay}
+          </div>
+        ) : null}
         {hasPreview && showLoader && hasMeasuredThumb ? (
           <span className="sr-only" role="status">
             {loadingLabel}
@@ -719,6 +727,7 @@ LightboxMedia.propTypes = {
   lite: PropTypes.bool,
   timed: PropTypes.bool,
   fromGrid: PropTypes.bool,
+  overlay: PropTypes.node,
 };
 
 LightboxMedia.defaultProps = {
@@ -727,6 +736,7 @@ LightboxMedia.defaultProps = {
   lite: false,
   timed: false,
   fromGrid: false,
+  overlay: null,
 };
 
 export default memo(LightboxMedia);
