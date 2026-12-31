@@ -17,8 +17,8 @@ func TestPurgeDeviceTokenBoundDevice(t *testing.T) {
 	devH := DeviceHandler{Deps: d}
 	now := time.Now().Unix()
 
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
-VALUES ('acct_purge', 'purge@b.co', 'x', 1, ?)`, now)
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, email_verified, created_at)
+VALUES ('acct_purge', 'purge@b.co', 1, ?)`, now)
 
 	devID, uid, err := insertDeviceIdentity(d.DB, "official", "order-purge")
 	if err != nil {
@@ -52,7 +52,7 @@ VALUES (?, 'bucket-test', 'bid', 'https://b2.example', 'kid', 'sealed', ?)`, dev
 		t.Fatal("bucket mapping must survive purge so kept backup objects stay reachable")
 	}
 
-	// Unlinking leaves paid cloud storage intact without a deadline.
+	// Unlinking leaves paid offsite storage intact without a deadline.
 	var purgeAfter int64
 	_ = d.DB.QueryRow(`SELECT purge_after FROM luna_ids WHERE account_id = 'acct_purge' AND luna_id = 'luna-purge'`).Scan(&purgeAfter)
 	if purgeAfter != 0 {
@@ -103,8 +103,8 @@ func TestDeleteAccountRemovesStorage(t *testing.T) {
 	h := AdminConsoleHandler{Deps: d}
 	now := time.Now().Unix()
 
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
-VALUES ('acct_del', 'del@b.co', 'x', 1, ?)`, now)
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, email_verified, created_at)
+VALUES ('acct_del', 'del@b.co', 1, ?)`, now)
 	_, _ = d.DB.Exec(`INSERT INTO sessions (token_hash, account_id, expires_at) VALUES ('hash1', 'acct_del', ?)`, now+3600)
 	_, _ = d.DB.Exec(`INSERT INTO lunas (id, account_id, device_id, created_at, updated_at) VALUES ('luna_del_entry', 'acct_del', NULL, ?, ?)`, now, now)
 	_, _ = d.DB.Exec(`INSERT INTO billing_storage_samples (entry_id, period_ym, sampled_at, stored_bytes) VALUES ('luna_del_entry', '2026-01', ?, 100)`, now)
@@ -186,8 +186,8 @@ func TestUnlinkDeviceTokenKeepsToken(t *testing.T) {
 	d := testDeps(t)
 	h := AdminConsoleHandler{Deps: d}
 	now := time.Now().Unix()
-	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
-VALUES ('acct_unlink', 'unlink@b.co', 'x', 1, ?)`, now)
+	_, _ = d.DB.Exec(`INSERT INTO accounts (id, email, email_verified, created_at)
+VALUES ('acct_unlink', 'unlink@b.co', 1, ?)`, now)
 	devID, _, err := insertDeviceIdentity(d.DB, "official", "")
 	if err != nil {
 		t.Fatal(err)

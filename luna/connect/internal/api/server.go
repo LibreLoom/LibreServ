@@ -74,7 +74,7 @@ func (s *Server) routes() {
 	adm := handlers.AdminAuthHandler{Deps: s.deps}
 	console := handlers.AdminConsoleHandler{Deps: s.deps}
 	prov := handlers.NewProvidersHandler(s.db)
-	cloud := handlers.CloudReadHandler{Deps: s.deps}
+	offsite := handlers.OffsiteReadHandler{Deps: s.deps}
 	share := handlers.ShareLinkHandler{Deps: s.deps}
 	priv := handlers.PrivateHandler{Deps: s.deps}
 
@@ -89,11 +89,9 @@ func (s *Server) routes() {
 				r.Get("/domain/available", dev.Available)
 				r.Post("/account/register", acct.Register)
 				r.Post("/account/check-email", acct.CheckEmail)
-				r.Post("/account/check-password", acct.CheckPassword)
+				r.Post("/staff/password-check", acct.CheckPassword)
 				r.Post("/account/login", acct.Login)
 				r.Post("/account/verify-email", acct.VerifyEmail)
-				r.Post("/account/password-reset/request", acct.PasswordResetRequest)
-				r.Post("/account/password-reset/confirm", acct.PasswordResetConfirm)
 				r.Get("/share", share.Info)
 				r.Get("/share/records/{kind}", share.Records)
 				r.Get("/share/packs/{id}", share.Pack)
@@ -130,9 +128,9 @@ func (s *Server) routes() {
 						r.Post("/billing/cancel", acct.CancelBilling)
 						r.Get("/account/devices", acct.Devices)
 						r.Get("/account/devices/{deviceID}/setup-readiness", acct.DeviceSetupReadiness)
-						r.Get("/cloud/lunas", cloud.ListLunas)
-						r.Get("/cloud/lunas/{lunaID}/packs/{id}", cloud.GetPack)
-						r.Post("/cloud/lunas/{lunaID}/delete", cloud.DeleteLuna)
+						r.Get("/offsite/lunas", offsite.ListLunas)
+						r.Get("/offsite/lunas/{lunaID}/packs/{id}", offsite.GetPack)
+						r.Post("/offsite/lunas/{lunaID}/delete", offsite.DeleteLuna)
 						r.Post("/devices/pair", dev.StartPair)
 						r.Get("/devices/pair/{pairingID}", dev.PairStatus)
 						r.Delete("/devices/pair/{pairingID}", dev.CancelPair)
@@ -150,12 +148,12 @@ func (s *Server) routes() {
 
 						r.Group(func(r chi.Router) {
 							r.Use(acct.RequireStepUp)
-							r.Get("/cloud/lunas/{lunaID}/records/{kind}", cloud.ListRecords)
-							r.Post("/cloud/lunas/{lunaID}/private/challenge", priv.Challenge)
-							r.Post("/cloud/lunas/{lunaID}/private/open", priv.Open)
-							r.Get("/cloud/share-links", share.List)
-							r.Post("/cloud/share-links", share.Create)
-							r.Delete("/cloud/share-links/{id}", share.Revoke)
+							r.Get("/offsite/lunas/{lunaID}/records/{kind}", offsite.ListRecords)
+							r.Post("/offsite/lunas/{lunaID}/private/challenge", priv.Challenge)
+							r.Post("/offsite/lunas/{lunaID}/private/open", priv.Open)
+							r.Get("/offsite/share-links", share.List)
+							r.Post("/offsite/share-links", share.Create)
+							r.Delete("/offsite/share-links/{id}", share.Revoke)
 						})
 					})
 				})

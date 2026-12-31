@@ -55,7 +55,7 @@ func checkoutURLs(from, kind string) (success, cancel string) {
 	return page + "?checkout={CHECKOUT_SESSION_ID}", cancel
 }
 
-// paymentFixURL is where the customer fixes an unpaid cloud backup bill: the
+// paymentFixURL is where the customer fixes an unpaid offsite backup bill: the
 // bill's own Stripe page when Stripe has one, else link.com.
 func paymentFixURL(accountID, subID string) string {
 	url, err := billing.OpenInvoiceURL(subID)
@@ -127,7 +127,7 @@ ORDER BY l.created_at, l.id LIMIT 1`, accountID))
 }
 
 // StartCheckout opens a Stripe payment page: the one-time $1 card check
-// ("card_check") or monthly cloud backup ("backup"), for one Luna entry. It
+// ("card_check") or monthly offsite backup ("backup"), for one Luna entry. It
 // answers {checkout_url} to send the browser to, or {done: true, entry_id}
 // when there is nothing to pay (already done, or local dev without Stripe).
 func (h AccountHandler) StartCheckout(w http.ResponseWriter, r *http.Request) {
@@ -182,7 +182,7 @@ func (h AccountHandler) StartCheckout(w http.ResponseWriter, r *http.Request) {
 			// ended and the webhook never came, finish it here.
 			status, err := billing.SubscriptionStatus(entry.StripeSub)
 			if err != nil {
-				writeBillingErr(w, err, "Could not check the last cloud backup payment for "+entryMailLabel(entry)+". Try again in a few minutes.")
+				writeBillingErr(w, err, "Could not check the last offsite backup payment for "+entryMailLabel(entry)+". Try again in a few minutes.")
 				return
 			}
 			if status != "canceled" {
@@ -203,9 +203,9 @@ func (h AccountHandler) StartCheckout(w http.ResponseWriter, r *http.Request) {
 			// A second subscription would bill the same storage twice. The
 			// existing one has an unpaid bill; its Stripe page fixes it.
 			fix := paymentFixURL(acct.ID, entry.StripeSub)
-			msg := "The last cloud backup payment for " + entryMailLabel(entry) + " didn't go through. Pay that bill first: you can confirm it with your bank or use a different card."
+			msg := "The last offsite backup payment for " + entryMailLabel(entry) + " didn't go through. Pay that bill first: you can confirm it with your bank or use a different card."
 			if fix == LinkManageURL {
-				msg = "The last cloud backup payment for " + entryMailLabel(entry) + " didn't go through. Update your card at link.com, where Stripe keeps it for cloud backup."
+				msg = "The last offsite backup payment for " + entryMailLabel(entry) + " didn't go through. Update your card at link.com, where Stripe keeps it for offsite backup."
 			}
 			JSON(w, http.StatusConflict, map[string]any{"error": msg, "manage_url": fix})
 			return
@@ -219,7 +219,7 @@ func (h AccountHandler) StartCheckout(w http.ResponseWriter, r *http.Request) {
 			JSON(w, http.StatusOK, map[string]any{"ok": true, "done": true, "dev": true, "entry_id": entry.ID})
 			return
 		}
-		failMsg = "Could not open the cloud backup payment page for " + entryMailLabel(entry) + ". Try again in a few minutes."
+		failMsg = "Could not open offsite backup payment page for " + entryMailLabel(entry) + ". Try again in a few minutes."
 	}
 	cust, err := billing.EnsureCustomer(acct.Email, entry.StripeCustomer)
 	if err != nil {
@@ -472,7 +472,7 @@ ON CONFLICT(account_id, entry_id) DO UPDATE SET payment_intent_id = excluded.pay
 // variable so tests can see whether it was called.
 var cancelExtraSubscription = billing.CancelSubscription
 
-// claimSubscription stores a new cloud backup subscription on the entry.
+// claimSubscription stores a new offsite backup subscription on the entry.
 // Only one subscription per entry may exist: usage is reported per Stripe
 // customer of that entry, so a second one would bill the same storage twice.
 // A checkout that loses that race (or opens a second page) has its
@@ -528,7 +528,7 @@ WHERE id = ? AND (stripe_subscription_id IS NULL OR stripe_subscription_id = '' 
 		if now == c.SubscriptionID {
 			return nil
 		}
-		slog.Warn("entry already has a cloud backup subscription; cancelling the extra one", "entry", entryID, "kept", now, "cancelled", c.SubscriptionID)
+		slog.Warn("entry already has an offsite backup subscription; cancelling the extra one", "entry", entryID, "kept", now, "cancelled", c.SubscriptionID)
 		if err := cancelExtraSubscription(c.SubscriptionID); err != nil {
 			slog.Error("could not cancel an extra subscription; cancel it in Stripe or the customer is billed twice", "entry", entryID, "subscription", c.SubscriptionID, "error", err)
 		}

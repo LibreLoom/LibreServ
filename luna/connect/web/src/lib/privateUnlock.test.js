@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { hexToBytes } from "@noble/hashes/utils.js";
-import { derive, verify } from "@libreloom/ui/lib/cloud/backupCrypto.js";
-import { findMyPrivateScopes, privateNamespace, privateOpenMessage } from "@libreloom/ui/lib/cloud/cloudPrivate.js";
-import fixture from "../../../../crates/lunad/src/backup/cloud/fixture.json";
+import { derive, verify } from "@libreloom/ui/lib/offsite/backupCrypto.js";
+import { findMyPrivateScopes, privateNamespace, privateOpenMessage } from "@libreloom/ui/lib/offsite/offsitePrivate.js";
+import fixture from "../../../../crates/lunad/src/backup/offsite/fixture.json";
 import { openPrivateScope, unlockPrivate } from "./privateUnlock.js";
 
 const priv = fixture.private;
@@ -18,7 +18,7 @@ const scopeInfo = () =>
   })[0];
 
 /**
- * A CloudSource whose private session opens only with a valid signature from alice's auth key.
+ * A OffsiteSource whose private session opens only with a valid signature from alice's auth key.
  * Shared records are empty; the private records and packs come from the Rust fixture.
  */
 function privateSource({ openError = null } = {}) {

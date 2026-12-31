@@ -6,13 +6,12 @@ export function getStepUp() {
 }
 
 /**
- * POST /api/v1/account/step-up with the account password. Connect emails a
- * short-lived link that confirms this browser session.
- * @param {string} password
+ * POST /api/v1/account/step-up. Connect emails a short-lived link that
+ * confirms this browser session; there is no password.
  */
-export function startStepUp(password) {
+export function startStepUp() {
   return api("/api/v1/account/step-up", {
     method: "POST",
-    body: JSON.stringify({ password }),
+    body: "{}",
   });
 }

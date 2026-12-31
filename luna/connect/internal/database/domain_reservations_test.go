@@ -168,7 +168,7 @@ func openTestDB(t *testing.T) *DB {
 func seedDomainDevice(t *testing.T, db *DB, id, account, subdomain string) {
 	t.Helper()
 	now := time.Now().Unix()
-	if _, err := db.Exec(`INSERT INTO accounts (id, email, password_hash, created_at) VALUES (?, ?, 'x', ?)`,
+	if _, err := db.Exec(`INSERT INTO accounts (id, email, created_at) VALUES (?, ?, ?)`,
 		account, account+"@example.test", now); err != nil {
 		t.Fatal(err)
 	}

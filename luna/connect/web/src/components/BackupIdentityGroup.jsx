@@ -3,14 +3,12 @@ import { ChevronDown, Trash2 } from "lucide-react";
 import { Badge } from "./ui/badge.jsx";
 import { Button } from "./ui/button.jsx";
 import { Card } from "./ui/card.jsx";
-import { InlineError } from "./ui/inline-error.jsx";
 import { InlineNotice } from "./ui/inline-notice.jsx";
-import { Input } from "./ui/input.jsx";
-import { ProgressBar } from "./ui/progress.jsx";
+import EmailConfirmAction from "./EmailConfirmAction.jsx";
 import { cn } from "../lib/utils.js";
-import { formatSize, formatWhen } from "../lib/cloudTree.js";
+import { formatSize, formatWhen } from "../lib/offsiteTree.js";
 
-/** Expansion lives for this browser tab, one entry per cloud identity. */
+/** Expansion lives for this browser tab, one entry per offsite identity. */
 const OPEN_KEY_PREFIX = "luna-connect.backup-group.";
 
 function savedOpen(lunaId) {
@@ -39,16 +37,16 @@ function statusOf(luna) {
 }
 
 /**
- * One cloud backup identity: its name and state on a header, its files inside when open.
+ * One offsite backup identity: its name and state on a header, its files inside when open.
  * @param {{ luna: { luna_id: string, name?: string, linked?: boolean, before_reset?: boolean,
  *   size?: number, last_backup_at?: number, unlinked_at?: number }, forceOpen?: boolean,
- *   onDelete?: (password: string) => Promise<void>, children: import("react").ReactNode }} props
+ *   onDelete?: () => Promise<void>, stepUp?: { steppedUp: boolean, refresh?: () => Promise<any> },
+ *   children: import("react").ReactNode }} props
  * forceOpen: a link to this group opened it. onDelete: deletes this identity's backups;
  * only identities that are not current offer it.
  */
-export function BackupIdentityGroup({ luna, forceOpen = false, onDelete, children }) {
+export function BackupIdentityGroup({ luna, forceOpen = false, onDelete, stepUp, children }) {
   const bodyId = useId();
-  const passwordId = useId();
   const confirmHeadingId = useId();
   const warningId = useId();
   const current = Boolean(luna.linked) && !luna.before_reset;
@@ -60,9 +58,6 @@ export function BackupIdentityGroup({ luna, forceOpen = false, onDelete, childre
     return current;
   });
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [password, setPassword] = useState("");
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState("");
   // The current identity is still receiving backups, so it is never deleted here.
   const canDelete = !current && typeof onDelete === "function";
 
@@ -88,23 +83,12 @@ export function BackupIdentityGroup({ luna, forceOpen = false, onDelete, childre
 
   function closeDelete() {
     setConfirmDelete(false);
-    setPassword("");
-    setDeleteError("");
   }
 
-  async function remove(event) {
-    event.preventDefault();
-    if (!canDelete || !password) return;
-    setDeleteError("");
-    setDeleting(true);
-    try {
-      await onDelete(password);
-      closeDelete();
-    } catch (err) {
-      setDeleteError(err.message);
-    } finally {
-      setDeleting(false);
-    }
+  async function remove() {
+    if (!canDelete) return;
+    await onDelete();
+    closeDelete();
   }
 
   return (
@@ -167,11 +151,10 @@ export function BackupIdentityGroup({ luna, forceOpen = false, onDelete, childre
           {canDelete ? (
             <div className="border-t border-border pt-3">
               {confirmDelete ? (
-                <form
+                <div
                   className="space-y-3 rounded-large-element border border-error/30 bg-error/10 px-4 py-4 text-foreground"
                   data-testid="backup-delete-form"
                   aria-labelledby={confirmHeadingId}
-                  onSubmit={remove}
                 >
                   <h4 id={confirmHeadingId} className="font-mono text-sm">
                     Delete these backups?
@@ -186,33 +169,16 @@ export function BackupIdentityGroup({ luna, forceOpen = false, onDelete, childre
                       This month is still billed on average storage so far, so the amount does not drop right away.
                     </p>
                   ) : null}
-                  <div>
-                    <label htmlFor={passwordId} className="mb-1.5 block text-sm">
-                      Luna Connect password
-                    </label>
-                    <Input
-                      id={passwordId}
-                      type="password"
-                      autoComplete="current-password"
-                      value={password}
-                      onChange={(event) => setPassword(event.target.value)}
-                      required
-                      disabled={deleting}
-                      autoFocus
-                      aria-describedby={warningId}
-                    />
-                  </div>
-                  {deleting ? <ProgressBar label="Deleting backups" /> : null}
-                  {deleteError ? <InlineError>{deleteError}</InlineError> : null}
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <Button type="submit" variant="destructive" loading={deleting} disabled={!password}>
-                      Delete backups
-                    </Button>
-                    <Button type="button" variant="outline" disabled={deleting} onClick={closeDelete}>
-                      Cancel
-                    </Button>
-                  </div>
-                </form>
+                  <EmailConfirmAction
+                    stepUp={stepUp}
+                    prompt="We'll email a link to confirm this browser before deleting these backups."
+                    actionLabel="Delete backups"
+                    variant="destructive"
+                    onAction={remove}
+                    onCancel={closeDelete}
+                    cancelLabel="Cancel"
+                  />
+                </div>
               ) : (
                 <Button
                   type="button"

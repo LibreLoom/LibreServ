@@ -11,10 +11,10 @@ import (
 )
 
 // Account credit lives in Stripe as billing credits (credit grants). Stripe
-// takes it off each finalized cloud backup invoice after discounts and before
+// takes it off each finalized offsite backup invoice after discounts and before
 // tax, so VAT is charged on what the person actually pays, and carries any
 // rest over to the next month. Grants only cover metered prices, which is all
-// cloud backup bills.
+// offsite backup bills.
 
 var (
 	// ErrCreditAmountInvalid: a credit must be a positive number of cents.
@@ -34,7 +34,7 @@ const (
 	CreditPromotional = "promotional"
 )
 
-// GrantCredit gives a customer cents of cloud backup credit. idemKey makes a
+// GrantCredit gives a customer cents of offsite backup credit. idemKey makes a
 // retried call (a webhook delivered twice, the return page racing the
 // webhook) grant only once; pass "" when every call is a new credit.
 func GrantCredit(customerID string, cents int64, category, reason, idemKey string) error {
@@ -85,7 +85,7 @@ func GrantCreditBy(customerID string, cents int64, category, reason, adminID, id
 	return err
 }
 
-// CreditBalanceCents is the customer's unspent cloud backup credit in cents.
+// CreditBalanceCents is the customer's unspent offsite backup credit in cents.
 // Credit a draft invoice has reserved still counts until it finalizes.
 func CreditBalanceCents(customerID string) (int64, error) {
 	if DevBypass() || IsPlaceholderCustomer(customerID) {

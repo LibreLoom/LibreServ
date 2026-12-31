@@ -52,7 +52,7 @@ function creditLunaOptions(detail) {
 }
 
 /**
- * CreditSection — cloud backup credit this account has, and the way to add
+ * CreditSection — offsite backup credit this account has, and the way to add
  * more. A credit is how we make a wrong bill right, so every credit needs a
  * reason. Credit lives in Stripe (credit grants); the list shows what was given.
  */
@@ -122,7 +122,7 @@ function CreditSection({ accountId, accountEmail = "", credits, loadError = "", 
         <Wallet className="h-4 w-4" /> Credit
       </h3>
       <p className="text-sm text-muted-foreground mb-3">
-        Stripe takes credit off this Luna&apos;s cloud backup bills, before tax. Unused credit carries over to the next month.
+        Stripe takes credit off this Luna&apos;s offsite backup bills, before tax. Unused credit carries over to the next month.
       </p>
       {loadError && <InlineError className="mb-3">{loadError}</InlineError>}
       <dl className="space-y-2 text-sm">
@@ -733,7 +733,7 @@ export default function AdminAccountsPage() {
                       <Trash2 className="h-4 w-4 text-error" aria-hidden="true" /> Delete account
                     </h3>
                     <p className="mb-3 text-sm text-muted-foreground">
-                      This removes the account and its cloud backups.
+                      This removes the account and its offsite backups.
                     </p>
                     <Button variant="destructive" loading={deleteBusy} onClick={deleteAccount}>
                       Delete account
@@ -743,7 +743,7 @@ export default function AdminAccountsPage() {
                   <ConfirmDialog
                     open={confirmDelete}
                     title="Delete account"
-                    description="Every cloud backup is deleted, and Stripe charges the month so far. Device tokens stay valid."
+                    description="Every offsite backup is deleted, and Stripe charges the month so far. Device tokens stay valid."
                     confirmLabel="Delete account"
                     variant="danger"
                     loading={deleteBusy}

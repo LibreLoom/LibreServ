@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "../ui/card.jsx";
 import { InlineError } from "../ui/inline-error.jsx";
 import { ProgressBar } from "../ui/progress.jsx";
 import { createShareLink, listShareLinks, revokeShareLink, shareUrl } from "../../lib/shareLinks.js";
-import { formatWhen } from "../../lib/cloudTree.js";
+import { formatWhen } from "../../lib/offsiteTree.js";
 
 /**
  * One Luna's share link: make it, copy it once, or turn it off. The link reaches

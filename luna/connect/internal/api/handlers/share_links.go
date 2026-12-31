@@ -14,7 +14,7 @@ import (
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/security"
 )
 
-// Share links let an Admin send one Luna's cloud backups to whoever holds a
+// Share links let an Admin send one Luna's offsite backups to whoever holds a
 // recovery phrase. There is one live link per Luna; making a new one turns the
 // old one off. The link reaches the Luna's encrypted records and packs, and the
 // phrase decides which of them decrypt. A link alone opens nothing.
@@ -30,9 +30,9 @@ const (
 	shareLinkTTL         = 7 * 24 * time.Hour
 	shareTokenHeader     = "X-Share-Token"
 	shareGoneMessage     = "This link has expired, was turned off, or is not complete. Ask the person who sent it for a new one."
-	shareReadErrMessage  = "Cloud storage could not open this link. Try again."
+	shareReadErrMessage  = "Offsite storage could not open this link. Try again."
 	shareLunaMessage     = "Choose a Luna to share."
-	shareNoLunaMessage   = "That Luna has no cloud backups on this account."
+	shareNoLunaMessage   = "That Luna has no offsite backups on this account."
 	shareAlreadyOff      = "That link is already off."
 	shareBusyMessage     = "A link was just made for this Luna. Reload the page and try again."
 	shareCreateBodyLimit = 4096
@@ -85,7 +85,7 @@ WHERE token_hash = ? AND revoked_at = 0 AND expires_at > ?`,
 // Create makes a Luna's one live share link, turning off the previous one.
 func (h ShareLinkHandler) Create(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	accountID, ok := cloudAccountID(w, r)
+	accountID, ok := offsiteAccountID(w, r)
 	if !ok {
 		return
 	}
@@ -96,14 +96,14 @@ func (h ShareLinkHandler) Create(w http.ResponseWriter, r *http.Request) {
 		JSONError(w, http.StatusBadRequest, shareLunaMessage)
 		return
 	}
-	if !cloudLunaOnAccount(h.Deps, accountID, req.LunaID) {
+	if !offsiteLunaOnAccount(h.Deps, accountID, req.LunaID) {
 		JSONError(w, http.StatusNotFound, shareNoLunaMessage)
 		return
 	}
 
 	token, err := newShareToken()
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not make a link. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not make a link. Try again.")
 		return
 	}
 	id := security.NewID("share")
@@ -112,13 +112,13 @@ func (h ShareLinkHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not make a link. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not make a link. Try again.")
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(r.Context(), `UPDATE share_links SET revoked_at = ?
 WHERE account_id = ? AND luna_id = ? AND revoked_at = 0`, now.Unix(), accountID, req.LunaID); err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not make a link. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not make a link. Try again.")
 		return
 	}
 	if _, err := tx.ExecContext(r.Context(), `INSERT INTO share_links (id, account_id, luna_id, token_hash, created_at, expires_at)
@@ -128,7 +128,7 @@ VALUES (?, ?, ?, ?, ?, ?)`, id, accountID, req.LunaID, security.HashToken(token)
 			JSONError(w, http.StatusConflict, shareBusyMessage)
 			return
 		}
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not make a link. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not make a link. Try again.")
 		return
 	}
 	if err := tx.Commit(); err != nil {
@@ -136,7 +136,7 @@ VALUES (?, ?, ?, ?, ?, ?)`, id, accountID, req.LunaID, security.HashToken(token)
 			JSONError(w, http.StatusConflict, shareBusyMessage)
 			return
 		}
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not make a link. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not make a link. Try again.")
 		return
 	}
 	JSON(w, http.StatusOK, map[string]any{"id": id, "token": token, "expires_at": expiresAt})
@@ -145,7 +145,7 @@ VALUES (?, ?, ?, ?, ?, ?)`, id, accountID, req.LunaID, security.HashToken(token)
 // List answers the signed-in account's active share links, newest first.
 func (h ShareLinkHandler) List(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	accountID, ok := cloudAccountID(w, r)
+	accountID, ok := offsiteAccountID(w, r)
 	if !ok {
 		return
 	}
@@ -153,7 +153,7 @@ func (h ShareLinkHandler) List(w http.ResponseWriter, r *http.Request) {
 FROM share_links WHERE account_id = ? AND revoked_at = 0 AND expires_at > ?
 ORDER BY created_at DESC, id DESC`, accountID, time.Now().Unix())
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not list your links. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not list your links. Try again.")
 		return
 	}
 	defer rows.Close()
@@ -168,13 +168,13 @@ ORDER BY created_at DESC, id DESC`, accountID, time.Now().Unix())
 	for rows.Next() {
 		var it linkItem
 		if err := rows.Scan(&it.ID, &it.LunaID, &it.CreatedAt, &it.ExpiresAt, &it.LastOpenedAt); err != nil {
-			JSONError(w, http.StatusInternalServerError, "Cloud storage could not list your links. Try again.")
+			JSONError(w, http.StatusInternalServerError, "Offsite storage could not list your links. Try again.")
 			return
 		}
 		out = append(out, it)
 	}
 	if err := rows.Err(); err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not list your links. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not list your links. Try again.")
 		return
 	}
 	JSON(w, http.StatusOK, map[string]any{"links": out})
@@ -183,14 +183,14 @@ ORDER BY created_at DESC, id DESC`, accountID, time.Now().Unix())
 // Revoke turns off one of the signed-in account's share links.
 func (h ShareLinkHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	accountID, ok := cloudAccountID(w, r)
+	accountID, ok := offsiteAccountID(w, r)
 	if !ok {
 		return
 	}
 	res, err := h.DB.Exec(`UPDATE share_links SET revoked_at = ? WHERE id = ? AND account_id = ? AND revoked_at = 0`,
 		time.Now().Unix(), chi.URLParam(r, "id"), accountID)
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not turn off this link. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not turn off this link. Try again.")
 		return
 	}
 	if n, err := res.RowsAffected(); err != nil || n == 0 {

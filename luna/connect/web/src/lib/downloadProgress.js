@@ -1,4 +1,4 @@
-/** @typedef {import("./cloudDownload.js").DownloadProgress} DownloadProgress */
+/** @typedef {import("./offsiteDownload.js").DownloadProgress} DownloadProgress */
 
 /** @type {Set<(progress: DownloadProgress) => void>} */
 const listeners = new Set();

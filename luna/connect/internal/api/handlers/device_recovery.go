@@ -3,7 +3,6 @@ package handlers
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -11,14 +10,12 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"golang.org/x/crypto/bcrypt"
-	"gt.plainskill.net/LibreLoom/LunaConnect/internal/auth"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/database"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/security"
 )
 
 // Revoke is the account's emergency invalidation action. Unlike unbind, the
-// account link remains so the owner can recover the Luna with password step-up.
+// account link remains so the owner can recover the Luna after email step-up.
 func (h DeviceHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	acct, ok := AccountFrom(r.Context())
 	if !ok || !acct.EmailVerified {
@@ -72,49 +69,11 @@ func loadAccountDevice(db *database.DB, deviceID, accountID string) (Device, boo
 	return d, true, nil
 }
 
-// passwordCheckErr is the answer when the account's stored password cannot be
-// read. It is not a wrong guess, so it charges no sign-in attempt.
-const passwordCheckErr = "Could not check your password. Try again."
-
-// verifyAccountPassword re-checks the signed-in account's current password
-// before a sensitive device action. It shares sign-in's persisted limits: a
-// correct password is accepted even when the per-account bucket is full and
-// then clears it, while a wrong password charges both buckets. A missing
-// account row still runs a dummy bcrypt compare so timing never says which.
-// A database read error answers 500 and charges nothing. A zero status means
-// the password is correct.
-func verifyAccountPassword(db *database.DB, r *http.Request, acct Account, password, wrongMessage string) (int, string) {
-	email := strings.ToLower(strings.TrimSpace(acct.Email))
-	ip := ClientIP(r)
-	if authBlocked(db, ip, email, authAttemptMax, authAttemptWindow) {
-		return http.StatusTooManyRequests, "Too many tries from this network. Wait a few minutes, then try again."
-	}
-	accountKey := signInAccountKey("customer", email)
-	accountCapped := guessBlocked(db, accountKey, signInAccountAttemptMax, signInAccountAttemptWindow)
-	var hash string
-	err := db.QueryRow(`SELECT password_hash FROM accounts WHERE id = ?`, acct.ID).Scan(&hash)
-	if errors.Is(err, sql.ErrNoRows) {
-		_ = auth.VerifyDummyPassword(password)
-	} else if err != nil {
-		return http.StatusInternalServerError, passwordCheckErr
-	}
-	if err != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil {
-		if accountCapped {
-			return http.StatusTooManyRequests, "Too many tries from this network. Wait a few minutes, then try again."
-		}
-		_ = allowAuthAttempt(db, ip, email, authAttemptMax, authAttemptWindow)
-		_ = allowGuess(db, accountKey, signInAccountAttemptMax, signInAccountAttemptWindow)
-		return http.StatusForbidden, wrongMessage
-	}
-	clearSignInAccountAttempts(db, accountKey)
-	return 0, ""
-}
-
 // RevealDeviceToken opens the sealed copy of this account's device token after
-// the account owner re-enters their current password. It is the only account
-// route that returns a full token; the devices list carries only a hint and
-// whether revealing is possible. The password is checked before the device is
-// read, so a signed-in session alone cannot probe another account's Luna.
+// this browser session passed email step-up. It is the only account route that
+// returns a full token; the devices list carries only a hint and whether
+// revealing is possible. Step-up is checked before the device is read, so a
+// signed-in session alone cannot probe another account's Luna.
 func (h DeviceHandler) RevealDeviceToken(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	acct, ok := AccountFrom(r.Context())
@@ -122,15 +81,7 @@ func (h DeviceHandler) RevealDeviceToken(w http.ResponseWriter, r *http.Request)
 		JSONError(w, http.StatusForbidden, "Verify your email address to continue.")
 		return
 	}
-	var req struct {
-		Password string `json:"password"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Password == "" {
-		JSONError(w, http.StatusBadRequest, "Enter your Luna Connect account password to see this device token.")
-		return
-	}
-	if status, message := verifyAccountPassword(h.DB, r, acct, req.Password, "That password is wrong. The device token was not shown."); status != 0 {
-		JSONError(w, status, message)
+	if !requireStepUp(w, r) {
 		return
 	}
 	var hint, sealed string
@@ -163,8 +114,8 @@ func (h DeviceHandler) RevealDeviceToken(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-// Recover moves a revoked device back to pairing after the account owner enters
-// their current password. Luna still has to claim with its device token.
+// Recover moves a revoked device back to pairing after this browser session
+// passed email step-up. Luna still has to claim with its device token.
 func (h DeviceHandler) Recover(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	acct, ok := AccountFrom(r.Context())
@@ -172,15 +123,7 @@ func (h DeviceHandler) Recover(w http.ResponseWriter, r *http.Request) {
 		JSONError(w, http.StatusForbidden, "Verify your email address to continue.")
 		return
 	}
-	var req struct {
-		Password string `json:"password"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Password == "" {
-		JSONError(w, http.StatusBadRequest, "Enter your account password to recover this Luna.")
-		return
-	}
-	if status, message := verifyAccountPassword(h.DB, r, acct, req.Password, "That password is wrong. This Luna was not recovered."); status != 0 {
-		JSONError(w, status, message)
+	if !requireStepUp(w, r) {
 		return
 	}
 
@@ -294,15 +237,7 @@ func (h DeviceHandler) ReopenPairing(w http.ResponseWriter, r *http.Request) {
 		JSONError(w, http.StatusForbidden, "Verify your email address to continue.")
 		return
 	}
-	var req struct {
-		Password string `json:"password"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Password == "" {
-		JSONError(w, http.StatusBadRequest, "Enter your account password to reopen pairing.")
-		return
-	}
-	if status, message := verifyAccountPassword(h.DB, r, acct, req.Password, "That password is wrong. Pairing was not reopened."); status != 0 {
-		JSONError(w, status, message)
+	if !requireStepUp(w, r) {
 		return
 	}
 

@@ -104,7 +104,7 @@ func TestAccountUnbindCancelsPairing(t *testing.T) {
 	}
 }
 
-func TestAccountUnbindRevokedRequiresPassword(t *testing.T) {
+func TestAccountUnbindRevokedRequiresStepUp(t *testing.T) {
 	d := testDeps(t)
 	acctH := AccountHandler{Deps: d}
 	devH := DeviceHandler{Deps: d}
@@ -120,32 +120,15 @@ func TestAccountUnbindRevokedRequiresPassword(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, tt := range []struct {
-		name   string
-		body   string
-		status int
-	}{
-		{name: "missing password", status: http.StatusBadRequest},
-		{name: "wrong password", body: `{"password":"not-the-password-1"}`, status: http.StatusForbidden},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			rec := accountUnbindRequest(acctH, devH, cookie, deviceID, tt.body)
-			if rec.Code != tt.status || strings.Contains(rec.Body.String(), `"status":"unbound"`) {
-				t.Fatalf("disconnect without step-up: %d %s", rec.Code, rec.Body.String())
-			}
-			assertAccountDeviceRevoked(t, d, deviceID, accountID)
-			assertDeviceCredentialError(t, statusWithToken(devH, token), http.StatusForbidden, deviceRevokedCode)
-		})
+	rec := accountUnbindRequest(acctH, devH, cookie, deviceID, "")
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), stepUpRequiredMessage) {
+		t.Fatalf("disconnect without step-up: %d %s", rec.Code, rec.Body.String())
 	}
-
-	var failures int
-	if err := d.DB.QueryRow(`SELECT count FROM guess_attempts WHERE key = ?`,
-		signInAccountKey("customer", "revoked-step-up@b.co")).Scan(&failures); err != nil || failures != 1 {
-		t.Fatalf("wrong-password failures=%d err=%v", failures, err)
-	}
+	assertAccountDeviceRevoked(t, d, deviceID, accountID)
+	assertDeviceCredentialError(t, statusWithToken(devH, token), http.StatusForbidden, deviceRevokedCode)
 }
 
-func TestAccountUnbindRevokedWithPassword(t *testing.T) {
+func TestAccountUnbindRevokedWithStepUp(t *testing.T) {
 	d := testDeps(t)
 	acctH := AccountHandler{Deps: d}
 	devH := DeviceHandler{Deps: d}
@@ -156,12 +139,9 @@ func TestAccountUnbindRevokedWithPassword(t *testing.T) {
 	if rec := accountRevokeRequest(acctH, devH, cookie, deviceID); rec.Code != http.StatusOK {
 		t.Fatalf("revoke %d %s", rec.Code, rec.Body.String())
 	}
+	markSteppedUp(t, acctH, cookie)
 
-	body, err := json.Marshal(map[string]string{"password": "hunter22hunter1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec := accountUnbindRequest(acctH, devH, cookie, deviceID, string(body))
+	rec := accountUnbindRequest(acctH, devH, cookie, deviceID, "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"unbound"`) {
 		t.Fatalf("disconnect revoked Luna %d %s", rec.Code, rec.Body.String())
 	}
@@ -201,7 +181,7 @@ func TestAccountUnbindOtherAccountCannotDisconnect(t *testing.T) {
 	}
 }
 
-func TestAccountUnbindRevokedPasswordResponseIsNotCacheable(t *testing.T) {
+func TestAccountUnbindRevokedStepUpResponseIsNotCacheable(t *testing.T) {
 	d := testDeps(t)
 	acctH := AccountHandler{Deps: d}
 	devH := DeviceHandler{Deps: d}
@@ -213,9 +193,9 @@ func TestAccountUnbindRevokedPasswordResponseIsNotCacheable(t *testing.T) {
 		t.Fatalf("revoke %d %s", rec.Code, rec.Body.String())
 	}
 
-	rec := accountUnbindRequest(acctH, devH, cookie, deviceID, `{"password":"wrong-password-1"}`)
+	rec := accountUnbindRequest(acctH, devH, cookie, deviceID, "")
 	if rec.Code != http.StatusForbidden || rec.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("password response %d cache-control=%q body=%s", rec.Code, rec.Header().Get("Cache-Control"), rec.Body.String())
+		t.Fatalf("step-up response %d cache-control=%q body=%s", rec.Code, rec.Header().Get("Cache-Control"), rec.Body.String())
 	}
 }
 

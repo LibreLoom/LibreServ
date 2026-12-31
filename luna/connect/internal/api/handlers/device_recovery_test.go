@@ -15,16 +15,18 @@ import (
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/security"
 )
 
-func reopenPairingRequest(t *testing.T, acctH AccountHandler, devH DeviceHandler, cookie *http.Cookie, deviceID, password string) *httptest.ResponseRecorder {
+func reopenPairingRequestRaw(t *testing.T, acctH AccountHandler, devH DeviceHandler, cookie *http.Cookie, deviceID string) *httptest.ResponseRecorder {
 	t.Helper()
-	body, err := json.Marshal(map[string]string{"password": password})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequest(http.MethodPost, "/devices/"+deviceID+"/reopen-pairing", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/devices/"+deviceID+"/reopen-pairing", bytes.NewReader([]byte(`{}`)))
 	req.AddCookie(cookie)
 	req = withChiParam(req, "deviceID", deviceID)
 	return withVerifiedAccount(acctH, devH.ReopenPairing, req)
+}
+
+func reopenPairingRequest(t *testing.T, acctH AccountHandler, devH DeviceHandler, cookie *http.Cookie, deviceID string) *httptest.ResponseRecorder {
+	t.Helper()
+	markSteppedUp(t, acctH, cookie)
+	return reopenPairingRequestRaw(t, acctH, devH, cookie, deviceID)
 }
 
 func reopenPairingID(t *testing.T, rec *httptest.ResponseRecorder) string {
@@ -67,56 +69,41 @@ func insertDeviceRemoteDetails(t *testing.T, d Deps, deviceID, name, subdomain, 
 	}
 }
 
-func TestReopenPairingRequiresAccountPassword(t *testing.T) {
+func TestReopenPairingRequiresStepUp(t *testing.T) {
 	d := testDeps(t)
 	acctH := AccountHandler{Deps: d}
 	devH := DeviceHandler{Deps: d}
-	const email = "reopen-password@b.co"
+	const email = "reopen-stepup@b.co"
 	cookie := registerAccount(t, acctH, email)
 	verifyEmailFor(t, acctH, email)
 	devID, uid := mintDevice(t, d, "official")
 	_, token := pairDeviceForAccount(t, acctH, devH, cookie, uid)
 
-	if rec := reopenPairingRequest(t, acctH, devH, cookie, devID, ""); rec.Code != http.StatusBadRequest {
-		t.Fatalf("missing password %d %s", rec.Code, rec.Body.String())
+	rec := reopenPairingRequestRaw(t, acctH, devH, cookie, devID)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), stepUpRequiredMessage) ||
+		rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("reopen without step-up %d cache-control=%q %s", rec.Code, rec.Header().Get("Cache-Control"), rec.Body.String())
 	}
 	var state string
 	if err := d.DB.QueryRow(`SELECT state FROM devices WHERE id = ?`, devID).Scan(&state); err != nil {
 		t.Fatal(err)
 	}
 	if state != "bound" {
-		t.Fatalf("missing password changed state to %q", state)
-	}
-
-	wrong := reopenPairingRequest(t, acctH, devH, cookie, devID, "not-the-password-1")
-	if wrong.Code != http.StatusForbidden || wrong.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("wrong password %d cache-control=%q %s", wrong.Code, wrong.Header().Get("Cache-Control"), wrong.Body.String())
-	}
-	if !strings.Contains(wrong.Body.String(), "Pairing was not reopened") {
-		t.Fatalf("wrong-password copy: %s", wrong.Body.String())
-	}
-	if err := d.DB.QueryRow(`SELECT state FROM devices WHERE id = ?`, devID).Scan(&state); err != nil {
-		t.Fatal(err)
-	}
-	if state != "bound" {
-		t.Fatalf("wrong password changed state to %q", state)
+		t.Fatalf("missing step-up changed state to %q", state)
 	}
 	assertDeviceBearerAccepted(t, devH, token)
-	var failures int
-	if err := d.DB.QueryRow(`SELECT count FROM guess_attempts WHERE key = ?`,
-		signInAccountKey("customer", email)).Scan(&failures); err != nil || failures != 1 {
-		t.Fatalf("wrong-password failures=%d err=%v", failures, err)
-	}
 
-	// The shared sign-in limit still throttles this route per network and email.
-	for i := 0; i < authAttemptMax-1; i++ {
-		if rec := reopenPairingRequest(t, acctH, devH, cookie, devID, "not-the-password-1"); rec.Code != http.StatusForbidden {
-			t.Fatalf("throttled attempt %d: %d %s", i+2, rec.Code, rec.Body.String())
-		}
+	// An expired confirmation is refused the same way.
+	if _, err := d.DB.Exec(`UPDATE sessions SET stepped_up_at = ? WHERE token_hash = ?`,
+		time.Now().Add(-StepUpTTL-time.Minute).Unix(), security.HashToken(cookie.Value)); err != nil {
+		t.Fatal(err)
 	}
-	if rec := reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"); rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("correct password past the network limit: %d %s", rec.Code, rec.Body.String())
+	expired := reopenPairingRequestRaw(t, acctH, devH, cookie, devID)
+	if expired.Code != http.StatusForbidden || !strings.Contains(expired.Body.String(), stepUpRequiredMessage) {
+		t.Fatalf("expired step-up %d %s", expired.Code, expired.Body.String())
 	}
+	// A fresh emailed-link confirmation lets the same session reopen pairing.
+	reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID))
 }
 
 func TestReopenPairingKeepsLinkAndRemoteDetails(t *testing.T) {
@@ -133,7 +120,7 @@ func TestReopenPairingKeepsLinkAndRemoteDetails(t *testing.T) {
 
 	now := time.Now().Unix()
 	oldHash := security.HashToken(token)
-	pairingID := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+	pairingID := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID))
 
 	var state, owner, name, sub, tunnelID, tunnelToken, authHash, sealed, prevHash string
 	var localPort, revoked int
@@ -225,7 +212,7 @@ func TestReopenPairingRefusesFreshOnboardingPairing(t *testing.T) {
 		t.Fatalf("fresh attempt reopen=%d, want 0", pairingBefore.reopen)
 	}
 
-	reopen := reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1")
+	reopen := reopenPairingRequest(t, acctH, devH, cookie, devID)
 	if reopen.Code != http.StatusConflict {
 		t.Fatalf("fresh onboarding reopen %d %s", reopen.Code, reopen.Body.String())
 	}
@@ -317,13 +304,13 @@ func TestReopenPairingRefreshesWindow(t *testing.T) {
 	accountID := accountIDForEmail(t, d, email)
 	insertDeviceRemoteDetails(t, d, devID, "Hallway Luna", "hallway-luna", "tun_hallway", "sealed_hallway", 8123)
 
-	first := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+	first := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID))
 	if _, err := d.DB.Exec(`UPDATE device_pairings SET expires_at = ? WHERE device_id = ?`,
 		time.Now().Unix()+30, devID); err != nil {
 		t.Fatal(err)
 	}
 
-	second := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+	second := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID))
 	if second == first {
 		t.Fatal("refresh reused the old pairing id")
 	}
@@ -368,7 +355,7 @@ func TestReopenPairingRefusesRevokedUnboundAndOtherAccounts(t *testing.T) {
 	_, token := pairDeviceForAccount(t, acctH, devH, owner, uid)
 	accountID := accountIDForEmail(t, d, ownerEmail)
 
-	if rec := reopenPairingRequest(t, acctH, devH, other, devID, "hunter22hunter1"); rec.Code != http.StatusNotFound {
+	if rec := reopenPairingRequest(t, acctH, devH, other, devID); rec.Code != http.StatusNotFound {
 		t.Fatalf("other account reopen %d %s", rec.Code, rec.Body.String())
 	}
 	var state, currentOwner string
@@ -384,7 +371,7 @@ func TestReopenPairingRefusesRevokedUnboundAndOtherAccounts(t *testing.T) {
 	if rec := accountRevokeRequest(acctH, devH, owner, devID); rec.Code != http.StatusOK {
 		t.Fatalf("revoke %d %s", rec.Code, rec.Body.String())
 	}
-	revoked := reopenPairingRequest(t, acctH, devH, owner, devID, "hunter22hunter1")
+	revoked := reopenPairingRequest(t, acctH, devH, owner, devID)
 	if revoked.Code != http.StatusConflict || !strings.Contains(revoked.Body.String(), "Reconnect") {
 		t.Fatalf("revoked reopen %d %s", revoked.Code, revoked.Body.String())
 	}
@@ -401,10 +388,11 @@ func TestReopenPairingRefusesRevokedUnboundAndOtherAccounts(t *testing.T) {
 		t.Fatalf("revoked reopen left %d pairing rows (err=%v)", pairings, err)
 	}
 
-	if rec := accountUnbindRequest(acctH, devH, owner, devID, `{"password":"hunter22hunter1"}`); rec.Code != http.StatusOK {
+	markSteppedUp(t, acctH, owner)
+	if rec := accountUnbindRequest(acctH, devH, owner, devID, ""); rec.Code != http.StatusOK {
 		t.Fatalf("unbind %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := reopenPairingRequest(t, acctH, devH, owner, devID, "hunter22hunter1"); rec.Code != http.StatusNotFound {
+	if rec := reopenPairingRequest(t, acctH, devH, owner, devID); rec.Code != http.StatusNotFound {
 		t.Fatalf("unbound reopen %d %s", rec.Code, rec.Body.String())
 	}
 	var ownerAfter string
@@ -446,24 +434,26 @@ func assertLinkedWithoutCredential(t *testing.T, d Deps, deviceID, accountID str
 	}
 }
 
-// revealAccountDeviceTokenRequest posts the account password to the device's
-// reveal-device-token route.
-func revealAccountDeviceTokenRequest(t *testing.T, acctH AccountHandler, devH DeviceHandler, cookie *http.Cookie, deviceID, password string) *httptest.ResponseRecorder {
+// revealAccountDeviceTokenRequestRaw posts to the device's reveal-device-token
+// route without marking step-up.
+func revealAccountDeviceTokenRequestRaw(t *testing.T, acctH AccountHandler, devH DeviceHandler, cookie *http.Cookie, deviceID string) *httptest.ResponseRecorder {
 	t.Helper()
-	body, err := json.Marshal(map[string]string{"password": password})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequest(http.MethodPost, "/devices/"+deviceID+"/reveal-device-token", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/devices/"+deviceID+"/reveal-device-token", bytes.NewReader([]byte(`{}`)))
 	req.AddCookie(cookie)
 	req = withChiParam(req, "deviceID", deviceID)
 	return withVerifiedAccount(acctH, devH.RevealDeviceToken, req)
 }
 
-// The account owner can show their own Luna's device token after re-entering
-// their account password. The devices list never carries the full token, a
-// wrong password shows nothing, and another account's Luna is not found.
-func TestAccountRevealDeviceTokenAfterPasswordStepUp(t *testing.T) {
+func revealAccountDeviceTokenRequest(t *testing.T, acctH AccountHandler, devH DeviceHandler, cookie *http.Cookie, deviceID string) *httptest.ResponseRecorder {
+	t.Helper()
+	markSteppedUp(t, acctH, cookie)
+	return revealAccountDeviceTokenRequestRaw(t, acctH, devH, cookie, deviceID)
+}
+
+// The account owner can show their own Luna's device token after email step-up.
+// The devices list never carries the full token, a missing step-up shows
+// nothing, and another account's Luna is not found once that session is confirmed.
+func TestAccountRevealDeviceTokenAfterStepUp(t *testing.T) {
 	d := testDeps(t)
 	acctH := AccountHandler{Deps: d}
 	devH := DeviceHandler{Deps: d}
@@ -499,18 +489,15 @@ func TestAccountRevealDeviceTokenAfterPasswordStepUp(t *testing.T) {
 		t.Fatalf("hint %v want %v", listed.Devices[0]["device_token_hint"], security.TokenHint(deviceToken))
 	}
 
-	if rec := revealAccountDeviceTokenRequest(t, acctH, devH, cookie, devID, ""); rec.Code != http.StatusBadRequest {
-		t.Fatalf("missing password %d %s", rec.Code, rec.Body.String())
+	unstepped := revealAccountDeviceTokenRequestRaw(t, acctH, devH, cookie, devID)
+	if unstepped.Code != http.StatusForbidden || unstepped.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("reveal without step-up %d cache-control=%q %s", unstepped.Code, unstepped.Header().Get("Cache-Control"), unstepped.Body.String())
 	}
-	wrong := revealAccountDeviceTokenRequest(t, acctH, devH, cookie, devID, "not-the-password-1")
-	if wrong.Code != http.StatusForbidden || wrong.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("wrong password %d cache-control=%q %s", wrong.Code, wrong.Header().Get("Cache-Control"), wrong.Body.String())
-	}
-	if !strings.Contains(wrong.Body.String(), "The device token was not shown") || strings.Contains(wrong.Body.String(), deviceToken) {
-		t.Fatalf("wrong-password answer: %s", wrong.Body.String())
+	if !strings.Contains(unstepped.Body.String(), stepUpRequiredMessage) || strings.Contains(unstepped.Body.String(), deviceToken) {
+		t.Fatalf("unstepped reveal answer: %s", unstepped.Body.String())
 	}
 
-	ok := revealAccountDeviceTokenRequest(t, acctH, devH, cookie, devID, "hunter22hunter1")
+	ok := revealAccountDeviceTokenRequest(t, acctH, devH, cookie, devID)
 	if ok.Code != http.StatusOK || ok.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("reveal %d cache-control=%q %s", ok.Code, ok.Header().Get("Cache-Control"), ok.Body.String())
 	}
@@ -522,7 +509,7 @@ func TestAccountRevealDeviceTokenAfterPasswordStepUp(t *testing.T) {
 		t.Fatalf("revealed token %v", body["device_token"])
 	}
 
-	if rec := revealAccountDeviceTokenRequest(t, acctH, devH, other, devID, "hunter22hunter1"); rec.Code != http.StatusNotFound {
+	if rec := revealAccountDeviceTokenRequest(t, acctH, devH, other, devID); rec.Code != http.StatusNotFound {
 		t.Fatalf("other account reveal %d %s", rec.Code, rec.Body.String())
 	}
 }
@@ -555,7 +542,7 @@ func TestAccountRevealDeviceTokenLegacyRow(t *testing.T) {
 		t.Fatalf("legacy row must not offer a reveal: %v", listed.Devices[0])
 	}
 
-	rec := revealAccountDeviceTokenRequest(t, acctH, devH, cookie, devID, "hunter22hunter1")
+	rec := revealAccountDeviceTokenRequest(t, acctH, devH, cookie, devID)
 	var errBody struct {
 		Message string `json:"message"`
 	}
@@ -570,42 +557,42 @@ func TestAccountRevealDeviceTokenLegacyRow(t *testing.T) {
 	}
 }
 
-// recoverPairingRequest posts the account password to the device's recover route.
-func recoverPairingRequest(t *testing.T, acctH AccountHandler, devH DeviceHandler, cookie *http.Cookie, deviceID, password string) *httptest.ResponseRecorder {
+func recoverPairingRequestRaw(t *testing.T, acctH AccountHandler, devH DeviceHandler, cookie *http.Cookie, deviceID string) *httptest.ResponseRecorder {
 	t.Helper()
-	body, err := json.Marshal(map[string]string{"password": password})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequest(http.MethodPost, "/devices/"+deviceID+"/recover", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/devices/"+deviceID+"/recover", bytes.NewReader([]byte(`{}`)))
 	req.AddCookie(cookie)
 	req = withChiParam(req, "deviceID", deviceID)
 	return withVerifiedAccount(acctH, devH.Recover, req)
 }
 
-// A password check that cannot read the account is a server error, not a wrong
-// guess: it must not charge the sign-in buckets.
-func TestPasswordCheckReadErrorIsNotAWrongPassword(t *testing.T) {
+// recoverPairingRequest marks step-up, then posts to the device's recover route.
+func recoverPairingRequest(t *testing.T, acctH AccountHandler, devH DeviceHandler, cookie *http.Cookie, deviceID string) *httptest.ResponseRecorder {
+	t.Helper()
+	markSteppedUp(t, acctH, cookie)
+	return recoverPairingRequestRaw(t, acctH, devH, cookie, deviceID)
+}
+
+func TestRecoverRequiresStepUp(t *testing.T) {
 	d := testDeps(t)
-	// Hiding the table makes the read fail. Renaming also rewrites the child
-	// tables' references, so the rest of the schema stays valid.
-	if _, err := d.DB.Exec(`ALTER TABLE accounts RENAME TO accounts_hidden`); err != nil {
-		t.Fatal(err)
+	acctH := AccountHandler{Deps: d}
+	devH := DeviceHandler{Deps: d}
+	const email = "recover-stepup@b.co"
+	cookie := registerAccount(t, acctH, email)
+	verifyEmailFor(t, acctH, email)
+	devID, uid := mintDevice(t, d, "official")
+	pairDeviceForAccount(t, acctH, devH, cookie, uid)
+	if rec := accountRevokeRequest(acctH, devH, cookie, devID); rec.Code != http.StatusOK {
+		t.Fatalf("revoke %d %s", rec.Code, rec.Body.String())
 	}
-	const email = "check-read@b.co"
-	req := httptest.NewRequest(http.MethodPost, "/devices/dev_x/recover", nil)
-	status, message := verifyAccountPassword(d.DB, req, Account{ID: "acct_x", Email: email},
-		"hunter22hunter1", "That password is wrong.")
-	if status != http.StatusInternalServerError || message != passwordCheckErr {
-		t.Fatalf("read error answered %d %q, want 500 %q", status, message, passwordCheckErr)
+	rec := recoverPairingRequestRaw(t, acctH, devH, cookie, devID)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), stepUpRequiredMessage) ||
+		rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("recover without step-up %d cache-control=%q %s", rec.Code, rec.Header().Get("Cache-Control"), rec.Body.String())
 	}
-	var failures int
-	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM guess_attempts WHERE key = ?`,
-		signInAccountKey("customer", email)).Scan(&failures); err != nil {
-		t.Fatal(err)
-	}
-	if failures != 0 {
-		t.Fatalf("read error charged %d attempts, want 0", failures)
+	var state string
+	_ = d.DB.QueryRow(`SELECT state FROM devices WHERE id = ?`, devID).Scan(&state)
+	if state != "revoked" {
+		t.Fatalf("unstepped recover changed state to %s", state)
 	}
 }
 
@@ -631,7 +618,7 @@ VALUES (?, 'home-luna', ?, '', 'Living room drive', 0, ?)`, accountID, devID, ti
 			if rec := accountRevokeRequest(acctH, devH, cookie, devID); rec.Code != http.StatusOK {
 				t.Fatalf("revoke %d %s", rec.Code, rec.Body.String())
 			}
-			rec := recoverPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1")
+			rec := recoverPairingRequest(t, acctH, devH, cookie, devID)
 			pairingID := reopenPairingID(t, rec)
 			if flag := pairingReopenFlag(t, d, pairingID); flag != 0 {
 				t.Fatalf("recovery window reopened=%d, want a fresh attempt", flag)
@@ -691,7 +678,7 @@ func TestReopenWindowEndsWithoutUnlinking(t *testing.T) {
 			_, token := pairDeviceForAccount(t, acctH, devH, cookie, uid)
 			accountID := accountIDForEmail(t, d, email)
 			insertDeviceRemoteDetails(t, d, devID, "Attic Luna", "attic-luna", "tun_attic", "sealed_attic", 8123)
-			pairingID := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+			pairingID := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID))
 
 			switch ending {
 			case "status":
@@ -724,7 +711,7 @@ func TestReopenWindowEndsWithoutUnlinking(t *testing.T) {
 			// The old credential never comes back.
 			assertDeviceCredentialError(t, statusWithToken(devH, token), http.StatusUnauthorized, "")
 			// The person can simply open another window.
-			reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+			reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID))
 		})
 	}
 }
@@ -763,7 +750,7 @@ func TestSecondReopenWindowEndsWithoutUnlinking(t *testing.T) {
 			accountID := accountIDForEmail(t, d, email)
 			insertDeviceRemoteDetails(t, d, devID, "Attic Luna", "attic-luna", "tun_attic", "sealed_attic", 8123)
 
-			first := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+			first := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID))
 			if got := pairingReopenFlag(t, d, first); got != 1 {
 				t.Fatalf("first reopen marker=%d", got)
 			}
@@ -774,7 +761,7 @@ func TestSecondReopenWindowEndsWithoutUnlinking(t *testing.T) {
 			}
 			assertLinkedWithoutCredential(t, d, devID, accountID, atticRemote)
 
-			second := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+			second := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID))
 			if got := pairingReopenFlag(t, d, second); got != 1 {
 				t.Fatalf("second reopen marker=%d", got)
 			}
@@ -797,7 +784,7 @@ func TestSecondReopenWindowEndsWithoutUnlinking(t *testing.T) {
 			assertLinkedWithoutCredential(t, d, devID, accountID, atticRemote)
 			assertDeviceCredentialError(t, statusWithToken(devH, token), http.StatusUnauthorized, "")
 			// A third window is still possible, and still keeps the link.
-			third := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+			third := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID))
 			if got := pairingReopenFlag(t, d, third); got != 1 {
 				t.Fatalf("third reopen marker=%d", got)
 			}
@@ -820,7 +807,7 @@ func TestReopenPairingRefusesWithoutDeviceToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rec := reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1")
+	rec := reopenPairingRequest(t, acctH, devH, cookie, devID)
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "device token") {
 		t.Fatalf("reopen without device token %d %s", rec.Code, rec.Body.String())
 	}
@@ -860,7 +847,7 @@ func TestReopenPairStatusKeepsReportingExpired(t *testing.T) {
 	pairDeviceForAccount(t, acctH, devH, cookie, uid)
 	accountID := accountIDForEmail(t, d, email)
 	insertDeviceRemoteDetails(t, d, devID, "Attic Luna", "attic-luna", "tun_attic", "sealed_attic", 8123)
-	pairingID := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+	pairingID := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID))
 	expirePairing(t, d, pairingID)
 
 	for i := 0; i < 3; i++ {
@@ -893,7 +880,7 @@ func TestCancelPairClaimRespectsTheWindowIntent(t *testing.T) {
 				pairDeviceForAccount(t, acctH, devH, cookie, uid)
 				accountID = accountIDForEmail(t, d, email)
 				insertDeviceRemoteDetails(t, d, devID, "Attic Luna", "attic-luna", "tun_attic", "sealed_attic", 8123)
-				reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+				reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID))
 			} else if rec := startPairRequest(t, acctH, devH, cookie, uid); rec.Code != http.StatusOK {
 				t.Fatalf("start pair %d %s", rec.Code, rec.Body.String())
 			}

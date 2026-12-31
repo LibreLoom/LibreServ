@@ -295,7 +295,7 @@ func TestDeviceDomainSameSubdomainReturnsTunnelToken(t *testing.T) {
 	}
 }
 
-func TestUnlinkKeepsPaidCloudCopies(t *testing.T) {
+func TestUnlinkKeepsPaidOffsiteCopies(t *testing.T) {
 	for _, local := range []bool{false, true} {
 		name := "account unbind"
 		if local {
@@ -341,7 +341,7 @@ func TestUnlinkKeepsPaidCloudCopies(t *testing.T) {
 // insertBareAccount adds an account row directly for tests that only need an id.
 func insertBareAccount(t *testing.T, d Deps, id string) {
 	t.Helper()
-	_, err := d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, created_at) VALUES (?, ?, 'x', ?)`,
+	_, err := d.DB.Exec(`INSERT INTO accounts (id, email, created_at) VALUES (?, ?, ?)`,
 		id, id+"@b.co", time.Now().Unix())
 	if err != nil {
 		t.Fatal(err)

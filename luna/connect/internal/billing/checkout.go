@@ -22,11 +22,11 @@ const (
 	CheckoutBackup    = "backup"
 )
 
-// CardCheckCents is the one-time card check. It is sold as prepaid cloud
+// CardCheckCents is the one-time card check. It is sold as prepaid offsite
 // backup credit, and the same amount is granted back as credit.
 const CardCheckCents = 100
 
-// TaxCode is Stripe's product tax code for cloud storage for personal use
+// TaxCode is Stripe's product tax code for offsite storage for personal use
 // (Infrastructure as a service). Managed Payments only sells products with an
 // eligible digital tax code; the storage and egress products in the Stripe
 // Dashboard need the same one.
@@ -73,8 +73,8 @@ func StartCardCheck(customerID, accountID, entryID, from, successURL, cancelURL 
 				UnitAmount:  stripe.Int64(CardCheckCents),
 				TaxBehavior: stripe.String("exclusive"),
 				ProductData: &stripe.CheckoutSessionLineItemPriceDataProductDataParams{
-					Name:        stripe.String("Cloud backup credit"),
-					Description: stripe.String("A one-time $1 card check. The dollar counts toward cloud backup."),
+					Name:        stripe.String("Offsite backup credit"),
+					Description: stripe.String("A one-time $1 card check. The dollar counts toward offsite backup."),
 					TaxCode:     stripe.String(TaxCode),
 				},
 			},
@@ -93,7 +93,7 @@ func StartCardCheck(customerID, accountID, entryID, from, successURL, cancelURL 
 	return s.URL, nil
 }
 
-// StartBackupCheckout opens a Stripe Checkout page for the monthly cloud
+// StartBackupCheckout opens a Stripe Checkout page for the monthly offsite
 // backup subscription (storage, plus egress overage when configured) and
 // returns its address. The bill runs from the 1st of each month (UTC), the
 // same calendar month the usage meters average over. A card saved by the card

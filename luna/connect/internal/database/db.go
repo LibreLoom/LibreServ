@@ -19,6 +19,13 @@ func Migrate(db *DB) error {
 	if err := rejectOldDeviceModel(db); err != nil {
 		return err
 	}
+	// Customer accounts no longer have passwords. A table from before this
+	// change kept a NOT NULL password_hash column and would reject every insert
+	// of a passwordless account, so require a fresh database instead of
+	// carrying stale hashes forward.
+	if err := rejectOldAccountPasswords(db); err != nil {
+		return err
+	}
 	// Checked before the schema runs: CREATE TABLE IF NOT EXISTS leaves an old
 	// devices table alone, so its device-code column names would survive a
 	// fresh CREATE. Rename them in place, sealed token included.
@@ -52,6 +59,27 @@ func Migrate(db *DB) error {
 	}
 	if err := rejectOldSessionStepUp(db); err != nil {
 		return err
+	}
+	return nil
+}
+
+// rejectOldAccountPasswords refuses a database whose accounts table still has
+// the removed password_hash column. Connect is early-development software with
+// no data to preserve, so passwordless accounts require a fresh database.
+func rejectOldAccountPasswords(db *DB) error {
+	exists, err := tableExists(db, "accounts")
+	if err != nil {
+		return fmt.Errorf("migrate: check accounts table: %w", err)
+	}
+	if !exists {
+		return nil
+	}
+	present, err := tableColumnCount(db, "accounts", []string{"password_hash"})
+	if err != nil {
+		return fmt.Errorf("migrate: check accounts password column: %w", err)
+	}
+	if present > 0 {
+		return fmt.Errorf("migrate: this database uses the old password account model; start with a fresh database")
 	}
 	return nil
 }

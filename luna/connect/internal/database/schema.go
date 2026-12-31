@@ -4,7 +4,6 @@ const schemaSQLite = `
 CREATE TABLE IF NOT EXISTS accounts (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,
-  password_hash TEXT NOT NULL,
   email_verified INTEGER NOT NULL DEFAULT 0,
   onboarding_path TEXT,
   onboarding_step TEXT,
@@ -25,7 +24,7 @@ CREATE TABLE IF NOT EXISTS devices (
   id TEXT PRIMARY KEY,
   -- device_token_hash is the SHA-256 lookup value. device_token_sealed is the full token,
   -- encrypted with the at-rest key, so staff can show it again after a
-  -- password step-up. device_token_hint is a short non-secret suffix for support.
+  -- email step-up. device_token_hint is a short non-secret suffix for support.
   device_token_hash TEXT NOT NULL UNIQUE,
   device_token_sealed TEXT,
   device_token_hint TEXT,
@@ -52,7 +51,7 @@ CREATE TABLE IF NOT EXISTS devices (
 CREATE INDEX IF NOT EXISTS idx_devices_account ON devices(account_id);
 CREATE INDEX IF NOT EXISTS idx_devices_auth_token ON devices(auth_token_hash);
 -- lunas is the account-owned entry for one Luna, distinct from its device token
--- row and from each cloud identity. device_id points at the device currently (or
+-- row and from each offsite identity. device_id points at the device currently (or
 -- most recently) linked to the entry. The entry survives unlinking, so past Lunas
 -- keep their setup progress and their identities stay grouped under it.
 CREATE TABLE IF NOT EXISTS lunas (
@@ -258,7 +257,6 @@ const schemaPostgres = `
 CREATE TABLE IF NOT EXISTS accounts (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,
-  password_hash TEXT NOT NULL,
   email_verified INTEGER NOT NULL DEFAULT 0,
   onboarding_path TEXT,
   onboarding_step TEXT,
@@ -279,7 +277,7 @@ CREATE TABLE IF NOT EXISTS devices (
   id TEXT PRIMARY KEY,
   -- device_token_hash is the SHA-256 lookup value. device_token_sealed is the full token,
   -- encrypted with the at-rest key, so staff can show it again after a
-  -- password step-up. device_token_hint is a short non-secret suffix for support.
+  -- email step-up. device_token_hint is a short non-secret suffix for support.
   device_token_hash TEXT NOT NULL UNIQUE,
   device_token_sealed TEXT,
   device_token_hint TEXT,
@@ -305,7 +303,7 @@ CREATE TABLE IF NOT EXISTS devices (
 CREATE INDEX IF NOT EXISTS idx_devices_account ON devices(account_id);
 CREATE INDEX IF NOT EXISTS idx_devices_auth_token ON devices(auth_token_hash);
 -- lunas is the account-owned entry for one Luna, distinct from its device token
--- row and from each cloud identity. device_id points at the device currently (or
+-- row and from each offsite identity. device_id points at the device currently (or
 -- most recently) linked to the entry. The entry survives unlinking, so past Lunas
 -- keep their setup progress and their identities stay grouped under it.
 CREATE TABLE IF NOT EXISTS lunas (

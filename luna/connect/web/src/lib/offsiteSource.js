@@ -1,17 +1,17 @@
 import { api, readCookie } from "../api.js";
 
-/** @typedef {{ name: string, data: Uint8Array }} CloudRecord */
+/** @typedef {{ name: string, data: Uint8Array }} OffsiteRecord */
 /**
- * @typedef {object} CloudSource
+ * @typedef {object} OffsiteSource
  * @property {string} lunaId
- * @property {(kind: string, namespace?: string) => Promise<CloudRecord[]>} listRecords namespace: the opaque private namespace, for pscopes only
+ * @property {(kind: string, namespace?: string) => Promise<OffsiteRecord[]>} listRecords namespace: the opaque private namespace, for pscopes only
  * @property {(idHex: string) => Promise<Uint8Array>} getPack
  * @property {() => Promise<string>} privateChallenge hex challenge for a private session
  * @property {(args: { scope: string, challenge: string, signature: string }) => Promise<{ token: string, expiresAt: number }>} privateOpen
- * @property {(token: string) => CloudSource} withPrivateToken the same source, sending X-Private-Token
+ * @property {(token: string) => OffsiteSource} withPrivateToken the same source, sending X-Private-Token
  */
 
-const RECORDS_FAILED = "Could not load your cloud backups.";
+const RECORDS_FAILED = "Could not load your offsite backups.";
 const PACK_FAILED = "Could not download part of this backup.";
 const PRIVATE_FAILED = "Could not open your private items.";
 /** Luna Connect answered with an error and no sentence of its own. */
@@ -58,10 +58,10 @@ async function failed(res, fallback) {
  * caps one page, so a large backup opens in bounded requests instead of one.
  * @param {string} url
  * @param {Record<string, string>} headers
- * @returns {Promise<CloudRecord[]>}
+ * @returns {Promise<OffsiteRecord[]>}
  */
 async function fetchRecords(url, headers) {
-  /** @type {CloudRecord[]} */
+  /** @type {OffsiteRecord[]} */
   const out = [];
   let offset = 0;
   for (;;) {
@@ -122,7 +122,7 @@ async function postPrivate(url, headers, body) {
  * One Luna's data source. Account and share sources differ only in their URLs and headers.
  * @param {string} lunaId
  * @param {{ recordsUrl: string, packsUrl: string, privateUrl: string, headers: Record<string, string> }} routes
- * @returns {CloudSource}
+ * @returns {OffsiteSource}
  */
 function buildSource(lunaId, routes) {
   const { recordsUrl, packsUrl, privateUrl, headers } = routes;
@@ -147,32 +147,32 @@ function buildSource(lunaId, routes) {
   };
 }
 
-/** GET /api/v1/cloud/lunas -> lunas array. */
+/** GET /api/v1/offsite/lunas -> lunas array. */
 export async function listLunas() {
-  const body = await api("/api/v1/cloud/lunas");
+  const body = await api("/api/v1/offsite/lunas");
   return body.lunas;
 }
 
 /**
- * Delete every backup of one identity: POST /api/v1/cloud/lunas/{lunaId}/delete with the account password.
+ * Delete every backup of one identity: POST /api/v1/offsite/lunas/{lunaId}/delete.
+ * The signed-in browser session must already have passed email step-up.
  * @param {string} lunaId
- * @param {string} password the signed-in account's Luna Connect password
  * @returns {Promise<{ deleted?: boolean }>}
  */
-export async function deleteLunaBackups(lunaId, password) {
-  return api(`/api/v1/cloud/lunas/${encodeURIComponent(lunaId)}/delete`, {
+export async function deleteLunaBackups(lunaId) {
+  return api(`/api/v1/offsite/lunas/${encodeURIComponent(lunaId)}/delete`, {
     method: "POST",
-    body: JSON.stringify({ password }),
+    body: "{}",
     cache: "no-store",
   });
 }
 
 /**
- * Data of one Luna on the signed-in account: GET /api/v1/cloud/lunas/{lunaId}/records/{kind} and /packs/{id},
+ * Data of one Luna on the signed-in account: GET /api/v1/offsite/lunas/{lunaId}/records/{kind} and /packs/{id},
  * and POST /private/challenge and /private/open.
  */
 export function accountSource(lunaId) {
-  const base = `/api/v1/cloud/lunas/${encodeURIComponent(lunaId)}`;
+  const base = `/api/v1/offsite/lunas/${encodeURIComponent(lunaId)}`;
   return buildSource(lunaId, {
     recordsUrl: `${base}/records`,
     packsUrl: `${base}/packs`,

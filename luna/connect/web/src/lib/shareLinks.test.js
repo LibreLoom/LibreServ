@@ -41,7 +41,7 @@ describe("share link requests", () => {
     const res = await createShareLink("l1");
     expect(res.token).toBe(TOKEN);
     const [path, opts] = fetch.mock.calls[0];
-    expect(path).toBe("/api/v1/cloud/share-links");
+    expect(path).toBe("/api/v1/offsite/share-links");
     expect(opts.method).toBe("POST");
     expect(JSON.parse(opts.body)).toEqual({ luna_id: "l1" });
   });
@@ -50,7 +50,7 @@ describe("share link requests", () => {
     fetch.mockResolvedValue(jsonReply({ links: [{ id: "s1" }] }));
     expect(await listShareLinks()).toEqual([{ id: "s1" }]);
     const [path, opts] = fetch.mock.calls[0];
-    expect(path).toBe("/api/v1/cloud/share-links");
+    expect(path).toBe("/api/v1/offsite/share-links");
     expect(opts.method ?? "GET").toBe("GET");
   });
 
@@ -58,7 +58,7 @@ describe("share link requests", () => {
     fetch.mockResolvedValue(jsonReply({}));
     await revokeShareLink("s1");
     const [path, opts] = fetch.mock.calls[0];
-    expect(path).toBe("/api/v1/cloud/share-links/s1");
+    expect(path).toBe("/api/v1/offsite/share-links/s1");
     expect(opts.method).toBe("DELETE");
   });
 });

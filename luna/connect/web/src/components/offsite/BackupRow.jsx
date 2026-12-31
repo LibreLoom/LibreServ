@@ -1,6 +1,6 @@
 import { Archive } from "lucide-react";
 import { Button } from "../ui/button.jsx";
-import { formatWhen } from "../../lib/cloudTree.js";
+import { formatWhen } from "../../lib/offsiteTree.js";
 import { Chip, RowIcon } from "./Chip.jsx";
 
 /**

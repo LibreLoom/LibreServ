@@ -171,11 +171,10 @@ func authBlocked(db *database.DB, ip, email string, max int, windowSec int64) bo
 	return count >= int64(max)
 }
 
-// signInAccountAttemptMax caps failed sign-ins per account (the normalized
-// email), regardless of client address. It is deliberately high: its job is to
-// slow password guessing that rotates addresses, not to become a way to lock
-// a real owner out. A correct password is still accepted while the bucket is
-// full, and that clears it (see Login).
+// signInAccountAttemptMax caps failed staff sign-ins per account (the
+// normalized email), regardless of client address. It is deliberately high so
+// it slows guessing that rotates addresses without locking a real owner out.
+// A correct password clears it (see admin Login).
 const signInAccountAttemptMax = 30
 
 // signInAccountAttemptWindow is the bucket window: 15 minutes.
@@ -187,7 +186,7 @@ func signInAccountKey(scope, email string) string {
 	return "signin-account:" + scope + ":" + strings.ToLower(strings.TrimSpace(email))
 }
 
-// clearSignInAccountAttempts starts the count over after a correct password.
+// clearSignInAccountAttempts starts the count over after a correct admin password.
 func clearSignInAccountAttempts(db *database.DB, key string) {
 	if db == nil || key == "" {
 		return

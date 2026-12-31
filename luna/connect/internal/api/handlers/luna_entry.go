@@ -10,7 +10,7 @@ import (
 )
 
 // A Luna entry (table lunas) is the account-owned record for one Luna. The
-// device token row identifies the hardware token, luna_ids rows are its cloud
+// device token row identifies the hardware token, luna_ids rows are its offsite
 // identities over time, and the entry groups them: it keeps the account link,
 // the display name and address mirror, and the setup progress for that Luna.
 // Billing fields live on the entry: each Luna has its own Stripe customer,
@@ -22,7 +22,7 @@ import (
 // account's entry: when the device currently points at a foreign entry it
 // returns "" and callers treat the device as entry-less. Resolution order:
 //   - the entry currently pointing at the device, when it is this account's;
-//   - the entry an existing cloud identity of this device on this account
+//   - the entry an existing offsite identity of this device on this account
 //     already belongs to (an unlinked Luna being paired again);
 //   - a fresh entry copying the device's current name and address.
 func ensureLunaEntryTx(exec storageQueryExec, accountID, deviceID string, now int64) (string, error) {
@@ -275,7 +275,7 @@ func entryForDeviceOnAccount(exec storageQueryExec, accountID, deviceID string) 
 	return loadEntryBilling(exec, entryID)
 }
 
-// entryIDForLunaIdentity resolves the entry a cloud identity belongs to,
+// entryIDForLunaIdentity resolves the entry an offsite identity belongs to,
 // read-only: its stored entry_id, falling back (for identities written before
 // entry ids existed) to the entry this account currently points at the
 // identity's bound device. It never creates or detaches an entry: this runs
@@ -326,7 +326,7 @@ VALUES (?, ?, NULL, '', ?, ?)`, entryID, accountID, now, now); err != nil {
 	return entryID, nil
 }
 
-// entryIdentityIDsSQL matches an entry's cloud identities: those stamped
+// entryIdentityIDsSQL matches an entry's offsite identities: those stamped
 // with its id, plus legacy rows with no entry id whose bound device is the
 // entry's current device.
 const entryIdentityIDsSQL = `(SELECT luna_id FROM luna_ids li WHERE li.account_id = ?

@@ -1,19 +1,19 @@
-import { derive, phraseToEntropy } from "@libreloom/ui/lib/cloud/backupCrypto.js";
-import { findMyKeys, NO_BACKUPS } from "@libreloom/ui/lib/cloud/cloudKeys.js";
-import { decryptMeta, readTree, readTreeWith, verifySnapshot } from "@libreloom/ui/lib/cloud/cloudFormat.js";
-import { openPrivateTreeBytes, PSCOPES_KIND, privateNamespace, privateUnwrap } from "@libreloom/ui/lib/cloud/cloudPrivate.js";
+import { derive, phraseToEntropy } from "@libreloom/ui/lib/offsite/backupCrypto.js";
+import { findMyKeys, NO_BACKUPS } from "@libreloom/ui/lib/offsite/offsiteKeys.js";
+import { decryptMeta, readTree, readTreeWith, verifySnapshot } from "@libreloom/ui/lib/offsite/offsiteFormat.js";
+import { openPrivateTreeBytes, PSCOPES_KIND, privateNamespace, privateUnwrap } from "@libreloom/ui/lib/offsite/offsitePrivate.js";
 import { unlockPrivate } from "./privateUnlock.js";
 
 /** @typedef {import("./privateUnlock.js").PrivateKeys} PrivateKeys */
-/** @typedef {{ snapshotId: string, createdAt: number, keyVersion: number, treePackId: string, treeHash: Uint8Array, meta: Uint8Array }} CloudVersion */
-/** @typedef {{ protectionId: string, name: string, sourcePath: string, startedBy: string, startedByName: string, versions: CloudVersion[], keys: Record<number, { key: Uint8Array, dedupKey: Uint8Array }>, private?: PrivateKeys }} CloudBackup */
+/** @typedef {{ snapshotId: string, createdAt: number, keyVersion: number, treePackId: string, treeHash: Uint8Array, meta: Uint8Array }} OffsiteVersion */
+/** @typedef {{ protectionId: string, name: string, sourcePath: string, startedBy: string, startedByName: string, versions: OffsiteVersion[], keys: Record<number, { key: Uint8Array, dedupKey: Uint8Array }>, private?: PrivateKeys }} OffsiteBackup */
 
 /**
  * Open everything the phrase can open on this source: shared backups, then private backups.
- * @param {import("./cloudSource.js").CloudSource} source
+ * @param {import("./offsiteSource.js").OffsiteSource} source
  * @param {string} words  24 words as typed
  * @param {{ requireLatest?: boolean }} [opts] requireLatest (share links): keep a shared backup only if the phrase opens its newest key version
- * @returns {Promise<{ userIds: string[], backups: CloudBackup[] }>} private backups are every one this phrase opens, together
+ * @returns {Promise<{ userIds: string[], backups: OffsiteBackup[] }>} private backups are every one this phrase opens, together
  */
 export async function unlockBackups(source, words, opts = {}) {
   const entropy = phraseToEntropy(words);
@@ -35,7 +35,7 @@ export async function unlockBackups(source, words, opts = {}) {
     const keyFor = new Map();
     for (const k of mine.keys) keyFor.set(`${k.protectionId}:${k.version}`, k);
 
-    /** @type {Map<string, { versions: CloudVersion[], metas: Map<string, { name: string, sourcePath: string, startedBy: string, startedByName: string }> }>} */
+    /** @type {Map<string, { versions: OffsiteVersion[], metas: Map<string, { name: string, sourcePath: string, startedBy: string, startedByName: string }> }>} */
     const byProtection = new Map();
     for (const rec of snapshots) {
       const view = verifySnapshot(rec.data, mine.signingPublics, source.lunaId);
@@ -64,7 +64,7 @@ export async function unlockBackups(source, words, opts = {}) {
       group.metas.set(view.snapshotId, meta);
     }
 
-    /** @type {CloudBackup[]} */
+    /** @type {OffsiteBackup[]} */
     let shared = [];
     for (const [protectionId, group] of byProtection) {
       group.versions.sort((a, b) => b.createdAt - a.createdAt);
@@ -107,10 +107,10 @@ export async function unlockBackups(source, words, opts = {}) {
 /**
  * Group the shared backups by who started them: [{ startedBy, name, backups }], name = startedByName of the newest backup, or "Someone no longer on this Luna" when empty. Sorted by name.
  * Private backups are left out: they are shown together in one Private backups area, never per person.
- * @param {CloudBackup[]} backups
+ * @param {OffsiteBackup[]} backups
  */
 export function groupByStarter(backups) {
-  /** @type {Map<string, CloudBackup[]>} */
+  /** @type {Map<string, OffsiteBackup[]>} */
   const byStarter = new Map();
   for (const backup of backups) {
     if (backup.private) continue;
@@ -131,9 +131,9 @@ export function groupByStarter(backups) {
 
 /**
  * File list of one version: fetch its tree pack and read it. Private backups read through their own token source and private keys.
- * @param {import("./cloudSource.js").CloudSource} source
- * @param {CloudBackup} backup
- * @param {CloudVersion} version
+ * @param {import("./offsiteSource.js").OffsiteSource} source
+ * @param {OffsiteBackup} backup
+ * @param {OffsiteVersion} version
  */
 export async function loadTree(source, backup, version) {
   if (backup.private) {

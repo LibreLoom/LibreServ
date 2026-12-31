@@ -3,17 +3,17 @@ import { ArrowLeft, ChevronRight, Download, File as FileIcon, Folder } from "luc
 import { Button } from "../ui/button.jsx";
 import { ProgressBar } from "../ui/progress.jsx";
 import { Select } from "../ui/select.jsx";
-import { groupByStarter, loadTree } from "../../lib/cloudUnlock.js";
-import { downloadFile, downloadFolder } from "../../lib/cloudDownload.js";
+import { groupByStarter, loadTree } from "../../lib/offsiteUnlock.js";
+import { downloadFile, downloadFolder } from "../../lib/offsiteDownload.js";
 import { subscribeDownloadProgress } from "../../lib/downloadProgress.js";
-import { baseName, filesUnder, formatSize, formatWhen, listFolder, versionLabel } from "../../lib/cloudTree.js";
+import { baseName, filesUnder, formatSize, formatWhen, listFolder, versionLabel } from "../../lib/offsiteTree.js";
 import { Chip, ROW_CLASS, RowIcon } from "./Chip.jsx";
 import { BackupRow } from "./BackupRow.jsx";
 import { PrivateItemsRow } from "./PrivateItemsRow.jsx";
 import { InlineError } from "../ui/inline-error.jsx";
 
 /**
- * @param {import("../../lib/cloudDownload.js").DownloadProgress | null} progress
+ * @param {import("../../lib/offsiteDownload.js").DownloadProgress | null} progress
  * @returns {number | null}
  */
 function progressPercent(progress) {
@@ -26,13 +26,13 @@ function progressPercent(progress) {
 
 /**
  * Backups grouped by who started them, with a version picker and downloads.
- * @param {{ source: import("../../lib/cloudSource.js").CloudSource,
- *   backups: import("../../lib/cloudUnlock.js").CloudBackup[],
+ * @param {{ source: import("../../lib/offsiteSource.js").OffsiteSource,
+ *   backups: import("../../lib/offsiteUnlock.js").OffsiteBackup[],
  *   showPrivateArea?: boolean,
- *   groupActions?: (group: { startedBy: string, name: string, backups: import("../../lib/cloudUnlock.js").CloudBackup[] }) => import("react").ReactNode,
- *   backupActions?: (backup: import("../../lib/cloudUnlock.js").CloudBackup) => import("react").ReactNode }} props
+ *   groupActions?: (group: { startedBy: string, name: string, backups: import("../../lib/offsiteUnlock.js").OffsiteBackup[] }) => import("react").ReactNode,
+ *   backupActions?: (backup: import("../../lib/offsiteUnlock.js").OffsiteBackup) => import("react").ReactNode }} props
  */
-export function CloudBrowser({ source, backups, showPrivateArea = false, groupActions, backupActions }) {
+export function OffsiteBrowser({ source, backups, showPrivateArea = false, groupActions, backupActions }) {
   const versionId = useId();
   const [selectedId, setSelectedId] = useState(/** @type {string | null} */ (null));
   const [versionIdx, setVersionIdx] = useState(0);
@@ -40,7 +40,7 @@ export function CloudBrowser({ source, backups, showPrivateArea = false, groupAc
   const [tree, setTree] = useState({ key: "", entries: /** @type {any[] | null} */ (null), error: "" });
   const [downloading, setDownloading] = useState(false);
   const [downloadJob, setDownloadJob] = useState(
-    /** @type {{ label: string, progress: import("../../lib/cloudDownload.js").DownloadProgress | null } | null} */ (null),
+    /** @type {{ label: string, progress: import("../../lib/offsiteDownload.js").DownloadProgress | null } | null} */ (null),
   );
   const [downloadError, setDownloadError] = useState("");
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { accountSource, deleteLunaBackups, getShareInfo, listLunas, shareSource } from "./cloudSource.js";
+import { accountSource, deleteLunaBackups, getShareInfo, listLunas, shareSource } from "./offsiteSource.js";
 
-const RECORDS_FAILED = "Could not load your cloud backups. Try again in a few minutes.";
+const RECORDS_FAILED = "Could not load your offsite backups. Try again in a few minutes.";
 const PACK_FAILED = "Could not download part of this backup. Try again in a few minutes.";
 
 /** A JSON reply shaped like the fetch Response the code reads. */
@@ -34,34 +34,34 @@ afterEach(() => {
 });
 
 describe("listLunas", () => {
-  it("returns the lunas array from GET /api/v1/cloud/lunas", async () => {
+  it("returns the lunas array from GET /api/v1/offsite/lunas", async () => {
     globalThis.fetch.mockResolvedValue(jsonReply({ lunas: [{ luna_id: "L1", name: "Home", linked: true }] }));
     const lunas = await listLunas();
     expect(lunas).toEqual([{ luna_id: "L1", name: "Home", linked: true }]);
     expect(globalThis.fetch).toHaveBeenCalledWith(
-      "/api/v1/cloud/lunas",
+      "/api/v1/offsite/lunas",
       expect.objectContaining({ credentials: "include" }),
     );
   });
 });
 
 describe("deleteLunaBackups", () => {
-  it("posts the account password to the Luna's delete route", async () => {
+  it("posts to the Luna's delete route without a password", async () => {
     globalThis.fetch.mockResolvedValue(jsonReply({ deleted: true }));
-    expect(await deleteLunaBackups("L1", "hunter2")).toEqual({ deleted: true });
+    expect(await deleteLunaBackups("L1")).toEqual({ deleted: true });
 
     const [url, opts] = globalThis.fetch.mock.calls[0];
-    expect(url).toBe("/api/v1/cloud/lunas/L1/delete");
+    expect(url).toBe("/api/v1/offsite/lunas/L1/delete");
     expect(opts.method).toBe("POST");
     expect(opts.cache).toBe("no-store");
     expect(opts.credentials).toBe("include");
-    expect(JSON.parse(opts.body)).toEqual({ password: "hunter2" });
+    expect(JSON.parse(opts.body)).toEqual({});
   });
 
-  it("keeps the server's sentence and status when the password is refused", async () => {
-    globalThis.fetch.mockResolvedValue(jsonReply({ error: "That password is wrong." }, 403));
-    const err = await deleteLunaBackups("L1", "nope").catch((e) => e);
-    expect(err.message).toBe("That password is wrong.");
+  it("keeps the server's sentence and status when step-up is refused", async () => {
+    globalThis.fetch.mockResolvedValue(jsonReply({ error: "Confirm it's you by email to continue." }, 403));
+    const err = await deleteLunaBackups("L1").catch((e) => e);
+    expect(err.message).toBe("Confirm it's you by email to continue.");
     expect(err.status).toBe(403);
   });
 });
@@ -73,7 +73,7 @@ describe("accountSource", () => {
     expect(source.lunaId).toBe("L1");
     const records = await source.listRecords("self");
     expect(globalThis.fetch).toHaveBeenCalledWith(
-      "/api/v1/cloud/lunas/L1/records/self?limit=100&offset=0",
+      "/api/v1/offsite/lunas/L1/records/self?limit=100&offset=0",
       expect.objectContaining({ credentials: "include" }),
     );
     expect(records).toEqual([{ name: "a", data: new Uint8Array([1, 2, 255]) }]);
@@ -83,7 +83,7 @@ describe("accountSource", () => {
     globalThis.fetch.mockResolvedValue(packReply(new Uint8Array([9, 8, 7])));
     const bytes = await accountSource("L1").getPack("abc");
     expect(globalThis.fetch).toHaveBeenCalledWith(
-      "/api/v1/cloud/lunas/L1/packs/abc",
+      "/api/v1/offsite/lunas/L1/packs/abc",
       expect.objectContaining({ credentials: "include" }),
     );
     expect(bytes).toEqual(new Uint8Array([9, 8, 7]));
@@ -105,7 +105,7 @@ describe("accountSource", () => {
   it("asks to check the internet connection only when the request gets no answer", async () => {
     globalThis.fetch.mockRejectedValue(new TypeError("Failed to fetch"));
     await expect(accountSource("L1").listRecords("self")).rejects.toThrow(
-      "Could not load your cloud backups. Check your internet connection, then try again.",
+      "Could not load your offsite backups. Check your internet connection, then try again.",
     );
   });
 
@@ -165,7 +165,7 @@ describe("private session routes", () => {
 
     expect(await source.privateChallenge()).toBe("ab12");
     const [challengeUrl, challengeOpts] = globalThis.fetch.mock.calls[0];
-    expect(challengeUrl).toBe("/api/v1/cloud/lunas/L1/private/challenge");
+    expect(challengeUrl).toBe("/api/v1/offsite/lunas/L1/private/challenge");
     expect(challengeOpts.method).toBe("POST");
     expect(challengeOpts.credentials).toBe("include");
     expect(challengeOpts.headers["X-CSRF-Token"]).toBe("csrf123");
@@ -173,7 +173,7 @@ describe("private session routes", () => {
     const opened = await source.privateOpen({ scope: "s1", challenge: "ab12", signature: "cd34" });
     expect(opened).toEqual({ token: "tok2", expiresAt: 1700001800 });
     const [openUrl, openOpts] = globalThis.fetch.mock.calls[1];
-    expect(openUrl).toBe("/api/v1/cloud/lunas/L1/private/open");
+    expect(openUrl).toBe("/api/v1/offsite/lunas/L1/private/open");
     expect(openOpts.method).toBe("POST");
     expect(JSON.parse(openOpts.body)).toEqual({ scope: "s1", challenge: "ab12", signature: "cd34" });
   });
@@ -215,7 +215,7 @@ describe("withPrivateToken", () => {
 
     await scoped.listRecords("psnapshots");
     const [url, opts] = globalThis.fetch.mock.calls[0];
-    expect(url).toBe("/api/v1/cloud/lunas/L1/records/psnapshots?limit=100&offset=0");
+    expect(url).toBe("/api/v1/offsite/lunas/L1/records/psnapshots?limit=100&offset=0");
     expect(opts.headers).toEqual({ "X-Private-Token": "ptok" });
   });
 

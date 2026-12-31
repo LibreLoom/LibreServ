@@ -283,12 +283,12 @@ FROM accounts WHERE id = ?`, accountID).
 	})
 }
 
-// AddAccountCredit gives a customer cloud backup credit — the remedy when we
+// AddAccountCredit gives a customer offsite backup credit — the remedy when we
 // get a bill wrong. It becomes a promotional credit grant in Stripe, which
-// comes off their next cloud backup bills before tax. The reason and the staff
+// comes off their next offsite backup bills before tax. The reason and the staff
 // member who gave it are stored on the grant, so a balance can always be
 // explained. An account without a Stripe customer gets one, so the credit is
-// waiting when cloud backup starts.
+// waiting when offsite backup starts.
 func (h AdminConsoleHandler) AddAccountCredit(w http.ResponseWriter, r *http.Request) {
 	accountID := strings.TrimSpace(chi.URLParam(r, "accountID"))
 	if accountID == "" {

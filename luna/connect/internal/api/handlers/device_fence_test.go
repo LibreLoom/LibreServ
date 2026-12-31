@@ -204,8 +204,8 @@ func TestDomainProvisioningIsFencedAcrossUnbindRevokeAndRepair(t *testing.T) {
 			}
 
 			if actionName == "revoke" {
-				req := httptest.NewRequest(http.MethodDelete, "/devices/"+devID,
-					bytes.NewBufferString(`{"password":"hunter22hunter1"}`))
+				markSteppedUp(t, acctH, cookieA)
+				req := httptest.NewRequest(http.MethodDelete, "/devices/"+devID, nil)
 				req.AddCookie(cookieA)
 				req = withChiParam(req, "deviceID", devID)
 				if rec := withVerifiedAccount(acctH, devH.Unbind, req); rec.Code != http.StatusOK {

@@ -13,16 +13,17 @@ import { formatDeviceToken } from "../lib/devicePairing.js";
 import { Button } from "./ui/button.jsx";
 import { Input } from "./ui/input.jsx";
 import { InlineError } from "./ui/inline-error.jsx";
+import EmailConfirmAction from "./EmailConfirmAction.jsx";
 
 /**
  * One saved device token. The list only carries a hint; the full token is
- * fetched for this row after a password step-up.
+ * fetched for this row after a step-up.
  *
- * audience="staff" is the admin console: adminApi, the staff password, and no
- * customer recovery path. audience="account" is this account's own token on
- * the Lunas page. compact puts the label, value, and actions on one row.
- * dialog opens the password step-up and the revealed token in a modal instead
- * of expanding the surrounding row or section.
+ * audience="staff" is the admin console: adminApi and the staff password.
+ * audience="account" is this account's own token on the Lunas page: email
+ * confirmation (the shared stepUp hook) replaces the password. compact puts
+ * the label, value, and actions on one row. dialog opens the step-up and the
+ * revealed token in a modal instead of expanding the surrounding row or section.
  */
 export default function DeviceTokenReveal({
   deviceId,
@@ -33,6 +34,7 @@ export default function DeviceTokenReveal({
   dialog = false,
   showLabel = true,
   context = "",
+  stepUp = null,
 }) {
   const [open, setOpen] = useState(false);
   const [prompting, setPrompting] = useState(false);
@@ -84,16 +86,30 @@ export default function DeviceTokenReveal({
     };
   }, [dialog, open, dialogPresence.present]);
 
-  async function reveal(event) {
+  async function revealAccount() {
+    setError("");
+    try {
+      const data = await api(`/api/v1/devices/${encodeURIComponent(deviceId)}/reveal-device-token`, {
+        method: "POST",
+        body: "{}",
+        cache: "no-store",
+      });
+      if (!data.device_token) throw new Error("Luna Connect did not return the device token. Try again.");
+      setToken(formatDeviceToken(data.device_token));
+      setPrompting(false);
+    } catch (err) {
+      setError(err.message || "Could not show the device token. Try again.");
+      throw err;
+    }
+  }
+
+  async function revealStaff(event) {
     event.preventDefault();
     if (busy || !password) return;
     setBusy(true);
     setError("");
     try {
-      const path = isAccount
-        ? `/api/v1/devices/${encodeURIComponent(deviceId)}/reveal-device-token`
-        : `/admin/device-tokens/${encodeURIComponent(deviceId)}/reveal`;
-      const data = await (isAccount ? api : adminApi)(path, {
+      const data = await adminApi(`/admin/device-tokens/${encodeURIComponent(deviceId)}/reveal`, {
         method: "POST",
         body: JSON.stringify({ password }),
         cache: "no-store",
@@ -260,11 +276,20 @@ export default function DeviceTokenReveal({
                         </Button>
                       </div>
                     </div>
+                  ) : isAccount ? (
+                    <EmailConfirmAction
+                      stepUp={stepUp}
+                      prompt="We'll email a link to confirm this browser before showing the token."
+                      actionLabel="Show token"
+                      onAction={revealAccount}
+                      onCancel={closeDialog}
+                      cancelLabel="Cancel"
+                    />
                   ) : (
-                    <form className="space-y-4" onSubmit={reveal} aria-busy={busy}>
+                    <form className="space-y-4" onSubmit={revealStaff} aria-busy={busy}>
                       <div className="space-y-1.5">
                         <label className="block text-sm" htmlFor={passwordId}>
-                          {isAccount ? "Luna Connect password" : "Staff password"}
+                          Staff password
                         </label>
                         <Input
                           id={passwordId}
@@ -351,44 +376,57 @@ export default function DeviceTokenReveal({
         </p>
       ) : null}
       {prompting ? (
-        <form className="space-y-2" onSubmit={reveal} aria-busy={busy}>
-          <div className="space-y-1.5">
-            <label className="block text-sm" htmlFor={passwordId}>
-              {isAccount ? "Luna Connect password" : "Staff password"}
-            </label>
-            <Input
-              id={passwordId}
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(event) => {
-                setPassword(event.target.value);
-                setError("");
-              }}
-              required
-              disabled={busy}
-              autoFocus
-            />
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button type="submit" size="sm" loading={busy} disabled={!password}>
-              Show token
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => {
-                setPassword("");
-                setError("");
-                setPrompting(false);
-              }}
-            >
-              Cancel
-            </Button>
-          </div>
-        </form>
+        isAccount ? (
+          <EmailConfirmAction
+            stepUp={stepUp}
+            prompt="We'll email a link to confirm this browser before showing the token."
+            actionLabel="Show token"
+            onAction={revealAccount}
+            onCancel={() => {
+              setError("");
+              setPrompting(false);
+            }}
+          />
+        ) : (
+          <form className="space-y-2" onSubmit={revealStaff} aria-busy={busy}>
+            <div className="space-y-1.5">
+              <label className="block text-sm" htmlFor={passwordId}>
+                Staff password
+              </label>
+              <Input
+                id={passwordId}
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => {
+                  setPassword(event.target.value);
+                  setError("");
+                }}
+                required
+                disabled={busy}
+                autoFocus
+              />
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button type="submit" size="sm" loading={busy} disabled={!password}>
+                Show token
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => {
+                  setPassword("");
+                  setError("");
+                  setPrompting(false);
+                }}
+              >
+                Cancel
+              </Button>
+            </div>
+          </form>
+        )
       ) : null}
       {error ? (
         <InlineError className={compact ? "" : "text-xs"}>{error}</InlineError>

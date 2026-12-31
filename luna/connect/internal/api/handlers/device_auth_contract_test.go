@@ -102,7 +102,7 @@ func TestRollingTokenRotationAndLostResponseOverlap(t *testing.T) {
 	}
 }
 
-func TestUnbindAndRevokeInvalidateImmediatelyAndRecoveryRequiresPassword(t *testing.T) {
+func TestUnbindAndRevokeInvalidateImmediatelyAndRecoveryRequiresStepUp(t *testing.T) {
 	d := testDeps(t)
 	acctH := AccountHandler{Deps: d}
 	devH := DeviceHandler{Deps: d}
@@ -143,22 +143,23 @@ func TestUnbindAndRevokeInvalidateImmediatelyAndRecoveryRequiresPassword(t *test
 		t.Fatalf("revoked token refresh error=%v", err)
 	}
 
-	recover := func(password string) *httptest.ResponseRecorder {
-		body, _ := json.Marshal(map[string]string{"password": password})
-		req := httptest.NewRequest(http.MethodPost, "/devices/"+devID+"/recover", bytes.NewReader(body))
-		req.AddCookie(cookie)
-		req = withChiParam(req, "deviceID", devID)
-		return withVerifiedAccount(acctH, devH.Recover, req)
-	}
-	if rec := recover("wrong-password-1"); rec.Code != http.StatusForbidden {
-		t.Fatalf("wrong recovery password %d %s", rec.Code, rec.Body.String())
+	recoverReq := httptest.NewRequest(http.MethodPost, "/devices/"+devID+"/recover", bytes.NewReader([]byte(`{}`)))
+	recoverReq.AddCookie(cookie)
+	recoverReq = withChiParam(recoverReq, "deviceID", devID)
+	rec := withVerifiedAccount(acctH, devH.Recover, recoverReq)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), stepUpRequiredMessage) {
+		t.Fatalf("recover without step-up %d %s", rec.Code, rec.Body.String())
 	}
 	var state string
 	_ = d.DB.QueryRow(`SELECT state FROM devices WHERE id = ?`, devID).Scan(&state)
 	if state != "revoked" {
-		t.Fatalf("wrong password changed state to %s", state)
+		t.Fatalf("missing step-up changed state to %s", state)
 	}
-	recovered := recover("hunter22hunter1")
+	markSteppedUp(t, acctH, cookie)
+	recoverReq = httptest.NewRequest(http.MethodPost, "/devices/"+devID+"/recover", bytes.NewReader([]byte(`{}`)))
+	recoverReq.AddCookie(cookie)
+	recoverReq = withChiParam(recoverReq, "deviceID", devID)
+	recovered := withVerifiedAccount(acctH, devH.Recover, recoverReq)
 	if recovered.Code != http.StatusOK {
 		t.Fatalf("recover %d %s", recovered.Code, recovered.Body.String())
 	}

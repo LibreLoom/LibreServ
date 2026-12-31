@@ -1,6 +1,6 @@
 // Worker entry: read one pack per message and post its chunks back. See packTask.js for the work and
 // packPool.js for the main thread that drives it.
-import { MissingKeyError } from "@libreloom/ui/lib/cloud/cloudFormat.js";
+import { MissingKeyError } from "@libreloom/ui/lib/offsite/offsiteFormat.js";
 import { readPackChunks } from "./packTask.js";
 
 /** The worker's own scope. DOM types do not describe it, and a worker is not a window. */

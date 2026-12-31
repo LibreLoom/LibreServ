@@ -69,22 +69,39 @@ describe("VerifyEmail", () => {
     expect(markEmailVerified).toHaveBeenCalled();
   });
 
-  it("states the email is confirmed once and sends the visitor to sign in", async () => {
+  it("continues to Luna Connect after an email verification link signs in", async () => {
     api.mockResolvedValue({ purpose: "verify_email" });
     render(
       <MemoryRouter initialEntries={["/verify-email?token=abc"]}>
         <Routes>
           <Route path="/verify-email" element={<VerifyEmail />} />
-          <Route path="/login" element={<div>Sign-in page</div>} />
+          <Route path="/" element={<div>Luna Connect home</div>} />
         </Routes>
       </MemoryRouter>,
     );
 
     expect(await screen.findByText("Email verified!")).toBeTruthy();
-    expect(screen.queryByText(/email address is confirmed/i)).toBeNull();
+    expect(screen.getByText("You're signed in to Luna Connect.")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Sign in to continue" }));
-    expect(await screen.findByText("Sign-in page")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Continue to Luna Connect" }));
+    expect(await screen.findByText("Luna Connect home")).toBeTruthy();
+  });
+
+  it("signs in from a sign-in link and continues to setup when it came from onboarding", async () => {
+    window.history.replaceState(null, "", "/verify-email?from=onboarding#token=abc");
+    api.mockResolvedValue({ purpose: "sign_in", email_verified: true });
+    render(
+      <MemoryRouter initialEntries={["/verify-email?from=onboarding#token=abc"]}>
+        <Routes>
+          <Route path="/verify-email" element={<VerifyEmail />} />
+          <Route path="/onboarding" element={<div>Setup page</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("You're signed in!")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back to setup" }));
+    expect(await screen.findByText("Setup page")).toBeTruthy();
   });
 
   it("shows the server sentence when the link is dead", async () => {

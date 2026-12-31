@@ -14,30 +14,29 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
-	"gt.plainskill.net/LibreLoom/LunaConnect/internal/auth"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/config"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/database"
 	lunamail "gt.plainskill.net/LibreLoom/LunaConnect/internal/mail"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/security"
 )
 
-// Email tokens have one purpose each. A verification token confirms the address;
-// a step-up token confirms the signed-in browser for sensitive backup actions.
+// Email tokens have one purpose each. A sign-in token signs an account in from
+// an emailed link; a verification token confirms a new account's address; a
+// step-up token confirms the signed-in browser for sensitive actions.
 const (
-	emailPurposeVerify        = "verify_email"
-	emailPurposeStepUp        = "step_up"
-	emailPurposePasswordReset = "password_reset"
+	emailPurposeSignIn = "sign_in"
+	emailPurposeVerify = "verify_email"
+	emailPurposeStepUp = "step_up"
 
-	verifyEmailTTL        = 24 * time.Hour
-	stepUpTokenTTL        = 10 * time.Minute
-	passwordResetTokenTTL = time.Hour
+	signInTokenTTL = 15 * time.Minute
+	verifyEmailTTL = 24 * time.Hour
+	stepUpTokenTTL = 10 * time.Minute
 
-	// StepUpTTL is how long one password plus email confirmation opens backup
-	// records and share-link controls in this browser session.
+	// StepUpTTL is how long one emailed confirmation opens sensitive actions
+	// (backup records, share links, device actions) in this browser session.
 	StepUpTTL = 30 * time.Minute
 
-	stepUpRequiredMessage = "Confirm it's you to see or share your backups."
+	stepUpRequiredMessage = "Confirm it's you by email to continue."
 	stepUpWrongBrowser    = "Open this link in the browser where you asked to confirm it. Request a new link from that page."
 	stepUpSessionEnded    = "Your sign-in ended. Sign in again, then request a new confirmation link."
 )
@@ -83,22 +82,33 @@ func (h AccountHandler) RequireVerifiedEmail(next http.Handler) http.Handler {
 }
 
 // RequireStepUp blocks backup records and share-link controls until this browser
-// session passed the password plus emailed-link check recently. Pack downloads
-// stay open so a restore already under way is not cut off; pack ids only come
-// from records this gate protects, and packs are encrypted.
+// session passed the emailed-link confirmation recently. Pack downloads stay
+// open so a restore already under way is not cut off; pack ids only come from
+// records this gate protects, and packs are encrypted.
 func (h AccountHandler) RequireStepUp(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		acct, ok := AccountFrom(r.Context())
-		if !ok {
-			JSONError(w, http.StatusUnauthorized, "Sign in to continue.")
-			return
-		}
-		if stepUpExpiresAt(acct, time.Now()) == 0 {
-			JSONError(w, http.StatusForbidden, stepUpRequiredMessage)
+		if !requireStepUp(w, r) {
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// requireStepUp writes the step-up refusal and returns false when this browser
+// session has not confirmed it's the account owner by email recently. It is
+// shared by the middleware and by sensitive device/backup actions that use the
+// same confirmation window.
+func requireStepUp(w http.ResponseWriter, r *http.Request) bool {
+	acct, ok := AccountFrom(r.Context())
+	if !ok {
+		JSONError(w, http.StatusUnauthorized, "Sign in to continue.")
+		return false
+	}
+	if stepUpExpiresAt(acct, time.Now()) == 0 {
+		JSONError(w, http.StatusForbidden, stepUpRequiredMessage)
+		return false
+	}
+	return true
 }
 
 // stepUpExpiresAt returns when the session's step-up ends, or 0 when it has not
@@ -129,9 +139,9 @@ func (h AccountHandler) StepUpStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// StepUpStart re-checks the account password, then emails a short-lived link
-// that confirms this browser session. The token is bound to the session cookie
-// and lives in the URL fragment, so it never reaches server logs.
+// StepUpStart emails a short-lived link that confirms this browser session.
+// The token is bound to the session cookie and lives in the URL fragment, so it
+// never reaches server logs. There is no password: the mailbox is the factor.
 func (h AccountHandler) StepUpStart(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	acct, ok := AccountFrom(r.Context())
@@ -141,18 +151,6 @@ func (h AccountHandler) StepUpStart(w http.ResponseWriter, r *http.Request) {
 	}
 	if !acct.EmailVerified {
 		JSONError(w, http.StatusForbidden, "Verify your email address first. Open the link in the verification email, or send a new one.")
-		return
-	}
-	var req struct {
-		Password string `json:"password"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Password == "" {
-		JSONError(w, http.StatusBadRequest, "Enter your Luna Connect password to confirm it's you.")
-		return
-	}
-	if status, message := verifyAccountPassword(h.DB, r, acct, req.Password,
-		"That password is wrong. No confirmation email was sent."); status != 0 {
-		JSONError(w, status, message)
 		return
 	}
 	if expiresAt := stepUpExpiresAt(acct, time.Now()); expiresAt > 0 {
@@ -235,6 +233,27 @@ func (h AccountHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch purpose {
+	case emailPurposeSignIn:
+		spent, err := h.deleteEmailToken(r.Context(), token)
+		if err != nil {
+			JSONError(w, http.StatusInternalServerError, "Could not use this link. Request a new one and try again.")
+			return
+		}
+		if !spent {
+			JSONError(w, http.StatusBadRequest, "This link is invalid or has expired. Request a new one.")
+			return
+		}
+		if _, err := h.DB.ExecContext(r.Context(),
+			`UPDATE accounts SET email_verified = 1 WHERE id = ?`, accountID); err != nil {
+			JSONError(w, http.StatusInternalServerError, "Could not sign in. Request a new link and try again.")
+			return
+		}
+		h.setSession(w, accountID)
+		JSON(w, http.StatusOK, map[string]any{
+			"purpose":        emailPurposeSignIn,
+			"email_verified": true,
+			"message":        "You're signed in.",
+		})
 	case emailPurposeVerify:
 		spent, err := h.deleteEmailToken(r.Context(), token)
 		if err != nil {
@@ -250,9 +269,11 @@ func (h AccountHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 			JSONError(w, http.StatusInternalServerError, "Could not verify your email. Request a new link and try again.")
 			return
 		}
+		h.setSession(w, accountID)
 		JSON(w, http.StatusOK, map[string]any{
-			"purpose": emailPurposeVerify,
-			"message": "Your email is verified.",
+			"purpose":        emailPurposeVerify,
+			"email_verified": true,
+			"message":        "Your email is verified.",
 		})
 	case emailPurposeStepUp:
 		cookie, err := r.Cookie(sessionCookieName)
@@ -289,7 +310,7 @@ func (h AccountHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 		}
 		JSON(w, http.StatusOK, map[string]any{
 			"purpose": emailPurposeStepUp,
-			"message": "You're confirmed. Go back to the page where you asked to view or share backups.",
+			"message": "You're confirmed. Go back to the page where you asked to continue.",
 		})
 	default:
 		JSONError(w, http.StatusBadRequest, "This link is not valid any more. Request a new one.")
@@ -472,124 +493,10 @@ func emailTokenTTL(purpose string) time.Duration {
 	switch purpose {
 	case emailPurposeStepUp:
 		return stepUpTokenTTL
-	case emailPurposePasswordReset:
-		return passwordResetTokenTTL
+	case emailPurposeSignIn:
+		return signInTokenTTL
 	}
 	return verifyEmailTTL
-}
-
-// PasswordResetRequest emails a password-reset link when the address has an
-// account, and answers the same {ok: true} either way, so the response never
-// says whether an account exists. Requests are limited like registration
-// attempts, and each account gets at most one reset email a minute.
-func (h AccountHandler) PasswordResetRequest(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	var req struct {
-		Email string `json:"email"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-	email := strings.ToLower(strings.TrimSpace(req.Email))
-	ip := ClientIP(r)
-	if authBlocked(h.DB, ip, email, authAttemptMax, authAttemptWindow) || !allowAuthAttempt(h.DB, ip, email, authAttemptMax, authAttemptWindow) {
-		JSONError(w, http.StatusTooManyRequests, "Too many tries from this network. Wait a few minutes, then try again.")
-		return
-	}
-	if auth.ValidEmail(email) {
-		var accountID string
-		err := h.DB.QueryRowContext(r.Context(), `SELECT id FROM accounts WHERE email = ?`, email).Scan(&accountID)
-		if err == nil && accountID != "" && emailRateLimitOK(h.DB, accountID) {
-			token, err := h.createEmailToken(r.Context(), accountID, emailPurposePasswordReset, "")
-			if err != nil {
-				slog.Error("password reset: could not create token", "error", err)
-			} else if err := h.sendEmailTokenSync(email, token, emailPurposePasswordReset, ""); err != nil {
-				slog.Error("password reset: could not send email", "error", err)
-			}
-		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			slog.Error("password reset: could not look up account", "error", err)
-		}
-	}
-	JSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-// PasswordResetConfirm spends a reset token, sets the new password, and
-// signs the account out everywhere: every session is deleted, step-up state
-// goes with them, and the sign-in attempt buckets are cleared.
-func (h AccountHandler) PasswordResetConfirm(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	var req struct {
-		Token    string `json:"token"`
-		Password string `json:"password"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Token) == "" {
-		JSONError(w, http.StatusBadRequest, "Open the link from your email again, or request a new one.")
-		return
-	}
-	if err := auth.ValidatePassword(req.Password); err != nil {
-		switch {
-		case errors.Is(err, auth.ErrPasswordTooShort):
-			JSONError(w, http.StatusBadRequest, "Passwords need at least 12 characters.")
-		case errors.Is(err, auth.ErrPasswordMissingComplexity):
-			JSONError(w, http.StatusBadRequest, "Passwords need at least one letter and one number.")
-		default:
-			JSONError(w, http.StatusBadRequest, "Choose a stronger password and try again.")
-		}
-		return
-	}
-	if msg := auth.RejectBreachedPassword(req.Password); msg != "" {
-		JSONError(w, http.StatusBadRequest, msg)
-		return
-	}
-	token := strings.TrimSpace(req.Token)
-	accountID, purpose, _, ok, err := h.readEmailToken(r.Context(), token)
-	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Could not use this link. Request a new one and try again.")
-		return
-	}
-	if !ok || purpose != emailPurposePasswordReset {
-		JSONError(w, http.StatusBadRequest, "This link is invalid or has expired. Request a new one.")
-		return
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
-	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Could not reset your password. Try again.")
-		return
-	}
-	spent, err := h.deleteEmailToken(r.Context(), token)
-	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Could not use this link. Request a new one and try again.")
-		return
-	}
-	if !spent {
-		JSONError(w, http.StatusBadRequest, "This link is invalid or has expired. Request a new one.")
-		return
-	}
-	var email string
-	_ = h.DB.QueryRowContext(r.Context(), `SELECT email FROM accounts WHERE id = ?`, accountID).Scan(&email)
-	// Password change and session invalidation commit together: a crash or a
-	// failed delete between them must not leave old sessions (stepped-up
-	// included) valid under the new password while reporting success.
-	tx, err := h.DB.BeginTx(r.Context(), nil)
-	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Could not reset your password. Try again.")
-		return
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(r.Context(), `UPDATE accounts SET password_hash = ? WHERE id = ?`, string(hash), accountID); err != nil {
-		JSONError(w, http.StatusInternalServerError, "Could not reset your password. Try again.")
-		return
-	}
-	if _, err := tx.ExecContext(r.Context(), `DELETE FROM sessions WHERE account_id = ?`, accountID); err != nil {
-		JSONError(w, http.StatusInternalServerError, "Could not reset your password. Try again.")
-		return
-	}
-	if err := tx.Commit(); err != nil {
-		JSONError(w, http.StatusInternalServerError, "Could not reset your password. Try again.")
-		return
-	}
-	if email != "" {
-		clearSignInAccountAttempts(h.DB, signInAccountKey("customer", email))
-	}
-	JSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Your password is reset, and you are signed out everywhere. Sign in with your new password."})
 }
 
 // sendVerificationEmail sends a verification token in the background and logs a
@@ -631,9 +538,19 @@ func (h AccountHandler) deleteEmailToken(ctx context.Context, token string) (boo
 	return n == 1, nil
 }
 
+// onboardingSource keeps only the two setup pages as return hints for email
+// links; anything else is dropped so links cannot become open redirects.
+func onboardingSource(source string) string {
+	switch source {
+	case "onboarding", "diyonboarding":
+		return source
+	}
+	return ""
+}
+
 // sendEmailTokenSync sends one token email and reports a provider failure to
-// the caller. Verification and step-up share the provider lookup, sender and
-// delivery call; only the words and the URL differ.
+// the caller. Sign-in, verification, and step-up share the provider lookup,
+// sender, and delivery call; only the words and the URL differ.
 func (h AccountHandler) sendEmailTokenSync(email, token, purpose, source string) error {
 	baseURL := strings.TrimRight(strings.TrimSpace(config.C.Server.BaseURL), "/")
 	if baseURL == "" {
@@ -649,32 +566,34 @@ func (h AccountHandler) sendEmailTokenSync(email, token, purpose, source string)
 		linkURL string
 	)
 	switch purpose {
-	case emailPurposePasswordReset:
-		subject = "Reset your Luna Connect password"
-		heading = "Reset your password"
-		intro = "Choose a new password for your Luna Connect account. This link signs you out everywhere."
-		button = "Reset my password"
-		footer = "This link expires in 1 hour. If you did not ask to reset your password, ignore this email."
-		linkURL = baseURL + "/reset-password#token=" + url.QueryEscape(token)
+	case emailPurposeSignIn:
+		subject = "Sign in to Luna Connect"
+		heading = "Sign in to Luna Connect"
+		intro = "Open this link to sign in to your Luna Connect account."
+		button = "Sign in"
+		footer = "This link expires in 15 minutes. If you did not ask to sign in, ignore this email."
+		linkURL = baseURL + "/verify-email#token=" + url.QueryEscape(token)
+		if source = onboardingSource(source); source != "" {
+			linkURL = baseURL + "/verify-email?from=" + source + "#token=" + url.QueryEscape(token)
+		}
 	case emailPurposeStepUp:
 		subject = "Confirm it's you for Luna Connect"
 		heading = "Confirm it's you"
-		intro = "Open this link in the same browser where you asked to view or share backups."
+		intro = "Open this link in the same browser where you asked to confirm it's you."
 		button = "Confirm it's me"
 		footer = "This link expires in 10 minutes. If you did not ask for this, ignore this email."
 		linkURL = baseURL + "/verify-email#token=" + url.QueryEscape(token)
 	default:
 		subject = "Verify your email for Luna Connect"
 		heading = "Verify your email address"
-		intro = "Welcome to Luna Connect. Click the button to verify your email address."
+		intro = "Welcome to Luna Connect. Click the button to verify your email address and sign in."
 		button = "Verify my email"
 		footer = "This link expires in 24 hours. If you did not make a Luna Connect account, ignore this email."
-		linkURL = baseURL + "/verify-email?token=" + url.QueryEscape(token)
-		if source == "onboarding" {
-			linkURL += "&from=onboarding"
+		linkURL = baseURL + "/verify-email#token=" + url.QueryEscape(token)
+		if source = onboardingSource(source); source != "" {
+			linkURL = baseURL + "/verify-email?from=" + source + "#token=" + url.QueryEscape(token)
 		}
 	}
-
 	htmlBody := fmt.Sprintf(`<!DOCTYPE html>
 <html>
 <body style="font-family: sans-serif; max-width: 480px; margin: 0 auto; padding: 20px;">

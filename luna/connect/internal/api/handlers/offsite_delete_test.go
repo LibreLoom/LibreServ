@@ -9,16 +9,24 @@ import (
 	"testing"
 	"time"
 
+	"gt.plainskill.net/LibreLoom/LunaConnect/internal/security"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/store"
 )
 
-// deleteLunaRequest posts a body to the account's delete route with the signed-in
-// session and the Luna id in the route context.
-func deleteLunaRequest(acctH AccountHandler, h CloudReadHandler, cookie *http.Cookie, lunaID, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, "/cloud/lunas/"+lunaID+"/delete", strings.NewReader(body))
+// deleteLunaRequestRaw posts to the account's delete route with the signed-in
+// session and the Luna id in the route context, without marking step-up.
+func deleteLunaRequestRaw(acctH AccountHandler, h OffsiteReadHandler, cookie *http.Cookie, lunaID, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/offsite/lunas/"+lunaID+"/delete", strings.NewReader(body))
 	req.AddCookie(cookie)
 	req = withChiParam(req, "lunaID", lunaID)
 	return withVerifiedAccount(acctH, h.DeleteLuna, req)
+}
+
+// deleteLunaRequest marks the session as stepped up, then posts to the delete route.
+func deleteLunaRequest(t *testing.T, acctH AccountHandler, h OffsiteReadHandler, cookie *http.Cookie, lunaID, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	markSteppedUp(t, acctH, cookie)
+	return deleteLunaRequestRaw(acctH, h, cookie, lunaID, body)
 }
 
 // deleteLunaAccount registers, verifies and returns one account with its session.
@@ -59,28 +67,20 @@ func assertBlobThere(t *testing.T, d Deps, accountID, lunaID, path string) {
 	rc.Close()
 }
 
-func TestDeleteLunaRequiresAccountPassword(t *testing.T) {
+func TestDeleteLunaRequiresStepUp(t *testing.T) {
 	d := testDeps(t)
 	acctH := AccountHandler{Deps: d}
-	h := CloudReadHandler{Deps: d}
-	cookie, owner := deleteLunaAccount(t, d, acctH, "delete-password@b.co")
-	cloudLuna(t, d, owner, "home-luna", "Living room drive")
-	cloudPack(t, d, owner, "home-luna", hexPack('a'), "", []byte("pack bytes"))
+	h := OffsiteReadHandler{Deps: d}
+	cookie, owner := deleteLunaAccount(t, d, acctH, "delete-stepup@b.co")
+	offsiteLuna(t, d, owner, "home-luna", "Living room drive")
+	offsitePack(t, d, owner, "home-luna", hexPack('a'), "", []byte("pack bytes"))
 
-	rec := deleteLunaRequest(acctH, h, cookie, "home-luna", `{}`)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Enter your account password") {
-		t.Fatalf("missing password %d %s", rec.Code, rec.Body.String())
+	rec := deleteLunaRequestRaw(acctH, h, cookie, "home-luna", `{}`)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), stepUpRequiredMessage) {
+		t.Fatalf("missing step-up %d %s", rec.Code, rec.Body.String())
 	}
 	if rec.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("missing password cache-control %q", rec.Header().Get("Cache-Control"))
-	}
-
-	rec = deleteLunaRequest(acctH, h, cookie, "home-luna", `{"password":"not-the-password-1"}`)
-	if rec.Code != http.StatusForbidden || rec.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("wrong password %d cache-control=%q %s", rec.Code, rec.Header().Get("Cache-Control"), rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "These backups were not deleted") {
-		t.Fatalf("wrong-password copy: %s", rec.Body.String())
+		t.Fatalf("missing step-up cache-control %q", rec.Header().Get("Cache-Control"))
 	}
 	if n := deleteLunaRowCount(t, d, `SELECT COUNT(*) FROM luna_ids WHERE account_id = ? AND luna_id = 'home-luna'`, owner); n != 1 {
 		t.Fatalf("luna_ids rows after a refused delete = %d, want 1", n)
@@ -89,46 +89,38 @@ func TestDeleteLunaRequiresAccountPassword(t *testing.T) {
 		t.Fatalf("packs after a refused delete = %d, want 1", n)
 	}
 	assertBlobThere(t, d, owner, "home-luna", store.StoragePackPath(hexPack('a')))
-	var failures int
-	if err := d.DB.QueryRow(`SELECT count FROM guess_attempts WHERE key = ?`,
-		signInAccountKey("customer", "delete-password@b.co")).Scan(&failures); err != nil || failures != 1 {
-		t.Fatalf("wrong-password failures=%d err=%v", failures, err)
-	}
 }
 
-func TestDeleteLunaThrottlesWrongPasswords(t *testing.T) {
+func TestDeleteLunaRefusesAnExpiredStepUp(t *testing.T) {
 	d := testDeps(t)
 	acctH := AccountHandler{Deps: d}
-	h := CloudReadHandler{Deps: d}
-	cookie, owner := deleteLunaAccount(t, d, acctH, "delete-throttle@b.co")
-	cloudLuna(t, d, owner, "home-luna", "Living room drive")
-
-	for i := 0; i < authAttemptMax; i++ {
-		rec := deleteLunaRequest(acctH, h, cookie, "home-luna", `{"password":"not-the-password-1"}`)
-		if rec.Code != http.StatusForbidden {
-			t.Fatalf("wrong attempt %d: %d %s", i+1, rec.Code, rec.Body.String())
-		}
+	h := OffsiteReadHandler{Deps: d}
+	cookie, owner := deleteLunaAccount(t, d, acctH, "delete-expired@b.co")
+	offsiteLuna(t, d, owner, "home-luna", "Living room drive")
+	if _, err := d.DB.Exec(`UPDATE sessions SET stepped_up_at = ? WHERE token_hash = ?`,
+		time.Now().Add(-StepUpTTL-time.Minute).Unix(), security.HashToken(cookie.Value)); err != nil {
+		t.Fatal(err)
 	}
-	// The shared sign-in limit stops a correct password too, exactly like Recover.
-	rec := deleteLunaRequest(acctH, h, cookie, "home-luna", `{"password":"hunter22hunter1"}`)
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("correct password past the limit: %d %s", rec.Code, rec.Body.String())
+
+	rec := deleteLunaRequestRaw(acctH, h, cookie, "home-luna", `{}`)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), stepUpRequiredMessage) {
+		t.Fatalf("expired step-up %d %s", rec.Code, rec.Body.String())
 	}
 	if n := deleteLunaRowCount(t, d, `SELECT COUNT(*) FROM luna_ids WHERE account_id = ? AND luna_id = 'home-luna'`, owner); n != 1 {
-		t.Fatalf("throttled delete changed the identity: %d rows", n)
+		t.Fatalf("expired step-up changed the identity: %d rows", n)
 	}
 }
 
 func TestDeleteLunaRefusesAnIdentityOnAnotherAccount(t *testing.T) {
 	d := testDeps(t)
 	acctH := AccountHandler{Deps: d}
-	h := CloudReadHandler{Deps: d}
+	h := OffsiteReadHandler{Deps: d}
 	cookie, owner := deleteLunaAccount(t, d, acctH, "delete-owner@b.co")
-	other := cloudAccount(t, d, "delete-other@b.co")
-	cloudLuna(t, d, other, "their-luna", "Their drive")
-	cloudPack(t, d, other, "their-luna", hexPack('a'), "", []byte("their pack"))
+	other := offsiteAccount(t, d, "delete-other@b.co")
+	offsiteLuna(t, d, other, "their-luna", "Their drive")
+	offsitePack(t, d, other, "their-luna", hexPack('a'), "", []byte("their pack"))
 
-	rec := deleteLunaRequest(acctH, h, cookie, "their-luna", `{"password":"hunter22hunter1"}`)
+	rec := deleteLunaRequest(t, acctH, h, cookie, "their-luna", `{}`)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("other account identity %d %s", rec.Code, rec.Body.String())
 	}
@@ -144,16 +136,16 @@ func TestDeleteLunaRefusesAnIdentityOnAnotherAccount(t *testing.T) {
 func TestDeleteLunaRefusesTheCurrentIdentityOfALinkedLuna(t *testing.T) {
 	d := testDeps(t)
 	acctH := AccountHandler{Deps: d}
-	h := CloudReadHandler{Deps: d}
+	h := OffsiteReadHandler{Deps: d}
 	cookie, owner := deleteLunaAccount(t, d, acctH, "delete-linked@b.co")
-	cloudLuna(t, d, owner, "home-luna", "Living room drive")
+	offsiteLuna(t, d, owner, "home-luna", "Living room drive")
 	var devID, codeHash string
 	if err := d.DB.QueryRow(`SELECT l.device_id, COALESCE(d.device_token_hash,'') FROM luna_ids l
 JOIN devices d ON d.id = l.device_id WHERE l.luna_id = 'home-luna'`).Scan(&devID, &codeHash); err != nil {
 		t.Fatal(err)
 	}
-	cloudPack(t, d, owner, "home-luna", hexPack('a'), "", []byte("pack"))
-	cloudRecord(t, d, owner, "home-luna", "snapshots", "snap-1.json", snapshotJSON(cloudProtA, hexPack('a')))
+	offsitePack(t, d, owner, "home-luna", hexPack('a'), "", []byte("pack"))
+	offsiteRecord(t, d, owner, "home-luna", "snapshots", "snap-1.json", snapshotJSON(offsiteProtA, hexPack('a')))
 	if _, err := d.DB.Exec(`INSERT INTO storage_pending_deletes (account_id, luna_id, path, storage_backend, size, delete_after)
 VALUES (?, 'home-luna', ?, 'local', 1, 1)`, owner, store.StoragePackPath(hexPack('d'))); err != nil {
 		t.Fatal(err)
@@ -166,7 +158,7 @@ VALUES ('sl_linked', ?, 'home-luna', 'hash_linked', 1, 2)`, owner); err != nil {
 		t.Fatal(err)
 	}
 
-	rec := deleteLunaRequest(acctH, h, cookie, "home-luna", `{"password":"hunter22hunter1"}`)
+	rec := deleteLunaRequest(t, acctH, h, cookie, "home-luna", `{}`)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("linked identity %d %s", rec.Code, rec.Body.String())
 	}
@@ -194,17 +186,17 @@ VALUES ('sl_linked', ?, 'home-luna', 'hash_linked', 1, 2)`, owner); err != nil {
 func TestDeleteLunaDeletesAnUnlinkedIdentity(t *testing.T) {
 	d := testDeps(t)
 	acctH := AccountHandler{Deps: d}
-	h := CloudReadHandler{Deps: d}
+	h := OffsiteReadHandler{Deps: d}
 	cookie, owner := deleteLunaAccount(t, d, acctH, "delete-past@b.co")
-	cloudLuna(t, d, owner, "home-luna", "Living room drive")
-	cloudLuna(t, d, owner, "spare-luna", "Spare drive")
+	offsiteLuna(t, d, owner, "home-luna", "Living room drive")
+	offsiteLuna(t, d, owner, "spare-luna", "Spare drive")
 	var devID, codeHash string
 	if err := d.DB.QueryRow(`SELECT l.device_id, COALESCE(d.device_token_hash,'') FROM luna_ids l
 JOIN devices d ON d.id = l.device_id WHERE l.luna_id = 'home-luna'`).Scan(&devID, &codeHash); err != nil {
 		t.Fatal(err)
 	}
-	cloudPack(t, d, owner, "home-luna", hexPack('a'), "", []byte("old pack"))
-	cloudRecord(t, d, owner, "home-luna", "snapshots", "snap-1.json", snapshotJSON(cloudProtA, hexPack('a')))
+	offsitePack(t, d, owner, "home-luna", hexPack('a'), "", []byte("old pack"))
+	offsiteRecord(t, d, owner, "home-luna", "snapshots", "snap-1.json", snapshotJSON(offsiteProtA, hexPack('a')))
 	if _, err := d.DB.Exec(`INSERT INTO storage_pending_deletes (account_id, luna_id, path, storage_backend, size, delete_after)
 VALUES (?, 'home-luna', ?, 'local', 1, 1)`, owner, store.StoragePackPath(hexPack('c'))); err != nil {
 		t.Fatal(err)
@@ -216,13 +208,13 @@ VALUES (?, 'home-luna', ?, 'local', 1, 1)`, owner, store.StoragePackPath(hexPack
 VALUES ('sl_past', ?, 'home-luna', 'hash_past', 1, 2)`, owner); err != nil {
 		t.Fatal(err)
 	}
-	cloudPack(t, d, owner, "spare-luna", hexPack('b'), "", []byte("spare pack"))
+	offsitePack(t, d, owner, "spare-luna", hexPack('b'), "", []byte("spare pack"))
 
 	if err := unbindDevice(d, Device{ID: devID}, owner); err != nil {
 		t.Fatal(err)
 	}
 
-	rec := deleteLunaRequest(acctH, h, cookie, "home-luna", `{"password":"hunter22hunter1"}`)
+	rec := deleteLunaRequest(t, acctH, h, cookie, "home-luna", `{}`)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deleted":true`) {
 		t.Fatalf("past identity %d %s", rec.Code, rec.Body.String())
 	}
@@ -255,9 +247,9 @@ VALUES ('sl_past', ?, 'home-luna', 'hash_past', 1, 2)`, owner); err != nil {
 func TestDeleteLunaAllowsAnIdentityFromBeforeAReset(t *testing.T) {
 	d := testDeps(t)
 	acctH := AccountHandler{Deps: d}
-	h := CloudReadHandler{Deps: d}
+	h := OffsiteReadHandler{Deps: d}
 	cookie, owner := deleteLunaAccount(t, d, acctH, "delete-reset@b.co")
-	cloudLuna(t, d, owner, "old-luna", "Living room drive")
+	offsiteLuna(t, d, owner, "old-luna", "Living room drive")
 	var devID string
 	if err := d.DB.QueryRow(`SELECT device_id FROM luna_ids WHERE account_id = ? AND luna_id = 'old-luna'`, owner).Scan(&devID); err != nil {
 		t.Fatal(err)
@@ -270,10 +262,10 @@ func TestDeleteLunaAllowsAnIdentityFromBeforeAReset(t *testing.T) {
 VALUES (?, 'new-luna', ?, '', 0, ?)`, owner, devID, time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
-	cloudPack(t, d, owner, "old-luna", hexPack('a'), "", []byte("old pack"))
-	cloudPack(t, d, owner, "new-luna", hexPack('b'), "", []byte("new pack"))
+	offsitePack(t, d, owner, "old-luna", hexPack('a'), "", []byte("old pack"))
+	offsitePack(t, d, owner, "new-luna", hexPack('b'), "", []byte("new pack"))
 
-	rec := deleteLunaRequest(acctH, h, cookie, "old-luna", `{"password":"hunter22hunter1"}`)
+	rec := deleteLunaRequest(t, acctH, h, cookie, "old-luna", `{}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("before-reset identity %d %s", rec.Code, rec.Body.String())
 	}
@@ -290,7 +282,7 @@ VALUES (?, 'new-luna', ?, '', 0, ?)`, owner, devID, time.Now().Unix()); err != n
 	assertBlobThere(t, d, owner, "new-luna", store.StoragePackPath(hexPack('b')))
 
 	// The current identity on the same device is still refused.
-	rec = deleteLunaRequest(acctH, h, cookie, "new-luna", `{"password":"hunter22hunter1"}`)
+	rec = deleteLunaRequest(t, acctH, h, cookie, "new-luna", `{}`)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("current identity after reset %d %s", rec.Code, rec.Body.String())
 	}
@@ -302,14 +294,14 @@ VALUES (?, 'new-luna', ?, '', 0, ?)`, owner, devID, time.Now().Unix()); err != n
 func TestDeleteLunaClaimsAClaimLeftByACrashedPurge(t *testing.T) {
 	d := testDeps(t)
 	acctH := AccountHandler{Deps: d}
-	h := CloudReadHandler{Deps: d}
+	h := OffsiteReadHandler{Deps: d}
 	cookie, owner := deleteLunaAccount(t, d, acctH, "delete-stale@b.co")
-	cloudLuna(t, d, owner, "home-luna", "Living room drive")
+	offsiteLuna(t, d, owner, "home-luna", "Living room drive")
 	var devID string
 	if err := d.DB.QueryRow(`SELECT device_id FROM luna_ids WHERE account_id = ? AND luna_id = 'home-luna'`, owner).Scan(&devID); err != nil {
 		t.Fatal(err)
 	}
-	cloudPack(t, d, owner, "home-luna", hexPack('a'), "", []byte("pack"))
+	offsitePack(t, d, owner, "home-luna", hexPack('a'), "", []byte("pack"))
 	if err := unbindDevice(d, Device{ID: devID}, owner); err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +309,7 @@ func TestDeleteLunaClaimsAClaimLeftByACrashedPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rec := deleteLunaRequest(acctH, h, cookie, "home-luna", `{"password":"hunter22hunter1"}`)
+	rec := deleteLunaRequest(t, acctH, h, cookie, "home-luna", `{}`)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deleted":true`) {
 		t.Fatalf("stale claim %d %s", rec.Code, rec.Body.String())
 	}
@@ -343,20 +335,20 @@ func TestDeleteLunaReportsAFailingStoreAndKeepsTheBackups(t *testing.T) {
 	d := testDeps(t)
 	acctH := AccountHandler{Deps: d}
 	cookie, owner := deleteLunaAccount(t, d, acctH, "delete-store@b.co")
-	cloudLuna(t, d, owner, "home-luna", "Living room drive")
+	offsiteLuna(t, d, owner, "home-luna", "Living room drive")
 	var devID string
 	if err := d.DB.QueryRow(`SELECT device_id FROM luna_ids WHERE account_id = ? AND luna_id = 'home-luna'`, owner).Scan(&devID); err != nil {
 		t.Fatal(err)
 	}
-	cloudPack(t, d, owner, "home-luna", hexPack('a'), "", []byte("pack"))
-	cloudRecord(t, d, owner, "home-luna", "snapshots", "snap-1.json", snapshotJSON(cloudProtA, hexPack('a')))
+	offsitePack(t, d, owner, "home-luna", hexPack('a'), "", []byte("pack"))
+	offsiteRecord(t, d, owner, "home-luna", "snapshots", "snap-1.json", snapshotJSON(offsiteProtA, hexPack('a')))
 	if err := unbindDevice(d, Device{ID: devID}, owner); err != nil {
 		t.Fatal(err)
 	}
 	d.Store = failingDeleteStore{Store: d.Store}
-	h := CloudReadHandler{Deps: d}
+	h := OffsiteReadHandler{Deps: d}
 
-	rec := deleteLunaRequest(acctH, h, cookie, "home-luna", `{"password":"hunter22hunter1"}`)
+	rec := deleteLunaRequest(t, acctH, h, cookie, "home-luna", `{}`)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("failing store %d %s", rec.Code, rec.Body.String())
 	}

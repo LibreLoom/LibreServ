@@ -1,4 +1,4 @@
-/** Helpers for the cloud backup browser: a flat list of files with `/` paths, folders implied. */
+/** Helpers for offsite backup browser: a flat list of files with `/` paths, folders implied. */
 
 const SIZE_UNITS = ["B", "KB", "MB", "GB"];
 const NAME_ORDER = { numeric: true, sensitivity: "base" };

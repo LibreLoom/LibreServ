@@ -212,7 +212,7 @@ WHERE id = ? AND stripe_subscription_id = ? AND billing_status = 'canceling'`, d
 		slog.Error("could not clear billed egress; a new subscription this month would bill it again", "entry", entry.ID, "error", err)
 	}
 	if err := billing.SettleFinalInvoice(subID); err != nil {
-		slog.Error("could not charge the final cloud backup invoice; Stripe finalizes it within the hour", "entry", entry.ID, "subscription", subID, "error", err)
+		slog.Error("could not charge the final offsite backup invoice; Stripe finalizes it within the hour", "entry", entry.ID, "subscription", subID, "error", err)
 	}
 	if err := accounts.PurgeEntryStorage(context.Background(), deps.DB, deps.Store, entry.AccountID, entry.ID); err != nil {
 		slog.Error("could not purge the cancelled entry's storage; retention retries it", "entry", entry.ID, "error", err)

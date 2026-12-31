@@ -23,7 +23,7 @@ const orphanWhere = `created_at < ?
 
 // CleanupOrphans removes Luna Connect accounts that never verified email,
 // never bound a Luna, and never added a card — idle signups only. Each one's
-// cloud storage is purged before its row is removed.
+// offsite storage is purged before its row is removed.
 func CleanupOrphans(ctx context.Context, db *database.DB, st store.Store) (int64, error) {
 	if db == nil {
 		return 0, nil
@@ -80,7 +80,7 @@ func CleanupOrphans(ctx context.Context, db *database.DB, st store.Store) (int64
 			return nil
 		})
 		if err != nil {
-			slog.Warn("luna connect could not purge an idle account's cloud storage; will retry next run", "error", err)
+			slog.Warn("luna connect could not purge an idle account's offsite storage; will retry next run", "error", err)
 			continue
 		}
 		if removedAccount {
@@ -99,7 +99,7 @@ func CleanupOrphans(ctx context.Context, db *database.DB, st store.Store) (int64
 const attemptRetainSec = 24 * 3600
 
 // PruneExpired deletes rows whose TTL has passed: expired sign-in sessions,
-// expired admin sessions, spent/expired email tokens (verification and step-up),
+// expired admin sessions, spent/expired email tokens (sign-in, verification, and step-up),
 // and rate-limit buckets idle for more than a day. Runs in the daily cleanup loop
 // so auth tables do not grow without bound.
 func PruneExpired(ctx context.Context, db *database.DB) (int64, error) {

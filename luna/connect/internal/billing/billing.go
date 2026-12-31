@@ -19,7 +19,7 @@ const DollarsPerGB = 0.008 // $8/TB; Stripe metered unit = 1 decimal GB (average
 const BytesPerTB = 1_000_000_000_000
 const BytesPerGB = 1_000_000_000
 
-// MinimumMonthlyUSD is the least a month of cloud backup can cost. It applies
+// MinimumMonthlyUSD is the least a month of offsite backup can cost. It applies
 // to the month's whole bill (storage + egress overage), not to storage alone,
 // and only once the account actually stores something: an account with a card
 // and nothing uploaded is never charged.

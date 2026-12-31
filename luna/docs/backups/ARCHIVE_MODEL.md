@@ -1,10 +1,10 @@
-# Luna cloud archive model
+# Luna offsite archive model
 
-This document records the agreed product behavior for Luna cloud backups. It supersedes conflicting lifecycle behavior in `luna/docs/backups/SPEC.md`. It does not require replacing the current cryptographic, pack, tree, snapshot, or deduplication formats.
+This document records the agreed product behavior for Luna offsite backups. It supersedes conflicting lifecycle behavior in `luna/docs/backups/SPEC.md`. It does not require replacing the current cryptographic, pack, tree, snapshot, or deduplication formats.
 
 ## Purpose
 
-The cloud archive is an offsite recovery copy of selected Luna folders. It must remain sufficient to browse and download files after Luna, its database, or all source drives are lost.
+The offsite archive is an offsite recovery copy of selected Luna folders. It must remain sufficient to browse and download files after Luna, its database, or all source drives are lost.
 
 Recovery happens through Luna Connect in a browser. There is no restore-into-Luna protocol and no Luna-to-Luna migration.
 
@@ -43,7 +43,7 @@ To avoid missing same-size/same-mtime edits, each run hashes selected file conte
 
 ### Connect access
 
-- In the Connect account, viewing cloud backups and making a share link require the account password plus a confirmation link sent to the account email. The confirmation is bound to the browser session and lasts 30 minutes.
+- In the Connect account, viewing offsite backups and making a share link require a confirmation link sent to the account email; there is no account password. The confirmation is bound to the browser session and lasts 30 minutes.
 - Pack downloads are not cut off when the window ends; a restore already under way finishes. New account record reads and share-link actions ask for confirmation again.
 
 ### Non-private archives

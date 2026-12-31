@@ -68,8 +68,8 @@ func purgeMail(day int, paymentFailed bool, payURL string, lunaLabel ...string) 
 		label = lunaLabel[0]
 	}
 	if day >= backupRetentionDays {
-		return "Your cloud backups were deleted",
-			"The 30 days are over, so we deleted the cloud backups for " + label + ". Your files on Luna are not affected."
+		return "Your offsite backups were deleted",
+			"The 30 days are over, so we deleted offsite backups for " + label + ". Your files on Luna are not affected."
 	}
 	left := backupRetentionDays - day
 	if left < 1 {
@@ -86,11 +86,11 @@ func purgeMail(day int, paymentFailed bool, payURL string, lunaLabel ...string) 
 		if payURL != "" {
 			fix = "To keep them, pay the bill. You can confirm it with your bank or use a different card: " + payURL
 		}
-		return "Your cloud backup payment didn't go through",
-			"We delete the cloud backups for " + label + " in " + days + ". " + fix + " You can also sign in at connect.luna.libreloom.org and download your files before then."
+		return "Your offsite backup payment didn't go through",
+			"We delete offsite backups for " + label + " in " + days + ". " + fix + " You can also sign in at connect.luna.libreloom.org and download your files before then."
 	}
 	return "Make sure you have your files",
-		"Payment for cloud backup is off for " + label + ". We delete its cloud backups in " + days + ". Sign in at connect.luna.libreloom.org and download your files before then."
+		"Payment for offsite backup is off for " + label + ". We delete its offsite backups in " + days + ". Sign in at connect.luna.libreloom.org and download your files before then."
 }
 
 func sendPurgeWarning(sender mail.Sender, email string, day int, deadline int64, paymentFailed bool, payURL string, lunaLabel ...string) {
@@ -266,11 +266,11 @@ func purgeEntryBackups(deps Deps, entry lunaEntry, email string) {
 // for a direct call so they can check the result.
 var runInBackground = func(f func()) { go f() }
 
-// deleteCloudCopiesNowEntry deletes one entry's cloud copies right after it
+// deleteOffsiteCopiesNowEntry deletes one entry's offsite copies right after it
 // turned off payment. The purge is recorded as due now (with the 30-day mails
 // marked sent), so ProcessRetention finishes it if this process stops
 // partway; only the "deleted" mail below goes out.
-func deleteCloudCopiesNowEntry(deps Deps, entry lunaEntry, email string) {
+func deleteOffsiteCopiesNowEntry(deps Deps, entry lunaEntry, email string) {
 	dueAt := time.Now().Unix()
 	if _, err := deps.DB.Exec(`UPDATE lunas SET backup_purge_after = ?, purge_mail_day = ? WHERE id = ?`,
 		dueAt, backupRetentionDays, entry.ID); err != nil {
@@ -292,24 +292,24 @@ func deleteCloudCopiesNowEntry(deps Deps, entry lunaEntry, email string) {
 		if deps.Mail == nil || email == "" {
 			return
 		}
-		if err := deps.Mail.Send(email, "Your cloud backups were deleted",
-			"You turned off payment for cloud backup, so we deleted the cloud backups for "+entryMailLabel(entry)+". Your files on Luna are not affected."); err != nil {
+		if err := deps.Mail.Send(email, "Your offsite backups were deleted",
+			"You turned off payment for offsite backup, so we deleted offsite backups for "+entryMailLabel(entry)+". Your files on Luna are not affected."); err != nil {
 			slog.Warn("payment-off deletion mail failed", "err", err)
 		}
 	})
 }
 
-// deleteCloudCopiesNow deletes a whole account's cloud copies right after it
+// deleteOffsiteCopiesNow deletes a whole account's offsite copies right after it
 // turned off payment everywhere. Entry-scoped cancels use
-// deleteCloudCopiesNowEntry; this account variant remains for account-wide
+// deleteOffsiteCopiesNowEntry; this account variant remains for account-wide
 // paths.
-func deleteCloudCopiesNow(deps Deps, accountID, email string) {
+func deleteOffsiteCopiesNow(deps Deps, accountID, email string) {
 	entries, err := entryIDsForAccount(deps.DB, accountID)
 	if err != nil {
 		slog.Error("schedule immediate backup purge", "account", accountID, "err", err)
 	}
 	for _, entry := range entries {
-		deleteCloudCopiesNowEntry(deps, entry, email)
+		deleteOffsiteCopiesNowEntry(deps, entry, email)
 	}
 	if len(entries) == 0 {
 		runInBackground(func() {

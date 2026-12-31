@@ -84,7 +84,7 @@ func TestAccountDevicesExposeThePairingWindow(t *testing.T) {
 
 	pairDeviceForAccount(t, acctH, devH, cookie, uid)
 	insertDeviceRemoteDetails(t, d, devID, "Kitchen Luna", "kitchen-luna", "tun_kitchen", "sealed_kitchen", 8123)
-	reopenID := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+	reopenID := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID))
 	item = listedDevice(t, accountDevices(t, acctH, cookie), devID)
 	if item == nil {
 		t.Fatal("reopened device missing from the account list")
@@ -111,7 +111,7 @@ func TestAccountDevicesCloseLapsedReopenWindow(t *testing.T) {
 	pairDeviceForAccount(t, acctH, devH, cookie, uid)
 	accountID := accountIDForEmail(t, d, email)
 	insertDeviceRemoteDetails(t, d, devID, "Kitchen Luna", "kitchen-luna", "tun_kitchen", "sealed_kitchen", 8123)
-	pairingID := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+	pairingID := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID))
 	expirePairing(t, d, pairingID)
 
 	item := listedDevice(t, accountDevices(t, acctH, cookie), devID)
@@ -212,8 +212,8 @@ BEGIN SELECT RAISE(ABORT, 'close failed'); END`); err != nil {
 func TestLapsedPairingDeviceIDsOrderByDeviceID(t *testing.T) {
 	d := testDeps(t)
 	now := time.Now().Unix()
-	if _, err := d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, created_at)
-VALUES ('acct_order', 'order@b.co', 'hash', ?)`, now); err != nil {
+	if _, err := d.DB.Exec(`INSERT INTO accounts (id, email, created_at)
+VALUES ('acct_order', 'order@b.co', ?)`, now); err != nil {
 		t.Fatal(err)
 	}
 	// Inserted in the opposite order, so a rowid-ordered scan would differ.
@@ -281,7 +281,7 @@ func TestAccountDevicesNeedsReconnectAfterLapsedReopen(t *testing.T) {
 	}
 
 	// Inside a live reopen window the Luna is pairing, not needing reconnect.
-	reopenID := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+	reopenID := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID))
 	item = listedDevice(t, listDevices(), devID)
 	if item == nil {
 		t.Fatal("reopened device missing from the account list")

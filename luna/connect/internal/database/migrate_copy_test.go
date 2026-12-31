@@ -21,7 +21,7 @@ func TestMigrateSQLiteToPostgresCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().Unix()
-	_, err = src.Exec(`INSERT INTO accounts (id, email, password_hash, created_at) VALUES ('acct1', 'a@b.co', 'hash', ?)`, now)
+	_, err = src.Exec(`INSERT INTO accounts (id, email, created_at) VALUES ('acct1', 'a@b.co', ?)`, now)
 	if err != nil {
 		t.Fatal(err)
 	}

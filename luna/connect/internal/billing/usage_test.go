@@ -150,8 +150,8 @@ func TestSampleAndRecordEgress(t *testing.T) {
 	if err := database.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = db.Exec(`INSERT INTO accounts (id, email, password_hash, created_at)
-VALUES ('acct_1', 'a@b.co', 'x', 1)`)
+	_, _ = db.Exec(`INSERT INTO accounts (id, email, created_at)
+VALUES ('acct_1', 'a@b.co', 1)`)
 	_, _ = db.Exec(`INSERT INTO lunas (id, account_id, device_id, has_card, billing_status, stripe_customer_id, stripe_subscription_id, created_at, updated_at)
 VALUES ('luna_entry_1', 'acct_1', NULL, 1, 'active', 'cus_test', 'sub_test', 1, 1)`)
 	_, _ = db.Exec(`INSERT INTO luna_ids (account_id, luna_id, device_id, entry_id, created_at)

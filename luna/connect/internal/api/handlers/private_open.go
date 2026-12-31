@@ -28,7 +28,7 @@ const maxPrivateChallenges = 20
 const privateSessionTTL = 30 * 60
 const privateOpenDomain = "private-open"
 const privateScopeDomain = "private-scope"
-const privateOpenReadErr = "Cloud storage could not open your private items. Try again."
+const privateOpenReadErr = "Offsite storage could not open your private items. Try again."
 
 // privateTokenMessage answers a request that needs a private session opened with the phrase.
 const privateTokenMessage = "Enter your recovery phrase again to open your private items."
@@ -358,13 +358,13 @@ func writeChallenge(d Deps, w http.ResponseWriter, s readScope, linkID string, n
 
 // Challenge issues a challenge for one Luna on the signed-in account.
 func (h PrivateHandler) Challenge(w http.ResponseWriter, r *http.Request) {
-	accountID, ok := cloudAccountID(w, r)
+	accountID, ok := offsiteAccountID(w, r)
 	if !ok {
 		return
 	}
 	lunaID := chi.URLParam(r, "lunaID")
-	if !cloudLunaOnAccount(h.Deps, accountID, lunaID) {
-		JSONError(w, http.StatusNotFound, "That Luna has no cloud backups on this account.")
+	if !offsiteLunaOnAccount(h.Deps, accountID, lunaID) {
+		JSONError(w, http.StatusNotFound, "That Luna has no offsite backups on this account.")
 		return
 	}
 	writeChallenge(h.Deps, w, readScope{AccountID: accountID, LunaID: lunaID}, "", time.Now())
@@ -372,13 +372,13 @@ func (h PrivateHandler) Challenge(w http.ResponseWriter, r *http.Request) {
 
 // Open exchanges a signed challenge for a private session token on the signed-in account.
 func (h PrivateHandler) Open(w http.ResponseWriter, r *http.Request) {
-	accountID, ok := cloudAccountID(w, r)
+	accountID, ok := offsiteAccountID(w, r)
 	if !ok {
 		return
 	}
 	lunaID := chi.URLParam(r, "lunaID")
-	if !cloudLunaOnAccount(h.Deps, accountID, lunaID) {
-		JSONError(w, http.StatusNotFound, "That Luna has no cloud backups on this account.")
+	if !offsiteLunaOnAccount(h.Deps, accountID, lunaID) {
+		JSONError(w, http.StatusNotFound, "That Luna has no offsite backups on this account.")
 		return
 	}
 	body, ok := readPrivateOpen(w, r)

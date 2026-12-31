@@ -31,8 +31,8 @@ func TestEnsureDeviceBucketIdempotent(t *testing.T) {
 	if err := database.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec(`INSERT INTO accounts (id, email, password_hash, created_at)
-VALUES ('acct_1', 'a@example.com', 'x', 1)`)
+	_, err = db.Exec(`INSERT INTO accounts (id, email, created_at)
+VALUES ('acct_1', 'a@example.com', 1)`)
 	if err != nil {
 		t.Fatal(err)
 	}

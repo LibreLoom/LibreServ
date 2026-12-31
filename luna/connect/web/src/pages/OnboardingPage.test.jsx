@@ -61,16 +61,14 @@ function mount(path = "/onboarding") {
   );
 }
 
-async function fillAccount(email, password) {
+async function fillAccount(email) {
   fireEvent.change(screen.getByLabelText(/email address/i), { target: { value: email } });
-  fireEvent.click(screen.getByRole("button", { name: /^Continue$/i }));
-  fireEvent.change(await screen.findByLabelText(/password/i), { target: { value: password } });
   fireEvent.click(screen.getByRole("button", { name: /create account/i }));
 }
 
 async function createDiyAccount() {
   mount("/diyonboarding");
-  await fillAccount("me@example.com", "password1234");
+  await fillAccount("me@example.com");
 }
 
 async function fillPairingDetails() {
@@ -503,9 +501,9 @@ describe("OnboardingPage DIY verify", () => {
 
     mount("/onboarding");
 
-    expect(await screen.findByRole("heading", { name: /Optional cloud backup/i })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /Optional offsite backup/i })).toBeTruthy();
     expect(
-      screen.getByText(/Add a card to back up the files on Luna to the cloud/i),
+      screen.getByText(/Add a card to back up the files on Luna offsite/i),
     ).toBeTruthy();
     expect(screen.getByTestId("backup-pricing-table")).toBeTruthy();
     expect(screen.getByText(/\$8 \/ terabyte \/ month/i)).toBeTruthy();
@@ -548,75 +546,40 @@ describe("OnboardingPage DIY verify", () => {
     }
   });
 
-  it("blocks advancing to password when the email already has an account", async () => {
-    api.mockImplementation(async (path, _opts) => {
-      if (path === "/api/v1/account/check-email") {
-        const err = new Error("That email already has an account. Sign in instead.");
-        err.status = 409;
-        throw err;
-      }
-      if (path === "/api/v1/account/verification-status") return { email_verified: false };
-      if (path === CHECKOUT) return { ok: true, done: true, dev: true };
-      if (path === "/api/v1/account/diy-token") {
-        return { device_token: DEVICE_TOKEN, device_id: "dev_diy" };
-      }
-      if (path === "/api/v1/onboarding/progress") return { ok: true };
-      return {};
-    });
-
+  it("shows the server answer when registering an email that already has an account", async () => {
+    register.mockRejectedValueOnce(new Error("That email already has an account. Sign in instead."));
     mount("/diyonboarding");
     fireEvent.change(screen.getByLabelText(/email address/i), { target: { value: "taken@example.com" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Continue$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /create account/i }));
 
     expect(await screen.findByText(/That email already has an account/i)).toBeTruthy();
     expect(screen.getByLabelText(/email address/i)).toBeTruthy();
     expect(screen.queryByLabelText(/password/i)).toBeNull();
+    expect(register).toHaveBeenCalledWith("taken@example.com", "diyonboarding");
+    expect(api.mock.calls.map((call) => call[0])).not.toContain("/api/v1/account/check-email");
+  });
+
+  it("creates an account with just an email address", async () => {
+    mount("/diyonboarding");
+    expect(screen.queryByLabelText(/password/i)).toBeNull();
+    await fillAccount("me@example.com");
+    await waitFor(() => expect(register).toHaveBeenCalledWith("me@example.com", "diyonboarding"));
+    expect(register.mock.calls[0]).toHaveLength(2);
+  });
+
+  it("emails a sign-in link in sign-in mode and waits for it", async () => {
+    login.mockResolvedValue({ ok: true });
+    mount("/diyonboarding");
+    fireEvent.click(screen.getByRole("button", { name: /Already have an account\? Sign in/i }));
+    expect(screen.queryByLabelText(/password/i)).toBeNull();
+    fireEvent.change(screen.getByLabelText(/email address/i), { target: { value: "me@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: /Email me a sign-in link/i }));
+
+    expect(await screen.findByRole("heading", { name: /Check your inbox/i })).toBeTruthy();
+    expect(login).toHaveBeenCalledWith("me@example.com", "diyonboarding");
     expect(register).not.toHaveBeenCalled();
-    expect(api).toHaveBeenCalledWith("/api/v1/account/check-email", {
-      method: "POST",
-      body: JSON.stringify({ email: "taken@example.com" }),
-    });
-  });
-
-  it("checks email availability before showing the password step", async () => {
-    mount("/diyonboarding");
-    fireEvent.change(screen.getByLabelText(/email address/i), { target: { value: "me@example.com" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Continue$/i }));
-
-    await waitFor(() => {
-      expect(api).toHaveBeenCalledWith("/api/v1/account/check-email", {
-        method: "POST",
-        body: JSON.stringify({ email: "me@example.com" }),
-      });
-    });
-    expect(await screen.findByLabelText(/password/i)).toBeTruthy();
-  });
-
-  it("shows Password placeholder and helper, then hides helper when requirement chips appear", async () => {
-    mount("/diyonboarding");
-    fireEvent.change(screen.getByLabelText(/email address/i), { target: { value: "me@example.com" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Continue$/i }));
-
-    const passwordInput = await screen.findByLabelText(/password/i);
-    expect(passwordInput.getAttribute("placeholder")).toBe("Password");
-    expect(
-      screen.getByText("Use at least 12 characters, including a letter and a number."),
-    ).toBeTruthy();
-
-    fireEvent.change(passwordInput, { target: { value: "abc" } });
-    expect(
-      screen.queryByText("Use at least 12 characters, including a letter and a number."),
-    ).toBeNull();
-    expect(screen.getByText("12+ characters")).toBeTruthy();
-    expect(screen.getByText("letters")).toBeTruthy();
-    expect(screen.getByText("numbers")).toBeTruthy();
-    expect(screen.getByText("symbols")).toBeTruthy();
-    expect(screen.getByText("Not strong enough yet")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /create account/i }).disabled).toBe(true);
-
-    fireEvent.change(passwordInput, { target: { value: "password1234" } });
-    expect(screen.getByText("✓ Acceptable")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /create account/i }).disabled).toBe(false);
+    expect(screen.getByText(/If you have a Luna Connect account/i)).toBeTruthy();
+    expect(screen.queryByLabelText(/password/i)).toBeNull();
   });
 
   it("does not open the $1 check before a card action when Stripe is on", async () => {
@@ -757,7 +720,7 @@ describe("OnboardingPage DIY verify", () => {
     await waitFor(() => {
       expect(screen.getByLabelText(/email address/i)).toBeTruthy();
     });
-    await fillAccount("owner@example.com", "password1234");
+    await fillAccount("owner@example.com");
 
     await waitFor(() => {
       expect(screen.getByLabelText(/^Device token$/i)).toBeTruthy();
@@ -914,7 +877,7 @@ describe("OnboardingPage DIY verify", () => {
 
     mount();
     fireEvent.click(screen.getByRole("button", { name: /Get Started/i }));
-    await fillAccount("owner@example.com", "password1234");
+    await fillAccount("owner@example.com");
     authState.isAuthenticated = true;
     authState.me = { email: "owner@example.com", email_verified: true };
 

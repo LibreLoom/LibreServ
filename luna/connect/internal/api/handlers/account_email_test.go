@@ -7,9 +7,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/mail"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/providers"
+	"gt.plainskill.net/LibreLoom/LunaConnect/internal/security"
 )
 
 func seedSMTPProvider(t *testing.T, h AccountHandler) {
@@ -106,6 +108,16 @@ func TestVerifyEmailMarksVerified(t *testing.T) {
 	_ = acct.DB.QueryRow(`SELECT email_verified FROM accounts WHERE id = ?`, accountID).Scan(&verified)
 	if verified != 1 {
 		t.Fatalf("email_verified = %d, want 1", verified)
+	}
+	// The emailed verification link also signs this browser in.
+	foundSession := false
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == sessionCookieName && c.Value != "" {
+			foundSession = true
+		}
+	}
+	if !foundSession {
+		t.Fatal("verify link did not set a session cookie")
 	}
 }
 
@@ -337,80 +349,160 @@ func TestCheckEmailRejectsInvalid(t *testing.T) {
 	}
 }
 
-func TestPasswordResetConfirmInvalidatesSessions(t *testing.T) {
+func TestSignInRequestEmailsLinkOnlyForExistingAccounts(t *testing.T) {
 	d := testDeps(t)
-	// Registration mail is started through runInBackground; run it inline so
-	// the recording mailer is not written from another goroutine.
 	prev := runInBackground
 	runInBackground = func(f func()) { f() }
 	t.Cleanup(func() { runInBackground = prev })
 	recMail := &mail.Recording{}
 	acct := AccountHandler{Deps: d}
 	acct.Mail = recMail
-	_ = registerAccount(t, acct, "reset@b.co")
+	_ = registerAccount(t, acct, "signin@b.co")
 	var id string
-	_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = 'reset@b.co'`).Scan(&id)
+	_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = 'signin@b.co'`).Scan(&id)
 	recMail.HTMLSends = nil
 	recMail.Sends = nil
 	clearEmailCooldown(t, acct)
 
 	// An unknown address gets the same answer and no mail.
-	req := httptest.NewRequest(http.MethodPost, "/account/password-reset/request", strings.NewReader(`{"email":"nobody@b.co"}`))
+	req := httptest.NewRequest(http.MethodPost, "/account/login", strings.NewReader(`{"email":"nobody@b.co"}`))
 	rec := httptest.NewRecorder()
-	acct.PasswordResetRequest(rec, req)
+	acct.Login(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
-		t.Fatalf("unknown reset request %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("unknown sign-in request %d %s", rec.Code, rec.Body.String())
 	}
 	if len(recMail.HTMLSends) != 0 {
 		t.Fatalf("unknown address got mail: %+v", recMail.HTMLSends)
 	}
 
-	req = httptest.NewRequest(http.MethodPost, "/account/password-reset/request", strings.NewReader(`{"email":"reset@b.co"}`))
-	rec = httptest.NewRecorder()
-	acct.PasswordResetRequest(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("reset request %d %s", rec.Code, rec.Body.String())
-	}
-	if len(recMail.HTMLSends) != 1 {
-		t.Fatalf("reset mails %d, want 1", len(recMail.HTMLSends))
-	}
-	html := recMail.HTMLSends[0][2]
-	idx := strings.Index(html, "#token=")
-	if idx < 0 {
-		t.Fatalf("reset mail has no token link: %s", html)
-	}
-	token := html[idx+len("#token="):]
-	if end := strings.IndexAny(token, "\"<> &"); end >= 0 {
-		token = token[:end]
-	}
-
-	// A second session exists beside the registration one.
-	_, _ = d.DB.Exec(`INSERT INTO sessions (token_hash, account_id, expires_at, stepped_up_at) VALUES ('other-session', ?, ?, 123)`, id, timeNowPlusHour())
-
-	req = httptest.NewRequest(http.MethodPost, "/account/password-reset/confirm", strings.NewReader(`{"token":"`+token+`","password":"newpassword99x"}`))
-	rec = httptest.NewRecorder()
-	acct.PasswordResetConfirm(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("reset confirm %d %s", rec.Code, rec.Body.String())
-	}
-	var sessions int
-	_ = d.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE account_id = ?`, id).Scan(&sessions)
-	if sessions != 0 {
-		t.Fatalf("sessions after reset %d, want 0", sessions)
-	}
-	// The token is spent.
-	req = httptest.NewRequest(http.MethodPost, "/account/password-reset/confirm", strings.NewReader(`{"token":"`+token+`","password":"anotherpass99x"}`))
-	rec = httptest.NewRecorder()
-	acct.PasswordResetConfirm(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("reused token %d %s", rec.Code, rec.Body.String())
-	}
-	// The new password signs in.
-	req = httptest.NewRequest(http.MethodPost, "/account/login", strings.NewReader(`{"email":"reset@b.co","password":"newpassword99x"}`))
+	req = httptest.NewRequest(http.MethodPost, "/account/login", strings.NewReader(`{"email":"signin@b.co","source":"onboarding"}`))
 	rec = httptest.NewRecorder()
 	acct.Login(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("login with new password %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("sign-in request %d %s", rec.Code, rec.Body.String())
+	}
+	if len(recMail.HTMLSends) != 1 {
+		t.Fatalf("sign-in mails %d, want 1", len(recMail.HTMLSends))
+	}
+	if recMail.HTMLSends[0][1] != "Sign in to Luna Connect" {
+		t.Fatalf("sign-in subject %q", recMail.HTMLSends[0][1])
+	}
+	html := recMail.HTMLSends[0][2]
+	if !strings.Contains(html, "/verify-email?from=onboarding#token=") {
+		t.Fatalf("sign-in mail link: %s", html)
+	}
+	var purpose string
+	var expiresAt int64
+	if err := d.DB.QueryRow(`SELECT purpose, expires_at FROM email_tokens WHERE account_id = ?`, id).
+		Scan(&purpose, &expiresAt); err != nil {
+		t.Fatal(err)
+	}
+	if purpose != emailPurposeSignIn {
+		t.Fatalf("purpose %q, want sign_in", purpose)
+	}
+	if remaining := time.Until(time.Unix(expiresAt, 0)); remaining < 13*time.Minute || remaining > 16*time.Minute {
+		t.Fatalf("sign-in expiry in %v, want about 15 minutes", remaining)
+	}
+	// The stated source does not allow arbitrary redirects; only onboarding is carried.
+	req = httptest.NewRequest(http.MethodPost, "/account/login", strings.NewReader(`{"email":"signin@b.co","source":"https://evil.example"}`))
+	rec = httptest.NewRecorder()
+	acct.Login(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second sign-in request %d %s", rec.Code, rec.Body.String())
+	}
+	if len(recMail.HTMLSends) != 1 {
+		t.Fatalf("per-account cooldown did not hold: %d sends", len(recMail.HTMLSends))
+	}
+}
+
+func TestLoginRejectsInvalidEmail(t *testing.T) {
+	d := testDeps(t)
+	acct := AccountHandler{Deps: d}
+	req := httptest.NewRequest(http.MethodPost, "/account/login", strings.NewReader(`{"email":"not-an-email"}`))
+	rec := httptest.NewRecorder()
+	acct.Login(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid email login %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSignInLinkSpendsTokenAndSignsIn(t *testing.T) {
+	d := testDeps(t)
+	acct := AccountHandler{Deps: d}
+	acct.Mail = &mail.Recording{}
+	cookie := registerAccount(t, acct, "link@b.co")
+	verifyEmailFor(t, acct, "link@b.co")
+	var id string
+	_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = 'link@b.co'`).Scan(&id)
+	_ = cookie
+	clearEmailCooldown(t, acct)
+
+	token, err := acct.createEmailToken(t.Context(), id, emailPurposeSignIn, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/account/verify-email", strings.NewReader(`{"token":"`+token+`"}`))
+	rec := httptest.NewRecorder()
+	acct.VerifyEmail(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sign-in confirm %d %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Purpose       string `json:"purpose"`
+		EmailVerified bool   `json:"email_verified"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Purpose != emailPurposeSignIn || !out.EmailVerified {
+		t.Fatalf("sign-in answer %+v", out)
+	}
+	var sessionCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == sessionCookieName && c.Value != "" {
+			sessionCookie = c
+		}
+	}
+	if sessionCookie == nil {
+		t.Fatal("sign-in link did not set a session cookie")
+	}
+	var sessions int
+	_ = d.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE account_id = ? AND token_hash = ?`,
+		id, security.HashToken(sessionCookie.Value)).Scan(&sessions)
+	if sessions != 1 {
+		t.Fatalf("sign-in session rows = %d, want 1", sessions)
+	}
+	// The token is spent.
+	req = httptest.NewRequest(http.MethodPost, "/account/verify-email", strings.NewReader(`{"token":"`+token+`"}`))
+	rec = httptest.NewRecorder()
+	acct.VerifyEmail(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("reused sign-in token %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSignInLinkVerifiesAnUnverifiedAccount(t *testing.T) {
+	d := testDeps(t)
+	acct := AccountHandler{Deps: d}
+	acct.Mail = &mail.Recording{}
+	_ = registerAccount(t, acct, "unverified@b.co")
+	var id string
+	_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = 'unverified@b.co'`).Scan(&id)
+	clearEmailCooldown(t, acct)
+	token, err := acct.createEmailToken(t.Context(), id, emailPurposeSignIn, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/account/verify-email", strings.NewReader(`{"token":"`+token+`"}`))
+	rec := httptest.NewRecorder()
+	acct.VerifyEmail(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sign-in confirm %d %s", rec.Code, rec.Body.String())
+	}
+	var verified int
+	_ = d.DB.QueryRow(`SELECT email_verified FROM accounts WHERE id = ?`, id).Scan(&verified)
+	if verified != 1 {
+		t.Fatalf("email_verified = %d, want 1", verified)
 	}
 }
 

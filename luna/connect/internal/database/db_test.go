@@ -126,3 +126,18 @@ func TestMigrateRejectsOldDeviceModel(t *testing.T) {
 		t.Fatalf("want old-device-model error, got %v", err)
 	}
 }
+
+func TestMigrateRejectsOldPasswordAccountModel(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "old-accounts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, email_verified INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	err = Migrate(db)
+	if err == nil || !strings.Contains(err.Error(), "old password account model") {
+		t.Fatalf("want old-password-account error, got %v", err)
+	}
+}

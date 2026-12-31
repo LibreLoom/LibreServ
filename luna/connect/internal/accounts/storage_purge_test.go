@@ -16,7 +16,7 @@ import (
 
 func insertStorageAccount(t *testing.T, db *database.DB, id string) {
 	t.Helper()
-	if _, err := db.Exec(`INSERT INTO accounts (id, email, password_hash, created_at) VALUES (?, ?, 'hash', 1)`, id, id+"@example.test"); err != nil {
+	if _, err := db.Exec(`INSERT INTO accounts (id, email, created_at) VALUES (?, ?, 1)`, id, id+"@example.test"); err != nil {
 		t.Fatal(err)
 	}
 }

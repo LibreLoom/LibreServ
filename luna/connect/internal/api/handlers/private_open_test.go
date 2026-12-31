@@ -20,8 +20,8 @@ const privTestLuna = "luna-private"
 func privFixture(t *testing.T) (d Deps, acct string, lunaPriv hybridKey, authPub []byte, authPriv hybridKey) {
 	t.Helper()
 	d = testDeps(t)
-	acct = cloudAccount(t, d, "private@example.com")
-	cloudLuna(t, d, acct, privTestLuna, "Home")
+	acct = offsiteAccount(t, d, "private@example.com")
+	offsiteLuna(t, d, acct, privTestLuna, "Home")
 	lpriv := newHybridKey(t)
 	authPriv = newHybridKey(t)
 	authPub = authPriv.pub
@@ -66,7 +66,7 @@ func privWriteScope(t *testing.T, d Deps, acct, scope, userID string, authPub []
 	if err != nil {
 		t.Fatal(err)
 	}
-	cloudRecord(t, d, acct, privTestLuna, "pscopes", scope, data)
+	offsiteRecord(t, d, acct, privTestLuna, "pscopes", scope, data)
 }
 
 // privSign signs a challenge for scope the way the client's auth key does.
@@ -214,7 +214,7 @@ func TestShareLinkOpensPrivateScope(t *testing.T) {
 }
 
 func TestLunaCanonicalMatchesRust(t *testing.T) {
-	// Same vector as crates/lunad/src/backup/cloud/crypto.rs canonical_is_length_prefixed_and_unambiguous.
+	// Same vector as crates/lunad/src/backup/offsite/crypto.rs canonical_is_length_prefixed_and_unambiguous.
 	got := lunaCanonical([2][]byte{[]byte("ab"), []byte("c")})
 	want := []byte{0, 0, 0, 2, 'a', 'b', 0, 0, 0, 1, 'c'}
 	if !bytes.Equal(got, want) {
@@ -226,7 +226,7 @@ func TestLunaCanonicalMatchesRust(t *testing.T) {
 }
 
 // TestPrivateOpenAcceptsRustFixture opens a session with the signed private items that lunad writes in its
-// cloud fixture, so the Go side is checked against the Rust side's exact bytes and signatures.
+// offsite fixture, so the Go side is checked against the Rust side's exact bytes and signatures.
 func TestPrivateOpenAcceptsRustFixture(t *testing.T) {
 	type fixtureRecord struct {
 		Name string `json:"name"`
@@ -245,7 +245,7 @@ func TestPrivateOpenAcceptsRustFixture(t *testing.T) {
 			} `json:"records"`
 		} `json:"private"`
 	}
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "crates", "lunad", "src", "backup", "cloud", "fixture.json"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "crates", "lunad", "src", "backup", "offsite", "fixture.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,8 +254,8 @@ func TestPrivateOpenAcceptsRustFixture(t *testing.T) {
 	}
 
 	d := testDeps(t)
-	acct := cloudAccount(t, d, "fixture@example.com")
-	cloudLuna(t, d, acct, fx.LunaID, "Fixture")
+	acct := offsiteAccount(t, d, "fixture@example.com")
+	offsiteLuna(t, d, acct, fx.LunaID, "Fixture")
 	if _, err := d.DB.Exec(`UPDATE luna_ids SET signing_public = ? WHERE account_id = ? AND luna_id = ?`,
 		fx.SigningPublic, acct, fx.LunaID); err != nil {
 		t.Fatal(err)
@@ -266,7 +266,7 @@ func TestPrivateOpenAcceptsRustFixture(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cloudRecord(t, d, acct, fx.LunaID, kind, r.Name, data)
+			offsiteRecord(t, d, acct, fx.LunaID, kind, r.Name, data)
 		}
 	}
 

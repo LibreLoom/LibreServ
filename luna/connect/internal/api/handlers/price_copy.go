@@ -6,7 +6,7 @@ import (
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/billing"
 )
 
-// PriceCopy is the one sentence the website and the app show about what cloud
+// PriceCopy is the one sentence the website and the app show about what offsite
 // backup costs. It is built from the billing constants so the words cannot
 // drift from the arithmetic: change MinimumMonthlyUSD or DollarsPerGB and this
 // sentence changes with it.
@@ -16,7 +16,7 @@ import (
 // takes.
 func PriceCopy() string {
 	return fmt.Sprintf(
-		"Cloud backup costs $%s per terabyte each month, based on how much you store on average. "+
+		"Offsite backup costs $%s per terabyte each month, based on how much you store on average. "+
 			"A month costs at least $%.0f once you have something stored. "+
 			"Downloads are free up to %d× what you store; extra download traffic is $%.2f per GB. "+
 			"Sales tax or VAT is added on top where it applies.",

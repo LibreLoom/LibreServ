@@ -39,7 +39,7 @@ func TestCSRFRejectsEvilOrigin(t *testing.T) {
 		t.Fatal("expected csrf cookie on GET")
 	}
 
-	evil := httptest.NewRequest(http.MethodPost, "/api/v1/account/register", strings.NewReader(`{"email":"evil@b.co","password":"password1234"}`))
+	evil := httptest.NewRequest(http.MethodPost, "/api/v1/account/register", strings.NewReader(`{"email":"evil@b.co"}`))
 	evil.AddCookie(&http.Cookie{Name: "luna_connect_csrf", Value: csrf})
 	evil.Header.Set("X-CSRF-Token", csrf)
 	evil.Header.Set("Origin", "https://evil.example")
@@ -49,7 +49,7 @@ func TestCSRFRejectsEvilOrigin(t *testing.T) {
 		t.Fatalf("evil origin %d %s", erec.Code, erec.Body.String())
 	}
 
-	ok := httptest.NewRequest(http.MethodPost, "/api/v1/account/register", strings.NewReader(`{"email":"okorigin@b.co","password":"password1234"}`))
+	ok := httptest.NewRequest(http.MethodPost, "/api/v1/account/register", strings.NewReader(`{"email":"okorigin@b.co"}`))
 	ok.AddCookie(&http.Cookie{Name: "luna_connect_csrf", Value: csrf})
 	ok.Header.Set("X-CSRF-Token", csrf)
 	ok.Header.Set("Origin", "https://connect.luna.libreloom.org")

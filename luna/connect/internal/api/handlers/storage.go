@@ -80,7 +80,7 @@ func storageScope(d Deps, w http.ResponseWriter, r *http.Request) (accountID, lu
 	dev, _ := DeviceFrom(r.Context())
 	tx, err := d.DB.BeginTx(r.Context(), nil)
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not check this Luna. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not check this Luna. Try again.")
 		return "", "", nil, false
 	}
 	// Re-read the credential after any request-body spooling and hold the device
@@ -104,7 +104,7 @@ func storageScope(d Deps, w http.ResponseWriter, r *http.Request) (accountID, lu
 	}
 	if err := lockAccount(tx, accountID); err != nil {
 		_ = tx.Rollback()
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not check this Luna. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not check this Luna. Try again.")
 		return "", "", nil, false
 	}
 	// Only a PUT may claim a Luna. Other calls find the Luna's existing owner and
@@ -140,7 +140,7 @@ func writeStorageCommitError(w http.ResponseWriter, err error) {
 		writeDeviceAuthError(w, err)
 		return
 	}
-	JSONError(w, http.StatusInternalServerError, "Cloud storage could not save that data. Try again.")
+	JSONError(w, http.StatusInternalServerError, "Offsite storage could not save that data. Try again.")
 }
 
 // validStorageName accepts the documented pattern and rejects dot segments,
@@ -149,7 +149,7 @@ func validStorageName(s string) bool {
 	return storageNamePattern.MatchString(s) && s != "." && !strings.Contains(s, "..")
 }
 
-// bindLuna returns the device that owns a Luna's cloud storage. The first device
+// bindLuna returns the device that owns a Luna's offsite storage. The first device
 // to bind a Luna id claims it, under that device's Luna entry. An identity whose
 // entry now belongs to a different device can never be rebound: the entry check
 // in authorizeLuna refuses it, and Luna mints a fresh identity for a new device.
@@ -209,10 +209,10 @@ var errLunaLimit = errors.New("too many Lunas on this account")
 // writeLunaBindError answers a failed bindLuna: the cap gets its own sentence, anything else is a retry.
 func writeLunaBindError(w http.ResponseWriter, err error) {
 	if errors.Is(err, errLunaLimit) {
-		JSONError(w, http.StatusConflict, "This account already has 25 Lunas with cloud backups. Delete the backups of one you no longer use, then try again.")
+		JSONError(w, http.StatusConflict, "This account already has 25 Lunas with offsite backups. Delete the backups of one you no longer use, then try again.")
 		return
 	}
-	JSONError(w, http.StatusInternalServerError, "Cloud storage could not check this Luna. Try again.")
+	JSONError(w, http.StatusInternalServerError, "Offsite storage could not check this Luna. Try again.")
 }
 
 // authorizeLuna lets the owning device use a Luna's storage. A PUT claims an
@@ -234,7 +234,7 @@ func authorizeLuna(exec storageQueryExec, w http.ResponseWriter, accountID, luna
 		return false
 	}
 	if bound != deviceID {
-		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another Luna on your account.")
+		JSONError(w, http.StatusForbidden, "This Luna's offsite storage belongs to another Luna on your account.")
 		return false
 	}
 	// Storage access derives from the device's current entry link, not from
@@ -255,7 +255,7 @@ func authorizeLuna(exec storageQueryExec, w http.ResponseWriter, accountID, luna
 		return false
 	}
 	if !allowed {
-		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another Luna on your account.")
+		JSONError(w, http.StatusForbidden, "This Luna's offsite storage belongs to another Luna on your account.")
 		return false
 	}
 	keepLunaWith(exec, accountID, lunaID)
@@ -296,7 +296,7 @@ func setSigningPublic(exec storageQueryExec, w http.ResponseWriter, accountID, l
 		return false
 	}
 	if bound != deviceID {
-		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another Luna on your account.")
+		JSONError(w, http.StatusForbidden, "This Luna's offsite storage belongs to another Luna on your account.")
 		return false
 	}
 	// Check the key and owner in the write itself so concurrent registrations
@@ -306,16 +306,16 @@ WHERE account_id = ? AND luna_id = ? AND device_id = ?
   AND (signing_public = '' OR LOWER(signing_public) = ?)`,
 		keyHex, accountID, lunaID, deviceID, keyHex)
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not save that signing key. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not save that signing key. Try again.")
 		return false
 	}
 	updated, err := result.RowsAffected()
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not save that signing key. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not save that signing key. Try again.")
 		return false
 	}
 	if updated == 0 {
-		JSONError(w, http.StatusConflict, "Cloud storage already has a different signing key for this Luna.")
+		JSONError(w, http.StatusConflict, "Offsite storage already has a different signing key for this Luna.")
 		return false
 	}
 	return true
@@ -323,7 +323,7 @@ WHERE account_id = ? AND luna_id = ? AND device_id = ?
 
 // deleteGraceSeconds is how long the bytes of a deleted pack or record stay in storage after Luna
 // deletes them. Luna's row disappears at once, so the data is gone from the user's side, but a stolen
-// device token or a bug in Luna cannot destroy the off-site copy faster than support can notice.
+// device token or a bug in Luna cannot destroy the offsite copy faster than support can notice.
 const deleteGraceSeconds = 7 * 24 * 3600
 
 // removeStored schedules a deleted blob for removal from the backend that holds it. The row that
@@ -360,7 +360,7 @@ func queuedBytes(exec storageQueryExec, accountID string) int64 {
 }
 
 func storageFull(w http.ResponseWriter) {
-	JSONError(w, http.StatusInsufficientStorage, "Your cloud storage is full.")
+	JSONError(w, http.StatusInsufficientStorage, "Your offsite storage is full.")
 }
 
 // putPackPrecheck runs PutPack's refusals with plain reads and no transaction, so a
@@ -380,16 +380,16 @@ func (h StorageHandler) putPackPrecheck(w http.ResponseWriter, r *http.Request) 
 	}
 	bound, _, found, err := lookupLuna(h.Deps, accountID, lunaID)
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not check this Luna. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not check this Luna. Try again.")
 		return 0, false, false
 	}
 	if found && bound != deviceIDFrom(r) {
-		JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another Luna on your account.")
+		JSONError(w, http.StatusForbidden, "This Luna's offsite storage belongs to another Luna on your account.")
 		return 0, false, false
 	}
 	entry, entryFound := resolveEntryReadOnly(h.DB, accountID, lunaID, deviceIDFrom(r))
 	if entryFound && !backupUnlockedForEntry(entry) {
-		JSONError(w, http.StatusPaymentRequired, "Add a payment card at connect.luna.libreloom.org to store your cloud backup.")
+		JSONError(w, http.StatusPaymentRequired, "Add a payment card at connect.luna.libreloom.org to store your offsite backup.")
 		return 0, false, false
 	}
 	id := chi.URLParam(r, "id")
@@ -429,7 +429,7 @@ func spoolPack(w http.ResponseWriter, r *http.Request, id string, remain int64) 
 	}
 	spool, err := os.CreateTemp("", "luna-pack-*")
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not save that data. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not save that data. Try again.")
 		return nil, 0, false
 	}
 	fail := func() (*os.File, int64, bool) {
@@ -446,7 +446,7 @@ func spoolPack(w http.ResponseWriter, r *http.Request, id string, remain int64) 
 				storageFull(w)
 				return fail()
 			}
-			JSONError(w, http.StatusRequestEntityTooLarge, "That data is too large to store in cloud storage. The limit is 64 MB per piece.")
+			JSONError(w, http.StatusRequestEntityTooLarge, "That data is too large to store in offsite storage. The limit is 64 MB per piece.")
 			return fail()
 		}
 		JSONError(w, http.StatusBadRequest, "The upload stopped before it finished. Try again.")
@@ -457,7 +457,7 @@ func spoolPack(w http.ResponseWriter, r *http.Request, id string, remain int64) 
 		return fail()
 	}
 	if _, err := spool.Seek(0, io.SeekStart); err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not save that data. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not save that data. Try again.")
 		return fail()
 	}
 	return spool, size, true
@@ -495,11 +495,11 @@ func (h StorageHandler) PutPack(w http.ResponseWriter, r *http.Request) {
 	dev, _ := DeviceFrom(r.Context())
 	entry, err := entryForStorageTx(tx, accountID, lunaID, dev.ID)
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not check this Luna. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not check this Luna. Try again.")
 		return
 	}
 	if !backupUnlockedForEntry(entry) {
-		JSONError(w, http.StatusPaymentRequired, "Add a payment card at connect.luna.libreloom.org to store your cloud backup.")
+		JSONError(w, http.StatusPaymentRequired, "Add a payment card at connect.luna.libreloom.org to store your offsite backup.")
 		return
 	}
 	var existing int
@@ -528,10 +528,10 @@ func (h StorageHandler) PutPack(w http.ResponseWriter, r *http.Request) {
 	n, backend, err := h.Store.Put(accountID, store.StorageSlot(lunaID), store.StoragePackPath(id), spool)
 	if err != nil {
 		if errors.Is(err, providers.ErrBackupNotConfigured) {
-			JSONError(w, http.StatusServiceUnavailable, "Cloud storage is not set up yet. Contact support.")
+			JSONError(w, http.StatusServiceUnavailable, "Offsite storage is not set up yet. Contact support.")
 			return
 		}
-		JSONError(w, http.StatusBadRequest, "Cloud storage could not save that data. Try again.")
+		JSONError(w, http.StatusBadRequest, "Offsite storage could not save that data. Try again.")
 		return
 	}
 	putDur := time.Since(putStart)
@@ -539,7 +539,7 @@ func (h StorageHandler) PutPack(w http.ResponseWriter, r *http.Request) {
 	// the same pack may have recorded them, and an unrecorded copy is harmless.
 	commitStart := time.Now()
 	if err := recordPack(tx, accountID, lunaID, id, scope, n, backend); err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not record that data. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not record that data. Try again.")
 		return
 	}
 	if err := commitDeviceTx(tx, dev); err != nil {
@@ -547,7 +547,7 @@ func (h StorageHandler) PutPack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cancelRemoval(h.Deps, accountID, lunaID, store.StoragePackPath(id))
-	// Phase split for the C5 cloud backup journey: body read, store upload, row commit.
+	// Phase split for the C5 offsite backup journey: body read, store upload, row commit.
 	w.Header().Set("Server-Timing", fmt.Sprintf("spool;dur=%d, put;dur=%d, commit;dur=%d",
 		spoolDur.Milliseconds(), putDur.Milliseconds(), time.Since(commitStart).Milliseconds()))
 	JSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "size": n, "created": true})
@@ -575,7 +575,7 @@ func (h StorageHandler) GetPack(w http.ResponseWriter, r *http.Request) {
 	}
 	id := chi.URLParam(r, "id")
 	if !storagePackIDPattern.MatchString(id) {
-		JSONError(w, http.StatusNotFound, "That pack is not in cloud storage.")
+		JSONError(w, http.StatusNotFound, "That pack is not in offsite storage.")
 		return
 	}
 	var size int64
@@ -583,12 +583,12 @@ func (h StorageHandler) GetPack(w http.ResponseWriter, r *http.Request) {
  WHERE account_id = ? AND luna_id = ? AND id = ?
    AND EXISTS (SELECT 1 FROM devices WHERE id = ? AND account_id = ? AND state = 'bound' AND auth_token_hash = ?)`,
 		accountID, lunaID, id, dev.ID, accountID, dev.AuthTokenHash).Scan(&size); err != nil {
-		JSONError(w, http.StatusNotFound, "That pack is not in cloud storage.")
+		JSONError(w, http.StatusNotFound, "That pack is not in offsite storage.")
 		return
 	}
 	rc, err := h.Store.Get(accountID, store.StorageSlot(lunaID), store.StoragePackPath(id))
 	if err != nil {
-		JSONError(w, http.StatusNotFound, "That pack is not in cloud storage.")
+		JSONError(w, http.StatusNotFound, "That pack is not in offsite storage.")
 		return
 	}
 	defer rc.Close()
@@ -601,7 +601,7 @@ func (h StorageHandler) GetPack(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// recordEgressForIdentity bills downloaded bytes to the entry behind a cloud
+// recordEgressForIdentity bills downloaded bytes to the entry behind an offsite
 // identity. A resolution failure skips the charge rather than failing a read
 // that already succeeded.
 func recordEgressForIdentity(db *database.DB, accountID, lunaID string, n int64) {
@@ -621,7 +621,7 @@ func (h StorageHandler) DeletePack(w http.ResponseWriter, r *http.Request) {
 	dev, _ := DeviceFrom(r.Context())
 	id := chi.URLParam(r, "id")
 	if !storagePackIDPattern.MatchString(id) {
-		JSONError(w, http.StatusNotFound, "That pack is not in cloud storage.")
+		JSONError(w, http.StatusNotFound, "That pack is not in offsite storage.")
 		return
 	}
 	var backend string
@@ -629,23 +629,23 @@ func (h StorageHandler) DeletePack(w http.ResponseWriter, r *http.Request) {
 	err := tx.QueryRow(`SELECT COALESCE(storage_backend, ''), size FROM storage_packs WHERE account_id = ? AND luna_id = ? AND id = ?`,
 		accountID, lunaID, id).Scan(&backend, &size)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not delete that pack. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not delete that pack. Try again.")
 		return
 	}
 	res, err := tx.Exec(`DELETE FROM storage_packs WHERE account_id = ? AND luna_id = ? AND id = ?`,
 		accountID, lunaID, id)
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not delete that pack. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not delete that pack. Try again.")
 		return
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not delete that pack. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not delete that pack. Try again.")
 		return
 	}
 	if n > 0 {
 		if err := removeStored(tx, backend, accountID, lunaID, store.StoragePackPath(id), size); err != nil {
-			JSONError(w, http.StatusInternalServerError, "Cloud storage could not delete that pack. Try again.")
+			JSONError(w, http.StatusInternalServerError, "Offsite storage could not delete that pack. Try again.")
 			return
 		}
 	}
@@ -692,11 +692,11 @@ func (h StorageHandler) PutRecord(w http.ResponseWriter, r *http.Request) {
 	dev, _ := DeviceFrom(r.Context())
 	entry, err := entryForStorageTx(tx, accountID, lunaID, dev.ID)
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not check this Luna. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not check this Luna. Try again.")
 		return
 	}
 	if !backupUnlockedForEntry(entry) {
-		JSONError(w, http.StatusPaymentRequired, "Add a payment card at connect.luna.libreloom.org to store your cloud backup.")
+		JSONError(w, http.StatusPaymentRequired, "Add a payment card at connect.luna.libreloom.org to store your offsite backup.")
 		return
 	}
 	var oldBytes int64
@@ -717,11 +717,11 @@ func (h StorageHandler) PutRecord(w http.ResponseWriter, r *http.Request) {
 	// Hold the inventory row lock until both the object and its row/version are settled.
 	// ListRecords takes the same lock, so no page can accept an intermediate inventory.
 	if err := database.BumpStorageRecordVersion(tx, accountID, lunaID); err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not prepare that save. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not prepare that save. Try again.")
 		return
 	}
 	if _, err := tx.Exec(`SAVEPOINT storage_record_row`); err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not prepare that save. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not prepare that save. Try again.")
 		return
 	}
 
@@ -737,14 +737,14 @@ func (h StorageHandler) PutRecord(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			bumpStorageRecordInventory(h.Deps, accountID, lunaID)
-			JSONError(w, http.StatusInternalServerError, "Cloud storage could not confirm that save. Try again.")
+			JSONError(w, http.StatusInternalServerError, "Offsite storage could not confirm that save. Try again.")
 			return
 		}
 		if errors.Is(err, providers.ErrBackupNotConfigured) {
-			JSONError(w, http.StatusServiceUnavailable, "Cloud storage is not set up yet. Contact support.")
+			JSONError(w, http.StatusServiceUnavailable, "Offsite storage is not set up yet. Contact support.")
 			return
 		}
-		JSONError(w, http.StatusBadRequest, "Cloud storage could not save that record. Try again.")
+		JSONError(w, http.StatusBadRequest, "Offsite storage could not save that record. Try again.")
 		return
 	}
 	if _, err := tx.Exec(`INSERT INTO storage_records (account_id, luna_id, kind, name, bytes, storage_backend, updated_at)
@@ -755,7 +755,7 @@ ON CONFLICT(account_id, luna_id, kind, name) DO UPDATE SET bytes = excluded.byte
 		// savepoint lets the transaction commit that version on both SQLite/PG.
 		if _, rollbackErr := tx.Exec(`ROLLBACK TO SAVEPOINT storage_record_row`); rollbackErr != nil {
 			bumpStorageRecordInventory(h.Deps, accountID, lunaID)
-			JSONError(w, http.StatusInternalServerError, "Cloud storage could not record that save. Try again.")
+			JSONError(w, http.StatusInternalServerError, "Offsite storage could not record that save. Try again.")
 			return
 		}
 		if commitErr := commitDeviceTx(tx, dev); commitErr != nil {
@@ -766,7 +766,7 @@ ON CONFLICT(account_id, luna_id, kind, name) DO UPDATE SET bytes = excluded.byte
 				return
 			}
 		}
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not record that save. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not record that save. Try again.")
 		return
 	}
 	if err := commitDeviceTx(tx, dev); err != nil {
@@ -777,7 +777,7 @@ ON CONFLICT(account_id, luna_id, kind, name) DO UPDATE SET bytes = excluded.byte
 		// A failed commit has an uncertain outcome. Make a best-effort follow-up
 		// generation bump so a restored old version cannot be accepted afterward.
 		bumpStorageRecordInventory(h.Deps, accountID, lunaID)
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not record that save. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not record that save. Try again.")
 		return
 	}
 	cancelRemoval(h.Deps, accountID, lunaID, rel)
@@ -808,7 +808,7 @@ func (h StorageHandler) GetRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	kind, name := chi.URLParam(r, "kind"), chi.URLParam(r, "name")
 	if !validStorageName(kind) || !validStorageName(name) {
-		JSONError(w, http.StatusNotFound, "That record is not in cloud storage.")
+		JSONError(w, http.StatusNotFound, "That record is not in offsite storage.")
 		return
 	}
 	var size int64
@@ -816,12 +816,12 @@ func (h StorageHandler) GetRecord(w http.ResponseWriter, r *http.Request) {
  WHERE account_id = ? AND luna_id = ? AND kind = ? AND name = ?
    AND EXISTS (SELECT 1 FROM devices WHERE id = ? AND account_id = ? AND state = 'bound' AND auth_token_hash = ?)`,
 		accountID, lunaID, kind, name, dev.ID, accountID, dev.AuthTokenHash).Scan(&size); err != nil {
-		JSONError(w, http.StatusNotFound, "That record is not in cloud storage.")
+		JSONError(w, http.StatusNotFound, "That record is not in offsite storage.")
 		return
 	}
 	rc, err := h.Store.Get(accountID, store.StorageSlot(lunaID), store.StorageRecordPath(kind, name))
 	if err != nil {
-		JSONError(w, http.StatusNotFound, "That record is not in cloud storage.")
+		JSONError(w, http.StatusNotFound, "That record is not in offsite storage.")
 		return
 	}
 	defer rc.Close()
@@ -852,27 +852,27 @@ func (h StorageHandler) DeleteRecord(w http.ResponseWriter, r *http.Request) {
 	err := tx.QueryRow(`SELECT COALESCE(storage_backend, ''), bytes FROM storage_records WHERE account_id = ? AND luna_id = ? AND kind = ? AND name = ?`,
 		accountID, lunaID, kind, name).Scan(&backend, &size)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not delete that record. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not delete that record. Try again.")
 		return
 	}
 	res, err := tx.Exec(`DELETE FROM storage_records WHERE account_id = ? AND luna_id = ? AND kind = ? AND name = ?`,
 		accountID, lunaID, kind, name)
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not delete that record. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not delete that record. Try again.")
 		return
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not delete that record. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not delete that record. Try again.")
 		return
 	}
 	if n > 0 {
 		if err := database.BumpStorageRecordVersion(tx, accountID, lunaID); err != nil {
-			JSONError(w, http.StatusInternalServerError, "Cloud storage could not delete that record. Try again.")
+			JSONError(w, http.StatusInternalServerError, "Offsite storage could not delete that record. Try again.")
 			return
 		}
 		if err := removeStored(tx, backend, accountID, lunaID, store.StorageRecordPath(kind, name), size); err != nil {
-			JSONError(w, http.StatusInternalServerError, "Cloud storage could not delete that record. Try again.")
+			JSONError(w, http.StatusInternalServerError, "Offsite storage could not delete that record. Try again.")
 			return
 		}
 	}
@@ -903,7 +903,7 @@ func (h StorageHandler) ListRecords(w http.ResponseWriter, r *http.Request) {
 		// keeps it while replacing object bytes and publishing the matching DB row.
 		tx, err := h.DB.BeginTx(r.Context(), nil)
 		if err != nil {
-			JSONError(w, http.StatusInternalServerError, "Cloud storage could not list those records. Try again.")
+			JSONError(w, http.StatusInternalServerError, "Offsite storage could not list those records. Try again.")
 			return
 		}
 		defer tx.Rollback()
@@ -917,23 +917,23 @@ func (h StorageHandler) ListRecords(w http.ResponseWriter, r *http.Request) {
 		}
 		accountID = current.AccountID.String
 		if err := database.LockStorageAccountWrite(tx, accountID); err != nil {
-			JSONError(w, http.StatusInternalServerError, "Cloud storage could not check this Luna. Try again.")
+			JSONError(w, http.StatusInternalServerError, "Offsite storage could not check this Luna. Try again.")
 			return
 		}
 		if !authorizeLuna(tx, w, accountID, lunaID, current.ID, false) {
 			return
 		}
 		if err := database.LockStorageRecordInventory(tx, accountID, lunaID); err != nil {
-			JSONError(w, http.StatusInternalServerError, "Cloud storage could not list those records. Try again.")
+			JSONError(w, http.StatusInternalServerError, "Offsite storage could not list those records. Try again.")
 			return
 		}
 		version, versionErr := storageRecordVersion(tx, accountID, lunaID)
 		if versionErr != nil {
-			JSONError(w, http.StatusInternalServerError, "Cloud storage could not list those records. Try again.")
+			JSONError(w, http.StatusInternalServerError, "Offsite storage could not list those records. Try again.")
 			return
 		}
 		if requestedVersion != nil && *requestedVersion != version {
-			JSONError(w, http.StatusConflict, "The cloud backup list changed during restore. Try restoring again.")
+			JSONError(w, http.StatusConflict, "Offsite backup list changed during restore. Try restoring again.")
 			return
 		}
 		var total uint64
@@ -952,7 +952,7 @@ func (h StorageHandler) ListRecords(w http.ResponseWriter, r *http.Request) {
 					accountID, lunaID, kind, prefix, prefixEnd).Scan(&total)
 			}
 			if countErr != nil {
-				JSONError(w, http.StatusInternalServerError, "Cloud storage could not list those records. Try again.")
+				JSONError(w, http.StatusInternalServerError, "Offsite storage could not list those records. Try again.")
 				return
 			}
 		}
@@ -966,7 +966,7 @@ func (h StorageHandler) ListRecords(w http.ResponseWriter, r *http.Request) {
 				accountID, lunaID, kind, prefix, prefixEnd, after, limit+1)
 		}
 		if err != nil {
-			JSONError(w, http.StatusInternalServerError, "Cloud storage could not list those records. Try again.")
+			JSONError(w, http.StatusInternalServerError, "Offsite storage could not list those records. Try again.")
 			return
 		}
 		defer rows.Close()
@@ -974,22 +974,22 @@ func (h StorageHandler) ListRecords(w http.ResponseWriter, r *http.Request) {
 		for rows.Next() {
 			var name string
 			if err := rows.Scan(&name); err != nil {
-				JSONError(w, http.StatusInternalServerError, "Cloud storage could not list those records. Try again.")
+				JSONError(w, http.StatusInternalServerError, "Offsite storage could not list those records. Try again.")
 				return
 			}
 			names = append(names, name)
 		}
 		if err := rows.Err(); err != nil {
-			JSONError(w, http.StatusInternalServerError, "Cloud storage could not list those records. Try again.")
+			JSONError(w, http.StatusInternalServerError, "Offsite storage could not list those records. Try again.")
 			return
 		}
 		currentVersion, versionErr := storageRecordVersion(tx, accountID, lunaID)
 		if versionErr != nil {
-			JSONError(w, http.StatusInternalServerError, "Cloud storage could not list those records. Try again.")
+			JSONError(w, http.StatusInternalServerError, "Offsite storage could not list those records. Try again.")
 			return
 		}
 		if currentVersion != version {
-			JSONError(w, http.StatusConflict, "The cloud backup list changed during restore. Try restoring again.")
+			JSONError(w, http.StatusConflict, "Offsite backup list changed during restore. Try restoring again.")
 			return
 		}
 		if err := commitDeviceTx(tx, dev); err != nil {
@@ -997,7 +997,7 @@ func (h StorageHandler) ListRecords(w http.ResponseWriter, r *http.Request) {
 				writeDeviceAuthError(w, err)
 				return
 			}
-			JSONError(w, http.StatusInternalServerError, "Cloud storage could not list those records. Try again.")
+			JSONError(w, http.StatusInternalServerError, "Offsite storage could not list those records. Try again.")
 			return
 		}
 		var nextAfter *string
@@ -1024,7 +1024,7 @@ func (h StorageHandler) ListRecords(w http.ResponseWriter, r *http.Request) {
    AND EXISTS (SELECT 1 FROM devices WHERE id = ? AND account_id = ? AND state = 'bound' AND auth_token_hash = ?)
  ORDER BY name`, accountID, lunaID, kind, dev.ID, accountID, dev.AuthTokenHash)
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not list those records. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not list those records. Try again.")
 		return
 	}
 	defer rows.Close()
@@ -1131,7 +1131,7 @@ func (h StorageHandler) SetSigningPublic(w http.ResponseWriter, r *http.Request)
 	}
 	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not check this Luna. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not check this Luna. Try again.")
 		return
 	}
 	defer tx.Rollback()
@@ -1144,7 +1144,7 @@ func (h StorageHandler) SetSigningPublic(w http.ResponseWriter, r *http.Request)
 	// This route can claim a Luna and consume the per-account cap, so it needs
 	// the exclusive account fence just like a storage PUT.
 	if err := database.LockStorageAccount(tx, accountID); err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not check this Luna. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not check this Luna. Try again.")
 		return
 	}
 	// Same fences as a storage write: this route claims an identity, so the
@@ -1152,15 +1152,15 @@ func (h StorageHandler) SetSigningPublic(w http.ResponseWriter, r *http.Request)
 	if entry, entryFound := resolveEntryReadOnly(tx, accountID, lunaID, current.ID); entryFound {
 		allowed, err := lunaEntryDeviceAllows(tx, entry.ID, current.ID)
 		if err != nil {
-			JSONError(w, http.StatusInternalServerError, "Cloud storage could not check this Luna. Try again.")
+			JSONError(w, http.StatusInternalServerError, "Offsite storage could not check this Luna. Try again.")
 			return
 		}
 		if !allowed {
-			JSONError(w, http.StatusForbidden, "This Luna's cloud storage belongs to another Luna on your account.")
+			JSONError(w, http.StatusForbidden, "This Luna's offsite storage belongs to another Luna on your account.")
 			return
 		}
 		if !backupUnlockedForEntry(entry) {
-			JSONError(w, http.StatusPaymentRequired, "Add a payment card at connect.luna.libreloom.org to store your cloud backup.")
+			JSONError(w, http.StatusPaymentRequired, "Add a payment card at connect.luna.libreloom.org to store your offsite backup.")
 			return
 		}
 	}
@@ -1200,7 +1200,7 @@ func (h StorageHandler) RevokeUserShareLinks(w http.ResponseWriter, r *http.Requ
 	}
 	if _, err := h.DB.Exec(`UPDATE share_links SET revoked_at = ? WHERE account_id = ? AND luna_id = ? AND revoked_at = 0 AND created_at <= ?`,
 		time.Now().Unix(), accountID, lunaID, before); err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not turn off this link. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not turn off this link. Try again.")
 		return
 	}
 	JSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -1231,7 +1231,7 @@ func (h StorageHandler) Usage(w http.ResponseWriter, r *http.Request) {
 }
 
 // backupUnlockedForEntry reports whether an entry's billing lets its Luna
-// store cloud backups right now.
+// store offsite backups right now.
 func backupUnlockedForEntry(e lunaEntry) bool {
 	return billing.BackupsUnlocked(e.HasCard, e.BillingStatus)
 }

@@ -18,7 +18,6 @@ import {
   Sparkles,
   Sun,
   User,
-  X,
 } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
@@ -36,11 +35,6 @@ import { Input } from "../components/ui/input.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useTheme } from "../context/ThemeContext.jsx";
 import { useAnimatedHeight } from "../hooks/useAnimatedHeight.js";
-import {
-  meetsPasswordPolicy,
-  PASSWORD_POLICY_HELPER,
-  passwordChecks,
-} from "../lib/passwordPolicy.js";
 import {
   DEVICE_ONLINE_POLL_MS,
   fetchDeviceSetupReadiness,
@@ -169,70 +163,6 @@ function emailOk(email) {
   return /^\S+@\S+\.\S+$/.test(email.trim());
 }
 
-const STRENGTH_LABEL = ["", "Weak", "Fair", "Good", "Strong"];
-const STRENGTH_COLOR = ["", "bg-error", "bg-warning", "bg-warning", "bg-success"];
-
-/** @param {{ score: number }} props */
-function PasswordStrengthBar({ score }) {
-  return (
-    <div className="flex gap-1 mt-2.5" aria-hidden="true">
-      {[1, 2, 3, 4].map((lvl) => (
-        <div
-          key={lvl}
-          className={cn(
-            "h-1 flex-1 rounded-full motion-safe:transition-all motion-safe:duration-300",
-            lvl <= score ? STRENGTH_COLOR[score] : "bg-muted",
-          )}
-        />
-      ))}
-    </div>
-  );
-}
-
-/** A single password requirement chip: green check when met, muted X when missing. */
-/** @param {{ ok: boolean, label: string }} props */
-function ReqChip({ ok, label }) {
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1 font-mono text-xs motion-safe:transition-colors motion-safe:duration-200",
-        ok ? "text-foreground" : "text-muted-foreground",
-      )}
-    >
-      {ok ? (
-        <Check className="h-3 w-3 text-success" aria-hidden="true" />
-      ) : (
-        <X className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-      )}
-      {label}
-    </span>
-  );
-}
-
-/** Live checklist + strength bar — mirrors Sol / Luna setup. */
-/** @param {{ password: string }} props */
-function PasswordRequirements({ password }) {
-  const strength = passwordChecks(password);
-  if (!password) return null;
-  return (
-    <div className="mt-1" aria-live="polite">
-      <PasswordStrengthBar score={strength.score} />
-      <div className="mt-1.5 flex items-center justify-between">
-        <p className="font-mono text-xs text-foreground">{STRENGTH_LABEL[strength.score]}</p>
-        <p className={cn("font-mono text-xs", strength.ok ? "text-foreground" : "text-muted-foreground")}>
-          {strength.ok ? "✓ Acceptable" : "Not strong enough yet"}
-        </p>
-      </div>
-      <div className="flex flex-wrap gap-x-3 gap-y-1 mt-2">
-        <ReqChip ok={strength.hasLength} label="12+ characters" />
-        <ReqChip ok={strength.hasLetter} label="letters" />
-        <ReqChip ok={strength.hasDigit} label="numbers" />
-        <ReqChip ok={strength.hasSpecial} label="symbols" />
-      </div>
-    </div>
-  );
-}
-
 function pathFromLocation(pathname) {
   if (pathname === "/diyonboarding" || pathname === "/register") return "diy";
   return "official";
@@ -319,7 +249,7 @@ function ErrorBanner({ error }) {
 /**
  * Fades content in once after first paint, then drops the animation class.
  * Leaving the class on the element lets any later animation shutdown (such as
- * a password manager toggling animations on a focused field) replay the fade.
+ * an autofill control toggling animations on a focused field) replay the fade.
  * @param {{ animate?: boolean, children?: import("react").ReactNode }} props
  */
 function FadeIn({ animate = true, children }) {
@@ -481,7 +411,6 @@ export default function OnboardingPage() {
   // Prefill from the signed-in account on first paint when available; later seeding is step-entry only.
   const [email, setEmail] = useState(() => saved.current?.email || me?.email || "");
   const accountEmailVisitSeededRef = useRef(false);
-  const [password, setPassword] = useState("");
   const [name, setName] = useState(
     isAddFresh || (resumeDevice && !savedForThisLuna) ? "" : saved.current?.name || "",
   );
@@ -511,7 +440,7 @@ export default function OnboardingPage() {
   const [pairingPhase, setPairingPhase] = useState("idle");
   const pairingStartedAtRef = useRef(0);
   const [isLoginMode, setIsLoginMode] = useState(false);
-  const [authSubStep, setAuthSubStep] = useState(0);
+  const [loginSent, setLoginSent] = useState(false);
   const [copied, setCopied] = useState("");
   const [checkingVerification, setCheckingVerification] = useState(false);
   const [resendState, setResendState] = useState("idle");
@@ -1082,91 +1011,18 @@ export default function OnboardingPage() {
     };
   }, [pairingId, pairingPhase, step, refresh, goTo]);
 
-  const authFields = isLoginMode
-    ? [
-        {
-          id: "onb-email",
-          question: "What's your email address?",
-          hint: "The one you used for Luna Connect.",
-          value: email,
-          setValue: setEmail,
-          type: "email",
-          placeholder: "you@example.com",
-          autoComplete: "username",
-          valid: emailOk(email),
-        },
-        {
-          id: "onb-password",
-          question: "And your password?",
-          value: password,
-          setValue: setPassword,
-          type: "password",
-          placeholder: "Your password",
-          autoComplete: "current-password",
-          valid: password.length > 0,
-        },
-      ]
-    : [
-        {
-          id: "onb-email",
-          question: "What's your email address?",
-          hint: "You use it to sign in to Luna Connect. Your account on Luna is a separate account.",
-          value: email,
-          setValue: setEmail,
-          type: "email",
-          placeholder: "you@example.com",
-          autoComplete: "username",
-          valid: emailOk(email),
-        },
-        {
-          id: "onb-password",
-          question: "Choose a password",
-          hint: PASSWORD_POLICY_HELPER,
-          value: password,
-          setValue: setPassword,
-          type: "password",
-          placeholder: "Password",
-          autoComplete: "new-password",
-          valid: meetsPasswordPolicy(password),
-          showPasswordRequirements: true,
-        },
-      ];
-
-  const currentAuthField = authFields[authSubStep] || authFields[0];
-  const isLastAuthSubStep = authSubStep === authFields.length - 1;
-
   const handleAuth = async (e) => {
     e.preventDefault();
-    if (!currentAuthField.valid || loading) return;
-    if (!isLastAuthSubStep) {
-      if (!isLoginMode && authSubStep === 0) {
-        setError("");
-        setLoading(true);
-        try {
-          await api("/api/v1/account/check-email", {
-            method: "POST",
-            body: JSON.stringify({ email: email.trim() }),
-          });
-          setFadeContent(true);
-          setAuthSubStep((s) => s + 1);
-        } catch (err) {
-          setError(err.message || "Could not continue. Check your details and try again.");
-        } finally {
-          setLoading(false);
-        }
-        return;
-      }
-      setError("");
-      setFadeContent(true);
-      setAuthSubStep((s) => s + 1);
-      return;
-    }
+    if (!emailOk(email) || loading) return;
     setError("");
     setLoading(true);
     try {
-      const account = isLoginMode
-        ? await login(email.trim(), password)
-        : await register(email.trim(), password);
+      if (isLoginMode) {
+        await login(email.trim(), path === "diy" ? "diyonboarding" : "onboarding");
+        setLoginSent(true);
+        return;
+      }
+      const account = await register(email.trim(), path === "diy" ? "diyonboarding" : "onboarding");
       if (!account?.email_verified) {
         goTo("verify");
         return;
@@ -1178,6 +1034,42 @@ export default function OnboardingPage() {
       setLoading(false);
     }
   };
+
+  const checkSignIn = useCallback(async () => {
+    const account = await refresh();
+    if (!account) return false;
+    setLoginSent(false);
+    await continueAfterVerification(account);
+    return true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!loginSent) return undefined;
+    let cancelled = false;
+    const check = async () => {
+      if (cancelled) return;
+      try {
+        await checkSignIn();
+      } catch {
+        /* keep waiting */
+      }
+    };
+    const pollWhenVisible = () => {
+      if (document.visibilityState === "visible") check();
+    };
+    const timer = setInterval(pollWhenVisible, VERIFY_POLL_MS);
+    const stopCrossTab = listenForEmailVerifiedCrossTab(check);
+    document.addEventListener("visibilitychange", pollWhenVisible);
+    window.addEventListener("focus", pollWhenVisible);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      stopCrossTab();
+      document.removeEventListener("visibilitychange", pollWhenVisible);
+      window.removeEventListener("focus", pollWhenVisible);
+    };
+  }, [loginSent, checkSignIn]);
 
   const handleCopy = async (label, text) => {
     try {
@@ -1223,13 +1115,12 @@ export default function OnboardingPage() {
 
   const handleBack = () => {
     setError("");
-    if (step === "welcome" || (path === "diy" && step === "account" && authSubStep === 0)) {
-      if (isAuthenticated) navigate("/");
+    if (loginSent) {
+      setLoginSent(false);
       return;
     }
-    if (step === "account" && authSubStep > 0) {
-      setFadeContent(true);
-      setAuthSubStep((s) => s - 1);
+    if (step === "welcome" || (path === "diy" && step === "account" && !isAuthenticated)) {
+      if (isAuthenticated) navigate("/");
       return;
     }
     if (backPastLink) return;
@@ -1253,7 +1144,7 @@ export default function OnboardingPage() {
         size="lg"
         className="w-full"
         onClick={() => {
-          setAuthSubStep(0);
+          setLoginSent(false);
           goTo("account");
         }}
       >
@@ -1262,71 +1153,115 @@ export default function OnboardingPage() {
     </StepShell>
   );
 
-  const renderAccount = () => (
-    <StepShell
-      icon={User}
-      title={isLoginMode ? "Welcome back" : path === "diy" ? "Set up a Luna I installed myself" : "Create your account"}
-    >
-      <div className="flex w-full items-center justify-between mb-8">
-        <span className="text-xs font-mono text-muted-foreground">
-          {authSubStep + 1} of {authFields.length}
-        </span>
-        <button
-          type="button"
-          onClick={() => {
-            setIsLoginMode(!isLoginMode);
-            setError("");
-            setFadeContent(true);
-            setAuthSubStep(0);
-          }}
-          className="text-xs text-muted-foreground hover:text-card-foreground underline underline-offset-4 motion-safe:transition-colors"
-        >
-          {isLoginMode ? "Need an account? Register" : "Already have an account? Sign in"}
-        </button>
-      </div>
-      <form onSubmit={handleAuth} className="w-full text-left">
-        <ShakeTarget shake={error} loading={loading}>
-          <FadeIn key={`${isLoginMode ? "login" : "register"}-${authSubStep}`} animate={fadeContent}>
-            <label htmlFor={currentAuthField.id} className="block font-mono text-xl text-card-foreground mb-5 leading-snug">
-              {currentAuthField.question}
-            </label>
-            <Input
-              id={currentAuthField.id}
-              type={currentAuthField.type}
-              value={currentAuthField.value}
-              onChange={(e) => currentAuthField.setValue(e.target.value)}
-              placeholder={currentAuthField.placeholder}
-              autoComplete={currentAuthField.autoComplete}
-              autoFocus
-            />
-            {/* Hide the short policy helper once live requirement chips are showing. */}
-            {currentAuthField.hint &&
-              !(currentAuthField.showPasswordRequirements && currentAuthField.value) && (
-              <p className="mt-2.5 text-xs text-muted-foreground leading-relaxed">{currentAuthField.hint}</p>
-            )}
-            {currentAuthField.showPasswordRequirements && (
-              <PasswordRequirements password={currentAuthField.value} />
-            )}
-          </FadeIn>
-        </ShakeTarget>
+  const renderLoginSent = () => (
+    <StepShell icon={MailOpen} title="Check your inbox">
+      <p className="text-muted-foreground text-sm leading-relaxed mb-8 text-pretty">
+        If you have a Luna Connect account, we sent a sign-in link to{" "}
+        <span className="font-mono text-card-foreground">{email.trim()}</span>. Open it in this browser to continue.
+      </p>
+      <div className="space-y-5">
+        <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="w-4 h-4 animate-spin" />
+          Waiting for sign-in…
+        </div>
         <Button
-          type="submit"
           size="lg"
-          className="w-full mt-8"
+          className="w-full"
           loading={loading}
-          disabled={!currentAuthField.valid}
+          onClick={async () => {
+            setLoading(true);
+            setError("");
+            try {
+              const signedIn = await checkSignIn();
+              if (!signedIn) {
+                setError("We do not see a sign-in yet. Open the link in the email, then try again.");
+              }
+            } catch (err) {
+              setError(err.message || "Could not check your sign-in. Try again in a moment.");
+            } finally {
+              setLoading(false);
+            }
+          }}
         >
-          {isLastAuthSubStep ? (isLoginMode ? "Sign in" : "Create account") : "Continue"}
-          <ArrowRight className="w-4 h-4" />
+          Check again
         </Button>
-      </form>
-      {!isLoginMode && path === "diy" ? (
-        <p className="text-sm text-muted-foreground leading-relaxed mt-4 text-left">
-          After you verify your email, a $1 card check on Stripe confirms your card before we show your device token.
+        <p className="text-center text-sm text-muted-foreground">
+          <button
+            type="button"
+            className="underline underline-offset-2 hover:text-card-foreground motion-safe:transition-colors"
+            onClick={() => {
+              setLoginSent(false);
+              setError("");
+            }}
+          >
+            Use a different email
+          </button>
         </p>
-      ) : null}
+      </div>
     </StepShell>
   );
+
+  const renderAccount = () => {
+    if (loginSent) return renderLoginSent();
+    return (
+      <StepShell
+        icon={User}
+        title={isLoginMode ? "Welcome back" : path === "diy" ? "Set up a Luna I installed myself" : "Create your account"}
+      >
+        <div className="flex w-full items-center justify-end mb-8">
+          <button
+            type="button"
+            onClick={() => {
+              setIsLoginMode(!isLoginMode);
+              setError("");
+              setFadeContent(true);
+            }}
+            className="text-xs text-muted-foreground hover:text-card-foreground underline underline-offset-4 motion-safe:transition-colors"
+          >
+            {isLoginMode ? "Need an account? Register" : "Already have an account? Sign in"}
+          </button>
+        </div>
+        <form onSubmit={handleAuth} className="w-full text-left">
+          <ShakeTarget shake={error} loading={loading}>
+            <FadeIn key={isLoginMode ? "login" : "register"} animate={fadeContent}>
+              <label htmlFor="onb-email" className="block font-mono text-xl text-card-foreground mb-5 leading-snug">
+                What&apos;s your email address?
+              </label>
+              <Input
+                id="onb-email"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                autoComplete="username"
+                autoFocus
+              />
+              <p className="mt-2.5 text-xs text-muted-foreground leading-relaxed">
+                {isLoginMode
+                  ? "We email you a sign-in link. No password needed."
+                  : "You use it to sign in to Luna Connect. Your account on Luna is a separate account."}
+              </p>
+            </FadeIn>
+          </ShakeTarget>
+          <Button
+            type="submit"
+            size="lg"
+            className="w-full mt-8"
+            loading={loading}
+            disabled={!emailOk(email)}
+          >
+            {isLoginMode ? "Email me a sign-in link" : "Create account"}
+            <ArrowRight className="w-4 h-4" />
+          </Button>
+        </form>
+        {!isLoginMode && path === "diy" ? (
+          <p className="text-sm text-muted-foreground leading-relaxed mt-4 text-left">
+            After you verify your email, a $1 card check on Stripe confirms your card before we show your device token.
+          </p>
+        ) : null}
+      </StepShell>
+    );
+  };
 
   const renderSignedInAccount = () => {
     const resumeEntry = resumeDevice
@@ -1356,7 +1291,7 @@ export default function OnboardingPage() {
               setLoading(true);
               try {
                 if (nextEmail !== me?.email) {
-                  await updateAccountEmail(nextEmail, "onboarding");
+                  await updateAccountEmail(nextEmail, path === "diy" ? "diyonboarding" : "onboarding");
                 }
                 goTo("verify");
               } catch (err) {
@@ -1496,7 +1431,7 @@ export default function OnboardingPage() {
                     try {
                       const res = await api("/api/v1/account/resend-verification", {
                         method: "POST",
-                        body: JSON.stringify({ source: "onboarding" }),
+                        body: JSON.stringify({ source: path === "diy" ? "diyonboarding" : "onboarding" }),
                       });
                       if (res?.email_verified || res?.already_verified) {
                         await advancePastVerify();
@@ -1753,14 +1688,14 @@ export default function OnboardingPage() {
   };
 
   const renderBackup = () => (
-    <StepShell icon={HardDrive} title="Optional cloud backup" className="max-w-md">
+    <StepShell icon={HardDrive} title="Optional offsite backup" className="max-w-md">
       {cancelledPayment ? (
         <InlineError className="mb-6">
           That payment was not finished. Try again, or use a different card on Stripe&apos;s payment page.
         </InlineError>
       ) : null}
       <p className="text-sm text-foreground leading-relaxed mb-6 text-pretty">
-        Add a card to back up the files on Luna to the cloud.
+        Add a card to back up the files on Luna offsite.
       </p>
       <BackupPricingTable className="mb-6" />
       <CheckoutButton
@@ -1776,7 +1711,7 @@ export default function OnboardingPage() {
         }}
         onError={(err) => setError(err.message)}
       >
-        Turn on cloud backup
+        Turn on offsite backup
       </CheckoutButton>
       {checkout.status === "checking" && (
         <p className="text-sm text-foreground mt-3" role="status">Checking your payment with Stripe…</p>
@@ -1926,7 +1861,7 @@ export default function OnboardingPage() {
         ) : null}
         <p className="text-sm text-foreground mb-6 leading-relaxed">
           We charge $1 once, plus any sales tax or VAT, to confirm your card works. That $1 becomes credit for this
-          Luna&apos;s cloud backup.
+          Luna&apos;s offsite backup.
         </p>
         <CheckoutButton
           kind="card_check"
@@ -1975,7 +1910,7 @@ export default function OnboardingPage() {
     (path === "official" && step === "welcome") ||
     step === "done" ||
     step === "plug-in" ||
-    (path === "diy" && step === "account" && authSubStep === 0 && !isAuthenticated)
+    (path === "diy" && step === "account" && !isAuthenticated && !loginSent)
   );
 
   return (

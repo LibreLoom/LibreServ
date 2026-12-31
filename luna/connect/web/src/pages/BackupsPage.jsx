@@ -13,15 +13,15 @@ import { PageHeader } from "../components/ui/page-header.jsx";
 import { ProgressBar } from "../components/ui/progress.jsx";
 import { BackupPricingTable } from "../components/BackupPricingTable.jsx";
 import { CheckoutButton } from "../components/CheckoutButton.jsx";
-import { UnlockCard } from "../components/cloud/UnlockCard.jsx";
-import { CloudBrowser } from "../components/cloud/CloudBrowser.jsx";
-import { ShareLinksCard } from "../components/cloud/ShareLinksCard.jsx";
-import { StepUpCard } from "../components/cloud/StepUpCard.jsx";
+import { UnlockCard } from "../components/offsite/UnlockCard.jsx";
+import { OffsiteBrowser } from "../components/offsite/OffsiteBrowser.jsx";
+import { ShareLinksCard } from "../components/offsite/ShareLinksCard.jsx";
+import { StepUpCard } from "../components/offsite/StepUpCard.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { api } from "../api.js";
 import { LINK_MANAGE_URL, useCheckoutReturn } from "../billing/checkout.js";
-import { accountSource, deleteLunaBackups, listLunas } from "../lib/cloudSource.js";
-import { unlockBackups } from "../lib/cloudUnlock.js";
+import { accountSource, deleteLunaBackups, listLunas } from "../lib/offsiteSource.js";
+import { unlockBackups } from "../lib/offsiteUnlock.js";
 import { useStepUp } from "../hooks/useStepUp.js";
 
 function daysUntil(unixSeconds) {
@@ -68,7 +68,7 @@ function MonthlyCostHighlight({ amount, creditCents = 0, lunaLabel = "" }) {
 function CancelPaymentSection({ confirmCancel, setConfirmCancel, busy, onCancel, storedBytes, estimatedMonth, perLuna = false, testIdSuffix = "" }) {
   const actionsHeadingId = useId();
   const cancelHeadingId = useId();
-  // The card only goes with the cloud copies, so turning payment off deletes them.
+  // The card only goes with offsite copies, so turning payment off deletes them.
   const stored = Number(storedBytes || 0) > 0;
   const owed = Number(estimatedMonth || 0);
   if (!confirmCancel) {
@@ -91,20 +91,20 @@ function CancelPaymentSection({ confirmCancel, setConfirmCancel, busy, onCancel,
       <h4 id={cancelHeadingId} className="font-mono text-sm">
         {stored
           ? perLuna
-            ? "Turn off payment and delete this Luna's cloud copies?"
-            : "Turn off payment and delete your cloud copies?"
+            ? "Turn off payment and delete this Luna's offsite copies?"
+            : "Turn off payment and delete your offsite copies?"
           : "Turn off payment?"}
       </h4>
       {stored ? (
         <>
           <p className="text-sm leading-relaxed">
             {perLuna
-              ? "This Luna's cloud copies can only stay while a card pays for them. Download anything you need first."
-              : "Your cloud copies can only stay while a card pays for them. Download anything you need first."}
+              ? "This Luna's offsite copies can only stay while a card pays for them. Download anything you need first."
+              : "Your offsite copies can only stay while a card pays for them. Download anything you need first."}
           </p>
           <ul className="text-sm leading-relaxed list-disc pl-5 space-y-1">
             <li>We charge this month so far to your card within about an hour: about ${owed.toFixed(2)} plus tax.</li>
-            <li>{perLuna ? "We delete this Luna's cloud copies right away. This can't be undone." : "We delete every cloud copy right away. This can't be undone."}</li>
+            <li>{perLuna ? "We delete this Luna's offsite copies right away. This can't be undone." : "We delete every offsite copy right away. This can't be undone."}</li>
             <li>Your files on Luna stay as they are.</li>
           </ul>
         </>
@@ -204,7 +204,7 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, lunaLabel = "
       <p className="text-sm leading-relaxed">
         {billURL
           ? "On Stripe's page you can confirm the payment with your bank or use a different card."
-          : "Stripe sells cloud backup through Link, so your card is kept and changed there."}
+          : "Stripe sells offsite backup through Link, so your card is kept and changed there."}
       </p>
     </div>
   );
@@ -240,10 +240,10 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, lunaLabel = "
         <CardContent className="space-y-5">
           <p className="text-sm leading-relaxed">
             {nothingStored
-              ? `No cloud backups are stored for ${lunaLabel}, so nothing needs downloading.`
+              ? `No offsite backups are stored for ${lunaLabel}, so nothing needs downloading.`
               : daysLeft === 0
-                ? `We're deleting ${possessive} cloud copies now.`
-                : `We still have the cloud copies for ${lunaLabel} for ${daysLeft === 1 ? "1 more day" : `${daysLeft} more days`}. ${paymentFailed ? "Pay the bill to keep them" : `Add a card for ${lunaLabel} to keep them`}, or download anything you need before they are gone.`}
+                ? `We're deleting ${possessive} offsite copies now.`
+                : `We still have offsite copies for ${lunaLabel} for ${daysLeft === 1 ? "1 more day" : `${daysLeft} more days`}. ${paymentFailed ? "Pay the bill to keep them" : `Add a card for ${lunaLabel} to keep them`}, or download anything you need before they are gone.`}
           </p>
           <Separator />
           <section className="space-y-3" aria-labelledby={reactivateHeadingId}>
@@ -266,7 +266,7 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, lunaLabel = "
         </CardHeader>
         <CardContent className="space-y-5">
           <p className="text-sm leading-relaxed">
-            The last cloud backup payment for {lunaLabel} didn&apos;t go through.
+            The last offsite backup payment for {lunaLabel} didn&apos;t go through.
           </p>
           {updateCard}
           {shownError && <InlineError>{shownError}</InlineError>}
@@ -283,7 +283,7 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, lunaLabel = "
         </CardHeader>
         <CardContent className="space-y-5">
           <p className="text-sm leading-relaxed">
-            Add a payment card for {lunaLabel} so we can store a cloud backup of your files off-site.
+            Add a payment card for {lunaLabel} so we can store an offsite backup of your files.
           </p>
           {addCard}
           {shownError && <InlineError>{shownError}</InlineError>}
@@ -296,7 +296,7 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, lunaLabel = "
     <Card data-testid={`backups-open${suffix}`}>
       <CardHeader>
         <div className="flex flex-wrap items-center gap-2">
-          <CardTitle>Cloud backups</CardTitle>
+          <CardTitle>Offsite backups</CardTitle>
           <Badge variant="success">Payment on</Badge>
         </div>
       </CardHeader>
@@ -337,7 +337,7 @@ function entryBillingSource(entry) {
   };
 }
 
-/** Cloud identities grouped under each Luna entry, plus one group per entry-less identity. */
+/** Offsite identities grouped under each Luna entry, plus one group per entry-less identity. */
 function entryGroupsFor(me, lunas) {
   const entries = (Array.isArray(me?.lunas) ? me.lunas : []).filter(Boolean);
   const identities = (Array.isArray(lunas) ? lunas : []).filter(Boolean);
@@ -376,7 +376,7 @@ function entryLabel(entry) {
  * Per-Luna groups with one shared unlock: choosing another Luna's files locks
  * the Luna that was open, exactly as identities did in the single files card.
  */
-function GroupedBackups({ groups, focusLunaId, reloadLunas, onNotice, paired, onRefresh, showFiles = true }) {
+function GroupedBackups({ groups, focusLunaId, reloadLunas, onNotice, paired, onRefresh, showFiles = true, stepUp }) {
   const [unlocked, setUnlocked] = useState(null);
   const [chosenId, setChosenId] = useState("");
   const allIdentities = groups.flatMap((group) => group.identities);
@@ -402,10 +402,10 @@ function GroupedBackups({ groups, focusLunaId, reloadLunas, onNotice, paired, on
     setUnlocked({ lunaId, backups: result.backups });
   }
 
-  async function removeIdentity(id, password) {
+  async function removeIdentity(id) {
     onNotice("");
     try {
-      await deleteLunaBackups(id, password);
+      await deleteLunaBackups(id);
     } catch (err) {
       if (err?.status !== 404) throw err;
     }
@@ -431,7 +431,7 @@ function GroupedBackups({ groups, focusLunaId, reloadLunas, onNotice, paired, on
           Lock
         </Button>
       </div>
-      <CloudBrowser source={source} backups={backups} showPrivateArea />
+      <OffsiteBrowser source={source} backups={backups} showPrivateArea />
     </div>
   ) : (
     <div className="space-y-4">
@@ -490,7 +490,8 @@ function GroupedBackups({ groups, focusLunaId, reloadLunas, onNotice, paired, on
                         key={luna.luna_id}
                         luna={luna}
                         forceOpen={luna.luna_id === focusLunaId}
-                        onDelete={(password) => removeIdentity(luna.luna_id, password)}
+                        onDelete={() => removeIdentity(luna.luna_id)}
+                        stepUp={stepUp}
                       >
                         {luna.luna_id === lunaId ? (
                           shownFiles
@@ -560,6 +561,7 @@ export function BackupsTab({ me, lunas, paired, onRefresh, reloadLunas, error, f
         paired={paired}
         onRefresh={onRefresh}
         showFiles={gate.steppedUp}
+        stepUp={gate}
       />
     </div>
   );
@@ -597,7 +599,7 @@ export default function BackupsPage() {
   return (
     <Layout>
       <PageHeader
-        title="Cloud backups"
+        title="Offsite backups"
         description="A second place for your files if a drive fails or the house is gone."
       />
       {checkout.status === "checking" && (

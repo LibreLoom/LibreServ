@@ -20,14 +20,14 @@ import (
 func shareFixture(t *testing.T) (Deps, string) {
 	t.Helper()
 	d := testDeps(t)
-	owner := cloudAccount(t, d, "owner@example.com")
-	cloudLuna(t, d, owner, "home-luna", "Living room drive")
+	owner := offsiteAccount(t, d, "owner@example.com")
+	offsiteLuna(t, d, owner, "home-luna", "Living room drive")
 	return d, owner
 }
 
-// shareReq is cloudReq with a body and an optional X-Share-Token header.
+// shareReq is offsiteReq with a body and an optional X-Share-Token header.
 func shareReq(accountID, method, target, body string, params map[string]string, token string) *http.Request {
-	req := cloudReq(accountID, method, target, params)
+	req := offsiteReq(accountID, method, target, params)
 	req.Body = io.NopCloser(strings.NewReader(body))
 	if token != "" {
 		req.Header.Set(shareTokenHeader, token)
@@ -190,7 +190,7 @@ func TestShareDeadLinksGetSameNotFound(t *testing.T) {
 
 func TestShareRevokeOnlyOwnAccount(t *testing.T) {
 	d, owner := shareFixture(t)
-	other := cloudAccount(t, d, "other@example.com")
+	other := offsiteAccount(t, d, "other@example.com")
 	id, token := createShare(t, d, owner, shareBody())
 
 	rec := httptest.NewRecorder()
@@ -238,13 +238,13 @@ func TestShareRecordsAndPacksReachWholeLuna(t *testing.T) {
 	d, owner := shareFixture(t)
 	// Two people's backups live on one Luna. A per-Luna link returns both;
 	// the recovery phrase decides in the browser what decrypts.
-	cloudRecord(t, d, owner, "home-luna", "keys", cloudProtA+".1."+cloudUserA, []byte("key a"))
-	cloudRecord(t, d, owner, "home-luna", "keys", cloudProtB+".1."+cloudUserB, []byte("key b"))
-	cloudRecord(t, d, owner, "home-luna", "snapshots", "snap-a.json", snapshotJSON(cloudProtA, hexPack('c')))
-	cloudRecord(t, d, owner, "home-luna", "snapshots", "snap-b.json", snapshotJSON(cloudProtB, hexPack('e')))
-	cloudPack(t, d, owner, "home-luna", hexPack('c'), "tagA", []byte("tree a"))
-	cloudPack(t, d, owner, "home-luna", hexPack('d'), "tagA", []byte("data a"))
-	cloudPack(t, d, owner, "home-luna", hexPack('e'), "tagB", []byte("tree b"))
+	offsiteRecord(t, d, owner, "home-luna", "keys", offsiteProtA+".1."+offsiteUserA, []byte("key a"))
+	offsiteRecord(t, d, owner, "home-luna", "keys", offsiteProtB+".1."+offsiteUserB, []byte("key b"))
+	offsiteRecord(t, d, owner, "home-luna", "snapshots", "snap-a.json", snapshotJSON(offsiteProtA, hexPack('c')))
+	offsiteRecord(t, d, owner, "home-luna", "snapshots", "snap-b.json", snapshotJSON(offsiteProtB, hexPack('e')))
+	offsitePack(t, d, owner, "home-luna", hexPack('c'), "tagA", []byte("tree a"))
+	offsitePack(t, d, owner, "home-luna", hexPack('d'), "tagA", []byte("data a"))
+	offsitePack(t, d, owner, "home-luna", hexPack('e'), "tagB", []byte("tree b"))
 
 	h := ShareLinkHandler{Deps: d}
 	_, tok := createShare(t, d, owner, shareBody())
@@ -333,9 +333,9 @@ func (w *cutOffWriter) Write(p []byte) (int, error) {
 
 func TestShareEgressRecordedAndCapped(t *testing.T) {
 	d, owner := shareFixture(t)
-	cloudRecord(t, d, owner, "home-luna", "keys", cloudProtA+".1."+cloudUserA, []byte("key a"))
-	cloudRecord(t, d, owner, "home-luna", "snapshots", "snap-a.json", snapshotJSON(cloudProtA, hexPack('c')))
-	cloudPack(t, d, owner, "home-luna", hexPack('c'), "tagA", []byte("tree a"))
+	offsiteRecord(t, d, owner, "home-luna", "keys", offsiteProtA+".1."+offsiteUserA, []byte("key a"))
+	offsiteRecord(t, d, owner, "home-luna", "snapshots", "snap-a.json", snapshotJSON(offsiteProtA, hexPack('c')))
+	offsitePack(t, d, owner, "home-luna", hexPack('c'), "tagA", []byte("tree a"))
 	id, token := createShare(t, d, owner, shareBody())
 	h := ShareLinkHandler{Deps: d}
 	packGet := func() *httptest.ResponseRecorder {
@@ -402,9 +402,9 @@ func TestShareEgressFallbackCapWithoutStoredPacks(t *testing.T) {
 
 func TestShareEgressRecordedWhenClientStopsEarly(t *testing.T) {
 	d, owner := shareFixture(t)
-	cloudRecord(t, d, owner, "home-luna", "keys", cloudProtA+".1."+cloudUserA, []byte("key a"))
-	cloudRecord(t, d, owner, "home-luna", "snapshots", "snap-a.json", snapshotJSON(cloudProtA, hexPack('c')))
-	cloudPack(t, d, owner, "home-luna", hexPack('c'), "tagA", []byte("tree a"))
+	offsiteRecord(t, d, owner, "home-luna", "keys", offsiteProtA+".1."+offsiteUserA, []byte("key a"))
+	offsiteRecord(t, d, owner, "home-luna", "snapshots", "snap-a.json", snapshotJSON(offsiteProtA, hexPack('c')))
+	offsitePack(t, d, owner, "home-luna", hexPack('c'), "tagA", []byte("tree a"))
 	id, token := createShare(t, d, owner, shareBody())
 
 	w := &cutOffWriter{header: http.Header{}, limit: 3}
@@ -434,7 +434,7 @@ func TestShareEgressRecordedWhenClientStopsEarly(t *testing.T) {
 
 func TestInfoIgnoresDeviceOfAnotherAccount(t *testing.T) {
 	d, owner := shareFixture(t)
-	other := cloudAccount(t, d, "elsewhere@example.com")
+	other := offsiteAccount(t, d, "elsewhere@example.com")
 	foreignDev, _ := mintDevice(t, d, "official")
 	if _, err := d.DB.Exec(`UPDATE devices SET account_id = ?, name = 'Their drive' WHERE id = ?`, other, foreignDev); err != nil {
 		t.Fatal(err)
@@ -462,9 +462,9 @@ func TestShareLinkPrivateItems(t *testing.T) {
 	d, acct, lunaPriv, authPub, authPriv := privFixture(t)
 	privWriteScope(t, d, acct, "main", privNsA, authPub, lunaPriv)
 	privWriteScope(t, d, acct, "other", privNsB, authPub, lunaPriv)
-	cloudRecord(t, d, acct, privTestLuna, "psnapshots", "main.0123", []byte("a"))
-	cloudRecord(t, d, acct, privTestLuna, "psnapshots", "other.0123", []byte("b"))
-	cloudPack(t, d, acct, privTestLuna, hexPack('f'), "main", []byte("private pack"))
+	offsiteRecord(t, d, acct, privTestLuna, "psnapshots", "main.0123", []byte("a"))
+	offsiteRecord(t, d, acct, privTestLuna, "psnapshots", "other.0123", []byte("b"))
+	offsitePack(t, d, acct, privTestLuna, hexPack('f'), "main", []byte("private pack"))
 	linkID, tok := createShare(t, d, acct, `{"luna_id":"`+privTestLuna+`"}`)
 	h := ShareLinkHandler{Deps: d}
 	records := func(kind string) *httptest.ResponseRecorder {
@@ -526,7 +526,7 @@ func TestShareLinkPrivateItems(t *testing.T) {
 func TestShareOpenThroughRoute(t *testing.T) {
 	d, acct, lunaPriv, authPub, authPriv := privFixture(t)
 	privWriteScope(t, d, acct, "main", "user_a", authPub, lunaPriv)
-	cloudRecord(t, d, acct, privTestLuna, "psnapshots", "main.0123", []byte("a"))
+	offsiteRecord(t, d, acct, privTestLuna, "psnapshots", "main.0123", []byte("a"))
 	_, tok := createShare(t, d, acct, `{"luna_id":"`+privTestLuna+`"}`)
 
 	ph := PrivateHandler{Deps: d}
@@ -611,11 +611,11 @@ func TestShareLinkSeesOnlyThePhrasesPrivateScope(t *testing.T) {
 func TestSharedPacksUnchanged(t *testing.T) {
 	d, acct, _, _, _ := privFixture(t)
 	data := []byte("shared pack")
-	cloudPack(t, d, acct, privTestLuna, hexPack('f'), "shared", data)
-	cloudRecord(t, d, acct, privTestLuna, "snapshots", "snap-shared.json", snapshotJSON(cloudProtA, hexPack('f')))
+	offsitePack(t, d, acct, privTestLuna, hexPack('f'), "shared", data)
+	offsiteRecord(t, d, acct, privTestLuna, "snapshots", "snap-shared.json", snapshotJSON(offsiteProtA, hexPack('f')))
 
 	rec := httptest.NewRecorder()
-	CloudReadHandler{Deps: d}.GetPack(rec, cloudReq(acct, http.MethodGet, "/x", map[string]string{"lunaID": privTestLuna, "id": hexPack('f')}))
+	OffsiteReadHandler{Deps: d}.GetPack(rec, offsiteReq(acct, http.MethodGet, "/x", map[string]string{"lunaID": privTestLuna, "id": hexPack('f')}))
 	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), data) {
 		t.Fatalf("account route pack: status %d body %q", rec.Code, rec.Body.String())
 	}
@@ -659,7 +659,7 @@ VALUES (?, ?, ?, ?, ?, ?)`, id, accountID, lunaID, "hash-"+id, created, now+3600
 		return at > 0
 	}
 	// A link created after the revocation cutoff is left on.
-	early := []byte(`{"user_id":"` + cloudUserA + `","before":` + strconv.FormatInt(now-100, 10) + `}`)
+	early := []byte(`{"user_id":"` + offsiteUserA + `","before":` + strconv.FormatInt(now-100, 10) + `}`)
 	rec := storageDo(t, h, http.MethodPost, "/share-links/revoke-user", tok, "luna1", early, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("early revoke status %d: %s", rec.Code, rec.Body.String())
@@ -668,7 +668,7 @@ VALUES (?, ?, ?, ?, ?, ?)`, id, accountID, lunaID, "hash-"+id, created, now+3600
 		t.Fatal("a link created after the cutoff was turned off")
 	}
 
-	body := []byte(`{"user_id":"` + cloudUserA + `","before":` + strconv.FormatInt(now, 10) + `}`)
+	body := []byte(`{"user_id":"` + offsiteUserA + `","before":` + strconv.FormatInt(now, 10) + `}`)
 	for i := 0; i < 2; i++ {
 		rec := storageDo(t, h, http.MethodPost, "/share-links/revoke-user", tok, "luna1", body, nil)
 		if rec.Code != http.StatusOK {

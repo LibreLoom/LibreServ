@@ -22,13 +22,13 @@ func TestCleanupRemovesUnverifiedIdleAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-10 * 24 * time.Hour).Unix()
-	_, err = db.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
-VALUES ('acct_idle', 'idle@b.co', 'x', 0, ?)`, old)
+	_, err = db.Exec(`INSERT INTO accounts (id, email, email_verified, created_at)
+VALUES ('acct_idle', 'idle@b.co', 0, ?)`, old)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
-VALUES ('acct_on', 'on@b.co', 'x', 1, ?)`, old)
+	_, err = db.Exec(`INSERT INTO accounts (id, email, email_verified, created_at)
+VALUES ('acct_on', 'on@b.co', 1, ?)`, old)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,8 +64,8 @@ func TestCleanupPurgesStorageOfRemovedAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-10 * 24 * time.Hour).Unix()
-	if _, err := db.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
-VALUES ('acct_gone', 'gone@b.co', 'x', 0, ?)`, old); err != nil {
+	if _, err := db.Exec(`INSERT INTO accounts (id, email, email_verified, created_at)
+VALUES ('acct_gone', 'gone@b.co', 0, ?)`, old); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO storage_packs (account_id, luna_id, id, size, created_at) VALUES ('acct_gone', 'luna1', 'pack1', 10, ?)`, old); err != nil {
@@ -127,7 +127,7 @@ func (notSetUpStore) DeleteBackend(string, string, string, string) error {
 	return providers.ErrBackupNotConfigured
 }
 
-// A B2 blob whose provider is not set up may still be in the cloud, so the
+// A B2 blob whose provider is not set up may still be offsite, so the
 // account and its rows are kept for a retry.
 func TestCleanupKeepsAccountWhenB2NotSetUp(t *testing.T) {
 	db, err := database.Open(filepath.Join(t.TempDir(), "t.db"))
@@ -163,8 +163,8 @@ func TestCleanupKeepsAccountWhenB2NotSetUp(t *testing.T) {
 func insertIdleAccount(t *testing.T, db *database.DB, id string, packBackend string, withPack bool) {
 	t.Helper()
 	old := time.Now().Add(-10 * 24 * time.Hour).Unix()
-	if _, err := db.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
-VALUES (?, ?, 'x', 0, ?)`, id, id+"@b.co", old); err != nil {
+	if _, err := db.Exec(`INSERT INTO accounts (id, email, email_verified, created_at)
+VALUES (?, ?, 0, ?)`, id, id+"@b.co", old); err != nil {
 		t.Fatal(err)
 	}
 	if withPack {

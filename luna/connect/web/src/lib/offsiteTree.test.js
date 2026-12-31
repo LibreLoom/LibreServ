@@ -6,7 +6,7 @@ import {
   listFolder,
   parentFolder,
   versionLabel,
-} from "./cloudTree.js";
+} from "./offsiteTree.js";
 
 const entries = [
   { path: "readme.txt", size: 10, mtime: 1700000000, chunks: [] },
@@ -17,7 +17,7 @@ const entries = [
   { path: "photos/2.jpg", size: 3000, mtime: 1700000000, chunks: [] },
 ];
 
-describe("cloudTree paths", () => {
+describe("offsiteTree paths", () => {
   it("finds the parent folder and base name", () => {
     expect(parentFolder("docs/sub/b.txt")).toBe("docs/sub");
     expect(parentFolder("readme.txt")).toBe("");

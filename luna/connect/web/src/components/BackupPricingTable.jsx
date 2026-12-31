@@ -17,7 +17,7 @@ export function BackupPricingTable({ surface = "secondary", className = "" }) {
   return (
     <section className={`space-y-3 ${className}`.trim()} aria-labelledby={headingId}>
       <div className="flex items-center gap-2">
-        <h4 id={headingId} className="font-mono text-xs text-foreground">Cloud backups</h4>
+        <h4 id={headingId} className="font-mono text-xs text-foreground">Offsite backups</h4>
         <InfoHint
           surface={surface}
           delayMs={0}

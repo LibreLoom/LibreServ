@@ -4,6 +4,7 @@ import { Link, useNavigate } from "react-router-dom";
 
 import { api } from "../api.js";
 import DeviceTokenReveal from "../components/DeviceTokenReveal.jsx";
+import EmailConfirmAction from "../components/EmailConfirmAction.jsx";
 import { Layout } from "../components/Layout.jsx";
 import { Badge } from "../components/ui/badge.jsx";
 import { Button } from "../components/ui/button.jsx";
@@ -17,8 +18,9 @@ import { ProgressBar } from "../components/ui/progress.jsx";
 import ShakeTarget from "../components/ui/shake-target.jsx";
 import { InfoHint } from "../components/ui/Tooltip.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
-import { listLunas } from "../lib/cloudSource.js";
-import { formatWhen } from "../lib/cloudTree.js";
+import { useStepUp } from "../hooks/useStepUp.js";
+import { listLunas } from "../lib/offsiteSource.js";
+import { formatWhen } from "../lib/offsiteTree.js";
 
 const PUBLIC_ZONE = "luna.servers.libreloom.org";
 const DEVICE_STATES = new Set(["unbound", "pairing", "bound", "revoked"]);
@@ -213,7 +215,7 @@ function DeviceToolbar({
   );
 }
 
-/** One row per cloud backup identity, so a new identity (a reset or a restore) can list a past Luna more than once. */
+/** One row per offsite backup identity, so a new identity (a reset or a restore) can list a past Luna more than once. */
 function PastLunasCard({ lunas }) {
   const bodyId = useId();
   const [open, setOpen] = useState(false);
@@ -240,7 +242,7 @@ function PastLunasCard({ lunas }) {
       </h3>
       <div id={bodyId} hidden={!open} className="space-y-3 border-t border-border px-6 py-4">
         <p className="text-sm leading-relaxed text-muted-foreground">
-          Lunas that are no longer linked to this account. Their cloud backups stay only while payment for that Luna is on.
+          Lunas that are no longer linked to this account. Their offsite backups stay only while payment for that Luna is on.
         </p>
         {lunas.map((luna) => {
           const unlinkedAt = Number(luna.unlinked_at || 0);
@@ -269,7 +271,7 @@ function PastLunasCard({ lunas }) {
                   <Link to={`/backups?luna=${encodeURIComponent(luna.luna_id)}`}>View backups</Link>
                 </Button>
               ) : (
-                <span className="text-sm text-muted-foreground">No cloud backups are stored for this Luna.</span>
+                <span className="text-sm text-muted-foreground">No offsite backups are stored for this Luna.</span>
               )}
             </div>
           );
@@ -310,12 +312,12 @@ function lunaTitle(luna, entry, lunaNumber, hostname = luna?.hostname) {
  * One account-level home for every token. Showing a token is rare, so it
  * lives here instead of in each Luna card's body.
  */
-function DeviceTokensCard({ rows }) {
+function DeviceTokensCard({ rows, stepUp }) {
   return (
     <Card className="mt-6" data-testid="device-tokens">
       <CardHeader>
         <CardTitle>Device tokens</CardTitle>
-        <CardDescription>Show a Luna's device token with your account password.</CardDescription>
+        <CardDescription>Show a Luna's device token after confirming it's you by email.</CardDescription>
       </CardHeader>
       <CardContent className="divide-y divide-border">
         {rows.map(({ device, name }) => (
@@ -332,6 +334,7 @@ function DeviceTokensCard({ rows }) {
                 deviceId={device.id}
                 hint={device.device_token_hint || ""}
                 canReveal={device.can_reveal_device_token !== false}
+                stepUp={stepUp}
               />
             </div>
           </div>
@@ -341,7 +344,7 @@ function DeviceTokensCard({ rows }) {
   );
 }
 
-function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, onRefreshMe, onLoadPast }) {
+function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, onRefreshMe, onLoadPast, stepUp }) {
   const navigate = useNavigate();
   const [error, setError] = useState("");
   const [disconnecting, setDisconnecting] = useState(false);
@@ -349,11 +352,7 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
   const [cancelingPairing, setCancelingPairing] = useState(false);
   const [confirmCancelPairing, setConfirmCancelPairing] = useState(false);
   const [recoverOpen, setRecoverOpen] = useState(false);
-  const [recovering, setRecovering] = useState(false);
-  const [recoverPassword, setRecoverPassword] = useState("");
   const [reopenOpen, setReopenOpen] = useState(false);
-  const [reopening, setReopening] = useState(false);
-  const [reopenPassword, setReopenPassword] = useState("");
   const [copied, setCopied] = useState(null);
   const [changingAddress, setChangingAddress] = useState(false);
   const [addressNotice, setAddressNotice] = useState("");
@@ -362,10 +361,6 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
   const [turnOffPayment, setTurnOffPayment] = useState(false);
   const reopenRequested = useRef(false);
   const lastState = useRef(null);
-  const uid = useId().replace(/:/g, "");
-  const recoverPasswordId = `luna-recover-password-${uid}`;
-  const reopenPasswordId = `luna-reopen-password-${uid}`;
-
   const state = luna && DEVICE_STATES.has(luna.state) ? luna.state : null;
   const stateUnavailable = Boolean(luna && !state);
   const canDisconnect = state === "bound";
@@ -400,11 +395,9 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
     if (!canCancelPairing) setConfirmCancelPairing(false);
     if (state !== "revoked") {
       setRecoverOpen(false);
-      setRecoverPassword("");
     }
     if (!canReopenPairing) {
       setReopenOpen(false);
-      setReopenPassword("");
       setConfirmResetTunnel(false);
     }
   }, [canDisconnect, canCancelPairing, state, canReopenPairing]);
@@ -451,57 +444,37 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
     }
   }
 
-  async function recover(event) {
-    event.preventDefault();
-    if (!luna || state !== "revoked" || !recoverPassword) return;
-    setError("");
-    setRecovering(true);
-    try {
-      const result = await api(`/api/v1/devices/${encodeURIComponent(luna.id)}/recover`, {
-        method: "POST",
-        body: JSON.stringify({ password: recoverPassword }),
-        cache: "no-store",
-      });
-      if (!result?.pairing_id) {
-        throw new Error("Luna Connect did not start recovery. Try again.");
-      }
-      setRecoverOpen(false);
-      setRecoverPassword("");
-      setAddressNotice("Reconnect started. Luna needs to finish pairing on your home network.");
-      await onReload?.();
-      await onRefreshMe?.();
-      await onLoadPast?.();
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setRecovering(false);
+  async function recover() {
+    if (!luna || state !== "revoked") return;
+    const result = await api(`/api/v1/devices/${encodeURIComponent(luna.id)}/recover`, {
+      method: "POST",
+      body: "{}",
+      cache: "no-store",
+    });
+    if (!result?.pairing_id) {
+      throw new Error("Luna Connect did not start recovery. Try again.");
     }
+    setRecoverOpen(false);
+    setAddressNotice("Reconnect started. Luna needs to finish pairing on your home network.");
+    await onReload?.();
+    await onRefreshMe?.();
+    await onLoadPast?.();
   }
 
-  async function reopenPairing(event) {
-    event.preventDefault();
-    if (!luna || !canReopenPairing || !reopenPassword) return;
-    setError("");
-    setReopening(true);
-    try {
-      const result = await api(`/api/v1/devices/${encodeURIComponent(luna.id)}/reopen-pairing`, {
-        method: "POST",
-        body: JSON.stringify({ password: reopenPassword }),
-        cache: "no-store",
-      });
-      if (!result?.pairing_id) {
-        throw new Error("Luna Connect did not reopen pairing. Try again.");
-      }
-      setReopenOpen(false);
-      setReopenPassword("");
-      reopenRequested.current = true;
-      setAddressNotice("Pairing reopened. Your Luna pairs on its own within ten minutes.");
-      await onReload?.();
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setReopening(false);
+  async function reopenPairing() {
+    if (!luna || !canReopenPairing) return;
+    const result = await api(`/api/v1/devices/${encodeURIComponent(luna.id)}/reopen-pairing`, {
+      method: "POST",
+      body: "{}",
+      cache: "no-store",
+    });
+    if (!result?.pairing_id) {
+      throw new Error("Luna Connect did not reopen pairing. Try again.");
     }
+    setReopenOpen(false);
+    reopenRequested.current = true;
+    setAddressNotice("Pairing reopened. Your Luna pairs on its own within ten minutes.");
+    await onReload?.();
   }
 
   async function resetTunnel() {
@@ -547,7 +520,6 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
         onClick: () => {
           setError("");
           setReopenOpen(false);
-          setReopenPassword("");
           setConfirmCancelPairing(true);
         },
       }
@@ -560,7 +532,6 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
             setError("");
             setTurnOffPayment(false);
             setReopenOpen(false);
-            setReopenPassword("");
             setConfirmDisconnect(true);
           },
         }
@@ -572,8 +543,6 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
             onClick: () => {
               setError("");
               setReopenOpen(false);
-              setReopenPassword("");
-              setRecoverPassword("");
               setRecoverOpen(true);
             },
           }
@@ -600,8 +569,6 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
           setTurnOffPayment(false);
           setConfirmCancelPairing(false);
           setRecoverOpen(false);
-          setRecoverPassword("");
-          setReopenPassword("");
           setReopenOpen(true);
         },
       }
@@ -657,7 +624,7 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
                 >
                   <p className="text-sm text-muted-foreground">
                     {state === "revoked"
-                      ? "Reconnect this Luna before using remote access or cloud backup."
+                      ? "Reconnect this Luna before using remote access or offsite backup."
                       : state === "pairing"
                         ? "Waiting for Luna to finish pairing. Keep Luna on and connected to the internet."
                         : state === "bound"
@@ -734,9 +701,9 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
                   <h4 className="font-mono text-sm">Disconnect this Luna?</h4>
                   <p className="text-sm leading-relaxed text-foreground">
                     {purgeAfter > 0
-                      ? `Disconnecting ${cardTitle} does not stop the delete date. Its cloud copies are deleted on ${formatWhen(purgeAfter)} unless you turn payment back on.`
+                      ? `Disconnecting ${cardTitle} does not stop the delete date. Its offsite copies are deleted on ${formatWhen(purgeAfter)} unless you turn payment back on.`
                       : paysForBackups
-                        ? `Disconnecting ${cardTitle} keeps its cloud backups and payment on.`
+                        ? `Disconnecting ${cardTitle} keeps its offsite backups and payment on.`
                         : `This disconnects ${cardTitle} from your account. You can pair it again with its device token.`}
                   </p>
                   {paysForBackups ? (
@@ -748,7 +715,7 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
                         disabled={disconnecting}
                         onChange={(event) => setTurnOffPayment(event.target.checked)}
                       />
-                      Also turn off payment and delete this Luna&apos;s cloud copies.
+                      Also turn off payment and delete this Luna&apos;s offsite copies.
                     </label>
                   ) : null}
                   <div className="flex flex-col sm:flex-row gap-2">
@@ -770,80 +737,47 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
               )}
 
               {recoverOpen && state === "revoked" ? (
-                <form
+                <div
                   className="space-y-3 rounded-large-element border border-border bg-muted px-4 py-4"
                   data-testid="luna-recover-form"
-                  onSubmit={recover}
                 >
-                  <h4 className="font-mono text-sm">Confirm your password</h4>
-                  <p className="text-sm leading-relaxed text-foreground">
-                    Enter your Luna Connect account password to start pairing again.
-                  </p>
-                  <div>
-                    <Label htmlFor={recoverPasswordId}>Luna Connect password</Label>
-                    <Input
-                      id={recoverPasswordId}
-                      type="password"
-                      autoComplete="current-password"
-                      value={recoverPassword}
-                      onChange={(event) => setRecoverPassword(event.target.value)}
-                      required
-                      disabled={recovering}
-                      autoFocus
-                    />
-                  </div>
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <Button type="submit" loading={recovering} disabled={!recoverPassword}>
-                      Reconnect
-                    </Button>
-                    <Button type="button" variant="outline" disabled={recovering} onClick={() => {
+                  <h4 className="font-mono text-sm">Confirm it&apos;s you</h4>
+                  <EmailConfirmAction
+                    stepUp={stepUp}
+                    prompt="We'll email a link to confirm this browser before starting pairing again."
+                    actionLabel="Reconnect"
+                    onAction={recover}
+                    onCancel={() => {
                       setRecoverOpen(false);
-                      setRecoverPassword("");
                       setError("");
-                    }}>
-                      Keep disconnected
-                    </Button>
-                  </div>
-                </form>
+                    }}
+                    cancelLabel="Keep disconnected"
+                  />
+                </div>
               ) : null}
 
               {reopenOpen && canReopenPairing ? (
-                <form
+                <div
                   className="space-y-3 rounded-large-element border border-border bg-muted px-4 py-4"
                   data-testid="luna-reopen-form"
-                  onSubmit={reopenPairing}
                 >
-                  <h4 className="font-mono text-sm">Confirm your password</h4>
+                  <h4 className="font-mono text-sm">Confirm it&apos;s you</h4>
                   <p className="flex flex-wrap items-center gap-1 text-sm leading-relaxed text-foreground">
-                    <span>Enter your Luna Connect password to pair this Luna again.</span>
+                    <span>Start pairing again without unlinking this Luna.</span>
                     <InfoHint content="Use this if Luna lost its connection, for example after a restore from backup. It keeps its name and address." />
                   </p>
-                  <div>
-                    <Label htmlFor={reopenPasswordId}>Luna Connect password</Label>
-                    <Input
-                      id={reopenPasswordId}
-                      type="password"
-                      autoComplete="current-password"
-                      value={reopenPassword}
-                      onChange={(event) => setReopenPassword(event.target.value)}
-                      required
-                      disabled={reopening}
-                      autoFocus
-                    />
-                  </div>
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <Button type="submit" loading={reopening} disabled={!reopenPassword}>
-                      {needsReconnect ? "Reopen pairing" : "Pair this Luna again"}
-                    </Button>
-                    <Button type="button" variant="outline" disabled={reopening} onClick={() => {
+                  <EmailConfirmAction
+                    stepUp={stepUp}
+                    prompt="We'll email a link to confirm this browser before pairing this Luna again."
+                    actionLabel={needsReconnect ? "Reopen pairing" : "Pair this Luna again"}
+                    onAction={reopenPairing}
+                    onCancel={() => {
                       setReopenOpen(false);
-                      setReopenPassword("");
                       setError("");
-                    }}>
-                      Cancel
-                    </Button>
-                  </div>
-                </form>
+                    }}
+                    cancelLabel="Cancel"
+                  />
+                </div>
               ) : null}
 
               {addressNotice && !changingAddress && (
@@ -875,6 +809,7 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
 
 export default function LunaPage() {
   const { me, refreshMe } = useAuth();
+  const stepUp = useStepUp();
   const [devices, setDevices] = useState([]);
   const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -933,8 +868,8 @@ export default function LunaPage() {
 
   function reload() {
     // Keep the current cards mounted while reloading: flipping the whole
-    // page to its loading state would unmount every card and lose typed
-    // passwords and open confirmations.
+    // page to its loading state would unmount every card and lose open
+    // confirmations.
     return load();
   }
 
@@ -955,7 +890,7 @@ export default function LunaPage() {
       <PageHeader title="Lunas">
         {me && !me.email_verified ? (
           <InlineNotice tone="warning" className="mt-4">
-            Verify your email address to pair a Luna or use cloud backups.
+            Verify your email address to pair a Luna or use offsite backups.
           </InlineNotice>
         ) : null}
       </PageHeader>
@@ -1020,11 +955,12 @@ export default function LunaPage() {
             onReload={load}
             onRefreshMe={refreshMe}
             onLoadPast={loadPast}
+            stepUp={stepUp}
           />
         ))
       )}
 
-      {hasLunas ? <DeviceTokensCard rows={tokenRows} /> : null}
+      {hasLunas ? <DeviceTokensCard rows={tokenRows} stepUp={stepUp} /> : null}
 
       {hasLunas ? <AddLunaSection /> : null}
 

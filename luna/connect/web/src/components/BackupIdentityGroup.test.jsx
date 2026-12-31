@@ -1,7 +1,12 @@
 import { describe, expect, it, beforeEach, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { BackupIdentityGroup } from "./BackupIdentityGroup.jsx";
-import { formatWhen } from "../lib/cloudTree.js";
+import { formatWhen } from "../lib/offsiteTree.js";
+import { startStepUp } from "../lib/stepUp.js";
+
+vi.mock("../lib/stepUp.js", () => ({
+  startStepUp: vi.fn(),
+}));
 
 const CURRENT = {
   luna_id: "l1",
@@ -15,9 +20,9 @@ const CURRENT = {
 
 const UNLINKED_AT = 1700100000;
 
-function renderGroup(luna, { forceOpen = false, onDelete } = {}) {
+function renderGroup(luna, { forceOpen = false, onDelete, stepUp = { steppedUp: true, refresh: vi.fn() } } = {}) {
   return render(
-    <BackupIdentityGroup luna={luna} forceOpen={forceOpen} onDelete={onDelete}>
+    <BackupIdentityGroup luna={luna} forceOpen={forceOpen} onDelete={onDelete} stepUp={stepUp}>
       <p>Files for this Luna</p>
     </BackupIdentityGroup>,
   );
@@ -28,6 +33,7 @@ const DELETE_WARNING =
 
 describe("BackupIdentityGroup", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     sessionStorage.clear();
   });
 
@@ -159,21 +165,25 @@ describe("BackupIdentityGroup", () => {
     expect(within(group).getByRole("button", { name: "Delete these backups" })).toBeTruthy();
   });
 
-  it("opens an inline confirmation naming what it removes, with a password field", () => {
-    renderGroup({ ...CURRENT, linked: false }, { forceOpen: true, onDelete: vi.fn() });
+  it("opens an inline confirmation that asks for email confirmation when this browser is not confirmed", () => {
+    renderGroup(
+      { ...CURRENT, linked: false },
+      { forceOpen: true, onDelete: vi.fn(), stepUp: { steppedUp: false, refresh: vi.fn() } },
+    );
     const group = screen.getByTestId("backup-group-l1");
     fireEvent.click(within(group).getByRole("button", { name: "Delete these backups" }));
     expect(within(group).getByText(DELETE_WARNING)).toBeTruthy();
-    expect(within(group).getByLabelText("Luna Connect password").getAttribute("type")).toBe("password");
-    expect(within(group).getByRole("button", { name: "Delete backups" })).toBeTruthy();
+    expect(within(group).queryByLabelText(/password/i)).toBeNull();
+    expect(within(group).getByText(/We'll email a link to confirm this browser/)).toBeTruthy();
+    expect(within(group).getByRole("button", { name: "Send confirmation email" })).toBeTruthy();
     expect(within(group).getByRole("button", { name: "Cancel" })).toBeTruthy();
-    // The form sits outside the unlock flow, after the group's own content.
+    // The confirmation sits outside the unlock flow, after the group's own content.
     const files = within(group).getByText("Files for this Luna");
     const form = within(group).getByTestId("backup-delete-form");
     expect(files.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("names the confirmation with a heading and describes the password field", () => {
+  it("names the confirmation with a heading", () => {
     renderGroup({ ...CURRENT, linked: false }, { forceOpen: true, onDelete: vi.fn() });
     const group = screen.getByTestId("backup-group-l1");
     fireEvent.click(within(group).getByRole("button", { name: "Delete these backups" }));
@@ -181,51 +191,45 @@ describe("BackupIdentityGroup", () => {
     const heading = within(group).getByRole("heading", { name: "Delete these backups?" });
     expect(heading.id).toBeTruthy();
     expect(form.getAttribute("aria-labelledby")).toBe(heading.id);
-    const warning = within(group).getByText(DELETE_WARNING);
-    expect(warning.id).toBeTruthy();
-    expect(within(group).getByLabelText("Luna Connect password").getAttribute("aria-describedby")).toBe(warning.id);
+    expect(within(group).getByText(DELETE_WARNING).id).toBeTruthy();
   });
 
-  it("will not delete without a password", () => {
+  it("does not delete before this browser is confirmed by email", async () => {
+    startStepUp.mockResolvedValue({ sent: true, email: "o***@example.com" });
     const onDelete = vi.fn();
-    renderGroup({ ...CURRENT, linked: false }, { forceOpen: true, onDelete });
+    renderGroup(
+      { ...CURRENT, linked: false },
+      { forceOpen: true, onDelete, stepUp: { steppedUp: false, refresh: vi.fn() } },
+    );
     const group = screen.getByTestId("backup-group-l1");
     fireEvent.click(within(group).getByRole("button", { name: "Delete these backups" }));
-    const submit = within(group).getByRole("button", { name: "Delete backups" });
-    expect(submit.disabled).toBe(true);
-    fireEvent.click(submit);
-    fireEvent.submit(within(group).getByTestId("backup-delete-form"));
+    fireEvent.click(within(group).getByRole("button", { name: "Send confirmation email" }));
+    expect(await within(group).findByText("o***@example.com")).toBeTruthy();
+    expect(startStepUp).toHaveBeenCalledWith();
     expect(onDelete).not.toHaveBeenCalled();
     expect(within(group).getByText(DELETE_WARNING)).toBeTruthy();
   });
 
-  it("sends the password and closes the form on success", async () => {
+  it("deletes and closes the form once this browser is confirmed", async () => {
     const onDelete = vi.fn().mockResolvedValue(undefined);
     renderGroup({ ...CURRENT, linked: false }, { forceOpen: true, onDelete });
     const group = screen.getByTestId("backup-group-l1");
     fireEvent.click(within(group).getByRole("button", { name: "Delete these backups" }));
-    fireEvent.change(within(group).getByLabelText("Luna Connect password"), {
-      target: { value: "hunter2" },
-    });
     fireEvent.click(within(group).getByRole("button", { name: "Delete backups" }));
     await waitFor(() => expect(within(group).queryByTestId("backup-delete-form")).toBeNull());
-    expect(onDelete).toHaveBeenCalledWith("hunter2");
+    expect(onDelete).toHaveBeenCalledWith();
     expect(within(group).getByRole("button", { name: "Delete these backups" })).toBeTruthy();
   });
 
   it("keeps the server's sentence inside the group when the delete fails", async () => {
-    const onDelete = vi.fn().mockRejectedValue(new Error("That password is wrong."));
+    const onDelete = vi.fn().mockRejectedValue(new Error("Could not delete these backups. Try again."));
     renderGroup({ ...CURRENT, linked: false }, { forceOpen: true, onDelete });
     const group = screen.getByTestId("backup-group-l1");
     fireEvent.click(within(group).getByRole("button", { name: "Delete these backups" }));
-    fireEvent.change(within(group).getByLabelText("Luna Connect password"), {
-      target: { value: "wrong" },
-    });
     fireEvent.click(within(group).getByRole("button", { name: "Delete backups" }));
-    await waitFor(() => expect(within(group).getByRole("alert")).toHaveTextContent("That password is wrong."));
-    // The form stays open so the password can be corrected.
+    await waitFor(() => expect(within(group).getByRole("alert")).toHaveTextContent("Could not delete these backups. Try again."));
+    // The form stays open so the person can try again.
     expect(within(group).getByTestId("backup-delete-form")).toBeTruthy();
-    expect(within(group).getByLabelText("Luna Connect password").value).toBe("wrong");
   });
 
   it("closes the confirmation on Cancel without deleting", () => {

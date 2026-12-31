@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/stripe/stripe-go/v87"
-	"golang.org/x/crypto/bcrypt"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/auth"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/billing"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/config"
@@ -61,9 +60,9 @@ func (h AccountHandler) CheckEmail(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]any{"available": true})
 }
 
-// CheckPassword tells a form whether the password just typed is in a known
-// breach, so it can say so at the first entry instead of after the confirm
-// step. Public (sign-up and admin setup have no session yet) and stateless.
+// CheckPassword tells the staff admin forms whether the password just typed is
+// in a known breach, so they can say so at the first entry instead of after the
+// confirm step. Customer accounts have no passwords. Public and stateless.
 func (h AccountHandler) CheckPassword(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Password string `json:"password"`
@@ -87,8 +86,8 @@ func (h AccountHandler) CheckPassword(w http.ResponseWriter, r *http.Request) {
 
 func (h AccountHandler) Register(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
+		Email  string `json:"email"`
+		Source string `json:"source"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	email := strings.ToLower(strings.TrimSpace(req.Email))
@@ -102,34 +101,13 @@ func (h AccountHandler) Register(w http.ResponseWriter, r *http.Request) {
 		JSONError(w, http.StatusBadRequest, "Enter a valid email address.")
 		return
 	}
-	if err := auth.ValidatePassword(req.Password); err != nil {
-		_ = allowAuthAttempt(h.DB, ip, email, authAttemptMax, authAttemptWindow)
-		switch {
-		case errors.Is(err, auth.ErrPasswordTooShort):
-			JSONError(w, http.StatusBadRequest, "Passwords need at least 12 characters.")
-		case errors.Is(err, auth.ErrPasswordMissingComplexity):
-			JSONError(w, http.StatusBadRequest, "Passwords need at least one letter and one number.")
-		default:
-			JSONError(w, http.StatusBadRequest, "Choose a stronger password and try again.")
-		}
-		return
-	}
-	if msg := auth.RejectBreachedPassword(req.Password); msg != "" {
-		_ = allowAuthAttempt(h.DB, ip, email, authAttemptMax, authAttemptWindow)
-		JSONError(w, http.StatusBadRequest, msg)
-		return
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
-	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Could not create the account. Try again.")
-		return
-	}
 	// The account row comes first: signup must not depend on Stripe being up.
 	// The Stripe customer is created lazily on the first billing call via
-	// billing.EnsureCustomer (StartCheckout).
+	// billing.EnsureCustomer (StartCheckout). There is no password: opening the
+	// emailed verification link proves the address and signs this account in.
 	id := security.NewID("acct")
-	_, err = h.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
-VALUES (?, ?, ?, 0, ?)`, id, email, string(hash), time.Now().Unix())
+	_, err := h.DB.Exec(`INSERT INTO accounts (id, email, email_verified, created_at)
+VALUES (?, ?, 0, ?)`, id, email, time.Now().Unix())
 	if err != nil {
 		_ = allowAuthAttempt(h.DB, ip, email, authAttemptMax, authAttemptWindow)
 		var exists int
@@ -147,7 +125,8 @@ VALUES (?, ?, ?, 0, ?)`, id, email, string(hash), time.Now().Unix())
 	if registrationMailAllowed(h.DB, id, ip) {
 		verificationToken, _ := h.createEmailToken(r.Context(), id, emailPurposeVerify, "")
 		if verificationToken != "" {
-			runInBackground(func() { h.sendVerificationEmail(email, verificationToken, "") })
+			source := onboardingSource(req.Source)
+			runInBackground(func() { h.sendVerificationEmail(email, verificationToken, source) })
 		}
 	}
 	JSON(w, http.StatusCreated, map[string]any{
@@ -156,10 +135,15 @@ VALUES (?, ?, ?, 0, ?)`, id, email, string(hash), time.Now().Unix())
 	})
 }
 
+// Login emails a one-time sign-in link when the address has an account. It
+// answers the same {ok: true} either way, so the response never reveals whether
+// an account exists. Requests use persisted limits on the network+email pair
+// and on the network, and each account gets at most one sign-in email a minute.
 func (h AccountHandler) Login(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	var req struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
+		Email  string `json:"email"`
+		Source string `json:"source"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	email := strings.ToLower(strings.TrimSpace(req.Email))
@@ -168,44 +152,30 @@ func (h AccountHandler) Login(w http.ResponseWriter, r *http.Request) {
 		JSONError(w, http.StatusTooManyRequests, "Too many tries from this network. Wait a few minutes, then try again.")
 		return
 	}
-	// Failures are also counted per account, so rotating client addresses does
-	// not reset the budget. A full bucket does not lock the owner out: the
-	// password is still checked, and a correct one is let through and clears
-	// the bucket. Wrong guesses get the same generic 429 either way, so the
-	// answer never says whether the account exists.
-	accountKey := signInAccountKey("customer", email)
-	accountCapped := guessBlocked(h.DB, accountKey, signInAccountAttemptMax, signInAccountAttemptWindow)
-	var id, hash string
-	var emailVerified int
-	err := h.DB.QueryRow(`SELECT id, password_hash, email_verified FROM accounts WHERE email = ?`, email).
-		Scan(&id, &hash, &emailVerified)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		JSONError(w, http.StatusInternalServerError, "Could not sign in. Try again.")
+	if !auth.ValidEmail(email) {
+		_ = allowAuthAttempt(h.DB, ip, email, authAttemptMax, authAttemptWindow)
+		JSONError(w, http.StatusBadRequest, "Enter a valid email address.")
 		return
 	}
-	if err != nil {
-		// No account for this address. Verify one password anyway, so the
-		// answer takes as long as a wrong password on a real account and the
-		// clock cannot be used to test whether an address is registered.
-		_ = auth.VerifyDummyPassword(req.Password)
-	}
-	if err != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)) != nil {
-		if !accountCapped {
-			_ = allowAuthAttempt(h.DB, ip, email, authAttemptMax, authAttemptWindow)
-			_ = allowGuess(h.DB, accountKey, signInAccountAttemptMax, signInAccountAttemptWindow)
-		}
-		if accountCapped {
-			JSONError(w, http.StatusTooManyRequests, "Too many tries from this network. Wait a few minutes, then try again.")
-			return
-		}
-		JSONError(w, http.StatusUnauthorized, "That email or password did not match.")
+	if !allowAuthAttempt(h.DB, ip, email, authAttemptMax, authAttemptWindow) ||
+		!allowGuess(h.DB, "signin-mail:"+ip, 60, authAttemptWindow) {
+		JSONError(w, http.StatusTooManyRequests, "Too many tries from this network. Wait a few minutes, then try again.")
 		return
 	}
-	// Correct password while the bucket is full must still sign the owner in;
-	// the cap is not a lockout. Start the count over.
-	clearSignInAccountAttempts(h.DB, accountKey)
-	h.setSession(w, id)
-	JSON(w, http.StatusOK, map[string]any{"ok": true, "email_verified": emailVerified == 1, "email": email, "id": id})
+	var accountID string
+	err := h.DB.QueryRowContext(r.Context(), `SELECT id FROM accounts WHERE email = ?`, email).Scan(&accountID)
+	if err == nil && accountID != "" && emailRateLimitOK(h.DB, accountID) {
+		source := onboardingSource(req.Source)
+		token, err := h.createEmailToken(r.Context(), accountID, emailPurposeSignIn, "")
+		if err != nil {
+			slog.Error("sign-in link: could not create token", "error", err)
+		} else if err := h.sendEmailTokenSync(email, token, emailPurposeSignIn, source); err != nil {
+			slog.Error("sign-in link: could not send email", "error", err)
+		}
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		slog.Error("sign-in link: could not look up account", "error", err)
+	}
+	JSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (h AccountHandler) Me(w http.ResponseWriter, r *http.Request) {
@@ -400,11 +370,11 @@ func (h AccountHandler) resolveEntryForBilling(accountID, entryID string) (lunaE
 }
 
 // cancelBillingFor turns payment off for one Luna entry and deletes its
-// cloud copies. Other Lunas on the account keep their billing and copies.
+// offsite copies. Other Lunas on the account keep their billing and copies.
 // On failure it has already written the error response and returns ok=false;
 // on success the caller writes the response.
 func (h AccountHandler) cancelBillingFor(w http.ResponseWriter, acct Account, entry lunaEntry) (string, bool) {
-	// The card only goes with the cloud copies: storage nobody pays for is never kept.
+	// The card only goes with offsite copies: storage nobody pays for is never kept.
 	// Bill this month so far first, then delete. Stored data or a billable month
 	// means a final invoice; an entry that never stored anything just stops.
 	avgBytes, egressBytes := billing.EntryPeriodUsage(h.DB, entry.ID)
@@ -468,8 +438,8 @@ func (h AccountHandler) cancelBillingFor(w http.ResponseWriter, acct Account, en
 		message = "Payment is being turned off."
 	}
 	if stored > 0 {
-		deleteCloudCopiesNowEntry(h.Deps, entry, acct.Email)
-		message += " Luna Connect is deleting your cloud backups."
+		deleteOffsiteCopiesNowEntry(h.Deps, entry, acct.Email)
+		message += " Luna Connect is deleting your offsite backups."
 	}
 	return message, true
 }

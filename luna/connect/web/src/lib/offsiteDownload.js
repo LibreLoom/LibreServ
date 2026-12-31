@@ -1,6 +1,6 @@
-import { MissingKeyError } from "@libreloom/ui/lib/cloud/cloudFormat.js";
+import { MissingKeyError } from "@libreloom/ui/lib/offsite/offsiteFormat.js";
 import { checkZipFits, ZipWriter, crc32 } from "./zip.js";
-import { baseName, filesUnder } from "./cloudTree.js";
+import { baseName, filesUnder } from "./offsiteTree.js";
 import { saveBlob } from "./download.js";
 import { emitDownloadProgress } from "./downloadProgress.js";
 import { createPackPool } from "./packPool.js";
@@ -30,9 +30,9 @@ export { subscribeDownloadProgress } from "./downloadProgress.js";
  * reads its packs through its own private source with the private pack keys; a shared backup opens
  * each pack with whichever key version sealed it, so an older pack still opens after a new phrase
  * starts a new version.
- * @param {import("./cloudSource.js").CloudSource} source
- * @param {import("./cloudUnlock.js").CloudBackup} backup
- * @param {import("./cloudUnlock.js").CloudVersion} version
+ * @param {import("./offsiteSource.js").OffsiteSource} source
+ * @param {import("./offsiteUnlock.js").OffsiteBackup} backup
+ * @param {import("./offsiteUnlock.js").OffsiteVersion} version
  */
 function sourceFor(source, backup, version) {
   if (backup.private) {
@@ -72,9 +72,9 @@ function sourceFor(source, backup, version) {
  * a few at a time by `packPool`, which keeps the hashing and decryption off the main thread.
  *
  * Files arrive in whatever order their packs finish, not tree order.
- * @param {{ source: import("./cloudSource.js").CloudSource,
- *   backup: import("./cloudUnlock.js").CloudBackup,
- *   version: import("./cloudUnlock.js").CloudVersion,
+ * @param {{ source: import("./offsiteSource.js").OffsiteSource,
+ *   backup: import("./offsiteUnlock.js").OffsiteBackup,
+ *   version: import("./offsiteUnlock.js").OffsiteVersion,
  *   files: TreeEntry[],
  *   sink: (file: ReadFile) => void,
  *   onRead: (loadedBytes: number, filesDone: number) => void }} opts
@@ -172,9 +172,9 @@ async function readFiles({ source, backup, version, files, sink, onRead }) {
 
 /**
  * Decrypt one file of one version and save it under its own name.
- * @param {import("./cloudSource.js").CloudSource} source
- * @param {import("./cloudUnlock.js").CloudBackup} backup
- * @param {import("./cloudUnlock.js").CloudVersion} version
+ * @param {import("./offsiteSource.js").OffsiteSource} source
+ * @param {import("./offsiteUnlock.js").OffsiteBackup} backup
+ * @param {import("./offsiteUnlock.js").OffsiteVersion} version
  * @param {TreeEntry} entry
  * @param {(progress: DownloadProgress) => void} [onProgress]
  */
@@ -221,9 +221,9 @@ function isSafeZipPath(path) {
 /**
  * Decrypt every file under `folder` ("" = whole backup) into one zip named "<folder name or backup name>.zip".
  * Calls checkZipFits before fetching anything; ZipTooBigError's message is the copy shown to the person.
- * @param {import("./cloudSource.js").CloudSource} source
- * @param {import("./cloudUnlock.js").CloudBackup} backup
- * @param {import("./cloudUnlock.js").CloudVersion} version
+ * @param {import("./offsiteSource.js").OffsiteSource} source
+ * @param {import("./offsiteUnlock.js").OffsiteBackup} backup
+ * @param {import("./offsiteUnlock.js").OffsiteVersion} version
  * @param {TreeEntry[]} entries
  * @param {string} folder
  * @param {(progress: DownloadProgress) => void} [onProgress]

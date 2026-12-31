@@ -80,9 +80,9 @@ guarded locator API lost the tab on every click on checkout.stripe.com.
    `customer=<cus>` and `payment_intent_data[setup_future_usage]=off_session`. A direct charge would
    make every EU signup a sale we owe VAT on. Sandbox result: DE customer paid **$1.00 + 19% VAT =
    $1.19**, session `payment_status=paid`, card saved on the customer (`allow_redisplay=limited`).
-   The line item is a product framed as prepaid "Cloud backup credit" with tax code `txcd_10010001`
+   The line item is a product framed as prepaid "Offsite backup credit" with tax code `txcd_10010001`
    (sandbox test product `prod_VcnMIOeAFp5CGj`, price `price_1UbXlY2YkLLziVSul1RYmKp2`). That matches
-   the "counts toward cloud backup" promise and keeps it an eligible digital product.
+   the "counts toward offsite backup" promise and keeps it an eligible digital product.
    - The subscription Checkout for the same customer with
      `saved_payment_method_options[allow_redisplay_filters][]=limited` (and `=always`) shows
      "Pay with •••• 4242": subscribing is one click, no second card entry. Without that option the
@@ -103,7 +103,7 @@ guarded locator API lost the tab on every click on checkout.stripe.com.
 
 **Bug today:** the credit ledger never reaches Stripe. `applyCreditsFromInvoice` (on `invoice.paid`)
 only debits `account_credits` locally; nothing refunds, discounts or credits the customer in Stripe, so
-"It counts toward cloud backup" is not true.
+"It counts toward offsite backup" is not true.
 
 Tested in the sandbox:
 
@@ -177,7 +177,7 @@ Not tested:
 ## Build plan (as built)
 
 1. **Stripe config:** every product used gets tax code `txcd_10010001`, every price
-   `tax_behavior=exclusive`. The $1 "Cloud backup credit" is an inline `price_data` product, so no
+   `tax_behavior=exclusive`. The $1 "Offsite backup credit" is an inline `price_data` product, so no
    new config field. Webhook events: see README step 9.
 2. **$1 check:** `POST /billing/checkout {kind: card_check}` returns a Checkout URL; `ChargeOneDollar`
    and `verify-human` are gone. The return page (`POST /billing/checkout/complete`) and the webhook share
@@ -206,7 +206,7 @@ Not tested:
   (`internal/api/handlers/account.go`), so "Add a payment card" on the "Payment didn't go through"
   screen does nothing.
 - WORDING FIXED (mail says the payment didn't go through; countdown kept as the failsafe) — **The first failed charge starts the 30-day deletion countdown** while Stripe is still retrying,
-  and the mail says "Payment for cloud backup is off". The user wants the countdown kept as a
+  and the mail says "Payment for offsite backup is off". The user wants the countdown kept as a
   failsafe ("I can't be losing money"), but the wording should say the payment failed.
 - FIXED (cancels with a final charge first) — **Admin account deletion leaves the Stripe subscription running** (`deleteCustomerAccount` in
   `internal/api/handlers/purge.go` never cancels it).
@@ -215,10 +215,10 @@ Not tested:
 
 ## Already done (2026-11-12)
 
-- `7943938e` feat(luna): Luna reads `cloud_backup` (`not_linked` / `no_payment` / `ready`) from lunad
-  and blocks cloud backup until Connect says payment is active.
+- `7943938e` feat(luna): Luna reads `offsite_backup` (`not_linked` / `no_payment` / `ready`) from lunad
+  and blocks offsite backup until Connect says payment is active.
 - `a967af03` feat(connect): "Turn off payment" charges the month so far (`InvoiceNow`) and deletes the
-  cloud copies right away; the 30-day countdown is only for failed payments. Not tested against
+  offsite copies right away; the 30-day countdown is only for failed payments. Not tested against
   Stripe yet: worth one run in test mode, since meter events are processed asynchronously and a
   final invoice might miss the last hourly report.
 - `luna/web/src/dev/contract/known-gaps.js` has one temporary `connect/status` entry

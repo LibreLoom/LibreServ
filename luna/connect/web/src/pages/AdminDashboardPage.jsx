@@ -68,7 +68,7 @@ export default function AdminDashboardPage() {
           </Card>
           <Card>
             <CardHeader>
-              <CardTitle className="text-sm text-muted-foreground">Cloud backup stored</CardTitle>
+              <CardTitle className="text-sm text-muted-foreground">Offsite backup stored</CardTitle>
             </CardHeader>
             <CardContent>
               <p className="font-mono text-2xl">{formatBytes(stats.backup_bytes)}</p>
@@ -76,7 +76,7 @@ export default function AdminDashboardPage() {
           </Card>
           <Card>
             <CardHeader>
-              <CardTitle className="text-sm text-muted-foreground">Cloud backup bills this month</CardTitle>
+              <CardTitle className="text-sm text-muted-foreground">Offsite backup bills this month</CardTitle>
             </CardHeader>
             <CardContent>
               <p className="font-mono text-2xl">${Number(stats.estimated_month || 0).toFixed(2)}</p>

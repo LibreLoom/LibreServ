@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"gt.plainskill.net/LibreLoom/LunaConnect/internal/security"
 )
 
 func withAccount(acctH AccountHandler, next http.HandlerFunc, req *http.Request) *httptest.ResponseRecorder {
@@ -24,7 +26,7 @@ func withVerifiedAccount(acctH AccountHandler, next http.HandlerFunc, req *http.
 
 func registerAccount(t *testing.T, acctH AccountHandler, email string) *http.Cookie {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/account/register", bytes.NewBufferString(`{"email":"`+email+`","password":"hunter22hunter1"}`))
+	req := httptest.NewRequest(http.MethodPost, "/account/register", bytes.NewBufferString(`{"email":"`+email+`"}`))
 	rec := httptest.NewRecorder()
 	acctH.Register(rec, req)
 	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
@@ -37,6 +39,16 @@ func registerAccount(t *testing.T, acctH AccountHandler, email string) *http.Coo
 	}
 	t.Fatal("no session cookie")
 	return nil
+}
+
+// markSteppedUp marks the browser session behind cookie as having passed email
+// step-up, like opening the confirmation link would.
+func markSteppedUp(t *testing.T, acctH AccountHandler, cookie *http.Cookie) {
+	t.Helper()
+	if _, err := acctH.DB.Exec(`UPDATE sessions SET stepped_up_at = ? WHERE token_hash = ?`,
+		time.Now().Unix(), security.HashToken(cookie.Value)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func registerUnverifiedAccount(t *testing.T, acctH AccountHandler, email string) *http.Cookie {

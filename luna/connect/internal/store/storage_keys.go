@@ -1,6 +1,6 @@
 package store
 
-// StorageSlot is the store slot holding one Luna's cloud storage blobs.
+// StorageSlot is the store slot holding one Luna's offsite storage blobs.
 func StorageSlot(lunaID string) string {
 	return "storage-" + lunaID
 }

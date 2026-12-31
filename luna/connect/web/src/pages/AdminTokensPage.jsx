@@ -181,7 +181,7 @@ export default function AdminTokensPage() {
               title: `Purge ${rowLabel(confirmRow)}`,
               description:
                 confirmRow?.status === "bound"
-                  ? "Remote access stops and the token is deleted. Cloud backups stay in storage."
+                  ? "Remote access stops and the token is deleted. Offsite backups stay in storage."
                   : "The token is deleted and this Luna can no longer be paired.",
               confirmLabel: "Purge token",
               variant: "danger",

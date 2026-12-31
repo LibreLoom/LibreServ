@@ -4,7 +4,6 @@ import { useAuth } from "./context/AuthContext.jsx";
 import { useAdminAuth } from "./context/AdminAuthContext.jsx";
 
 const Login = lazy(() => import("./pages/Login.jsx"));
-const ResetPasswordPage = lazy(() => import("./pages/ResetPasswordPage.jsx"));
 const VerifyEmail = lazy(() => import("./pages/VerifyEmail.jsx"));
 const LunaPage = lazy(() => import("./pages/LunaPage.jsx"));
 const BackupsPage = lazy(() => import("./pages/BackupsPage.jsx"));
@@ -61,7 +60,7 @@ export default function App() {
         <Route path="/login" element={isAuthenticated ? <Navigate to="/" replace /> : <Login />} />
         <Route path="/register" element={<Navigate to="/diyonboarding" replace />} />
         <Route path="/verify-email" element={<VerifyEmail />} />
-        <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/reset-password" element={<Navigate to="/login" replace />} />
         <Route path="/onboarding" element={<OnboardingPage />} />
         <Route path="/diyonboarding" element={<OnboardingPage />} />
         <Route

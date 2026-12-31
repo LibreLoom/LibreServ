@@ -3,13 +3,29 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { MemoryRouter } from "react-router-dom";
 import LunaPage from "./LunaPage.jsx";
 import { api } from "../api.js";
-import { formatWhen } from "../lib/cloudTree.js";
+import { formatWhen } from "../lib/offsiteTree.js";
+import { startStepUp } from "../lib/stepUp.js";
 
 const refreshMe = vi.fn();
 const authState = vi.hoisted(() => ({ me: { email: "owner@example.com", email_verified: true } }));
+const stepUpState = vi.hoisted(() => ({ steppedUp: true, refresh: vi.fn() }));
 
 vi.mock("../api.js", () => ({
   api: vi.fn(),
+}));
+
+vi.mock("../lib/stepUp.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  startStepUp: vi.fn(),
+}));
+
+vi.mock("../hooks/useStepUp.js", () => ({
+  useStepUp: () => ({
+    ready: true,
+    steppedUp: stepUpState.steppedUp,
+    expiresAt: 0,
+    refresh: stepUpState.refresh,
+  }),
 }));
 
 vi.mock("../context/AuthContext.jsx", () => ({
@@ -52,6 +68,7 @@ function boundDevice(overrides = {}) {
 describe("LunaPage one Luna", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    stepUpState.steppedUp = true;
     authState.me = { email: "owner@example.com", email_verified: true };
     api.mockResolvedValue({ devices: [] });
   });
@@ -303,7 +320,7 @@ describe("LunaPage one Luna", () => {
     expect(screen.queryByRole("button", { name: /Reconnect/i })).toBeNull();
   });
 
-  it("recovers a revoked Luna with account password step-up", async () => {
+  it("recovers a revoked Luna after email step-up", async () => {
     let current = boundDevice({ state: "revoked", online: false });
     api.mockImplementation(async (path, opts) => {
       if (path === "/api/v1/account/devices") return { devices: [current] };
@@ -320,16 +337,12 @@ describe("LunaPage one Luna", () => {
     expect(screen.queryByRole("button", { name: /^Disconnect$/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
     const form = screen.getByTestId("luna-recover-form");
-    const confirm = within(form).getByRole("button", { name: "Reconnect" });
-    expect(confirm).toBeDisabled();
-    expect(api.mock.calls.some(([path]) => String(path).endsWith("/recover"))).toBe(false);
-
-    fireEvent.change(within(form).getByLabelText("Luna Connect password"), { target: { value: "hunter22" } });
-    fireEvent.click(confirm);
+    expect(within(form).queryByLabelText(/password/i)).toBeNull();
+    fireEvent.click(within(form).getByRole("button", { name: "Reconnect" }));
 
     await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/devices/dev_1/recover", {
       method: "POST",
-      body: JSON.stringify({ password: "hunter22" }),
+      body: "{}",
       cache: "no-store",
     }));
     expect(await screen.findByText("Pairing")).toBeTruthy();
@@ -338,11 +351,11 @@ describe("LunaPage one Luna", () => {
     expect(refreshMe).toHaveBeenCalled();
   });
 
-  it("keeps a revoked Luna disconnected when recovery password is refused", async () => {
+  it("keeps a revoked Luna disconnected when recovery fails", async () => {
     api.mockImplementation(async (path, opts) => {
       if (path === "/api/v1/account/devices") return { devices: [boundDevice({ state: "revoked", online: false })] };
       if (path === "/api/v1/devices/dev_1/recover" && opts?.method === "POST") {
-        throw new Error("That password is wrong. This Luna was not recovered.");
+        throw new Error("Luna Connect did not start recovery. Try again.");
       }
       return {};
     });
@@ -350,24 +363,20 @@ describe("LunaPage one Luna", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
     const form = screen.getByTestId("luna-recover-form");
-    fireEvent.change(within(form).getByLabelText("Luna Connect password"), { target: { value: "wrong" } });
     fireEvent.click(within(form).getByRole("button", { name: "Reconnect" }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(/password is wrong/i);
+    expect(alert).toHaveTextContent("Luna Connect did not start recovery. Try again.");
     expect(alert).toHaveClass("text-foreground");
     expect(alert).not.toHaveClass("text-error");
     expect(screen.getByText("Reconnect required")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "photos.luna.servers.libreloom.org" })).toBeNull();
   });
 
-  it("shows the device token only after the account password step-up", async () => {
+  it("shows the device token after email step-up", async () => {
     api.mockImplementation(async (path, opts) => {
       if (path === "/api/v1/account/devices") return { devices: [boundDevice()] };
       if (path === "/api/v1/devices/dev_1/reveal-device-token" && opts?.method === "POST") {
-        if (JSON.parse(opts.body).password !== "hunter22") {
-          throw new Error("That password is wrong. The device token was not shown.");
-        }
         return { device_token: "7K4M-2Q9X-R8N3-6T5W-1PZH" };
       }
       return {};
@@ -383,23 +392,37 @@ describe("LunaPage one Luna", () => {
     const section = screen.getByTestId("luna-device-token");
     expect(within(section).getByText("Device token hint")).toBeTruthy();
     expect(within(section).getByText("…1PZH")).toBeTruthy();
-    expect(within(section).getByLabelText("Luna Connect password")).toBeTruthy();
-    fireEvent.change(within(section).getByLabelText("Luna Connect password"), { target: { value: "wrong" } });
-    fireEvent.click(within(section).getByRole("button", { name: "Show token" }));
-    expect(await within(section).findByRole("alert")).toHaveTextContent("That password is wrong. The device token was not shown.");
-    expect(within(section).queryByText("7K4M-2Q9X-R8N3-6T5W-1PZH")).toBeNull();
-
-    fireEvent.change(within(section).getByLabelText("Luna Connect password"), { target: { value: "hunter22" } });
+    expect(within(section).queryByLabelText(/password/i)).toBeNull();
     fireEvent.click(within(section).getByRole("button", { name: "Show token" }));
 
     await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/devices/dev_1/reveal-device-token", {
       method: "POST",
-      body: JSON.stringify({ password: "hunter22" }),
+      body: "{}",
       cache: "no-store",
     }));
     expect(await within(section).findByText("7K4M-2Q9X-R8N3-6T5W-1PZH")).toBeTruthy();
     expect(within(section).getByRole("button", { name: /Copy token/i })).toBeTruthy();
     expect(within(section).getByRole("button", { name: /Hide token/i })).toBeTruthy();
+  });
+
+  it("asks for an emailed confirmation before revealing a device token", async () => {
+    stepUpState.steppedUp = false;
+    startStepUp.mockResolvedValue({ sent: true, email: "o***@example.com" });
+    api.mockImplementation(async (path) => {
+      if (path === "/api/v1/account/devices") return { devices: [boundDevice()] };
+      return {};
+    });
+    mount();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Show token" }));
+    const section = screen.getByTestId("luna-device-token");
+    expect(within(section).queryByLabelText(/password/i)).toBeNull();
+    expect(within(section).getByText(/We'll email a link to confirm this browser/)).toBeTruthy();
+    fireEvent.click(within(section).getByRole("button", { name: "Send confirmation email" }));
+    expect(await within(section).findByText("o***@example.com")).toBeTruthy();
+    expect(startStepUp).toHaveBeenCalledWith();
+    expect(api.mock.calls.some(([path]) => String(path).includes("/reveal"))).toBe(false);
+    expect(within(section).queryByText("7K4M-2Q9X-R8N3-6T5W-1PZH")).toBeNull();
   });
 
   it("points at Luna for the full token when only a hint was saved here", async () => {
@@ -450,9 +473,9 @@ describe("LunaPage one Luna", () => {
 
     fireEvent.click(within(await screen.findByTestId("luna-device-toolbar")).getByRole("button", { name: /Disconnect/i }));
     const confirm = screen.getByTestId("luna-disconnect-confirm");
-    expect(within(confirm).getByText("Disconnecting photos keeps its cloud backups and payment on.")).toBeTruthy();
+    expect(within(confirm).getByText("Disconnecting photos keeps its offsite backups and payment on.")).toBeTruthy();
     const box = within(confirm).getByRole("checkbox", {
-      name: /Also turn off payment and delete this Luna's cloud copies/i,
+      name: /Also turn off payment and delete this Luna's offsite copies/i,
     });
     expect(box).not.toBeChecked();
     // One destructive button, not two.
@@ -462,7 +485,7 @@ describe("LunaPage one Luna", () => {
     await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/devices/dev_1", { method: "DELETE" }));
   });
 
-  it("turns off payment and deletes cloud copies when the checkbox is ticked", async () => {
+  it("turns off payment and deletes offsite copies when the checkbox is ticked", async () => {
     authState.me = { ...authState.me, has_card: true };
     api.mockImplementation(async (path, opts) => {
       if (path === "/api/v1/account/devices") return { devices: [boundDevice({ online: false })] };
@@ -474,7 +497,7 @@ describe("LunaPage one Luna", () => {
     fireEvent.click(within(await screen.findByTestId("luna-device-toolbar")).getByRole("button", { name: /Disconnect/i }));
     const confirm = screen.getByTestId("luna-disconnect-confirm");
     fireEvent.click(within(confirm).getByRole("checkbox", {
-      name: /Also turn off payment and delete this Luna's cloud copies/i,
+      name: /Also turn off payment and delete this Luna's offsite copies/i,
     }));
     fireEvent.click(within(confirm).getByRole("button", { name: /^Disconnect$/ }));
 
@@ -548,7 +571,7 @@ describe("LunaPage one Luna", () => {
   it("hides Past Lunas when every identity is still linked", async () => {
     api.mockImplementation(async (path) => {
       if (path === "/api/v1/account/devices") return { devices: [boundDevice()] };
-      if (path === "/api/v1/cloud/lunas") {
+      if (path === "/api/v1/offsite/lunas") {
         return {
           lunas: [
             { luna_id: "l1", name: "Home", linked: true },
@@ -561,7 +584,7 @@ describe("LunaPage one Luna", () => {
     });
     mount();
     await screen.findByTestId("luna-device-status");
-    await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/cloud/lunas"));
+    await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/offsite/lunas"));
     await act(async () => {});
     expect(screen.queryByTestId("past-lunas")).toBeNull();
   });
@@ -569,7 +592,7 @@ describe("LunaPage one Luna", () => {
   it("lists unlinked identities in a collapsed Past Lunas section that links to their backups", async () => {
     api.mockImplementation(async (path) => {
       if (path === "/api/v1/account/devices") return { devices: [] };
-      if (path === "/api/v1/cloud/lunas") {
+      if (path === "/api/v1/offsite/lunas") {
         return {
           lunas: [
             { luna_id: "l1", name: "Home", linked: true },
@@ -619,7 +642,7 @@ describe("LunaPage one Luna", () => {
   it("lists an unlinked identity from before a reset on its own", async () => {
     api.mockImplementation(async (path) => {
       if (path === "/api/v1/account/devices") return { devices: [] };
-      if (path === "/api/v1/cloud/lunas") {
+      if (path === "/api/v1/offsite/lunas") {
         return { lunas: [{ luna_id: "l0", name: "Attic", linked: false, before_reset: true }] };
       }
       return {};
@@ -635,13 +658,13 @@ describe("LunaPage one Luna", () => {
   it("keeps a failed Past Lunas request quiet and the section hidden", async () => {
     api.mockImplementation(async (path) => {
       if (path === "/api/v1/account/devices") return { devices: [boundDevice()] };
-      if (path === "/api/v1/cloud/lunas") throw new Error("Cloud storage could not list your Lunas.");
+      if (path === "/api/v1/offsite/lunas") throw new Error("Offsite storage could not list your Lunas.");
       return {};
     });
     mount();
 
     await screen.findByTestId("luna-device-status");
-    await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/cloud/lunas"));
+    await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/offsite/lunas"));
     await act(async () => {});
     expect(screen.queryByTestId("past-lunas")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -686,36 +709,39 @@ describe("LunaPage one Luna", () => {
     expect(screen.queryByRole("button", { name: "Pair this Luna again" })).toBeNull();
   });
 
-  it("opens a password step-up before pairing this Luna again", async () => {
+  it("opens an email step-up before pairing this Luna again", async () => {
+    stepUpState.steppedUp = false;
     api.mockResolvedValue({ devices: [boundDevice()] });
     mount();
 
     fireEvent.click(await screen.findByRole("button", { name: "Pair this Luna again" }));
     const form = screen.getByTestId("luna-reopen-form");
-    expect(within(form).getByText("Enter your Luna Connect password to pair this Luna again.")).toBeTruthy();
+    expect(within(form).getByText(/We'll email a link to confirm this browser before pairing this Luna again/)).toBeTruthy();
+    expect(within(form).queryByLabelText(/password/i)).toBeNull();
     // The after-a-restore reason is one step in, not a second paragraph.
     expect(within(form).queryByText(/restore from backup/i)).toBeNull();
     fireEvent.click(within(form).getByRole("button", { name: "More about this" }));
     expect(await screen.findByRole("tooltip")).toHaveTextContent(/restore from backup/i);
-    expect(within(form).getByRole("button", { name: "Pair this Luna again" })).toBeDisabled();
+    expect(within(form).getByRole("button", { name: "Send confirmation email" })).toBeTruthy();
     // The trigger stays mounted and is disabled in place.
     expect(
       within(screen.getByTestId("luna-device-toolbar")).getByRole("button", { name: "Pair this Luna again" }),
     ).toBeDisabled();
   });
 
-  it("does not reopen pairing without a password", async () => {
+  it("does not reopen pairing before this browser is confirmed", async () => {
+    stepUpState.steppedUp = false;
     api.mockResolvedValue({ devices: [boundDevice()] });
     mount();
 
     fireEvent.click(await screen.findByRole("button", { name: "Pair this Luna again" }));
-    fireEvent.submit(screen.getByTestId("luna-reopen-form"));
-
+    const form = screen.getByTestId("luna-reopen-form");
+    expect(within(form).queryByRole("button", { name: "Pair this Luna again" })).toBeNull();
+    expect(within(form).getByRole("button", { name: "Send confirmation email" })).toBeTruthy();
     expect(api.mock.calls.some(([path]) => String(path).endsWith("/reopen-pairing"))).toBe(false);
-    expect(screen.getByTestId("luna-reopen-form")).toBeTruthy();
   });
 
-  it("reopens pairing with the account password and says Luna pairs on its own within ten minutes", async () => {
+  it("reopens pairing after email step-up and says Luna pairs on its own within ten minutes", async () => {
     let current = boundDevice();
     api.mockImplementation(async (path, opts) => {
       if (path === "/api/v1/account/devices") return { devices: [current] };
@@ -734,12 +760,11 @@ describe("LunaPage one Luna", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Pair this Luna again" }));
     const form = screen.getByTestId("luna-reopen-form");
-    fireEvent.change(within(form).getByLabelText("Luna Connect password"), { target: { value: "hunter22" } });
     fireEvent.click(within(form).getByRole("button", { name: "Pair this Luna again" }));
 
     await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/devices/dev_1/reopen-pairing", {
       method: "POST",
-      body: JSON.stringify({ password: "hunter22" }),
+      body: "{}",
       cache: "no-store",
     }));
     expect(await screen.findByText("Pairing reopened. Your Luna pairs on its own within ten minutes.")).toBeTruthy();
@@ -769,7 +794,6 @@ describe("LunaPage one Luna", () => {
 
       fireEvent.click(await screen.findByRole("button", { name: "Pair this Luna again" }));
       const form = screen.getByTestId("luna-reopen-form");
-      fireEvent.change(within(form).getByLabelText("Luna Connect password"), { target: { value: "hunter22" } });
       fireEvent.click(within(form).getByRole("button", { name: "Pair this Luna again" }));
       expect(await screen.findByText("Pairing reopened. Your Luna pairs on its own within ten minutes.")).toBeTruthy();
 
@@ -814,7 +838,6 @@ describe("LunaPage one Luna", () => {
 
       fireEvent.click(await screen.findByRole("button", { name: "Pair this Luna again" }));
       const form = screen.getByTestId("luna-reopen-form");
-      fireEvent.change(within(form).getByLabelText("Luna Connect password"), { target: { value: "hunter22" } });
       fireEvent.click(within(form).getByRole("button", { name: "Pair this Luna again" }));
       expect(await screen.findByText("Pairing reopened. Your Luna pairs on its own within ten minutes.")).toBeTruthy();
 
@@ -832,11 +855,11 @@ describe("LunaPage one Luna", () => {
     }
   });
 
-  it("keeps a refused password inside the reopen form's card", async () => {
+  it("keeps a refused reopen answer inside the reopen form's card", async () => {
     api.mockImplementation(async (path, opts) => {
       if (path === "/api/v1/account/devices") return { devices: [boundDevice()] };
       if (path === "/api/v1/devices/dev_1/reopen-pairing" && opts?.method === "POST") {
-        const err = new Error("That password is wrong. Pairing was not reopened.");
+        const err = new Error("Luna Connect did not reopen pairing. Try again.");
         err.status = 403;
         throw err;
       }
@@ -846,11 +869,10 @@ describe("LunaPage one Luna", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Pair this Luna again" }));
     const form = screen.getByTestId("luna-reopen-form");
-    fireEvent.change(within(form).getByLabelText("Luna Connect password"), { target: { value: "wrong" } });
     fireEvent.click(within(form).getByRole("button", { name: "Pair this Luna again" }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("That password is wrong. Pairing was not reopened.");
+    expect(alert).toHaveTextContent("Luna Connect did not reopen pairing. Try again.");
     expect(alert).toHaveClass("text-foreground");
     expect(screen.getByTestId("luna-reopen-form")).toBeTruthy();
     expect(screen.queryByText(/Pairing reopened/)).toBeNull();
@@ -868,12 +890,11 @@ describe("LunaPage one Luna", () => {
     expect(screen.queryByRole("button", { name: "Pair this Luna again" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
     const form = screen.getByTestId("luna-recover-form");
-    fireEvent.change(within(form).getByLabelText("Luna Connect password"), { target: { value: "hunter22" } });
     fireEvent.click(within(form).getByRole("button", { name: "Reconnect" }));
 
     await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/devices/dev_1/recover", {
       method: "POST",
-      body: JSON.stringify({ password: "hunter22" }),
+      body: "{}",
       cache: "no-store",
     }));
     expect(api.mock.calls.some(([path]) => String(path).endsWith("/reopen-pairing"))).toBe(false);

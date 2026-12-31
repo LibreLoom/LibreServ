@@ -16,7 +16,7 @@ type OnboardingHandler struct {
 	Deps
 }
 
-// Backups skips the optional cloud backup step. Turning backup on goes
+// Backups skips the optional offsite backup step. Turning backup on goes
 // through StartCheckout (kind "backup"), which finishes onboarding once paid.
 // An optional device_id finishes that Luna's setup; without one it finishes
 // the account's setup, as before.
@@ -163,7 +163,7 @@ func (h OnboardingHandler) MintDIY(w http.ResponseWriter, r *http.Request) {
 
 // respondDIYToken shows an entry's DIY device token. Only a DIY token minted
 // for this entry's own activation, not yet paired, may be shown here: every
-// other full-token read on the account goes through the password-gated reveal
+// other full-token read on the account goes through the step-up-gated reveal
 // on the Devices page, so a signed-in session alone can never harvest tokens.
 func (h OnboardingHandler) respondDIYToken(w http.ResponseWriter, acct Account, entry lunaEntry) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -174,7 +174,7 @@ FROM devices WHERE id = ?`, entry.DeviceID).Scan(&kind, &state, &sealed); err !=
 		return
 	}
 	if kind != "diy" || state == "bound" {
-		JSONError(w, http.StatusForbidden, "That token is shown on the Lunas page after you enter your password.")
+		JSONError(w, http.StatusForbidden, "That token is shown on the Lunas page after you confirm it's you by email.")
 		return
 	}
 	if !humanVerified(h.DB, entry.ID) && !billing.DevBypass() {

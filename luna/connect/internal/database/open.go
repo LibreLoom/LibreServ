@@ -37,8 +37,7 @@ func OpenFromConfig(driver, path, url string) (*DB, error) {
 func openSQLite(path string) (*DB, error) {
 	dir := filepath.Dir(path)
 	if dir != "." {
-		// The database holds customer emails, password hashes and session
-		// hashes. Keep its directory private to the service user.
+		// The database holds customer emails, sessions and account tokens. Keep its directory private to the service user.
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, err
 		}

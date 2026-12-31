@@ -75,7 +75,7 @@ type DeviceBucket struct {
 }
 
 // ErrBackupNotConfigured means Admin -> Connections has no enabled B2 provider.
-var ErrBackupNotConfigured = fmt.Errorf("off-site storage is not configured. Add an enabled Backblaze B2 connection in Admin -> Connections, or contact support")
+var ErrBackupNotConfigured = fmt.Errorf("offsite storage is not configured. Add an enabled Backblaze B2 connection in Admin -> Connections, or contact support")
 
 // BucketKey names the bucket of one Luna on one account. Two accounts never share a key, so they
 // never share a bucket, whatever Luna ID a client sends.
@@ -130,7 +130,7 @@ func (p *BucketProvisioner) EnsureDeviceBucket(deviceID string) (*DeviceBucket, 
 	masterID, masterKey := prov.Credential("account_id", ""), prov.Credential("application_key", "")
 	creds, err := b2.ProvisionBucket(masterID, masterKey, name)
 	if err != nil {
-		return nil, fmt.Errorf("could not create a cloud backup bucket for this Luna: %w", err)
+		return nil, fmt.Errorf("could not create an offsite backup bucket for this Luna: %w", err)
 	}
 	// A key that is not saved is a working key to the bucket that nobody can ever use or
 	// revoke. Revoke it here so a failed save or a lost race leaves nothing behind.

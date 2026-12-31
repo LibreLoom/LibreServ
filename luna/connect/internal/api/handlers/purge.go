@@ -15,7 +15,7 @@ import (
 )
 
 // purgeDeviceToken invalidates the Luna's credential, disconnects it from its
-// account, tears down tunnel/DNS, and removes the device row. Cloud backup
+// account, tears down tunnel/DNS, and removes the device row. Offsite backup
 // objects and archived bindings are kept for retention.
 func purgeDeviceToken(deps Deps, deviceID string) error {
 	var account sql.NullString
@@ -94,7 +94,7 @@ func teardownDeviceRemoteWithConfig(deps Deps, subdomain, tunnelID string) {
 }
 
 // deleteCustomerAccount unlinks every Luna (their identities stay), clears
-// sign-in sessions and billing metadata, deletes the account's cloud storage and
+// sign-in sessions and billing metadata, deletes the account's offsite storage and
 // removes the account row.
 func deleteCustomerAccount(deps Deps, accountID string) error {
 	var email string
@@ -109,7 +109,7 @@ func deleteCustomerAccount(deps Deps, accountID string) error {
 	if err != nil {
 		return err
 	}
-	// Stop every entry's cloud backup bill first, charging the month so far:
+	// Stop every entry's offsite backup bill first, charging the month so far:
 	// once the account row is gone nothing would ever cancel them. Each
 	// subscription ends FinalChargeDelay from now so Stripe has processed
 	// this last usage report; Stripe then finalizes its final invoice by
@@ -125,7 +125,7 @@ func deleteCustomerAccount(deps Deps, accountID string) error {
 			slog.Warn("delete account: could not report this month's usage; the final bill uses the last hourly report", "account", accountID, "entry", entry.ID)
 		}
 		if _, err := billing.ScheduleFinalCharge(entry.StripeSub); err != nil {
-			return fmt.Errorf("end cloud backup subscription: %w", err)
+			return fmt.Errorf("end offsite backup subscription: %w", err)
 		}
 		return nil
 	}

@@ -24,12 +24,12 @@ describe("step-up requests", () => {
     expect(opts.cache).toBe("no-store");
   });
 
-  it("starts with the password", async () => {
+  it("asks for an emailed confirmation link without a password", async () => {
     fetch.mockResolvedValue(jsonReply({ sent: true, email: "o***@example.com" }));
-    expect((await startStepUp("secret")).sent).toBe(true);
+    expect((await startStepUp()).sent).toBe(true);
     const [path, opts] = fetch.mock.calls[0];
     expect(path).toBe("/api/v1/account/step-up");
     expect(opts.method).toBe("POST");
-    expect(JSON.parse(opts.body)).toEqual({ password: "secret" });
+    expect(JSON.parse(opts.body)).toEqual({});
   });
 });

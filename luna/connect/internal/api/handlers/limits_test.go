@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+	"gt.plainskill.net/LibreLoom/LunaConnect/internal/mail"
 )
 
 func TestAllowGuessUsesDriverTransactions(t *testing.T) {
@@ -43,26 +44,21 @@ func TestCheckEmailNotRateLimitedOnFirstTry(t *testing.T) {
 	}
 }
 
-// The per-IP bucket alone is reset by changing the client address. The account
-// bucket must trip anyway, and a correct password must still get in and clear it.
-func TestCustomerLoginAccountCapAcrossIPs(t *testing.T) {
+// Sign-in requests are rate limited per network+email pair, and asking for a
+// link never requires or accepts a password.
+func TestCustomerLoginRequestsAreRateLimited(t *testing.T) {
 	d := testDeps(t)
 	acct := AccountHandler{Deps: d}
+	acct.Mail = &mail.Recording{}
 	const email = "cap@example.com"
-	const password = "hunter22hunter1"
-
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, email_verified, created_at)
-VALUES (?, ?, ?, 1, ?)`, "acct_cap", email, string(hash), time.Now().Unix())
+	_, err := d.DB.Exec(`INSERT INTO accounts (id, email, email_verified, created_at)
+VALUES (?, ?, 1, ?)`, "acct_cap", email, time.Now().Unix())
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	login := func(remoteAddr, password string) *httptest.ResponseRecorder {
-		body := fmt.Sprintf(`{"email":%q,"password":%q}`, email, password)
+	login := func(remoteAddr, address string) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"email":%q}`, address)
 		req := httptest.NewRequest(http.MethodPost, "/account/login", strings.NewReader(body))
 		req.RemoteAddr = remoteAddr
 		rec := httptest.NewRecorder()
@@ -70,33 +66,19 @@ VALUES (?, ?, ?, 1, ?)`, "acct_cap", email, string(hash), time.Now().Unix())
 		return rec
 	}
 
-	// Each failure comes from a different address, so the IP+email bucket
-	// never fills and only the per-account bucket can trip.
-	for i := 0; i < signInAccountAttemptMax; i++ {
-		rec := login(fmt.Sprintf("203.0.113.%d:1234", i+1), "wrong-password")
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("failure %d: status=%d body=%s", i+1, rec.Code, rec.Body.String())
+	for i := 0; i < authAttemptMax; i++ {
+		rec := login("203.0.113.100:1234", email)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("request %d: status=%d body=%s", i+1, rec.Code, rec.Body.String())
 		}
 	}
-
-	rec := login("203.0.113.200:1234", "wrong-password")
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("after %d failures status=%d body=%s", signInAccountAttemptMax, rec.Code, rec.Body.String())
+	rec := login("203.0.113.100:1234", email)
+	if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), "Too many tries") {
+		t.Fatalf("after %d requests status=%d body=%s", authAttemptMax, rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "Too many tries") {
-		t.Fatalf("expected the generic rate-limit answer, got %s", rec.Body.String())
-	}
-
-	// The owner is not locked out by guesses against their address.
-	rec = login("203.0.113.201:1234", password)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("correct password while capped: status=%d body=%s", rec.Code, rec.Body.String())
-	}
-
-	// A successful sign-in clears the bucket.
-	rec = login("203.0.113.202:1234", "wrong-password")
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("bucket should be clear after a successful sign-in: status=%d body=%s", rec.Code, rec.Body.String())
+	// A different address from the same network has its own pair bucket.
+	if rec := login("203.0.113.100:1234", "other@example.com"); rec.Code != http.StatusOK {
+		t.Fatalf("other email status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 

@@ -50,7 +50,7 @@ WHERE id = ? AND account_id = ?`, deviceID, accountID).Scan(&sub, &state)
 // entryOnboardingForDevice reads the setup progress stored on a device's
 // entry. found is false when the device has no entry yet; callers then fall
 // back to the account mirror. The entry is also found through an existing
-// cloud identity, for a Luna paired again after unlinking.
+// offsite identity, for a Luna paired again after unlinking.
 func entryOnboardingForDevice(db *database.DB, accountID, deviceID string) (path, step, entryID string, found bool) {
 	entryID, err := lunaEntryIDForDeviceTx(db, accountID, deviceID)
 	if err != nil {

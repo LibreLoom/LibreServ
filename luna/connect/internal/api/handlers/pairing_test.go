@@ -583,7 +583,7 @@ func TestClaimAfterReopenKeepsNameAddressTunnelAndPort(t *testing.T) {
 	_, oldToken := pairDeviceForAccount(t, acctH, devH, cookie, uid)
 	insertDeviceRemoteDetails(t, d, devID, "Shelf Luna", "shelf-luna", "tun_shelf", "sealed_shelf", 8123)
 
-	if rec := reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"); rec.Code != http.StatusOK {
+	if rec := reopenPairingRequest(t, acctH, devH, cookie, devID); rec.Code != http.StatusOK {
 		t.Fatalf("reopen %d %s", rec.Code, rec.Body.String())
 	}
 	claim := claimPairRequest(devH, uid)

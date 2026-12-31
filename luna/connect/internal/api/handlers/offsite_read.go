@@ -18,9 +18,9 @@ import (
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/store"
 )
 
-// CloudReadHandler serves the account's own cloud backup data to its browser. Everything it
+// OffsiteReadHandler serves the account's own offsite backup data to its browser. Everything it
 // returns is encrypted or signed by Luna; the browser checks it, Connect never opens it.
-type CloudReadHandler struct{ Deps }
+type OffsiteReadHandler struct{ Deps }
 
 // readScope is what a caller may read on one Luna. The account owner and a
 // share link both reach the Luna's whole encrypted store; the recovery phrase
@@ -37,18 +37,18 @@ type storedRecord struct {
 	Data []byte
 }
 
-// cloudAccountID returns the signed-in household account. It writes the error when there is none.
-func cloudAccountID(w http.ResponseWriter, r *http.Request) (string, bool) {
+// offsiteAccountID returns the signed-in household account. It writes the error when there is none.
+func offsiteAccountID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	acct, ok := AccountFrom(r.Context())
 	if !ok || acct.ID == "" {
-		JSONError(w, http.StatusUnauthorized, "Sign in again to see your cloud backups.")
+		JSONError(w, http.StatusUnauthorized, "Sign in again to see your offsite backups.")
 		return "", false
 	}
 	return acct.ID, true
 }
 
-// cloudLunaOnAccount reports whether a Luna has a row on the account. Any failure counts as no.
-func cloudLunaOnAccount(d Deps, accountID, lunaID string) bool {
+// offsiteLunaOnAccount reports whether a Luna has a row on the account. Any failure counts as no.
+func offsiteLunaOnAccount(d Deps, accountID, lunaID string) bool {
 	if !storageLunaIDPattern.MatchString(lunaID) {
 		return false
 	}
@@ -61,8 +61,8 @@ func cloudLunaOnAccount(d Deps, accountID, lunaID string) bool {
 // ListLunas answers the Lunas on the signed-in account with their name, dates,
 // stored size and last backup time. An unlinked Luna keeps the name and date it
 // had, because its backups stay on the account.
-func (h CloudReadHandler) ListLunas(w http.ResponseWriter, r *http.Request) {
-	accountID, ok := cloudAccountID(w, r)
+func (h OffsiteReadHandler) ListLunas(w http.ResponseWriter, r *http.Request) {
+	accountID, ok := offsiteAccountID(w, r)
 	if !ok {
 		return
 	}
@@ -94,7 +94,7 @@ LEFT JOIN (
 WHERE l.account_id = ? ORDER BY l.created_at, l.luna_id`,
 		accountID, accountID, accountID, accountID, accountID, accountID)
 	if err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not list your Lunas. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not list your Lunas. Try again.")
 		return
 	}
 	defer rows.Close()
@@ -104,7 +104,7 @@ WHERE l.account_id = ? ORDER BY l.created_at, l.luna_id`,
 		Name       string `json:"name"`
 		Linked     bool   `json:"linked"`
 		PurgeAfter int64  `json:"purge_after"`
-		// BeforeReset is true for a cloud identity this Luna used before a factory reset
+		// BeforeReset is true for an offsite identity this Luna used before a factory reset
 		// minted a newer one on the same device. Its backups stay, openable and billed to that Luna.
 		BeforeReset  bool  `json:"before_reset"`
 		CreatedAt    int64 `json:"created_at"`
@@ -129,7 +129,7 @@ WHERE l.account_id = ? ORDER BY l.created_at, l.luna_id`,
 		var deviceID string
 		if err := rows.Scan(&it.LunaID, &storedName, &deviceName, &linked, &it.PurgeAfter, &deviceID, &it.EntryID,
 			&it.CreatedAt, &it.UnlinkedAt, &it.Size, &it.LastBackupAt); err != nil {
-			JSONError(w, http.StatusInternalServerError, "Cloud storage could not list your Lunas. Try again.")
+			JSONError(w, http.StatusInternalServerError, "Offsite storage could not list your Lunas. Try again.")
 			return
 		}
 		it.Linked = linked == 1
@@ -155,7 +155,7 @@ WHERE l.account_id = ? ORDER BY l.created_at, l.luna_id`,
 		out = append(out, it)
 	}
 	if err := rows.Err(); err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not list your Lunas. Try again.")
+		JSONError(w, http.StatusInternalServerError, "Offsite storage could not list your Lunas. Try again.")
 		return
 	}
 	for i := range out {
@@ -176,28 +176,28 @@ WHERE l.account_id = ? ORDER BY l.created_at, l.luna_id`,
 }
 
 // ListRecords answers one kind of record for a Luna on the signed-in account.
-func (h CloudReadHandler) ListRecords(w http.ResponseWriter, r *http.Request) {
-	accountID, ok := cloudAccountID(w, r)
+func (h OffsiteReadHandler) ListRecords(w http.ResponseWriter, r *http.Request) {
+	accountID, ok := offsiteAccountID(w, r)
 	if !ok {
 		return
 	}
 	lunaID := chi.URLParam(r, "lunaID")
-	if !cloudLunaOnAccount(h.Deps, accountID, lunaID) {
-		JSONError(w, http.StatusNotFound, "That Luna has no cloud backups on this account.")
+	if !offsiteLunaOnAccount(h.Deps, accountID, lunaID) {
+		JSONError(w, http.StatusNotFound, "That Luna has no offsite backups on this account.")
 		return
 	}
 	writeRecords(h.Deps, w, r, readScope{AccountID: accountID, LunaID: lunaID}, chi.URLParam(r, "kind"), "", r.Header.Get(privateTokenHeader), r.URL.Query().Get("namespace"))
 }
 
 // GetPack streams one pack of a Luna on the signed-in account.
-func (h CloudReadHandler) GetPack(w http.ResponseWriter, r *http.Request) {
-	accountID, ok := cloudAccountID(w, r)
+func (h OffsiteReadHandler) GetPack(w http.ResponseWriter, r *http.Request) {
+	accountID, ok := offsiteAccountID(w, r)
 	if !ok {
 		return
 	}
 	lunaID := chi.URLParam(r, "lunaID")
-	if !cloudLunaOnAccount(h.Deps, accountID, lunaID) {
-		JSONError(w, http.StatusNotFound, "That Luna has no cloud backups on this account.")
+	if !offsiteLunaOnAccount(h.Deps, accountID, lunaID) {
+		JSONError(w, http.StatusNotFound, "That Luna has no offsite backups on this account.")
 		return
 	}
 	writePack(h.Deps, w, readScope{AccountID: accountID, LunaID: lunaID}, chi.URLParam(r, "id"), "", r, true)
@@ -262,7 +262,7 @@ func loadRecordPage(d Deps, s readScope, kind string, limit, offset int) ([]stor
 const privateTokenHeader = "X-Private-Token"
 
 // privatePackReadErr is the 500 answer when a pack's private scope cannot be checked.
-const privatePackReadErr = "Cloud storage could not read this backup. Try again."
+const privatePackReadErr = "Offsite storage could not read this backup. Try again."
 
 // writeRecords and writePack do the HTTP part for both the account and share routes.
 // linkID is the share link, or "" for the account owner. token is the X-Private-Token header.
@@ -298,7 +298,7 @@ func writeRecords(d Deps, w http.ResponseWriter, r *http.Request, s readScope, k
 		JSONError(w, http.StatusNotFound, "That kind of backup record is not available.")
 		return
 	}
-	const readErr = "Cloud storage could not read this backup. Try again."
+	const readErr = "Offsite storage could not read this backup. Try again."
 	limit, offset := recordPageWindow(r)
 	prefix := ""
 	if kind == "psnapshots" {
@@ -406,7 +406,7 @@ func keepWithPrefix(recs []storedRecord, prefix string) []storedRecord {
 // kept by the browser: a share link's own Cache-Control stands, because a link can be withdrawn.
 func writePack(d Deps, w http.ResponseWriter, s readScope, packID, linkID string, r *http.Request, cache bool) int64 {
 	notFound := func() {
-		JSONError(w, http.StatusNotFound, "That backup file is not in cloud storage.")
+		JSONError(w, http.StatusNotFound, "That backup file is not in offsite storage.")
 	}
 	if !storagePackIDPattern.MatchString(packID) {
 		notFound()
@@ -422,7 +422,7 @@ func writePack(d Deps, w http.ResponseWriter, s readScope, packID, linkID string
 	token := r.Header.Get(privateTokenHeader)
 	_, isPrivate, err := loadScopeRecord(d, s, packScope)
 	if err != nil {
-		slog.Error("cloud backup: could not check a pack's private scope",
+		slog.Error("offsite backup: could not check a pack's private scope",
 			"account", s.AccountID, "luna", s.LunaID, "pack", packID, "error", err)
 		JSONError(w, http.StatusInternalServerError, privatePackReadErr)
 		return 0
@@ -430,7 +430,7 @@ func writePack(d Deps, w http.ResponseWriter, s readScope, packID, linkID string
 	if isPrivate {
 		sess, err := privateSessionScope(d, s, linkID, token, time.Now())
 		if err != nil {
-			slog.Error("cloud backup: could not read the pack's private session",
+			slog.Error("offsite backup: could not read the pack's private session",
 				"account", s.AccountID, "luna", s.LunaID, "pack", packID, "error", err)
 			JSONError(w, http.StatusInternalServerError, privatePackReadErr)
 			return 0
@@ -447,7 +447,7 @@ func writePack(d Deps, w http.ResponseWriter, s readScope, packID, linkID string
 	rc, err := d.Store.Get(s.AccountID, store.StorageSlot(s.LunaID), store.StoragePackPath(packID))
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			slog.Error("cloud backup: could not read a pack",
+			slog.Error("offsite backup: could not read a pack",
 				"account", s.AccountID, "luna", s.LunaID, "pack", packID, "error", err)
 		}
 		notFound()

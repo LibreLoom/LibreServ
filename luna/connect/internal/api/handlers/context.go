@@ -23,7 +23,7 @@ const (
 
 // MaxLunasPerAccount caps how many active Lunas one account may hold at once.
 // Active means linked (bound or pairing); past, unlinked Lunas stay listed for
-// backup downloads and do not count toward the cap. The separate cap of 25 cloud
+// backup downloads and do not count toward the cap. The separate cap of 25 offsite
 // identities per account in storage.go protects the shared B2 bucket limit.
 const MaxLunasPerAccount = 25
 

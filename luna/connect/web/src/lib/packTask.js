@@ -5,9 +5,9 @@
 // The same function runs inline when the browser has no Worker (tests, or a worker refused by a
 // policy), so there is one implementation of the format and not two.
 import { hexToBytes } from "@noble/hashes/utils.js";
-import { hmacSha256Hex } from "@libreloom/ui/lib/cloud/backupCrypto.js";
-import { CHANGED, DAMAGED, openPackWith, unwrapWithAnyKey } from "@libreloom/ui/lib/cloud/cloudFormat.js";
-import { privateUnwrap } from "@libreloom/ui/lib/cloud/cloudPrivate.js";
+import { hmacSha256Hex } from "@libreloom/ui/lib/offsite/backupCrypto.js";
+import { CHANGED, DAMAGED, openPackWith, unwrapWithAnyKey } from "@libreloom/ui/lib/offsite/offsiteFormat.js";
+import { privateUnwrap } from "@libreloom/ui/lib/offsite/offsitePrivate.js";
 
 /**
  * @typedef {{ kind: "backup", keys: Array<{ version: number, key: Uint8Array }> }

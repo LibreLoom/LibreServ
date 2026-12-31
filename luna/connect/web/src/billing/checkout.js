@@ -8,7 +8,7 @@ import { api } from "../api.js";
  * `?checkout=<session id>`, where useCheckoutReturn finishes the checkout.
  */
 
-/** Where people update the card for cloud backup (Stripe sells it through Link). */
+/** Where people update the card for offsite backup (Stripe sells it through Link). */
 export const LINK_MANAGE_URL = "https://app.link.com";
 
 /**

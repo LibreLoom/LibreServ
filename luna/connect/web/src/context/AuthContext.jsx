@@ -24,13 +24,18 @@ export function AuthProvider({ children }) {
     refresh();
   }, [refresh]);
 
-  const login = useCallback(async (email, password) => {
-    await api("/api/v1/account/login", { method: "POST", body: JSON.stringify({ email, password }) });
-    return refresh();
-  }, [refresh]);
+  const login = useCallback(async (email, source = "") => {
+    return api("/api/v1/account/login", {
+      method: "POST",
+      body: JSON.stringify(source ? { email, source } : { email }),
+    });
+  }, []);
 
-  const register = useCallback(async (email, password) => {
-    await api("/api/v1/account/register", { method: "POST", body: JSON.stringify({ email, password }) });
+  const register = useCallback(async (email, source = "") => {
+    await api("/api/v1/account/register", {
+      method: "POST",
+      body: JSON.stringify(source ? { email, source } : { email }),
+    });
     return refresh();
   }, [refresh]);
 

@@ -49,6 +49,9 @@ func checkMigrateSource(src *DB) error {
 	if err := rejectOldDeviceModel(src); err != nil {
 		return err
 	}
+	if err := rejectOldAccountPasswords(src); err != nil {
+		return err
+	}
 	if err := rejectOldLunaIdentities(src); err != nil {
 		return err
 	}

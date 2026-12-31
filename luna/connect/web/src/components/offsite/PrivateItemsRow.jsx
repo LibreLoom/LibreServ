@@ -4,7 +4,7 @@ import { BackupRow } from "./BackupRow.jsx";
 /**
  * The "Private backups" area. It is always shown and never lists owners: it looks the same for
  * every phrase until one opens something, and then it holds every private backup that phrase opens.
- * @param {{ backups: import("../../lib/cloudUnlock.js").CloudBackup[],
+ * @param {{ backups: import("../../lib/offsiteUnlock.js").OffsiteBackup[],
  *   onOpen: (protectionId: string) => void }} props
  */
 export function PrivateItemsRow({ backups, onOpen }) {

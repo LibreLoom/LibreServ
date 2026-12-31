@@ -15,12 +15,12 @@ import (
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/store"
 )
 
-// PurgeStorage deletes an account's cloud storage: every pack and record blob
+// PurgeStorage deletes an account's offsite storage: every pack and record blob
 // in the store, then their metadata rows, share links and the account's Luna
 // identities. A blob that is already gone counts as deleted. A local blob whose
 // backend is not set up also counts as deleted, since it lives on this server. A
 // B2 blob whose provider is not set up is an error: its bytes may still be in the
-// cloud, so the rows are kept and a retry can find them. Any blob error stops the
+// offsite, so the rows are kept and a retry can find them. Any blob error stops the
 // purge before rows are removed.
 func PurgeStorage(ctx context.Context, db *database.DB, st store.Store, accountID string) error {
 	return purgeStorage(ctx, db, st, accountID, "", nil, nil, false)
@@ -33,7 +33,7 @@ func PurgeStorageAnd(ctx context.Context, db *database.DB, st store.Store, accou
 	return purgeStorage(ctx, db, st, accountID, "", nil, finalize, false)
 }
 
-// PurgeLunaStorage deletes one Luna's cloud storage on an account: its pack and
+// PurgeLunaStorage deletes one Luna's offsite storage on an account: its pack and
 // record blobs, their rows, its share links and its luna_ids row. Same blob rules
 // as PurgeStorage. An empty lunaID deletes nothing, so a caller cannot wipe the
 // whole account by accident.
@@ -50,7 +50,7 @@ func PurgeLunaStorage(ctx context.Context, db *database.DB, st store.Store, acco
 // from before a factory reset, may go.
 var ErrLunaStillLinked = errors.New("this Luna is still linked and using its storage")
 
-// PurgeLunaStorageNow deletes one Luna's cloud storage right away, whether or
+// PurgeLunaStorageNow deletes one Luna's offsite storage right away, whether or
 // not its purge_after says it is due. The account's delete action uses it. It
 // takes the same claim as the retention purge, and a failed delete puts the
 // identity back with the purge_after it had, so the person can try again. An
@@ -65,8 +65,8 @@ func PurgeLunaStorageNow(ctx context.Context, db *database.DB, st store.Store, a
 	return purgeStorage(ctx, db, st, accountID, lunaID, nil, nil, true)
 }
 
-// PurgeEntryStorage deletes one Luna entry's cloud storage: every pack,
-// record blob and pending-delete blob of the entry's cloud identities, their
+// PurgeEntryStorage deletes one Luna entry's offsite storage: every pack,
+// record blob and pending-delete blob of the entry's offsite identities, their
 // rows, share links and luna_ids rows. The lunas entry row itself is kept, so
 // the Luna stays listed as a past Luna. Legacy identities with no entry id
 // whose bound device is the entry's current device go with it. An entry with
@@ -283,7 +283,7 @@ func purgeStorage(ctx context.Context, db *database.DB, st store.Store, accountI
 	}
 
 	if len(blobs) > 0 && st == nil {
-		return errors.New("cloud storage store is not configured")
+		return errors.New("offsite storage store is not configured")
 	}
 	lockedLunas := make([]string, 0, len(inventorySet))
 	for id := range inventorySet {
@@ -318,7 +318,7 @@ func purgeStorage(ctx context.Context, db *database.DB, st store.Store, accountI
 		return err
 	}
 	if len(blobs) > 0 && st == nil {
-		return errors.New("cloud storage store is not configured")
+		return errors.New("offsite storage store is not configured")
 	}
 	for id := range recordLunas {
 		if err := database.BumpStorageRecordVersion(tx, accountID, id); err != nil {

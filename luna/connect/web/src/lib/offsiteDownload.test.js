@@ -1,18 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { hexToBytes } from "@noble/hashes/utils.js";
-import fixture from "../../../../crates/lunad/src/backup/cloud/fixture.json";
-import { downloadFile, downloadFolder } from "./cloudDownload.js";
-import { loadTree, unlockBackups } from "./cloudUnlock.js";
+import fixture from "../../../../crates/lunad/src/backup/offsite/fixture.json";
+import { downloadFile, downloadFolder } from "./offsiteDownload.js";
+import { loadTree, unlockBackups } from "./offsiteUnlock.js";
 import { ZIP_TOO_BIG } from "./zip.js";
 import { saveBlob } from "./download.js";
-import { derive, entropyToPhrase, verify } from "@libreloom/ui/lib/cloud/backupCrypto.js";
-import { findMyPrivateScopes, openPrivateTreeBytes, privateOpenMessage, privateUnwrap } from "@libreloom/ui/lib/cloud/cloudPrivate.js";
-import { NO_KEY, readTreeWith } from "@libreloom/ui/lib/cloud/cloudFormat.js";
+import { derive, entropyToPhrase, verify } from "@libreloom/ui/lib/offsite/backupCrypto.js";
+import { findMyPrivateScopes, openPrivateTreeBytes, privateOpenMessage, privateUnwrap } from "@libreloom/ui/lib/offsite/offsitePrivate.js";
+import { NO_KEY, readTreeWith } from "@libreloom/ui/lib/offsite/offsiteFormat.js";
 import { openPrivateScope } from "./privateUnlock.js";
 
 vi.mock("./download.js", () => ({ saveBlob: vi.fn() }));
 
-/** A CloudSource over the Rust fixture's records and packs. */
+/** A OffsiteSource over the Rust fixture's records and packs. */
 function fixtureSource() {
   return {
     lunaId: fixture.luna_id,

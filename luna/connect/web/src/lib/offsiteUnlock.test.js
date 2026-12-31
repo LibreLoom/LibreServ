@@ -1,14 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { hexToBytes } from "@noble/hashes/utils.js";
-import { entropyToPhrase } from "@libreloom/ui/lib/cloud/backupCrypto.js";
-import { NO_BACKUPS } from "@libreloom/ui/lib/cloud/cloudKeys.js";
-import fixture from "../../../../crates/lunad/src/backup/cloud/fixture.json";
-import { groupByStarter, loadTree, unlockBackups } from "./cloudUnlock.js";
+import { entropyToPhrase } from "@libreloom/ui/lib/offsite/backupCrypto.js";
+import { NO_BACKUPS } from "@libreloom/ui/lib/offsite/offsiteKeys.js";
+import fixture from "../../../../crates/lunad/src/backup/offsite/fixture.json";
+import { groupByStarter, loadTree, unlockBackups } from "./offsiteUnlock.js";
 
 const PRIVATE = fixture.private;
 
 /**
- * A CloudSource over the Rust fixture's records and packs. Private scopes (pscopes, psnapshots,
+ * A OffsiteSource over the Rust fixture's records and packs. Private scopes (pscopes, psnapshots,
  * private packs) are served too unless `withPrivate` is false, which hides them as if none existed.
  */
 function fixtureSource(records = fixture.records, { withPrivate = true } = {}) {

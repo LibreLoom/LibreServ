@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import SharePage from "./SharePage.jsx";
-import { getShareInfo } from "../lib/cloudSource.js";
-import { unlockBackups } from "../lib/cloudUnlock.js";
+import { getShareInfo } from "../lib/offsiteSource.js";
+import { unlockBackups } from "../lib/offsiteUnlock.js";
 
-vi.mock("../lib/cloudSource.js", async (importOriginal) => ({
+vi.mock("../lib/offsiteSource.js", async (importOriginal) => ({
   ...(await importOriginal()),
   getShareInfo: vi.fn(),
   shareSource: vi.fn(() => ({ lunaId: "l1", listRecords: vi.fn(), getPack: vi.fn() })),
 }));
 
-vi.mock("../lib/cloudUnlock.js", async (importOriginal) => ({
+vi.mock("../lib/offsiteUnlock.js", async (importOriginal) => ({
   ...(await importOriginal()),
   unlockBackups: vi.fn(),
 }));

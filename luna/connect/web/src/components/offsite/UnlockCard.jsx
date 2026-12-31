@@ -12,7 +12,7 @@ import { CONNECT_HOST, PHISHING_LINE } from "../../lib/connectHost.js";
  * Recovery phrase prompt. onUnlock(words) resolves when it worked, or rejects with an Error whose message is shown.
  * @param {{ title?: string, description?: string, onUnlock: (words: string) => Promise<void>, testId?: string }} props
  */
-export function UnlockCard({ title = "Your backups are locked", description, onUnlock, testId = "cloud-unlock" }) {
+export function UnlockCard({ title = "Your backups are locked", description, onUnlock, testId = "offsite-unlock" }) {
   const fieldId = useId();
   const [words, setWords] = useState("");
   const [busy, setBusy] = useState(false);

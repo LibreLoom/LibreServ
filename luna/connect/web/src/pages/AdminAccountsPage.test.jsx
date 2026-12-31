@@ -228,7 +228,7 @@ describe("AdminAccountsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Delete account$/i }));
 
     const dialog = await screen.findByRole("dialog", { name: /Delete account/i });
-    expect(within(dialog).getByText(/Every cloud backup is deleted/i)).toBeTruthy();
+    expect(within(dialog).getByText(/Every offsite backup is deleted/i)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: /^Delete account$/i }));
 
     await waitFor(() => {

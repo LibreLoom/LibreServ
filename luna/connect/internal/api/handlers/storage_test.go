@@ -578,7 +578,7 @@ func TestStorageUsageAndQuota(t *testing.T) {
 	if full.Code != http.StatusInsufficientStorage {
 		t.Fatalf("over quota %d %s", full.Code, full.Body.String())
 	}
-	if !strings.Contains(full.Body.String(), "Your cloud storage is full.") {
+	if !strings.Contains(full.Body.String(), "Your offsite storage is full.") {
 		t.Fatalf("plain sentence missing: %s", full.Body.String())
 	}
 
@@ -947,7 +947,7 @@ func TestConcurrentPackUploadsCannotBothPassTheCap(t *testing.T) {
 			created++
 		case http.StatusInsufficientStorage:
 			full++
-			if !strings.Contains(rec.Body.String(), "Your cloud storage is full.") {
+			if !strings.Contains(rec.Body.String(), "Your offsite storage is full.") {
 				t.Fatalf("upload %d: plain sentence missing: %s", i, rec.Body.String())
 			}
 		default:

@@ -3,11 +3,11 @@ import { Lock, LockOpen } from "lucide-react";
 import { ThemeToggle } from "../components/ThemeToggle.jsx";
 import { Button } from "../components/ui/button.jsx";
 import { InlineError } from "../components/ui/inline-error.jsx";
-import { UnlockCard } from "../components/cloud/UnlockCard.jsx";
-import { CloudBrowser } from "../components/cloud/CloudBrowser.jsx";
-import { getShareInfo, shareSource } from "../lib/cloudSource.js";
-import { unlockBackups } from "../lib/cloudUnlock.js";
-import { formatWhen } from "../lib/cloudTree.js";
+import { UnlockCard } from "../components/offsite/UnlockCard.jsx";
+import { OffsiteBrowser } from "../components/offsite/OffsiteBrowser.jsx";
+import { getShareInfo, shareSource } from "../lib/offsiteSource.js";
+import { unlockBackups } from "../lib/offsiteUnlock.js";
+import { formatWhen } from "../lib/offsiteTree.js";
 import { tokenFromHash } from "../lib/shareLinks.js";
 
 /**
@@ -69,7 +69,7 @@ export default function SharePage() {
             Lock
           </Button>
         </div>
-        <CloudBrowser source={unlocked.source} backups={unlocked.backups} />
+        <OffsiteBrowser source={unlocked.source} backups={unlocked.backups} />
       </div>
     );
   } else {
@@ -101,7 +101,7 @@ export default function SharePage() {
         </div>
       </header>
       <div className="mx-auto max-w-3xl space-y-6 px-4 py-10">
-        <h1 className="font-mono text-3xl leading-tight">Shared cloud backups</h1>
+        <h1 className="font-mono text-3xl leading-tight">Shared offsite backups</h1>
         {body}
       </div>
     </div>

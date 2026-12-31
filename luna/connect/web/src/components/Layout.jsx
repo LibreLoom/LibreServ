@@ -7,11 +7,11 @@ import { AppShell } from "./AppShell.jsx";
 import { ThemeToggle } from "./ThemeToggle.jsx";
 import { Button } from "./ui/button.jsx";
 import { InlineError } from "./ui/inline-error.jsx";
-import { HardDrive, Cloud, LogOut, Power } from "lucide-react";
+import { Archive, HardDrive, LogOut, Power } from "lucide-react";
 
 const navItems = [
   { to: "/", label: "Lunas", icon: HardDrive, end: true },
-  { to: "/backups", label: "Cloud backups", icon: Cloud, end: false },
+  { to: "/backups", label: "Offsite backups", icon: Archive, end: false },
 ];
 
 export function Layout({ children }) {

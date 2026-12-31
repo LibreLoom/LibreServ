@@ -13,8 +13,7 @@ const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 // DeviceToken is the single 20-character Crockford token that identifies a
 // Luna, pairs it to an account, and proves an off-LAN first-Admin setup. Connect
-// stores its hash for lookup and a sealed copy for staff to show after a
-// password step-up.
+// stores its hash for lookup and a sealed copy to show after step-up.
 func DeviceToken() string {
 	return randomCrockford(20)
 }

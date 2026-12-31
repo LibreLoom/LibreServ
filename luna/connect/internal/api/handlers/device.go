@@ -33,9 +33,9 @@ func (h DeviceHandler) Available(w http.ResponseWriter, r *http.Request) {
 }
 
 // Unbind invalidates the rolling credential and clears the account link. The
-// device row and the device token's hash remain. A revoked Luna
-// also requires the account password so a stolen session cannot finish the
-// emergency disconnect that revocation deliberately left linked to its owner.
+// device row and the device token's hash remain. A revoked Luna also requires
+// email step-up so a stolen session cannot finish the emergency disconnect that
+// revocation deliberately left linked to its owner.
 func (h DeviceHandler) Unbind(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	acct, ok := AccountFrom(r.Context())
@@ -60,19 +60,13 @@ func (h DeviceHandler) Unbind(w http.ResponseWriter, r *http.Request) {
 	d.State = state.String
 	d.AuthTokenHash = authHash.String
 	var req struct {
-		Password      string `json:"password"`
-		CancelBilling bool   `json:"cancel_billing"`
+		CancelBilling bool `json:"cancel_billing"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 	}
 	if d.State == "revoked" {
-		if req.Password == "" {
-			JSONError(w, http.StatusBadRequest, "Enter your password to disconnect this Luna.")
-			return
-		}
-		if status, message := verifyAccountPassword(h.DB, r, acct, req.Password, "That password is wrong. This Luna was not disconnected."); status != 0 {
-			JSONError(w, status, message)
+		if !requireStepUp(w, r) {
 			return
 		}
 	}
@@ -390,8 +384,7 @@ func (h DeviceHandler) RegenerateTunnel(w http.ResponseWriter, r *http.Request) 
 
 // insertDeviceIdentity mints a factory or DIY device token. Its hash is the
 // lookup value, a short non-secret hint is kept for support, and the full token
-// is sealed with the at-rest key so staff can show it again after a password
-// step-up. The token is also returned here so the minting screen can print it.
+// is sealed with the at-rest key so it can be shown again after a step-up. The token is also returned here so the minting screen can print it.
 func insertDeviceIdentity(db deviceExecer, kind, orderRef string) (id, token string, err error) {
 	token = security.DeviceToken()
 	sealed, err := security.SealString(token)

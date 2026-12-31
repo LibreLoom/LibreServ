@@ -49,7 +49,7 @@ describe("CheckoutButton", () => {
   });
 
   it("reports a refusal and lets the person try again", async () => {
-    const err = Object.assign(new Error("Your last cloud backup payment didn't go through."), { status: 409 });
+    const err = Object.assign(new Error("Your last offsite backup payment didn't go through."), { status: 409 });
     api.mockRejectedValue(err);
     const onError = vi.fn();
     render(

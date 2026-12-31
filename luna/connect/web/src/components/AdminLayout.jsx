@@ -9,7 +9,7 @@ import {
   KeyRound,
   Users,
   Shield,
-  Cloud,
+  Plug,
   LogOut,
 } from "lucide-react";
 
@@ -17,7 +17,7 @@ const navItems = [
   { to: "/admin", label: "Dashboard", icon: LayoutDashboard, end: true },
   { to: "/admin/tokens", label: "Device tokens", icon: KeyRound, end: false },
   { to: "/admin/accounts", label: "Accounts", icon: Users, end: false },
-  { to: "/admin/providers", label: "Connections", icon: Cloud, end: false },
+  { to: "/admin/providers", label: "Connections", icon: Plug, end: false },
   { to: "/admin/security", label: "Security", icon: Shield, end: false },
 ];
 

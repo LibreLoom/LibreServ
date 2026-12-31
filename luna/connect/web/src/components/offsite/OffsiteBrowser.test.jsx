@@ -1,10 +1,10 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { CloudBrowser } from "./CloudBrowser.jsx";
-import { loadTree } from "../../lib/cloudUnlock.js";
-import { downloadFile, downloadFolder } from "../../lib/cloudDownload.js";
+import { OffsiteBrowser } from "./OffsiteBrowser.jsx";
+import { loadTree } from "../../lib/offsiteUnlock.js";
+import { downloadFile, downloadFolder } from "../../lib/offsiteDownload.js";
 
-vi.mock("../../lib/cloudUnlock.js", async (importOriginal) => {
+vi.mock("../../lib/offsiteUnlock.js", async (importOriginal) => {
   const actual = await importOriginal();
   return {
     ...actual,
@@ -12,7 +12,7 @@ vi.mock("../../lib/cloudUnlock.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../../lib/cloudDownload.js", () => ({
+vi.mock("../../lib/offsiteDownload.js", () => ({
   downloadFile: vi.fn(),
   downloadFolder: vi.fn(),
 }));
@@ -40,14 +40,14 @@ function makeBackup(overrides = {}) {
   };
 }
 
-describe("CloudBrowser", () => {
+describe("OffsiteBrowser", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     loadTree.mockResolvedValue(ENTRIES);
   });
 
   it("shows a message when there are no backups", () => {
-    render(<CloudBrowser source={SOURCE} backups={[]} />);
+    render(<OffsiteBrowser source={SOURCE} backups={[]} />);
     expect(screen.getByText("No backups here yet.")).toBeTruthy();
   });
 
@@ -57,7 +57,7 @@ describe("CloudBrowser", () => {
       makeBackup({ protectionId: "p2", name: "Work", versions: [{ snapshotId: "w1", createdAt: 1700000000, treePackId: "tw", keyVersion: 1 }] }),
     ];
     render(
-      <CloudBrowser
+      <OffsiteBrowser
         source={SOURCE}
         backups={backups}
         groupActions={(group) => <button type="button">Group {group.name}</button>}
@@ -74,7 +74,7 @@ describe("CloudBrowser", () => {
   });
 
   it("opens a backup, lists its folders and files, and goes back", async () => {
-    render(<CloudBrowser source={SOURCE} backups={[makeBackup()]} />);
+    render(<OffsiteBrowser source={SOURCE} backups={[makeBackup()]} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect(screen.getByRole("combobox", { name: "Version" })).toBeTruthy();
@@ -90,7 +90,7 @@ describe("CloudBrowser", () => {
 
   it("moves into a folder and downloads it as a zip", async () => {
     downloadFolder.mockResolvedValue(undefined);
-    render(<CloudBrowser source={SOURCE} backups={[makeBackup()]} />);
+    render(<OffsiteBrowser source={SOURCE} backups={[makeBackup()]} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     fireEvent.click(await screen.findByRole("button", { name: "Open folder Photos" }));
@@ -105,7 +105,7 @@ describe("CloudBrowser", () => {
 
   it("downloads a folder straight from its row, without opening it", async () => {
     downloadFolder.mockResolvedValue(undefined);
-    render(<CloudBrowser source={SOURCE} backups={[makeBackup()]} />);
+    render(<OffsiteBrowser source={SOURCE} backups={[makeBackup()]} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     fireEvent.click(await screen.findByRole("button", { name: "Download folder Photos" }));
@@ -118,7 +118,7 @@ describe("CloudBrowser", () => {
 
   it("downloads a single file from the list", async () => {
     downloadFile.mockResolvedValue(undefined);
-    render(<CloudBrowser source={SOURCE} backups={[makeBackup()]} />);
+    render(<OffsiteBrowser source={SOURCE} backups={[makeBackup()]} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     const row = (await screen.findByText("notes.txt")).closest(".rounded-large-element");
@@ -128,7 +128,7 @@ describe("CloudBrowser", () => {
 
   it("shows one Private backups area after the groups, with no per-owner rows", () => {
     const shared = makeBackup();
-    render(<CloudBrowser source={SOURCE} backups={[shared]} showPrivateArea />);
+    render(<OffsiteBrowser source={SOURCE} backups={[shared]} showPrivateArea />);
 
     const privateRow = screen.getByRole("region", { name: "Private backups" });
     expect(privateRow.compareDocumentPosition(screen.getByText("Photos")) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
@@ -140,7 +140,7 @@ describe("CloudBrowser", () => {
   it("opens a private backup for you and shows its versions", async () => {
     const shared = makeBackup();
     const mine = makeBackup({ protectionId: "p9", name: "Diary", private: { scope: "s1" } });
-    render(<CloudBrowser source={SOURCE} backups={[shared, mine]} />);
+    render(<OffsiteBrowser source={SOURCE} backups={[shared, mine]} />);
 
     const privateRow = screen.getByRole("region", { name: "Private backups" });
     fireEvent.click(within(privateRow).getByRole("button", { name: "Open" }));
@@ -150,7 +150,7 @@ describe("CloudBrowser", () => {
   });
 
   it("reloads the tree when another version is picked", async () => {
-    render(<CloudBrowser source={SOURCE} backups={[makeBackup()]} />);
+    render(<OffsiteBrowser source={SOURCE} backups={[makeBackup()]} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     await screen.findByText("notes.txt");
@@ -160,7 +160,7 @@ describe("CloudBrowser", () => {
 
   it("shows an inline error when the version cannot be opened", async () => {
     loadTree.mockRejectedValue(new Error("This version could not be opened."));
-    render(<CloudBrowser source={SOURCE} backups={[makeBackup()]} />);
+    render(<OffsiteBrowser source={SOURCE} backups={[makeBackup()]} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect((await screen.findByRole("alert")).textContent).toBe("This version could not be opened.");
@@ -168,7 +168,7 @@ describe("CloudBrowser", () => {
 
   it("shows an inline error when a download fails", async () => {
     downloadFile.mockRejectedValue(new Error("Could not decrypt this file."));
-    render(<CloudBrowser source={SOURCE} backups={[makeBackup()]} />);
+    render(<OffsiteBrowser source={SOURCE} backups={[makeBackup()]} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     const row = (await screen.findByText("notes.txt")).closest(".rounded-large-element");

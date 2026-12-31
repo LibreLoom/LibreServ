@@ -9,12 +9,12 @@ import { Card } from "../components/ui/card.jsx";
 import { InlineError } from "../components/ui/inline-error.jsx";
 import { notifyEmailVerifiedCrossTab } from "../lib/emailVerifiedSync.js";
 
-/** The token is in the query for verification and in the fragment for step-up. */
+/** The token is in the fragment so it never reaches server logs. Query tokens are still read for old links. */
 function readToken(searchParams) {
   const fromQuery = searchParams.get("token");
-  if (fromQuery) return fromQuery;
   const hash = String(window.location.hash || "").replace(/^#/, "");
-  return new URLSearchParams(hash).get("token") || "";
+  const fromHash = new URLSearchParams(hash).get("token");
+  return fromHash || fromQuery || "";
 }
 
 export default function VerifyEmail() {
@@ -25,10 +25,10 @@ export default function VerifyEmail() {
   // later render must not decide the link is missing.
   const [token] = useState(() => readToken(searchParams));
   const posted = useRef(false);
-  const fromOnboarding = searchParams.get("from") === "onboarding";
-  const fromHash = Boolean(new URLSearchParams(String(window.location.hash).replace(/^#/, "")).get("token"));
+  const from = searchParams.get("from") || "";
+  const fromOnboarding = from === "onboarding" || from === "diyonboarding";
   const [status, setStatus] = useState("verifying");
-  const [purpose, setPurpose] = useState(fromHash ? "step_up" : "verify_email");
+  const [purpose, setPurpose] = useState("link");
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -57,14 +57,18 @@ export default function VerifyEmail() {
           window.history.replaceState(window.history.state, "", window.location.pathname);
           return;
         }
-        markEmailVerified();
+        if (result?.purpose === "verify_email") {
+          markEmailVerified();
+        }
+        setPurpose(result?.purpose === "sign_in" ? "sign_in" : "verify_email");
         notifyEmailVerifiedCrossTab();
         try {
           await refresh?.();
         } catch {
-          /* local mark is enough for onboarding to advance */
+          /* the server already accepted the link */
         }
         setStatus("success");
+        window.history.replaceState(window.history.state, "", window.location.pathname);
       })
       .catch((err) => {
         setStatus("error");
@@ -73,6 +77,20 @@ export default function VerifyEmail() {
   }, [token, markEmailVerified, refresh, ready]);
 
   const stepUp = purpose === "step_up";
+  const signIn = purpose === "sign_in";
+  const verified = purpose === "verify_email";
+  const continuePath = stepUp
+    ? "/backups"
+    : from === "diyonboarding"
+      ? "/diyonboarding"
+      : from === "onboarding"
+        ? "/onboarding"
+        : "/";
+  const continueLabel = stepUp
+    ? "Back to backups"
+    : fromOnboarding
+      ? "Back to setup"
+      : "Continue to Luna Connect";
 
   return (
     <div className="relative flex min-h-screen items-center justify-center bg-background px-4 py-10 text-foreground">
@@ -82,7 +100,7 @@ export default function VerifyEmail() {
           <div className="flex flex-col items-center gap-4" role="status">
             <Loader2 className="h-10 w-10 animate-spin text-muted-foreground" aria-hidden="true" />
             <h1 className="font-mono text-2xl text-foreground">
-              {stepUp ? "Confirming this browser…" : "Verifying your email…"}
+              {stepUp ? "Confirming this browser…" : "Checking your link…"}
             </h1>
             <p className="text-sm text-muted-foreground">Just a moment while we check the link.</p>
           </div>
@@ -94,7 +112,7 @@ export default function VerifyEmail() {
               <MailCheck className="h-8 w-8 text-success" aria-hidden="true" />
             </div>
             <h1 className="font-mono text-2xl text-foreground">
-              {stepUp ? "You're confirmed!" : "Email verified!"}
+              {stepUp ? "You're confirmed!" : signIn ? "You're signed in!" : "Email verified!"}
             </h1>
             {stepUp ? (
               <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
@@ -104,13 +122,17 @@ export default function VerifyEmail() {
               <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
                 Go back to finish setting up Luna.
               </p>
+            ) : signIn || verified ? (
+              <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
+                You&apos;re signed in to Luna Connect.
+              </p>
             ) : null}
             <Button
               size="lg"
               className="mt-2"
-              onClick={() => navigate(stepUp ? "/backups" : fromOnboarding ? "/onboarding" : "/login", { replace: true })}
+              onClick={() => navigate(continuePath, { replace: true })}
             >
-              {stepUp ? "Back to backups" : fromOnboarding ? "Back to setup" : "Sign in to continue"}
+              {continueLabel}
             </Button>
           </div>
         )}

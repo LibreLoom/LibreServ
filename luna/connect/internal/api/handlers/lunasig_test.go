@@ -92,7 +92,7 @@ func TestLunaVerifyNeedsBothHalves(t *testing.T) {
 
 // The Rust side signs vectors.json; Connect must accept those bytes.
 func TestLunaVerifyAcceptsRustVector(t *testing.T) {
-	data, err := os.ReadFile("../../../../crates/lunad/src/backup/cloud/vectors.json")
+	data, err := os.ReadFile("../../../../crates/lunad/src/backup/offsite/vectors.json")
 	if err != nil {
 		t.Skipf("vectors.json is not mounted here: %v", err)
 	}

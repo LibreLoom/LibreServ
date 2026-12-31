@@ -15,7 +15,7 @@ import { adminApi } from "../context/AdminAuthContext.jsx";
 /**
  * Service catalog for Luna Connect admin connections.
  * Keys must match internal/api/handlers/providers.go allowedService values.
- * Stripe is applied at runtime (ApplyStripeFromDB). B2 keys drive cloud backup
+ * Stripe is applied at runtime (ApplyStripeFromDB). B2 keys drive offsite backup
  * object storage (one private bucket per Luna). Nightmail sends account verification
  * emails and billing notices when configured. Cloudflare creates tunnels and DNS for
  * remote Luna addresses.
@@ -25,7 +25,7 @@ const SERVICE_FIELDS = {
     label: "Billing (Stripe)",
     description: (
       <>
-        Takes card payments and the monthly cloud backup bill. Storage costs $0.008 per GB per month on the month’s average, with a $3 minimum per Luna once a Luna stores anything. Downloads are free up to 3× what you store, then $0.01 per GB. In <PathTrail steps={["Stripe Dashboard", "Billing", "Meters"]} />, create two meters with aggregation Last: luna_backup_gb (storage GB) and luna_egress_gb (extra download GB). Link a $0.008/GB price to the storage meter and a $0.01/GB price to the download meter. The API keys are in <PathTrail steps={["Developers", "API keys"]} />, and the webhook secret for this Luna Connect address is in <PathTrail steps={["Developers", "Webhooks"]} />.
+        Takes card payments and the monthly offsite backup bill. Storage costs $0.008 per GB per month on the month’s average, with a $3 minimum per Luna once a Luna stores anything. Downloads are free up to 3× what you store, then $0.01 per GB. In <PathTrail steps={["Stripe Dashboard", "Billing", "Meters"]} />, create two meters with aggregation Last: luna_backup_gb (storage GB) and luna_egress_gb (extra download GB). Link a $0.008/GB price to the storage meter and a $0.01/GB price to the download meter. The API keys are in <PathTrail steps={["Developers", "API keys"]} />, and the webhook secret for this Luna Connect address is in <PathTrail steps={["Developers", "Webhooks"]} />.
       </>
     ),
     credentials: [
@@ -55,10 +55,10 @@ const SERVICE_FIELDS = {
     ],
   },
   backup: {
-    label: "Off-site storage (Backblaze B2)",
+    label: "Offsite storage (Backblaze B2)",
     description: (
       <>
-        Stores each Luna’s cloud backup in its own private Backblaze B2 bucket. Without this connection, cloud backup uses this server’s disk. Use the master application key from <PathTrail steps={["backblaze.com", "Application Keys"]} />, because Luna Connect creates buckets and keys with it. Each bucket name starts with the prefix (default luna-backup, at most 12 characters).
+        Stores each Luna’s offsite backup in its own private Backblaze B2 bucket. Without this connection, offsite backup uses this server’s disk. Use the master application key from <PathTrail steps={["backblaze.com", "Application Keys"]} />, because Luna Connect creates buckets and keys with it. Each bucket name starts with the prefix (default luna-backup, at most 12 characters).
       </>
     ),
     credentials: [
@@ -92,7 +92,7 @@ const SERVICE_ORDER = ["stripe", "smtp", "backup", "cloudflare"];
 const REMOVE_FALLBACK = {
   stripe: "Billing falls back to the config file, if it has Stripe keys.",
   cloudflare: "Remote access falls back to the config file, if it has Cloudflare keys.",
-  backup: "New cloud backups go to this server's disk.",
+  backup: "New offsite backups go to this server's disk.",
   smtp: "Luna Connect stops sending verification emails.",
 };
 

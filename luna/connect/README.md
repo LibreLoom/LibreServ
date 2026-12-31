@@ -21,11 +21,21 @@ returns real JSON again.
 Routes: `/onboarding` (official) and `/diyonboarding` (bring-your-own, $1 mint).
 `/register` redirects to `/diyonboarding`.
 
+Customer accounts are **passwordless**. Signing up asks for only an email
+address: the verification link verifies it and signs the browser in. Signing in
+emails a one-time link (`POST /api/v1/account/login` with an email; the answer
+is the same whether an account exists), and the link signs the browser in. There
+is no password reset. Sensitive actions — revealing a device token, reopening
+pairing, recovering or disconnecting a revoked Luna, deleting past backups, and
+viewing or sharing offsite backup records — require a recent emailed-link
+confirmation of the browser session (`POST /api/v1/account/step-up`). The inbox
+is the second factor. Staff console accounts keep their own password + TOTP.
+
 The public address is free: `https://{name}.luna.servers.libreloom.org`.
 
-Cloud backups are an off-site copy of chosen folders or whole drives — not version history. They cost **$8 per terabyte each month** (Stripe metered at **$0.008 per GB-month** on the **month’s average** storage — Backblaze B2–style, not a last-day snapshot), with a **$3 minimum per Luna per month** once that Luna stores anything. The minimum is applied on our side by topping up the storage quantity we report (375 GB bills $3.00), so the Stripe price stays a plain $0.008/GB; nothing stored bills nothing. Downloads are free up to **3× stored amount**; overage is **$0.01 per GB**. Billed after you add a payment card here. Luna uploads during idle time. When Admin -> Connections has an enabled Backblaze B2 provider, each Luna gets its own private B2 bucket; otherwise objects stay on this server’s disk.
+Offsite backups are a copy of chosen folders or whole drives — not version history. They cost **$8 per terabyte each month** (Stripe metered at **$0.008 per GB-month** on the **month’s average** storage — Backblaze B2–style, not a last-day snapshot), with a **$3 minimum per Luna per month** once that Luna stores anything. The minimum is applied on our side by topping up the storage quantity we report (375 GB bills $3.00), so the Stripe price stays a plain $0.008/GB; nothing stored bills nothing. Downloads are free up to **3× stored amount**; overage is **$0.01 per GB**. Billed after you add a payment card here. Luna uploads during idle time. When Admin -> Connections has an enabled Backblaze B2 provider, each Luna gets its own private B2 bucket; otherwise objects stay on this server’s disk.
 
-Backup to the cloud is planned as the only paid product. The address never requires a card.
+Offsite backup is planned as the only paid product. The address never requires a card.
 
 ## Bot challenges in front of the device API
 
@@ -50,9 +60,9 @@ never shown to a user. The old permanent-token files, `device-uid`,
 Only Connect staff (admin console) and the DIY flow (after its $1 card check)
 mint tokens, and nothing rotates or re-mints one. Connect stores a hash of the
 token for lookup, a short hint for support, and a sealed copy encrypted with the
-at-rest key. The account owner can show that copy on the Lunas page, and staff
-can show it in the admin console, one device at a time, after re-entering their
-password.
+at-rest key. The account owner can show that copy on the Lunas page after
+confirming it's them by email, and staff can show it in the admin console, one
+device at a time, after re-entering their staff password.
 
 The token is accepted only while the device is unbound or has an active pairing
 attempt, and pairing can repeat. The first valid claim wins and closes pairing.
@@ -72,7 +82,7 @@ Lunas, frees its name, and invalidates the rolling credential; its backups stay
 on the account unless payment is turned off in the same action, which deletes
 them, and Luna cannot unbind itself. A factory reset keeps the rolling
 credential and the bound configuration while it clears local Luna data, so the
-Luna comes back already linked with a new cloud backup identity, and the device
+Luna comes back already linked with a new offsite backup identity, and the device
 token survives too. Changing or removing the device token on Luna clears the
 rolling credential: Luna stops contacting Connect and appears offline there, and
 only unlinking it on the website and then pairing it with the new token brings
@@ -107,13 +117,13 @@ Payments run through **Stripe Managed Payments**: Stripe (through Link) is the m
 4. **Egress price** — usage-based, **$0.01 per GB**, linked to `luna_egress_gb`, tax behavior **exclusive**, product tax code `txcd_10010001`. Only **overage** is reported: `max(0, egress − 3 × average_storage)` in GB. Free under the 3× allowance is never sent to Stripe.
 5. Put both price IDs and meter event names in yaml or Admin -> Connections. New subscriptions attach both prices.
 6. **Billing period** — each subscription's cycle is anchored to 00:00 UTC on the 1st, so a Stripe invoice covers the same UTC month the usage average is computed over (the first period is the partial month). Usage is reported at startup and then hourly.
-7. **Card check** — the one-time $1 check (DIY onboarding) is its own Managed Payments Checkout. Its product is created inline ("Cloud backup credit", tax code `txcd_10010001`), so nothing to set up. Each Luna has its own Stripe customer: the card is saved on that Luna's customer, and its cloud backup Checkout offers it again in one click. The $1 comes back as a $1 Stripe credit grant to that Luna.
-8. **Credit** — credit for a Luna is Stripe billing credits on that Luna's customer (credit grants, metered prices only). Stripe takes it off cloud backup invoices before tax. Admin -> Accounts -> Credit creates promotional grants.
+7. **Card check** — the one-time $1 check (DIY onboarding) is its own Managed Payments Checkout. Its product is created inline ("Offsite backup credit", tax code `txcd_10010001`), so nothing to set up. Each Luna has its own Stripe customer: the card is saved on that Luna's customer, and its offsite backup Checkout offers it again in one click. The $1 comes back as a $1 Stripe credit grant to that Luna.
+8. **Credit** — credit for a Luna is Stripe billing credits on that Luna's customer (credit grants, metered prices only). Stripe takes it off offsite backup invoices before tax. Admin -> Accounts -> Credit creates promotional grants.
 9. **Webhook** — endpoint `https://<host>/api/v1/billing/webhook`, API version `2026-10-28.endive` (what stripe-go v87 sends) for a new endpoint; the production endpoint (`we_1U9rGB2YkLLziVSu8JRAUTBk`) stays on `2026-08-26.dahlia`, which also works (an endpoint's version can't be changed, and the sandbox tests ran on dahlia events). Events `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`, `invoice.payment_action_required`. Stripe doesn't always send `invoice.payment_failed` (seen in the sandbox: a failed charge right after a billing-cycle change sent only `customer.subscription.updated` -> `past_due`), so the subscription update is handled too.
 10. **Failed or unconfirmed payments** — the API can't change the card or pay a Managed Payments invoice with another card. The unpaid invoice's own Stripe page (`hosted_invoice_url`, Link-branded) lets the customer confirm the payment with their bank (3D Secure) or pay with a different card; tested in the sandbox. Connect links it in the warning mail, on the Backups page and in the 409 from checkout, with link.com as the fallback. `invoice.paid` unlocks backups again.
 11. **Turn off payment** — reports the month's usage and ends the subscription 10 minutes later (`cancel_at`), because Stripe processes meter events about a minute after they're sent and an immediate cancel billed $0. Meanwhile that Luna's entry is `canceling` (its backups off; no webhook can unlock it or start a countdown; no new subscription for it). On `customer.subscription.deleted` (or the next `/me` or checkout, if that webhook never comes) Connect charges the final invoice, unlinks the entry's subscription and clears that entry's month's usage samples.
 
-Empty keys refuse paid routes (fail closed). `stripe.enabled: false` by itself does **not** unlock cloud backup.
+Empty keys refuse paid routes (fail closed). `stripe.enabled: false` by itself does **not** unlock offsite backup.
 
 ## Factory / support
 
@@ -128,11 +138,11 @@ The installer writes it to `device-token`. The printable quick-start shows it,
 and it also unlocks remote first-Admin setup (Luna checks it locally).
 
 Connect keeps a hash for lookup and a sealed copy for support. The account owner
-finds the token on the Lunas page and reveals that one token by re-entering
-their Luna Connect account password (step-up); support can do the same in the
-admin console after finding the device by order reference, hint, or address.
-Lists and details never carry the token. Never log a device token. A lost token
-is shown again after a password step-up; minting a new one is the fallback for
+finds the token on the Lunas page and reveals that one token after confirming
+the browser by email (step-up); support can do the same in the admin console
+with their staff password after finding the device by order reference, hint, or
+address. Lists and details never carry the token. Never log a device token. A
+lost token is shown again after step-up; minting a new one is the fallback for
 rows saved before Connect kept a sealed copy, and the Luna itself can always
 show its saved token to its Admin.
 
