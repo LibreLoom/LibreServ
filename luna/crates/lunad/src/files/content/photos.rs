@@ -19,6 +19,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::clip::{self, DIM, Unavailable};
 use crate::files::search::{KindFilter, SearchHit};
+use crate::files::search_rank::Query;
 
 /// Bump with the model, its preprocessing, or the thumbnail recipe.
 pub const PHOTO_VERSION: i64 = 2 + 1000 * crate::photos::THUMB_RECIPE as i64;
@@ -412,37 +413,338 @@ pub fn candidates(
     Ok(out)
 }
 
-/// For Photos: photos on this drive that show `q`, or whose words
-/// (OCR) contain it. Photos keeps its own filters and order; this only
-/// widens which photos its free-text words match.
-pub fn photos_matches(conn: &Connection, drive_id: &str, q: &str) -> HashSet<String> {
-    let mut out = HashSet::new();
-    if let Some(v) = query_vector(q)
-        && let Ok(found) = matching_paths(conn, &v)
-    {
-        out.extend(found.into_iter().map(|(p, _)| p));
+/// How a photo's content matched a free-text search. Ordered strongest
+/// first, matching the shared file-search tiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ContentKind {
+    /// Words read from the photo (OCR: receipts, signs, screenshots).
+    Content,
+    /// A passage read from the photo is about the query, in other words.
+    Meaning,
+    /// The picture itself shows what was typed.
+    Photo,
+}
+
+impl ContentKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Content => "content",
+            Self::Meaning => "meaning",
+            Self::Photo => "photo",
+        }
     }
-    let query = crate::files::search_rank::Query::new(q);
-    // Text read from the photo, matched by meaning ("lease" finds a
-    // photographed tenancy letter that never says lease).
-    if let Some(v) = super::meaning::query_vector(&query.words)
-        && let Ok(hits) = super::meaning::candidates(conn, drive_id, &v, KindFilter::Files)
-    {
-        out.extend(
-            hits.into_iter()
-                .map(|h| rel_path(&h.hit.parent, &h.hit.name)),
+}
+
+/// One ranked content match for a photo, including what the API needs to
+/// make a short snippet after access is checked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhotoContentMatch {
+    pub path: String,
+    pub kind: ContentKind,
+    /// Lower is a stronger match within the same kind.
+    pub score: u32,
+    /// How many query words this match accounts for.
+    pub matched_words: u32,
+    pub doc: Option<i64>,
+    pub passage: Option<(i64, i64)>,
+    /// The FTS expression that matched, for reading an OCR snippet later.
+    pub expr: Option<String>,
+}
+
+impl PhotoContentMatch {
+    /// Deterministic rank key (lower sorts first) shared with the photo
+    /// listing: kind first, then more query words, then the match score.
+    pub fn rank_key(&self, total_words: usize) -> u64 {
+        let kind = match self.kind {
+            ContentKind::Content => 1u64,
+            ContentKind::Meaning => 2u64,
+            ContentKind::Photo => 3u64,
+        };
+        let missing = total_words.saturating_sub(self.matched_words as usize) as u64;
+        kind * 1_000_000_000_000
+            + missing.min(99) * 1_000_000_000
+            + u64::from(self.score.min(999_999_999))
+    }
+}
+
+/// What one free-text search found inside a drive's photos.
+#[derive(Debug, Clone, Default)]
+pub struct PhotoContentMatches {
+    /// Strongest content match per photo path.
+    pub matched: HashMap<String, PhotoContentMatch>,
+    /// The same matches in deterministic rank order.
+    pub ranked: Vec<PhotoContentMatch>,
+    /// Paths that satisfy every query word by content (whole-phrase match or
+    /// every word matched individually). Used when the parser leaves only a
+    /// raw fallback query.
+    pub all_words: Vec<String>,
+    /// For each normalized query word, the paths that match that word by
+    /// content (including whole-phrase matches, which satisfy every word).
+    pub by_word: HashMap<String, Vec<String>>,
+    pub words: Vec<String>,
+}
+
+impl PhotoContentMatches {
+    pub fn is_empty(&self) -> bool {
+        self.matched.is_empty()
+    }
+}
+
+#[derive(Debug, Clone)]
+struct BaseMatch {
+    kind: ContentKind,
+    score: u32,
+    doc: Option<i64>,
+    passage: Option<(i64, i64)>,
+    expr: Option<String>,
+}
+
+fn stronger(a: &BaseMatch, b: &BaseMatch) -> bool {
+    a.kind < b.kind || (a.kind == b.kind && a.score < b.score)
+}
+
+fn insert_base(out: &mut HashMap<String, BaseMatch>, path: String, m: BaseMatch) {
+    match out.entry(path) {
+        std::collections::hash_map::Entry::Vacant(slot) => {
+            slot.insert(m);
+        }
+        std::collections::hash_map::Entry::Occupied(mut slot) => {
+            if stronger(&m, slot.get()) {
+                slot.insert(m);
+            }
+        }
+    }
+}
+
+fn similarity_score(sim: f32) -> u32 {
+    ((1.0 - sim).clamp(0.0, 2.0) * 1_000_000.0) as u32
+}
+
+fn add_ocr_matches(
+    conn: &Connection,
+    drive_id: &str,
+    expr: Option<String>,
+    out: &mut HashMap<String, BaseMatch>,
+) {
+    let Some(expr) = expr else { return };
+    let Ok(hits) = super::query::candidates(conn, drive_id, &expr, KindFilter::Files, 500) else {
+        return;
+    };
+    for hit in hits {
+        let path = rel_path(&hit.hit.parent, &hit.hit.name);
+        insert_base(
+            out,
+            path,
+            BaseMatch {
+                kind: ContentKind::Content,
+                score: super::query::bm25_rank_score(hit.bm25),
+                doc: Some(hit.doc),
+                passage: None,
+                expr: Some(expr.clone()),
+            },
         );
     }
-    // Text read from the photo (receipts, signs, screenshots).
-    if let Some(expr) = super::query::fts_expr(&query)
-        && let Ok(hits) = super::query::candidates(conn, drive_id, &expr, KindFilter::Files, 500)
-    {
-        out.extend(
-            hits.into_iter()
-                .map(|h| rel_path(&h.hit.parent, &h.hit.name)),
+}
+
+fn add_meaning_matches(
+    conn: &Connection,
+    drive_id: &str,
+    words: &[String],
+    out: &mut HashMap<String, BaseMatch>,
+) {
+    let Some(vector) = super::meaning::query_vector(words) else {
+        return;
+    };
+    let Ok(hits) = super::meaning::candidates(conn, drive_id, &vector, KindFilter::Files) else {
+        return;
+    };
+    for hit in hits {
+        let path = rel_path(&hit.hit.parent, &hit.hit.name);
+        insert_base(
+            out,
+            path,
+            BaseMatch {
+                kind: ContentKind::Meaning,
+                score: similarity_score(hit.similarity),
+                doc: Some(hit.doc),
+                passage: Some(hit.passage),
+                expr: None,
+            },
         );
     }
+}
+
+fn add_photo_matches(conn: &Connection, text: &str, out: &mut HashMap<String, BaseMatch>) {
+    let Some(vector) = query_vector(text) else {
+        return;
+    };
+    let Ok(hits) = matching_paths(conn, &vector) else {
+        return;
+    };
+    for (path, sim) in hits {
+        insert_base(
+            out,
+            path,
+            BaseMatch {
+                kind: ContentKind::Photo,
+                score: similarity_score(sim),
+                doc: None,
+                passage: None,
+                expr: None,
+            },
+        );
+    }
+}
+
+fn matches_for_query(
+    conn: &Connection,
+    drive_id: &str,
+    query: &Query,
+) -> HashMap<String, BaseMatch> {
+    let mut out = HashMap::new();
+    // Whole-phrase passes, exactly as before, so combined concepts keep
+    // working.
+    add_ocr_matches(conn, drive_id, super::query::fts_expr(query), &mut out);
+    add_meaning_matches(conn, drive_id, &query.words, &mut out);
+    add_photo_matches(conn, &query.norm, &mut out);
     out
+}
+
+fn matches_for_words(
+    conn: &Connection,
+    drive_id: &str,
+    words: &[String],
+) -> Vec<(String, HashMap<String, BaseMatch>)> {
+    let last = words.len().saturating_sub(1);
+    words
+        .iter()
+        .enumerate()
+        .map(|(i, word)| {
+            let mut out = HashMap::new();
+            let allow_prefix = i == last;
+            add_ocr_matches(
+                conn,
+                drive_id,
+                super::query::word_expr(word, allow_prefix),
+                &mut out,
+            );
+            add_meaning_matches(conn, drive_id, std::slice::from_ref(word), &mut out);
+            add_photo_matches(conn, word, &mut out);
+            (word.clone(), out)
+        })
+        .collect()
+}
+
+/// Ranked content matches for one free-text query, tokenized through the
+/// shared query parser and matched word by word (plus the whole phrase so a
+/// multi-word concept still lands). The matching thresholds stay the ones
+/// each index uses; nothing is loosened.
+pub fn content_matches(conn: &Connection, drive_id: &str, q: &str) -> PhotoContentMatches {
+    let query = Query::new(q);
+    if query.words.is_empty() {
+        return PhotoContentMatches::default();
+    }
+    let phrase = matches_for_query(conn, drive_id, &query);
+    let word_maps = if query.words.len() > 1 {
+        matches_for_words(conn, drive_id, &query.words)
+    } else {
+        vec![(query.words[0].clone(), phrase.clone())]
+    };
+    let total_words = query.words.len();
+
+    // Combined strongest match per path. A whole-phrase match counts for
+    // every word; otherwise matched_words counts the word maps that include
+    // the path.
+    let mut combined: HashMap<String, BaseMatch> = phrase.clone();
+    for (_, map) in &word_maps {
+        for (path, m) in map {
+            insert_base(&mut combined, path.clone(), m.clone());
+        }
+    }
+    let mut matched: HashMap<String, PhotoContentMatch> = HashMap::new();
+    for (path, base) in combined {
+        let matched_words = if phrase.contains_key(&path) {
+            total_words as u32
+        } else {
+            word_maps
+                .iter()
+                .filter(|(_, map)| map.contains_key(&path))
+                .count() as u32
+        };
+        matched.insert(
+            path.clone(),
+            PhotoContentMatch {
+                path,
+                kind: base.kind,
+                score: base.score,
+                matched_words,
+                doc: base.doc,
+                passage: base.passage,
+                expr: base.expr,
+            },
+        );
+    }
+    let mut ranked: Vec<PhotoContentMatch> = matched.values().cloned().collect();
+    ranked.sort_by(|a, b| {
+        a.kind
+            .cmp(&b.kind)
+            .then_with(|| b.matched_words.cmp(&a.matched_words))
+            .then_with(|| a.score.cmp(&b.score))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+
+    // Every-word content matches, for the raw fallback query: either the
+    // whole phrase matched, or every word matched individually.
+    let mut all_words: Vec<String> = phrase.keys().cloned().collect();
+    if !word_maps.is_empty() && word_maps.iter().all(|(_, map)| !map.is_empty()) {
+        if let Some((_, first)) = word_maps.first() {
+            for path in first.keys() {
+                if word_maps
+                    .iter()
+                    .skip(1)
+                    .all(|(_, map)| map.contains_key(path))
+                {
+                    all_words.push(path.clone());
+                }
+            }
+        }
+    }
+    all_words.sort();
+    all_words.dedup();
+
+    let phrase_paths: Vec<String> = phrase.keys().cloned().collect();
+    let mut by_word: HashMap<String, Vec<String>> = HashMap::new();
+    for (word, map) in &word_maps {
+        let mut paths: Vec<String> = phrase_paths.clone();
+        paths.extend(map.keys().cloned());
+        paths.sort();
+        paths.dedup();
+        by_word.insert(word.clone(), paths);
+    }
+    // A single-word query still gets its word list keyed by that word.
+    if query.words.len() == 1 && !by_word.contains_key(&query.words[0]) {
+        let mut paths = phrase_paths;
+        paths.sort();
+        paths.dedup();
+        by_word.insert(query.words[0].clone(), paths);
+    }
+
+    PhotoContentMatches {
+        matched,
+        ranked,
+        all_words,
+        by_word,
+        words: query.words,
+    }
+}
+
+/// For Photos: photos on this drive whose content matches every word of `q`
+/// (whole phrase or each word). Kept for callers that only need the set.
+pub fn photos_matches(conn: &Connection, drive_id: &str, q: &str) -> HashSet<String> {
+    content_matches(conn, drive_id, q)
+        .all_words
+        .into_iter()
+        .collect()
 }
 
 fn rel_path(parent: &str, name: &str) -> String {
@@ -566,5 +868,51 @@ mod tests {
         let got = photos_matches(&conn, "d1", "grocer");
         assert!(got.contains("Trips/receipt.jpg"), "{got:?}");
         assert!(photos_matches(&conn, "d1", "umbrella").is_empty());
+    }
+
+    #[test]
+    fn words_are_matched_separately_and_ranked_deterministically() {
+        use super::super::store::{self, State};
+        let dir = tempfile::tempdir().unwrap();
+        let conn = super::super::store::tests::drive_conn(dir.path());
+        for (name, text) in [
+            ("beach.jpg", "beach holiday"),
+            ("both.jpg", "beach dog"),
+            ("dog.jpg", "dog only"),
+        ] {
+            let file = store::Pending {
+                parent: "Trips".into(),
+                name: name.into(),
+                size: 5,
+                modified: 1,
+            };
+            store::record(&conn, "d1", &file, State::Text, "", Some(text)).unwrap();
+            conn.execute(
+                "INSERT INTO index_entries (drive_id, parent, name, kind, size, modified, hidden)
+                 VALUES ('d1', 'Trips', ?1, 'file', 5, 1, 0)",
+                params![name],
+            )
+            .unwrap();
+        }
+        let got = content_matches(&conn, "d1", "beach dog");
+        // Each word matches its own text; every word together is only both.jpg.
+        assert!(got.by_word["beach"].contains(&"Trips/beach.jpg".to_string()));
+        assert!(got.by_word["beach"].contains(&"Trips/both.jpg".to_string()));
+        assert!(got.by_word["dog"].contains(&"Trips/dog.jpg".to_string()));
+        assert_eq!(got.all_words, ["Trips/both.jpg"]);
+        assert_eq!(
+            photos_matches(&conn, "d1", "beach dog"),
+            HashSet::from(["Trips/both.jpg".to_string()])
+        );
+        // A single word's matches are all returned by content, in a stable order.
+        let single = content_matches(&conn, "d1", "beach");
+        assert_eq!(single.all_words, ["Trips/beach.jpg", "Trips/both.jpg"]);
+        let paths: Vec<&str> = single.ranked.iter().map(|m| m.path.as_str()).collect();
+        assert_eq!(paths, ["Trips/beach.jpg", "Trips/both.jpg"]);
+        let again = content_matches(&conn, "d1", "beach");
+        assert_eq!(
+            single.ranked.iter().map(|m| &m.path).collect::<Vec<_>>(),
+            again.ranked.iter().map(|m| &m.path).collect::<Vec<_>>()
+        );
     }
 }

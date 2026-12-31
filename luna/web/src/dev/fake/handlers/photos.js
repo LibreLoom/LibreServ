@@ -3,6 +3,7 @@
 //   world.photos        array from fake/photos.js (default: a small library)
 //   world.photoScan       { busy, scanForever, scanMs, found_count, drive_label, issues,
 //                         failAfter, cameras, facets, dupes }
+//   world.photoSearch     { [photoKey]: { ocr, meaning, shows } } searchable content
 //   world.albums        album rows; world.albumItems[id] = photo keys in it
 import { del, fail, get, patch, post, put, raw } from "../engine.js";
 import { CAP, hasCap } from "../../../lib/access.js";
@@ -120,16 +121,83 @@ del("/api/v1/photos/albums/:drive/:id/items", ({ world, params, body }) => {
 // ── Library ─────────────────────────────────────────────────────────────────
 const num = (v) => (v === undefined || v === "" ? null : Number(v));
 
+const MATCH_ORDER = { name: 0, content: 1, meaning: 2, photo: 3, filter: 4 };
+
+const searchWords = (raw) =>
+  String(raw || "")
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+
+function searchMeta(world, p) {
+  const meta = world.photoSearch?.[photoKey(p)] || {};
+  return {
+    ocr: String(meta.ocr ?? ""),
+    meaning: String(meta.meaning ?? ""),
+    shows: String(meta.shows ?? ""),
+  };
+}
+
+function snippetAround(text, words) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return null;
+  const lower = clean.toLowerCase();
+  let at = -1;
+  for (const word of words) {
+    const pos = lower.indexOf(word);
+    if (pos >= 0 && (at < 0 || pos < at)) at = pos;
+  }
+  const center = at < 0 ? 0 : at;
+  const start = Math.max(0, center - 48);
+  const end = Math.min(clean.length, center + 96);
+  const textPart = `${start > 0 ? "…" : ""}${clean.slice(start, end)}${end < clean.length ? "…" : ""}`;
+  const parts = [];
+  let cursor = 0;
+  const lowerPart = textPart.toLowerCase();
+  for (const word of words) {
+    if (!word) continue;
+    let from = cursor;
+    for (;;) {
+      const pos = lowerPart.indexOf(word, from);
+      if (pos < 0) break;
+      if (pos > cursor) parts.push({ text: textPart.slice(cursor, pos), hit: false });
+      parts.push({ text: textPart.slice(pos, pos + word.length), hit: true });
+      cursor = pos + word.length;
+      from = cursor;
+    }
+  }
+  if (cursor < textPart.length) parts.push({ text: textPart.slice(cursor), hit: false });
+  return parts.length ? parts : [{ text: textPart, hit: false }];
+}
+
+function matchPhoto(world, p, rawQuery, quick) {
+  const raw = String(rawQuery || "").trim();
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+  const words = searchWords(raw);
+  const hay = `${p.name} ${p.camera_make || ""} ${p.camera_model || ""} ${p.lens || ""} ${p.place_label || ""}`.toLowerCase();
+  if (hay.includes(lower) || (words.length > 0 && words.every((w) => hay.includes(w)))) {
+    return { match: "name" };
+  }
+  if (quick) return null;
+  const meta = searchMeta(world, p);
+  for (const [field, kind] of [["ocr", "content"], ["meaning", "meaning"], ["shows", "photo"]]) {
+    const value = meta[field];
+    if (!value) continue;
+    const text = value.toLowerCase();
+    if (!text.includes(lower) && !(words.length > 0 && words.every((w) => text.includes(w)))) continue;
+    if (kind === "photo") return { match: "photo" };
+    return { match: kind, snippet: snippetAround(value, words) };
+  }
+  return null;
+}
+
 function matches(w, p, q) {
   if (q.favorites === "true" && !p.favorited) return false;
   if (q.kind && p.kind !== q.kind) return false;
   if (q.undated === "true") return p.taken_at == null;
   if (q.from !== undefined && (p.taken_at == null || p.taken_at < Number(q.from))) return false;
   if (q.to !== undefined && (p.taken_at == null || p.taken_at > Number(q.to))) return false;
-  if (q.q) {
-    const hay = `${p.name} ${p.camera_make || ""} ${p.camera_model || ""}`.toLowerCase();
-    if (!hay.includes(String(q.q).toLowerCase())) return false;
-  }
   if (q.camera_make && p.camera_make !== q.camera_make) return false;
   if (q.camera_model && p.camera_model !== q.camera_model) return false;
   if (q.lens && p.lens !== q.lens) return false;
@@ -176,7 +244,7 @@ function matches(w, p, q) {
 
 const placeKey = (p) => (p.lat == null ? "" : `${p.lat.toFixed(1)},${p.lon.toFixed(1)}`);
 
-function listPhotos(world, user, query) {
+function listPhotoRows(world, user, query) {
   state(world);
   let pool = world.photos;
   if (query.album_id) {
@@ -185,9 +253,33 @@ function listPhotos(world, user, query) {
     const keys = new Set(world.albumItems[a.id] || []);
     pool = pool.filter((p) => keys.has(photoKey(p)));
   }
-  const found = pool.filter((p) => matches(world, p, query));
-  found.sort((a, b) => (b.taken_at ?? -1) - (a.taken_at ?? -1));
-  return found;
+  const quick = query.quick === "1" || query.quick === "true";
+  const rawQuery = query.q ? String(query.q) : "";
+  const ranked = Boolean(rawQuery.trim());
+  const rows = [];
+  for (const p of pool) {
+    if (!matches(world, p, query)) continue;
+    if (ranked) {
+      const hit = matchPhoto(world, p, rawQuery, quick);
+      if (!hit) continue;
+      rows.push({ photo: p, hit });
+    } else {
+      rows.push({ photo: p, hit: null });
+    }
+  }
+  rows.sort((a, b) => {
+    if (ranked) {
+      const byMatch =
+        (MATCH_ORDER[a.hit?.match] ?? 9) - (MATCH_ORDER[b.hit?.match] ?? 9);
+      if (byMatch !== 0) return byMatch;
+    }
+    return (b.photo.taken_at ?? -1) - (a.photo.taken_at ?? -1);
+  });
+  return { rows, quick, ranked };
+}
+
+function listPhotos(world, user, query) {
+  return listPhotoRows(world, user, query).rows.map(({ photo }) => photo);
 }
 
 get("/api/v1/photos", ({ world, user, query }) => {
@@ -196,16 +288,27 @@ get("/api/v1/photos", ({ world, user, query }) => {
     world.albums = world.albums.filter((a) => a.id !== g.vanishAlbum);
     g.vanishAlbum = null;
   }
-  let found;
-  try { found = listPhotos(world, user, query); } catch (e) {
+  let listing;
+  try { listing = listPhotoRows(world, user, query); } catch (e) {
     if (e.gone) return fail(404, "That album no longer exists.");
     throw e;
   }
   const limit = Math.min(Number(query.limit) || 80, 500);
   const offset = Number(query.offset) || 0;
-  const items = found.slice(offset, offset + limit);
+  const pageRows = listing.rows.slice(offset, offset + limit);
+  const items = pageRows.map(({ photo, hit }) => ({
+    ...photo,
+    ...(hit?.match ? { match: hit.match } : {}),
+    ...(hit?.snippet ? { snippet: hit.snippet } : {}),
+  }));
   const end = offset + items.length;
-  return { items, has_more: end < found.length, next_offset: end, total: found.length };
+  return {
+    items,
+    has_more: end < listing.rows.length,
+    next_offset: end,
+    total: listing.rows.length,
+    search: { quick: listing.quick, ranked: listing.ranked },
+  };
 });
 
 get("/api/v1/photos/places", ({ world, user, query }) => {

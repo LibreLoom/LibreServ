@@ -1388,3 +1388,90 @@ async fn slow_thumb_read_does_not_stall_workers() {
     }
     watchdog.join().unwrap();
 }
+
+#[tokio::test]
+async fn timeline_search_reports_reason_snippet_and_quick_split() {
+    let f = album_fixture().await;
+    {
+        let conn = photos::open_drive_db(&f.mount).unwrap();
+        conn.execute(
+            "INSERT INTO photos (path, name, size, mtime, taken_at, kind)
+             VALUES ('pic.jpg', 'pic.jpg', 5, 1, 1700000000, 'image')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO index_entries (drive_id, parent, name, kind, size, modified, hidden)
+             VALUES ('d-photos', '', 'pic.jpg', 'file', 5, 1, 0)",
+            [],
+        )
+        .unwrap();
+        let pending = crate::files::content::store::Pending {
+            parent: String::new(),
+            name: "pic.jpg".into(),
+            size: 5,
+            modified: 1,
+        };
+        crate::files::content::store::record(
+            &conn,
+            "d-photos",
+            &pending,
+            crate::files::content::store::State::Text,
+            "",
+            Some("Grocer total 12.50"),
+        )
+        .unwrap();
+    }
+
+    // Quick pass checks names/metadata/filters only.
+    let (status, quick) = call_json(
+        &f.router,
+        json_req("GET", "/api/v1/photos?q=grocer&quick=1", &f.admin_token, ""),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(quick["search"]["quick"], true);
+    assert_eq!(quick["search"]["ranked"], true);
+    assert!(quick["items"].as_array().unwrap().is_empty());
+
+    // Full pass adds the words read from the photo, with a short snippet.
+    let (status, full) = call_json(
+        &f.router,
+        json_req("GET", "/api/v1/photos?q=grocer", &f.admin_token, ""),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let items = full["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{full}");
+    assert_eq!(items[0]["match"], "content");
+    let snippet = items[0]["snippet"].as_array().unwrap();
+    let text: String = snippet
+        .iter()
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    assert!(text.contains("Grocer"), "{text}");
+    // A pure date/place/filter query stays in timeline order.
+    let (status, filtered) = call_json(
+        &f.router,
+        json_req("GET", "/api/v1/photos?q=no%20location", &f.admin_token, ""),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(filtered["search"]["ranked"], false);
+    assert_eq!(filtered["items"][0]["match"], "filter");
+
+    // Someone with no access to the drive never sees the match or snippet.
+    let outsider = f
+        .state
+        .auth
+        .register("Out", "Out", "hunter22hunter1", "user")
+        .unwrap();
+    let out_token = f.state.auth.issue_device_token(&outsider).unwrap();
+    let (status, hidden) = call_json(
+        &f.router,
+        json_req("GET", "/api/v1/photos?q=grocer", &out_token, ""),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(hidden["items"].as_array().unwrap().is_empty(), "{hidden}");
+}

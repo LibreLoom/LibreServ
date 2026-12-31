@@ -8,6 +8,7 @@ import { gridThumbSrcSet, isLunadThumb } from "./thumbSrc.js";
 import { canWatchNearViewport, whenNearViewport } from "./nearViewport.js";
 import { getSelectMode } from "./selectModeStore.js";
 import { usePhotoRevision, withPhotoRevision } from "./photoRevisionStore.js";
+import { photoMatchLabel } from "./photoSearch.js";
 
 const LONG_PRESS_MS = 450;
 /** Cells that fade in one after another when a grid first appears. */
@@ -42,6 +43,8 @@ const LONG_PRESS_MS = 450;
  *   focal_mm?: number,
  *   flash?: number,
  *   duration_secs?: number,
+ *   match?: string,
+ *   snippet?: Array<{ text: string, hit?: boolean }> | string | null,
  * }} PhotosPhoto
  */
 
@@ -270,6 +273,13 @@ function PhotoThumb({
     onOpen?.(photo, e.currentTarget);
   }
 
+  const matchLabel = photoMatchLabel(photo.match);
+  const snippetParts = Array.isArray(photo.snippet)
+    ? photo.snippet
+    : typeof photo.snippet === "string"
+      ? [{ text: photo.snippet, hit: false }]
+      : null;
+
   // A photo sinks deeper the longer it is held, capped at 90% (m-press-photo).
   return (
     <button
@@ -304,9 +314,38 @@ function PhotoThumb({
       className={`group relative block w-full aspect-square overflow-hidden surface-secondary m-press-photo hover:opacity-95 outline-none no-focus-outline focus-visible:ring-2 focus-visible:ring-accent ${
  selected ? "ring-2 ring-accent" : ""
  }`}
-      aria-label={[photo.name, photo.private && "private", photo.favorited && "favorite"].filter(Boolean).join(", ")}
+      aria-label={[photo.name, matchLabel, photo.private && "private", photo.favorited && "favorite"].filter(Boolean).join(", ")}
     >
       <ThumbImage photo={displayPhoto} srcSet={srcSet} sizes={sizes} gated={gated} />
+      {matchLabel && !selected ? (
+        <span
+          data-testid="photo-match-reason"
+          className="pointer-events-none absolute left-2 top-2 z-10 flex max-w-[calc(100%-1rem)] flex-col items-start gap-1"
+        >
+          <span className="max-w-full truncate rounded-chip surface-primary px-2 py-0.5 text-xs font-mono">
+            {matchLabel}
+          </span>
+          {snippetParts?.length ? (
+            <span
+              data-testid="photo-match-snippet"
+              className="line-clamp-2 max-w-full rounded-large-element surface-primary px-2 py-1 text-left text-xs"
+            >
+              {snippetParts.map((part, i) =>
+                part.hit ? (
+                  <span
+                    key={i}
+                    className="underline decoration-accent decoration-2 underline-offset-2"
+                  >
+                    {part.text}
+                  </span>
+                ) : (
+                  <span key={i}>{part.text}</span>
+                ),
+              )}
+            </span>
+          ) : null}
+        </span>
+      ) : null}
       {photo.kind === "video" && (
         <span className="absolute bottom-2 left-2 flex h-7 w-7 items-center justify-center rounded-pill surface-primary">
           <Play size={14} fill="currentColor" aria-hidden="true" />

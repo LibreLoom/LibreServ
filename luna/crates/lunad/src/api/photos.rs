@@ -229,6 +229,10 @@ struct PhotosQuery {
     /// with `to` to keep today's own photos out.
     #[serde(default)]
     month_day: Option<String>,
+    /// `1` / `true`: names, dates, places and filters only — no photo
+    /// content, OCR text, or meaning matching (the fast pass while typing).
+    #[serde(default)]
+    quick: Option<String>,
 }
 
 fn parse_place_bbox(raw: &str) -> Option<[f64; 4]> {
@@ -508,6 +512,10 @@ fn list_filter(query: &PhotosQuery, user: &crate::auth::CurrentUser) -> ListFilt
             .map(str::to_ascii_lowercase)
             .filter(|s| s == "none" || s == "any"),
         month_day: query.month_day.clone().filter(|s| !s.trim().is_empty()),
+        quick: matches!(
+            query.quick.as_deref().map(str::trim),
+            Some("1" | "true" | "TRUE" | "True")
+        ),
     }
 }
 
@@ -669,14 +677,73 @@ fn timeline_page(
         items.truncate(limit as usize);
         has_more = true;
     }
+    let search_active = filter.q.as_deref().is_some_and(|q| !q.trim().is_empty());
+    let roots: std::collections::HashMap<&str, &PathBuf> = mounts
+        .iter()
+        .map(|(id, root)| (id.as_str(), root))
+        .collect();
+    let mut drive_dbs: std::collections::HashMap<String, Option<rusqlite::Connection>> =
+        std::collections::HashMap::new();
+    let items_json: Vec<Value> = items
+        .iter()
+        .map(|p| {
+            let mut v = member_photo_json(p, photo_is_private(mounts, p));
+            if search_active
+                && let Some(m) = &p.search_match
+                && let Some(obj) = v.as_object_mut()
+            {
+                obj.insert("match".into(), json!(m.kind.as_str()));
+                // Snippets read the drive's text only now, after the access
+                // check above kept only photos the caller may view.
+                if let Some(snippet) = photo_match_snippet(&mut drive_dbs, &roots, p, m) {
+                    obj.insert("snippet".into(), json!(snippet));
+                }
+            }
+            v
+        })
+        .collect();
     Ok(Json(json!({
-        "items": items
-            .iter()
-            .map(|p| member_photo_json(p, photo_is_private(mounts, p)))
-            .collect::<Vec<_>>(),
+        "items": items_json,
         "next_offset": next_offset,
         "has_more": has_more,
+        "search": {
+            "quick": filter.quick,
+            "ranked": photos::query_is_ranked(filter.q.as_deref()),
+        },
     })))
+}
+
+/// A short, access-checked snippet for an OCR or meaning match. The caller
+/// has already checked the photo is visible.
+fn photo_match_snippet(
+    drive_dbs: &mut std::collections::HashMap<String, Option<rusqlite::Connection>>,
+    roots: &std::collections::HashMap<&str, &PathBuf>,
+    photo: &photos::Photo,
+    m: &photos::PhotoSearchMatch,
+) -> Option<Vec<Value>> {
+    let doc = m.doc?;
+    let root = roots.get(photo.drive_id.as_str())?;
+    let db = drive_dbs
+        .entry(photo.drive_id.clone())
+        .or_insert_with(|| photos::open_drive_db(root).ok())
+        .as_ref()?;
+    let parts = match m.kind {
+        photos::PhotoMatchKind::Meaning => m
+            .passage
+            .and_then(|passage| crate::files::content::meaning::passage_snippet(db, doc, passage))
+            .map(|text| vec![(text, false)]),
+        photos::PhotoMatchKind::Content => m
+            .snippet_expr
+            .as_deref()
+            .and_then(|expr| crate::files::content::query::snippet(db, doc, expr)),
+        _ => return None,
+    }?;
+    Some(
+        parts
+            .into_iter()
+            .map(|(text, hit)| json!({ "text": text, "hit": hit }))
+            .collect(),
+    )
 }
 
 async fn places(

@@ -5,6 +5,26 @@ use rusqlite::{Connection, params};
 use crate::files::search::{KindFilter, SearchHit};
 use crate::files::search_rank::Query;
 
+/// Quote one normalized word so nothing typed can become FTS syntax.
+fn quote_word(word: &str) -> String {
+    format!("\"{}\"", word.replace('"', "\"\""))
+}
+
+/// The FTS5 expression for one normalized word. The last word of a query may
+/// be half-typed, so it also matches as a prefix (whole word, stemmed, or the
+/// start of one).
+pub fn word_expr(word: &str, allow_prefix: bool) -> Option<String> {
+    if word.is_empty() {
+        return None;
+    }
+    let quoted = quote_word(word);
+    if allow_prefix && word.chars().count() >= 3 {
+        Some(format!("({quoted} OR {quoted}*)"))
+    } else {
+        Some(quoted)
+    }
+}
+
 /// The FTS5 expression for a query: every word must appear. The last word
 /// may be half-typed, so it also matches as a prefix. Words are quoted, so
 /// nothing typed can become FTS syntax.
@@ -16,16 +36,17 @@ pub fn fts_expr(query: &Query) -> Option<String> {
         .filter(|w| !w.is_empty())
         .collect();
     let (last, rest) = words.split_last()?;
-    let quote = |w: &str| format!("\"{}\"", w.replace('"', "\"\""));
-    let mut parts: Vec<String> = rest.iter().map(|w| quote(w)).collect();
-    if last.chars().count() >= 3 {
-        // Whole word (stemmed: "invoices" finds "invoice") or the start of one.
-        parts.push(format!("({} OR {}*)", quote(last), quote(last)));
-    } else {
-        parts.push(quote(last));
-    }
+    let mut parts: Vec<String> = rest.iter().map(|w| quote_word(w)).collect();
+    // Whole word (stemmed: "invoices" finds "invoice") or the start of one.
+    parts.push(word_expr(last, true)?);
     // FTS5 needs an explicit AND before a parenthesized group.
     Some(parts.join(" AND "))
+}
+
+/// BM25 (negative; more negative is better) as a sortable lower-is-better
+/// integer.
+pub fn bm25_rank_score(bm25: f64) -> u32 {
+    (1_000_000_000.0 + bm25 * 1000.0).clamp(0.0, u32::MAX as f64) as u32
 }
 
 /// One content match before access checks: the file and how well it matched

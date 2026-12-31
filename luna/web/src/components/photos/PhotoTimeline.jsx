@@ -13,6 +13,7 @@ import { useSpringExpand } from "@libreloom/ui/hooks/useSpringExpand.js";
 import SlideCollapse from "@libreloom/ui/components/common/SlideCollapse.jsx";
 import { M3_TIME, PRESENCE_SLACK_MS } from "@libreloom/ui/motion/index.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import { PHOTO_MATCH_LABELS, PHOTO_MATCH_ORDER, photoMatchLabel } from "./photoSearch.js";
 
 /** @typedef {import("./PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
@@ -64,11 +65,12 @@ const COL_SIZES = {
   6: "(min-width: 1024px) 17vw, (min-width: 768px) 20vw, (min-width: 640px) 25vw, 34vw",
 };
 
-function daySelectContent(selected) {
+function daySelectContent(selected, noun = "day") {
+  const cap = noun.charAt(0).toUpperCase() + noun.slice(1);
   return (
     <>
       {selected && <Check size={14} aria-hidden="true" />}
-      {selected ? "Day selected" : "Select day"}
+      {selected ? `${cap} selected` : `Select ${noun}`}
     </>
   );
 }
@@ -79,7 +81,7 @@ function daySelectContent(selected) {
  * Button's smoothResize still springs the button's own width from frame one;
  * the outgoing label sits centered on top and fades out before unmounting.
  */
-function DaySelectLabel({ allSelected }) {
+function DaySelectLabel({ allSelected, noun = "day" }) {
   const [fade, setFade] = useState(() => ({ current: allSelected, previous: null, open: true }));
   if (fade.current !== allSelected) {
     setFade({
@@ -111,13 +113,13 @@ function DaySelectLabel({ allSelected }) {
           data-leaving="true"
           className={`pointer-events-none absolute inset-0 m-fade flex items-center justify-center gap-2 whitespace-nowrap ${fade.open ? "opacity-0" : "opacity-100"}`}
         >
-          {daySelectContent(fade.previous)}
+          {daySelectContent(fade.previous, noun)}
         </span>
       )}
       <span
         className={`m-fade inline-flex items-center justify-center gap-2 whitespace-nowrap ${fade.open ? "opacity-100" : "opacity-0"}`}
       >
-        {daySelectContent(fade.current)}
+        {daySelectContent(fade.current, noun)}
       </span>
     </span>
   );
@@ -135,6 +137,7 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
   selectMode,
   gridClass,
   thumbSizes,
+  selectNoun,
   hasToggle,
   hasLongPress,
   hasDayClick,
@@ -222,7 +225,7 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
                   else onSelectDay?.(dayPhotos);
                 }}
               >
-                <DaySelectLabel allSelected={allSelected} />
+                <DaySelectLabel allSelected={allSelected} noun={selectNoun} />
               </Button>
             </div>
           </SlideCollapse>
@@ -373,6 +376,47 @@ export function groupByDay(photos, prev = null, appended = false) {
   return { photos, groups, at, photoDays };
 }
 
+/**
+ * Group search results by why they matched, in the ranked group order the
+ * search returns (name, text in photo, meaning, what the photo shows,
+ * place/date/filters). Same shape as [`groupByDay`] so selection, collapse
+ * and the infinite-scroll sentinel keep working.
+ * @param {PhotosPhoto[]} photos
+ * @returns {DayGrouping}
+ */
+export function groupByMatch(photos) {
+  /** @type {Map<string, { photo: PhotosPhoto, index: number }[]>} */
+  const buckets = new Map();
+  const photoDays = new Map();
+  for (let index = 0; index < photos.length; index++) {
+    const photo = photos[index];
+    const match = photo.match || "filter";
+    const key = `match-${match}`;
+    const list = buckets.get(match);
+    if (list) list.push({ photo, index });
+    else buckets.set(match, [{ photo, index }]);
+    const photoKey = photoSelectionKey(photo);
+    const keys = photoDays.get(photoKey);
+    if (!keys?.includes(key)) photoDays.set(photoKey, keys ? [...keys, key] : [key]);
+  }
+  const ordered = [
+    ...PHOTO_MATCH_ORDER.filter((match) => buckets.has(match)),
+    ...[...buckets.keys()].filter((match) => !PHOTO_MATCH_ORDER.includes(match)),
+  ];
+  const groups = [];
+  const at = new Map();
+  for (const match of ordered) {
+    const key = `match-${match}`;
+    at.set(key, groups.length);
+    groups.push({
+      key,
+      label: photoMatchLabel(match) || PHOTO_MATCH_LABELS.filter,
+      items: buckets.get(match) || [],
+    });
+  }
+  return { photos, groups, at, photoDays };
+}
+
 // Photos drawn in the first frame a timeline mounts; the rest follow in a
 // background render React can pause. A page sliding in (SlidePages) can then
 // start moving at once instead of waiting for every thumbnail, and the rest
@@ -459,6 +503,7 @@ function drawnAfter(groups, from, photoChunk, dayChunk) {
  *   onDeselectDay?: (photos: PhotosPhoto[]) => void,
  *   columns?: 3|4|5|6,
  *   appended?: boolean,
+ *   groupedByMatch?: boolean,
  * }} props
  */
 function PhotoTimeline({
@@ -478,6 +523,7 @@ function PhotoTimeline({
   // cells do not (they read selectModeStore at event time).
   selectMode = false,
   columns = 6,
+  groupedByMatch = false,
 }) {
   const sentinel = useRef(null);
   const root = useRef(/** @type {HTMLDivElement | null} */ (null));
@@ -487,8 +533,14 @@ function PhotoTimeline({
   // The last grouping, so a new page groups only its own photos. Always a
   // complete grouping of some list; groupByDay checks it still applies.
   const lastGrouping = useRef(/** @type {DayGrouping | null} */ (null));
-  const grouping = useMemo(() => groupByDay(photos, lastGrouping.current, appended), [photos, appended]);
-  lastGrouping.current = grouping;
+  const grouping = useMemo(() => {
+    if (groupedByMatch) {
+      lastGrouping.current = null;
+      return groupByMatch(photos);
+    }
+    return groupByDay(photos, lastGrouping.current, appended);
+  }, [photos, appended, groupedByMatch]);
+  lastGrouping.current = groupedByMatch ? null : grouping;
   const groups = grouping.groups;
   // A single click normally picks only a few keys. Look up their days instead
   // of comparing selection flags for every thumbnail on the timeline.
@@ -734,9 +786,10 @@ function PhotoTimeline({
           selectMode={selectMode}
           gridClass={gridClass}
           thumbSizes={COL_SIZES[columns] || COL_SIZES[6]}
+          selectNoun={groupedByMatch ? "group" : "day"}
           hasToggle={Boolean(onToggle)}
           hasLongPress={Boolean(onLongPress)}
-          hasDayClick={Boolean(onDayClick)}
+          hasDayClick={Boolean(onDayClick) && !groupedByMatch}
           hasSelectDay={Boolean(onSelectDay)}
           onToggleCollapsed={toggleCollapsed}
           onDayClick={dayClick}
@@ -779,6 +832,7 @@ PhotoTimeline.propTypes = {
   onDeselectDay: PropTypes.func,
   columns: PropTypes.oneOf([3, 4, 5, 6]),
   appended: PropTypes.bool,
+  groupedByMatch: PropTypes.bool,
 };
 
 export default memo(PhotoTimeline);

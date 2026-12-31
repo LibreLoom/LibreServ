@@ -1680,3 +1680,126 @@ fn a_drive_scan_leaves_attachment_photos_for_the_container_pass() {
         .unwrap();
     assert_eq!(left, 1, "the container pass owns that row");
 }
+
+#[test]
+fn photo_search_splits_quick_and_full_and_ranks_by_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    adopt(root, "d1");
+    {
+        let conn = open_drive_db(root).unwrap();
+        let rows: &[(&str, i64)] = &[
+            ("dog.jpg", 1_700_000_000),
+            ("beach.jpg", 1_700_000_200),
+            ("receipt.jpg", 1_700_000_500),
+        ];
+        for (path, taken) in rows {
+            conn.execute(
+                "INSERT INTO photos (path, name, size, mtime, taken_at, kind)
+                 VALUES (?1, ?1, 5, 1, ?2, 'image')",
+                params![path, taken],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO index_entries (drive_id, parent, name, kind, size, modified, hidden)
+                 VALUES ('d1', '', ?1, 'file', 5, 1, 0)",
+                params![path],
+            )
+            .unwrap();
+            let file = crate::files::content::store::Pending {
+                parent: String::new(),
+                name: (*path).to_string(),
+                size: 5,
+                modified: 1,
+            };
+            let text = match *path {
+                "receipt.jpg" => Some("Grocer total 12.50"),
+                "beach.jpg" => Some("dog on the sand"),
+                _ => None,
+            };
+            crate::files::content::store::record(
+                &conn,
+                "d1",
+                &file,
+                if text.is_some() {
+                    crate::files::content::store::State::Text
+                } else {
+                    crate::files::content::store::State::Empty
+                },
+                "",
+                text,
+            )
+            .unwrap();
+        }
+    }
+    let mounts = vec![("d1".into(), root.to_path_buf())];
+    let search = |q: &str, quick: bool| {
+        list_photos(
+            &mounts,
+            None,
+            &ListFilter {
+                q: Some(q.into()),
+                quick,
+                ..Default::default()
+            },
+            50,
+            0,
+        )
+        .unwrap()
+    };
+
+    // Quick pass: names and metadata only.
+    let quick = search("dog", true);
+    let quick_paths: Vec<&str> = quick.items.iter().map(|p| p.path.as_str()).collect();
+    assert_eq!(quick_paths, ["dog.jpg"]);
+    assert_eq!(
+        quick.items[0].search_match.as_ref().map(|m| m.kind),
+        Some(PhotoMatchKind::Name)
+    );
+
+    // Full pass adds words read from photos; the name hit stays ahead of the
+    // newer content hit, and the content hit carries its snippet pointers.
+    let full = search("dog", false);
+    let full_paths: Vec<&str> = full.items.iter().map(|p| p.path.as_str()).collect();
+    assert_eq!(full_paths, ["dog.jpg", "beach.jpg"]);
+    assert_eq!(
+        full.items[1].search_match.as_ref().map(|m| m.kind),
+        Some(PhotoMatchKind::Content)
+    );
+    assert!(full.items[1].search_match.as_ref().unwrap().doc.is_some());
+    assert!(
+        full.items[1]
+            .search_match
+            .as_ref()
+            .unwrap()
+            .snippet_expr
+            .is_some()
+    );
+
+    // Per-word matching across name and content still needs every word.
+    let quick_phrase = search("beach dog", true);
+    assert!(quick_phrase.items.is_empty());
+    let full_phrase = search("beach dog", false);
+    let phrase_paths: Vec<&str> = full_phrase.items.iter().map(|p| p.path.as_str()).collect();
+    assert_eq!(phrase_paths, ["beach.jpg"]);
+    assert_eq!(
+        full_phrase.items[0].search_match.as_ref().map(|m| m.kind),
+        Some(PhotoMatchKind::Content)
+    );
+
+    // Pure date/place/filter queries keep timeline order and report a filter
+    // match rather than ranking by name/content.
+    assert!(!query_is_ranked(Some("september 19")));
+    assert!(!query_is_ranked(Some("seattle")));
+    assert!(!query_is_ranked(Some("last summer")));
+    assert!(query_is_ranked(Some("beach dog")));
+    let filtered = search("no location", false);
+    let filtered_paths: Vec<&str> = filtered.items.iter().map(|p| p.path.as_str()).collect();
+    assert_eq!(filtered_paths, ["receipt.jpg", "beach.jpg", "dog.jpg"]);
+    assert!(
+        filtered
+            .items
+            .iter()
+            .all(|p| p.search_match.as_ref().map(|m| m.kind) == Some(PhotoMatchKind::Filter))
+    );
+}

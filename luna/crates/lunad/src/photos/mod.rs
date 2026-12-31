@@ -6,7 +6,7 @@
 //! uses embedded JPEG or Alpine `heif-dec`; video thumbs use optional
 //! `ffmpeg`. Originals are never rewritten.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use image::ImageReader;
@@ -67,6 +67,49 @@ pub struct Photo {
     pub flash: i64,
     pub duration_secs: u32,
     pub favorited: bool,
+    /// Why a search matched this photo (only set for search listings).
+    pub search_match: Option<PhotoSearchMatch>,
+}
+
+/// How a search matched one photo, for grouping, ranking, and the tile's
+/// short reason label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PhotoMatchKind {
+    /// Name, camera/lens, place text, or an album name held the words.
+    Name,
+    /// Words read from the photo (OCR).
+    Content,
+    /// A passage read from the photo is about the query.
+    Meaning,
+    /// The picture itself shows what was typed.
+    Photo,
+    /// A place, date, or filter predicate matched.
+    Filter,
+}
+
+impl PhotoMatchKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Content => "content",
+            Self::Meaning => "meaning",
+            Self::Photo => "photo",
+            Self::Filter => "filter",
+        }
+    }
+}
+
+/// Search metadata carried from the listing to the API layer, where snippets
+/// are read only after the caller's access check passes.
+#[derive(Debug, Clone)]
+pub struct PhotoSearchMatch {
+    pub kind: PhotoMatchKind,
+    /// Lower sorts first globally when a text search ranks results.
+    pub rank_key: u64,
+    pub doc: Option<i64>,
+    pub passage: Option<(i64, i64)>,
+    /// FTS expression that matched the OCR text, for `query::snippet`.
+    pub snippet_expr: Option<String>,
 }
 
 impl Photo {
@@ -182,6 +225,9 @@ pub struct ListFilter {
     /// `MM-DD` (UTC) match on effective capture time — powers the "On this
     /// day" view (same month-day across years).
     pub month_day: Option<String>,
+    /// `true`: names/dates/places/filters only, without photo content, OCR,
+    /// or meaning matching (the fast pass while someone is typing).
+    pub quick: bool,
 }
 
 /// One group of likely duplicate photos (same size + file name).
@@ -1800,6 +1846,7 @@ pub fn index_one(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<Optio
                 flash,
                 duration_secs: duration_secs.max(0) as u32,
                 favorited: false,
+                search_match: None,
             })
         })
         .optional()?;
@@ -2548,6 +2595,67 @@ fn decode_and_save_thumb(src: &Path, dest: &Path) -> anyhow::Result<(u32, u32, b
     Ok((w, h, true))
 }
 
+/// The parsed plan for the free-text `q` in a Photos listing, shared by every
+/// drive and by the global result ordering.
+struct SearchPlan {
+    parsed: Option<crate::search_query::ParsedQuery>,
+    like_terms: Vec<String>,
+    fallback: Option<String>,
+    /// The words left for name/content matching (like terms joined, or the
+    /// raw fallback query).
+    leftover: String,
+    /// True when the query contains words that match names or content, so
+    /// results are ranked and grouped by why they matched.
+    ranked: bool,
+    quick: bool,
+}
+
+impl SearchPlan {
+    fn new(filter: &ListFilter, now: i64) -> Self {
+        let raw = filter.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
+        let parsed = raw.map(|q| crate::search_query::parse(q, now));
+        let parsed_nonempty = parsed.as_ref().is_some_and(|p| !p.is_empty());
+        let like_terms = if parsed_nonempty {
+            parsed
+                .as_ref()
+                .map(|p| p.like_terms.clone())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let fallback = if parsed_nonempty {
+            None
+        } else {
+            raw.map(str::to_string)
+        };
+        let leftover = if parsed_nonempty {
+            like_terms.join(" ")
+        } else {
+            fallback.clone().unwrap_or_default()
+        };
+        let ranked = !like_terms.is_empty() || fallback.is_some();
+        Self {
+            parsed,
+            like_terms,
+            fallback,
+            leftover,
+            ranked,
+            quick: filter.quick,
+        }
+    }
+}
+
+/// Whether a free-text Photos query ranks/group results by match reason
+/// (it has words left for name/content matching) rather than keeping the
+/// usual timeline order (pure date, place, or filter queries).
+pub fn query_is_ranked(q: Option<&str>) -> bool {
+    let Some(raw) = q.map(str::trim).filter(|q| !q.is_empty()) else {
+        return false;
+    };
+    let parsed = crate::search_query::parse(raw, now_unix());
+    parsed.is_empty() || !parsed.like_terms.is_empty()
+}
+
 /// Merge timeline across mounted drives. `mounts` is `(drive_id, root)`.
 pub fn list_photos(
     mounts: &[(String, PathBuf)],
@@ -2556,6 +2664,7 @@ pub fn list_photos(
     limit: u32,
     offset: u32,
 ) -> anyhow::Result<PhotosPage> {
+    let plan = SearchPlan::new(filter, now_unix());
     let album_paths = load_album_paths(mounts, filter)?;
     let mut all = Vec::new();
     let cap = i64::from(offset) + i64::from(limit) + 1;
@@ -2576,24 +2685,33 @@ pub fn list_photos(
             Ok(c) => c,
             Err(_) => continue,
         };
-        let rows = query_drive_photos(&conn, id, filter, album_on_drive, cap)?;
+        let rows = query_drive_photos(&conn, id, filter, &plan, album_on_drive, cap)?;
         all.extend(rows);
     }
     let total = all.len();
     let start = (offset as usize).min(total);
     let end = start.saturating_add(limit as usize).min(total);
+    let order = |a: &Photo, b: &Photo| {
+        if plan.ranked {
+            let ra = a.search_match.as_ref().map_or(u64::MAX, |m| m.rank_key);
+            let rb = b.search_match.as_ref().map_or(u64::MAX, |m| m.rank_key);
+            ra.cmp(&rb).then_with(|| timeline_order(a, b))
+        } else {
+            timeline_order(a, b)
+        }
+    };
     // Partition away the unrequested tail and prefix before sorting the
-    // page. (taken_at, path, drive_id) uniquely identifies its position.
+    // page. rank_key + (taken_at, path, drive_id) uniquely orders it.
     if end < total {
-        all.select_nth_unstable_by(end, timeline_order);
+        all.select_nth_unstable_by(end, &order);
         all.truncate(end);
     }
     if start > 0 && start < end {
-        all.select_nth_unstable_by(start, timeline_order);
+        all.select_nth_unstable_by(start, &order);
     }
     let mut items = Vec::with_capacity(end - start);
     items.extend(all.into_iter().skip(start));
-    items.sort_unstable_by(timeline_order);
+    items.sort_unstable_by(&order);
     Ok(PhotosPage {
         has_more: end < total,
         next_offset: end as u32,
@@ -2662,6 +2780,7 @@ pub fn list_duplicates(
                 flash: row.get(17)?,
                 duration_secs: row.get::<_, i64>(11)?.max(0) as u32,
                 favorited: false,
+                search_match: None,
             })
         })?;
         for row in rows.flatten() {
@@ -2743,6 +2862,7 @@ fn query_drive_photos(
     conn: &Connection,
     drive_id: &str,
     filter: &ListFilter,
+    plan: &SearchPlan,
     album_paths: Option<&HashSet<String>>,
     cap: i64,
 ) -> anyhow::Result<Vec<Photo>> {
@@ -2859,32 +2979,44 @@ fn query_drive_photos(
     // Tokenize the free-text query into structured predicates (places,
     // dates, kinds, …) plus leftover LIKE terms. When it produced nothing
     // at all, fall back to the historical whole-`q` substring match.
-    let parsed_q = filter
-        .q
-        .as_deref()
-        .map(str::trim)
-        .filter(|q| !q.is_empty())
-        .map(|q| crate::search_query::parse(q, now_unix()));
-    if parsed_q.as_ref().is_some_and(|p| !p.is_empty()) {
+    let parsed_q = plan.parsed.as_ref().filter(|p| !p.is_empty());
+    if parsed_q.is_some() {
         q_pat.clear();
     }
     // Photo search and text read from photos widen what the free-text words
     // match: the words left over after dates, places and the like are
-    // compared with what each photo shows. Every other filter still applies.
-    let leftover = match parsed_q.as_ref() {
-        Some(p) if !p.is_empty() => p.like_terms.join(" "),
-        Some(_) => filter.q.as_deref().unwrap_or("").trim().to_string(),
-        None => String::new(),
-    };
-    let widened = if leftover.is_empty() {
-        "[]".to_string()
+    // compared with what each photo shows, word by word and as a phrase.
+    // The quick pass skips this entirely; every other filter still applies.
+    let content = if !plan.quick && plan.ranked && !plan.leftover.is_empty() {
+        crate::files::content::photos::content_matches(conn, drive_id, &plan.leftover)
     } else {
-        let paths: Vec<String> =
-            crate::files::content::photos::photos_matches(conn, drive_id, &leftover)
-                .into_iter()
-                .collect();
-        serde_json::to_string(&paths).unwrap_or_else(|_| "[]".into())
+        crate::files::content::photos::PhotoContentMatches::default()
     };
+    // Raw fallback queries keep the single `?32` widening list, requiring
+    // every query word to match content.
+    let widened = if plan.fallback.is_some() {
+        serde_json::to_string(&content.all_words).unwrap_or_else(|_| "[]".into())
+    } else {
+        "[]".to_string()
+    };
+    // Overall content rank per path drives SQL ordering and LIMIT, so a
+    // page boundary never drops a stronger match. Paths are JSON keys.
+    let mut combined_rank: BTreeMap<&str, u64> = BTreeMap::new();
+    if plan.ranked && !plan.quick {
+        let total_words = content.words.len();
+        for (path, m) in &content.matched {
+            combined_rank.insert(path.as_str(), m.rank_key(total_words));
+        }
+    }
+    let combined_rank_json = serde_json::to_string(&combined_rank).unwrap_or_else(|_| "{}".into());
+    // One widening list per leftover LIKE term so each word is satisfied by
+    // its own name match or its own content match (still strictly AND'd).
+    let mut term_paths: Vec<String> = Vec::with_capacity(plan.like_terms.len());
+    for term in &plan.like_terms {
+        let key = crate::files::search_rank::normalize(term);
+        let paths = content.by_word.get(&key).cloned().unwrap_or_default();
+        term_paths.push(serde_json::to_string(&paths).unwrap_or_else(|_| "[]".into()));
+    }
 
     let mut sql = "SELECT p.path, p.name, p.size, COALESCE(NULLIF(p.taken_at, 0), p.mtime),
                 p.width, p.height, p.kind, p.lat, p.lon, p.place_label, p.has_thumb,
@@ -2892,9 +3024,12 @@ fn query_drive_photos(
                 COALESCE(p.duration_secs, 0),
                 COALESCE(p.camera_make, ''), COALESCE(p.camera_model, ''),
                 COALESCE(p.lens, ''), COALESCE(p.iso, 0), COALESCE(p.focal_mm, 0),
-                COALESCE(p.flash, -1), p.taken_at = 0
+                COALESCE(p.flash, -1), p.taken_at = 0,
+                COALESCE(p.place_city, ''), COALESCE(p.place_region, ''),
+                COALESCE(p.place_country, '')
          FROM photos p
          LEFT JOIN favorites f ON f.path = p.path AND f.user_id = ?1
+         LEFT JOIN json_each(?33) cm ON cm.key = p.path
          WHERE (?2 = '' OR p.name LIKE ?2 COLLATE NOCASE OR p.path LIKE ?2 COLLATE NOCASE
                 OR p.camera_make LIKE ?2 COLLATE NOCASE OR p.camera_model LIKE ?2 COLLATE NOCASE
                 OR p.lens LIKE ?2 COLLATE NOCASE
@@ -2986,10 +3121,19 @@ fn query_drive_photos(
         drive_id.to_string().into(),
         month_day.to_string().into(),
         widened.into(),
+        combined_rank_json.into(),
     ];
-    if let Some(pq) = parsed_q.as_ref().filter(|p| !p.is_empty()) {
-        append_query_clauses(&mut sql, &mut binds, pq);
-    }
+    let fallback_name_cond = plan.fallback.as_ref().map(|_| {
+        "p.name LIKE ?2 COLLATE NOCASE OR p.path LIKE ?2 COLLATE NOCASE \
+         OR p.camera_make LIKE ?2 COLLATE NOCASE OR p.camera_model LIKE ?2 COLLATE NOCASE \
+         OR p.lens LIKE ?2 COLLATE NOCASE"
+            .to_string()
+    });
+    let name_cond = if let Some(pq) = parsed_q {
+        append_query_clauses(&mut sql, &mut binds, pq, &term_paths)
+    } else {
+        fallback_name_cond
+    };
     // Format filter: refine in Rust when a format was requested — the
     // `format` param and `q` format words ("heic", "raw") both apply.
     let mut allowed: HashSet<String> = format
@@ -2997,20 +3141,46 @@ fn query_drive_photos(
         .map(normalize_format_ext)
         .filter(|s| !s.is_empty())
         .collect();
-    if let Some(pq) = parsed_q.as_ref().filter(|p| !p.is_empty()) {
+    if let Some(pq) = parsed_q {
         allowed.extend(pq.formats.iter().cloned());
     }
     // This drive can contribute at most offset + limit + 1 matching photos
     // to the merged page. With a Rust-side filter, stop after that many
     // survivors instead of materializing every matching database row.
-    sql.push_str(" ORDER BY COALESCE(NULLIF(p.taken_at, 0), p.mtime) DESC, p.path");
+    if plan.ranked {
+        let named = name_cond.unwrap_or_else(|| "0".into());
+        sql.push_str(&format!(
+            " ORDER BY CASE WHEN {named} THEN 0 WHEN cm.key IS NOT NULL THEN 1 ELSE 2 END, \
+             CASE WHEN {named} THEN 0 WHEN cm.key IS NOT NULL \
+                  THEN CAST(cm.value AS INTEGER) ELSE 0 END, \
+             COALESCE(NULLIF(p.taken_at, 0), p.mtime) DESC, p.path"
+        ));
+    } else {
+        sql.push_str(" ORDER BY COALESCE(NULLIF(p.taken_at, 0), p.mtime) DESC, p.path");
+    }
     if album_paths.is_none() && allowed.is_empty() {
         sql.push_str(" LIMIT ?");
         binds.push(cap.into());
     }
+    let mut album_names: HashMap<String, Vec<String>> = HashMap::new();
+    if !plan.like_terms.is_empty()
+        && let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT ai.path, al.name FROM album_items ai
+             JOIN albums al ON al.id = ai.album_id
+             WHERE ai.drive_id = ?1",
+        )
+        && let Ok(rows) = stmt.query_map(params![drive_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+    {
+        for (path, name) in rows.flatten() {
+            album_names.entry(path).or_default().push(name);
+        }
+    }
     let mut stmt = conn.prepare_cached(&sql)?;
     let mut rows = stmt.query(params_from_iter(binds))?;
     let mut photos = Vec::new();
+    let has_q = filter.q.as_deref().is_some_and(|q| !q.trim().is_empty());
     while let Some(row) = rows.next()? {
         let path = row.get_ref(0)?.as_str()?;
         if album_paths.is_some_and(|paths| !paths.contains(path))
@@ -3028,10 +3198,86 @@ fn query_drive_photos(
         let iso: i64 = row.get(16)?;
         let focal_mm: f64 = row.get(17)?;
         let flash: i64 = row.get(18)?;
+        let name: String = row.get(1)?;
+        let place_city: String = row.get(20)?;
+        let place_region: String = row.get(21)?;
+        let place_country: String = row.get(22)?;
+        let search_match = if !has_q {
+            None
+        } else if !plan.ranked {
+            Some(PhotoSearchMatch {
+                kind: PhotoMatchKind::Filter,
+                rank_key: FILTER_RANK_KEY,
+                doc: None,
+                passage: None,
+                snippet_expr: None,
+            })
+        } else {
+            let album_list = album_names.get(path).map(Vec::as_slice).unwrap_or(&[]);
+            let name_hit = if !plan.like_terms.is_empty() {
+                photo_text_matches(
+                    &plan.like_terms,
+                    &name,
+                    path,
+                    &camera_make,
+                    &camera_model,
+                    &lens,
+                    &place_label,
+                    &place_city,
+                    &place_region,
+                    &place_country,
+                    album_list,
+                )
+            } else {
+                plan.fallback.as_deref().is_some_and(|raw| {
+                    let scrubbed: String = raw.chars().filter(|c| *c != '%' && *c != '_').collect();
+                    let needle = scrubbed.to_lowercase();
+                    [
+                        name.as_str(),
+                        path,
+                        camera_make.as_str(),
+                        camera_model.as_str(),
+                        lens.as_str(),
+                    ]
+                    .iter()
+                    .any(|field| field.to_lowercase().contains(&needle))
+                })
+            };
+            if name_hit {
+                Some(PhotoSearchMatch {
+                    kind: PhotoMatchKind::Name,
+                    rank_key: 0,
+                    doc: None,
+                    passage: None,
+                    snippet_expr: None,
+                })
+            } else if let Some(m) = content.matched.get(path) {
+                let kind = match m.kind {
+                    crate::files::content::photos::ContentKind::Content => PhotoMatchKind::Content,
+                    crate::files::content::photos::ContentKind::Meaning => PhotoMatchKind::Meaning,
+                    crate::files::content::photos::ContentKind::Photo => PhotoMatchKind::Photo,
+                };
+                Some(PhotoSearchMatch {
+                    kind,
+                    rank_key: m.rank_key(content.words.len()),
+                    doc: m.doc,
+                    passage: m.passage,
+                    snippet_expr: m.expr.clone(),
+                })
+            } else {
+                Some(PhotoSearchMatch {
+                    kind: PhotoMatchKind::Filter,
+                    rank_key: FILTER_RANK_KEY,
+                    doc: None,
+                    passage: None,
+                    snippet_expr: None,
+                })
+            }
+        };
         photos.push(Photo {
             drive_id: drive_id.to_string(),
             path: path.to_owned(),
-            name: row.get(1)?,
+            name,
             size: row.get::<_, i64>(2)? as u64,
             taken_at: row.get(3)?,
             date_estimated: row.get(19)?,
@@ -3054,6 +3300,7 @@ fn query_drive_photos(
             flash,
             duration_secs: duration_secs.max(0) as u32,
             favorited: favorited != 0,
+            search_match,
         });
         if photos.len() as i64 >= cap {
             break;
@@ -3062,16 +3309,56 @@ fn query_drive_photos(
     Ok(photos)
 }
 
-/// Append `q`-parser predicates to the base query. Binds continue at `?33`
-/// (the base statement uses `?1..=?32`; `?30` is the drive id, `?31` the
-/// month-day filter, `?32` the JSON list of photos that photo search or
-/// their read text matched). Values the parser produced as integers are inlined —
-/// only user text goes through binds, so there is no injection surface.
+const FILTER_RANK_KEY: u64 = 4_000_000_000_000;
+
+fn photo_text_matches(
+    terms: &[String],
+    name: &str,
+    path: &str,
+    camera_make: &str,
+    camera_model: &str,
+    lens: &str,
+    place_label: &str,
+    place_city: &str,
+    place_region: &str,
+    place_country: &str,
+    albums: &[String],
+) -> bool {
+    let fields: Vec<String> = [
+        name,
+        path,
+        camera_make,
+        camera_model,
+        lens,
+        place_label,
+        place_city,
+        place_region,
+        place_country,
+    ]
+    .iter()
+    .map(|s| s.to_lowercase())
+    .collect();
+    let albums: Vec<String> = albums.iter().map(|a| a.to_lowercase()).collect();
+    terms.iter().all(|term| {
+        let t = term.to_lowercase();
+        fields.iter().any(|f| f.contains(&t)) || albums.iter().any(|a| a.contains(&t))
+    })
+}
+
+/// Append `q`-parser predicates to the base query. Binds continue at `?34`
+/// (the base statement uses `?1..=?33`; `?30` is the drive id, `?31` the
+/// month-day filter, `?32` the fallback content list, `?33` the content rank
+/// map, and each leftover term gets its own text pattern plus content list).
+/// Returns the SQL condition for "all leftover words matched the photo's
+/// own text/metadata" so ORDER BY can rank name hits above content hits.
+/// Values the parser produced as integers are inlined — only user text goes
+/// through binds, so there is no injection surface.
 fn append_query_clauses(
     sql: &mut String,
     binds: &mut Vec<Value>,
     pq: &crate::search_query::ParsedQuery,
-) {
+    term_paths: &[String],
+) -> Option<String> {
     const EFF: &str = "COALESCE(NULLIF(p.taken_at, 0), p.mtime)";
     let like = |s: &str| -> Value {
         let t: String = s.chars().filter(|c| *c != '%' && *c != '_').collect();
@@ -3091,14 +3378,24 @@ fn append_query_clauses(
                         WHERE ai.drive_id = ?30 AND ai.path = p.path)"
         )
     };
-    let mut n = 32usize;
-    for term in &pq.like_terms {
+    let mut n = 33usize;
+    let mut name_parts: Vec<String> = Vec::with_capacity(pq.like_terms.len());
+    for (i, term) in pq.like_terms.iter().enumerate() {
+        n += 1;
+        let text_placeholder = format!("?{n}");
+        let text = text_match(&text_placeholder);
+        name_parts.push(format!("({text})"));
+        binds.push(like(term));
         n += 1;
         sql.push_str(&format!(
-            " AND ({} OR p.path IN (SELECT value FROM json_each(?32)))",
-            text_match(&format!("?{n}"))
+            " AND (({text}) OR p.path IN (SELECT value FROM json_each(?{n})))"
         ));
-        binds.push(like(term));
+        binds.push(Value::Text(
+            term_paths
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| "[]".to_string()),
+        ));
     }
     // All place alternatives OR into one group — "paris london" means
     // either city (a photo can't be in both), not both at once. Each
@@ -3292,6 +3589,7 @@ fn append_query_clauses(
     if pq.has_gps {
         sql.push_str(" AND p.lat IS NOT NULL AND p.lon IS NOT NULL");
     }
+    (!name_parts.is_empty()).then(|| name_parts.join(" AND "))
 }
 
 pub fn list_places(mounts: &[(String, PathBuf)]) -> anyhow::Result<Vec<PlaceCluster>> {

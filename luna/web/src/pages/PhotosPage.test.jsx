@@ -34,6 +34,7 @@ const STATUS_OK = { scanning: false, pending: 0, busy: false };
  *   role?: string,
  *   drives?: unknown[] | null,
  *   status?: Record<string, unknown>,
+ *   photosHandler?: (url: string) => unknown,
  * }} [options]
  */
 function stubPhotosFetch({
@@ -49,6 +50,7 @@ function stubPhotosFetch({
     { id: "b", label: "Travel" },
   ],
   status = STATUS_OK,
+  photosHandler,
 } = {}) {
   const fetchMock = vi.fn(async (url, _init) => {
     const u = String(url);
@@ -108,6 +110,10 @@ function stubPhotosFetch({
       });
     }
     if (u.includes("/photos")) {
+      if (photosHandler) {
+        const handled = await photosHandler(u);
+        if (handled !== undefined) return handled;
+      }
       if (photosHold) await photosHold;
       const items =
         photosItems !== undefined
@@ -215,6 +221,11 @@ describe("photosUrl", () => {
     expect(url).toContain("to=1700000000");
     expect(url).toContain("limit=80");
     expect(photosUrl({ limit: 1 })).toContain("limit=1");
+  });
+
+  it("marks the quick search pass with quick=1", () => {
+    expect(photosUrl({ q: "beach", quick: true })).toContain("quick=1");
+    expect(photosUrl({ q: "beach" })).not.toContain("quick=");
   });
 });
 
@@ -2276,5 +2287,162 @@ describe("PhotosPage", () => {
         screen.queryByRole("button", { name: /On this day ·/i }),
       ).not.toBeInTheDocument();
     });
+  });
+
+  it("asks for quick results right away and fills in content matches after the pause", async () => {
+    const calls = [];
+    /** @type {((value?: unknown) => void) | undefined} */
+    let releaseFull;
+    const fullHold = new Promise((resolve) => {
+      releaseFull = resolve;
+    });
+    const jsonResponse = (body) =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    stubPhotosFetch({
+      photosHandler: async (u) => {
+        const url = new URL(u, "http://localhost");
+        const q = url.searchParams.get("q");
+        const quick = url.searchParams.get("quick") === "1";
+        if (!q) {
+          return jsonResponse({
+            items: [],
+            next_offset: 0,
+            has_more: false,
+            search: { quick: false, ranked: false },
+          });
+        }
+        calls.push({ q, quick });
+        if (quick) {
+          return jsonResponse({
+            items: [
+              {
+                drive_id: "a",
+                path: "beach.jpg",
+                name: "beach.jpg",
+                taken_at: 1_700_000_000,
+                thumb: "/t1",
+                kind: "image",
+                match: "name",
+              },
+            ],
+            next_offset: 1,
+            has_more: false,
+            search: { quick: true, ranked: true },
+          });
+        }
+        await fullHold;
+        return jsonResponse({
+          items: [
+            {
+              drive_id: "a",
+              path: "receipt.jpg",
+              name: "receipt.jpg",
+              taken_at: 1_700_000_100,
+              thumb: "/t2",
+              kind: "image",
+              match: "content",
+              snippet: [
+                { text: "Grocer ", hit: false },
+                { text: "total", hit: true },
+              ],
+            },
+          ],
+          next_offset: 1,
+          has_more: false,
+          search: { quick: false, ranked: true },
+        });
+      },
+    });
+    renderPhotos();
+    const input = await screen.findByLabelText("Search photos");
+    fireEvent.change(input, { target: { value: "grocer" } });
+    await waitFor(() =>
+      expect(calls.some((call) => call.q === "grocer" && call.quick)).toBe(true),
+    );
+    expect(await screen.findByLabelText(/beach.jpg/)).toBeInTheDocument();
+    await waitFor(
+      () => expect(calls.some((call) => call.q === "grocer" && !call.quick)).toBe(true),
+      { timeout: 3000 },
+    );
+    expect(await screen.findByText("Checking what photos show and read…")).toBeInTheDocument();
+    // The quick grid stays put while the full pass is still loading.
+    expect(screen.getByLabelText(/beach.jpg/)).toBeInTheDocument();
+    act(() => releaseFull?.());
+    expect(await screen.findByLabelText(/receipt.jpg/)).toBeInTheDocument();
+    expect(screen.getByTestId("photo-match-reason")).toHaveTextContent("Text in photo");
+    expect(screen.getByTestId("photo-match-snippet")).toHaveTextContent("Grocer total");
+    expect(screen.queryByLabelText(/beach.jpg/)).not.toBeInTheDocument();
+  });
+
+  it("says nothing matched yet while photos are still being indexed", async () => {
+    stubPhotosFetch({
+      photosItems: [],
+      status: {
+        ...STATUS_OK,
+        search_reading: true,
+        photos_unread: 12,
+        files_unread: 0,
+      },
+    });
+    renderPhotos();
+    fireEvent.change(await screen.findByLabelText("Search photos"), {
+      target: { value: "grocer" },
+    });
+    expect(await screen.findByText("Nothing matched yet")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Luna is still indexing photos for search/i),
+    ).toBeInTheDocument();
+  });
+
+  it("offers a clean retry when a search fails", async () => {
+    let fail = true;
+    const jsonResponse = (body, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+    stubPhotosFetch({
+      photosHandler: async (u) => {
+        const url = new URL(u, "http://localhost");
+        if (!url.searchParams.get("q")) {
+          return jsonResponse({ items: [], next_offset: 0, has_more: false });
+        }
+        if (fail) {
+          return jsonResponse(
+            { error: "Luna couldn't search your photos. Try again." },
+            500,
+          );
+        }
+        return jsonResponse({
+          items: [
+            {
+              drive_id: "a",
+              path: "found.jpg",
+              name: "found.jpg",
+              taken_at: 1_700_000_000,
+              thumb: "/t1",
+              kind: "image",
+              match: "name",
+            },
+          ],
+          next_offset: 1,
+          has_more: false,
+          search: { quick: true, ranked: true },
+        });
+      },
+    });
+    renderPhotos();
+    fireEvent.change(await screen.findByLabelText("Search photos"), {
+      target: { value: "grocer" },
+    });
+    expect(
+      await screen.findByText(/Luna couldn't search your photos/i),
+    ).toBeInTheDocument();
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: /Try again/i }));
+    expect(await screen.findByLabelText(/found.jpg/)).toBeInTheDocument();
   });
 });

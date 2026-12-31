@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import PhotoThumb from "./PhotoThumb.jsx";
 import { resetSelectMode, setSelectMode } from "./selectModeStore.js";
 
@@ -324,5 +324,44 @@ describe("PhotoThumb favorite", () => {
   it("shows no heart on a photo that is not a favorite", () => {
     const view = render(<PhotoThumb photo={{ name: "beach.jpg", kind: "image" }} />);
     expect(view.queryByTestId("photo-favorite-badge")).toBeNull();
+  });
+});
+
+describe("PhotoThumb search match", () => {
+  it.each([
+    ["name", "Matched by name"],
+    ["content", "Text in photo"],
+    ["meaning", "Matched by meaning"],
+    ["photo", "What the photo shows"],
+    ["filter", "Matched by place, date, or filters"],
+  ])("labels a %s match in plain language", (match, label) => {
+    render(<PhotoThumb photo={{ name: "print.jpg", kind: "image", match }} />);
+    expect(screen.getByTestId("photo-match-reason")).toHaveTextContent(label);
+  });
+
+  it("shows a short excerpt and underlines matched words for a text match", () => {
+    render(
+      <PhotoThumb
+        photo={{
+          name: "receipt.jpg",
+          kind: "image",
+          match: "content",
+          snippet: [
+            { text: "…the ", hit: false },
+            { text: "Grocer", hit: true },
+            { text: " total 12.50…", hit: false },
+          ],
+        }}
+      />,
+    );
+    const snippet = screen.getByTestId("photo-match-snippet");
+    expect(snippet).toHaveTextContent("…the Grocer total 12.50…");
+    expect(screen.getByText("Grocer")).toHaveClass("underline");
+  });
+
+  it("adds nothing to normal browsing", () => {
+    render(<PhotoThumb photo={{ name: "beach.jpg", kind: "image" }} />);
+    expect(screen.queryByTestId("photo-match-reason")).toBeNull();
+    expect(screen.queryByTestId("photo-match-snippet")).toBeNull();
   });
 });

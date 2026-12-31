@@ -130,6 +130,35 @@ describe("PhotosToolbar", () => {
     expect(status.closest('[data-slot="photos-toolbar"] > div')).toBeTruthy();
   });
 
+  it("hints at dates, places, and photo content in both fields", () => {
+    const { rerender } = render(
+      <PhotosToolbar
+        segments={SEGMENTS}
+        segment="library"
+        onSegmentChange={vi.fn()}
+        query=""
+        onQueryChange={vi.fn()}
+        isDesktop={true}
+      />,
+    );
+    const desktop = screen.getByRole("searchbox", { name: /Search photos/i });
+    expect(desktop.getAttribute("placeholder")).toMatch(
+      /dates, places, or what’s shown or written in photos/i,
+    );
+    rerender(
+      <PhotosToolbar
+        segments={SEGMENTS}
+        segment="library"
+        onSegmentChange={vi.fn()}
+        query=""
+        onQueryChange={vi.fn()}
+        isDesktop={false}
+      />,
+    );
+    const mobile = screen.getByRole("searchbox", { name: /Search photos/i });
+    expect(mobile.getAttribute("placeholder")).toBe(desktop.getAttribute("placeholder"));
+  });
+
   it("allows typing and clearing search queries", async () => {
     const onQueryChange = vi.fn();
     renderToolbar({ query: "sunset", onQueryChange });

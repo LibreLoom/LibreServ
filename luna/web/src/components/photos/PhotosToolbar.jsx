@@ -49,6 +49,9 @@ const searchFieldShell =
 const searchInputClass =
   "w-full pl-11 pr-9 py-2 bg-transparent text-secondary focus:outline-none no-focus-outline text-sm [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-cancel-button]:hidden";
 
+const PHOTO_SEARCH_PLACEHOLDER =
+  "Search dates, places, or what’s shown or written in photos…";
+
 /**
  * @param {{
  *   id: string,
@@ -389,7 +392,7 @@ function PhotosToolbar({
             id="photo-search"
             value={queryInput}
             onChange={changeQuery}
-            placeholder="Search photos, for example “september 19” or “last summer”…"
+            placeholder={PHOTO_SEARCH_PLACEHOLDER}
             onClear={clearQuery}
           />
           {indexSlot}
@@ -415,7 +418,7 @@ function PhotosToolbar({
           id="photo-search-mobile"
           value={queryInput}
           onChange={changeQuery}
-          placeholder="Search photos, for example “september 19” or “last summer”…"
+          placeholder={PHOTO_SEARCH_PLACEHOLDER}
           onClear={clearQuery}
         />
         {indexSlot}

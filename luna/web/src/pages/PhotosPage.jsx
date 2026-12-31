@@ -13,6 +13,7 @@ import {
   Pencil,
   PlugZap,
   Plus,
+  RefreshCw,
   Save,
   Sparkles,
   Trash2,
@@ -115,6 +116,8 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const PHOTOS_DOWNLOAD_MAX = 200;
 const PHOTOS_DOWNLOAD_FILENAME = "photos.zip";
+/** How long typing pauses before the full photo-content/OCR/meaning pass. */
+export const PHOTOS_FULL_SEARCH_MS = 500;
 
 /**
  * Save a download without buffering the whole response when the browser
@@ -393,6 +396,7 @@ function readOnThisDayDismissed() {
  *   undated?: boolean,
  *   albumMembership?: string,
  *   monthDay?: string,
+ *   quick?: boolean,
  *   limit?: number,
  *   offset?: number,
  * }} opts
@@ -426,6 +430,7 @@ export function photosUrl({
   undated,
   albumMembership,
   monthDay,
+  quick,
   limit,
   offset,
 } = {}) {
@@ -433,6 +438,7 @@ export function photosUrl({
   params.set("limit", String(limit || 80));
   params.set("offset", String(offset || 0));
   if (q) params.set("q", q);
+  if (quick) params.set("quick", "1");
   if (favorites) params.set("favorites", "true");
   if (albumId) params.set("album_id", albumId);
   if (albumHome) params.set("album_home", albumHome);
@@ -555,11 +561,18 @@ export default function PhotosPage() {
   const [error, setError] = useState(null);
   const { addToast } = useToast();
   const [search, setSearch] = useState("");
+  const [fullSearch, setFullSearch] = useState("");
   const [queryCommand, setQueryCommand] = useState({ text: "", reset: 0 });
   const replaceSearch = useCallback((text) => {
     setQueryCommand((previous) => ({ text, reset: previous.reset + 1 }));
     setSearch(text);
+    setFullSearch("");
   }, []);
+  useEffect(() => {
+    if (!search) return undefined;
+    const id = setTimeout(() => setFullSearch(search), PHOTOS_FULL_SEARCH_MS);
+    return () => clearTimeout(id);
+  }, [search]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [filterFocus, setFilterFocus] = useState("");
@@ -953,21 +966,65 @@ export default function PhotosPage() {
     enabled: activeSegment === "places",
   });
 
-  const photoQuery = useInfiniteQuery({
-    queryKey: listKey,
+  const canList = !placesMapOverview && !duplicatesView;
+  const searchPollMs = () => {
+    if (!search) return false;
+    if (photosStatus.data?.busy) return 1200;
+    if (photosStatus.data?.search_reading) return 3000;
+    return false;
+  };
+  // The quick pass runs on every keystroke (names, dates, places, filters);
+  // a stale request is aborted by its key changing. The previous grid stays
+  // up while the next answer loads.
+  const fetchPage = (pageParam, signal, quick) =>
+    takeListingPage(
+      photosUrl({ ...listOpts, quick, offset: pageParam }),
+      (url) => getJson(url, signal ? { signal } : undefined),
+      { first: !pageParam },
+    );
+  const quickSearch = Boolean(search);
+  const fullSearchActive = quickSearch && fullSearch === search;
+  const quickKey = useMemo(
+    () => (quickSearch ? [...listKey, "quick"] : listKey),
+    [listKey, quickSearch],
+  );
+  const quickQuery = useInfiniteQuery({
+    queryKey: quickKey,
     initialPageParam: 0,
-    queryFn: ({ pageParam }) =>
-      takeListingPage(photosUrl({ ...listOpts, offset: pageParam }), getJson, { first: !pageParam }),
+    queryFn: ({ pageParam, signal }) => fetchPage(pageParam, signal, quickSearch),
     getNextPageParam: (last) => (last?.has_more ? last.next_offset : undefined),
-    enabled: !placesMapOverview && !duplicatesView,
+    enabled: canList,
+    placeholderData: search ? keepPreviousData : undefined,
+    refetchInterval: () => {
+      if (!search || fullSearchActive) return false;
+      return searchPollMs();
+    },
   });
+  // The full pass (photo content, OCR text, meaning) starts after a short
+  // pause and replaces the quick answer once it lands; the quick grid stays
+  // on screen and interactive while it loads.
+  const fullQuery = useInfiniteQuery({
+    queryKey: [...listKey, "full"],
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) => fetchPage(pageParam, signal, false),
+    getNextPageParam: (last) => (last?.has_more ? last.next_offset : undefined),
+    enabled: canList && fullSearchActive,
+    refetchInterval: () => (fullSearchActive ? searchPollMs() : false),
+  });
+  const useFullSearch = fullSearchActive && fullQuery.data !== undefined;
+  const photoQuery = useFullSearch ? fullQuery : quickQuery;
+  const activeQuick = quickSearch && !useFullSearch;
 
   // Fetch the page after the last one shown as soon as that one lands, so a
   // jump to the end of the timeline finds it already here (listingAhead.js).
   const lastListPage = photoQuery.data?.pages?.at(-1);
   const nextListUrl =
-    !placesMapOverview && !duplicatesView && lastListPage?.has_more
-      ? photosUrl({ ...listOpts, offset: lastListPage.next_offset })
+    canList && lastListPage?.has_more
+      ? photosUrl({
+          ...listOpts,
+          quick: activeQuick,
+          offset: lastListPage.next_offset,
+        })
       : "";
   useEffect(() => {
     if (nextListUrl) fetchListingAhead(nextListUrl, (url) => getJson(url, { priority: "low" }));
@@ -1099,6 +1156,15 @@ export default function PhotosPage() {
   });
 
   const indexing = !!photosStatus.data?.busy;
+  // Finding photos is quick; reading what they show and the text in them
+  // runs on after, so a search can miss photos for a while.
+  const searchReading = !!photosStatus.data?.search_reading;
+  const photosUnread = Number(photosStatus.data?.photos_unread) || 0;
+  const filesUnread = Number(photosStatus.data?.files_unread) || 0;
+  // `photos_unread` counts photo vectors; `files_unread` is the content
+  // reader's real leftover (it also covers photo text). Show the larger one
+  // so the pill never claims less work than is left.
+  const searchLeft = Math.max(photosUnread, filesUnread) || null;
   const foundCount = Number(photosStatus.data?.found_count) || 0;
   const indexingDriveLabel =
     typeof photosStatus.data?.drive_label === "string" && photosStatus.data.drive_label.trim()
@@ -1167,10 +1233,44 @@ export default function PhotosPage() {
     noDrives &&
     (albums.isLoading || albums.isPending || (!albums.isFetched && !albums.isError));
   const memberAlbumOnly = !isAdmin && noDrives && !memberAlbumsGatePending && albumList.length > 0;
-  const photosLoadError =
-    photoQuery.isError && !looking
-      ? apiErrorMessage(photoQuery.error, "Luna couldn't open Photos. Try again.")
+  const fullSearchChecking =
+    Boolean(search) && fullSearchActive && !useFullSearch && !fullQuery.isError;
+  const fullSearchError =
+    (fullSearchActive && fullQuery.isError) || (useFullSearch && fullQuery.isError)
+      ? fullQuery.error
       : null;
+  const quickSearchError =
+    !fullSearchActive && !useFullSearch && quickQuery.isError ? quickQuery.error : null;
+  const photosError = fullSearchError || quickSearchError;
+  const photosLoadError =
+    photosError && !looking
+      ? apiErrorMessage(
+          photosError,
+          search
+            ? "Luna couldn't search your photos. Try again."
+            : "Luna couldn't open Photos. Try again.",
+        )
+      : null;
+  const retryPhotos = () => {
+    if (fullSearchError) void fullQuery.refetch();
+    else void quickQuery.refetch();
+  };
+  const searchUpdating =
+    Boolean(search) && !useFullSearch && (quickQuery.isFetching || quickQuery.isPlaceholderData);
+  let searchStatusText = "";
+  if (search && !photosLoadError) {
+    if (fullSearchChecking) {
+      searchStatusText = "Checking what photos show and read…";
+    } else if (searchReading || indexing) {
+      searchStatusText = "Still indexing photos for search; matches will fill in.";
+    } else if (searchUpdating && photos.length > 0) {
+      searchStatusText = "Searching names, dates, and places…";
+    }
+  }
+  const searchRanked =
+    Boolean(search) &&
+    (photoQuery.data?.pages?.[0]?.search?.ranked ??
+      photos.some((photo) => photo.match && photo.match !== "filter"));
   const noPhotos =
     !looking &&
     !indexing &&
@@ -1225,15 +1325,6 @@ export default function PhotosPage() {
     !!albumView &&
     !search &&
     filterActiveCount === 0;
-  // Finding photos is quick; reading what they show and the text in them
-  // runs on after, so a search can miss photos for a while.
-  const searchReading = !!photosStatus.data?.search_reading;
-  const photosUnread = Number(photosStatus.data?.photos_unread) || 0;
-  const filesUnread = Number(photosStatus.data?.files_unread) || 0;
-  // `photos_unread` counts photo vectors; `files_unread` is the content
-  // reader's real leftover (it also covers photo text). Show the larger one
-  // so the pill never claims less work than is left.
-  const searchLeft = Math.max(photosUnread, filesUnread) || null;
   const { rescan, rescanning } = useIndexRescan();
   const failedDrives = isAdmin && Array.isArray(photosStatus.data?.issues) && Array.isArray(drives.data)
     ? [...new Map(
@@ -1744,7 +1835,16 @@ export default function PhotosPage() {
   const handleQueryInput = useCallback((text) => {
     if (activeSegment === "places" && text.trim()) handleSegmentChange("library");
   }, [activeSegment, handleSegmentChange]);
-  const handleQueryChange = useCallback((event) => setSearch(event.target.value.trim()), []);
+  const handleQueryChange = useCallback((event) => {
+    const value = String(event.target.value || "");
+    const next = value.trim();
+    setQueryCommand((previous) =>
+      previous.text === value ? previous : { ...previous, text: value },
+    );
+    setSearch(next);
+    if (!next) setFullSearch("");
+    if (activeSegment === "places" && next) handleSegmentChange("library");
+  }, [activeSegment, handleSegmentChange]);
 
   // Boolean() because the album/label terms are truthiness tests, not booleans.
   const showTimeline = Boolean(
@@ -2028,7 +2128,6 @@ export default function PhotosPage() {
         onSegmentChange={handleSegmentChange}
         query={queryCommand.text}
         queryReset={queryCommand.reset}
-        queryDelay={300}
         onQueryInput={handleQueryInput}
         onQueryChange={handleQueryChange}
         searchOpen={searchOpen}
@@ -2099,8 +2198,31 @@ export default function PhotosPage() {
       </div>
       {showPageLevelError(photosLoadError, actionModalOpen) && (
         <PageNotice variant="error" className="mb-4">
-          {photosLoadError}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p>{photosLoadError}</p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              surface="primary"
+              onClick={retryPhotos}
+            >
+              <RefreshCw size={ICON_SIZE.sm} aria-hidden="true" />
+              Try again
+            </Button>
+          </div>
         </PageNotice>
+      )}
+      {searchStatusText && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-slot="photos-search-status"
+          className="mb-4 flex items-center gap-2 text-sm text-secondary"
+        >
+          <Spinner size="sm" decorative className="shrink-0 text-secondary" />
+          <span>{searchStatusText}</span>
+        </div>
       )}
 
       {detailChrome && (
@@ -2309,8 +2431,12 @@ export default function PhotosPage() {
       {searchAndFiltersEmpty && (
         <EmptyState
           icon={ImageIcon}
-          title="No matches"
-          description={`Nothing matched “${search}”${albumView ? " in this album" : ""} with these filters on. Try another word, or clear a filter chip.`}
+          title={searchReading || indexing ? "Nothing matched yet" : "No matches"}
+          description={`Nothing matched “${search}”${albumView ? " in this album" : ""} with these filters on. ${
+            searchReading || indexing
+              ? "Luna is still indexing photos for search, so matches may still appear."
+              : "Try another word, or clear a filter chip."
+          }`}
           action={
             <div className="flex flex-wrap items-center justify-center gap-2">
               <Button
@@ -2339,8 +2465,12 @@ export default function PhotosPage() {
       {searchEmpty && (
         <EmptyState
           icon={ImageIcon}
-          title="No matches"
-          description={`Nothing matched “${search}”${albumView ? " in this album" : ""}. ${searchReading ? "Luna is still indexing your photos, so try again in a bit." : "Try another word or clear the search."}`}
+          title={searchReading || indexing ? "Nothing matched yet" : "No matches"}
+          description={`Nothing matched “${search}”${albumView ? " in this album" : ""}. ${
+            searchReading || indexing
+              ? "Luna is still indexing photos for search, so matches may still appear."
+              : "Try another word or clear the search."
+          }`}
         />
       )}
 
@@ -2509,10 +2639,11 @@ export default function PhotosPage() {
           selectedKeys={selection.selected}
           onToggle={selection.toggle}
           onLongPress={selection.toggle}
-          onDayClick={selectDayFilter}
+          onDayClick={searchRanked ? undefined : selectDayFilter}
           onSelectDay={selection.selectItems}
           onDeselectDay={selection.deselectItems}
           columns={/** @type {3|4|5|6} */ (columns)}
+          groupedByMatch={searchRanked}
         />
       )}
 

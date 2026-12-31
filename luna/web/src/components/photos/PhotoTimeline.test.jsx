@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import PhotoThumb from "./PhotoThumb.jsx";
-import PhotoTimeline, { groupByDay } from "./PhotoTimeline.jsx";
+import PhotoTimeline, { groupByDay, groupByMatch } from "./PhotoTimeline.jsx";
 import { photoSelectionKey } from "../../hooks/useMultiSelect.js";
 import { resetSelectMode, setSelectMode } from "./selectModeStore.js";
 
@@ -404,6 +404,40 @@ describe("PhotoTimeline next page", () => {
     expect(onSelectDay.mock.calls[0][0].map((/** @type {any} */ p) => p.name)).toEqual([
       "p55.jpg", "p56.jpg", "p57.jpg", "p58.jpg", "p59.jpg",
     ]);
+  });
+});
+
+describe("PhotoTimeline search groups", () => {
+  it("groups results by match reason in a stable order", () => {
+    const photos = [
+      { name: "shown.jpg", path: "shown.jpg", drive_id: "d1", taken_at: 3, match: "photo" },
+      { name: "named.jpg", path: "named.jpg", drive_id: "d1", taken_at: 2, match: "name" },
+      { name: "text.jpg", path: "text.jpg", drive_id: "d1", taken_at: 1, match: "content" },
+    ];
+    const grouping = groupByMatch(photos);
+    expect(grouping.groups.map((group) => group.label)).toEqual([
+      "Matched by name",
+      "Text in photo",
+      "What the photo shows",
+    ]);
+    expect(grouping.groups.map((group) => group.items.length)).toEqual([1, 1, 1]);
+
+    render(
+      <PhotoTimeline
+        photos={photos}
+        groupedByMatch
+        selectMode
+        selectedKeys={new Set()}
+        onSelectDay={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole("heading").map((heading) => heading.textContent)).toEqual([
+      "Matched by name",
+      "Text in photo",
+      "What the photo shows",
+    ]);
+    expect(screen.getAllByRole("button", { name: /Select group/i })).toHaveLength(3);
+    expect(screen.queryByRole("button", { name: /Select day/i })).not.toBeInTheDocument();
   });
 });
 
