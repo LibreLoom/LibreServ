@@ -33,8 +33,8 @@ birthday cake), if that still seems worth building after people ship.
 
 | Decision | Choice |
 | --- | --- |
-| On or off | On by default on every Luna. Admin-only switch turns it off. Turning off stops scanning and hides the People UI but keeps existing faces, groups and names; a separate Admin-only Delete face data action erases them. |
-| Notice | Quiet background. No first-run notice or modal; people appear as groups form, with the switch in the People menu. |
+| On or off | On by default on every Luna. Admin-only switch in Settings -> Security (and the People menu) turns it off. Turning off stops scanning and hides the People UI but keeps existing faces, groups and names; a separate Admin-only Delete face data action erases them. |
+| Notice | Quiet background. No first-run notice or modal; people appear as groups form, with the switch in Settings -> Security and the People menu. |
 | Model licence | Block the feature unless both pretrained models pass licence review. Fallback is training on cleared data, which is expensive; do not ship research-only weights. |
 | Hardware baseline | Everything, including face scanning, must work on a 1 GB box. Do not set a 2 GB floor or skip low-memory boxes. |
 | Cross-drive identity | One named person across all drives the viewer can see. Names and links live in `luna.db`; embeddings and anonymous groups stay in each drive microdb. A moved disk keeps its faces and groups but loses the names until linked again. |
@@ -270,7 +270,9 @@ photos the caller can see. New or changed handlers in `api/photos.rs` and
 - `POST /api/v1/photos/faces/:face/not-person` - detach from a person and block
   re-suggestion. Requires Write access to that photo.
 - `PUT /api/v1/photos/people/:id/hidden` - per-user show/hide for any viewer.
-- `PUT /api/v1/photos/people/settings` - Admin: enabled (default true).
+- `GET /api/v1/photos/people/settings` - Admin: enabled state, whether face
+  data exists, and scan status for the Settings card.
+  `PUT /api/v1/photos/people/settings` - Admin: enabled (default true).
   `DELETE /api/v1/photos/people` - Admin: delete face data.
 - `GET /api/v1/photos` gains a `person` filter accepting several ids (photos
   showing all of them); filter-facets returns visible people with counts. The
@@ -281,35 +283,252 @@ photos the caller can see. New or changed handlers in `api/photos.rs` and
   for the lightbox, plus whether the caller may edit them. Public album responses
   stay unchanged.
 
-## UI
+## Visual structure
 
-- **People row** at the top of Photos: face circles with names, unnamed stacks
-  for groups of two or more faces, plus a "Show all" entry. Hidden people are left
-  out. Appears once groups exist; no first-run banner. An Admin sees Turn off and
-  Delete face data in the People menu.
-- **People view**: named people, every unnamed group of 2+ faces, and lone
-  ungrouped faces at the end (no cap), with a name search and visible photo
-  counts.
-- **Naming sheet**: type a name; while typing or after saving, show likely
-  matching unnamed faces and groups ("Looks like the same person") with merge.
-  Editing controls (name, merge, split, not-this-person) render only for users
-  with Write access to the relevant photos.
-- **Person view**: the existing photo grid filtered by person and a header with
-  cover face, name, count. Menu: Rename, Merge into another person, Hide for me;
-  for an Admin also Turn off people and Delete face data.
-- **Lightbox**: face boxes on the photo that can be tapped to open or name that
-  person, and a "People in this photo" list in the info panel.
-- **Filter sheet**: a People section with visible names and counts. Multiple
-  people can be checked; results show photos containing all checked people, with
-  removable chips in the toolbar.
-- **Search**: Photos free-text search and the main search bar both match people
-  names without a model pass. Matching photos appear in the name tier; in the
-  main search they are ordinary photo results, not a separate people row or chip.
-- **Dialogs**: Admin Turn off confirmation (stops scanning, hides people, keeps
-  data) and Admin Delete face data confirmation (erases all of it; leaves people
-  off). Both explain what changes in plain language.
-- All copy follows the plain-language rules: one short sentence, no biometrics
-  jargon, say what is stored and that it never leaves Luna.
+People uses the shapes Photos already has: cards, pill buttons, the album-card
+grid and the pushed detail header with Back. It adds no top-level page, no new
+toolbar segment and no new Settings category. Surfaces, type, spacing, icons and
+motion come only from the Simplex Mono tokens and `shared/ui` primitives.
+
+### Where People sits in Photos
+
+Keep the four toolbar segments (Library, Albums, Places, Favorites). People is a
+shelf in Library plus two pushed detail views, using the same pattern as an
+opened album (Back button in the detail-chrome row, browser Back returns to
+Library):
+
+```text
+[search | index chip | filters | Library  Albums  Places  Favorites]
+[active filter chips]
+[People row]                         only in Library, no search/filters,
+[On this day pill]                   feature on, and at least one group
+[photo timeline grid]
+```
+
+- The People row sits above the On this day pill and timeline. It is hidden
+  while search text or any filter is active, on the Albums, Places and Favorites
+  segments, inside an album or duplicate view, and when the feature is off or
+  there are no groups. No placeholder, skeleton or empty card ever stands in for
+  it.
+- When the feature is off, every People surface disappears for everyone. The
+  way back on is the Admin-only **People in photos** SettingsCard in Settings ->
+  Security (see below), also linked from the People menu while on.
+- People, Person, naming, merge and face-editing views use the existing
+  detail-chrome Back pattern. No new route is needed for a person.
+
+### People row
+
+```text
+┌ People                                                   Show all > ┐
+│  (Emma)   (Maya)   (stack)   (Liam)                                │
+│   Emma    Maya     Add name   Liam                                 │
+└────────────────────────────────────────────────────────────────────┘
+```
+
+- One `surface-secondary` rounded-large-element card, the same layer as other
+  Photos shelves. Heading row: `People` in regular-weight mono, and a ghost
+  `Show all` button with a trailing ChevronRight (flow action).
+- A horizontal scrolling row of face tiles, no wrapping, no count badge. Named
+  tile: 56 px circle on phones, 64 px on desktop; name below in mono text-xs,
+  one line, truncated, full name in `aria-label` and title. Unnamed tile (group
+  of 2+ faces): two or three overlapping face circles separated by a surface ring,
+  label `Add name` in secondary text.
+- The whole tile is one button-like control with `selection` haptic and press
+  scale (shrink in place, never translate). Named opens Person view; unnamed
+  opens the naming sheet. Hidden people do not appear.
+- The row arrives late with `m-late`; hover keeps the surface still and only
+  changes border color instantly. It owns no page-level haptics.
+
+### People view ("Show all")
+
+- Pushed Library detail: detail-chrome row with Back, title `People`, and a
+  search pill on the right (below the Back row on phones). The search field
+  matches the toolbar search pill: surface-secondary shell, surface-primary
+  field, Search icon, X clear, Escape clears. It filters people cards by name;
+  unnamed groups are hidden while a query is typed.
+- Card grid mirrors AlbumsPanel: two columns on phones, three on small tablets,
+  four on desktop, gap-4. Card shell `rounded-large-element surface-secondary
+  overflow-hidden`; square cover area `aspect-square surface-primary` with a
+  large circular FaceCrop centered (named: one face; unnamed: overlapping stack).
+  Below, a `p-3` strip: name in mono text-sm truncated, or `Add name` for an
+  unnamed group, then the visible count in text-xs (`12 photos`).
+- Named card opens Person view; unnamed card opens the naming sheet. Hidden
+  people are omitted. When the caller has hidden people, a quiet `Show hidden
+  people (N)` button sits under the grid; it reveals those cards with a `Hidden`
+  pill and a `Show` action. Search with no matches uses the Photos EmptyState:
+  Users icon, `No people match`, one sentence, and a Clear search button.
+- The view has no cap: named people first (by count descending, then name),
+  unnamed groups of 2+, then lone ungrouped faces at the end.
+
+### Person view
+
+- Pushed detail with the normal photo timeline grid below (same open, select,
+  favorite, lightbox behavior).
+- Header in the detail-chrome row: Back, 32 px FaceCrop, person's name in mono,
+  and the visible photo count in secondary text (`42 photos`). On the right,
+  editing actions render only for picture editors: `Rename` (Pencil), `Faces`
+  (Users), `Merge` (GitMerge). Every viewer sees `Hide for me` (EyeOff). An Admin
+  gets a MoreHorizontal menu holding `Turn off people` and `Delete face data`.
+  Labeled buttons carry their icon at `ICON_SIZE.sm`; actions wrap on phones.
+- Scale: this is the only place with destructive Admin actions, so they stay
+  behind the overflow menu, not beside the normal edits. People with read-only
+  access see Back and Hide for me only.
+- Rename opens the naming sheet in rename mode. Merge opens the merge modal.
+  Faces opens the face picker for splitting faces out of this person. Hide closes
+  the view, drops the person from this user's People surfaces, and confirms with
+  a short toast pointing to Hidden people.
+
+### Naming sheet
+
+```text
+┌ Name this person ──────────────────────────────────────── x ┐
+│  (face)  Unnamed group · 12 photos                          │
+│  Name                                                       │
+│  [                                                        ] │
+│  Looks like the same person                                 │
+│  ┌ (face) Emma             12 photos              [Merge] ┐ │
+│  └ (face) Unnamed group     4 photos              [Merge] ┘ │
+│  Names stay on this Luna.                                   │
+│                                        [Cancel]  [Save]     │
+└─────────────────────────────────────────────────────────────┘
+```
+
+- ModalCard titled `Name this person` (`Rename person` when renaming), opened
+  over Photos or above the lightbox with the same z-index rule as other dialogs.
+  It is only reachable by picture editors.
+- Identity row: 64 px FaceCrop, `Unnamed group` (or current name) and visible
+  photo count in secondary text. Then a FieldLabel `Name` and a single-line
+  input following the AddToAlbumModal field pattern, auto-focused, no
+  placeholder. Helper sentence at the bottom: `Names stay on this Luna.`
+- Suggestion block appears only while at least one candidate exists: heading
+  `Looks like the same person` and up to three rows, each a face circle, name
+  (`Unnamed group` when unnamed) in mono, visible count, and a trailing `Merge`
+  button. Merging joins the group into the suggested person or unnamed group and
+  closes the sheet with a toast such as `Merged with Emma` (name wrapped in
+  InlinePill because it sits inside a sentence).
+- Footer: Cancel (X) and Save (Save). Save stays disabled for a blank name;
+  while saving, a spinner overlays the label in place. Failures show inline at
+  the top of the modal, never as a bare toast.
+
+### Merge and face picker modals
+
+- **Merge with another person**: ModalCard titled `Merge with another person`,
+  helper line `Both sets of photos will appear under one name.`, a Find a person
+  search field, and a scrollable list of other visible named people (face circle,
+  name, count, trailing `Merge` button). Unnamed groups are not merge targets
+  here; naming them first is the normal path. No matches shows one inline line.
+- **Faces of a person**: ModalCard title using the person's name (name in mono,
+  no quotation marks), helper line `Pick faces that belong to someone else.`,
+  and a scrollable grid of circular face tiles from photos the editor may edit.
+  Selected tiles show an accent ring and Check badge; unselected show a plain
+  ring. Footer: Cancel (X) and `Remove from Emma` (UserX; name as InlinePill if
+  it sits in the label sentence, otherwise title holds the value). Removal
+  splits those faces out and returns them to unnamed grouping. This is the only
+  split UI.
+
+### Lightbox and info panel
+
+- **Info panel**: insert a `People` Section (Users icon, same Section component)
+  first in PhotoInfoBody, above Where. Rows are face circles (32 px), name in
+  mono text-sm, and a secondary action:
+  - named face: tapping the row opens that person (or their view); for editors a
+    trailing UserX icon button with tooltip and aria-label `Not Emma` removes the
+    face from that person;
+  - unnamed face: row label `Add name` opens the naming sheet above the
+    lightbox;
+  - hidden people are left out of this user's rows and face labels.
+- **Face boxes on the photo** (desktop, while the info panel is open): transparent
+  buttons positioned over each face inside the same zoomable pane so they scale
+  and pan with the image. Each box uses a 2 px accent ring and a rounded-chip
+  corner with a small surface-secondary pill label (`Emma`, or `Add name`). Taps
+  open the person or the naming sheet; keyboard focus reaches every box and its
+  aria-label names the person (`Emma, in this photo`) or the action (`Name this
+  face`). Boxes are not drawn for neighboring transit panes, in slideshow, or in
+  guest and public album mode. Outside boxes, zoom and swipe behave unchanged.
+- **Phones**: the info panel is a modal sheet covering the photo, so boxes on the
+  photo would sit behind the sheet and be too small to hit. On phones the People
+  rows in the sheet are the tap target; no face overlay renders there. Same rows,
+  same naming sheet, same `Not Emma` action.
+- **Guest and public album links**: no People section, no face boxes, no names,
+  no controls.
+
+### Filter sheet and toolbar chips
+
+- A new `People` section sits in PhotosFilterSheet after When and before Where,
+  so it is visible before the tall map section. It is omitted entirely when the
+  feature is off or the caller sees no named people; unnamed groups and hidden
+  people are not listed.
+- Visual: section card (surface-primary, same `sectionClass`), heading `People`
+  in mono, one helper sentence `Luna shows photos that include everyone you
+  pick.`, then wrapping pill chips matching the Look section style. Each chip
+  holds a 24 px FaceCrop, the name, and its count in text-xs; selected chips use
+  the active secondary style with `aria-pressed`. Long lists scroll inside a
+  short max-height area; a `Clear` button (X) appears when anything is picked.
+- Toolbar: one combined chip label `People: Emma and Maya` (joined with `and`,
+  truncated like other chips) with the standard pill remove control; removing it
+  clears all people. A person filter counts as one active filter for the Filters
+  badge and the detail-chrome title. Saved filters store person ids, so renames
+  keep working and deleted people drop out quietly.
+
+### Search
+
+- Photos free-text search and the main search bar match people names at the name
+  tier with no new UI block. Matching photos are ordinary photo results; the main
+  file search gets no people row, column or chip.
+
+### Admin controls and Settings
+
+- New Admin-only `People in photos` SettingsCard in Settings -> Security, built
+  from SettingsCard/SettingsRow so settings search indexes it automatically.
+  Rows: `Find people in photos` (Toggle, on by default; turning off opens the Turn
+  off confirmation) with a one-sentence description, and `Delete face data`
+  (Trash2 button, accent danger styling) opening the delete confirmation. This
+  card is the permanent home for the controls and the only way back on when the
+  feature is off.
+- In the Person view overflow menu an Admin also gets `Turn off people` and
+  `Delete face data`, using the same two confirm dialogs.
+- **Turn off people** ConfirmModal: title `Turn off people`; body `Luna will stop
+  finding people in new photos. People and names already in Photos stay there.`
+  Cancel (X) and Turn off (Power). Turning off never deletes data.
+- **Delete face data** ConfirmModal: title `Delete face data`; body `This
+  removes every face and name from every drive on this Luna. Photos stay as they
+  are.` Cancel (X) and Delete face data (Trash2, accent variant). On success the
+  People views close, any People filter chips are cleared, and all People
+  queries are invalidated.
+- A system check row in the existing SystemChecksCard reports ready, off, missing
+  model, low memory, or paused after repeated worker failures.
+
+### States, motion, accessibility and files
+
+- **Loading**: first paint never animates; the People row fades in with `m-late`
+  when its data arrives. No skeletons. A failed People fetch hides the shelf
+  quietly (photos still work); a failed save shows inline in its modal.
+- **Scanning**: the existing toolbar ProgressStatusChip shows `Finding people`
+  with a count or `N left` while the scan runs; Person and People views may show
+  the same quiet line. No banners or popups.
+- **Motion and haptics**: use only `m-late`, `m-expand` (filter chips), ModalCard's
+  own dialog motion, and the existing panel animations; no new keyframes or shadows.
+  Face tiles, face boxes and face picker tiles are new reusable controls and own
+  their `selection` haptic inside the control; shared Button/CardButton/ModalCard/
+  Toggle/ConfirmModal keep their own haptics. Hover never moves or transitions.
+  Press shrinks in place. Reduced motion comes from the global path.
+- **Accessibility**: decorative face crops use empty alt beside visible text;
+  icon-only actions (Not Emma, Show hidden people reveal, admin menu) carry
+  tooltips and aria-labels; focus order flows Back, search, cards/rows, actions;
+  dialogs move and restore focus via existing primitives; selected chips expose
+  `aria-pressed`; counts and names use full tokens with no opacity or uppercase.
+- **Copy**: all plain-language rules apply: sentence case, one short sentence per
+  hint, names inside sentences wrapped in InlinePill, no biometrics jargon, no
+  Unicode arrows.
+- **Proposed files**: `components/photos/FaceCrop.jsx` (crop from an existing
+  thumbnail and stored box), `PeopleRow.jsx`, `PeopleView.jsx`,
+  `NamePersonModal.jsx`, `MergePeopleModal.jsx`, `PersonFacesModal.jsx`,
+  `FaceOverlay.jsx`; extend `PhotosPage.jsx` (view state and filter),
+  `PhotoLightbox.jsx`, `PhotoInfoPanel.jsx`, `PhotosFilterSheet.jsx` (filter state,
+  chips and People section), `PhotoIndexStatus.jsx`; add `PeopleSettingsCard.jsx`
+  under Settings -> Security. Use ConfirmModal, ModalCard, EmptyState, Card,
+  Button, FieldLabel, Tooltip, InfoHint and InlinePill from `shared/ui`; do not
+  fork them.
 
 ## Privacy and access rules
 
@@ -336,9 +555,13 @@ photos the caller can see. New or changed handlers in `api/photos.rs` and
   hidden/excluded and read-only drives, per-user visibility, guest responses,
   on-by-default and off/delete lifecycle. Use a stub `luna-face` worker via
   `LUNA_FACE_BIN` for pipeline and API tests.
-- **Web tests**: People row, naming and merge flow, editor-only controls, hide,
-  multi-person filter, lightbox faces, search matching a person name, empty/off
-  states, contrast checks. Run `npm run scan:colors` after UI work.
+- **Web tests**: People row, People view with search and hidden-people reveal,
+  naming and merge flow, person view with editor-only controls, face picker
+  split, hide, multi-person filter and saved filters, lightbox People section
+  and desktop face overlay, mobile sheet rows, Admin Settings card and both
+  confirm dialogs, search matching a person name, empty/off states, contrast
+  checks. Run `npm run scan:colors` after UI work; every new component/page gets
+  a render test so contrast and surface checks cover it.
 - **Calibration**: a small harness and a private household-like photo set (not
   committed) plus openly licensed faces, measuring verification separation and
   cluster precision/recall by threshold, including children, glasses, profiles
@@ -362,7 +585,7 @@ Single experienced developer, estimate ranges; the model work is a small part.
 | 1 | `luna-face` worker, protocol, sandbox wiring, stub worker, pack build | 4-6 days |
 | 2 | Face tables, scanner lifecycle, on-by-default with Admin off and delete, quiet progress and health rows | 4-6 days |
 | 3 | Grouping, thresholds, pinned corrections, model-upgrade matching, multi-person filter, name search in Photos and main search, API and Write-access checks | 8-11 days |
-| 4 | People row and people view, naming and merge flow, editor-only controls, lightbox, filter, search | 5-8 days |
+| 4 | People row and People view, person view, naming, merge and face picker modals, editor-only controls, lightbox People section and overlay, multi-person filter and chips, saved filters, Settings -> Security card, dialogs, search | 6-9 days |
 | 5 | Privacy/erasure paths, calibration harness, tuning on real photos, 1 GB hardware tuning and timing, tests, docs | 7-11 days |
 | 6 | Later, optional: object tags | 2-4 weeks |
 
