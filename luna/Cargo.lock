@@ -1667,9 +1667,9 @@ checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 
 [[package]]
 name = "libc"
-version = "0.2.189"
+version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libsqlite3-sys"
@@ -1846,6 +1846,25 @@ dependencies = [
  "zeroize",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "lunad-tear-host"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "blake3",
+ "luna-core",
+ "lunad",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tear-host",
+ "tempfile",
+ "tokio",
+ "tower",
 ]
 
 [[package]]
@@ -2871,6 +2890,26 @@ dependencies = [
  "filetime",
  "libc",
  "xattr",
+]
+
+[[package]]
+name = "tear-host"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=1c06d54a822aff3d2ef87039f730e87409c6cc0a#1c06d54a822aff3d2ef87039f730e87409c6cc0a"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tear-protocol",
+]
+
+[[package]]
+name = "tear-protocol"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=1c06d54a822aff3d2ef87039f730e87409c6cc0a#1c06d54a822aff3d2ef87039f730e87409c6cc0a"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

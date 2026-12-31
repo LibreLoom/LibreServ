@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/luna-bench", "crates/luna-core", "crates/luna-feed", "crates/lunad"]
+members = [
+    "crates/luna-bench",
+    "crates/luna-core",
+    "crates/luna-feed",
+    "crates/lunad",
+    "crates/lunad-tear-host",
+]
 exclude = ["desktop"]
 
 [workspace.package]
@@ -70,6 +76,14 @@ opt-level = 2
 opt-level = 1
 [profile.dev.package.luna-core]
 opt-level = 1
+
+# Tear's host protocol decodes and encodes a frame per test step. Optimize
+# those crates even in the dev profile the Tear host is built in, so a long
+# bug-hunting run spends its time in lunad, not JSON.
+[profile.dev.package.tear-host]
+opt-level = 3
+[profile.dev.package.tear-protocol]
+opt-level = 3
 
 # ureq 3.6.0 still enables rustls/tls12 and asks rustls for ALL_VERSIONS.
 # Luna is TLS 1.3 only, so we vendor the crate with that one dependency feature
