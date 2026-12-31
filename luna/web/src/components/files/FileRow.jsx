@@ -353,7 +353,7 @@ function FileRow({
             {share.label}
           </Button>
         ) : null}
-        {icons.length ? <IconActions actions={icons} surface={surface} /> : null}
+        {icons.length ? <IconActions actions={icons} surface={surface} color={iconColor} /> : null}
       </div>
     );
   }
