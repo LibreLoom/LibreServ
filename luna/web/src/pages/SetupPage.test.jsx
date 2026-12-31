@@ -756,7 +756,7 @@ describe("SetupPage", () => {
       renderSetup();
       await screen.findByPlaceholderText("e.g. Family Luna");
       fireEvent.click(await screen.findByRole("button", { name: /Finish setup/i }));
-      expect(await screen.findByRole("button", { name: /Go to dashboard/i })).toBeTruthy();
+      expect(await screen.findByRole("button", { name: /Go to home/i })).toBeTruthy();
       const paths = fetchMock.mock.calls.map(([url]) => String(url));
       expect(paths.some((u) => u.includes("/cloud/identity") || u.includes("/cloud/phrase"))).toBe(false);
     });
@@ -777,7 +777,7 @@ describe("SetupPage", () => {
     });
   });
 
-  it("automatically focuses the Go to dashboard button on the Done step", async () => {
+  it("automatically focuses the Go to Home button on the Done step", async () => {
     vi.stubGlobal(
       "fetch",
       stubFetch({
@@ -797,11 +797,11 @@ describe("SetupPage", () => {
     const finishButton = await screen.findByRole("button", { name: /Finish setup/i });
     fireEvent.click(finishButton);
 
-    const goDashboardButton = await screen.findByRole("button", { name: /Go to dashboard/i });
-    expect(goDashboardButton).toBeTruthy();
+    const goHomeButton = await screen.findByRole("button", { name: /Go to home/i });
+    expect(goHomeButton).toBeTruthy();
 
     await waitFor(() => {
-      expect(document.activeElement).toBe(goDashboardButton);
+      expect(document.activeElement).toBe(goHomeButton);
     });
   });
 

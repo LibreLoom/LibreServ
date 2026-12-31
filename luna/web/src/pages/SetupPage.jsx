@@ -796,7 +796,7 @@ NameStep.propTypes = {
 };
 
 // ─── STEP: Done ───────────────────────────────────────────────────────────────
-function DoneStep({ name, onGoDashboard }) {
+function DoneStep({ name, onGoHome }) {
   const buttonRef = useRef(null);
 
   useEffect(() => {
@@ -835,11 +835,11 @@ function DoneStep({ name, onGoDashboard }) {
           variant="primary"
           onClick={() => {
             haptic("medium");
-            onGoDashboard();
+            onGoHome();
           }}
           className="group px-9 py-4 font-mono"
         >
-          Go to dashboard
+          Go to Home
           <ArrowRight className="w-4 h-4" />
         </Button>
       </div>
@@ -848,7 +848,7 @@ function DoneStep({ name, onGoDashboard }) {
 }
 DoneStep.propTypes = {
   name: PropTypes.string,
-  onGoDashboard: PropTypes.func.isRequired,
+  onGoHome: PropTypes.func.isRequired,
 };
 
 // ─── Root: SetupPage ──────────────────────────────────────────────────────────
@@ -1113,7 +1113,7 @@ export default function SetupPage() {
   } else if (shownStep === STEP.NAME) {
     renderedStep = <NameStep initialName={deviceName} onFinish={handleFinish} />;
   } else if (shownStep === STEP.DONE) {
-    renderedStep = <DoneStep name={deviceName} onGoDashboard={() => navigate("/")} />;
+    renderedStep = <DoneStep name={deviceName} onGoHome={() => navigate("/")} />;
   }
 
   // One persistent shell for the whole wizard. Because the SetupShell +

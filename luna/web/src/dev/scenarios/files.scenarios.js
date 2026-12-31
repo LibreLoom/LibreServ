@@ -238,7 +238,7 @@ export default [
   {
     id: "files/upload-slow", area: A, title: "Upload crawls", url: "/files/d1?path=Documents",
     faults: [{ match: "POST /api/v1/drives/d1/files/upload", mode: "slow:15000" }],
-    check: ["Progress moves, does not look frozen", "Cancel stops it and nothing is left behind", "Leaving the page with an upload running asks first", "Navigate to Dashboard and back: the same upload is still running in the card"],
+    check: ["Progress moves, does not look frozen", "Cancel stops it and nothing is left behind", "Leaving the page with an upload running asks first", "Navigate to Home and back: the same upload is still running in the card"],
   },
   {
     id: "files/upload-fails", area: A, title: "Upload fails (server error)", url: "/files/d1?path=Documents",
@@ -440,7 +440,7 @@ export default [
   {
     id: "files/protect-private-own", area: A, title: "Protect my private folder", url: "/files/d1",
     seed: (w) => { demo(w); withBackupDrive(w); addDir(w, "d1", "Diary", { private: true, owner: "u1" }); },
-    check: ["Protect on Diary works and mentions it stays private", "Dashboard 'private items' count updates"],
+    check: ["Protect on Diary works and mentions it stays private", "Home 'private items' count updates"],
   },
   {
     id: "files/protect-inside-private", area: A, title: "Protect a folder inside your private one", url: "/files/d1",

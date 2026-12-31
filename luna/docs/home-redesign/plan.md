@@ -1,9 +1,9 @@
-# Dashboard redesign — plan (2026-10-18)
+# Home redesign — plan (2026-10-18)
 
-Status: implemented (2026-10-18). Rebuilds `luna/web/src/pages/DashboardPage.jsx`.
+Status: implemented (2026-10-18). Rebuilds `luna/web/src/pages/HomePage.jsx`.
 
 ## 1. Principle
-The dashboard holds only what the person wants to know **now**: what needs them, what they were just working on, and the way back into their files. Anything that is fine or rarely changes stays off the page.
+Home holds only what the person wants to know **now**: what needs them, what they were just working on, and the way back into their files. Anything that is fine or rarely changes stays off the page.
 
 - **"Needs you" rule:** a row names the problem and gives one button that fixes it, or opens the place where it gets fixed. If the viewer can't act on it, it is not a "Needs you" row. It shows as a status on the relevant card instead.
 - When nothing needs the viewer, the zone does not render. There is no "All good" card.
@@ -36,7 +36,7 @@ Recents                        │ Drives
 |---|---|---|---|
 | A drive has a problem | `drive.state === "failed"` | Open Files | "Needs a look" card |
 | Failed system health checks | `useSystemHealthCheck`, `status === "failed"` | per check | header pill |
-| Drive health warning or failure | `/api/v1/drives/{id}/health` -> `describeDriveHealth` (`warning` / `error`) | Open Files | not on the dashboard |
+| Drive health warning or failure | `/api/v1/drives/{id}/health` -> `describeDriveHealth` (`warning` / `error`) | Open Files | not on Home |
 | A backup failed or its source is missing | `needsALook` rows from `lib/backupRows.js` | Open (ProtectSheet) | inside BackupsCard |
 | Device token problem | `connect.device_token_error` | Open Device token (`/settings#about`, with the one-shot `focus: "device-token"` state) | inside ConnectionCard |
 | Cloud backups paused | managed Luna with a saved token that unlinked (`connectLink`) | Open Luna Connect (Admins; Members see the note with no action) | standalone Callout |
@@ -79,17 +79,17 @@ Recents                        │ Your folders
 - **Recents:** capped at 15 on desktop and 5 on phones (below the 768px `md` breakpoint, where Recents stacks above the drives). Each row is one link (name, location, time ago), no separate Open button. Hidden when empty.
 
 ## 6. Removed
-- `UptimeCard`, `formatUptime`, and the dashboard's `/api/v1/health` query (the dashboard is its only user).
+- `UptimeCard`, `formatUptime`, and Home's `/api/v1/health` query (Home is its only user).
 - `ConnectionCard`, `RemoteAccessLink` and its fit-or-stack measuring. Remote access stays in Settings -> External services. Its action items move to Needs you (§3).
 - `BackupsCard` as a card: its problems and phrase reminder move to Needs you, the healthy summary becomes the quiet line. `AllBackupsModal`, `ProtectSheet` and `RecoveryPhraseCheck` are reused.
 - Root counts on drive cards (`countLine`).
 - The Member "Shared with you" card (§4).
 
 ## 7. Unchanged
-Greeting and `TipPill`. The drive picker modal and the Dashboard's `InspectModal` flow are gone: adding a drive happens on the Files page.
+Greeting and `TipPill`. The drive picker modal and Home's `InspectModal` flow are gone: adding a drive happens on the Files page.
 
 ## 8. Tests and checks
-- `DashboardPage.test.jsx`: delete the uptime, network-status, remote-access and fit-or-stack tests. Rewrite the drive-card test (no counts) and the recents test (row is the link, cap of 15 on desktop and 5 on phones).
+- `HomePage.test.jsx`: delete the uptime, network-status, remote-access and fit-or-stack tests. Rewrite the drive-card test (no counts) and the recents test (row is the link, cap of 15 on desktop and 5 on phones).
 - New render tests: each Needs you item; zone absent when nothing applies; Admin vs Member (Member sees only own backup failures and the paused-Connect note, no pills); Member drive card with shortcuts + See all shared items; storage omitted when not returned; warnings-only `SystemHealthPill`.
 - Move the problem/reminder tests from `BackupsCard.test.jsx` to the new zone.
 - Copy follows the plain-language rules in the root `AGENTS.md`. Shared primitives already fire haptics.
@@ -114,7 +114,7 @@ Greeting and `TipPill`. The drive picker modal and the Dashboard's `InspectModal
 - D15 DriveHomeCard: no counts line; storage only when usable space is returned, otherwise omitted; shortcuts as pills; Members get "See all shared items" when they have grants; heading "Drives" (Admin) or "Your folders" (Member).
 - D16 RecentsCard: server items capped at 15 on desktop and 5 below 768px, each row a single Link (name, location, time ago); null when empty; heading "Recents".
 - D17 SystemHealthPill: warnings only, always the warning style, "N warning(s)"; null while loading, on error, or with none; dropdown kept.
-- D18 Removed: UptimeCard, formatUptime, ConnectionCard, RemoteAccessLink with its measuring code, connection helpers, countLine, the dashboard health query and `getHealth` if nothing else uses them, BackupsCard.jsx and its test. Kept: `useConnectActive`, `rootTerm`.
+- D18 Removed: UptimeCard, formatUptime, ConnectionCard, RemoteAccessLink with its measuring code, connection helpers, countLine, the Home health query and `getHealth` if nothing else uses them, BackupsCard.jsx and its test. Kept: `useConnectActive`, `rootTerm`.
 - D19 Query keys reused so nothing is fetched twice: `["drive-summary", id]`, `["drive-health", id]`, `["connect-status"]`, `["network-status"]`, `["drives-detected"]`, `["system-health-check"]`, and the BackupsCard keys; Admin-only queries stay disabled for Members.
 - D20 Haptics: no new calls; shared primitives already fire them.
 

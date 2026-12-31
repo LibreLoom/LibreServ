@@ -25,7 +25,7 @@ function readDismissed() {
 
 /**
  * Tells people the Luna apps exist and sends them to Settings -> Devices. It
- * shows on the dashboard after setup, because an app is added from the signed-in
+ * shows on Home after setup, because an app is added from the signed-in
  * browser. It goes away for good when dismissed or when a device is already added.
  */
 function DevicesCard() {

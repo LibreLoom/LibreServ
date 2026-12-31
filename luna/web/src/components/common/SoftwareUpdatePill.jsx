@@ -6,7 +6,7 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 
 /**
- * SoftwareUpdatePill — shows in the dashboard header when a Luna software
+ * SoftwareUpdatePill — shows in the Home header when a Luna software
  * update is available (admin only). Hidden when up to date or still checking.
  */
 export default function SoftwareUpdatePill() {

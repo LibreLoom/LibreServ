@@ -28,7 +28,7 @@ builds, or source edits. Findings are ranked by impact, not by review order.
 - Editor shell: `FullscreenEditorFrame.jsx` owns save/close/Escape/menu; `FileViewer.jsx` mounts `MailbakEditor` for `kind: mailbak` and passes `initialMessageId` from `useFileNavigation.js:27` (digits only).
 - Recents: `files/recents.rs:40-67` drops drive roots and migrates old rows; `api/files.rs:629-710` returns up to 15 and prunes stale rows; `web/src/lib/recentItems.js` mirrors the rule in localStorage.
 - Drives: `FilesPage.jsx:401,664-668` groups locked drives; `FilePage.jsx:59` uses `isWaitingForPassword`; `drives/crypt/vault.rs:237-306` retries a failed read-only identity check read-write.
-- Notices: `notices.rs` schema/TTL/publish; `api/notices.rs:39-110` lists only notices for drives the caller can see and dismisses per user; `DashboardPage`/`NoticesCard` render known kinds only. EuroOffice maps dark/light to `theme-night`/`theme-white` (`EuroOfficeHost.jsx:151-155`).
+- Notices: `notices.rs` schema/TTL/publish; `api/notices.rs:39-110` lists only notices for drives the caller can see and dismisses per user; `HomePage`/`NoticesCard` render known kinds only. EuroOffice maps dark/light to `theme-night`/`theme-white` (`EuroOfficeHost.jsx:151-155`).
 
 ### 1.5 Mobile, desktop, OS, release, CI
 - Android: `BackupConfig.kt` (photo/video/picked-only), `SetupActivity.kt` (one launcher, `Asking` state, battery fallback), `FolderPickerActivity.kt` + `LunaApi.mkdir` (private folders), `PhotoBackupWorker.kt`/`BackupNotifications.kt` (media wording, stop notice), `ShellActivity.kt` (display name). Manifest adds `READ_MEDIA_VISUAL_USER_SELECTED`.

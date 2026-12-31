@@ -296,8 +296,8 @@ not simultaneous animations; `longest` is the longest computed duration in ms.)
 `node perf/motion/idle.mjs --base http://127.0.0.1:5199`:
 
 ```
-dashboard/calm  61 frames/s=60 p95=16.7ms  running=0 infinite=0
-dashboard/everything-wrong  61 frames/s=60 p95=16.7ms  running=0 infinite=0
+home/calm  61 frames/s=60 p95=16.7ms  running=0 infinite=0
+home/everything-wrong  61 frames/s=60 p95=16.7ms  running=0 infinite=0
 files/overview  61 frames/s=60 p95=16.7ms  running=0 infinite=0
 files/thousands  61 frames/s=60 p95=16.7ms  running=0 infinite=0
 files/open-close-speed  61 frames/s=60 p95=16.7ms  running=0 infinite=0

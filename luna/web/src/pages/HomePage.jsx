@@ -11,17 +11,17 @@ import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
-import { dashboard as greetingMessages } from "../lib/greetings.jsx";
+import { home as greetingMessages } from "../lib/greetings.jsx";
 import SystemHealthPill from "../components/common/SystemHealthPill.jsx";
 import SoftwareUpdatePill from "../components/common/SoftwareUpdatePill.jsx";
-import SoftwareUpdateCard from "../components/dashboard/SoftwareUpdateCard.jsx";
+import SoftwareUpdateCard from "../components/home/SoftwareUpdateCard.jsx";
 import TipPill from "../components/common/TipPill.jsx";
 import { KIND_ALBUM } from "../lib/access.js";
 import { memberAccessRoots } from "../lib/shareTree.js";
 import { PHRASE_CHECKED_TOAST, PHRASE_QUERY_KEY } from "../lib/cloudPhraseStatus.js";
 import { readRecentItems } from "../lib/recentItems.js";
 import { perfAppReady } from "../lib/perf.js";
-import { myAccessQuery, recentsQuery } from "../lib/dashboardData.js";
+import { myAccessQuery, recentsQuery } from "../lib/homeData.js";
 import { dismissNotice, noticesQuery } from "../lib/notices.js";
 import lazyWithPreload from "../lib/lazyWithPreload.js";
 import usePageTitle from "../hooks/usePageTitle.js";
@@ -30,23 +30,23 @@ import useRevealWhenSettled from "../hooks/useRevealWhenSettled.js";
 import { useConnectStatus } from "../hooks/useConnectActive.js";
 import { useSoftwareUpdates } from "../hooks/useSoftwareUpdates.jsx";
 import { pillChecks } from "../lib/needsYouChecks.js";
-import NeedsYou from "../components/dashboard/NeedsYou.jsx";
-import NoticesCard from "../components/dashboard/NoticesCard.jsx";
-import RecentsCard from "../components/dashboard/RecentsCard.jsx";
-import DriveHomeCard from "../components/dashboard/DriveHomeCard.jsx";
-import DevicesCard from "../components/dashboard/DevicesCard.jsx";
-import NewDriveCard from "../components/dashboard/NewDriveCard.jsx";
-import SharedAlbumsCard from "../components/dashboard/SharedAlbumsCard.jsx";
-import BackupsLine from "../components/dashboard/BackupsLine.jsx";
+import NeedsYou from "../components/home/NeedsYou.jsx";
+import NoticesCard from "../components/home/NoticesCard.jsx";
+import RecentsCard from "../components/home/RecentsCard.jsx";
+import DriveHomeCard from "../components/home/DriveHomeCard.jsx";
+import DevicesCard from "../components/home/DevicesCard.jsx";
+import NewDriveCard from "../components/home/NewDriveCard.jsx";
+import SharedAlbumsCard from "../components/home/SharedAlbumsCard.jsx";
+import BackupsLine from "../components/home/BackupsLine.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const ProtectSheet = lazyWithPreload(() => import("../components/files/ProtectSheet.jsx"));
 const RecoveryPhraseCheck = lazyWithPreload(() => import("../components/cloud/RecoveryPhraseCheck.jsx"));
 const NeedsYouCard = memo(NeedsYou);
-const DashboardNotices = memo(NoticesCard);
-const DashboardBackups = memo(BackupsLine);
-const DashboardRecents = memo(RecentsCard);
-const DashboardNewDrives = memo(NewDriveCard);
+const HomeNotices = memo(NoticesCard);
+const HomeBackups = memo(BackupsLine);
+const HomeRecents = memo(RecentsCard);
+const HomeNewDrives = memo(NewDriveCard);
 
 function getGreeting() {
   const today = new Date();
@@ -71,12 +71,12 @@ function getGreeting() {
 
 const NO_GRANTS = [];
 
-export default function DashboardPage() {
+export default function HomePage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { addToast } = useToast();
   const greeting = useMemo(() => getGreeting(), []);
-  usePageTitle("Dashboard");
+  usePageTitle("Home");
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
 
@@ -153,7 +153,7 @@ export default function DashboardPage() {
 
   /**
    * Runs the button on a Needs you row that the page (not a link) handles.
-   * @param {import("../components/dashboard/NeedsYou.jsx").NeedsYouItem} item
+   * @param {import("../components/home/NeedsYou.jsx").NeedsYouItem} item
    */
   const handleAction = useCallback((item) => {
     switch (item.action?.intent) {
@@ -234,16 +234,16 @@ export default function DashboardPage() {
     return byDrive;
   }, [grants]);
   const memberSharesLoading = !isAdmin && access.isLoading;
-  // W1/W2/W3 (luna/perf): the Dashboard is usable once its drives, files and
+  // W1/W2/W3 (luna/perf): Home is usable once its drives, files and
   // recents have answered (or failed).
-  const dashboardSettled = !drives.isLoading && !recents.isLoading && !memberSharesLoading;
+  const homeSettled = !drives.isLoading && !recents.isLoading && !memberSharesLoading;
   useEffect(() => {
-    if (dashboardSettled) perfAppReady();
-  }, [dashboardSettled]);
+    if (homeSettled) perfAppReady();
+  }, [homeSettled]);
   // The sections wait for their first reads and arrive together, instead of pushing each other
   // down one by one. A slow read cannot hold the page back for long: per-drive detail reads are
   // left to the cards' own loading states, and a stubborn read caps the wait.
-  const { ready, waited } = useRevealWhenSettled(!initialLoading && dashboardSettled, 800);
+  const { ready, waited } = useRevealWhenSettled(!initialLoading && homeSettled, 800);
   const memberHasNothingShared =
     !isAdmin &&
     !drives.isLoading &&
@@ -300,9 +300,9 @@ export default function DashboardPage() {
 
   return (
     <Page
-      data-slot="dashboard-page"
+      data-slot="home-page"
       title={greetingTitle}
-      titleId="dashboard-title"
+      titleId="home-title"
       padded={false}
       headerClassName="px-8 mb-8"
       headerCardClassName="group"
@@ -325,7 +325,7 @@ export default function DashboardPage() {
 
         {notices.data?.length > 0 && (
           <div className={cn("px-8", lateClass)}>
-            <DashboardNotices notices={notices.data} onDismiss={handleDismissNotice} />
+            <HomeNotices notices={notices.data} onDismiss={handleDismissNotice} />
           </div>
         )}
 
@@ -333,7 +333,7 @@ export default function DashboardPage() {
 
         {rows.length > 0 && (
           <div className={cn("px-8", lateClass)}>
-            <DashboardBackups rows={rows} />
+            <HomeBackups rows={rows} />
           </div>
         )}
 
@@ -346,7 +346,7 @@ export default function DashboardPage() {
           >
             {hasRecents && (
               <div className="min-w-0">
-                <DashboardRecents items={recentItems} drives={adopted} />
+                <HomeRecents items={recentItems} drives={adopted} />
               </div>
             )}
 
@@ -389,7 +389,7 @@ export default function DashboardPage() {
                   </div>
                 )}
 
-                {isAdmin && <div className={lateClass}><DashboardNewDrives drives={pluggedIn} /></div>}
+                {isAdmin && <div className={lateClass}><HomeNewDrives drives={pluggedIn} /></div>}
 
                 {/* Shared folders with no ready drive card to hang the link on: never a dead end. */}
                 {memberHasGrants && firstReadyIndex === -1 && (

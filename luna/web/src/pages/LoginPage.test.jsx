@@ -171,7 +171,7 @@ describe("LoginPage", () => {
     expect(screen.getByTestId("toast-list")).toBeEmptyDOMElement();
   });
 
-  it("asks for the Dashboard's drives and recents as soon as sign-in succeeds", async () => {
+  it("asks for Home's drives and recents as soon as sign-in succeeds", async () => {
     stubFetch();
     const queryClient = newQueryClient();
     renderLogin(queryClient);
@@ -216,7 +216,7 @@ describe("LoginPage", () => {
     // Back on the page you were on — not bounced to home.
     expect(await screen.findByText("DRIVES PAGE")).toBeInTheDocument();
     expect(screen.queryByText("LUNA HOME")).not.toBeInTheDocument();
-    // Not headed for the Dashboard, so none of its data is asked for.
+    // Not headed for Home, so none of its data is asked for.
     const asked = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
     expect(asked.some((u) => u.endsWith("/api/v1/me/recents"))).toBe(false);
   });

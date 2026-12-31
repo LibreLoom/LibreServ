@@ -133,7 +133,7 @@ category's cached list rendering in the dev build (see "Unfixed").
 
 | Case | Scenario | Interaction | Window | Observed |
 |---|---|---|---|---|
-| `23/settings-enter` | `dashboard/calm` | tap Settings in the nav | 1200ms | `m-page-enter` opacity on `div.m-page-enter 1265x800` |
+| `23/settings-enter` | `home/calm` | tap Settings in the nav | 1200ms | `m-page-enter` opacity on `div.m-page-enter 1265x800` |
 | `23/category-change-about` | `settings/appearance` | tap About; About visited once in setup so the chunk is warm | 1200ms | `m-page-enter` opacity on the content `div 785x2520`; `m-late` opacity+translate on the checks list (`785x1186`), a badge (`105x28`) and the storage breakdown (`617x217`) |
 | `23/rail-phone-category` | `settings/search`, 390x800 | tap Security in the phone rail, after a warm visit to Security and Appearance | 900ms | `m-page-enter` opacity on the category layer `375x800`; `m-indicator` translate on the rail's `svg 16x16`; `m-late` on a Security pill |
 | `23/storage-cleanup` | `settings/about-versions` | Free up space, with the fake's own 600ms latency | 900ms | `m-fade` opacity on the Button label `78x16` and on the spinner layer |

@@ -261,7 +261,7 @@ export default [
     id: "files/route-enter",
     group: "files",
     covers: ["m-page-enter", "m-late"],
-    scenario: { id: "dashboard/calm", url: "/" },
+    scenario: { id: "home/calm", url: "/" },
     ms: 900,
     async setup(page) {
       await wide(page);

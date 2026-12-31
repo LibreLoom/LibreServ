@@ -1,5 +1,5 @@
 // Rotating friendly copy to make idle/loading states feel less sterile.
-export const dashboard = [
+export const home = [
   "Welcome back. The pigeon is managing operations and snacks, ",
   "Hi there. The mouse intern arrived early and looks determined, ",
   "Hello! The pigeon says today is ‘under control’, ",

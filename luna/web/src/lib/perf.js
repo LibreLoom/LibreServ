@@ -204,13 +204,13 @@ function navigationPath() {
 }
 
 /**
- * The Dashboard is usable. Ends W3 when a sign-in is pending; otherwise, on
- * the document's first Dashboard, records W1 (the spec labels a reload W2).
+ * Home is usable. Ends W3 when a sign-in is pending; otherwise, on
+ * the document's first Home, records W1 (the spec labels a reload W2).
  */
 export function perfAppReady() {
   if (!initialised) return;
   if (pending.has("W3")) {
-    // A Dashboard reached by signing in is not a page load.
+    // A Home reached by signing in is not a page load.
     onceDone.add("W1");
     perfEndAfterPaint("W3");
     return;

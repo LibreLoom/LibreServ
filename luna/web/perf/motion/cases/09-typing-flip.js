@@ -187,7 +187,7 @@ export default [
     id: "09/caret-typing",
     group: "09",
     covers: ["m-caret"],
-    scenario: { id: "dashboard/calm", url: "/" },
+    scenario: { id: "home/calm", url: "/" },
     settle: 1200,
     ms: 1200,
     async setup(page) {

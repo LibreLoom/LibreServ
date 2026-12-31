@@ -23,8 +23,8 @@ panel as `luna:W…`). No UI, nothing sent anywhere.
 
 | ID | Starts | Ends |
 |---|---|---|
-| W1 / W2 | page load (time origin) at `/` | Dashboard's drives and recents answered, after paint (`DashboardPage`). The app always names it W1; the spec calls the reload W2. |
-| W3 | sign-in submitted (`LoginPage`) | Dashboard usable |
+| W1 / W2 | page load (time origin) at `/` | Home's drives and recents answered, after paint (`HomePage`). The app always names it W1; the spec calls the reload W2. |
+| W3 | sign-in submitted (`LoginPage`) | Home usable |
 | W4 / W5 | folder path changes (`FileBrowser`, dated from the click) | that folder's own listing rendered (not the previous folder's placeholder) |
 | W7 | Photos page mounts | every timeline thumbnail in the viewport loaded |
 | W8 | a scroll on the timeline comes to rest (`scrollend`); detailed mode only | same as W7. No scrubber exists yet, so this is an approximation. |

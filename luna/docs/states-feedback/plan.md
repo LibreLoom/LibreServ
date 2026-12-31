@@ -25,22 +25,22 @@ The fake was built as "answer something for every path". It needs to be "answer 
 answers". These defects explain most of the "harness is broken / mock bug" notes:
 
 1. **Fault matching is substring.** `GET /api/v1/drives` also breaks `/drives/d1/summary`, `/files`, `/health`…
-   -> `dashboard/drives-fail` ("just doesn't load"), likely `files/listing-error` (no retry: `/files/stat` also failed).
+   -> `home/drives-fail` ("just doesn't load"), likely `files/listing-error` (no retry: `/files/stat` also failed).
    Fix: exact path match by default, `*` as an explicit wildcard, optional `?query` match. The gallery shows how many requests each rule caught.
 2. **Duplicate routes win silently** (the first one registered wins; `core.js` holds dead copies of `/backups`, `/backups/covered`,
    `/backups/:id/run`, `/private-backups/item`, `/users/:id/adopt-private`). Fix: `route()` throws on a duplicate
    method+pattern, and the dead copies are deleted. Module order in `handlers/index.js` stops mattering.
 3. **Method blind spots.** The app `POST`s `/drives/:name/inspect`, but the fake registers `GET`, so the call gets a 501 and the page says
-   "Luna couldn't look at this drive safely" (`dashboard/new-drive-found`). `states:coverage` ignores methods and
+   "Luna couldn't look at this drive safely" (`home/new-drive-found`). `states:coverage` ignores methods and
    template helpers (`base(driveId, id)`), so it never caught this. Fix: coverage matches method + path, and also reads
    helper-built URLs (or records real calls during a scripted walk of every scenario).
 4. **No access model.** The fake `GET /drives` returns every drive with no `writable`/`caps`. Real lunad filters by
    `has_drive_access` and hides `device`/`mount_point` from Members. Most handlers ignore `user`;
-   `settings.js` never checks the user at all. -> `dashboard/member-calm`, `dashboard/member-with-problems`, read-only scenarios.
+   `settings.js` never checks the user at all. -> `home/member-calm`, `home/member-with-problems`, read-only scenarios.
    Fix: one `policy.js` that mirrors lunad (admin gate, drive access, caps on path, private owner), used by
    every handler. Handlers that are admin-only in lunad answer 403 to Members.
 5. **State that should persist doesn't.** POST `/me/recents` prepends without dedupe, while lunad upserts on
-   (user, drive, path) -> `dashboard/recents-many`. Rename/move doesn't re-path recents (lunad does).
+   (user, drive, path) -> `home/recents-many`. Rename/move doesn't re-path recents (lunad does).
    `files/resolve` 404s -> `files/moved-link` lands on "Drive not found".
    The world resets on every full page load (sign-out redirect, update restart, `window.location`), so the session
    comes back, or a flow restarts mid-way. Fix: keep the world in `sessionStorage` per frame; only the
@@ -75,9 +75,9 @@ answers". These defects explain most of the "harness is broken / mock bug" notes
 12. **Tests for the harness itself.** Matcher cases, the duplicate-route throw, XHR progress under `slow:`, job atomicity,
     member drive filtering, recents dedupe, world persistence across reload. Plus the contract test from 8.
     Today's `dev.test.js` / `files.test.js` only prove that seeds don't throw.
-13. **Scenario hygiene.** Fix scenario checks that describe the wrong expectation. For example, `dashboard/drive-unhealthy`
+13. **Scenario hygiene.** Fix scenario checks that describe the wrong expectation. For example, `home/drive-unhealthy`
     expects "working, with a warning" for one drive, but the user saw "needs attention" on both. Decide whether lunad's
-    health `overall: "warning"` should read differently from `"failed"` (see stream C). Fix `dashboard/connect-token-error`
+    health `overall: "warning"` should read differently from `"failed"` (see stream C). Fix `home/connect-token-error`
     too: the error shows above an empty token box.
 
 After phase 1, retest every scenario whose note says "mock bug" / "harness": `backups-browse`, `empty-drive`,
@@ -89,10 +89,10 @@ After phase 1, retest every scenario whose note says "mock bug" / "harness": `ba
 | Scenario | Change |
 |---|---|
 | `auth/member` | Blocked card: "This page is only for Admins. Members can only change their own user settings." Check the other admin-only blocks too. |
-| `dashboard/backup-stale` | Use one wording for a stale backup everywhere: "Last backed up 2 days ago." (real age, with a period). Drop "in over a day" and "in a day". Needs-you row body text one size smaller. |
-| `dashboard/check-overdue` | Title "Check my phrase" (wall of shame). Grep the whole repo for the rest of the wall. Redesign: stream D. |
-| `dashboard/everything-wrong` | "Drive full." -> name the drive: "Backup drive is full." in backup errors (lunad `last_error` and the web). |
-| `dashboard/system-check-failed` | "Storage space is nearly gone" -> say whose storage: "Luna's own storage (the system disk) is nearly full", plus an InfoHint on what that is. **Done.** The row itself went away — see decision 1a below. |
+| `home/backup-stale` | Use one wording for a stale backup everywhere: "Last backed up 2 days ago." (real age, with a period). Drop "in over a day" and "in a day". Needs-you row body text one size smaller. |
+| `home/check-overdue` | Title "Check my phrase" (wall of shame). Grep the whole repo for the rest of the wall. Redesign: stream D. |
+| `home/everything-wrong` | "Drive full." -> name the drive: "Backup drive is full." in backup errors (lunad `last_error` and the web). |
+| `home/system-check-failed` | "Storage space is nearly gone" -> say whose storage: "Luna's own storage (the system disk) is nearly full", plus an InfoHint on what that is. **Done.** The row itself went away — see decision 1a below. |
 | `files/create-collision` | Drop "Use a short name instead." |
 | `files/drive-database-missing` | Add "No data on the drive will be lost." |
 | `files/job-server-error` | "Luna couldn't start this copy or move. Try again." (lunad message). |
@@ -104,13 +104,13 @@ After phase 1, retest every scenario whose note says "mock bug" / "harness": `ba
 |---|---|
 | `auth/session-dies-mid-use` | "You were signed out" fires twice: one toast per outcome (dedupe in the 401 handler). |
 | `auth/signed-out` | Empty username/password: inline error at each empty field (both when both are empty), shake. Never a dead button. |
-| `dashboard/backup-source-missing` | "Needs another drive." becomes a status pill. The cloud section gets the same detail row as drives. "On" while not linked is wrong: it should say why. |
-| `dashboard/drive-unmounted` | An unmounted drive must not read "healthy & ready": give it its own state on Files and in Needs you on the dashboard. |
-| `dashboard/drives-fail` | After 1.1, check that the error and retry are real (a drive list that fails needs a "Try again"). |
-| `dashboard/no-phrase` | **Decision needed:** make the phrase a required setup step so this can't happen, or show a Needs-you row. Also, why is it under Security / Devices? |
-| `dashboard/update-applying` | Show "Installing update…" with a spinner, not just a missing button. |
-| `dashboard/update-available` | After Start: keep a status ("Installing… Luna will restart") until `/health` comes back, then reload signed in. Retest after 1.5. |
-| `dashboard/update-failed` | Dismiss button on the warning (`os-failed/clear` exists). |
+| `home/backup-source-missing` | "Needs another drive." becomes a status pill. The cloud section gets the same detail row as drives. "On" while not linked is wrong: it should say why. |
+| `home/drive-unmounted` | An unmounted drive must not read "healthy & ready": give it its own state on Files and in Needs you on Home. |
+| `home/drives-fail` | After 1.1, check that the error and retry are real (a drive list that fails needs a "Try again"). |
+| `home/no-phrase` | **Decision needed:** make the phrase a required setup step so this can't happen, or show a Needs-you row. Also, why is it under Security / Devices? |
+| `home/update-applying` | Show "Installing update…" with a spinner, not just a missing button. |
+| `home/update-available` | After Start: keep a status ("Installing… Luna will restart") until `/health` comes back, then reload signed in. Retest after 1.5. |
+| `home/update-failed` | Dismiss button on the warning (`os-failed/clear` exists). |
 | `files/listing-error` | "Try again" button on the error. |
 | `files/listing-slow` | After ~1.5 s of loading, show "Still working" with a spinner in the file list. |
 | `files/long-names` | Phone file rows: collapse the actions into the lightning menu, as Universal Search does. |
@@ -125,7 +125,7 @@ After phase 1, retest every scenario whose note says "mock bug" / "harness": `ba
 
 ## 4. Drive health reporting (stream C)
 
-`dashboard/drive-unhealthy`, `files/failing-drive`. Today: "The drive reported a problem… It's about 48°C",
+`home/drive-unhealthy`, `files/failing-drive`. Today: "The drive reported a problem… It's about 48°C",
 with no meaning given, and `warning` and `failed` look the same. Plan:
 - Explain each signal: temperature with its safe range ("48°C is warm; most drives are fine up to 55°C"),
   reallocated sectors ("parts of the disk have worn out"), SMART unavailable.
@@ -149,7 +149,7 @@ with no meaning given, and `warning` and `failed` look the same. Plan:
 row renders, check query invalidation storms. Then a pass over lunad (listing, stat totals, search) and the companions
 (desktop, mobile). Measure first, and write down the numbers.
 
-**D. Recovery phrase check modal redesign** (`dashboard/check-overdue`). A first-class check flow: one word position at a
+**D. Recovery phrase check modal redesign** (`home/check-overdue`). A first-class check flow: one word position at a
 time, or the whole phrase with per-word feedback; clear success and failure; keyboard-first. Copy says "phrase".
 
 ---
@@ -159,13 +159,13 @@ time, or the whole phrase with per-word feedback; clear success and failure; key
 Max: "the file operation card covers any file operation with length and is per-tab." Implement everything
 with subagents. The defaults below were taken because the questions were not answered, so Max can overrule them:
 
-1. `dashboard/no-phrase`: the recovery phrase becomes a required setup step, so a Luna can't be without one.
+1. `home/no-phrase`: the recovery phrase becomes a required setup step, so a Luna can't be without one.
    **Overruled 2 Nov 2026.** A phrase only opens cloud backups, which are off until someone turns them on,
    so nothing may block the app on one. The setup step, the app-wide gate and lunad's `needs_phrase` on
    finishing setup are all gone; the phrase is asked for when someone turns on cloud backup, and the
    Settings card shows a `Not set up` state until then. See `recovery-phrase.md` §1, decisions A and B.
 2. Stream order: A (file operation card) -> C -> D -> B. The perf frontend work lands after A, because both touch the file list.
-   **Decision 1a, 2 Nov 2026 — `dashboard/system-check-failed`.** The note was "it's not possible for the user to do
+   **Decision 1a, 2 Nov 2026 — `home/system-check-failed`.** The note was "it's not possible for the user to do
    anything about this". It was right: a Needs you row promises an action, and a failed check with no fix only
    ever navigated to a second copy of the same sentence. So a failed check gets a row only when someone can act on
    it — a drive's save test (open Files) or the clock (check the router or modem). `disk_space`,

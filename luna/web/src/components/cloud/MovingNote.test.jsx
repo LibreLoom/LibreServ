@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import Toaster from "@libreloom/ui/components/common/Toaster.jsx";
 import RecoveryPhraseCard, { MovingNote } from "./RecoveryPhraseCard.jsx";
-import AllBackupsModal from "../dashboard/AllBackupsModal.jsx";
+import AllBackupsModal from "../home/AllBackupsModal.jsx";
 import { movingPercent } from "../../lib/movingPercent.js";
 
 vi.mock("../../context/AuthContext.jsx", () => ({

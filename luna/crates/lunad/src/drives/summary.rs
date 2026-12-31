@@ -1,4 +1,4 @@
-//! Lightweight drive summaries for the home dashboard.
+//! Lightweight drive summaries for Home.
 //!
 //! Space comes from `statvfs` (one syscall). Folder/file counts and shortcuts
 //! come from a single non-recursive top-level `read_dir` — never a full tree
@@ -66,7 +66,7 @@ pub fn disk_space(path: &Path) -> Option<DiskSpace> {
     }
 }
 
-/// Top-level folder names suitable for dashboard shortcuts.
+/// Top-level folder names suitable for Home shortcuts.
 ///
 /// Skips hidden / Luna-internal directories. Prefers common user folder names,
 /// then fills with the remaining names (case-insensitive A–Z), capped at
@@ -84,7 +84,7 @@ pub fn top_level_shortcuts(root: &Path) -> Vec<String> {
     }))
 }
 
-/// Pick dashboard shortcuts from top-level folder names the caller may see
+/// Pick Home shortcuts from top-level folder names the caller may see
 /// (already real names — private folders arrive under their own name, not
 /// their `.luna-…` disk name). Same skip and ordering rules as
 /// [`top_level_shortcuts`].

@@ -1,8 +1,8 @@
-# Group 10: Dashboard
+# Group 10: Home
 
-Surfaces: `pages/DashboardPage.jsx` (the greeting name's `m-rise`, the late
-content gate), `components/dashboard/NeedsYou.jsx` (the folded rows,
-`m-expand`), `components/dashboard/DevicesCard.jsx` (the dismiss fold,
+Surfaces: `pages/HomePage.jsx` (the greeting name's `m-rise`, the late
+content gate), `components/home/NeedsYou.jsx` (the folded rows,
+`m-expand`), `components/home/DevicesCard.jsx` (the dismiss fold,
 `m-expand-margin`), `components/common/SystemHealthPill.jsx` (its portal menu,
 `m-menu` + `m-chevron`) and `components/common/CheckStatusIcon.jsx` (`m-spin`
 on a pending check).
@@ -11,7 +11,7 @@ on a pending check).
 
 ```sh
 cd luna/web
-LUNA_MOTION_BASE_URL=<server> LUNA_MOTION_SOFT=1 LUNA_MOTION_CASES=dashboard/ \
+LUNA_MOTION_BASE_URL=<server> LUNA_MOTION_SOFT=1 LUNA_MOTION_CASES=home/ \
   LUNA_MOTION_REPEAT=3 npm run perf:motion
 ```
 
@@ -24,7 +24,7 @@ LUNA_MOTION_BASE_URL=<server> LUNA_MOTION_SOFT=1 LUNA_MOTION_CASES=dashboard/ \
 - The dev server (`:5199`, StrictMode, unminified) for iteration, and a
   production build of the shipped tree (`vite build --config vite.perf.config.js`,
   served on `:5208`) for the numbers of record. The one code difference between
-  the `:5207` and `:5208` builds is the DashboardPage body class described under
+  the `:5207` and `:5208` builds is the `HomePage` body class described under
   Unfixed.
 - The machine was shared with several other groups' suites for the whole
   window: load average 6-28 on 8 cores, 8-14 Playwright processes. Every
@@ -37,16 +37,16 @@ LUNA_MOTION_BASE_URL=<server> LUNA_MOTION_SOFT=1 LUNA_MOTION_CASES=dashboard/ \
 
 | Case | Scenario | Interaction | Window |
 |---|---|---|---|
-| `dashboard/needs-you-expand` | `dashboard/everything-wrong` | "Show 3 more" on the scrolled dashboard | 800ms |
-| `dashboard/needs-you-collapse` | same, expanded in setup | "Show fewer" | 800ms |
-| `dashboard/devices-dismiss` | same | "Not now" on the Luna apps card | 700ms |
-| `dashboard/health-menu-open` | `dashboard/system-check-failed` | the health pill | 600ms |
-| `dashboard/health-menu-close` | same, opened in setup | the health pill again | 500ms |
-| `dashboard/health-menu-edge` | same, 390x844 | the health pill (horizontal clamp) | 600ms |
-| `dashboard/health-menu-flip` | same, 390x560 | the health pill (no room below: flips above) | 600ms |
-| `dashboard/late-content` | `dashboard/recents-many`, from `/files` | Home; the reads take 900ms | 2400ms |
-| `dashboard/check-spin` | `setup/preflight-slow` | the steady pending checks | 700ms |
-| `dashboard/greeting-rise` | — | **skipped**, see below | — |
+| `home/needs-you-expand` | `home/everything-wrong` | "Show 3 more" on the scrolled Home | 800ms |
+| `home/needs-you-collapse` | same, expanded in setup | "Show fewer" | 800ms |
+| `home/devices-dismiss` | same | "Not now" on the Luna apps card | 700ms |
+| `home/health-menu-open` | `home/system-check-failed` | the health pill | 600ms |
+| `home/health-menu-close` | same, opened in setup | the health pill again | 500ms |
+| `home/health-menu-edge` | same, 390x844 | the health pill (horizontal clamp) | 600ms |
+| `home/health-menu-flip` | same, 390x560 | the health pill (no room below: flips above) | 600ms |
+| `home/late-content` | `home/recents-many`, from `/files` | Home; the reads take 900ms | 2400ms |
+| `home/check-spin` | `setup/preflight-slow` | the steady pending checks | 700ms |
+| `home/greeting-rise` | — | **skipped**, see below | — |
 
 Everything expensive is reached: eight Needs you rows (five shown, three
 folded), three drives, the twelve-item Recents list behind a slow read, and the
@@ -57,20 +57,20 @@ three-issue health menu.
 Numbers of record: `web-motion-g10-*.json`, `web-motion-f2-*.json`,
 `web-motion-f4-*.json`, `web-motion-f6-*.json` — production builds of this
 tree. The fold rows are from the build served on `:5207`; it differs from
-`:5208` only in the DashboardPage body class that was tried and reverted, which
+`:5208` only in the `HomePage` body class that was tried and reverted, which
 the fold never touches.
 
 | Animation | Case | p50 | p95 | max | missed | longest task | layout | style | verdict |
 |---|---|---|---|---|---|---|---|---|---|
-| `m-expand` un-folds three rows | `dashboard/needs-you-expand` | 16.7 | 16.7 | 16.8 | 0 | 0 | 33 / 12.6ms | 51 / 13.5ms | **pass** |
-| `m-expand` folds them back | `dashboard/needs-you-collapse` | 16.7 | 16.8 | 16.8 | 0 | 0 | 32 / 11.4ms | 49 / 10.6ms | **pass** |
-| `m-expand-margin` dismiss | `dashboard/devices-dismiss` | 16.7 | 83.4 | 100.0 | 4 | 97ms | 8 / 6.5ms | 9 / 2.3ms | fail (2/3 clean, run 3 contended) |
-| `m-menu` + `m-chevron` open | `dashboard/health-menu-open` | 16.7 | 50.1 | 66.6 | 1 | 66ms | 2 / 2.3ms | 12 / 8.9ms | fail (2/3 clean) |
-| `m-menu` + `m-chevron` close | `dashboard/health-menu-close` | 16.7 | 33.4 | 33.4 | 2 | 0 | 2 / 11.2ms | 10 / 22.5ms | fail (one clean run) |
-| `m-menu` pinned at the left edge (390x844) | `dashboard/health-menu-edge` | 16.7 | 16.8 | 33.3 | 1 | 0 | 2 / 2.5ms | 13 / 7.8ms | **pass** |
-| `m-menu` flipped above the pill (390x560) | `dashboard/health-menu-flip` | 16.7 | 16.8 | 33.3 | 1 | 0 | 2 / 2.7ms | 13 / 11.9ms | **pass** + all placement assertions |
-| `m-late` late content | `dashboard/late-content` | 16.7 | 33.3 | 116.7 | 8 | 77ms | 20 / 33.7ms | 65 / 54.4ms | **fail** (one window was 16.8 / 1; see Unfixed) |
-| `m-spin` pending check discs | `dashboard/check-spin` | 16.7 | 16.7 | 16.8 | 0 | 0 | 0 / 0ms | 44 / 11.1ms | **pass** |
+| `m-expand` un-folds three rows | `home/needs-you-expand` | 16.7 | 16.7 | 16.8 | 0 | 0 | 33 / 12.6ms | 51 / 13.5ms | **pass** |
+| `m-expand` folds them back | `home/needs-you-collapse` | 16.7 | 16.8 | 16.8 | 0 | 0 | 32 / 11.4ms | 49 / 10.6ms | **pass** |
+| `m-expand-margin` dismiss | `home/devices-dismiss` | 16.7 | 83.4 | 100.0 | 4 | 97ms | 8 / 6.5ms | 9 / 2.3ms | fail (2/3 clean, run 3 contended) |
+| `m-menu` + `m-chevron` open | `home/health-menu-open` | 16.7 | 50.1 | 66.6 | 1 | 66ms | 2 / 2.3ms | 12 / 8.9ms | fail (2/3 clean) |
+| `m-menu` + `m-chevron` close | `home/health-menu-close` | 16.7 | 33.4 | 33.4 | 2 | 0 | 2 / 11.2ms | 10 / 22.5ms | fail (one clean run) |
+| `m-menu` pinned at the left edge (390x844) | `home/health-menu-edge` | 16.7 | 16.8 | 33.3 | 1 | 0 | 2 / 2.5ms | 13 / 7.8ms | **pass** |
+| `m-menu` flipped above the pill (390x560) | `home/health-menu-flip` | 16.7 | 16.8 | 33.3 | 1 | 0 | 2 / 2.7ms | 13 / 11.9ms | **pass** + all placement assertions |
+| `m-late` late content | `home/late-content` | 16.7 | 33.3 | 116.7 | 8 | 77ms | 20 / 33.7ms | 65 / 54.4ms | **fail** (one window was 16.8 / 1; see Unfixed) |
+| `m-spin` pending check discs | `home/check-spin` | 16.7 | 16.7 | 16.8 | 0 | 0 | 0 / 0ms | 44 / 11.1ms | **pass** |
 
 The per-run values behind the rows that fail only under load (every one of them
 also has 16.7-16.8ms runs with 0 missed frames):
@@ -164,7 +164,7 @@ After, same measurements: 390x560 -> `top 39, bottom 328` (above the pill at
 332), 844x390 -> `top 8, bottom 232` with a 224px cap, 360x480 -> `top 39,
 bottom 328`. 390x844 was already fine (474px below) and is unchanged.
 
-`dashboard/health-menu-flip` asserts all of it: room below is less than the
+`home/health-menu-flip` asserts all of it: room below is less than the
 menu, the origin is `bottom center`, the menu's bottom is at or above the
 pill's top, and it is fully on screen. It passes on the GPU raster when no
 other worker is hammering the machine (3/3 at 16.8ms before the final
@@ -191,34 +191,34 @@ no such state in this tree:
   `m-press`; it returns `null` while the update check is loading and on error.
 - The only spinner in the apply flow is the `Spinner` (comet, group 06) in
   `settings/categories/SystemUpdatesCard.jsx` ("Installing the update..."), on
-  the Settings page, not the dashboard header.
-- `dashboard/update-applying` (lunad down for 8s from load) cannot show the
-  dashboard at all: `AuthProvider` never gets `/auth/me`, keeps `loading` false
+  the Settings page, not the Home header.
+- `home/update-applying` (lunad down for 8s from load) cannot show the
+  Home at all: `AuthProvider` never gets `/auth/me`, keeps `loading` false
   and no user, so `RequireAuth` shows the sign-in form. Probe of the scenario
   after 2.5s and 9s: sign-in text, no header, no running animations.
 
 `m-spin` is proven instead where this group's own component uses it:
 `CheckStatusIcon` with `status="pending"` (the setup pre-flight's six discs;
-`dashboard/check-spin`). It is transform-only, 0 layouts, and 44 style recalcs
+`home/check-spin`). It is transform-only, 0 layouts, and 44 style recalcs
 over 700ms; GPU run 3/3 at 16.8ms (and the same 16.8ms in the dev tier).
 
 ### Unreachable: the greeting's `m-rise`
 
-`m-rise` is only used by the dashboard greeting's username span. That span is
+`m-rise` is only used by the Home greeting's username span. That span is
 `m-rise` + `opacity-100 translate-y-0` when `user?.username` exists, and
 `opacity-0 translate-y-1` when it does not. `RequireAuth` renders nothing while
 `/auth/me` is in flight, so the page first mounts with the user already
 resolved: the span renders at its final value, and a CSS transition never runs
 on an element that is inserted with the transition's end state.
 
-Proof (browser trace of `dashboard/calm`, 3s): no `transitionrun`,
+Proof (browser trace of `home/calm`, 3s): no `transitionrun`,
 `transitionstart` or `transitionend` on the span; `getAnimations()` on it is
 empty; the DOM shows `class="m-rise opacity-100 translate-y-0"`,
 `opacity: 1`, `translate: 0px`. No user action can change that, because a
-session change unmounts the dashboard (RequireAuth swaps in the sign-in form)
+session change unmounts Home (RequireAuth swaps in the sign-in form)
 rather than updating the name in place.
 
-So `dashboard/greeting-rise` is `skip`, with that reason, rather than a case
+So `home/greeting-rise` is `skip`, with that reason, rather than a case
 that measures nothing. The recommendation for the integrator: either retire
 `m-rise` (it has no reachable user in this tree; the first paint should be
 still anyway), or, if the name is meant to arrive after the page, make it real
@@ -230,7 +230,7 @@ harmless.
 
 ## Unfixed
 
-- **`dashboard/late-content` is at the budget's edge.** The dashboard mounts
+- **`home/late-content` is at the budget's edge.** Home mounts
   its whole body (eight Needs you rows, the Luna apps card, the 12-item Recents
   list, the drives column) in one commit when a slow first read resolves, while
   the body's `m-late` fade starts. On a quiet machine, 1 of 3 runs was clean
@@ -253,7 +253,7 @@ harmless.
     the Drives heading). Two builds of the same tree, alternated: body fade
     2/3 and 0/3 clean in two windows; per-section 0/3 and 3/3. Inside the noise,
     and the body-level `m-late` is what the surface ledger names ("settled
-    dashboard content arrives after the first reveal"), so the shipped markup
+    Home content arrives after the first reveal"), so the shipped markup
     stands.
   - What would fix it belongs to the content, not the fade: defer or virtualise
     the Recents list (12 rows is already the maximum; the card is cheap) or
@@ -266,10 +266,10 @@ harmless.
 
 ## Files
 
-- `luna/web/perf/motion/cases/10-dashboard.js` — the ten cases (one skipped).
+- `luna/web/perf/motion/cases/10-home.js` — the ten cases (one skipped).
 - `luna/web/src/components/common/SystemHealthPill.jsx` — vertical flip,
   origin, height cap.
-- `luna/web/src/components/dashboard/NeedsYou.jsx` — memoized row (no markup
+- `luna/web/src/components/home/NeedsYou.jsx` — memoized row (no markup
   change).
 
 `node perf/motion/coverage.mjs` now lists `m-rise` as uncovered, because this

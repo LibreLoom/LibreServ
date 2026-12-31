@@ -182,7 +182,7 @@ export default [
     // the card has painted. What lands is the closed section the card shows:
     // its readings are only built once it is opened.
     covers: ["m-late"],
-    scenario: { id: "dashboard/drive-unhealthy", url: "/files" },
+    scenario: { id: "home/drive-unhealthy", url: "/files" },
     ready: '[data-slot="page"]',
     ms: 1400,
     async setup(page) {
@@ -203,7 +203,7 @@ export default [
     // health section and details paint with the drive list, then the storage
     // bar arrives with the summary.
     covers: ["m-late"],
-    scenario: { id: "dashboard/drive-full", url: "/files" },
+    scenario: { id: "home/drive-full", url: "/files" },
     ready: '[data-slot="page"]',
     ms: 1400,
     async setup(page) {

@@ -100,7 +100,7 @@ Each row walks UI -> API -> engine -> storage -> status shown back. "OK" means i
 - **Flow:** backup drive unplugged or locked; Luna not linked to Connect; no payment; a Member's first cloud backup before an Admin has a phrase.
 - **SPEC says:** "Waiting: <what>", never "failed"; it only needs a look after a day.
 - **Code does:** drive: an absent target or source records a soft error (`drive_backup.rs:391-402`, `fail(..., false, ..)`), so after an hour the pill is red "Last copy failed" (`lib/backupRows.js:81`) and the health pill and Needs you count it. Cloud: `NO_ADMIN_PHRASE` (`backup/cloud/run.rs:52,378`), an unplugged or locked source drive (`FilesError` text from `files::drive_root`), and Connect not linked (`NOT_SET_UP`, `ops.rs:25`) are all recorded as soft errors by `record`. Drive backup rows report `paused: "locked"` (`api/backups.rs:364-376`) but cloud rows do not (`api/cloud_backups.rs:392-420`), so a locked source drive makes a cloud backup red while a drive backup says "Paused". A Member's headline is "Not backed up yet" for the first hour, because `backupHeadline` hides the notice while health is OK (`ProtectSheet.jsx:46`, `BackupStatusNotice.jsx`).
-- **Impact:** a weekend away with the backup drive, or a new Member backup waiting on an Admin, turns the dashboard red.
+- **Impact:** a weekend away with the backup drive, or a new Member backup waiting on an Admin, turns Home red.
 - **Severity:** misleading.
 - **Fix:** add a "waiting" kind to run outcomes (with its reason), show it with its own pill, and count it as "needs a look" only after 24 hours; send the cloud `paused: locked` flag too.
 

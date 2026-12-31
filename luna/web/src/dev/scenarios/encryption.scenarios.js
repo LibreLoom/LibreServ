@@ -84,11 +84,11 @@ export default [
     ],
   },
   {
-    id: "encryption/locked-member-dashboard", area: A, title: "Dashboard for a Member: protected drive not connected", url: "/",
+    id: "encryption/locked-member-home", area: A, title: "Home for a Member: protected drive not connected", url: "/",
     seed: (w) => { asMember(w); encryptDrive(w, "d1", { model: STICK, size_bytes: 500 * GB }); },
     check: [
       "The drive card says Unplugged and that an Admin plugs it back in and unlocks it with its password",
-      "No password prompt on the dashboard",
+      "No password prompt on Home",
       "No Needs you row about the drive",
     ],
   },
@@ -243,9 +243,9 @@ export default [
       "Afterwards the card's Encryption offers Protect with a password",
     ],
   },
-  // ── Dashboard and backups ─────────────────────────────────────────────────
+  // ── Home and backups ─────────────────────────────────────────────────
   {
-    id: "encryption/dashboard-disconnected", area: A, title: "Dashboard: a protected drive is not connected", url: "/",
+    id: "encryption/home-disconnected", area: A, title: "Home: a protected drive is not connected", url: "/",
     seed: (w) => { encryptDrive(w, "d1", { model: STICK, size_bytes: 500 * GB }); },
     check: [
       "The drive card says Unplugged and that it plugs back in and unlocks with its password",
@@ -253,7 +253,7 @@ export default [
     ],
   },
   {
-    id: "encryption/dashboard-two-disconnected", area: A, title: "Dashboard: two protected drives disconnected, backup untouched", url: "/",
+    id: "encryption/home-two-disconnected", area: A, title: "Home: two protected drives disconnected, backup untouched", url: "/",
     seed: (w) => {
       second(w);
       encryptDrive(w, "d1", { model: STICK, size_bytes: 500 * GB });

@@ -128,7 +128,7 @@ settled.
 | `files/viewer-open` | `files/overview` in `Photos/2024/Spain` | click the photo row: the viewer mounts while the list stays put (the shell's part of the hand-off) | 700ms |
 | `files/viewer-full-open` | same | open the photo, then Full view (m-layer) | 600ms |
 | `files/viewer-full-close` | same, full view open in setup | Escape (m-layer out) | 600ms |
-| `files/route-enter` | `dashboard/calm` at `/` | navbar Files (m-page-enter + the drive cards' m-late) | 900ms |
+| `files/route-enter` | `home/calm` at `/` | navbar Files (m-page-enter + the drive cards' m-late) | 900ms |
 | `files/properties-open` | Documents, stat latency 600ms | Properties for Documents: the sheet mounts on its skeleton, then the details arrive | 1100ms |
 | `files/upload-panel` | `files/member-upload-only` | the access check answers; the drop box's upload panel (m-late) appears | 2000ms |
 | `files/route-open-drive` | `files/overview` at `/files` | Open on the drive card: the Files route mounts FilePage + explorer + list | 900ms |

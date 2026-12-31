@@ -242,11 +242,11 @@ async function spaNavigate(page, url) {
   }, url);
 }
 
-/** Load the Dashboard as a signed-in user and wait until it is usable. */
-async function openDashboard(page) {
+/** Load Home as a signed-in user and wait until it is usable. */
+async function openHome(page) {
   await page.goto("/");
   const ready = await waitMeasure(page, "W1", { timeout: 120_000 });
-  if (!ready) throw new Error("The Dashboard never became usable (no W1 measure). Is the session valid?");
+  if (!ready) throw new Error("Home never became usable (no W1 measure). Is the session valid?");
 }
 
 /**
@@ -261,7 +261,7 @@ async function signIn(page) {
   await page.locator('input[type="password"]').first().fill(PASSWORD);
   await page.locator('form button[type="submit"]').first().click();
   const sample = await waitMeasure(page, "W3", { timeout: 60_000 });
-  if (!sample) throw new Error("Sign-in did not reach the Dashboard. Check LUNA_PERF_USER / LUNA_PERF_PASSWORD (or wait out the sign-in limit).");
+  if (!sample) throw new Error("Sign-in did not reach Home. Check LUNA_PERF_USER / LUNA_PERF_PASSWORD (or wait out the sign-in limit).");
   return sample;
 }
 
@@ -300,7 +300,7 @@ async function eachFreshContext(browser, runs, fn) {
 test.describe("Luna web journeys", () => {
   test.skip(!PASSWORD, "Set LUNA_PERF_PASSWORD (and LUNA_PERF_USER if not admin) to run the journeys.");
 
-  test("W3 sign-in to Dashboard", async ({ browser }) => {
+  test("W3 sign-in to Home", async ({ browser }) => {
     test.skip(!wanted("W3"), "not selected");
     const samples = [];
     for (let i = 0; i < LOGIN_RUNS; i += 1) {
@@ -316,7 +316,7 @@ test.describe("Luna web journeys", () => {
     recordJourney("W3", stats(samples, budgetFor("W3")), browser.version());
   });
 
-  test("W1/W2 cold and warm load to Dashboard", async ({ browser }) => {
+  test("W1/W2 cold and warm load to Home", async ({ browser }) => {
     test.skip(!wanted("W1", "W2"), "not selected");
     const cold = [];
     const warm = [];
@@ -325,7 +325,7 @@ test.describe("Luna web journeys", () => {
     await eachFreshContext(browser, RUNS, async (page) => {
       await page.goto("/");
       const first = await waitMeasure(page, "W1", { timeout: 120_000 });
-      if (!first) throw new Error("No W1 measure: the Dashboard never became usable.");
+      if (!first) throw new Error("No W1 measure: Home never became usable.");
       cold.push(first.duration);
       if (first.lcp_ms != null) lcpCold.push(first.lcp_ms);
       // A reload is a new document: the app records "W1" again, which is W2 here.
@@ -361,7 +361,7 @@ test.describe("Luna web journeys", () => {
           await page.goto(folderUrl({ drive: folder.drive, path: "" }));
           await waitMeasure(page, "W4", { timeout: 120_000 });
         } else {
-          await openDashboard(page);
+          await openHome(page);
         }
         const before = await measureCount(page, "W4");
         const actionAt = await startJourney(page, "W4");
@@ -445,7 +445,7 @@ test.describe("Luna web journeys", () => {
     let noPhotos = false;
     await eachFreshContext(browser, RUNS, async (page, i) => {
       if (noPhotos) return;
-      await openDashboard(page);
+      await openHome(page);
       const actionAt = await startJourney(page, "W7");
       await spaNavigate(page, "/photos");
       const first = await waitMeasure(page, "W7", { timeout: 60_000, actionAt });
@@ -514,7 +514,7 @@ test.describe("Luna web journeys", () => {
       const afterDebounce = [];
       let missed = 0;
       await eachFreshContext(browser, RUNS, async (page) => {
-        await openDashboard(page);
+        await openHome(page);
         await page.evaluate(() => window.dispatchEvent(new Event("luna:open-file-search")));
         const box = page.locator('input[aria-label="Search for a file"]');
         await box.waitFor({ state: "visible" });
@@ -607,7 +607,7 @@ test.describe("Luna web journeys", () => {
     const context = await browser.newContext({ storageState: state });
     try {
       const page = await openPage(context);
-      await openDashboard(page);
+      await openHome(page);
       for (let i = 0; i < RUNS; i += 1) {
         for (const route of routes) {
           const link = page.locator(`nav[aria-label="Primary"] a[href="${route}"]`).filter({ visible: true }).first();

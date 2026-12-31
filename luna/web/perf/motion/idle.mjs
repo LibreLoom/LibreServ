@@ -9,7 +9,7 @@
  * while it runs; this proves it stops.
  *
  *   node perf/motion/idle.mjs --base http://127.0.0.1:5199 \
- *     --scenario dashboard/calm --scenario photos/phone-timeline
+ *     --scenario home/calm --scenario photos/phone-timeline
  *
  * With no --scenario it uses a representative default list. Exits 0 always
  * (the output is the report); add --strict to exit 1 when anything runs.
@@ -27,8 +27,8 @@ const strict = args.includes("--strict");
 const only = args.flatMap((arg, i) => (arg === "--scenario" ? [args[i + 1]] : []));
 
 const DEFAULT_SCENARIOS = [
-  "dashboard/calm",
-  "dashboard/everything-wrong",
+  "home/calm",
+  "home/everything-wrong",
   "files/overview",
   "files/thousands",
   "files/open-close-speed",

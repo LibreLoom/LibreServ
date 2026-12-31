@@ -134,14 +134,14 @@ async function recordTransition(page, selector, what, diagnose = async () => nul
 export default [
   // ── m-page-enter: entering Settings ──────────────────────────────────────
   {
-    // Dashboard -> Settings over the desktop nav: the route fades in over its
+    // Home -> Settings over the desktop nav: the route fades in over its
     // whole shell (the rail, the search box and the Appearance cards). This is
     // the same route group 08 measures as `08/page-enter-settings`; it is kept
     // because the brief makes the settings entrance this group's proof too.
     id: "23/settings-enter",
     group: "23",
     covers: ["m-page-enter"],
-    scenario: { id: "dashboard/calm", url: "/" },
+    scenario: { id: "home/calm", url: "/" },
     settle: 1800,
     ms: 1200,
     async setup(page) {

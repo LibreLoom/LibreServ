@@ -166,7 +166,7 @@ function buildAdminItems(input) {
     }),
   );
 
-  // A drive Luna just found gets its own card on the dashboard, so "No drives yet" would contradict it.
+  // A drive Luna just found gets its own card on Home, so "No drives yet" would contradict it.
   const driveWaiting = Array.isArray(input.detected) && input.detected.length > 0;
   if (!input.drivesLoading && drives.length === 0 && !driveWaiting) items.push(noDrivesItem());
 

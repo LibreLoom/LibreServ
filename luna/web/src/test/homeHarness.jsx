@@ -3,18 +3,18 @@ import { render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { AuthProvider } from "../context/AuthContext.jsx";
-import DashboardPage from "../pages/DashboardPage.jsx";
+import HomePage from "../pages/HomePage.jsx";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import { readRecentItems } from "../lib/recentItems.js";
 
 /**
- * Shared fetch stub and render helper for the dashboard page tests.
+ * Shared fetch stub and render helper for Home page tests.
  * Importing this module has no effects: nothing is stubbed, rendered or read
  * until one of the functions below is called.
  */
 
 /**
- * @typedef {object} DashboardFetchOptions
+ * @typedef {object} HomeFetchOptions
  * @property {string} [username] Signed-in username. Default "max".
  * @property {string} [displayName] Display name returned by /api/v1/auth/me.
  * @property {string} [role] "admin" or "user". Default "admin".
@@ -78,13 +78,13 @@ function defaultHealth() {
 }
 
 /**
- * Stubs global fetch with every endpoint the dashboard calls.
+ * Stubs global fetch with every endpoint Home calls.
  * Unknown paths answer 404.
  *
- * @param {DashboardFetchOptions} [opts]
+ * @param {HomeFetchOptions} [opts]
  * @returns {import("vitest").Mock}
  */
-export function stubDashboardFetch(opts = {}) {
+export function stubHomeFetch(opts = {}) {
   const {
     username = "max",
     displayName,
@@ -199,12 +199,12 @@ export function stubDashboardFetch(opts = {}) {
 }
 
 /**
- * Renders DashboardPage inside the same providers the app uses.
+ * Renders HomePage inside the same providers the app uses.
  * Each call makes a fresh QueryClient with retries off.
  *
  * @returns {ReturnType<typeof render>}
  */
-export function renderDashboard() {
+export function renderHome() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -213,7 +213,7 @@ export function renderDashboard() {
       <MemoryRouter>
         <QueryClientProvider client={client}>
           <AuthProvider>
-            <DashboardPage />
+            <HomePage />
           </AuthProvider>
         </QueryClientProvider>
       </MemoryRouter>

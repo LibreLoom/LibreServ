@@ -5,7 +5,7 @@
 //! weekday or weekend day, in Luna's own time zone. Until there is enough
 //! history, the window is 02:00-05:00.
 //!
-//! The plan is one persisted value. The dashboard and Settings both read it,
+//! The plan is one persisted value. Home and Settings both read it,
 //! and delaying it moves the same plan to the next quiet window.
 
 use std::collections::BTreeMap;

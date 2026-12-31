@@ -1,4 +1,4 @@
-// Sign-in, setup, users, drives, system and the dashboard's data. Each handler copies
+// Sign-in, setup, users, drives, system and Home's data. Each handler copies
 // its lunad counterpart in crates/lunad/src/api/ — who may call it, the status codes, the
 // messages and the JSON shape. Who-may-do-what lives in ../policy.js.
 import { del, fail, get, json, patch, post, put } from "../engine.js";
@@ -906,7 +906,7 @@ get("/api/v1/connect/status", ({ world, user }) => {
   return status;
 }, { public: true });
 
-// ── Dashboard data: recents, backups and private items live in files.js / backups.js ──
+// ── Home data: recents, backups and private items live in files.js / backups.js ──
 get("/api/v1/cloud/phrase", ({ world }) => ({
   set: Boolean(world.phrase?.set),
   set_at: world.phrase?.set_at ?? null,

@@ -138,7 +138,7 @@ async function primeSecondPage(page) {
 export default [
   // ── m-page-enter: opening Photos ──────────────────────────────────────────
   {
-    // Dashboard -> Photos mounts the whole page: toolbar, filter-chip grid,
+    // Home -> Photos mounts the whole page: toolbar, filter-chip grid,
     // and the timeline's first screen (ten days, up to 36 photos, with the rest
     // of the first page sliced in after the first paint). The recipe is an
     // opacity fade, so everything that blocks a frame here is the mount.
@@ -147,12 +147,12 @@ export default [
     id: "photos/page-enter",
     group: "16",
     covers: ["m-page-enter"],
-    scenario: { id: "dashboard/calm", url: "/" },
+    scenario: { id: "home/calm", url: "/" },
     settle: 1800,
     ms: 1200,
     async trigger(page) {
       // In-page click: resolving a role locator here would put Playwright's
-      // accessible-name scan of the dashboard in the measured window.
+      // accessible-name scan of the Home page in the measured window.
       await page.evaluate(() => {
         const link = [...document.querySelectorAll("a")].find(
           (a) => a.getAttribute("href") === "/photos" && a.textContent.trim() === "Photos",

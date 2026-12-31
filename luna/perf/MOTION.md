@@ -125,7 +125,7 @@ Every group is fully green except the five below, which carry the 15 failures.
 | 29 mailbak | 6 | 6 | 0 | 0 |
 | 32 theme | 3 | 3 | 0 | 0 |
 | controls | 6 | 6 | 0 | 0 |
-| dashboard | 10 | 9 | 0 | 1 |
+| home | 10 | 9 | 0 | 1 |
 | dialogs | 6 | 6 | 0 | 0 |
 | drives | 9 | 9 | 0 | 0 |
 | maps | 8 | 8 | 0 | 0 |
@@ -191,7 +191,7 @@ recipes   50/50
 js        22/22
 cases     288
 unreachable recipes (documented):
-  m-rise: dashboard greeting: auth gates the page, so the username is never late
+  m-rise: Home greeting: auth gates the page, so the username is never late
 ```
 
 `perf/motion/properties.mjs` classifies the recipes straight from `motion.css`:
@@ -241,7 +241,7 @@ tables, profiles and per-run numbers.
 | 25 | Flipping an Appearance setting rebuilt the whole category | `AppearanceCategory.jsx` | 105–118ms task, `jsxDEV` 68.8ms | 0–72ms, `jsxDEV` 2.2ms |
 | 26 | Dragging a palette colour restyled the whole document every frame | `AppearanceCategory.jsx` | 700ms of style recalc, 37 layouts | 9–21ms, 1 layout |
 | 27 | The phone settings rail unmounted in the same tap that changed category, so its indicator never painted | `SettingsPage.jsx` | indicator never ran | rail stays mounted, indicator animates |
-| 28 | The dashboard health menu ran off the bottom of short screens | `SystemHealthPill.jsx` | menu unreachable at 390×560 | flips above, capped |
+| 28 | The Home page's health menu ran off the bottom of short screens | `SystemHealthPill.jsx` | menu unreachable at 390×560 | flips above, capped |
 | 29 | Leaflet rewrote every tile's opacity for 200ms per zoom | `PlacesMap.jsx`, `GeozoneMap.jsx` | 190ms task and 54–82ms style per zoom pair | fade off |
 | 30 | The share sheet mounted 30 people + 8 links in one commit | `ShareSheet.jsx` | 50–65ms tasks, missed frames | 5 rows then 2 per painted frame: no long task |
 | 31 | The Shared table rebuilt every cell on each filter keystroke | `SharedPage.jsx` | 590ms script, 51–81ms tasks | 338ms, none over 50ms |
@@ -275,7 +275,7 @@ tables, profiles and per-run numbers.
   layer; it holds 60fps on the GPU and not in SwiftShader (20fps; with the mask
   static: 60fps). It is the one animation that does not meet the budget without
   a GPU.
-- **Unreachable recipes.** `m-rise` is on the dashboard greeting's username,
+- **Unreachable recipes.** `m-rise` is on the Home greeting's username,
   which is always present because auth gates the page. `m-caret` is used by
   `Typewriter`, which nothing mounts. Both animate the same composited
   properties as recipes that are proven. The lightbox zoom (pinch, wheel and

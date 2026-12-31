@@ -201,7 +201,7 @@ export default [
     id: "03/tooltip-open",
     group: "03",
     covers: ["m-tooltip"],
-    scenario: { id: "dashboard/calm", url: "/" },
+    scenario: { id: "home/calm", url: "/" },
     ms: 600,
     async setup(page) {
       await wide(page);
@@ -219,7 +219,7 @@ export default [
     id: "03/tooltip-close",
     group: "03",
     covers: ["m-tooltip"],
-    scenario: { id: "dashboard/calm", url: "/" },
+    scenario: { id: "home/calm", url: "/" },
     ms: 500,
     async setup(page) {
       await wide(page);

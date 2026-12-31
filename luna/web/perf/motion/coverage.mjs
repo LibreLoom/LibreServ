@@ -27,7 +27,7 @@ const MANIFEST = JSON.parse(fs.readFileSync(path.join(HERE, "coverage.json"), "u
 const UNREACHABLE = new Map([
   [
     "m-rise",
-    "dashboard greeting: auth gates the page, so the username is never late (reports/10-dashboard.md)",
+    "Home greeting: auth gates the page, so the username is never late (reports/10-home.md)",
   ],
 ]);
 

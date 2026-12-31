@@ -232,7 +232,7 @@ The submit's pending state costs one render of the sign-in page: layout 1 /
 0.4ms, style 53 / 11.1ms, no long task, max frame 16.8, and the only things
 that animate are the button spinner and the label fade. The page is not
 rebuilt by anything else. My first version of the case used a 700ms latency,
-which put the dashboard mount (and its ~95ms task) inside the window; with
+which put the Home mount (and its ~95ms task) inside the window; with
 2500ms the case measures the pending state alone, and it is clean.
 
 ## Unfixed

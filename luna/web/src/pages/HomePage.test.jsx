@@ -1,14 +1,14 @@
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
-import { dashboard as greetingMessages } from "../lib/greetings.jsx";
+import { home as greetingMessages } from "../lib/greetings.jsx";
 import {
   backupRow,
   cloudBackupRow,
   jsonResponse,
-  renderDashboard,
-  stubDashboardFetch,
-} from "../test/dashboardHarness.jsx";
+  renderHome,
+  stubHomeFetch,
+} from "../test/homeHarness.jsx";
 
 vi.mock("../components/files/ProtectSheet.jsx", () => ({
   default: ({ open = true, driveId, path }) =>
@@ -90,7 +90,7 @@ const FAILED_CHECKS = {
   },
 };
 
-/** Requests every Admin view of the dashboard makes before it is settled. */
+/** Requests every Admin view of Home makes before it is settled. */
 const ADMIN_REQUESTS = [
   "/api/v1/me/recents",
   "/api/v1/drives/detected",
@@ -99,7 +99,7 @@ const ADMIN_REQUESTS = [
   "/api/v1/cloud/backups",
 ];
 
-/** Requests every Member view of the dashboard makes before it is settled. */
+/** Requests every Member view of Home makes before it is settled. */
 const MEMBER_REQUESTS = [
   "/api/v1/me/recents",
   "/api/v1/me/access",
@@ -147,14 +147,14 @@ async function waitForRequests(fetchMock, paths) {
 }
 
 /**
- * Stubs the dashboard endpoints, then answers Software updates as available. Used to prove the
+ * Stubs Home endpoints, then answers Software updates as available. Used to prove the
  * Member header never shows the update pill.
  *
  * @param {Record<string, any>} opts
  * @returns {import("vitest").Mock}
  */
 function stubWithUpdateAvailable(opts) {
-  const base = stubDashboardFetch(opts);
+  const base = stubHomeFetch(opts);
   const fetchMock = vi.fn(async (/** @type {any} */ url, /** @type {any} */ init) => {
     if (pathOf(url) === "/api/v1/system/updates") {
       return jsonResponse({ update_available: true, latest_version: "0.5.0" });
@@ -166,7 +166,7 @@ function stubWithUpdateAvailable(opts) {
 }
 
 /**
- * Stubs the dashboard endpoints, then answers the auth status with a chosen Luna Connect link.
+ * Stubs Home endpoints, then answers the auth status with a chosen Luna Connect link.
  * The shared harness only sets connect_active, so this adds the rest of the status.
  *
  * @param {{ active: boolean, managed: boolean, state: string, token: boolean }} link
@@ -174,7 +174,7 @@ function stubWithUpdateAvailable(opts) {
  * @returns {import("vitest").Mock}
  */
 function stubWithConnectLink(link, opts = {}) {
-  const base = stubDashboardFetch(opts);
+  const base = stubHomeFetch(opts);
   const fetchMock = vi.fn(async (/** @type {any} */ url, /** @type {any} */ init) => {
     if (pathOf(url) === "/api/v1/auth/status") {
       return jsonResponse({
@@ -205,7 +205,7 @@ function recentsCard() {
   );
 }
 
-describe("DashboardPage", () => {
+describe("HomePage", () => {
   beforeEach(() => {
     vi.unstubAllGlobals();
     window.localStorage.clear();
@@ -215,7 +215,7 @@ describe("DashboardPage", () => {
 
   describe("when the drive list fails", () => {
     it("says so and offers Try again", async () => {
-      const base = stubDashboardFetch();
+      const base = stubHomeFetch();
       let fail = true;
       vi.stubGlobal(
         "fetch",
@@ -229,7 +229,7 @@ describe("DashboardPage", () => {
           return base(url, init);
         }),
       );
-      renderDashboard();
+      renderHome();
       expect(await screen.findByText("Luna couldn't load your drives.", {}, { timeout: 5000 })).toBeInTheDocument();
       fail = false;
       await userEvent.click(screen.getByRole("button", { name: "Try again" }));
@@ -239,8 +239,8 @@ describe("DashboardPage", () => {
 
   describe("header and greeting", () => {
     it("greets the signed-in user and shows the drive card without uptime or network text", async () => {
-      stubDashboardFetch();
-      renderDashboard();
+      stubHomeFetch();
+      renderHome();
       const heading = await screen.findByRole("heading", { name: /max/i });
       const greetingBit = heading.textContent.replace(/,?\s*max\s*$/i, "").trim();
       const known = greetingMessages.some((g) => g.replace(/,\s*$/, "").trim() === greetingBit)
@@ -253,21 +253,21 @@ describe("DashboardPage", () => {
     });
 
     it("uses the display name in the greeting when one is set", async () => {
-      stubDashboardFetch({ displayName: "Alex Rivera" });
-      renderDashboard();
+      stubHomeFetch({ displayName: "Alex Rivera" });
+      renderHome();
       const heading = await screen.findByRole("heading", { name: /Alex Rivera/i });
       expect(heading).toHaveTextContent(/^.+, Alex Rivera$/);
     });
 
     it("shows a warning pill to Admins when a system check warns", async () => {
-      stubDashboardFetch({ systemChecks: WARNING_CHECKS });
-      renderDashboard();
+      stubHomeFetch({ systemChecks: WARNING_CHECKS });
+      renderHome();
       expect(await screen.findByRole("button", { name: /^1 warning\./ })).toBeInTheDocument();
       expect(screen.queryByText(/Everything looks good/i)).not.toBeInTheDocument();
     });
 
     it("shows the pill for a failed check that has no Needs you row", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         systemChecks: {
           overall_pass: false,
           checks: {
@@ -279,7 +279,7 @@ describe("DashboardPage", () => {
           },
         },
       });
-      renderDashboard();
+      renderHome();
       await screen.findByText("Family photos");
       await waitForRequests(fetchMock, ADMIN_REQUESTS);
       expect(
@@ -289,8 +289,8 @@ describe("DashboardPage", () => {
     });
 
     it("shows no warning pill when the only system problem is a failed check", async () => {
-      const fetchMock = stubDashboardFetch({ systemChecks: FAILED_CHECKS });
-      renderDashboard();
+      const fetchMock = stubHomeFetch({ systemChecks: FAILED_CHECKS });
+      renderHome();
       await screen.findByText("Family photos");
       await waitForRequests(fetchMock, ADMIN_REQUESTS);
       expect(screen.queryByRole("button", { name: /warning/i })).not.toBeInTheDocument();
@@ -300,7 +300,7 @@ describe("DashboardPage", () => {
 
     it("shows an Admin the tip, the Software update pill and the warning pill", async () => {
       const fetchMock = stubWithUpdateAvailable({ systemChecks: WARNING_CHECKS });
-      renderDashboard();
+      renderHome();
       expect(
         await screen.findByRole("link", { name: /Software update 0\.5\.0 available/ }),
       ).toHaveAttribute("href", "/settings#about");
@@ -312,8 +312,8 @@ describe("DashboardPage", () => {
     });
 
     it("shows an Admin the tip but no Software update pill when Luna is up to date", async () => {
-      const fetchMock = stubDashboardFetch();
-      renderDashboard();
+      const fetchMock = stubHomeFetch();
+      renderHome();
       await screen.findByText("Family photos");
       await waitForRequests(fetchMock, [...ADMIN_REQUESTS, "/api/v1/system/updates"]);
       expect(document.querySelector("[data-slot=tip-pill]")).not.toBeNull();
@@ -329,7 +329,7 @@ describe("DashboardPage", () => {
         access: [ROOT_GRANT],
         systemChecks: WARNING_CHECKS,
       });
-      renderDashboard();
+      renderHome();
       await screen.findByRole("link", { name: "Open" });
       await waitForRequests(fetchMock, MEMBER_REQUESTS);
       expect(screen.queryByRole("button", { name: /warning/i })).not.toBeInTheDocument();
@@ -343,8 +343,8 @@ describe("DashboardPage", () => {
     });
 
     it("holds no right-hand header slot for an Admin with nothing to show", async () => {
-      const fetchMock = stubDashboardFetch();
-      renderDashboard();
+      const fetchMock = stubHomeFetch();
+      renderHome();
       await screen.findByText("Family photos");
       await waitForRequests(fetchMock, [...ADMIN_REQUESTS, "/api/v1/system/updates"]);
       expect(document.querySelector("[data-slot=header-pills]")).toBeNull();
@@ -352,14 +352,14 @@ describe("DashboardPage", () => {
 
     it("holds the right-hand header slot only while a pill is in it", async () => {
       stubWithUpdateAvailable({});
-      renderDashboard();
+      renderHome();
       const pill = await screen.findByRole("link", { name: /Software update 0\.5\.0/ });
       expect(pill.closest("[data-slot=header-pills]")).not.toBeNull();
     });
 
     it("holds the right-hand header slot when only a warning shows", async () => {
-      stubDashboardFetch({ systemChecks: WARNING_CHECKS });
-      renderDashboard();
+      stubHomeFetch({ systemChecks: WARNING_CHECKS });
+      renderHome();
       const pill = await screen.findByRole("button", { name: /^1 warning\./ });
       expect(pill.closest("[data-slot=header-pills]")).not.toBeNull();
     });
@@ -373,7 +373,7 @@ describe("DashboardPage", () => {
         access: [ROOT_GRANT],
         systemChecks: WARNING_CHECKS,
       });
-      renderDashboard();
+      renderHome();
       await screen.findByRole("link", { name: "Open" });
       await waitForRequests(fetchMock, MEMBER_REQUESTS);
       expect(document.querySelector("[data-slot=header-pills]")).toBeNull();
@@ -384,8 +384,8 @@ describe("DashboardPage", () => {
       const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(100);
       const needed = vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(500);
       try {
-        const fetchMock = stubDashboardFetch();
-        renderDashboard();
+        const fetchMock = stubHomeFetch();
+        renderHome();
         await screen.findByText("Family photos");
         await waitForRequests(fetchMock, [...ADMIN_REQUESTS, "/api/v1/system/updates"]);
         const split = await waitFor(() => {
@@ -403,8 +403,8 @@ describe("DashboardPage", () => {
     });
 
     it("titles the drive column Drives above the cards for Admins", async () => {
-      stubDashboardFetch();
-      renderDashboard();
+      stubHomeFetch();
+      renderHome();
       const heading = await screen.findByRole("heading", { name: "Drives" });
       const card = await screen.findByRole("heading", { name: "Family photos" });
       expect(heading.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -412,14 +412,14 @@ describe("DashboardPage", () => {
     });
 
     it("titles the drive column Your files for Members and has no Shared with you card", async () => {
-      stubDashboardFetch({
+      stubHomeFetch({
         username: "jamie",
         role: "user",
         userId: "u2",
         drives: [PHOTOS_DRIVE],
         access: [FILE_GRANT],
       });
-      renderDashboard();
+      renderHome();
       expect(await screen.findByRole("heading", { name: "Your files" })).toBeInTheDocument();
       expect(screen.queryByRole("heading", { name: "Drives" })).not.toBeInTheDocument();
       expect(screen.queryByRole("heading", { name: "Your folders" })).not.toBeInTheDocument();
@@ -430,13 +430,13 @@ describe("DashboardPage", () => {
 
   describe("Luna Connect link", () => {
     /**
-     * Renders the dashboard, waits for every Admin request and the auth status, then checks the
+     * Renders Home, waits for every Admin request and the auth status, then checks the
      * notice is absent. The wait keeps a negative check from passing before the answer arrives.
      *
      * @param {import("vitest").Mock} fetchMock
      */
     async function expectNoNotice(fetchMock) {
-      renderDashboard();
+      renderHome();
       await screen.findByText("Family photos");
       await waitForRequests(fetchMock, [...ADMIN_REQUESTS, "/api/v1/auth/status"]);
       expect(screen.queryByText(CONNECT_PAUSED)).not.toBeInTheDocument();
@@ -444,7 +444,7 @@ describe("DashboardPage", () => {
 
     it("shows cloud backups paused as a Needs you row when Connect unbound this Luna", async () => {
       stubWithConnectLink({ active: false, managed: true, state: "unbound", token: true });
-      renderDashboard();
+      renderHome();
       const zone = await screen.findByRole("region", { name: "Needs you" });
       const row = within(zone).getByRole("listitem");
       expect(row).toHaveAttribute("data-tone", "warning");
@@ -459,7 +459,7 @@ describe("DashboardPage", () => {
 
     it("shows cloud backups paused as a Needs you row when Connect revoked this Luna", async () => {
       stubWithConnectLink({ active: false, managed: true, state: "revoked", token: true });
-      renderDashboard();
+      renderHome();
       const zone = await screen.findByRole("region", { name: "Needs you" });
       const row = within(zone).getByRole("listitem");
       expect(within(row).getByText(CONNECT_PAUSED)).toBeInTheDocument();
@@ -471,7 +471,7 @@ describe("DashboardPage", () => {
         { active: false, managed: true, state: "unbound", token: true },
         { role: "user", username: "jamie", userId: "u2", drives: [PHOTOS_DRIVE], access: [ROOT_GRANT] },
       );
-      renderDashboard();
+      renderHome();
       const zone = await screen.findByRole("region", { name: "Needs you" });
       const row = within(zone).getByRole("listitem");
       expect(row).toHaveAttribute("data-tone", "warning");
@@ -486,7 +486,7 @@ describe("DashboardPage", () => {
         { active: false, managed: true, state: "unbound", token: true },
         { drives: [] },
       );
-      renderDashboard();
+      renderHome();
       const zone = await screen.findByRole("region", { name: "Needs you" });
       await waitFor(() => expect(within(zone).getAllByRole("listitem")).toHaveLength(2));
       const rows = within(zone).getAllByRole("listitem");
@@ -549,7 +549,7 @@ describe("DashboardPage", () => {
     });
 
     it("shows nothing while the status is still loading, then the notice once it answers", async () => {
-      const base = stubDashboardFetch();
+      const base = stubHomeFetch();
       /** @type {() => void} */
       let releaseStatus = () => {};
       const gate = new Promise((resolve) => {
@@ -571,7 +571,7 @@ describe("DashboardPage", () => {
           return base(url, init);
         }),
       );
-      renderDashboard();
+      renderHome();
       await screen.findByText("Family photos");
       expect(screen.queryByText(CONNECT_PAUSED)).not.toBeInTheDocument();
 
@@ -593,7 +593,7 @@ describe("DashboardPage", () => {
         return fetchMock(url, init);
       });
       vi.stubGlobal("fetch", failing);
-      renderDashboard();
+      renderHome();
       await screen.findByText("Family photos");
       await waitForRequests(failing, ADMIN_REQUESTS);
       expect(screen.queryByText(CONNECT_PAUSED)).not.toBeInTheDocument();
@@ -612,8 +612,8 @@ describe("DashboardPage", () => {
       /** @type {HTMLElement} */ (heading.closest(".grid.items-start"));
 
     it("puts Needs you first, then Recents, then Drives, which is also the phone order", async () => {
-      stubDashboardFetch({ backups: [FAILING_BACKUP], recents: RECENT_NOTE });
-      renderDashboard();
+      stubHomeFetch({ backups: [FAILING_BACKUP], recents: RECENT_NOTE });
+      renderHome();
       const needsYou = await screen.findByRole("region", { name: "Needs you" });
       expect(within(needsYou).getByText("backup didn't finish")).toBeInTheDocument();
       const recents = await screen.findByRole("heading", { name: "Recents" });
@@ -623,8 +623,8 @@ describe("DashboardPage", () => {
     });
 
     it("keeps Needs you, then the backups line, above the two columns", async () => {
-      stubDashboardFetch({ backups: [FAILING_BACKUP], recents: RECENT_NOTE });
-      renderDashboard();
+      stubHomeFetch({ backups: [FAILING_BACKUP], recents: RECENT_NOTE });
+      renderHome();
       const needsYou = await screen.findByRole("region", { name: "Needs you" });
       const recents = await screen.findByRole("heading", { name: "Recents" });
       const drives = await screen.findByRole("heading", { name: "Drives" });
@@ -639,8 +639,8 @@ describe("DashboardPage", () => {
     });
 
     it("sets Recents and Drives side by side on desktop when both are there", async () => {
-      stubDashboardFetch({ recents: RECENT_NOTE });
-      renderDashboard();
+      stubHomeFetch({ recents: RECENT_NOTE });
+      renderHome();
       const recents = await screen.findByRole("heading", { name: "Recents" });
       const drives = await screen.findByRole("heading", { name: "Drives" });
       const columns = columnsAround(recents);
@@ -649,8 +649,8 @@ describe("DashboardPage", () => {
     });
 
     it("keeps one column when only Recents is there", async () => {
-      stubDashboardFetch({ drives: [], recents: RECENT_NOTE });
-      renderDashboard();
+      stubHomeFetch({ drives: [], recents: RECENT_NOTE });
+      renderHome();
       const recents = await screen.findByRole("heading", { name: "Recents" });
       expect(screen.queryByRole("heading", { name: "Drives" })).not.toBeInTheDocument();
       expect(columnsAround(recents)).toHaveClass("grid-cols-1");
@@ -658,15 +658,15 @@ describe("DashboardPage", () => {
     });
 
     it("keeps Recents and Drives still instead of fading them in", async () => {
-      stubDashboardFetch({ recents: RECENT_NOTE });
-      renderDashboard();
+      stubHomeFetch({ recents: RECENT_NOTE });
+      renderHome();
       const recents = await screen.findByRole("heading", { name: "Recents" });
       expect(columnsAround(recents)).not.toHaveClass("m-late");
     });
 
     it("keeps one column when only Drives is there", async () => {
-      stubDashboardFetch({ recents: [] });
-      renderDashboard();
+      stubHomeFetch({ recents: [] });
+      renderHome();
       const drives = await screen.findByRole("heading", { name: "Drives" });
       expect(screen.queryByRole("heading", { name: "Recents" })).not.toBeInTheDocument();
       expect(columnsAround(drives)).toHaveClass("grid-cols-1");
@@ -676,8 +676,8 @@ describe("DashboardPage", () => {
 
   describe("drive cards", () => {
     it("shows free space, used space, a usage bar and folder shortcuts with no root counts", async () => {
-      stubDashboardFetch();
-      renderDashboard();
+      stubHomeFetch();
+      renderHome();
       expect(await screen.findByText("30 GB free")).toBeInTheDocument();
       expect(screen.getByText("34 GB of 64 GB used (53%)")).toBeInTheDocument();
       expect(screen.getByRole("progressbar", { name: "53% used" })).toBeInTheDocument();
@@ -693,7 +693,7 @@ describe("DashboardPage", () => {
     });
 
     it("keeps the root counts off the drive card even when the summary reports them", async () => {
-      stubDashboardFetch({
+      stubHomeFetch({
         summaries: {
           d1: {
             id: "d1",
@@ -707,7 +707,7 @@ describe("DashboardPage", () => {
           },
         },
       });
-      renderDashboard();
+      renderHome();
       expect(await screen.findByText("30 GB free")).toBeInTheDocument();
       expect(screen.queryByText(/\d+ folders?/i)).not.toBeInTheDocument();
       expect(screen.queryByText(/12 files/i)).not.toBeInTheDocument();
@@ -715,7 +715,7 @@ describe("DashboardPage", () => {
     });
 
     it("leaves the storage block out when the drive reports no space", async () => {
-      stubDashboardFetch({
+      stubHomeFetch({
         summaries: {
           d1: {
             id: "d1",
@@ -727,7 +727,7 @@ describe("DashboardPage", () => {
           },
         },
       });
-      renderDashboard();
+      renderHome();
       expect(await screen.findByRole("link", { name: "Photos" })).toHaveAttribute(
         "href",
         "/files/d1?path=Photos",
@@ -739,11 +739,11 @@ describe("DashboardPage", () => {
     });
 
     it("shows the Unplugged copy for a missing drive, with no storage and no Needs you row", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         drives: [{ id: "d2", label: "Travel stick", state: "missing" }],
         summaries: {},
       });
-      renderDashboard();
+      renderHome();
       expect(await screen.findByText("Travel stick")).toBeInTheDocument();
       expect(
         await screen.findByText(/Unplugged\. Plug it back in to use its files\./),
@@ -756,7 +756,7 @@ describe("DashboardPage", () => {
     });
 
     it("shows a Member's drive card with shortcuts and a See all shared items link", async () => {
-      stubDashboardFetch({
+      stubHomeFetch({
         username: "jamie",
         role: "user",
         userId: "u2",
@@ -773,7 +773,7 @@ describe("DashboardPage", () => {
           },
         },
       });
-      renderDashboard();
+      renderHome();
       expect(await screen.findByRole("link", { name: "Family photos" })).toHaveAttribute(
         "href",
         "/files/d1?path=Family%20photos",
@@ -783,7 +783,7 @@ describe("DashboardPage", () => {
     });
 
     it("opens a Member's drive at their deep-linked folder when the drive root is not browsable", async () => {
-      stubDashboardFetch({
+      stubHomeFetch({
         username: "jamie",
         role: "user",
         userId: "u2",
@@ -810,7 +810,7 @@ describe("DashboardPage", () => {
           },
         },
       });
-      renderDashboard();
+      renderHome();
       expect(await screen.findByRole("link", { name: "Browse files" })).toHaveAttribute(
         "href",
         "/files/d1?path=docs%2Fdrop",
@@ -821,8 +821,8 @@ describe("DashboardPage", () => {
 
   describe("Needs you", () => {
     it("shows no Needs you zone for a healthy Admin", async () => {
-      const fetchMock = stubDashboardFetch();
-      renderDashboard();
+      const fetchMock = stubHomeFetch();
+      renderHome();
       await screen.findByRole("link", { name: "Open" });
       await waitForRequests(fetchMock, ADMIN_REQUESTS);
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
@@ -830,22 +830,22 @@ describe("DashboardPage", () => {
     });
 
     it("shows no Needs you zone for a Member with a healthy world", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         username: "jamie",
         role: "user",
         userId: "u2",
         drives: [PHOTOS_DRIVE],
         access: [ROOT_GRANT],
       });
-      renderDashboard();
+      renderHome();
       await screen.findByRole("link", { name: "Open" });
       await waitForRequests(fetchMock, MEMBER_REQUESTS);
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
     });
 
     it("explains the first run with No drives yet and no button when Admin has no drives", async () => {
-      stubDashboardFetch({ drives: [] });
-      renderDashboard();
+      stubHomeFetch({ drives: [] });
+      renderHome();
       const region = await screen.findByRole("region", { name: "Needs you" });
       expect(within(region).getByText("No drives yet")).toBeInTheDocument();
       expect(within(region).getByText("Plug a USB drive into Luna to get started.")).toBeInTheDocument();
@@ -854,8 +854,8 @@ describe("DashboardPage", () => {
     });
 
     it("shows a New drive detected card with an Add drive link to the Files page, not a Needs you row", async () => {
-      stubDashboardFetch({ drives: [], detected: [SANDISK] });
-      renderDashboard();
+      stubHomeFetch({ drives: [], detected: [SANDISK] });
+      renderHome();
       const card = await screen.findByRole("heading", { name: "New drive detected" });
       expect(card).toBeInTheDocument();
       expect(screen.getByText("SanDisk")).toBeInTheDocument();
@@ -869,16 +869,16 @@ describe("DashboardPage", () => {
     });
 
     it("puts the New drive detected card after the drive cards", async () => {
-      stubDashboardFetch({ drives: [PHOTOS_DRIVE], detected: [SANDISK] });
-      renderDashboard();
+      stubHomeFetch({ drives: [PHOTOS_DRIVE], detected: [SANDISK] });
+      renderHome();
       const card = await screen.findByRole("heading", { name: "New drive detected" });
       const drive = await screen.findByText("Photos Drive");
       expect(drive.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
     it("shows no New drive detected card when nothing new is plugged in", async () => {
-      stubDashboardFetch({ drives: [PHOTOS_DRIVE], detected: [] });
-      renderDashboard();
+      stubHomeFetch({ drives: [PHOTOS_DRIVE], detected: [] });
+      renderHome();
       await screen.findByText("Photos Drive");
       expect(screen.queryByRole("heading", { name: "New drive detected" })).not.toBeInTheDocument();
     });
@@ -886,8 +886,8 @@ describe("DashboardPage", () => {
 
   describe("Members", () => {
     it("tells Members to ask an Admin when nothing is shared yet", async () => {
-      stubDashboardFetch({ username: "jamie", role: "user", userId: "u2", drives: [], access: [] });
-      renderDashboard();
+      stubHomeFetch({ username: "jamie", role: "user", userId: "u2", drives: [], access: [] });
+      renderHome();
       expect(await screen.findByText("Nothing shared with you yet")).toBeInTheDocument();
       expect(
         screen.getByText("Ask an Admin to share a folder, drive, or album with you."),
@@ -897,7 +897,7 @@ describe("DashboardPage", () => {
     });
 
     it("shows albums shared with a Member and no nothing-shared message", async () => {
-      stubDashboardFetch({
+      stubHomeFetch({
         username: "jamie",
         role: "user",
         userId: "u2",
@@ -914,7 +914,7 @@ describe("DashboardPage", () => {
           },
         ],
       });
-      renderDashboard();
+      renderHome();
       expect(await screen.findByText(/Albums shared with you/i)).toBeInTheDocument();
       expect(screen.getByText("Beach day")).toBeInTheDocument();
       expect(screen.getByRole("link", { name: /^View album$/i })).toHaveAttribute(
@@ -925,14 +925,14 @@ describe("DashboardPage", () => {
     });
 
     it("gives a Member with a share but no drive card a See all shared items link", async () => {
-      stubDashboardFetch({
+      stubHomeFetch({
         username: "jamie",
         role: "user",
         userId: "u2",
         drives: [],
         access: [WORK_GRANT],
       });
-      renderDashboard();
+      renderHome();
       expect(await screen.findByRole("link", { name: /See all shared items/i })).toHaveAttribute(
         "href",
         "/shared",
@@ -952,8 +952,8 @@ describe("DashboardPage", () => {
           { kind: "drive", driveId: "d1", path: "", at: now - 2 * 86_400_000 },
         ]),
       );
-      const fetchMock = stubDashboardFetch();
-      renderDashboard();
+      const fetchMock = stubHomeFetch();
+      renderHome();
       expect(await screen.findByRole("heading", { name: "Recents" })).toBeInTheDocument();
       await waitForRequests(fetchMock, ADMIN_REQUESTS);
 
@@ -985,8 +985,8 @@ describe("DashboardPage", () => {
         path: `Docs/file${i + 1}.txt`,
         at: now - (i + 1) * 60_000,
       }));
-      stubDashboardFetch({ recents });
-      renderDashboard();
+      stubHomeFetch({ recents });
+      renderHome();
       expect(await screen.findByText("file1.txt")).toBeInTheDocument();
       const card = recentsCard();
       expect(within(card).getAllByRole("link")).toHaveLength(15);
@@ -1012,8 +1012,8 @@ describe("DashboardPage", () => {
         path: `Docs/file${i + 1}.txt`,
         at: now - (i + 1) * 60_000,
       }));
-      stubDashboardFetch({ recents });
-      renderDashboard();
+      stubHomeFetch({ recents });
+      renderHome();
       expect(await screen.findByText("file1.txt")).toBeInTheDocument();
       const card = recentsCard();
       expect(within(card).getAllByRole("link")).toHaveLength(5);
@@ -1023,16 +1023,16 @@ describe("DashboardPage", () => {
     });
 
     it("hides the Recents card when there is nothing to resume", async () => {
-      const fetchMock = stubDashboardFetch();
-      renderDashboard();
+      const fetchMock = stubHomeFetch();
+      renderHome();
       await screen.findByRole("link", { name: "Open" });
       await waitForRequests(fetchMock, ADMIN_REQUESTS);
       expect(screen.queryByRole("heading", { name: "Recents" })).not.toBeInTheDocument();
     });
 
     it("hides the Recents card when the server list is empty", async () => {
-      const fetchMock = stubDashboardFetch({ recents: [] });
-      renderDashboard();
+      const fetchMock = stubHomeFetch({ recents: [] });
+      renderHome();
       await screen.findByRole("link", { name: "Open" });
       await waitForRequests(fetchMock, ADMIN_REQUESTS);
       expect(screen.queryByRole("heading", { name: "Recents" })).not.toBeInTheDocument();
@@ -1048,14 +1048,14 @@ describe("DashboardPage", () => {
         "luna.recentItems.jamie",
         JSON.stringify([{ kind: "file", driveId: "d1", path: "Recipes.docx", at: now }]),
       );
-      stubDashboardFetch({
+      stubHomeFetch({
         username: "jamie",
         role: "user",
         userId: "u2",
         drives: [PHOTOS_DRIVE],
         access: [ROOT_GRANT],
       });
-      renderDashboard();
+      renderHome();
       expect(await screen.findByText("Recipes.docx")).toBeInTheDocument();
       expect(screen.queryByText("secret.md")).not.toBeInTheDocument();
     });
@@ -1066,10 +1066,10 @@ describe("DashboardPage", () => {
         "luna.recentItems.max",
         JSON.stringify([{ kind: "file", driveId: "d1", path: "whiteboard.excalidraw", at: now }]),
       );
-      stubDashboardFetch({
+      stubHomeFetch({
         recents: [{ kind: "file", driveId: "d1", path: "67.excalidraw", at: now - 60_000 }],
       });
-      renderDashboard();
+      renderHome();
       expect(await screen.findByText("67.excalidraw")).toBeInTheDocument();
       expect(screen.queryByText("whiteboard.excalidraw")).not.toBeInTheDocument();
       const links = within(recentsCard()).getAllByRole("link");
@@ -1082,8 +1082,8 @@ describe("DashboardPage", () => {
     const DUE = { set: true, set_at: 0, luna_id: "luna-1", signing_public: "", check_due: true, phrase_words: 24 };
 
     it("opens the check with the phrase length Luna reports, and closes it once the phrase is verified", async () => {
-      stubDashboardFetch({ cloudBackups: [cloudBackupRow()], phrase: DUE });
-      renderDashboard();
+      stubHomeFetch({ cloudBackups: [cloudBackupRow()], phrase: DUE });
+      renderHome();
       await userEvent.click(await screen.findByRole("button", { name: "Check now" }));
       expect(await screen.findByTestId("phrase-check-words")).toHaveTextContent("24");
       await userEvent.click(screen.getByRole("button", { name: "Phrase verified" }));
@@ -1093,23 +1093,23 @@ describe("DashboardPage", () => {
 
   describe("Backups line", () => {
     it("shows All backed up and a See all backups button when every backup is healthy", async () => {
-      stubDashboardFetch({ backups: [backupRow()] });
-      renderDashboard();
+      stubHomeFetch({ backups: [backupRow()] });
+      renderHome();
       const region = await screen.findByRole("region", { name: "Backups" });
       expect(within(region).getByText("All backed up")).toBeInTheDocument();
       expect(within(region).getByRole("button", { name: "See all backups" })).toBeInTheDocument();
     });
 
     it("places the backups line before the drive cards", async () => {
-      stubDashboardFetch({ backups: [backupRow()] });
-      renderDashboard();
+      stubHomeFetch({ backups: [backupRow()] });
+      renderHome();
       const card = await screen.findByRole("heading", { name: "Family photos" });
       const region = await screen.findByRole("region", { name: "Backups" });
       expect(region.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
     it("shows a Member with their own healthy backup the same quiet line", async () => {
-      stubDashboardFetch({
+      stubHomeFetch({
         username: "jamie",
         role: "user",
         userId: "u2",
@@ -1117,7 +1117,7 @@ describe("DashboardPage", () => {
         access: [ROOT_GRANT],
         backups: [backupRow({ created_by: "u2" })],
       });
-      renderDashboard();
+      renderHome();
       const region = await screen.findByRole("region", { name: "Backups" });
       expect(within(region).getByText("All backed up")).toBeInTheDocument();
       expect(within(region).getByRole("button", { name: "See all backups" })).toBeInTheDocument();
@@ -1125,8 +1125,8 @@ describe("DashboardPage", () => {
     });
 
     it("shows no backups region when there are no backups", async () => {
-      const fetchMock = stubDashboardFetch({ backups: [] });
-      renderDashboard();
+      const fetchMock = stubHomeFetch({ backups: [] });
+      renderHome();
       await screen.findByRole("link", { name: "Open" });
       await waitForRequests(fetchMock, ADMIN_REQUESTS);
       expect(screen.queryByRole("region", { name: "Backups" })).not.toBeInTheDocument();
@@ -1135,9 +1135,9 @@ describe("DashboardPage", () => {
   });
 
   describe("requests", () => {
-    it("asks for each Admin dashboard request once, so Needs you and the cards share their data", async () => {
-      const fetchMock = stubDashboardFetch({ backups: [backupRow()] });
-      renderDashboard();
+    it("asks for each Admin Home request once, so Needs you and the cards share their data", async () => {
+      const fetchMock = stubHomeFetch({ backups: [backupRow()] });
+      renderHome();
       await screen.findByText("30 GB free");
       const paths = [
         ...ADMIN_REQUESTS,
@@ -1159,8 +1159,8 @@ describe("DashboardPage", () => {
       }
     });
 
-    it("asks for each request of a Member's dashboard once and leaves out the Admin-only ones", async () => {
-      const fetchMock = stubDashboardFetch({
+    it("asks for each request of a Member's Home once and leaves out the Admin-only ones", async () => {
+      const fetchMock = stubHomeFetch({
         username: "jamie",
         role: "user",
         userId: "u2",
@@ -1168,7 +1168,7 @@ describe("DashboardPage", () => {
         access: [ROOT_GRANT],
         backups: [backupRow({ created_by: "u2" })],
       });
-      renderDashboard();
+      renderHome();
       await screen.findByRole("link", { name: "Open" });
       const paths = [...MEMBER_REQUESTS, "/api/v1/drives", "/api/v1/cloud/phrase", "/api/v1/drives/d1/summary"];
       await waitForRequests(fetchMock, paths);

@@ -111,7 +111,7 @@ struct InspectionJson {
     cant_protect_reason: Option<String>,
 }
 
-/// Home-dashboard snapshot for one adopted drive. Space is `statvfs`;
+/// Home snapshot for one adopted drive. Space is `statvfs`;
 /// folder/file counts and shortcuts are top-level only (no tree walk).
 #[derive(Serialize)]
 struct DriveSummaryJson {

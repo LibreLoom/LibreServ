@@ -353,7 +353,7 @@ describe("keeping the world across a page load", () => {
   });
 
   it("a reload without ?__mock= picks the world up where it was; ?__mock= starts fresh", async () => {
-    window.history.replaceState(null, "", `/?__mock=${encodeURIComponent("dashboard/calm")}`);
+    window.history.replaceState(null, "", `/?__mock=${encodeURIComponent("home/calm")}`);
     expect(bootMock()).toBe(true);
     await call("POST", "/api/v1/me/recents", { kind: "file", driveId: "d1", path: "Documents/notes.txt" });
     /** @type {any} */ (window).__lunaFake.saveNow();
@@ -366,7 +366,7 @@ describe("keeping the world across a page load", () => {
     window.Date = RealDate;
 
     // The gallery's Reload: the flag is back, so the data is fresh.
-    window.history.replaceState(null, "", `/?__mock=${encodeURIComponent("dashboard/calm")}`);
+    window.history.replaceState(null, "", `/?__mock=${encodeURIComponent("home/calm")}`);
     expect(bootMock()).toBe(true);
     expect((await call("GET", "/api/v1/me/recents")).data).toHaveLength(0);
   });

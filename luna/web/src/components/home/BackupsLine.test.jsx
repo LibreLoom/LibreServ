@@ -57,7 +57,7 @@ function cloudBackup(overrides = {}) {
   });
 }
 
-/** Rows as the dashboard builds them: drive rows first, then cloud rows. */
+/** Rows as Home builds them: drive rows first, then cloud rows. */
 function rowsOf(drive = [], cloud = []) {
   return buildBackupRows(drive, cloud);
 }

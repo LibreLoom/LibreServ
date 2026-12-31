@@ -388,7 +388,7 @@ fn list_trash_view(
 /// One folder's entries filtered to what `user` may browse — the same rows
 /// the `list` endpoint returns.
 /// Top-level folder count, file count and shortcut folder names for the
-/// dashboard card — taken from the same listing the Files page shows, so
+/// the Home card — taken from the same listing the Files page shows, so
 /// private folders appear under their real names and nothing the caller
 /// can't open is counted.
 pub(crate) fn root_summary(
@@ -632,7 +632,7 @@ fn get_recents_sync(
     let mut to_delete = Vec::new();
     let mut to_update = Vec::new();
 
-    // Return everything the daemon keeps; the dashboard card shows the same list.
+    // Return everything the daemon keeps; the Home card shows the same list.
     let limit = files::recents::RECENTS_LIMIT_PER_USER;
 
     // Every row (already capped at RECENTS_LIMIT_PER_USER) is checked so stale

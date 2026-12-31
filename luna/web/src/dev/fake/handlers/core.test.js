@@ -33,7 +33,7 @@ afterEach(() => {
 });
 
 describe("fake GET /api/v1/connect/status", () => {
-  it("keeps connect_error and revoked state so the dashboard can build its Needs you row", async () => {
+  it("keeps connect_error and revoked state so Home can build its Needs you row", async () => {
     startFake((w) => {
       w.connect = {
         state: "revoked",

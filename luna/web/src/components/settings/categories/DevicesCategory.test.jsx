@@ -415,7 +415,7 @@ describe("DevicesCategory", () => {
     expect(await screen.findByRole("dialog", { name: "Add a device" })).toBeInTheDocument();
   });
 
-  it("opens Add a device straight away when the dashboard asks for it", async () => {
+  it("opens Add a device straight away when Home asks for it", async () => {
     stubFetch({ devices: [] });
     renderDevices({ pathname: "/settings", hash: "#devices", state: { openAddDevice: true } });
     expect(await screen.findByRole("dialog", { name: "Add a device" })).toBeInTheDocument();

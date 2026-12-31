@@ -30,7 +30,7 @@ const FilesPage = lazyWithPreload(() => import("./pages/FilesPage"));
 const FilePage = lazyWithPreload(() => import("./pages/FilePage"));
 const PhotosPage = lazyWithPreload(() => import("./pages/PhotosPage"));
 const SharedPage = lazyWithPreload(() => import("./pages/SharedPage"));
-const DashboardPage = lazyWithPreload(() => import("./pages/DashboardPage"));
+const HomePage = lazyWithPreload(() => import("./pages/HomePage"));
 const LoginPage = lazyWithPreload(() => import("./pages/LoginPage"));
 const SetupPage = lazyWithPreload(() => import("./pages/SetupPage"));
 const NotFoundPage = lazyWithPreload(() => import("./pages/NotFoundPage"));
@@ -55,7 +55,7 @@ const queryClient = new QueryClient({
 });
 
 const NAV_PAGES = {
-  "/": DashboardPage,
+  "/": HomePage,
   "/photos": PhotosPage,
   "/files": FilesPage,
   "/shared": SharedPage,
@@ -176,7 +176,7 @@ function RequireAuth({ children }) {
   return children;
 }
 
-/** Feeds the dashboard "Recents" card from wherever the user browses. */
+/** Feeds the Home "Recents" card from wherever the user browses. */
 function RecentItemsTracker() {
   useRecentItemsTracker();
   return null;
@@ -331,7 +331,7 @@ function AppShell() {
 }
 
 /**
- * /login fetches the Dashboard's code while the user types (W3). Only that
+ * /login fetches Home's code while the user types (W3). Only that
  * page: the rest would be decoding on a slow box right as sign-in finishes.
  */
 function LoginRoute() {
@@ -367,7 +367,7 @@ function App() {
               <Route path="/s/:token" element={<PublicSharePage />} />
               <Route path="/invite/:token" element={<InvitePage />} />
               <Route element={<AppShell />}>
-                <Route path="/" element={<DashboardPage />} />
+                <Route path="/" element={<HomePage />} />
                 <Route path="/files" element={<FilesPage />} />
                 <Route path="/files/:id" element={<FilePage />} />
                 <Route path="/photos" element={<PhotosPage />} />

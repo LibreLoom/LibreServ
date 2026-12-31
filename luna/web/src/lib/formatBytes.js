@@ -1,4 +1,4 @@
-/** Decimal sizes (1 KB = 1000 B), matching the Files page and the dashboard. */
+/** Decimal sizes (1 KB = 1000 B), matching the Files page and Home. */
 const BYTE_UNITS = ["KB", "MB", "GB", "TB"];
 
 export function formatBytes(bytes) {

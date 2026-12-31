@@ -1,7 +1,7 @@
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
-import { renderDashboard, stubDashboardFetch } from "../test/dashboardHarness.jsx";
+import { renderHome, stubHomeFetch } from "../test/homeHarness.jsx";
 
 const NOTICE = {
   id: "n1",
@@ -17,10 +17,10 @@ function requestedPaths(fetchMock) {
   return fetchMock.mock.calls.map(([url]) => new URL(String(url), "http://localhost").pathname);
 }
 
-describe("Dashboard one-time notices", () => {
+describe("Home one-time notices", () => {
   it("shows a drive notice and dismisses it for this person", async () => {
-    const fetchMock = stubDashboardFetch({ notices: [NOTICE] });
-    renderDashboard();
+    const fetchMock = stubHomeFetch({ notices: [NOTICE] });
+    renderHome();
 
     const section = await screen.findByRole("region", { name: "Notices" });
     expect(within(section).getByText("Family photos")).toBeInTheDocument();
@@ -34,8 +34,8 @@ describe("Dashboard one-time notices", () => {
   });
 
   it("draws no notices card when there is nothing to say", async () => {
-    stubDashboardFetch();
-    renderDashboard();
+    stubHomeFetch();
+    renderHome();
 
     // The drives column is the last thing the page settles; by then a notice
     // card would already be on screen if there were one.

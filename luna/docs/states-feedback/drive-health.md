@@ -1,4 +1,4 @@
-# Drive health and unopenable drives: implementation spec (stream C plus 3: `dashboard/drive-unmounted`)
+# Drive health and unopenable drives: implementation spec (stream C plus 3: `home/drive-unmounted`)
 
 Status: shipped 23 Oct 2026 (`5b63a6d5`, web `d0a0d757`/`919cbd3e`/`d7e36bf7`). "What the code does today" below describes the pre-fix code and stays as history; the health JSON contract is live.
 
@@ -6,7 +6,7 @@ Status: shipped 23 Oct 2026 (`5b63a6d5`, web `d0a0d757`/`919cbd3e`/`d7e36bf7`). 
 
 **Why warning and failed look the same.** lunad never sends `overall: "warning"`.
 - `smart.rs` sets `overall` to `"passed"`, `"unknown"`, `"failed"` (when exit bits 2–3 are set), or the raw text after the `-H` line (for example `"FAILED!"`).
-- The fake made up `"warning"` for d2 in `dashboard/drive-unhealthy`.
+- The fake made up `"warning"` for d2 in `home/drive-unhealthy`.
 - `describeDriveHealth` (`luna/web/src/lib/driveHealth.js`) treats anything other than `"passed"` as the error case. So d2 shows "needs attention", the same as d1.
 - The real design gap is the same: lunad has no warning level, and the web decides health from two raw numbers.
 
@@ -171,13 +171,13 @@ Signals are sorted failing first, then watch, then note, with the table order ke
 - A dead Luna mount reads `mounted: false` in the list and summary, and "Luna can't open {label}." in the system check.
 - `smart_check` and the web give the same verdict, because both read `verdict`.
 
-**Scenarios closed (real side):** `dashboard/drive-unhealthy`, `files/failing-drive`, `dashboard/drive-unmounted`.
+**Scenarios closed (real side):** `home/drive-unhealthy`, `files/failing-drive`, `home/drive-unmounted`.
 
 **Self-check:** `cargo check -p lunad --tests`. Don't run tests; they go through `./ci`.
 
 ---
 
-## Brief W1 (sonnet): health copy, Needs you, dashboard
+## Brief W1 (sonnet): health copy, Needs you, Home
 
 **Owned files:**
 - `luna/web/src/lib/driveHealth.js` (+ `.test.js`)
@@ -185,10 +185,10 @@ Signals are sorted failing first, then watch, then note, with the table order ke
 - `luna/web/src/lib/drives.js`
 - `luna/web/src/hooks/useNeedsYou.js` (+ test)
 - new `luna/web/src/hooks/useDriveHealth.js`
-- `luna/web/src/components/dashboard/NeedsYou.jsx` (+ test)
-- `luna/web/src/components/dashboard/DriveHomeCard.jsx` (+ test)
+- `luna/web/src/components/home/NeedsYou.jsx` (+ test)
+- `luna/web/src/components/home/DriveHomeCard.jsx` (+ test)
 - `luna/web/src/components/common/DriveStatusPill.jsx` (+ test)
-- `luna/web/src/pages/DashboardNeedsYou.test.jsx`
+- `luna/web/src/pages/HomeNeedsYou.test.jsx`
 
 **Changes:**
 1. **`useDriveHealth(drive, isAdmin)`:**
@@ -291,11 +291,11 @@ Signals are sorted failing first, then watch, then note, with the table order ke
 - `NeedsYou.test.jsx`: the warning tone icon.
 - `DriveStatusPill.test.jsx`: `Can't open`, `Failing`, `Showing wear`, no `Ready` when failing.
 - `DriveHomeCard.test.jsx`: unopenable as Admin and as Member.
-- `DashboardNeedsYou.test.jsx`: the two-drive scenario shows one failing row and one wear row.
+- `HomeNeedsYou.test.jsx`: the two-drive scenario shows one failing row and one wear row.
 
 **Acceptance:** watch and failing differ in icon, words and action; nothing says "needs attention"; no web code compares numbers to thresholds.
 
-**Scenarios closed:** `dashboard/drive-unhealthy`, `dashboard/drive-unmounted` (dashboard half), `dashboard/everything-wrong` (drive rows).
+**Scenarios closed:** `home/drive-unhealthy`, `home/drive-unmounted` (the Home half), `home/everything-wrong` (drive rows).
 
 **Self-check:** `npm run typecheck`, `npm run scan:colors` (in `luna/web`).
 
@@ -335,7 +335,7 @@ Signals are sorted failing first, then watch, then note, with the table order ke
 - `files/failing-drive` shows the warning, what tripped and what to do, while browsing still works.
 - The string `Storage will show once Luna can read this drive.` is gone from the unopenable state.
 
-**Scenarios closed:** `files/failing-drive`, `dashboard/drive-unmounted` (Files half).
+**Scenarios closed:** `files/failing-drive`, `home/drive-unmounted` (Files half).
 
 **Self-check:** `npm run typecheck`, `npm run scan:colors`.
 
@@ -355,15 +355,15 @@ Signals are sorted failing first, then watch, then note, with the table order ke
 - Once 1.4 lands, Members get `mounted` too.
 
 **Scenarios to fix:**
-- **`dashboard/drive-unhealthy`:**
+- **`home/drive-unhealthy`:**
   - d1 = `smartHealth({verdict:"failing", overall:"failed", status_bits:8, reallocated_sectors:120, temperature_c:55, signals:[{kind:"self_check_failed",level:"failing",value:null,limit:null},{kind:"reallocated_sectors",level:"failing",value:120,limit:100},{kind:"temperature",level:"note",value:55,limit:60}]})`
   - d2 = `smartHealth({verdict:"watch", reallocated_sectors:4, temperature_c:48, signals:[{kind:"reallocated_sectors",level:"watch",value:4,limit:100}]})`
   - Check: `"Drive 1 is failing, with a red icon, and says why and to copy files off now"`, `"Drive 2 is showing wear, with a yellow icon, and says to keep using it and back it up"`, `"Files: Drive 2 health details say 48°C · normal"`.
 - **`files/failing-drive`:** use the d1 shape. Check: `"A notice above the files says the drive is failing, with a link to what's wrong"`, `"Drive health on Files lists what tripped and What to do"`, `"Browsing still works"`.
-- **`dashboard/drive-unmounted`:** seed `w.drives[0].mounted = false` (and drop the summary-only seed). Check: `"Card pill says Can't open, not Ready"`, `"Needs you: Drive can't be opened, and the button opens Files at that drive"`, `"Files card has no Browse button and says why"`.
-- **`dashboard/drive-failed`:** delete it (lunad has no `"failed"` state). Also remove `state:"failed"` from `everything-wrong`: use `mounted:false` on `drives[2]` and the d1 failing shape.
+- **`home/drive-unmounted`:** seed `w.drives[0].mounted = false` (and drop the summary-only seed). Check: `"Card pill says Can't open, not Ready"`, `"Needs you: Drive can't be opened, and the button opens Files at that drive"`, `"Files card has no Browse button and says why"`.
+- **`home/drive-failed`:** delete it (lunad has no `"failed"` state). Also remove `state:"failed"` from `everything-wrong`: use `mounted:false` on `drives[2]` and the d1 failing shape.
 - Check `fake/handlers/files.js` for `"failed"` and remove it.
-- **New:** `dashboard/drive-hot` (temp 61, watch temperature signal), `files/health-unknown` (`available:false, reason:"no_report", verdict:"unknown"`), `files/drive-healthy-details` (ok, temp 52 note: "warm" row).
+- **New:** `home/drive-hot` (temp 61, watch temperature signal), `files/health-unknown` (`available:false, reason:"no_report", verdict:"unknown"`), `files/drive-healthy-details` (ok, temp 52 note: "warm" row).
 - **System-check rows:** in `everything-wrong` and `settings/about-versions`, add a `drive_d1_smart` FAILED check with lunad's new strings (`"Drive 1 is failing. Copy your files to another drive now."`). Checks: it shows under system checks but never as a second Needs-you row.
 - **Contract (1.8):** add the health, list and summary JSON from Brief L's API tests to the contract fixtures when that lands.
 
@@ -382,4 +382,4 @@ L, then the fake and W1 in parallel (they share the contract above), then W2. Re
 - /home/plainskill/Projects/LibreServ/luna/web/src/lib/driveHealth.js
 - /home/plainskill/Projects/LibreServ/luna/web/src/lib/needsYou.js
 - /home/plainskill/Projects/LibreServ/luna/web/src/pages/FilesPage.jsx
-- /home/plainskill/Projects/LibreServ/luna/web/src/dev/scenarios/dashboard.scenarios.js
+- /home/plainskill/Projects/LibreServ/luna/web/src/dev/scenarios/home.scenarios.js

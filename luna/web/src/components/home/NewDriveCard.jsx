@@ -7,7 +7,7 @@ import { formatBytes } from "../../lib/formatBytes.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
- * What the dashboard says about drives Luna found but hasn't added yet. It sits below the
+ * What Home says about drives Luna found but hasn't added yet. It sits below the
  * added drives and sends the Admin to the Files page, where each one can be previewed and
  * added — including a password-protected drive, which asks for its password inside the
  * Add-drive window.

@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { ApiError, getJson } from "../lib/api.js";
-import { drivesQuery } from "../lib/dashboardData.js";
+import { drivesQuery } from "../lib/homeData.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { buildNeedsYouItems } from "../lib/needsYou.js";
 import { withDevMockDetected } from "../lib/devMockDrives.js";
@@ -44,9 +44,9 @@ async function getJsonSkipForbidden(path) {
 }
 
 /**
- * Every query the Needs you zone reads, with keys shared with the dashboard and
+ * Every query the Needs you zone reads, with keys shared with Home and
  * the Files page so nothing is fetched twice. Admin-only requests stay disabled
- * for Members. `connectLink` is the Luna Connect link from the dashboard's auth
+ * for Members. `connectLink` is the Luna Connect link from Home's auth
  * status read; the page passes it so the paused-backup row covers Members too.
  * @param {import("../lib/needsYou.js").NeedsYouInput["connectLink"]} [connectLink]
  */
@@ -125,10 +125,10 @@ export default function useNeedsYou(connectLink = null) {
   return {
     items,
     isLoading: drives.isLoading || backupRowsResult.isLoading,
-    // Every first read the Needs you zone and header pills draw from. The Dashboard waits for this
+    // Every first read the Needs you zone and header pills draw from. Home waits for this
     // (briefly) so its sections arrive together instead of one by one. Per-drive summary and
     // health reads are left out: those cards show their own loading states, and one busy
-    // drive must not hold the whole Dashboard back.
+    // drive must not hold the whole Home back.
     initialLoading:
       drives.isLoading ||
       backupRowsResult.isLoading ||

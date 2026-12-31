@@ -9,7 +9,7 @@ export default [
     id: "auth/signed-in-admin",
     area: "Sign-in",
     title: "Admin, everything normal",
-    check: ["Dashboard loads with one drive", "Navbar shows every page", "Sign out returns to the sign-in form"],
+    check: ["Home loads with one drive", "Navbar shows every page", "Sign out returns to the sign-in form"],
   },
   {
     id: "auth/signed-out",
@@ -35,7 +35,7 @@ export default [
       w.users.push(m);
       w.sessionUserId = "u2";
     },
-    check: ["No admin-only cards on the dashboard", "Settings hides the Users and About categories", "A direct /settings#users hash falls back instead of showing the list"],
+    check: ["No admin-only cards on Home", "Settings hides the Users and About categories", "A direct /settings#users hash falls back instead of showing the list"],
   },
   {
     id: "auth/member-needs-phrase",

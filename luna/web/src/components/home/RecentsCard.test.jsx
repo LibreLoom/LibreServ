@@ -10,7 +10,7 @@ const DAY = 86_400_000;
 
 const DRIVES = [{ id: "d1", label: "Family photos" }];
 
-/** The two kinds of recents, newest first, the way the dashboard hands them over. */
+/** The two kinds of recents, newest first, the way Home hands them over. */
 function twoKinds() {
   const now = Date.now();
   return [
@@ -39,7 +39,7 @@ function renderCard(props = {}) {
 }
 
 /**
- * Stubs window.matchMedia for the 768px dashboard breakpoint and returns a
+ * Stubs window.matchMedia for the 768px Home breakpoint and returns a
  * helper that fires change listeners to simulate crossing it.
  *
  * @param {boolean} initialIsMdUp

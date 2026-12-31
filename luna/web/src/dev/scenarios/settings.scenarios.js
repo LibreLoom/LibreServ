@@ -131,7 +131,7 @@ export default [
       "Add user opens on Invitation link; Set a password is the second choice",
       "Create a link and see the full URL, QR code and the 24-hour line",
       "Canceling a pending invitation removes its row and shows a toast",
-      "Open /invite/invite-member-token (signed out or signed in), choose a name, username and password, and land signed in on the dashboard as that new Member",
+      "Open /invite/invite-member-token (signed out or signed in), choose a name, username and password, and land signed in on Home as that new Member",
     ],
   },
   {
@@ -758,7 +758,7 @@ export default [
     area: "404",
     title: "Page that doesn't exist",
     url: "/no/such/page",
-    check: ["Friendly message and a button back to the dashboard", "Navbar not broken"],
+    check: ["Friendly message and a button back to Home", "Navbar not broken"],
   },
   {
     id: "notfound/signed-out",

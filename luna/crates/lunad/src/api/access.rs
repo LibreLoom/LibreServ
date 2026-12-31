@@ -2,7 +2,7 @@
 //! drives, and albums.
 //!
 //! Signed-in routes live under `/api/v1/access` (`/api/v1/me/access` is kept
-//! for the member dashboard). The public surface is `/s/{token}` — one URL
+//! for the member Home page). The public surface is `/s/{token}` — one URL
 //! scheme for file, folder, drop-box, and album links. Password-protected
 //! links set a short-lived `luna_link_<id>` proof cookie after the first
 //! correct `X-Share-Password` so media tags can load without the header.

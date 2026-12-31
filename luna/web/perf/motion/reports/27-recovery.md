@@ -52,7 +52,7 @@ LUNA_MOTION_SOFT=1 LUNA_MOTION_REPEAT=3 LUNA_MOTION_CASES=27/ npm run perf:motio
 | Question → new phrase to write down | `27/phrase-write-step` | 16.7 | 16.7 | 33.4 | 1 | 0ms | 20 / 5.2ms | 24 / 5.4ms | **pass** |
 | Write down → confirm (m-late) | `27/phrase-write-confirm` | 16.7 | 16.8 | 16.8 | 0 | 0ms | 22 / 5.1ms | 24 / 4.9ms | **pass** |
 | Confirm → write down (m-late) | `27/phrase-write-back` | 16.7 | 16.7 | 16.8 | 0 | 0ms | 22 / 5.3ms | 26 / 4.6ms | **pass** |
-| The same check from the dashboard | `27/dashboard-check-open` | 16.7 | 16.7 | 33.4 | 1 | 0ms | 8 / 4.6ms | 38 / 13.5ms | **pass** |
+| The same check from Home | `27/home-check-open` | 16.7 | 16.7 | 33.4 | 1 | 0ms | 8 / 4.6ms | 38 / 13.5ms | **pass** |
 
 The three failures, reproduced in `g27-suspects` (worst of three, one run's max
 / missed in brackets):
@@ -78,7 +78,7 @@ All three failures' causes are outside the recipes; see "Unfixed" below.
 | Question → write down | `27/phrase-write-step` | 16.7 | 16.8 | 33.3 | 1 | 0ms | 21 / 6.8ms | 25 / 6.8ms | fail¹ |
 | Write down → confirm | `27/phrase-write-confirm` | 16.7 | 16.7 | 16.8 | 0 | 0ms | 22 / 7.5ms | 24 / 5.2ms | fail¹ |
 | Confirm → write down | `27/phrase-write-back` | 16.7 | 16.7 | 16.8 | 0 | 0ms | 21 / 7.3ms | 25 / 3.7ms | fail¹ |
-| Dashboard check open | `27/dashboard-check-open` | 16.7 | 33.3 | 33.5 | 3 | 0ms | 8 / 3.6ms | 38 / 12.6ms | fail |
+| Home check open | `27/home-check-open` | 16.7 | 33.3 | 33.5 | 3 | 0ms | 8 / 3.6ms | 38 / 12.6ms | fail |
 
 ¹ these three failed on `claimed recipe(s) did not animate: m-late`: the step
 change had no animation at all (see the fix below), so their frame numbers were
@@ -96,7 +96,7 @@ already clean.
 | `27/phrase-write-step` | `settings/remote-on` | answer "No, it's only mine": the write-down step with 24 word pills | 900ms |
 | `27/phrase-write-confirm` | `settings/remote-on` | "I wrote it down": 24 pills → three-word confirm form | 800ms |
 | `27/phrase-write-back` | `settings/remote-on` | "Back to the phrase": confirm form → 24 pills | 800ms |
-| `27/dashboard-check-open` | `dashboard/check-overdue` | "Check now": the same check dialog, opened from the dashboard | 900ms |
+| `27/home-check-open` | `home/check-overdue` | "Check now": the same check dialog, opened from Home | 900ms |
 
 ## Verdict on the recipes
 

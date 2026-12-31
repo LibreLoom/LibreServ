@@ -40,7 +40,7 @@ Our users are **not technical**, and **nobody should ever need a terminal**: eve
 
 **Define terms; don't avoid them** — in the sentence (`RJ45 (ethernet) cable`), or with `InfoHint` (ⓘ aside) / `TermHint` (dotted underline) from `shared/ui/components/ui/Tooltip.jsx`. Usually needs a gloss: SMTP, SSH, DNS, TLS/HTTPS, port, subdomain, API, webhook, OIDC, DDNS, RJ45, ethernet.
 
-Not covered: code comments, logs, internal docs. Dashboard greetings (pigeons, snacks) are personality — leave them; roles, permissions, and setup steps are not the place for it.
+Not covered: code comments, logs, internal docs. Home greetings (pigeons, snacks) are personality — leave them; roles, permissions, and setup steps are not the place for it.
 
 **Wall of shame** — shipped once, never again:
 

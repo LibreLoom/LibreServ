@@ -6,7 +6,7 @@ import { sharedItemAction, sharedItemHref } from "../../lib/access.js";
 import { ArrowRight, ChevronRight } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
-/** The dashboard lists only the first few; the Photos page holds the full list. */
+/** Home lists only the first few; the Photos page holds the full list. */
 const MAX_ALBUMS = 8;
 
 /**

@@ -10,7 +10,7 @@ import { backupKindLabel, backupStatus, backupWaitingReason, lastCopyLine } from
 /**
  * One backup as a layered row: kind eyebrow with its status pill, the name in mono, a pill for
  * where the copies live, when the last copy finished, then any note and actions (children).
- * Same shape as the dashboard's Recents rows. `surface` is the row's own surface; put it on the
+ * Same shape as Home's Recents rows. `surface` is the row's own surface; put it on the
  * opposite of what it sits on (cards are secondary, so rows there are primary).
  *
  * @param {{

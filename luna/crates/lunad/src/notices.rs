@@ -103,7 +103,7 @@ pub fn publish_drive_repair(
 }
 
 /// Record that Luna now runs `version`. Only the newest completion notice is
-/// kept, so two updates close together do not stack up on the dashboard.
+/// kept, so two updates close together do not stack up on Home.
 pub fn publish_luna_updated(conn: &Connection, version: &str, notes: &str) -> anyhow::Result<()> {
     let version = version.trim();
     if version.is_empty() {

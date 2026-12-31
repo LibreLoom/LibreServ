@@ -44,11 +44,11 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Theme change | Preset, custom palette, light, dark or system switch | root palette variables and palette dots, slow 1.5s melt on the effects-slow spring |
 | Elevation | Any surface that used a shadow | a border or a ring; box shadows are banned |
 
-## Dashboard
+## Home
 
 | Surface | Change | Recipe |
 | --- | --- | --- |
-| Settled dashboard content | Arrives after the first reveal | `m-late` gated on `waited` |
+| Settled Home content | Arrives after the first reveal | `m-late` gated on `waited` |
 | Needs-you card | Expanded list | `useSpringExpand` rows; inserted rows `m-late` |
 | Notices card | Row arrives | `PageNotice` (`Card late`) |
 | Devices card | Dismiss / fold | `m-expand-margin` |

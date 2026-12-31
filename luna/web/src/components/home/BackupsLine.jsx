@@ -10,7 +10,7 @@ import lazyWithPreload from "../../lib/lazyWithPreload.js";
 const AllBackupsModal = lazyWithPreload(() => import("./AllBackupsModal.jsx"));
 
 /**
- * One quiet row on the dashboard: how backed up things are, and a way to see every backup.
+ * One quiet row on Home: how backed up things are, and a way to see every backup.
  * Hidden when there are no backups.
  * @param {{ rows?: any[] }} props
  */

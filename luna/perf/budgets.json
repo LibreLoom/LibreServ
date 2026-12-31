@@ -8,9 +8,9 @@
     "photos": "50,000 photos (JPEG + HEIC mix)"
   },
   "journeys": {
-    "W1":  { "product": "web", "name": "Cold first load to usable Dashboard", "lan_ms": 1500, "remote_ms": 3000 },
-    "W2":  { "product": "web", "name": "Warm reload to usable Dashboard", "lan_ms": 600, "remote_ms": 1200 },
-    "W3":  { "product": "web", "name": "Login submit to Dashboard", "lan_ms": 500, "remote_ms": 1000 },
+    "W1":  { "product": "web", "name": "Cold first load to usable Home", "lan_ms": 1500, "remote_ms": 3000 },
+    "W2":  { "product": "web", "name": "Warm reload to usable Home", "lan_ms": 600, "remote_ms": 1200 },
+    "W3":  { "product": "web", "name": "Login submit to Home", "lan_ms": 500, "remote_ms": 1000 },
     "W4":  { "product": "web", "name": "Open folder_small, first rows visible", "lan_ms": 250, "remote_ms": 600 },
     "W5":  { "product": "web", "name": "Open folder_large, first rows visible", "lan_ms": 800, "remote_ms": 1500, "max_long_task_ms": 50 },
     "W6":  { "product": "web", "name": "Scroll folder_large end to end", "min_fps": 60, "max_frame_ms": 50 },

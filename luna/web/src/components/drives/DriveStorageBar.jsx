@@ -45,7 +45,7 @@ function DriveStorageSkeleton() {
 
 /**
  * A drive's free space, how much is used, and a usage bar. Every drive card
- * shows its space through this one component, so the Dashboard and Files agree.
+ * shows its space through this one component, so Home and Files agree.
  *
  * It never invents numbers: while the summary loads it keeps the bar's shape
  * with a skeleton. Without a real reading it says why (could not read, nothing

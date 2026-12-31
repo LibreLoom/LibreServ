@@ -142,7 +142,7 @@ describe("SettingsPage", () => {
     }
   });
 
-  it("opens straight to the System checks card when a dashboard warning asks for it", async () => {
+  it("opens straight to the System checks card when a Home warning asks for it", async () => {
     stubFetch("admin");
     renderPage({ pathname: "/settings", hash: "#about", state: { openSystemChecks: true } });
     const heading = await screen.findByRole("heading", { name: "System checks" });

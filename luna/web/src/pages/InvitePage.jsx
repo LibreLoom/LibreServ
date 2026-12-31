@@ -119,7 +119,7 @@ function RedeemForm({ role, lunaName, token }) {
       // cannot show this form again for a redeemed invitation.
       queryClient.removeQueries({ queryKey: ["invite", token] });
       // The redeem response sets the session cookie; refresh auth so RequireAuth
-      // sees the new person before navigating to the dashboard.
+      // sees the new person before navigating to Home.
       await refresh();
       addToast({ type: "success", message: `Welcome to ${lunaName}. Your account is ready.` });
       navigate("/", { replace: true });

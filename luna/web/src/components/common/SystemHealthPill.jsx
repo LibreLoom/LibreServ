@@ -15,7 +15,7 @@ import { usePresence } from "@libreloom/ui/motion/usePresence.js";
 import { M3_EXIT } from "@libreloom/ui/motion/index.js";
 
 /**
- * SystemHealthPill — the dashboard header's health pill: every warning (a
+ * SystemHealthPill — the Home header's health pill: every warning (a
  * feature that won't work) plus the failed checks nobody can act on, which
  * have no Needs you row of their own. Failed checks with a real fix are rows
  * in Needs you, not here. With nothing to show the pill renders nothing.

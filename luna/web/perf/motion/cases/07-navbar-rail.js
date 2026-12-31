@@ -26,7 +26,7 @@ const USER_AVATAR = 'button[aria-label="User menu"]';
  *  the scrim are drawn over all of it, and the scroll lock has to lay it out
  *  again in both directions. If the menu is cheap anywhere, it is cheap here. */
 const LONG_PHONE_PAGE = { id: "files/thousands", url: "/files/d1?path=Big" };
-const DASHBOARD = { id: "dashboard/calm", url: "/" };
+const HOME = { id: "home/calm", url: "/" };
 const SETTINGS = { id: "settings/security-account", url: "/settings#security" };
 
 async function phone(page) {
@@ -154,7 +154,7 @@ export default [
     id: "07/user-menu-open",
     group: "07",
     covers: ["m-menu"],
-    scenario: DASHBOARD,
+    scenario: HOME,
     ms: 500,
     async setup(page) {
       await desktop(page);
@@ -168,7 +168,7 @@ export default [
     id: "07/user-menu-hover",
     group: "07",
     covers: ["m-menu"],
-    scenario: DASHBOARD,
+    scenario: HOME,
     ms: 500,
     async setup(page) {
       await desktop(page);
@@ -185,7 +185,7 @@ export default [
     id: "07/user-menu-close",
     group: "07",
     covers: ["m-menu"],
-    scenario: DASHBOARD,
+    scenario: HOME,
     ms: 500,
     async setup(page) {
       await desktop(page);

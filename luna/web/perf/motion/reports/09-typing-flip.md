@@ -105,7 +105,7 @@ A/B is the in-page measurement below.
 | `09/flip-shared-widen` | `shared/many` | "Folder 1" -> "Folder"; 14 rows reappear | 700ms |
 | `09/flip-photos-albums` | `gallery/albums-mixed` | Sort albums Newest -> Name (4 cards) | 900ms |
 | `09/rolling-select-fast` | `files/upload-many-clashes` (Documents) | four row checkboxes clicked 70ms apart, each a new count | 900ms |
-| `09/caret-typing` | `dashboard/calm` | the caret markup Typewriter renders, with text written 24ms per letter | 1200ms |
+| `09/caret-typing` | `home/calm` | the caret markup Typewriter renders, with text written 24ms per letter | 1200ms |
 
 The settings search is warmed in `setup` (the index is built by rendering every
 category, which is far too expensive to sit in a window); the measured trigger

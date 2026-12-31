@@ -167,7 +167,7 @@ The user's fixed decisions are: private items never inherit and are never inside
 10. **Phrase timing.** Protect §5 and the first recovery-phrase doc make it a setup step; 2 Nov 2026 removed it. **Asked at the first cloud backup.**
 11. **Where the phrase card lives.** `luna/AGENTS.md` (External services), the recovery-phrase plan §2, and states-feedback differ. **The code is adopted:** Settings -> Cloud backup for everyone, Luna Connect separately.
 12. **Cloud checks.** Protect plan says weekly; the code checks daily. **Daily is adopted.**
-13. **Backup problems on the dashboard.** Protect plan §8 keeps them out of Needs you; the code lists them there too. **The code is adopted**; the UX is settled.
+13. **Backup problems on Home.** Protect plan §8 keeps them out of Needs you; the code lists them there too. **The code is adopted**; the UX is settled.
 14. **Factory reset and drive key copies.** Protect plan says the copies go with the marker; multi-Luna §1 says they stay. Moot after Phase 0, which removes the copies.
 15. **Cloud deleted files.** Protect plan §3 promises 30 days for both destinations; the code now keeps them for 30 days on both (section 5). **Superseded by ARCHIVE_MODEL.md:** cloud keeps the staggered snapshots and has no 30-day deleted-file clock.
 16. **Cloud usage.** Protect plan §5 says Admins see total usage in Luna. **Connect shows it; Luna does not** (section 2).

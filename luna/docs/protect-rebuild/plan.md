@@ -167,11 +167,11 @@ Account, device, pack ids and sizes, upload times, how many sealed copies of eac
 ## 8. Status and reassurance (Luna)
 - **Shield sheet:** each existing backup with its state ("Backed up 2 hours ago · Backup drive", "Waiting: drive not connected", "First backup in progress · 40%"), plus a line shown on **every** folder and drive, whether or not anything private is inside: "Private items inside aren't included. Their owners back them up separately."
 - **On private items (owner only):** "Not backed up" with a shield, until one exists.
-- **No Backups page.** A **Backups card on the dashboard**, for everyone (counts backups on your saved access lists plus your own private items):
+- **No Backups page.** A **Backups card on Home**, for everyone (counts backups on your saved access lists plus your own private items):
   - Top of the card: `All backed up` / `1 backup needs a look` / `No backups yet`, plus `9 backups · copies last tested 2 days ago` (§5 Checks).
   - Below, only when there's something to do (at most 3, most urgent first): failing backups with the reason and a fix button; `Check your recovery phrase` when due. Only about existing backups, never nudges about unprotected items.
   - Empty: `No backups yet.` / `Click the shield icon beside an item to back it up.`
-  - Backup problems show here only, not in the dashboard's "Needs a look" card; the system health pill still counts them.
+  - Backup problems show here only, not in Home's "Needs a look" card; the system health pill still counts them.
 - **See all backups** opens a ModalCard: grouped by user (same as Connect), rows with name, destination pill, status pill, last good copy; one **Private items** row per user with a combined status; filter chips `All` / `Needs a look` / `Cloud` / `Drives`. Clicking a row opens its shield sheet, or, if the source is gone, its Backups-folder entry or a link to Connect. No downloads here.
 - **Health checks** read the same records (`backup/status.rs` rules stay).
 - **Toasts** only for user actions (backup started or deleted). Failures live in status, not toasts.
@@ -192,7 +192,7 @@ No migrations (early development).
 2. Cloud format + user key pairs + backup keys + recovery phrase setup (Luna side), uploads, retention, cleanup, checks, plus the minimal Connect storage endpoints (device-authenticated blob store with hash and quota checks), so phase 2 is tested against the real store, not only a fake.
 3. Connect: new storage API, browser-side decryption, by-user browse, download, share backup links.
 4. Private item backups: owner keys, local index, opaque rows.
-5. Dashboard Backups card + See all backups modal, health checks, phrase-check reminders, desktop/Android.
+5. Home Backups card + See all backups modal, health checks, phrase-check reminders, desktop/Android.
 
 ## 11. Open for review
 Decided: no gate on Members starting cloud backups; only the Admin signs in to Connect; Backups folder restores to the original folder too; drive and cloud keep the same versions; no Admin challenge for private items anywhere.

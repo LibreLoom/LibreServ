@@ -515,7 +515,7 @@ async fn status(
     headers: HeaderMap,
 ) -> Json<Value> {
     let has_admin = state.auth.count_users().map(|n| n > 0).unwrap_or(false);
-    // The derived Connect state, for the dashboard notice. No secrets: only
+    // The derived Connect state, for the Home notice. No secrets: only
     // the label, never the device token or the rolling credential.
     let connect_state = state.connect.status_for(false).state;
     Json(json!({

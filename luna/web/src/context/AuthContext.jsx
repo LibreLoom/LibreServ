@@ -2,7 +2,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { STARTUP_TIMEOUT_MS, UNAUTHORIZED_EVENT, getJson, postJson } from "../lib/api";
-import { drivesQuery, prefetchDashboard } from "../lib/dashboardData";
+import { drivesQuery, prefetchHome } from "../lib/homeData";
 
 const AuthContext = createContext(undefined);
 
@@ -19,7 +19,7 @@ function cleanPath(path) {
   return path.length > 1 ? path.replace(/\/+$/, "") : path;
 }
 
-/** Public/onboarding routes that never show the Dashboard's drive list. */
+/** Public/onboarding routes that never show Home's drive list. */
 function isAppPath(path) {
   const clean = cleanPath(path);
   return clean !== "/login"
@@ -149,11 +149,11 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
 
     if (queryClient) {
       // Share the bootstrap answer with useConnectActive's query so the
-      // Dashboard and Settings do not ask /auth/status a second time.
+      // Home and Settings do not ask /auth/status a second time.
       if (authStatus != null) queryClient.setQueryData(["auth-status"], authStatus);
-      // Known signed-in user: ask for the Dashboard's data while its page
+      // Known signed-in user: ask for Home's data while its page
       // renders instead of after it (W1/W2), as sign-in already does for W3.
-      if (!meFailed && me?.username) prefetchDashboard(queryClient, me);
+      if (!meFailed && me?.username) prefetchHome(queryClient, me);
     }
 
     if (!meFailed) setUser(me || null);
@@ -182,7 +182,7 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
     bootstrapStartedRef.current = true;
     const epoch = bootstrapEpochRef.current;
     // The drive list needs no username: ask for it alongside the auth reads so
-    // the Dashboard does not wait on it after sign-in state arrives (W1/W2).
+    // Home does not wait on it after sign-in state arrives (W1/W2).
     if (queryClient && isAppPath(path)) queryClient.prefetchQuery(drivesQuery);
     const { me, setup: setupState, hasAdmin: adminExists, unreachable } = await refresh();
     if (epoch !== bootstrapEpochRef.current) return;

@@ -162,7 +162,7 @@ const NeedsYouRow = memo(function NeedsYouRow({ item, index, folded, onAction })
 });
 
 /**
- * The dashboard's "Needs you" zone: a card of compact rows, most urgent first, each with a tone
+ * Home's "Needs you" zone: a card of compact rows, most urgent first, each with a tone
  * icon, a title, an optional detail sentence and at most one button. Shows nothing when there
  * is nothing to do. Presentational only: the page decides what the items are and what the
  * intent buttons open.

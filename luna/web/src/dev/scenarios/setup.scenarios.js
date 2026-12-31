@@ -62,7 +62,7 @@ export default [
     title: "Whole wizard, everything goes right",
     url: "/setup",
     seed: fresh(),
-    check: [...STEPS_CHECK, "Password steps show the 12-character rule as you type", "Finishing lands on the dashboard"],
+    check: [...STEPS_CHECK, "Password steps show the 12-character rule as you type", "Finishing lands on Home"],
   },
   {
     id: "setup/preflight-warning",
@@ -226,7 +226,7 @@ export default [
       w.hasAdmin = true;
       w.sessionUserId = "u1";
     },
-    check: ["Setup finishes without a phrase and lands on the dashboard", "Nothing asks for a phrase on the way"],
+    check: ["Setup finishes without a phrase and lands on Home", "Nothing asks for a phrase on the way"],
   },
   {
     id: "setup/phone-dark",
@@ -243,6 +243,6 @@ export default [
     area: "Setup",
     title: "Opening /setup on a finished Luna",
     url: "/setup",
-    check: ["Redirects to the dashboard"],
+    check: ["Redirects to Home"],
   },
 ];

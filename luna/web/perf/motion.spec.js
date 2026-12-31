@@ -13,7 +13,7 @@
 // LUNA_MOTION_BASE_URL at the preview server.
 //
 //   LUNA_MOTION_BASE_URL=http://127.0.0.1:5199 \\
-//   LUNA_MOTION_CASES=dashboard/ \\
+//   LUNA_MOTION_CASES=home/ \\
 //   npm run perf:motion
 //
 // Results: luna/perf/results/web-motion-<run>.json and -latest.json.

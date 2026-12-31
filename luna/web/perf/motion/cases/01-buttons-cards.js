@@ -70,7 +70,7 @@ export default [
     id: "ui/button-press",
     group: "ui",
     covers: ["m-press"],
-    scenario: { id: "dashboard/everything-wrong", url: "/" },
+    scenario: { id: "home/everything-wrong", url: "/" },
     ms: 500,
     async trigger(page) {
       await pressOnly(page, page.getByRole("button", { name: SHOW_MORE }).first());
@@ -126,7 +126,7 @@ export default [
     id: "ui/header-card-strip",
     group: "ui",
     covers: ["js:header-card-strip"],
-    scenario: { id: "dashboard/calm", url: "/" },
+    scenario: { id: "home/calm", url: "/" },
     ms: 900,
     async setup(page) {
       // The tip is shown once per visit; reset the visit so the case still has
@@ -148,7 +148,7 @@ export default [
       await page.getByRole("option", { name: "Hide this tip" }).first().dispatchEvent("click");
       await page.waitForTimeout(120);
       const sliding = await page.evaluate(
-        () => document.querySelector("#dashboard-title")?.getAnimations().length > 0,
+        () => document.querySelector("#home-title")?.getAnimations().length > 0,
       );
       if (!sliding) throw new Error("the header title did not slide");
     },

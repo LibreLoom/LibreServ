@@ -15,7 +15,7 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 export default function SystemChecksCard({ index = 1 }) {
   const { data, isLoading, error } = useSystemHealthCheck();
-  // The dashboard already caches the health check, so opening Settings often
+  // Home already caches the health check, so opening Settings often
   // mounts this card with its results instead of the skeleton. Start that
   // body closed and let the measured height glide open instead of snapping.
   const mountedWithData = useRef(!isLoading && Boolean(data)).current;

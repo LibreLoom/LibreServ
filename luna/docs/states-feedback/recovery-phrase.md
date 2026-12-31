@@ -255,7 +255,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 - A Luna id made while Connect was off gets registered once Connect is reachable, and only once.
 - The phrase status no longer has `admin_has_phrase`.
 
-**Scenarios closed:** `dashboard/no-phrase` (the lunad side), and the server half of the setup scenarios in brief H.
+**Scenarios closed:** `home/no-phrase` (the lunad side), and the server half of the setup scenarios in brief H.
 
 **Self-check:**
 - `cargo check -p lunad --tests` from `luna/`.
@@ -273,10 +273,10 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 - Deleted: `luna/web/src/components/cloud/RecoveryPhraseSetup.jsx` and its test
 - `luna/web/src/components/files/ProtectSheet.jsx` (+test)
 - In `luna/web/src/components/settings/`: `categories/CloudBackupCategory.jsx` (+test), `settingsCategories.js` (+`settingsCategories.test.jsx`)
-- `luna/web/src/pages/SetupPage.jsx` (+test), `pages/DashboardPage.jsx` (+`DashboardPage.test.jsx`, `DashboardNeedsYou.test.jsx`)
+- `luna/web/src/pages/SetupPage.jsx` (+test), `pages/HomePage.jsx` (+`HomePage.test.jsx`, `HomeNeedsYou.test.jsx`)
 - `luna/web/src/App.jsx`
 - `luna/web/src/lib/cloudPhrase.js` (+test), `lib/cloudRestore.js`
-- `luna/web/src/test/dashboardHarness.jsx`
+- `luna/web/src/test/homeHarness.jsx`
 - `luna/AGENTS.md` (one line)
 
 **Changes:**
@@ -324,7 +324,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
   - The set line becomes `24 words · Set up on October 3, 2026 · Last checked October 10`. The length part is left out while `phrase_words` is 0.
   - The check passes `words`, `onVerified` (fires the §2 toast, then closes) and `onLost={() => setDialog({ kind: "lost" })}`.
 - **`PhraseReplaceFlow.jsx`:** replace its own show and confirm screens with `PhraseWriteDown` inside its `ModalCard`. Keep the titles `Your new recovery phrase` / `Confirm your new phrase` and the `Save recovery phrase` label. Pass `words` and `onLost` through to the check step.
-- **`DashboardPage.jsx`:** the check gets `words={phrase.phrase_words}`, `onVerified` (fires the same toast, then `closeCheck()`), and `onLost={() => navigate("/settings#cloud_backup")}`.
+- **`HomePage.jsx`:** the check gets `words={phrase.phrase_words}`, `onVerified` (fires the same toast, then `closeCheck()`), and `onLost={() => navigate("/settings#cloud_backup")}`.
 - **`ProtectSheet.jsx`:** remove `openPhraseSetup`, the `phraseSetup` state and `RecoveryPhraseSetup`. A 409 `needs_phrase` shows Luna's message inline in the sheet.
 
 **F4. Copy and docs**
@@ -354,7 +354,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 - **`RecoveryPhraseCard.test.jsx`:** `Not set up` with a `Set up` button, which opens the dialog; the length shows in the set line.
 - **`CloudBackupCategory.test.jsx` and `settingsCategories.test.jsx`:** the category shows with Connect off (card plus line, no list).
 - **`ProtectSheet.test.jsx`:** a 409 `needs_phrase` opens the phrase dialog, and nothing is created until it is saved.
-- **`PhraseReplaceFlow.test.jsx` and the dashboard tests:** updated for the changes above.
+- **`PhraseReplaceFlow.test.jsx` and the Home tests:** updated for the changes above.
 
 **Acceptance:**
 - The card offers "Not set up" with a `Set up` button; nothing else does.
@@ -364,7 +364,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 - The card shows in Cloud backup with Connect off.
 - No "words" for the phrase itself in any shipped string.
 
-**Scenarios closed:** `dashboard/check-overdue`, `dashboard/no-phrase`.
+**Scenarios closed:** `home/check-overdue`, `home/no-phrase`.
 
 **Self-check:** from `luna/web`, run `npm run typecheck` and `npm run scan:colors`, then grep the changed files for `recovery words|your words|Check my words`. Don't run vitest.
 
@@ -379,7 +379,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 - `luna/web/src/dev/scenarios/setup.scenarios.js`
 - `luna/web/src/dev/scenarios/settings.scenarios.js`
 - `luna/web/src/dev/scenarios/files.scenarios.js`
-- `luna/web/src/dev/scenarios/dashboard.scenarios.js`
+- `luna/web/src/dev/scenarios/home.scenarios.js`
 - `luna/web/src/dev/scenarios/auth.scenarios.js`
 - `luna/web/src/dev/dev.test.js` (the id in the frame-URL example only)
 
@@ -405,7 +405,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
     - `setup/phrase-identity-fails`: fault `POST /api/v1/cloud/identity` 409 with Luna's message.
     - `setup/phrase-save-fails`: fault `PUT /api/v1/cloud/phrase` 500; the inline error keeps the confirm step.
     - `setup/finish-without-phrase`: saved step `name`, phrase not set -> resumes on the phrase step.
-- **`auth.scenarios.js`:** add `auth/member-needs-phrase`: a Member signed in with the phrase not set; the gate shows, Sign out works, and saving opens the dashboard.
+- **`auth.scenarios.js`:** add `auth/member-needs-phrase`: a Member signed in with the phrase not set; the gate shows, Sign out works, and saving opens Home.
 - **`settings.scenarios.js`:**
   - Remove `settings/phrase-not-set` and `settings/phrase-member-not-set`.
   - Change `settings/connect-off`: Cloud backup is in the sidebar with the phrase card and the "needs Luna Connect" line; Luna Connect isn't.
@@ -413,9 +413,9 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 - **`files.scenarios.js`:** remove `files/cloud-backup-no-phrase`.
 
 **What those scenarios are now (2 Nov 2026):** the four `setup/phrase-*` scenarios are gone with the step. `setup/finish-without-phrase` now checks that setup finishes without a phrase. `auth/member-needs-phrase` opens the app normally and checks the card's `Not set up` state. `settings/phrase-not-set` exists again (it is the card's new state). `files/protect-cloud-no-phrase` replaces `files/cloud-backup-no-phrase`: pressing "Back up to the cloud" asks for a phrase in a dialog, then starts the backup.
-- **`dashboard.scenarios.js`:**
-  - `dashboard/check-overdue` check lines become: "Check now opens Check my phrase with 24 numbered boxes", "Pasting `abandon` ×23 + `art` fills every box", "Check closes the dialog, toasts 'Your recovery phrase is correct.' and the row clears".
-  - Add `dashboard/check-paste-file`: pasting the downloaded file's numbered lines fills the boxes.
+- **`home.scenarios.js`:**
+  - `home/check-overdue` check lines become: "Check now opens Check my phrase with 24 numbered boxes", "Pasting `abandon` ×23 + `art` fills every box", "Check closes the dialog, toasts 'Your recovery phrase is correct.' and the row clears".
+  - Add `home/check-paste-file`: pasting the downloaded file's numbered lines fills the boxes.
 - **`dev.test.js`:** swap `settings/phrase-not-set` in the frame-URL example for `settings/phrase-check-wrong`.
 
 Don't edit `testing/results.json`. Its notes for the removed scenarios stay as history.

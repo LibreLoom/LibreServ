@@ -1421,7 +1421,7 @@ pub fn backup_checks(
             format!("{needs_look} of {name}'s private items need a look.")
         };
         let more = if deleted {
-            "An Admin can remove them on the dashboard: Backups -> See all backups.".to_string()
+            "An Admin can remove them on Home: Backups -> See all backups.".to_string()
         } else {
             format!("Only {name} can see which and why.")
         };

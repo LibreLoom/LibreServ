@@ -10,7 +10,7 @@ export const DRIVE_POLL_MS = 15_000;
 
 /**
  * The one set of options for the plugged-in drives Luna has not added yet,
- * so the dashboard, Needs you and the Files page share one cache entry and one
+ * so Home, Needs you and the Files page share one cache entry and one
  * poll. Admins only.
  *
  * @param {boolean} isAdmin

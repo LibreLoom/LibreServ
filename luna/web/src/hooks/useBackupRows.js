@@ -6,7 +6,7 @@ import { getPhraseStatus, PHRASE_QUERY_KEY } from "../lib/cloudPhraseStatus.js";
 
 /**
  * The one place that reads drive backups, cloud backups and the recovery phrase
- * status. The dashboard shares this result with its Needs you list.
+ * status. Home shares this result with its Needs you list.
  *
  * rows are empty until both backup lists have answered. A failed cloud list
  * (Connect off) only means no cloud rows.

@@ -115,7 +115,7 @@ describe("InvitePage", () => {
     expect(password).toHaveAttribute("type", "password");
   });
 
-  it("redeems the invitation, signs the person in and sends them to the dashboard", async () => {
+  it("redeems the invitation, signs the person in and sends them to Home", async () => {
     const calls = [];
     stubFetch({ calls });
     const user = userEvent.setup();

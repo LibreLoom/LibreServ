@@ -134,7 +134,7 @@ function fullAdminInput(overrides = {}) {
 
 const ids = (items) => items.map((item) => item.id);
 
-/** What lunad sends for the two drives in the dashboard/drive-unhealthy scenario. */
+/** What lunad sends for the two drives in the home/drive-unhealthy scenario. */
 const FAILING_HEALTH = {
   available: true,
   reason: null,
@@ -644,7 +644,7 @@ describe("Connect state, no route, new drive, and no drives (Admin)", () => {
     expect(buildNeedsYouItems(emptyInput({ network: { has_default_route: true } }))).toEqual([]);
   });
 
-  it("gives a detected drive no row of its own: the dashboard shows it as a card", () => {
+  it("gives a detected drive no row of its own: Home shows it as a card", () => {
     expect(buildNeedsYouItems(emptyInput({ detected: [{ id: "usb-1" }] }))).toEqual([]);
   });
 

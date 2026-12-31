@@ -579,7 +579,7 @@ const HapticsCard = memo(function HapticsCard() {
   );
 });
 
-/** The Home tips preference. Its own subscriber, for the same reason. */
+/** Home tips preference. Its own subscriber, for the same reason. */
 const TipsCard = memo(function TipsCard() {
   const tips = useTipState();
   return (

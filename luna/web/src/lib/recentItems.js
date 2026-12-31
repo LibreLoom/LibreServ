@@ -1,9 +1,9 @@
 /**
  * Recent files and folders — a per-user MRU list in localStorage so the
- * dashboard can offer "jump back in" links. Items are derived from the
+ * Home can offer "jump back in" links. Items are derived from the
  * router location (see recentItemFromLocation), so every entry point —
  * folder links, search results, shared grants, the file viewer — feeds it.
- * Drives are deliberately not tracked: the dashboard already lists every
+ * Drives are deliberately not tracked: Home already lists every
  * drive, so a drive root adds no useful way back.
  */
 

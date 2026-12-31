@@ -12,7 +12,7 @@ use crate::access::normalize_subject_path;
 
 /// How many recent items Luna keeps and shows per user.
 ///
-/// The API returns and the dashboard card shows the same 15, so keeping more
+/// The API returns and Home card shows the same 15, so keeping more
 /// would only add rows nothing reads — and every row is a path on the Luna's
 /// own disk, which drive encryption does not cover.
 pub const RECENTS_LIMIT_PER_USER: usize = 15;

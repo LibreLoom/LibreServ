@@ -582,7 +582,7 @@ Self-check rules for every brief: never run tests. Frontend agents may run only 
 4. Make sure no upload error reaches `setActionError`.
 
 **Acceptance:**
-- Navigating from Files to Dashboard and back keeps the same uploads running and visible.
+- Navigating from Files to Home and back keeps the same uploads running and visible.
 - Two drops share the one pool.
 - A folder drop keeps its structure and creates empty folders.
 - A clash shows Replace / Keep both / Skip in its row while the other files keep uploading.
@@ -701,7 +701,7 @@ Self-check rules for every brief: never run tests. Frontend agents may run only 
    - `move-name-clash` check: `the copy offers Keep both / Skip; Keep both lands notes (1).txt`.
    - `copy-to-full-drive` check: `refused straight away; the row says there isn't enough room and no bar keeps running`.
    - `upload-ok` check: `Three at a time, rest wait`.
-   - `upload-slow` checks add: `Navigate to Dashboard and back: the same upload is still running in the card`.
+   - `upload-slow` checks add: `Navigate to Home and back: the same upload is still running in the card`.
    - New: `files/upload-many-clashes` (seed 15 names that clash; check `14 more problems ->`, `Keep both for all`).
    - New: `files/upload-folder-mixed` (folder with clashes plus a name lunad refuses; the rest uploads).
    - New: `files/trash-empty-slow` (fault `slow:6000` on purge).

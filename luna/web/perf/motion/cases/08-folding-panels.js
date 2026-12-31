@@ -24,8 +24,8 @@ const SETTINGS_SCROLLER = ".settings-scroll-clearance.flex-1";
 /** 150 photos, an album of 40 and one of 12: the album grid is real. */
 const PHOTOS_SEGMENTS = { id: "gallery/segment-motion", url: "/photos" };
 /** Every problem at once: the Needs you list is longer than its fold. */
-const DASHBOARD_ALL = { id: "dashboard/everything-wrong", url: "/" };
-const DASHBOARD_CALM = { id: "dashboard/calm", url: "/" };
+const HOME_ALL = { id: "home/everything-wrong", url: "/" };
+const HOME_CALM = { id: "home/calm", url: "/" };
 const FILES_DOCUMENTS = { id: "files/overview", url: "/files/d1?path=Documents" };
 const SETUP_WALKTHROUGH = { id: "setup/full-walkthrough", url: "/setup" };
 /** The wizard shell is not a `main` and has no `[data-slot="page"]`; wait for it. */
@@ -59,7 +59,7 @@ async function fold(page, name) {
   await page.getByRole("button", { name, exact: true }).first().dispatchEvent("click");
 }
 
-/** The dashboard's folded-row toggle, by its visible label. */
+/** Home's folded-row toggle, by its visible label. */
 const SHOW_MORE = /^Show \d+ more$/;
 const SHOW_FEWER = "Show fewer";
 
@@ -97,15 +97,15 @@ async function resetPalette(page) {
 
 /** @type {import("../measure.js").MotionCase[]} */
 export default [
-  // ── m-expand: the dashboard's folded "Needs you" rows ─────────────────────
+  // ── m-expand: Home's folded "Needs you" rows ─────────────────────
   {
     // Five rows are visible and the rest are folded behind "Show N more". The
-    // reveal unfolds several grid rows at once and pushes the whole dashboard
+    // reveal unfolds several grid rows at once and pushes the whole Home
     // below the card down by their height.
     id: "08/expand-needs-you",
     group: "08",
     covers: ["m-expand"],
-    scenario: DASHBOARD_ALL,
+    scenario: HOME_ALL,
     settle: 1800,
     ms: 700,
     async setup(page) {
@@ -119,7 +119,7 @@ export default [
     id: "08/fold-needs-you",
     group: "08",
     covers: ["m-expand"],
-    scenario: DASHBOARD_ALL,
+    scenario: HOME_ALL,
     settle: 1800,
     ms: 700,
     async setup(page) {
@@ -417,13 +417,13 @@ export default [
 
   // ── m-page-enter: a route change ──────────────────────────────────────────
   {
-    // Dashboard -> Settings mounts the whole settings shell and its cards.
+    // Home -> Settings mounts the whole settings shell and its cards.
     // The recipe is an opacity fade, so the mount is the only thing that can
     // block a frame; the two are kept apart in the report.
     id: "08/page-enter-settings",
     group: "08",
     covers: ["m-page-enter"],
-    scenario: DASHBOARD_CALM,
+    scenario: HOME_CALM,
     settle: 1800,
     ms: 1200,
     async trigger(page) {
@@ -434,7 +434,7 @@ export default [
     id: "08/page-enter-photos",
     group: "08",
     covers: ["m-page-enter"],
-    scenario: DASHBOARD_CALM,
+    scenario: HOME_CALM,
     settle: 1800,
     ms: 1200,
     async trigger(page) {

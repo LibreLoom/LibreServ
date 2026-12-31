@@ -293,7 +293,7 @@ export default function DevicesCategory() {
   useEffect(() => {
     if (!openAddDevice) return;
     consumeOpenAddDevice();
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- opens the flow the dashboard asked for
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- opens the flow Home asked for
     setReconnectDevice(null);
     setAddKey((key) => key + 1);
     setAddMounted(true);

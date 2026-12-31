@@ -15,7 +15,7 @@ const BASE = {
   signals: [],
 };
 
-/** d1 in the dashboard/drive-unhealthy scenario. */
+/** d1 in the home/drive-unhealthy scenario. */
 const FAILING = {
   ...BASE,
   verdict: "failing",
@@ -29,7 +29,7 @@ const FAILING = {
   ],
 };
 
-/** d2 in the dashboard/drive-unhealthy scenario. */
+/** d2 in the home/drive-unhealthy scenario. */
 const WEAR = {
   ...BASE,
   verdict: "watch",

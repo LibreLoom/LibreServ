@@ -12,7 +12,7 @@ import useReloadWhenLunaIsBack from "../../hooks/useReloadWhenLunaIsBack.js";
 import { postJson, apiErrorMessage } from "../../lib/api";
 
 /**
- * The calm dashboard row for a scheduled automatic update. Failed installs
+ * The calm Home row for a scheduled automatic update. Failed installs
  * live in "Needs you" and Settings, not here.
  */
 function SoftwareUpdateCard() {

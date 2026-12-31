@@ -493,7 +493,7 @@ function AdoptedCard({ drive, showHealth, onEject, onRemove, onShare, onProtect,
     showHealth && { key: "remove", label: "Remove", icon: Trash2, danger: true, run: () => onRemove(drive) },
   ].filter(Boolean);
 
-  // The dashboard links to #drive-{id}. The drives load after the page does, so the
+  // Home links to #drive-{id}. The drives load after the page does, so the
   // browser's own hash scrolling can't find the card; do it once it shows.
   const scrolledFor = useRef("");
   useEffect(() => {
@@ -655,7 +655,7 @@ function driveStatusAlert(drive, copy) {
 
 /**
  * A titled group of drive cards under the main grid. The heading carries the id
- * the Dashboard links to, so the page can scroll to the group once its drives
+ * Home links to, so the page can scroll to the group once its drives
  * have loaded.
  *
  * @param {{
@@ -735,7 +735,7 @@ export default function FilesPage() {
     () => notAddedDrives(withDevMockDetected(detected.data), drives.data),
     [detected.data, drives.data],
   );
-  // The dashboard's "New drive detected" card links to #unrecognized-drives. The drives load after
+  // Home's "New drive detected" card links to #unrecognized-drives. The drives load after
   // the page does, so the browser's own hash scrolling can't find the section; do it once it shows.
   const location = useLocation();
   const unrecognizedRef = useRef(/** @type {HTMLDivElement | null} */ (null));
@@ -791,14 +791,14 @@ export default function FilesPage() {
     setInspectFor(drive);
     inspectDrive(drive);
   }, [resetInspect, resetAdopt, inspectDrive]);
-  // The dashboard's single-drive "Add drive" button asks for the window straight away, once.
+  // Home's single-drive "Add drive" button asks for the window straight away, once.
   const { pending: openAddDrive, consume: consumeOpenAddDrive } = useNavigationIntent("openAddDrive");
   useEffect(() => {
     if (!openAddDrive) return;
     const ready = unknownDrives.filter((d) => !d.formatting && d.size_bytes);
     if (unknownDrives.length !== 1 || ready.length !== 1) return;
     consumeOpenAddDrive();
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- opens the window the dashboard asked for
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- opens the window Home asked for
     openDetectedDrive(ready[0]);
   }, [openAddDrive, consumeOpenAddDrive, unknownDrives, openDetectedDrive]);
   const showDetectedProgress = useCallback((drive) => {

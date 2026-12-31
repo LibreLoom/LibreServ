@@ -76,7 +76,7 @@ export default function SettingsPage() {
   const [pendingHit, setPendingHit] = useState(
     /** @type {import("@libreloom/ui/lib/settingsSearch.js").SettingsHit | null} */ (null),
   );
-  // Warnings and failed checks on the dashboard ask to open straight to the
+  // Warnings and failed checks on Home ask to open straight to the
   // System checks card, not the top of About.
   const { pending: openSystemChecks, consume: consumeOpenSystemChecks } = useNavigationIntent("openSystemChecks");
   const checksIntentKey = useRef("");

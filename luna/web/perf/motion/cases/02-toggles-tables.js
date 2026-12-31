@@ -31,7 +31,7 @@ export default [
     // so the window holds the indicator moving between two equal-width pills
     // and the list it filters; the page behind the dialog does not re-render.
     covers: ["m-indicator"],
-    scenario: { id: "dashboard/everything-wrong", url: "/" },
+    scenario: { id: "home/everything-wrong", url: "/" },
     ms: 600,
     async setup(page) {
       await page.getByRole("button", { name: "See all backups" }).dispatchEvent("click");

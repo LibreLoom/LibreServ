@@ -12,7 +12,7 @@ import {
   recentItemName,
 } from "../../lib/recentItems.js";
 
-/** The dashboard shows the same 15 most recent items the daemon keeps. */
+/** Home shows the same 15 most recent items the daemon keeps. */
 const MAX_RECENTS = 15;
 
 /** On phones (where Recents stacks above Drives), keep the section to 5 items. */
@@ -28,7 +28,7 @@ const KIND_ICONS = {
  * Recents: the files and folders the person opened last. Each row is
  * one link that re-opens the item: a kind icon, its name, the location as a
  * pill (drive and containing folder are real names, not prose) and the time as
- * a quiet counter. Items come from the server-backed list the dashboard loads.
+ * a quiet counter. Items come from the server-backed list Home loads.
  * On narrow screens where Recents stacks above Drives, the list is capped at 5
  * items instead of 15. Renders nothing when there is nothing to resume.
  *

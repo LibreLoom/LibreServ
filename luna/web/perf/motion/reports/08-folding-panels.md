@@ -46,8 +46,8 @@ re-run immediately (`page-enter-settings` 16.8ms / 0 tasks; `page-enter-photos`
 
 | Animation | Case | p50 | p95 | max | missed | longest task | layout | style | pass |
 |---|---|---|---|---|---|---|---|---|---|
-| Fold open, dashboard list | `08/expand-needs-you` | 16.7 | 16.7 | 33.3 | 1 | 0ms | 32 / 10.3ms | 47 / 10.1ms | **pass** |
-| Fold closed, dashboard list | `08/fold-needs-you` | 16.7 | 16.8 | 33.4 | 1 | 0ms | 32 / 10.2ms | 46 / 10.4ms | **pass** |
+| Fold open, Home page list | `08/expand-needs-you` | 16.7 | 16.7 | 33.3 | 1 | 0ms | 32 / 10.3ms | 47 / 10.1ms | **pass** |
+| Fold closed, Home page list | `08/fold-needs-you` | 16.7 | 16.8 | 33.4 | 1 | 0ms | 32 / 10.2ms | 46 / 10.4ms | **pass** |
 | Fold open, longest settings section (368px) | `08/expand-settings-long` | 16.7 | 16.8 | 16.8 | 0 | 0ms | 34 / 16.2ms | 49 / 13.8ms | **pass** |
 | Fold closed, same, pane scrolled | `08/collapse-settings-long` | 16.7 | 16.7 | 16.8 | 0 | 0ms | 34 / 13.0ms | 48 / 10.1ms | **pass** |
 | Fold open, settings card (130px) | `08/expand-settings-card` | 16.7 | 16.7 | 16.8 | 0 | 0ms | 26 / 9.4ms | 38 / 9.6ms | **pass** |
@@ -69,8 +69,8 @@ re-run immediately (`page-enter-settings` 16.8ms / 0 tasks; `page-enter-photos`
 
 | Animation | Case | p50 | p95 | max | missed | longest task | layout | style | pass |
 |---|---|---|---|---|---|---|---|---|---|
-| Fold open, dashboard list | `08/expand-needs-you` | 16.7 | 16.8 | 33.4 | 2 | 0ms | 31 / 24.6ms | 45 / 20.8ms | fail (1 of 3: see below) |
-| Fold closed, dashboard list | `08/fold-needs-you` | 16.7 | 50.0 | 50.1 | 7 | 0ms | 24 / 40.3ms | 34 / 22.3ms | fail |
+| Fold open, Home page list | `08/expand-needs-you` | 16.7 | 16.8 | 33.4 | 2 | 0ms | 31 / 24.6ms | 45 / 20.8ms | fail (1 of 3: see below) |
+| Fold closed, Home page list | `08/fold-needs-you` | 16.7 | 50.0 | 50.1 | 7 | 0ms | 24 / 40.3ms | 34 / 22.3ms | fail |
 | Fold open, longest settings section | `08/expand-settings-long` | 16.7 | 16.8 | 16.8 | 0 | 0ms | 34 / 16.2ms | 48 / 12.5ms | **pass** |
 | Fold closed, same, pane scrolled | `08/collapse-settings-long` | 16.7 | 16.7 | 16.8 | 0 | 0ms | 34 / 12.1ms | 48 / 10.8ms | **pass** |
 | Fold open, settings card | `08/expand-settings-card` | 16.7 | 16.7 | 16.8 | 0 | 0ms | 26 / 14.2ms | 38 / 13.0ms | **pass** |
@@ -101,7 +101,7 @@ The three bundle repeats, worst run each:
 
 | Case | Scenario | Interaction | Window |
 |---|---|---|---|
-| `expand-needs-you` | `dashboard/everything-wrong` | "Show N more": 3 folded rows unfold at once (list 429 to 693px) | 700ms |
+| `expand-needs-you` | `home/everything-wrong` | "Show N more": 3 folded rows unfold at once (list 429 to 693px) | 700ms |
 | `fold-needs-you` | same, expanded in setup | "Show fewer" | 700ms |
 | `expand-settings-long` | `settings/about-versions` | "Open source licenses": 368px, 74 nodes, pane scrolled so it sits mid-viewport | 700ms |
 | `collapse-settings-long` | same, opened in setup | the same header | 700ms |
@@ -117,8 +117,8 @@ The three bundle repeats, worst run each:
 | `slide-pages-forward` | `gallery/segment-motion` | Library to Albums (150 photos, 2 albums) | 900ms |
 | `slide-pages-back` | same, on Albums | Albums to Library | 900ms |
 | `slide-pages-double` | same, on Library | Albums, then Favorites 80ms later | 1200ms |
-| `page-enter-settings` | `dashboard/calm` | the Settings nav link | 1200ms |
-| `page-enter-photos` | `dashboard/calm` | the Photos nav link | 1200ms |
+| `page-enter-settings` | `home/calm` | the Settings nav link | 1200ms |
+| `page-enter-photos` | `home/calm` | the Photos nav link | 1200ms |
 
 Panel sizes are measured, not guessed (a throwaway Playwright probe against the
 bundle snapshot): Settings About is 2007px of content in a 780px pane, and its
@@ -147,7 +147,7 @@ the brief asked for is in the rows:
   the layout: the fold re-styles and re-lays out the panel once per frame and
   nothing else.
 
-The dashboard list is the one fold that does not hold: opening it drops 1-2
+The Home list is the one fold that does not hold: opening it drops 1-2
 frames (33ms) and closing it drops 4-7 (33-50ms), with **no long task at all**
 and only 12-40ms of layout across the whole window. That rules out JavaScript
 (no task over 50ms) and layout (under 1ms a frame); what is left is the paint
@@ -387,7 +387,7 @@ per-frame read/write that a case can attribute to it.
 
 ## Still unfixed, and why
 
-- **Dashboard Needs you fold** (group 10, `components/dashboard/NeedsYou.jsx`):
+- **Home Needs you fold** (group 10, `components/home/NeedsYou.jsx`):
   1-7 frames of 33-50ms with no long task, from three panels being clipped at
   once; recommendation above (one grid row for the group).
 - **Pages mounting inside a slide** (group 16's grids): 92-195ms on dev,

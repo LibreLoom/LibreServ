@@ -886,7 +886,7 @@ describe("FilesPage", () => {
       },
     });
     renderPage();
-    // Storage bar is always visible (dashboard-style), outside Drive details.
+    // Storage bar is always visible (Home-style), outside Drive details.
     expect(await screen.findByText(/50 GB free/i)).toBeInTheDocument();
     expect(screen.getByText("14 GB of 64 GB used (22%)")).toBeInTheDocument();
     expect(screen.getByRole("progressbar", { name: /22% used/i })).toBeInTheDocument();

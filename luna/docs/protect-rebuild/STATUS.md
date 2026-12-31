@@ -21,7 +21,7 @@ Checks at fae9c307f: lunad lib 1126 passed, Go `vet` and tests clean, Connect we
 | Phase | What | Commit |
 |---|---|---|
 | 4 | Private item backups: drive and cloud (owner-sealed), private restore, Connect private sessions and the Private items row | 78ac8ebe, 97088968, bf91ecc4 |
-| 5 | Dashboard Backups card, See all backups, health checks, 90-day phrase reminder, Android and desktop upload copy ("Photo upload", "Folder upload") | see git log |
+| 5 | Home Backups card, See all backups, health checks, 90-day phrase reminder, Android and desktop upload copy ("Photo upload", "Folder upload") | see git log |
 
 Each wave: Haiku agents implemented, a reviewer checked against the task briefs, Haiku agents fixed the findings, then the
 orchestrator re-ran every suite before committing. Checks at the phase 5 commit: lunad lib 1213 passed, `cargo clippy --workspace --all-targets -- -D warnings` clean, desktop 61, luna/web 1420 passed

@@ -21,14 +21,14 @@ const NEEDS = "Needs you row appears with plain wording and a button that goes s
 export default [
   // ── Needs you ─────────────────────────────────────────────────────────────
   {
-    id: "dashboard/calm",
-    area: "Dashboard",
+    id: "home/calm",
+    area: "Home",
     title: "Nothing needs you",
     check: ["No Needs you section at all", "One drive card, recent files, no warnings"],
   },
   {
-    id: "dashboard/backup-stale",
-    area: "Dashboard",
+    id: "home/backup-stale",
+    area: "Home",
     title: "Needs you: backup not copied in a day",
     seed: (w) => {
       w.drives.push(drive({ id: "d2", label: "Backup drive" }));
@@ -38,8 +38,8 @@ export default [
     check: [NEEDS, "Row says the backup hasn't been copied in a day", "Its button opens that backup"],
   },
   {
-    id: "dashboard/backup-failed",
-    area: "Dashboard",
+    id: "home/backup-failed",
+    area: "Home",
     title: "Needs you: backup failed",
     seed: (w) => {
       w.drives.push(drive({ id: "d2", label: "Backup drive" }));
@@ -49,15 +49,15 @@ export default [
     check: [NEEDS, "The error text is shown as the detail"],
   },
   {
-    id: "dashboard/cloud-check-problem",
-    area: "Dashboard",
+    id: "home/cloud-check-problem",
+    area: "Home",
     title: "Needs you: cloud backup check found a problem",
     seed: (w) => { w.cloudBackups = [cloudBackup({ check_problem: "The cloud copy could not be read." })]; },
     check: [NEEDS, "Detail repeats the check's problem"],
   },
   {
-    id: "dashboard/check-overdue",
-    area: "Dashboard",
+    id: "home/check-overdue",
+    area: "Home",
     title: "Needs you: recovery phrase check is overdue",
     now: Date.UTC(2027, 3, 1),
     seed: (w) => {
@@ -67,8 +67,8 @@ export default [
     check: [NEEDS, "Row asks you to check your recovery phrase", "Check now opens Check my phrase with 12 numbered boxes", "Pasting `abandon` ×11 + `about` fills every box", "Check closes the dialog, toasts 'Your recovery phrase is correct.' and the row clears"],
   },
   {
-    id: "dashboard/check-paste-file",
-    area: "Dashboard",
+    id: "home/check-paste-file",
+    area: "Home",
     title: "Recovery phrase check: pasting the downloaded file",
     now: Date.UTC(2027, 3, 1),
     seed: (w) => {
@@ -78,8 +78,8 @@ export default [
     check: [NEEDS, "Check now opens Check my phrase", "Pasting the downloaded file's numbered lines (1. abandon, 2. abandon, …) fills the boxes in order"],
   },
   {
-    id: "dashboard/drive-unhealthy",
-    area: "Dashboard",
+    id: "home/drive-unhealthy",
+    area: "Home",
     title: "Needs you: drive health warning and error",
     seed: (w) => {
       manyDrives(w, 2);
@@ -91,36 +91,36 @@ export default [
     check: [NEEDS, "Drive 1 is failing, with a failing icon, and says why and to copy files off now", "Drive 2 is showing wear, with a warning icon, and says to keep using it and back it up", "Files: Drive 2 health details say 48°C · normal"],
   },
   {
-    id: "dashboard/drive-hot",
-    area: "Dashboard",
+    id: "home/drive-hot",
+    area: "Home",
     title: "Drive running hot",
     seed: (w) => { w.health.d1 = smartHealth({ verdict: "watch", temperature_c: 61, signals: [{ kind: "temperature", level: "watch", value: 61, limit: 60 }] }); },
     check: [NEEDS, "The row says the drive is hotter than it should be, in plain words, and what to do"],
   },
   {
-    id: "dashboard/drive-full",
-    area: "Dashboard",
+    id: "home/drive-full",
+    area: "Home",
     title: "Needs you: drive almost full",
     seed: (w) => { w.summaries.d1 = summary("d1", { total_bytes: 64 * GB, free_bytes: 2 * GB, used_bytes: 62 * GB }); },
     check: [NEEDS, "Row shows '2 GB free of 64 GB'", "Drive card shows a nearly full bar"],
   },
   {
-    id: "dashboard/drive-readonly",
-    area: "Dashboard",
+    id: "home/drive-readonly",
+    area: "Home",
     title: "Drive is read-only",
     seed: (w) => { w.drives[0].state = "readonly"; },
     check: ["Card says it is read-only", "Files can be opened but nothing says it can be changed"],
   },
   {
-    id: "dashboard/drive-unmounted",
-    area: "Dashboard",
+    id: "home/drive-unmounted",
+    area: "Home",
     title: "Drive unplugged (not mounted)",
     seed: (w) => { w.drives[0].mounted = false; },
     check: ["Card pill says Can't open, not Ready", "Needs you: Drive can't be opened, and the button opens Files at that drive", "Files card has no Browse button and says why", "No crash or NaN"],
   },
   {
-    id: "dashboard/new-drive-found",
-    area: "Dashboard",
+    id: "home/new-drive-found",
+    area: "Home",
     title: "A new, unrecognised drive was plugged in",
     seed: (w) => {
       w.detected = [{ name: "sdb", model: "SanDisk Ultra", size_bytes: 128 * GB, fs_type: "ntfs" }];
@@ -128,23 +128,23 @@ export default [
     check: ["A 'new drive' card appears", "Adding it works and the card becomes a normal drive"],
   },
   {
-    id: "dashboard/no-drives",
-    area: "Dashboard",
+    id: "home/no-drives",
+    area: "Home",
     title: "No drives at all",
     seed: (w) => { w.drives = []; w.summaries = {}; },
     check: ["Needs you says 'No drives yet' and how to fix it", "Empty states elsewhere on the page make sense"],
   },
   {
-    id: "dashboard/update-available",
-    area: "Dashboard",
+    id: "home/update-available",
+    area: "Home",
     title: "Update available",
     seed: (w) => { w.updates = { update_available: true, current_version: "1.4.2", latest_version: "1.5.0", release_notes: "Faster photo scanning." }; },
     url: "/settings#about",
-    check: ["The dashboard shows the new version in plain words", "Settings -> System updates -> Install: the dialog closes, Luna goes quiet for a few seconds (as lunad restarts), then the page reloads on version 1.5.0", "After the restart you are still signed in"],
+    check: ["Home shows the new version in plain words", "Settings -> System updates -> Install: the dialog closes, Luna goes quiet for a few seconds (as lunad restarts), then the page reloads on version 1.5.0", "After the restart you are still signed in"],
   },
   {
-    id: "dashboard/update-scheduled",
-    area: "Dashboard",
+    id: "home/update-scheduled",
+    area: "Home",
     title: "Automatic update scheduled for tonight",
     seed: (w) => {
       w.updates = {
@@ -157,11 +157,11 @@ export default [
         },
       };
     },
-    check: ["Dashboard says when the update will install", "Delay one window moves it to the next quiet window and says so", "Install now asks before restarting"],
+    check: ["Home says when the update will install", "Delay one window moves it to the next quiet window and says so", "Install now asks before restarting"],
   },
   {
-    id: "dashboard/update-waiting",
-    area: "Dashboard",
+    id: "home/update-waiting",
+    area: "Home",
     title: "Automatic update waiting for a quiet moment",
     seed: (w) => {
       w.updates = {
@@ -174,18 +174,18 @@ export default [
         },
       };
     },
-    check: ["The dashboard says Luna is waiting for a quiet moment", "The end of the window is shown", "Delay and Install now remain available"],
+    check: ["Home says Luna is waiting for a quiet moment", "The end of the window is shown", "Delay and Install now remain available"],
   },
   {
-    id: "dashboard/update-failed",
-    area: "Dashboard",
+    id: "home/update-failed",
+    area: "Home",
     title: "System update failed earlier",
     seed: (w) => { w.updates = { update_available: true, current_version: "1.4.2", latest_version: "1.5.0", os_update_failed: { version: "1.5.0" } }; },
     check: ["Failure is explained", "Dismissing it works"],
   },
   {
-    id: "dashboard/update-applying",
-    area: "Dashboard",
+    id: "home/update-applying",
+    area: "Home",
     title: "Luna is restarting after an update",
     // lunad has no "installing" flag: the install answers, then Luna restarts and its pages go quiet for a while.
     restart: 8000,
@@ -193,8 +193,8 @@ export default [
     check: ["For about 8 seconds every request fails, as when lunad restarts", "The app says in plain words that it can't reach Luna, with no raw errors", "When Luna is back the app recovers without a manual reload"],
   },
   {
-    id: "dashboard/update-completed-notice",
-    area: "Dashboard",
+    id: "home/update-completed-notice",
+    area: "Home",
     title: "Luna updated overnight",
     seed: (w) => {
       w.updates = { update_available: false, current_version: "1.5.0", latest_version: "1.5.0", automatic: true };
@@ -207,15 +207,15 @@ export default [
     check: ["The Admin sees one completion notice with the new version", "Dismiss removes it and it stays gone"],
   },
   {
-    id: "dashboard/no-internet",
-    area: "Dashboard",
+    id: "home/no-internet",
+    area: "Home",
     title: "Needs you: Luna can't reach the internet",
     seed: (w) => { w.network = { ethernet_connected: false, has_default_route: false }; },
     check: [NEEDS, "Says to check the router or modem"],
   },
   {
-    id: "dashboard/connect-revoked",
-    area: "Dashboard",
+    id: "home/connect-revoked",
+    area: "Home",
     title: "Needs you: Connect access revoked",
     seed: (w) => { w.connect = { state: "revoked", paired: false, connect_active: false, enabled: false, device_token: "7K4M2Q9XR8N36T5W1PZH" }; w.connectActive = false; },
     check: [
@@ -227,8 +227,8 @@ export default [
     ],
   },
   {
-    id: "dashboard/system-check-failed",
-    area: "Dashboard",
+    id: "home/system-check-failed",
+    area: "Home",
     title: "System checks failed and warned",
     seed: (w) => {
       w.systemChecks = {
@@ -243,8 +243,8 @@ export default [
     check: ["No Needs you row: there is no row-level fix to offer", "The header pill says 1 problem and lists Luna's own storage plus both warnings", "Its link goes to Settings -> About -> System checks, where the storage breakdown is"],
   },
   {
-    id: "dashboard/everything-wrong",
-    area: "Dashboard",
+    id: "home/everything-wrong",
+    area: "Home",
     title: "Needs you: every problem at once",
     seed: (w) => {
       manyDrives(w, 3);
@@ -265,15 +265,15 @@ export default [
   },
   // ── Amounts and names ─────────────────────────────────────────────────────
   {
-    id: "dashboard/many-drives",
-    area: "Dashboard",
+    id: "home/many-drives",
+    area: "Home",
     title: "Eight drives",
     seed: (w) => manyDrives(w, 8),
     check: ["Cards wrap cleanly", "Nothing overflows on a phone"],
   },
   {
-    id: "dashboard/long-names",
-    area: "Dashboard",
+    id: "home/long-names",
+    area: "Home",
     title: "Very long and unusual names",
     seed: (w) => {
       w.drives[0].label = "Family photos and videos from every holiday we ever took together including the long summer trip";
@@ -292,14 +292,14 @@ export default [
     check: ["Names truncate or wrap, never push the layout wider", "Unicode and emoji display"],
   },
   {
-    id: "dashboard/recents-none",
-    area: "Dashboard",
+    id: "home/recents-none",
+    area: "Home",
     title: "Nothing opened recently",
     check: ["Recent files card has a friendly empty state"],
   },
   {
-    id: "dashboard/recents-many",
-    area: "Dashboard",
+    id: "home/recents-many",
+    area: "Home",
     title: "Lots of recent files",
     seed: (w) => {
       demoTree(w, "d1");
@@ -309,8 +309,8 @@ export default [
     check: ["lunad lists at most 15 recent items, newest first", "Clicking one opens it", "Opening the same file twice never lists it twice"],
   },
   {
-    id: "dashboard/albums-many",
-    area: "Dashboard",
+    id: "home/albums-many",
+    area: "Home",
     title: "Shared albums: none, then many",
     seed: (w) => {
       w.users.push(user({ id: "u2", username: "sam", display_name: "Sam" }));
@@ -320,15 +320,15 @@ export default [
   },
   // ── Who ───────────────────────────────────────────────────────────────────
   {
-    id: "dashboard/member-calm",
-    area: "Dashboard",
+    id: "home/member-calm",
+    area: "Home",
     title: "Member, nothing wrong",
     seed: (w) => member(w),
     check: ["No admin-only rows or cards", "The drive column is titled Your files", "No 403 errors shown to the Member"],
   },
   {
-    id: "dashboard/member-with-problems",
-    area: "Dashboard",
+    id: "home/member-with-problems",
+    area: "Home",
     title: "Member while the Luna has problems",
     seed: (w) => {
       member(w);
@@ -340,37 +340,37 @@ export default [
   },
   // ── Failures ──────────────────────────────────────────────────────────────
   {
-    id: "dashboard/connect-403",
-    area: "Dashboard",
+    id: "home/connect-403",
+    area: "Home",
     title: "Connect status refuses (403)",
     faults: [{ match: "GET /api/v1/connect/status", mode: "403" }],
     check: ["Page behaves as if Connect were off", "No error banner"],
   },
   {
-    id: "dashboard/network-error",
-    area: "Dashboard",
+    id: "home/network-error",
+    area: "Home",
     title: "Network status fails (500)",
     faults: [{ match: "GET /api/v1/network/status", mode: "500" }],
-    check: ["The rest of the dashboard still loads", "No raw error text"],
+    check: ["The rest of Home still loads", "No raw error text"],
   },
   {
-    id: "dashboard/drives-fail",
-    area: "Dashboard",
+    id: "home/drives-fail",
+    area: "Home",
     title: "The drive list fails to load",
     faults: [{ match: "GET /api/v1/drives", mode: "500" }],
     check: ["A clear message says the drives didn't load, with a way to retry"],
   },
   {
-    id: "dashboard/slow",
-    area: "Dashboard",
+    id: "home/slow",
+    area: "Home",
     title: "Everything is slow",
     latency: 3000,
     check: ["Loading placeholders show, no layout jumping", "No empty-state flash before data arrives"],
   },
   {
-    id: "dashboard/phone-dark",
-    area: "Dashboard",
-    title: "Dashboard on a phone, dark mode, with problems",
+    id: "home/phone-dark",
+    area: "Home",
+    title: "Home on a phone, dark mode, with problems",
     viewport: "phone",
     theme: "dark",
     seed: (w) => {

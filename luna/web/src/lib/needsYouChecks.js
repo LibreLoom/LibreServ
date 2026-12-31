@@ -21,7 +21,7 @@ export const SYSTEM_DISK_HINT = "Luna keeps its own software and settings on a s
  * Failed checks with no fix a person can carry out. They are not "Needs you"
  * rows, because a row promises an action and these have none — the only thing
  * anyone can do is read them, and that belongs on the System checks card. They
- * still show in the dashboard's header pill so a failing Luna isn't silent.
+ * still show in Home's header pill so a failing Luna isn't silent.
  *
  * `disk_space` is here even though Settings -> About -> System checks can now
  * clear temporary files: the fix lives there, not on the row.
@@ -31,7 +31,7 @@ export const NO_ACTION_CHECKS = new Set(["disk_space", "data_path_writable", "da
 const DRIVE_READ_WRITE = /^drive_.+_read_write$/;
 
 /**
- * What the dashboard's header pill lists: every warning (a feature that won't
+ * What Home's header pill lists: every warning (a feature that won't
  * work) plus the failed checks that have no Needs you row. The page also asks
  * this to know whether the pill will draw anything, so the header never
  * reserves room for an empty one.

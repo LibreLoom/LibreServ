@@ -99,29 +99,29 @@ describe("useFileNavigation", () => {
   });
 
   it("one Back leaves the folder after opening a file", () => {
-    const { result } = harness(["/dashboard", "/files/d1?path=docs"]);
+    const { result } = harness(["/", "/files/d1?path=docs"]);
     act(() => result.current.nav.onViewerPathChange("docs/report.pdf"));
     expect(result.current.nav.viewerPath).toBe("docs/report.pdf");
     act(() => result.current.go(-1));
-    expect(result.current.loc.pathname).toBe("/dashboard");
+    expect(result.current.loc.pathname).toBe("/");
   });
 
   it("one Back leaves the folder after closing the viewer", () => {
-    const { result } = harness(["/dashboard", "/files/d1?path=docs"]);
+    const { result } = harness(["/", "/files/d1?path=docs"]);
     act(() => result.current.nav.onViewerPathChange("docs/report.pdf"));
     act(() => result.current.nav.onViewerPathChange(null));
     expect(result.current.nav.viewerPath).toBeNull();
     act(() => result.current.go(-1));
-    expect(result.current.loc.pathname).toBe("/dashboard");
+    expect(result.current.loc.pathname).toBe("/");
   });
 
   it("opening another file from the viewer does not add history entries", () => {
-    const { result } = harness(["/dashboard", "/files/d1?path=docs"]);
+    const { result } = harness(["/", "/files/d1?path=docs"]);
     act(() => result.current.nav.onViewerPathChange("docs/report.pdf"));
     act(() => result.current.nav.onViewerPathChange("docs/next.pdf"));
     expect(result.current.nav.viewerPath).toBe("docs/next.pdf");
     act(() => result.current.go(-1));
-    expect(result.current.loc.pathname).toBe("/dashboard");
+    expect(result.current.loc.pathname).toBe("/");
   });
 
   it("closing a hash-opened viewer clears the hash through the router", () => {

@@ -148,7 +148,7 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
     let state = AppState::new(conn, drive_manager, &cfg.data_dir).with_connect(connect.clone());
 
     // A changed running version means an update finished. Leave Admins one
-    // dashboard notice, including after an unattended automatic update.
+    // Home notice, including after an unattended automatic update.
     {
         let conn = state.db.lock().expect("db");
         let version = lunad::version();

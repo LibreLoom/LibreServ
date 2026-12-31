@@ -1,5 +1,5 @@
 //! Signed-in side of the access API: who a subject is shared with, member and
-//! link changes, and the "mine" dashboard lists.
+//! link changes, and the "mine" lists on Home.
 
 use super::*;
 

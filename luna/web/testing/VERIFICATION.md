@@ -9,7 +9,7 @@ Open `http://localhost:3001/__states` from `cd luna/web && npm run dev`. Each ro
 | White hairline on shared rows | `shared/many` | Hover rows: no white seams between cells. |
 | `/` on Shared | `shared/many` | Press `/` outside a field: the Find a shared item box focuses. |
 | “Skips empty folders” menu line | `files/upload-folder` | Open Upload: no second line under Upload a folder; picking an empty folder explains why. |
-| Member “Your folders” | `dashboard/member-calm` | The drive column is titled Your files. |
+| Member “Your folders” | `home/member-calm` | The drive column is titled Your files. |
 | 24-word recovery phrase copy | `settings/phrase-not-set`, `settings/phrase-24-words` | The phrase dialog says why to choose 24 words before the choice; a 24-word phrase gets 24 boxes. |
 | Recovery phrase modal doesn’t close | `settings/phrase-not-set` | Save the phrase: the dialog closes and the card says Ready. |
 | `/recover` UI | `recovery/create`, `recovery/phone-dark` | The page is a compact card; account choices are a two-column list; token is a toggle; instructions collapse. |
@@ -25,7 +25,7 @@ Open `http://localhost:3001/__states` from `cd luna/web && npm run dev`. Each ro
 | Share button in the editor sidebar | `files/edit-markdown` | The fullscreen rail has Share; it opens the sharing sheet. |
 | Realtime form presence | `files/edit-form`, `files/edit-form-collab` (real lunad) | Edit a form; the card being worked in gets the peer’s colour and name chip, not a text cursor. |
 | Link shares cannot save | `public/file-edit` (real lunad) | Edit a text file through a full link, save, reopen: the change is there under the same name. |
-| Member dashboard folder wording | `dashboard/member-calm` | Your files. |
+| Member Home folder wording | `home/member-calm` | Your files. |
 | Test scenarios moved on | `settings/users-orphans`, `settings/cloud-backups`, `files/upload-folder` | These no longer mention the retired edit page, the separate Cloud backup entry or the folder-menu second line. |
 | Photos pages don’t animate | `gallery/segment-motion` | Library -> Albums slides in from the right; back comes from the left; an album slides in. Reduce Motion drops it. |
 | Custom colours card | `settings/appearance` | Enable custom colours: presets and three compact colour rows; Reset to default at the bottom. |

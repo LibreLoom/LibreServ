@@ -20,7 +20,7 @@ npm run dev                       # fake lunad + app, http://127.0.0.1:5199
 LUNA_MOTION_BASE_URL=http://127.0.0.1:5199 npm run perf:motion
 
 # one group
-LUNA_MOTION_CASES=dashboard/ npm run perf:motion
+LUNA_MOTION_CASES=home/ npm run perf:motion
 
 # what index.html will see in production, with the fake still in it
 npm run perf:motion:build
@@ -31,7 +31,7 @@ LUNA_MOTION_BASE_URL=http://127.0.0.1:5201 npm run perf:motion
 | Variable | Default | Meaning |
 |---|---|---|
 | `LUNA_MOTION_BASE_URL` | `http://127.0.0.1:5199` | running app (dev server or `perf:motion:serve`) |
-| `LUNA_MOTION_CASES` | all | comma-separated case id prefixes, e.g. `dashboard/,ui/toast` |
+| `LUNA_MOTION_CASES` | all | comma-separated case id prefixes, e.g. `home/,ui/toast` |
 | `LUNA_MOTION_CPU` | 1 | CDP CPU throttle factor; 4 emulates a slow machine |
 | `LUNA_MOTION_SOFT` | — | `1` reports failures without failing the run |
 | `LUNA_MOTION_HEADED` | — | `1` shows the browser |
@@ -63,7 +63,7 @@ export default [
     id: "ui/button-press",
     group: "ui",
     covers: ["m-press"],                 // recipes or JS animations this proves
-    scenario: { id: "dashboard/calm", url: "/" },
+    scenario: { id: "home/calm", url: "/" },
     ms: 500,                             // sampled window, ms
     async trigger(page) {
       await page.getByRole("button", { name: "Open" }).first().dispatchEvent("click");
@@ -115,7 +115,7 @@ the record of who proved what.
 | 07 | Navbar and settings rail | `shared/ui/components/ui/Navbar.jsx`, `settings/{SettingsSidebar,SettingsUserCard}.jsx` | m-sheet, m-morph, m-scrim | |
 | 08 | Folding panels, steps | `shared/ui/components/common/{CollapsibleSection,SlideCollapse,StepTransition}.jsx`, `luna/web/src/components/common/SlidePages.jsx` | m-expand, m-slide, m-axis-x, m-page-enter | js:slide-pages |
 | 09 | Typing, counters, search | `shared/ui/components/ui/Typewriter.jsx`, `common/RollingNumber.jsx`, `settings/SettingsSearch.jsx`, `common/forms/FieldLabel.jsx`, `motion/useFlip.js` | m-caret | js:flip-list |
-| 10 | Dashboard | `luna/web/src/pages/DashboardPage.jsx`, `components/dashboard/*`, `components/common/{SystemHealthPill,SoftwareUpdatePill,CheckStatusIcon,CheckStatusTag}.jsx` | m-rise, m-expand, m-expand-margin, m-menu, m-spin | |
+| 10 | Home | `luna/web/src/pages/HomePage.jsx`, `components/home/*`, `components/common/{SystemHealthPill,SoftwareUpdatePill,CheckStatusIcon,CheckStatusTag}.jsx` | m-rise, m-expand, m-expand-margin, m-menu, m-spin | |
 | 11 | Files shell and drive menus | `luna/web/src/pages/FilesPage.jsx`, `App.jsx`, `components/files/{DriveFileExplorer,DriveMenu,NewItemMenu,UploadFilesPanel,ProtectSheet,FileRow,SlowLoadNotice,CreateNameModal,FolderPickerModal,InspectModal}.jsx` | m-late, m-layer, m-fade, m-menu, m-indicator, m-press | |
 | 12 | File browser | `luna/web/src/components/files/FileBrowser.jsx` | m-late, m-late-down, m-layer, m-collapse-x, m-fade, m-skeleton | js:file-browser-reveal |
 | 13 | Search overlay | `luna/web/src/components/files/{FileSearch,FileSearchRow,FileSearchStatus,FileSearchButton}.jsx` | m-dialog, m-scrim, m-resize-y, m-skeleton, m-fade | |

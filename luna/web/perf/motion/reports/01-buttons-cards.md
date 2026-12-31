@@ -165,7 +165,7 @@ The hook itself is sound, and the case proves it:
   sampler only walks `getAnimations()` on its second frame and on the closing
   frame; a 300ms animation that starts at t=0 is over by the close. The
   trigger now waits 700ms into a 900ms window so the closing sample lands
-  mid-slide, and the case asserts `#dashboard-title` has a running animation
+  mid-slide, and the case asserts `#home-title` has a running animation
   after the click, so a future refactor that stops sliding fails loudly instead
   of passing on the dropdown's own menu animation.
 - **`ui/inline-error-late` started inside the dialog's entrance.** Opening the
@@ -207,7 +207,7 @@ The hook itself is sound, and the case proves it:
   that drives `slideToNewLayout` re-runs whenever the page re-renders (the side
   slots are new element objects each time), and its first act is
   `el.getAnimations().forEach(a => a.cancel())`; it then measures, finds the
-  title already at its target, and leaves it there. On the Dashboard (queries
+  title already at its target, and leaves it there. On Home (queries
   poll in the background) a render inside the 300ms slide would snap the title
   to its final place instead of finishing the glide. It needs a re-render
   inside a 300ms window to show, so no case can prove it reliably, and the fix

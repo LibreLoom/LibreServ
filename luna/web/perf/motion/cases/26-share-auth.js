@@ -64,7 +64,7 @@ export default [
     ready: '[data-slot="login-page"]',
     ms: 900,
     async setup(page) {
-      // Long enough that the dashboard mount after a successful sign-in lands
+      // Long enough that the Home mount after a successful sign-in lands
       // after this window: the case measures the pending state, not the page
       // swap that follows it.
       await page.evaluate(() => /** @type {any} */ (window).__lunaFake.setLatency(2500));

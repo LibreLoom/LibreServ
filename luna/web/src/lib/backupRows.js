@@ -1,7 +1,7 @@
 import { formatRecentAgo } from "./recentItems";
 
 /**
- * One backup as the dashboard shows it. Drive rows come from /api/v1/backups,
+ * One backup as Home shows it. Drive rows come from /api/v1/backups,
  * cloud rows from /api/v1/cloud/backups.
  * @typedef {{
  *   id: string,

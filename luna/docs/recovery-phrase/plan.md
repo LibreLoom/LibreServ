@@ -7,8 +7,8 @@ Planning only. Nothing here is built yet.
 - **The card exists, but almost nobody can reach it.** `RecoveryPhraseCard.jsx` is the last card inside `CloudBackupCategory`, which sits in **External services**. That category shows only to an Admin, and only while `{data_dir}/device-token` holds a correctly formatted token (`connect_active`). Members never see it. A Luna with no device token shows it to nobody. (Checked in a browser against a real `lunad` on 2026-10-20: the category is missing without a token and appears with one.)
 - **External services was copied from Sol.** Cursor Agent built it in `5732977e` and `6391432c` (August 2026) to "match LibreServ". Nobody designed it for Luna.
 - **The state gallery couldn't show it either.** `Gallery.jsx:157` appends `?__mock=` after the URL's `#`, so every scenario whose URL has a hash (42 of them) loads without its seed. Fix separately.
-- **Copy points to a place that doesn't exist.** `private_run.rs` `NO_PHRASE` says "Set up your recovery phrase in Settings -> Cloud backup". The gallery scenario `dashboard/no-phrase` checks for "Settings -> Security / Devices", which is wrong too.
-- **Cloud backup starts without a phrase.** `POST /api/v1/cloud/backups` and `ProtectSheet.jsx` never look at the phrase. The backup is created and then sits held: "Set up your recovery phrase…" for private items, "Waiting for an Admin…" for shared ones. The `dashboard/no-phrase` note says that state shouldn't be possible.
+- **Copy points to a place that doesn't exist.** `private_run.rs` `NO_PHRASE` says "Set up your recovery phrase in Settings -> Cloud backup". The gallery scenario `home/no-phrase` checks for "Settings -> Security / Devices", which is wrong too.
+- **Cloud backup starts without a phrase.** `POST /api/v1/cloud/backups` and `ProtectSheet.jsx` never look at the phrase. The backup is created and then sits held: "Set up your recovery phrase…" for private items, "Waiting for an Admin…" for shared ones. The `home/no-phrase` note says that state shouldn't be possible.
 - **"Change" and "Get a new phrase" do the same thing.** Both call `openSetup(true)`. The check-first `{kind: "change"}` dialog is wired up but nothing opens it.
 - **Replacing a phrase needs nothing but a live session.** `PUT /api/v1/cloud/phrase` asks for neither the old phrase nor a password. Anyone at an unlocked browser can swap someone's phrase.
 - **Replacing a phrase is expensive, and it happens automatically.** Two rules compare stored keys on every run:
@@ -49,7 +49,7 @@ Title `Recovery phrase`, `KeyRound` icon. InfoHint: "The 24 words that open your
 
 - "Not set" copy for a Member while no Admin has a phrase adds one line: "Shared backups also wait for an Admin to set up theirs."
 - Status additions to `GET /api/v1/cloud/phrase`: `last_checked_at`, `admin_has_phrase`, `old_phrase_copies {count, removed_at}` (move it here from the backup rows, or keep both).
-- **Check my phrase** gets the first-class redesign asked for in `dashboard/check-overdue`: title `Check my phrase`, one word box per position (paste spreads across boxes, BIP39 autocomplete, a word turns invalid when it isn't on the list), 24 boxes, and a clear right/wrong outcome. The same component serves the first step of a change, and the dashboard reminder.
+- **Check my phrase** gets the first-class redesign asked for in `home/check-overdue`: title `Check my phrase`, one word box per position (paste spreads across boxes, BIP39 autocomplete, a word turns invalid when it isn't on the list), 24 boxes, and a clear right/wrong outcome. The same component serves the first step of a change, and the Home reminder.
 
 ## 4. Replacing a phrase: two questions
 
@@ -219,7 +219,7 @@ All decided 2026-10-20:
 
 - **Phrase before the first cloud backup.** In `ProtectSheet`, "Back up to the cloud" with no phrase opens the phrase setup in a dialog and creates the backup after the phrase is saved. Server side, `POST /api/v1/cloud/backups` refuses with 409 `needs_phrase` when the caller has none, so the held-without-phrase state can't be created. Shared backups started by a Member while no Admin has a phrase still wait, with today's copy.
   - **Built 2 Nov 2026** as `PhraseSetupModal`, which also backs the Settings card's `Set up` button. It is the only place a phrase is asked for; nothing in setup asks for one.
-- **Dashboard.** With the gate in place, `dashboard/no-phrase` can't happen for new backups. Drop the scenario. The `check-phrase` intent opens the redesigned check.
+- **Home.** With the gate in place, `home/no-phrase` can't happen for new backups. Drop the scenario. The `check-phrase` intent opens the redesigned check.
 - **Copy fixes.** `NO_PHRASE` stays "Settings -> Cloud backup", which becomes true. Say "phrase", never "words", for the phrase itself (AGENTS.md wall of shame). Shipped copy to fix:
   - `RecoveryPhraseCheck.jsx`: "Check my words", "Type your recovery words…", "Could not check your words…", "Your words match…"
   - `RecoveryPhraseCard.jsx`: "…locked with recovery words only you know…", "Lost your recovery words?", "Enter your current words", "Enter your current recovery words first…"
@@ -260,4 +260,4 @@ Fix the gallery's `#` URL bug (§1) first, or none of these load their seed.
 - `settings/phrase-lost`: the confirm names what's lost, needs the password, then shows the old-phrase copies row.
 - `settings/phrase-resealing`: right after a save, the card says "Updating your cloud backups to the new phrase…" until the re-seal job finishes.
 - `files/protect-cloud-no-phrase`: "Back up to the cloud" opens the phrase dialog first, then starts the backup (shipped 2 Nov 2026).
-- Drop `dashboard/no-phrase` (§7).
+- Drop `home/no-phrase` (§7).

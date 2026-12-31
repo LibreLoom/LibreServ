@@ -462,7 +462,7 @@ export default [
     title: "Link opened by someone signed in",
     url: "/s/tokfolder",
     seed: (w) => { subject(w, { links: [{ ...link(), token: "tokfolder" }] }); },
-    check: ["Same page as a guest sees; no app navbar", "Does not bounce to the dashboard"],
+    check: ["Same page as a guest sees; no app navbar", "Does not bounce to Home"],
   },
   {
     id: "public/phone",

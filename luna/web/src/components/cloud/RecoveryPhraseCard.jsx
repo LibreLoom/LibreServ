@@ -119,7 +119,7 @@ export function MovingNote({ moving, resealing = false, className = "", member =
 }
 
 /**
- * Settings card panel for backups moving to a new phrase. The dashboard rows
+ * Settings card panel for backups moving to a new phrase. Home rows
  * keep the compact MovingNote; this hangs its own surface inside the card so
  * the progress, time left, and pause notice read as one section.
  */

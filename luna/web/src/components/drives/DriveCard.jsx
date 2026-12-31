@@ -4,7 +4,7 @@ import LayeredCard from "@libreloom/ui/components/cards/LayeredCard.jsx";
 /**
  * A drive, in two layers: the tray's band says which drive this is and opens
  * it, the panel is the drive's contents. Every drive card in the app is this
- * component, so a drive reads the same on the Dashboard and on Files.
+ * component, so a drive reads the same on Home and on Files.
  *
  * The band's one action is an "Open ->" button — Open, the grant's own label, Add
  * drive, Show progress — and is left out when there is nothing to press, so a

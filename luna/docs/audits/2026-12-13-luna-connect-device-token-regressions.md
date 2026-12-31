@@ -287,7 +287,7 @@ a support dead end.
 | `luna/web/src/components/settings/categories/DeviceTokenAdvanced.jsx:295-304` | Typing 19 characters flags the field invalid and disables Save with no message. Setup already shows "A device token has 20 letters and numbers." |
 | `luna/web/src/components/setup/DiscoveryPaths.jsx:47-48` | Stale comment still says "pairing code". |
 | `luna/web/src/components/settings/settingsCategories.js:5-7` | Comment still says the device token lives in the Luna Connect category; it moved to About. |
-| `luna/web/src/pages/DashboardPage.jsx:379` | Still navigates to the retired `/settings#cloud_backup` id, kept alive only by an alias. |
+| `luna/web/src/pages/HomePage.jsx:379` | Still navigates to the retired `/settings#cloud_backup` id, kept alive only by an alias. |
 | `luna/web/src/components/settings/categories/AboutCategory.jsx:64` | "Made with love" heart uses `text-error`, which reads as a warning. |
 
 ### Visual / layout defects

@@ -5,7 +5,7 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { login as loginQuips } from "../lib/greetings.jsx";
 import { perfCancel, perfStart } from "../lib/perf.js";
-import { prefetchDashboard } from "../lib/dashboardData.js";
+import { prefetchHome } from "../lib/homeData.js";
 import { M3_TIME } from "@libreloom/ui/motion/index.js";
 import { usePresence } from "@libreloom/ui/motion/usePresence.js";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
@@ -128,12 +128,12 @@ export default function LoginPage() {
     // Drop the last failure so a retry that works doesn't look like it failed.
     setErrorStatus(null);
     setLoading(true);
-    // W3 (luna/perf): ends when the Dashboard is usable.
+    // W3 (luna/perf): ends when Home is usable.
     perfStart("W3", { fromInput: true });
     try {
       const me = await login(username.trim(), password);
-      // Headed for the Dashboard: ask for its data now, while its page renders.
-      if ((inPlace ? location.pathname : returnTo) === "/") prefetchDashboard(queryClient, me);
+      // Headed for Home: ask for its data now, while its page renders.
+      if ((inPlace ? location.pathname : returnTo) === "/") prefetchHome(queryClient, me);
       if (!inPlace) navigate(returnTo, { replace: true });
     } catch (err) {
       perfCancel("W3");

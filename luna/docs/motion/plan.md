@@ -303,7 +303,7 @@ stays still. Insertions and removals still need `m-late` and `usePresence`.
 3. Shared primitives: Dialog, Menu, Toast, Tooltip, Toggle, Segmented,
    Collapsible, Table, Button, Spinner, Progress, Navbar. Done.
 4. Shells: route transition and settings category changes. Done.
-5. Surfaces: setup, dashboard, files, photos and lightbox, file search, SQLite,
+5. Surfaces: setup, Home, files, photos and lightbox, file search, SQLite,
    forms and file operations. Mostly done; the scan and the reduced-motion
    pass will catch the rest.
 6. Enforcement: `scan:motion`, reduced-motion pass, idle-animation performance

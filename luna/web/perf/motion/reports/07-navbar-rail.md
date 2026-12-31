@@ -103,7 +103,7 @@ six-step mouse move.
 | `07/menu-scrim-close` | same, opened in setup | tap the scrim | 700ms |
 | `07/menu-destination` | same, opened in setup | tap Files in the sheet: exit + route mount | 1100ms |
 | `07/rail-phone-category` | `settings/connect-off` (`/settings`), 390x800 | tap Security: the rail is replaced by the category | 900ms |
-| `07/user-menu-open` | `dashboard/calm`, 1280x800 | tap the avatar (the touch path) | 500ms |
+| `07/user-menu-open` | `home/calm`, 1280x800 | tap the avatar (the touch path) | 500ms |
 | `07/user-menu-hover` | same | move the mouse onto the avatar (the mouse path) | 500ms |
 | `07/user-menu-close` | same, opened in setup | tap the avatar again | 500ms |
 | `07/rail-indicator` | `settings/security-account` (`/settings#security`) | tap Devices in the rail: old chevron back, new one out | 600ms |

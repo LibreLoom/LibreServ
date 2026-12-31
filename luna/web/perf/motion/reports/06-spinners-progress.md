@@ -171,7 +171,7 @@ on the GPU raster the wave itself is at 60fps (see "GPU raster").
 | `progress/setup-step-fill` | `setup/full-walkthrough` | drive the wizard to the account step, fill in a name, press Continue: the first sub-step segment fills 0 -> 100% | 500ms |
 
 No screen in the app ever shows more than one spinner: across 14 scenarios
-(`dashboard/*`, `files/listing-slow`, `files/thousands`, `gallery/scan-running`,
+(`home/*`, `files/listing-slow`, `files/thousands`, `gallery/scan-running`,
 `gallery/slow-load`, `settings/all-slow-phone-dark`, `settings/about-versions`,
 `setup/*`, `shared/loading`) the count of `[data-slot="spinner"]` is 0 or 1.
 `spinners/comet-density` is therefore a deliberate, labelled probe: it answers
@@ -363,9 +363,9 @@ is a *masked* layer being moved, which is what costs frames in software raster
 settling):
 
 ```
-dashboard/calm  61 frames/s=60 p95=16.8ms  running=0 infinite=0
+home/calm  61 frames/s=60 p95=16.8ms  running=0 infinite=0
 
-dashboard/everything-wrong  61 frames/s=60 p95=16.7ms  running=0 infinite=0
+home/everything-wrong  61 frames/s=60 p95=16.7ms  running=0 infinite=0
 
 files/overview  61 frames/s=60 p95=16.7ms  running=0 infinite=0
 

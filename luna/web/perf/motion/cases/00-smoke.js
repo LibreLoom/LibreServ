@@ -8,7 +8,7 @@ export default [
     id: "smoke/route-change",
     group: "smoke",
     covers: ["m-page-enter"],
-    scenario: { id: "dashboard/calm", url: "/" },
+    scenario: { id: "home/calm", url: "/" },
     ms: 800,
     async trigger(page) {
       await page.getByRole("link", { name: "Files", exact: true }).dispatchEvent("click");
@@ -18,7 +18,7 @@ export default [
     id: "smoke/shortcuts-dialog",
     group: "smoke",
     covers: ["m-dialog", "m-scrim"],
-    scenario: { id: "dashboard/calm", url: "/" },
+    scenario: { id: "home/calm", url: "/" },
     ms: 800,
     async trigger(page) {
       await page.keyboard.press("?");
@@ -28,7 +28,7 @@ export default [
     id: "smoke/user-menu",
     group: "smoke",
     covers: ["m-menu"],
-    scenario: { id: "dashboard/calm", url: "/" },
+    scenario: { id: "home/calm", url: "/" },
     ms: 800,
     async trigger(page) {
       await page.locator('button[aria-label="User menu"]').first().dispatchEvent("click");

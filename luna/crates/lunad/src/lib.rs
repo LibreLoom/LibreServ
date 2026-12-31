@@ -231,7 +231,15 @@ impl AppState {
             secret,
             data_dir.to_path_buf(),
         ));
+        {
+            let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(e) = crate::photos::faces::ensure_house_schema(&conn) {
+                tracing::warn!(error = %e, "could not prepare people tables");
+            }
+            crate::photos::faces::set_runtime_enabled(crate::photos::faces::enabled_in_db(&conn));
+        }
         let search_index = crate::files::search_indexer::SearchIndexer::start();
+        search_index.set_house_db(db.clone());
         let photos =
             crate::photos::photos_indexer::PhotosIndexer::start_with_catalog(search_index.clone());
         let job_manager = Arc::new(crate::jobs::JobManager::new(db.clone(), photos.clone()));
@@ -459,7 +467,7 @@ mod io_path_tests {
             "/api/v1/me/files-backup",
             "/api/v1/drives/d1/filesystem",
             "/api/v1/drives",
-            "/dashboard/files",
+            "/home/files",
             "/davinci",
         ] {
             assert!(!is_io_path(path), "{path}");

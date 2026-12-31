@@ -120,8 +120,8 @@ every other case there had two clean runs and one 33.4-116.8ms run.
 | `drives/encryption-open` | `encryption/sheet-plain` (`/files`) | card status sheet → Encryption (the status sheet exits while the sheet opens) | 900ms |
 | `drives/encryption-open-locked` | `encryption/sheet-locked` (`/files`) | same, on a locked drive, so the sheet mounts the unlock prompt and queries the drive's protection state | 900ms |
 | `drives/unlock-wrong-password` | `encryption/wrong-password` (`/files`) | submit a wrong password on the locked card | 700ms |
-| `drives/health-details-arrive` | `dashboard/drive-unhealthy` (`/files`, failing Drive 1) | the health answer is held 700ms (fake fault) while everything else paints; the section arrives inside the window | 1400ms |
-| `drives/storage-bar-arrive` | `dashboard/drive-full` (`/files`, 62 of 64 GB used) | the summary is held 600ms; the storage bar arrives inside the window | 1400ms |
+| `drives/health-details-arrive` | `home/drive-unhealthy` (`/files`, failing Drive 1) | the health answer is held 700ms (fake fault) while everything else paints; the section arrives inside the window | 1400ms |
+| `drives/storage-bar-arrive` | `home/drive-full` (`/files`, 62 of 64 GB used) | the summary is held 600ms; the storage bar arrives inside the window | 1400ms |
 
 The two "arrive" cases raise the fake's latency for *one route only* by adding a
 fault from an init script the moment the app installs the fake

@@ -15,9 +15,9 @@ optimistic. Raw results are in `perf/results/` (gitignored):
 
 | Journey | Budget LAN | LAN before | LAN after | Remote before | Remote after (budget) |
 |---|---|---|---|---|---|
-| W1 cold load to Dashboard | 1500 | 902 | 626 | 2423 | 1255 (3000) |
+| W1 cold load to Home | 1500 | 902 | 626 | 2423 | 1255 (3000) |
 | W2 warm load | 600 | 615 | 353 | 1531 | 634 (1200) |
-| W3 sign-in to Dashboard | 500 | 705 | 544 ⚠ | 978 | 803 (1000) |
+| W3 sign-in to Home | 500 | 705 | 544 ⚠ | 978 | 803 (1000) |
 | W4 open folder | 250 | 828 | 377 ⚠ | 1012 | 442 (600) |
 | W5 open large folder | 800 | 1383 | 464 | 1690 | 631 (1500) |
 | W6 scroll large folder (min fps) | 60 fps | 10.8 | 20.5 ⚠ | 12.7 | 20.6 ⚠ |
@@ -74,7 +74,7 @@ wakeups. The HDMI console refresh (10 s) is the floor on a fresh box.
   idle threads wait on events (netlink, Condvar, Notify) instead of timers.
 - Web: drive polling every 15 s; vendor chunk split; lazy file-task card;
   indexing back-off; preloaded pages render without the 300 ms fallback
-  wait; /login preloads the Dashboard; folders fetch during the opening
+  wait; /login preloads Home; folders fetch during the opening
   render and mount fewer rows first; icon-only row buttons skip resize
   probes; search shows name hits before photos and meaning.
 - Android: uploaded-file log, 8 MiB chunks, foreground service started
@@ -262,7 +262,7 @@ thread for lunad's slow timers and a write-free health check; the HDMI
 console checks a lunad lock file with a 30-min heartbeat (a hung, still
 running lunad shows "not updating" after ~62 min); desktop draws with the
 CPU renderer so the GPU driver never loads, and builds pages on first
-open; Dashboard data starts at sign-in; the timeline reads its next page
+open; Home data starts at sign-in; the timeline reads its next page
 ahead; small grid thumbnails are WebP (16.5 -> 7 KB on a 12 MP photo).
 ModalCard no longer drops a close that lands before its open effect
 (the PublicSharePage CI flake).
@@ -590,7 +590,7 @@ the regular face actually fetched, not every shipped face.
 | Luna basis (W1) | Before | After | Ratio |
 |---|---|---|---|
 | Initial load, regular face actually fetched | 874,299 B | 209,345 B | 4.18x |
-| Initial + DashboardPage chunk | 910,294 B | 220,235 B | 4.13x |
+| Initial + HomePage chunk | 910,294 B | 220,235 B | 4.13x |
 | Initial load, all shipped faces (upper bound) | 1,128,431 B | 656,969 B | 1.72x |
 
 The entry chunk also shrank with the lazy shortcuts sheet (192,316 B to

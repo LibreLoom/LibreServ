@@ -25,8 +25,8 @@ const CARD = '[data-slot="cloud-backup-category"]';
 const CONNECT_SET = { id: "settings/remote-on", url: "/settings#luna_connect" };
 /** The same world, opened on Appearance so the phrase card mounts cold. */
 const CONNECT_FROM_APPEARANCE = { id: "settings/remote-on", url: "/settings#appearance" };
-/** The dashboard's overdue-check row, which opens the same check dialog. */
-const DASHBOARD_CHECK = { id: "dashboard/check-overdue", url: "/" };
+/** Home's overdue-check row, which opens the same check dialog. */
+const HOME_CHECK = { id: "home/check-overdue", url: "/" };
 
 /** Let the card's status query answer and the card go still. */
 async function settleCard(page) {
@@ -228,15 +228,15 @@ export default [
     },
   },
 
-  // ── The same dialog from the dashboard ────────────────────────────────────
+  // ── The same dialog from Home ────────────────────────────────────
   {
-    // The dashboard's overdue-check row opens the same dialog, but the state
-    // that opens it lives in DashboardPage, so the whole dashboard behind it
+    // Home's overdue-check row opens the same dialog, but the state
+    // that opens it lives in HomePage, so the whole Home behind it
     // re-renders with the entrance.
-    id: "27/dashboard-check-open",
+    id: "27/home-check-open",
     group: "27",
     covers: [],
-    scenario: DASHBOARD_CHECK,
+    scenario: HOME_CHECK,
     settle: 1500,
     ms: 900,
     async trigger(page) {

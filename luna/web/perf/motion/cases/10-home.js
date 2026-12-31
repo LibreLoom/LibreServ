@@ -1,28 +1,28 @@
-// Group 10 — Dashboard.
+// Group 10 — Home.
 //
-// Surfaces: `pages/DashboardPage.jsx` (the greeting name's `m-rise`, the late
-// content gate), `components/dashboard/NeedsYou.jsx` (the folded rows,
-// `m-expand`), `components/dashboard/DevicesCard.jsx` (the dismiss fold,
+// Surfaces: `pages/HomePage.jsx` (the greeting name's `m-rise`, the late
+// content gate), `components/home/NeedsYou.jsx` (the folded rows,
+// `m-expand`), `components/home/DevicesCard.jsx` (the dismiss fold,
 // `m-expand-margin`), `components/common/SystemHealthPill.jsx` (its portal
 // menu, `m-menu` + `m-chevron`) and `components/common/CheckStatusIcon.jsx`
 // (`m-spin` on a pending check).
 //
-// Every case picks the expensive state: the dashboard with every problem at
+// Every case picks the expensive state: Home with every problem at
 // once (eight Needs you rows, three drives), the twelve-item Recents list
 // behind a slow first read, and the longest health-check menu (three issues).
 // The cheap opening (scroll into view, open the menu, set the fake's latency)
 // lives in `setup`; each case then has one measured interaction.
 //
 // No case here proves the update pill "spinning during an apply": that state
-// does not exist (see `reports/10-dashboard.md`). `m-spin` is proven where the
+// does not exist (see `reports/10-home.md`). `m-spin` is proven where the
 // group's own component uses it, the pending check disc.
 
 import { expect } from "@playwright/test";
 
-const DASHBOARD_ALL = { id: "dashboard/everything-wrong", url: "/" };
-const DASHBOARD_CHECKS = { id: "dashboard/system-check-failed", url: "/" };
+const HOME_ALL = { id: "home/everything-wrong", url: "/" };
+const HOME_CHECKS = { id: "home/system-check-failed", url: "/" };
 /** The long Recents list; the case starts on Files and navigates in. */
-const DASHBOARD_RECENTS = { id: "dashboard/recents-many", url: "/files" };
+const HOME_RECENTS = { id: "home/recents-many", url: "/files" };
 const SETUP_PREFLIGHT = { id: "setup/preflight-slow", url: "/setup" };
 
 /** The runner sets the viewport once per file; hand it back after the edge case. */
@@ -30,7 +30,7 @@ const WIDE = { width: 1280, height: 800 };
 /** The health pill is in the header's right slot, which only splits on a phone. */
 const PHONE = { width: 390, height: 844 };
 
-/** The dashboard's folded-row toggle (its label changes, the element does not). */
+/** Home's folded-row toggle (its label changes, the element does not). */
 const NEEDS_YOU_TOGGLE = 'section[aria-label="Needs you"] button[aria-controls]';
 /** The "Luna apps" card's only button: "Not now". */
 const DEVICES_DISMISS = 'section[aria-label="Luna apps"] button';
@@ -88,10 +88,10 @@ export default [
     // their height. The fold costs ~33 layouts over the 300ms resize at 0.4ms
     // each; on the GPU raster the frames hold 16.7ms (see the report). The page
     // is scrolled first: that is where this fold is met.
-    id: "dashboard/needs-you-expand",
-    group: "dashboard",
+    id: "home/needs-you-expand",
+    group: "home",
     covers: ["m-expand"],
-    scenario: DASHBOARD_ALL,
+    scenario: HOME_ALL,
     settle: SETTLED,
     ms: 800,
     async setup(page) {
@@ -107,10 +107,10 @@ export default [
   {
     // The same fold closing: three rows (the card was ~560px, the list ~300px)
     // collapse while the sections below climb back up.
-    id: "dashboard/needs-you-collapse",
-    group: "dashboard",
+    id: "home/needs-you-collapse",
+    group: "home",
     covers: ["m-expand"],
-    scenario: DASHBOARD_ALL,
+    scenario: HOME_ALL,
     settle: SETTLED,
     ms: 800,
     async setup(page) {
@@ -132,16 +132,16 @@ export default [
     // folds its grid row to 0fr, closes the 2rem gap with it, then unmounts at
     // 300ms. Everything below (backups, Recents/Drives) rises by the same
     // amount on every frame.
-    id: "dashboard/devices-dismiss",
-    group: "dashboard",
+    id: "home/devices-dismiss",
+    group: "home",
     covers: ["m-expand-margin"],
-    scenario: DASHBOARD_ALL,
+    scenario: HOME_ALL,
     settle: 2000,
     ms: 700,
     async setup(page) {
       await page.setViewportSize(WIDE);
       // "Not now" is remembered in local storage, so the second repeat of this
-      // case would open on a dashboard where the card is already gone. Forget
+      // case would open on Home where the card is already gone. Forget
       // it and reload, so every run starts with the card on screen.
       await page.evaluate(() => {
         try {
@@ -166,10 +166,10 @@ export default [
   {
     // Three failed/warned checks: the menu is 289px tall with three icon rows
     // and the Settings link, and it straddles the card below the header.
-    id: "dashboard/health-menu-open",
-    group: "dashboard",
+    id: "home/health-menu-open",
+    group: "home",
     covers: ["m-menu", "m-chevron"],
-    scenario: DASHBOARD_CHECKS,
+    scenario: HOME_CHECKS,
     settle: 2000,
     ms: 600,
     async setup(page) {
@@ -184,10 +184,10 @@ export default [
   {
     // The exit: m3-menu-out (150ms) while the chevron rolls back and the menu
     // keeps its data-state="closed" until the timer unmounts it.
-    id: "dashboard/health-menu-close",
-    group: "dashboard",
+    id: "home/health-menu-close",
+    group: "home",
     covers: ["m-menu", "m-chevron"],
-    scenario: DASHBOARD_CHECKS,
+    scenario: HOME_CHECKS,
     settle: 2000,
     ms: 500,
     async setup(page) {
@@ -204,10 +204,10 @@ export default [
     // A phone: the header splits, the pill sits mid-page, and a 320px menu
     // cannot fit under it — `updatePosition` pins it 8px from the left edge.
     // The menu must still open cleanly and stay fully on screen.
-    id: "dashboard/health-menu-edge",
-    group: "dashboard",
+    id: "home/health-menu-edge",
+    group: "home",
     covers: ["m-menu", "m-chevron"],
-    scenario: DASHBOARD_CHECKS,
+    scenario: HOME_CHECKS,
     settle: 2000,
     ms: 600,
     async setup(page) {
@@ -242,10 +242,10 @@ export default [
     // A phone held in one hand, 560px tall: the pill sits mid-page and the
     // 320px menu has no room below it. It must flip above the pill (origin at
     // the trigger's own edge) instead of running off the bottom of the screen.
-    id: "dashboard/health-menu-flip",
-    group: "dashboard",
+    id: "home/health-menu-flip",
+    group: "home",
     covers: ["m-menu", "m-chevron"],
-    scenario: DASHBOARD_CHECKS,
+    scenario: HOME_CHECKS,
     settle: 2000,
     ms: 600,
     async setup(page) {
@@ -288,22 +288,22 @@ export default [
     },
   },
 
-  // ── m-late: the dashboard arriving behind a slow first read ───────────────
+  // ── m-late: Home arriving behind a slow first read ───────────────
   {
-    // Files -> Dashboard on a Luna that answers in 900ms. The page shell paints
+    // Files -> Home on a Luna that answers in 900ms. The page shell paints
     // at once (header, pills); the sections wait for drives, recents and the
     // checks, then arrive together as late content: 12 Recents rows, the Luna
     // apps card, the drives column. This is the commit that mounts the whole
     // page body, and the one that must not block its own fade.
-    id: "dashboard/late-content",
-    group: "dashboard",
+    id: "home/late-content",
+    group: "home",
     covers: ["m-late"],
-    scenario: DASHBOARD_RECENTS,
+    scenario: HOME_RECENTS,
     settle: 1800,
     ms: 2400,
     async setup(page) {
       await page.setViewportSize(WIDE);
-      // The dashboard's "Luna apps" card is the most expensive thing on the
+      // Home's "Luna apps" card is the most expensive thing on the
       // page below the fold, and it is remembered as dismissed per browser:
       // a run after the dismiss case would reveal a smaller page. Keep the
       // scenario this case is about.
@@ -326,10 +326,10 @@ export default [
     // Six pending discs (the verdict disc and five area chips) spin while the
     // system check is in flight. The fake holds the preflight answer for 8s, so
     // the whole window is the steady spin. The animation is already running
-    // when the window opens; `trigger` only marks the start. Not a dashboard
+    // when the window opens; `trigger` only marks the start. Not a Home page
     // surface, but this group owns the icon that carries the recipe.
-    id: "dashboard/check-spin",
-    group: "dashboard",
+    id: "home/check-spin",
+    group: "home",
     covers: ["m-spin"],
     scenario: SETUP_PREFLIGHT,
     ready: '[data-slot="setup-page"]',
@@ -351,16 +351,16 @@ export default [
   // ── m-rise: the greeting name — not reachable ─────────────────────────────
   {
     // `showUsername` is `user?.username`, and RequireAuth renders nothing until
-    // /auth/me has answered, so the name is already there when DashboardPage
+    // /auth/me has answered, so the name is already there when HomePage
     // first mounts: the span renders with `opacity-100 translate-y-0` and the
-    // transition never runs. A browser trace of dashboard/calm (3s) records no
+    // transition never runs. A browser trace of home/calm (3s) records no
     // transitionrun or transitionend on it and `getAnimations()` is empty. It
     // is first-paint content, so it should stay still; the recipe is dead here
     // rather than skipped for cost. See the report.
-    id: "dashboard/greeting-rise",
-    group: "dashboard",
+    id: "home/greeting-rise",
+    group: "home",
     covers: ["m-rise"],
-    scenario: DASHBOARD_ALL,
+    scenario: HOME_ALL,
     skip: "the greeting name is resolved before the page mounts (RequireAuth gates on /auth/me), so m-rise never runs; no interaction can reach it",
   },
 ];

@@ -8,38 +8,38 @@ Generated from `src/dev/scenarios/*.scenarios.js`. Start a case with the
 | 404 | `notfound/phone` | `/nope` | 404 on a phone, dark |
 | 404 | `notfound/signed-in` | `/no/such/page` | Page that doesn't exist |
 | 404 | `notfound/signed-out` | `/no/such/page` | Unknown address while signed out |
-| Dashboard | `dashboard/albums-many` | `/` | Shared albums: none, then many |
-| Dashboard | `dashboard/backup-failed` | `/` | Needs you: backup failed |
-| Dashboard | `dashboard/backup-stale` | `/` | Needs you: backup not copied in a day |
-| Dashboard | `dashboard/calm` | `/` | Nothing needs you |
-| Dashboard | `dashboard/check-overdue` | `/` | Needs you: recovery phrase check is overdue |
-| Dashboard | `dashboard/check-paste-file` | `/` | Recovery phrase check: pasting the downloaded file |
-| Dashboard | `dashboard/cloud-check-problem` | `/` | Needs you: cloud backup check found a problem |
-| Dashboard | `dashboard/connect-403` | `/` | Connect status refuses (403) |
-| Dashboard | `dashboard/connect-revoked` | `/` | Needs you: Connect access revoked |
-| Dashboard | `dashboard/drive-full` | `/` | Needs you: drive almost full |
-| Dashboard | `dashboard/drive-hot` | `/` | Drive running hot |
-| Dashboard | `dashboard/drive-readonly` | `/` | Drive is read-only |
-| Dashboard | `dashboard/drive-unhealthy` | `/` | Needs you: drive health warning and error |
-| Dashboard | `dashboard/drive-unmounted` | `/` | Drive unplugged (not mounted) |
-| Dashboard | `dashboard/drives-fail` | `/` | The drive list fails to load |
-| Dashboard | `dashboard/everything-wrong` | `/` | Needs you: every problem at once |
-| Dashboard | `dashboard/long-names` | `/` | Very long and unusual names |
-| Dashboard | `dashboard/many-drives` | `/` | Eight drives |
-| Dashboard | `dashboard/member-calm` | `/` | Member, nothing wrong |
-| Dashboard | `dashboard/member-with-problems` | `/` | Member while the Luna has problems |
-| Dashboard | `dashboard/network-error` | `/` | Network status fails (500) |
-| Dashboard | `dashboard/new-drive-found` | `/` | A new, unrecognised drive was plugged in |
-| Dashboard | `dashboard/no-drives` | `/` | No drives at all |
-| Dashboard | `dashboard/no-internet` | `/` | Needs you: Luna can't reach the internet |
-| Dashboard | `dashboard/phone-dark` | `/` | Dashboard on a phone, dark mode, with problems |
-| Dashboard | `dashboard/recents-many` | `/` | Lots of recent files |
-| Dashboard | `dashboard/recents-none` | `/` | Nothing opened recently |
-| Dashboard | `dashboard/slow` | `/` | Everything is slow |
-| Dashboard | `dashboard/system-check-failed` | `/` | System checks failed and warned |
-| Dashboard | `dashboard/update-applying` | `/` | Luna is restarting after an update |
-| Dashboard | `dashboard/update-available` | `/settings#about` | Update available |
-| Dashboard | `dashboard/update-failed` | `/` | System update failed earlier |
+| Home | `home/albums-many` | `/` | Shared albums: none, then many |
+| Home | `home/backup-failed` | `/` | Needs you: backup failed |
+| Home | `home/backup-stale` | `/` | Needs you: backup not copied in a day |
+| Home | `home/calm` | `/` | Nothing needs you |
+| Home | `home/check-overdue` | `/` | Needs you: recovery phrase check is overdue |
+| Home | `home/check-paste-file` | `/` | Recovery phrase check: pasting the downloaded file |
+| Home | `home/cloud-check-problem` | `/` | Needs you: cloud backup check found a problem |
+| Home | `home/connect-403` | `/` | Connect status refuses (403) |
+| Home | `home/connect-revoked` | `/` | Needs you: Connect access revoked |
+| Home | `home/drive-full` | `/` | Needs you: drive almost full |
+| Home | `home/drive-hot` | `/` | Drive running hot |
+| Home | `home/drive-readonly` | `/` | Drive is read-only |
+| Home | `home/drive-unhealthy` | `/` | Needs you: drive health warning and error |
+| Home | `home/drive-unmounted` | `/` | Drive unplugged (not mounted) |
+| Home | `home/drives-fail` | `/` | The drive list fails to load |
+| Home | `home/everything-wrong` | `/` | Needs you: every problem at once |
+| Home | `home/long-names` | `/` | Very long and unusual names |
+| Home | `home/many-drives` | `/` | Eight drives |
+| Home | `home/member-calm` | `/` | Member, nothing wrong |
+| Home | `home/member-with-problems` | `/` | Member while the Luna has problems |
+| Home | `home/network-error` | `/` | Network status fails (500) |
+| Home | `home/new-drive-found` | `/` | A new, unrecognised drive was plugged in |
+| Home | `home/no-drives` | `/` | No drives at all |
+| Home | `home/no-internet` | `/` | Needs you: Luna can't reach the internet |
+| Home | `home/phone-dark` | `/` | Home on a phone, dark mode, with problems |
+| Home | `home/recents-many` | `/` | Lots of recent files |
+| Home | `home/recents-none` | `/` | Nothing opened recently |
+| Home | `home/slow` | `/` | Everything is slow |
+| Home | `home/system-check-failed` | `/` | System checks failed and warned |
+| Home | `home/update-applying` | `/` | Luna is restarting after an update |
+| Home | `home/update-available` | `/settings#about` | Update available |
+| Home | `home/update-failed` | `/` | System update failed earlier |
 | Drive erase | `format/drive-with-files` | `/__flow/format?device=sdb` | USB stick with files: 30 second wait |
 | Drive erase | `format/empty-drive` | `/files` | Blank USB stick: no wait |
 | Drive erase | `format/erase-registered` | `/__flow/format` | Erase a drive Luna already has |
@@ -62,14 +62,14 @@ Generated from `src/dev/scenarios/*.scenarios.js`. Start a case with the
 | Encryption | `encryption/backup-to-plain-refused` | `/files` | Back up a protected drive to a plain one |
 | Encryption | `encryption/backup-waiting-disconnected` | `/files` | Backup list while its drive is disconnected |
 | Encryption | `encryption/change-password` | `/files` | Change the password |
-| Encryption | `encryption/dashboard-disconnected` | `/` | Dashboard: a protected drive is not connected |
-| Encryption | `encryption/dashboard-two-disconnected` | `/` | Dashboard: two protected drives disconnected, backup untouched |
+| Encryption | `encryption/home-disconnected` | `/` | Home: a protected drive is not connected |
+| Encryption | `encryption/home-two-disconnected` | `/` | Home: two protected drives disconnected, backup untouched |
 | Encryption | `encryption/lock-busy` | `/files` | Lock refused: files are open |
 | Encryption | `encryption/locked-card` | `/files` | A locked stick on the Files page (Admin) |
 | Encryption | `encryption/locked-card-dark` | `/files` | A locked stick's card, dark |
 | Encryption | `encryption/locked-file-page` | `/files/d1` | Open a disconnected protected drive straight from a link |
 | Encryption | `encryption/locked-member` | `/files` | A Member whose shared drive is disconnected |
-| Encryption | `encryption/locked-member-dashboard` | `/` | Dashboard for a Member: protected drive not connected |
+| Encryption | `encryption/locked-member-home` | `/` | Home for a Member: protected drive not connected |
 | Encryption | `encryption/locked-section` | `/files` | An added locked stick and one Luna hasn't added |
 | Encryption | `encryption/locked-unplugged` | `/files` | The stick is unplugged: a remembered drive, no password prompt |
 | Encryption | `encryption/member-cannot-manage` | `/files` | A Member can't lock or change protection |

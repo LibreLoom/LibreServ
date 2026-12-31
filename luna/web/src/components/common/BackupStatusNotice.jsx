@@ -5,7 +5,7 @@ import { lastCopyLine } from "../../lib/backupRows.js";
 /**
  * BackupStatusNotice — why a backup is out of date, shown where it's
  * managed. Renders nothing while the backup is working. The same problem
- * shows in the dashboard's system health pill.
+ * shows in Home's system health pill.
  *
  * @param {{
  *   state?: "ok" | "failing" | "stale" | "in_progress",

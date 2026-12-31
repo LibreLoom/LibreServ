@@ -5,9 +5,9 @@ import {
   backupRow,
   cloudBackupRow,
   jsonResponse,
-  renderDashboard,
-  stubDashboardFetch,
-} from "../test/dashboardHarness.jsx";
+  renderHome,
+  stubHomeFetch,
+} from "../test/homeHarness.jsx";
 
 vi.mock("../components/files/ProtectSheet.jsx", () => ({
   default: ({ open = true, driveId, path }) =>
@@ -24,7 +24,7 @@ vi.mock("../components/cloud/RecoveryPhraseCheck.jsx", () => ({
     ) : null,
 }));
 
-/** Requests an Admin's dashboard makes before the Needs you zone is final. */
+/** Requests an Admin's Home makes before the Needs you zone is final. */
 const ADMIN_QUERIES = [
   "/api/v1/drives",
   "/api/v1/drives/detected",
@@ -36,7 +36,7 @@ const ADMIN_QUERIES = [
   "/api/v1/connect/status",
 ];
 
-/** Requests a Member's dashboard makes before the Needs you zone is final. */
+/** Requests a Member's Home makes before the Needs you zone is final. */
 const MEMBER_QUERIES = [
   "/api/v1/drives",
   "/api/v1/backups",
@@ -127,7 +127,7 @@ async function settle(fetchMock, paths) {
   });
 }
 
-describe("Needs you on the dashboard", () => {
+describe("Needs you on Home", () => {
   beforeEach(() => {
     vi.unstubAllGlobals();
     window.localStorage.clear();
@@ -135,8 +135,8 @@ describe("Needs you on the dashboard", () => {
 
   describe("drives (Admin)", () => {
     it("shows a drive Luna can't open as a pill and a link to its card on Files", async () => {
-      const fetchMock = stubDashboardFetch({ drives: [BACKUP_DRIVE_UNOPENABLE] });
-      renderDashboard();
+      const fetchMock = stubHomeFetch({ drives: [BACKUP_DRIVE_UNOPENABLE] });
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const zone = needsYouZone();
       const row = within(zone).getByRole("listitem");
@@ -149,8 +149,8 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("says a drive with a few worn spots is showing wear, with a warning icon", async () => {
-      const fetchMock = stubDashboardFetch({ health: { d1: HEALTH_WEAR } });
-      renderDashboard();
+      const fetchMock = stubHomeFetch({ health: { d1: HEALTH_WEAR } });
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const zone = needsYouZone();
       const row = within(zone).getByRole("listitem");
@@ -166,8 +166,8 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("says a drive that failed its self-check is failing, with a problem icon", async () => {
-      const fetchMock = stubDashboardFetch({ health: { d1: HEALTH_FAILING } });
-      renderDashboard();
+      const fetchMock = stubHomeFetch({ health: { d1: HEALTH_FAILING } });
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const zone = needsYouZone();
       const row = within(zone).getByRole("listitem");
@@ -180,14 +180,14 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("shows one failing row and one wear row for two drives, most urgent first", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         drives: [
           { ...FAMILY_PHOTOS, id: "d1", label: "Drive 1" },
           { ...FAMILY_PHOTOS, id: "d2", label: "Drive 2" },
         ],
         health: { d1: HEALTH_FAILING, d2: HEALTH_WEAR },
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       await waitFor(() => expect(within(needsYouZone()).getAllByRole("listitem")).toHaveLength(2));
       const [failing, wear] = within(needsYouZone()).getAllByRole("listitem");
@@ -198,28 +198,28 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("makes no row for a healthy drive", async () => {
-      const fetchMock = stubDashboardFetch();
-      renderDashboard();
+      const fetchMock = stubHomeFetch();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
     });
 
     it("makes no row for a drive whose health report could not be read or is still unknown", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         drives: [FAMILY_PHOTOS, { id: "d3", label: "Music drive", state: "as_is" }],
         health: {
           d1: { available: false, reason: "no_report", verdict: "unknown", overall: "unknown", signals: [] },
           d3: null,
         },
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
     });
 
     it("shows a drive that is almost full with its free space and a Browse files link", async () => {
-      const fetchMock = stubDashboardFetch({ summaries: FULL_SUMMARY });
-      renderDashboard();
+      const fetchMock = stubHomeFetch({ summaries: FULL_SUMMARY });
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const zone = needsYouZone();
       const row = within(zone).getByRole("listitem");
@@ -230,15 +230,15 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("makes no row for a drive with plenty of space", async () => {
-      const fetchMock = stubDashboardFetch();
-      renderDashboard();
+      const fetchMock = stubHomeFetch();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
     });
 
     it("says No drives yet with no button when nothing is added", async () => {
-      const fetchMock = stubDashboardFetch({ drives: [] });
-      renderDashboard();
+      const fetchMock = stubHomeFetch({ drives: [] });
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const zone = needsYouZone();
       const row = within(zone).getByRole("listitem");
@@ -249,7 +249,7 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("says nothing about drives while the drive list is still loading", async () => {
-      const base = stubDashboardFetch({ drives: [] });
+      const base = stubHomeFetch({ drives: [] });
       const fetchMock = vi.fn(async (url, init) => {
         if (new URL(String(url), "http://localhost").pathname === "/api/v1/drives") {
           return new Promise(() => {});
@@ -257,15 +257,15 @@ describe("Needs you on the dashboard", () => {
         return base(url, init);
       });
       vi.stubGlobal("fetch", fetchMock);
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES.filter((path) => path !== "/api/v1/drives"));
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
       expect(screen.queryByText("No drives yet")).not.toBeInTheDocument();
     });
 
     it("gives a newly plugged-in drive a card instead of a Needs you row", async () => {
-      const fetchMock = stubDashboardFetch({ detected: [NEW_DRIVE] });
-      renderDashboard();
+      const fetchMock = stubHomeFetch({ detected: [NEW_DRIVE] });
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
       expect(await screen.findByRole("heading", { name: "New drive detected" })).toBeInTheDocument();
@@ -274,14 +274,14 @@ describe("Needs you on the dashboard", () => {
 
   describe("system checks (Admin)", () => {
     it("lists a failed system check with its message and a link to system checks", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         systemChecks: {
           checks: {
             clock: { status: "failed", message: "The clock is wrong.", category: "system" },
           },
         },
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const zone = needsYouZone();
       const row = within(zone).getByRole("listitem");
@@ -294,21 +294,21 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("makes no row for a warning check", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         systemChecks: {
           checks: {
             clock: { status: "warning", message: "The clock is a few minutes behind.", category: "system" },
           },
         },
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
       expect(visibleWarningPill()).toHaveLength(1);
     });
 
     it("puts a failure with no row in the header pill, next to the warning", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         systemChecks: {
           checks: {
             disk_space: { status: "failed", message: "Low space on the Luna data drive.", category: "system" },
@@ -316,7 +316,7 @@ describe("Needs you on the dashboard", () => {
           },
         },
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       // No row: there is no fix to offer.
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
@@ -326,7 +326,7 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("keeps a failed check with a real fix in Needs you and leaves the warning in the pill", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         systemChecks: {
           checks: {
             clock: { status: "failed", message: "The clock is wrong.", category: "system" },
@@ -334,7 +334,7 @@ describe("Needs you on the dashboard", () => {
           },
         },
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       expect(visibleWarningPill()).toHaveLength(1);
       expect(visibleWarningPill()[0]).toHaveTextContent("1 warning");
@@ -345,7 +345,7 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("leaves out a failed backup check and a failed drive wear check, which have their own rows", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         systemChecks: {
           checks: {
             protect_photos: {
@@ -362,13 +362,13 @@ describe("Needs you on the dashboard", () => {
           },
         },
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
     });
 
     it("leaves out the clock row while the no internet row covers it", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         network: { ethernet_connected: true, has_default_route: false },
         systemChecks: {
           checks: {
@@ -376,7 +376,7 @@ describe("Needs you on the dashboard", () => {
           },
         },
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const zone = needsYouZone();
       expect(within(zone).getAllByRole("listitem")).toHaveLength(1);
@@ -385,14 +385,14 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("shows the clock row when the internet route is fine", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         systemChecks: {
           checks: {
             clock: { status: "failed", message: "The clock is wrong.", category: "system" },
           },
         },
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const zone = needsYouZone();
       const row = within(zone).getByRole("listitem");
@@ -405,7 +405,7 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("shows no row for a failure nobody can act on", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         systemChecks: {
           checks: {
             disk_space: { status: "failed", message: "Luna's own storage is almost full.", category: "system" },
@@ -413,13 +413,13 @@ describe("Needs you on the dashboard", () => {
           },
         },
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
     });
 
     it("shows a failed save test on its own row only when the drive has no row of its own", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         drives: [FAMILY_PHOTOS, BACKUP_DRIVE_UNOPENABLE],
         systemChecks: {
           checks: {
@@ -438,7 +438,7 @@ describe("Needs you on the dashboard", () => {
           },
         },
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const zone = needsYouZone();
       const rows = within(zone).getAllByRole("listitem");
@@ -449,7 +449,7 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("shows a failed hard drive check only in system checks, never as a second Needs you row", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         health: { d1: HEALTH_FAILING },
         systemChecks: {
           checks: {
@@ -462,7 +462,7 @@ describe("Needs you on the dashboard", () => {
           },
         },
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const rows = within(needsYouZone()).getAllByRole("listitem");
       expect(rows).toHaveLength(1);
@@ -472,10 +472,10 @@ describe("Needs you on the dashboard", () => {
 
   describe("backups", () => {
     it("lists a failing backup with its reason and opens its protect sheet", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         backups: [backupRow({ state: "failing", last_error: "The backup drive is full." })],
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const zone = needsYouZone();
       const row = within(zone).getByRole("listitem");
@@ -487,8 +487,8 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("lists a stale backup as out of date", async () => {
-      const fetchMock = stubDashboardFetch({ backups: [backupRow({ state: "stale" })] });
-      renderDashboard();
+      const fetchMock = stubHomeFetch({ backups: [backupRow({ state: "stale" })] });
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const row = within(needsYouZone()).getByRole("listitem");
       expect(within(row).getByText("Photos")).toHaveAttribute("data-slot", "inline-pill");
@@ -496,10 +496,10 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("never shows a stopped backup, even one that is failing", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         backups: [backupRow({ status: "stopped", state: "failing", last_error: "old" })],
       });
-      renderDashboard();
+      renderHome();
       await screen.findByText("All backed up");
       await settle(fetchMock, ADMIN_QUERIES);
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
@@ -507,10 +507,10 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("lists a failing cloud backup with its reason", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         cloudBackups: [cloudBackupRow({ state: "failing", last_error: "Cloud upload failed." })],
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const zone = needsYouZone();
       const row = within(zone).getByRole("listitem");
@@ -521,7 +521,7 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("still shows drive backup rows when the cloud request fails", async () => {
-      const base = stubDashboardFetch({
+      const base = stubHomeFetch({
         backups: [backupRow({ state: "failing", last_error: "The backup drive is full." })],
       });
       const fetchMock = vi.fn(async (url, init) => {
@@ -531,7 +531,7 @@ describe("Needs you on the dashboard", () => {
         return base(url, init);
       });
       vi.stubGlobal("fetch", fetchMock);
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const zone = needsYouZone();
       expect(within(zone).getAllByRole("listitem")).toHaveLength(1);
@@ -548,8 +548,8 @@ describe("Needs you on the dashboard", () => {
           last_error: "The backup drive is full.",
         }),
       );
-      const fetchMock = stubDashboardFetch({ backups });
-      renderDashboard();
+      const fetchMock = stubHomeFetch({ backups });
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const zone = needsYouZone();
       expect(within(zone).getAllByRole("listitem")).toHaveLength(5);
@@ -559,8 +559,8 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("says All backed up on the quiet line, and See all backups opens the list", async () => {
-      const fetchMock = stubDashboardFetch({ backups: [backupRow()] });
-      renderDashboard();
+      const fetchMock = stubHomeFetch({ backups: [backupRow()] });
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
       expect(screen.getByText("All backed up")).toBeInTheDocument();
@@ -569,7 +569,7 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("hides a private backup another user made, and shows that user's ordinary backups", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         backups: [
           backupRow({ private: true, created_by: "u2", state: "failing", last_error: "Private." }),
           backupRow({
@@ -582,7 +582,7 @@ describe("Needs you on the dashboard", () => {
           }),
         ],
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const zone = needsYouZone();
       const rows = within(zone).getAllByRole("listitem");
@@ -593,16 +593,16 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("has no Needs you zone and no All good text for a healthy Admin", async () => {
-      const fetchMock = stubDashboardFetch();
-      renderDashboard();
+      const fetchMock = stubHomeFetch();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
       expect(screen.queryByText(/all good/i)).not.toBeInTheDocument();
     });
 
     it("does not remind about the recovery phrase when only drive backups exist", async () => {
-      const fetchMock = stubDashboardFetch({ backups: [backupRow()], phrase: DUE_PHRASE });
-      renderDashboard();
+      const fetchMock = stubHomeFetch({ backups: [backupRow()], phrase: DUE_PHRASE });
+      renderHome();
       await screen.findByText("All backed up");
       await settle(fetchMock, ADMIN_QUERIES);
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
@@ -612,8 +612,8 @@ describe("Needs you on the dashboard", () => {
 
   describe("recovery phrase (Admin)", () => {
     it("shows the recovery phrase reminder, and Check now opens the check until it is closed", async () => {
-      const fetchMock = stubDashboardFetch({ cloudBackups: [cloudBackupRow()], phrase: DUE_PHRASE });
-      renderDashboard();
+      const fetchMock = stubHomeFetch({ cloudBackups: [cloudBackupRow()], phrase: DUE_PHRASE });
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const zone = needsYouZone();
       const row = within(zone).getByRole("listitem");
@@ -630,10 +630,10 @@ describe("Needs you on the dashboard", () => {
 
   describe("Connect state and internet route (Admin)", () => {
     it("says Luna Connect needs attention, with the error and a Device token link", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         connect: { enabled: true, connect_error: "This Luna's Connect access was revoked." },
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const zone = needsYouZone();
       const row = within(zone).getByRole("listitem");
@@ -646,18 +646,18 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("makes no row and does not crash when Luna Connect answers 403", async () => {
-      const fetchMock = stubDashboardFetch({ connect: 403 });
-      renderDashboard();
+      const fetchMock = stubHomeFetch({ connect: 403 });
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       expect(await screen.findByRole("heading", { name: "Drives" })).toBeInTheDocument();
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
     });
 
     it("says Luna can't reach the internet when the router or modem has no route", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         network: { ethernet_connected: true, has_default_route: false },
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const zone = needsYouZone();
       const row = within(zone).getByRole("listitem");
@@ -670,10 +670,10 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("makes no internet row when the route is fine", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         network: { ethernet_connected: true, has_default_route: true },
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
       expect(screen.queryByText("Luna can't reach the internet")).not.toBeInTheDocument();
@@ -682,14 +682,14 @@ describe("Needs you on the dashboard", () => {
 
   describe("ordering and zone frame (Admin)", () => {
     it("orders rows by urgency: drive, backup, then the recovery phrase", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         drives: [FAMILY_PHOTOS, BACKUP_DRIVE_UNOPENABLE],
         backups: [backupRow({ state: "failing", last_error: "The backup drive is full." })],
         detected: [NEW_DRIVE],
         cloudBackups: [cloudBackupRow()],
         phrase: DUE_PHRASE,
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       await waitFor(() => expect(within(needsYouZone()).getAllByRole("listitem")).toHaveLength(3));
       const rows = within(needsYouZone()).getAllByRole("listitem");
@@ -701,7 +701,7 @@ describe("Needs you on the dashboard", () => {
 
   describe("Member", () => {
     it("shows a Member only their own failing backup, and none of the Admin rows", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         role: "user",
         userId: "u1",
         drives: [FAMILY_PHOTOS, BACKUP_DRIVE_UNOPENABLE],
@@ -726,7 +726,7 @@ describe("Needs you on the dashboard", () => {
         network: { ethernet_connected: true, has_default_route: false },
         detected: [NEW_DRIVE],
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, MEMBER_QUERIES);
       const zone = needsYouZone();
       const rows = within(zone).getAllByRole("listitem");
@@ -750,12 +750,12 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("shows a Member the recovery phrase reminder with their own cloud backup", async () => {
-      const fetchMock = stubDashboardFetch({
+      const fetchMock = stubHomeFetch({
         role: "user",
         cloudBackups: [cloudBackupRow()],
         phrase: DUE_PHRASE,
       });
-      renderDashboard();
+      renderHome();
       await settle(fetchMock, MEMBER_QUERIES);
       const zone = needsYouZone();
       expect(within(zone).getByText("Check your recovery phrase")).toBeInTheDocument();
@@ -763,8 +763,8 @@ describe("Needs you on the dashboard", () => {
     });
 
     it("has no Needs you zone for a Member with nothing to do", async () => {
-      const fetchMock = stubDashboardFetch({ role: "user", backups: [backupRow()] });
-      renderDashboard();
+      const fetchMock = stubHomeFetch({ role: "user", backups: [backupRow()] });
+      renderHome();
       await settle(fetchMock, MEMBER_QUERIES);
       expect(screen.getByRole("heading", { name: "Your files" })).toBeInTheDocument();
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
