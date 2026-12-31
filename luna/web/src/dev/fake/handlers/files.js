@@ -873,7 +873,7 @@ get("/api/v1/search", async ({ world, user, query }) => {
       if (!hasCap(world, user, driveId, p, CAP_VIEW)) continue;
       const name = base(p).toLowerCase();
       const priv = privateBoundary(world, driveId, p);
-      const row = { drive_id: driveId, path: p, parent: parentOf(p), name: base(p), kind: n.kind, size: n.size || 0, modified: n.modified, snippet: null, ...(priv ? { private: true } : {}) };
+      const row = { drive_id: driveId, path: p, parent: parentOf(p), name: base(p), kind: n.kind, size: n.size || 0, modified: n.modified, snippet: null, match_detail: null, ...(priv ? { private: true } : {}) };
       if (words.every((w) => name.includes(w))) {
         hits.push({ ...row, match: "name" });
         continue;

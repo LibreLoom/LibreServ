@@ -64,7 +64,7 @@ export const KNOWN_GAPS = [
   {
     key: "GET /api/v1/search",
     path: "*",
-    reason: "Mail hits now carry container, message_id and subject so a message result can open in its backup. The fixture is rewritten by a full ./ci run -p luna.",
+    reason: "Mail hits now carry container, message_id, subject and match_detail so a message result can open in its backup and say how it matched. The fixture is rewritten by a full ./ci run -p luna.",
   },
   {
     key: "GET /api/v1/photos/status",

@@ -135,4 +135,69 @@ describe("FileSearchRow", () => {
     expect(name).toHaveClass("underline");
     expect(name.parentElement).toHaveTextContent("beach.jpg");
   });
+
+  it("shows a lazy thumbnail for a photo hit and falls back to the file icon", () => {
+    const { container } = renderRow({
+      item: {
+        ...item,
+        path: "Photos/beach.jpg",
+        parent: "Photos",
+        match: "photo",
+      },
+    });
+    const thumb = container.querySelector("[data-slot=file-search-photo-thumb]");
+    expect(thumb).toHaveAttribute("src", "/api/v1/photos/thumb?drive_id=d1&path=Photos/beach.jpg");
+    expect(thumb).toHaveAttribute("alt", "");
+    expect(thumb).toHaveAttribute("loading", "lazy");
+    expect(thumb).toHaveAttribute("width", "40");
+    expect(thumb).toHaveAttribute("height", "40");
+    expect(thumb).toHaveClass("h-10", "w-10", "rounded-chip", "object-cover");
+    fireEvent.error(thumb);
+    expect(container.querySelector("[data-slot=file-search-photo-thumb]")).toBeNull();
+    expect(container.querySelector("[data-slot=file-search-icon]")).toBeInTheDocument();
+  });
+
+  it("does not load a thumbnail for rows that are not photo matches", () => {
+    const { container } = renderRow();
+    expect(container.querySelector("[data-slot=file-search-photo-thumb]")).toBeNull();
+    expect(container.querySelector("[data-slot=file-search-icon]")).toBeInTheDocument();
+  });
+
+  it("says how an email matched", () => {
+    const mail = {
+      drive_id: "d1",
+      path: "Fastmail.lunamailbak/Inbox/981",
+      parent: "Fastmail.lunamailbak/Inbox",
+      name: "981",
+      kind: "message",
+      size: 2200,
+      modified: 1,
+      match: "name",
+      container: "Fastmail.lunamailbak",
+      message_id: 981,
+      subject: "Kitchen quote",
+    };
+    const { update } = renderRow({ item: { ...mail, match_detail: "subject" } });
+    expect(screen.getByText("Matched subject")).toBeInTheDocument();
+    update({ item: { ...mail, match_detail: "person" } });
+    expect(screen.getByText("Matched sender or recipient")).toBeInTheDocument();
+    update({ item: { ...mail, match: "content", snippet: [{ text: "the quote", hit: true }] } });
+    expect(screen.getByText("Found in the text")).toBeInTheDocument();
+    update({ item: { ...mail, match: "meaning", snippet: [{ text: "a passage", hit: false }] } });
+    expect(screen.getByText("Close in meaning")).toBeInTheDocument();
+    update({ item: { ...mail, match: "close" } });
+    expect(screen.getByText("Similar name")).toBeInTheDocument();
+  });
+
+  it("shows a meaning passage without underlining words", () => {
+    const { container } = renderRow({
+      item: {
+        ...item,
+        match: "meaning",
+        snippet: [{ text: "rent is due monthly", hit: true }],
+      },
+    });
+    expect(container.querySelector("[data-slot=file-search-snippet]")).toHaveTextContent("rent is due monthly");
+    expect(container.querySelector(".underline")).toBeNull();
+  });
 });

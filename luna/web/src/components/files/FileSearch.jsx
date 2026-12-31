@@ -25,12 +25,12 @@ import useIndexRescan from "../../hooks/useIndexRescan.js";
 import {
   MIN_SEARCH_LENGTH,
   OPEN_FILE_SEARCH_EVENT,
+  groupSearchHits,
   loadSearchKind,
   saveSearchKind,
 } from "../../lib/fileSearch.js";
 import { apiErrorMessage, deleteJson, getDrives, getJson } from "../../lib/api";
 import { parentPath, pathBasename } from "../../lib/paths";
-import { isImageFile } from "../../lib/fileKinds.js";
 import { perfEndAfterPaint, perfStart } from "../../lib/perf.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useFileOps } from "../../context/FileOpsContext.jsx";
@@ -39,18 +39,6 @@ import { lockBodyScroll } from "@libreloom/ui/utils/bodyScrollLock.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { M3_EXIT, PRESENCE_SLACK_MS } from "@libreloom/ui/motion/index.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
-
-/**
- * Within a group, matches that aren't by name sit under a small heading
- * saying how they matched, so a looser match never passes for a name match.
- * @type {Record<string, string>}
- */
-const MATCH_DIVIDERS = {
-  content: "Found in the text",
-  close: "Similar names",
-  meaning: "Close in meaning",
-  photo: "Seen in photos",
-};
 
 /**
  * A new search paints this many rows first (about what the panel shows) and
@@ -216,25 +204,7 @@ export default function FileSearch({ initialRequest }) {
     return stable;
   }, [searchHits]);
 
-  const groups = useMemo(() => {
-    const best = { label: "Best match", hits: hits.slice(0, 1) };
-    const folders = { label: "Folders", hits: [] };
-    const files = { label: "Files", hits: [] };
-    const images = { label: "Image files", hits: [] };
-    const emails = { label: "Emails", hits: [] };
-    for (let i = 1; i < hits.length; i += 1) {
-      const hit = hits[i];
-      const group = hit.kind === "dir"
-        ? folders
-        : hit.kind === "message"
-          ? emails
-          : isImageFile(hit.name) ? images : files;
-      group.hits.push(hit);
-    }
-    // Mail is its own kind, not a file, and one mailbox can answer with
-    // hundreds of messages, so it sits last and never pushes files down.
-    return [best, folders, files, images, emails].filter((group) => group.hits.length > 0);
-  }, [hits]);
+  const groups = useMemo(() => groupSearchHits(hits, search.closeOnly), [hits, search.closeOnly]);
 
   // Pace a fresh search (new text or kind) and a materially different answer
   // for the same text: the quick answer and the full one can both have 100
@@ -748,11 +718,6 @@ export default function FileSearch({ initialRequest }) {
 
               {search.hits.length > 0 && (
                 <>
-                  {search.closeOnly && (
-                    <p className="px-1 pb-2 text-sm font-mono text-primary">
-                      Nothing matched exactly. These names are close.
-                    </p>
-                  )}
                   <ul
                     data-slot="file-search-list"
                     aria-busy={search.isUpdating || undefined}
@@ -760,37 +725,34 @@ export default function FileSearch({ initialRequest }) {
                     onKeyDown={handleListKeyDown}
                   >
                     {shownGroups.map((group) => (
-                      <Fragment key={group.label}>
+                      <Fragment key={group.key}>
                         <li role="presentation" className="px-1 pt-2 text-xs font-mono text-primary">
                           {group.label}
                         </li>
-                        {group.hits.map((item, index) => (
-                          <Fragment key={`${item.drive_id}:${item.path}`}>
-                            {!(search.closeOnly && item.match === "close")
-                              && MATCH_DIVIDERS[item.match]
-                              && group.hits[index - 1]?.match !== item.match && (
-                              <li role="presentation" className="m-late px-1 pt-2 text-xs font-mono text-primary">
-                                {MATCH_DIVIDERS[item.match]}
-                              </li>
-                            )}
-                            <FileSearchRow
-                              item={item}
-                              query={search.resultQ}
-                              driveLabel={labels[item.drive_id] || "A drive"}
-                              isAdmin={user?.role === "admin"}
-                              memberAccess={memberAccess.data}
-                              isSmUp={isSmUp}
-                              iconColor={rowIconColor}
-                              // A fresh long answer paints its first rows with
-                              // pictures of their action icons; the buttons
-                              // mount with the rest of the rows.
-                              actionsLive={allRowsShown}
-                              onNavigate={beginClose}
-                              onShare={shareHit}
-                              onCopy={copyHit}
-                              onTrash={trashHit}
-                            />
-                          </Fragment>
+                        {group.note && (
+                          <li role="presentation" data-slot="file-search-section-note" className="px-1 text-xs text-primary">
+                            {group.note}
+                          </li>
+                        )}
+                        {group.hits.map((item) => (
+                          <FileSearchRow
+                            key={`${item.drive_id}:${item.path}`}
+                            item={item}
+                            query={search.resultQ}
+                            driveLabel={labels[item.drive_id] || "A drive"}
+                            isAdmin={user?.role === "admin"}
+                            memberAccess={memberAccess.data}
+                            isSmUp={isSmUp}
+                            iconColor={rowIconColor}
+                            // A fresh long answer paints its first rows with
+                            // pictures of their action icons; the buttons
+                            // mount with the rest of the rows.
+                            actionsLive={allRowsShown}
+                            onNavigate={beginClose}
+                            onShare={shareHit}
+                            onCopy={copyHit}
+                            onTrash={trashHit}
+                          />
                         ))}
                       </Fragment>
                     ))}

@@ -14,7 +14,9 @@ import RowActionMenu from "@libreloom/ui/components/ui/RowActionMenu.jsx";
 import IconActions from "@libreloom/ui/components/ui/IconActions.jsx";
 import { iconStripStyle } from "@libreloom/ui/lib/iconImage.js";
 import PrivateBadge from "../private/PrivateBadge.jsx";
-import { highlightParts, locationParts, searchWhen } from "../../lib/fileSearch.js";
+import { photoThumbUrl } from "../photos/thumbSrc.js";
+import { usePhotoRevision, withPhotoRevision } from "../photos/photoRevisionStore.js";
+import { emailMatchReason, highlightParts, locationParts, searchWhen } from "../../lib/fileSearch.js";
 import { canViewerOpen } from "../../lib/officeConvert.js";
 import { downloadHref, fileHref, fmtSize, parentPath, searchResultHref } from "../../lib/paths";
 import { capsOnPath, memberFileHref, memberSearchHref } from "../../lib/shareTree.js";
@@ -37,6 +39,34 @@ function underlined(parts) {
 
 function folderOf(path) {
   return parentPath(path) ?? "";
+}
+
+/**
+ * A small preview for a photo hit, falling back to the ordinary file icon
+ * when the thumbnail can't load.
+ * @param {{ item: import("../../lib/fileSearch.js").SearchHit }} props
+ */
+function PhotoSearchThumb({ item }) {
+  const [failed, setFailed] = useState(false);
+  // Subscribe so a photo edited in this session shows its new thumbnail.
+  usePhotoRevision(item.drive_id, item.path);
+  if (failed) {
+    return <FileIcon size={16} className="shrink-0" data-slot="file-search-icon" aria-hidden="true" />;
+  }
+  const src = withPhotoRevision(photoThumbUrl(item.drive_id, item.path), item.drive_id, item.path);
+  return (
+    <img
+      data-slot="file-search-photo-thumb"
+      src={src}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      width={40}
+      height={40}
+      onError={() => setFailed(true)}
+      className="h-10 w-10 shrink-0 rounded-chip surface-secondary object-cover"
+    />
+  );
 }
 
 /** `Drive / … / folder`, plus size and when it last changed. */
@@ -84,6 +114,8 @@ function FileSearchRow({
   onTrash,
 }) {
   const isDir = item.kind === "dir";
+  const isMessage = item.kind === "message";
+  const isPhoto = item.match === "photo" && !isMessage;
   const actionsRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   // Wide rows first paint their action icons as one still picture and mount
   // the buttons once the rest of the answer has rendered (`actionsLive`), or
@@ -143,10 +175,11 @@ function FileSearchRow({
   // Only a name match underlines the name: a file found by its words or
   // meaning would otherwise show a few stray letters underlined. A message
   // matched by its subject or people, so its subject is shown plain.
-  const parts = useMemo(() => item.match === "name" && !messageTarget
+  const parts = useMemo(() => item.match === "name" && !isMessage
     ? highlightParts(title, query)
-    : [{ text: title, hit: false }], [item.match, messageTarget, title, query]);
+    : [{ text: title, hit: false }], [item.match, isMessage, title, query]);
   const snippet = Array.isArray(item.snippet) && item.snippet.length ? item.snippet : null;
+  const emailReason = isMessage ? emailMatchReason(item) : "";
 
   // One action list, rendered two ways: icon buttons in the row on wide
   // screens, labeled rows in the phone sheet. Same order, same words, and
@@ -227,10 +260,12 @@ function FileSearchRow({
         onClick={() => onNavigate("medium")}
       />
       <div className="relative z-10 flex items-center sm:flex-wrap gap-x-2 gap-y-1 min-w-0 pointer-events-none">
-        {isDir ? (
-          <Folder size={16} className="shrink-0" aria-hidden="true" />
+        {isPhoto ? (
+          <PhotoSearchThumb item={item} />
+        ) : isDir ? (
+          <Folder size={16} className="shrink-0" data-slot="file-search-icon" aria-hidden="true" />
         ) : (
-          <FileIcon size={16} className="shrink-0" aria-hidden="true" />
+          <FileIcon size={16} className="shrink-0" data-slot="file-search-icon" aria-hidden="true" />
         )}
         <div className="@container min-w-0 flex-1 sm:basis-40">
           {item.private ? (
@@ -241,11 +276,20 @@ function FileSearchRow({
           ) : (
             <p className="font-mono text-sm truncate text-secondary">{underlined(parts)}</p>
           )}
+          {emailReason ? (
+            <p data-slot="file-search-reason" className="text-xs text-secondary">
+              {emailReason}
+            </p>
+          ) : null}
           {snippet ? (
-            // Why a file found by its words matched: the passage, with the matched words underlined.
-            <p data-slot="file-search-snippet" className="text-xs text-secondary line-clamp-2 break-words">
+            // Why a file found by its words or meaning matched: a clear inset
+            // excerpt, with matched words underlined only for text matches.
+            <p
+              data-slot="file-search-snippet"
+              className="mt-1 rounded-chip surface-secondary px-2 py-1 text-sm text-primary line-clamp-2 break-words"
+            >
               {snippet.map((part, i) =>
-                part.hit ? (
+                item.match === "content" && part.hit ? (
                   <span key={i} className={HIT_CLASS}>
                     {part.text}
                   </span>

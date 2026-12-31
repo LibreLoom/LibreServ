@@ -150,7 +150,7 @@ describe("FileSearch", () => {
     expect(input).toHaveFocus();
   });
 
-  it("groups ranked matches by type", async () => {
+  it("pins the best match and groups the rest by how names matched", async () => {
     /** @param {string} name @param {string} kind */
     const hit = (name, kind) => ({ drive_id: "d1", path: name, parent: "", name, kind, size: 0, modified: 0, match: "name" });
     renderSearch([hit("budget.jpg", "file"), hit("budget.txt", "file"), hit("budget", "dir")]);
@@ -159,7 +159,7 @@ describe("FileSearch", () => {
     await screen.findByRole("link", { name: "Open budget.txt" });
     const list = /** @type {HTMLElement} */ (document.querySelector('[data-slot="file-search-list"]'));
     const labels = Array.from(list.children).map((child) => child.getAttribute("role") === "presentation" ? child.textContent : child.querySelector('[data-slot="file-search-link"]')?.getAttribute("aria-label"));
-    expect(labels).toEqual(["Best match", "Open budget.jpg", "Folders", "Open budget", "Files", "Open budget.txt"]);
+    expect(labels).toEqual(["Best match", "Open budget.jpg", "Names", "Open budget.txt", "Open budget"]);
   });
 
   it("keeps email apart from files, under its own heading at the bottom", async () => {
@@ -177,6 +177,7 @@ describe("FileSearch", () => {
       container: "backups/Fastmail.lunamailbak",
       message_id: 981,
       subject: "Your order",
+      match_detail: "subject",
     };
     renderSearch([file("shopping list.txt"), mail]);
     await openSearchOverlay();
@@ -187,6 +188,66 @@ describe("FileSearch", () => {
     expect(labels).toEqual(["Best match", "Open shopping list.txt", "Emails", "Open this message"]);
     // Mail reads as mail: its subject, not the numeric virtual file name.
     expect(screen.getByText("Your order")).toBeInTheDocument();
+    expect(screen.getByText("Matched subject")).toBeInTheDocument();
+  });
+
+  it("orders sections from names to emails and says how each email matched", async () => {
+    /** @param {string} name @param {string} match @param {Record<string, unknown>} [extra] */
+    const fileHit = (name, match, extra = {}) => ({
+      drive_id: "d1", path: name, parent: "", name, kind: "file", size: 0, modified: 0, match, ...extra,
+    });
+    /** @param {number} id @param {string} subject @param {string} match @param {string} [detail] @param {Record<string, unknown>} [extra] */
+    const mailHit = (id, subject, match, detail, extra = {}) => ({
+      drive_id: "d1",
+      path: `backups/Fastmail.lunamailbak/Inbox/${id}`,
+      parent: "backups/Fastmail.lunamailbak/Inbox",
+      name: String(id),
+      kind: "message",
+      size: 2048,
+      modified: 0,
+      match,
+      ...(detail ? { match_detail: detail } : {}),
+      container: "backups/Fastmail.lunamailbak",
+      message_id: id,
+      subject,
+      ...extra,
+    });
+    renderSearch([
+      fileHit("exact.txt", "name"),
+      mailHit(1, "Your invoice", "name", "subject"),
+      fileHit("exactly.txt", "name"),
+      fileHit("exakt.txt", "close"),
+      fileHit("letter.docx", "content", { snippet: [{ text: "the ", hit: false }, { text: "exact", hit: true }] }),
+      fileHit("lease.pdf", "meaning", { snippet: [{ text: "a passage about the same thing", hit: false }] }),
+      fileHit("IMG_9.jpg", "photo"),
+      mailHit(2, "From Maria", "name", "person"),
+      mailHit(3, "Long thread", "content", undefined, { snippet: [{ text: "inside the message", hit: false }] }),
+      mailHit(4, "Another thread", "meaning", undefined, { snippet: [{ text: "about the same thing", hit: false }] }),
+      mailHit(5, "Closish", "close"),
+    ]);
+    await openSearchOverlay();
+    fireEvent.change(screen.getByRole("textbox", { name: "Search for a file" }), { target: { value: "exact" } });
+    await screen.findByRole("link", { name: /^Open exact\.txt$/i });
+    const list = /** @type {HTMLElement} */ (document.querySelector('[data-slot="file-search-list"]'));
+    const headings = Array.from(list.children)
+      .filter((child) => child.getAttribute("role") === "presentation" && !child.hasAttribute("data-slot"))
+      .map((child) => child.textContent);
+    expect(headings).toEqual([
+      "Best match",
+      "Names",
+      "Similar names",
+      "Found in the text",
+      "Close in meaning",
+      "Seen in photos",
+      "Emails",
+    ]);
+    /** @param {string} subject */
+    const emailRow = (subject) => /** @type {HTMLElement} */ (screen.getByText(subject).closest("[data-slot=file-search-item]"));
+    expect(within(emailRow("Your invoice")).getByText("Matched subject")).toBeInTheDocument();
+    expect(within(emailRow("From Maria")).getByText("Matched sender or recipient")).toBeInTheDocument();
+    expect(within(emailRow("Long thread")).getByText("Found in the text")).toBeInTheDocument();
+    expect(within(emailRow("Another thread")).getByText("Close in meaning")).toBeInTheDocument();
+    expect(within(emailRow("Closish")).getByText("Similar name")).toBeInTheDocument();
   });
 
   it("keeps the highest-ranked file as the default before a weaker folder", async () => {
@@ -676,6 +737,7 @@ describe("FileSearch", () => {
     const row = /** @type {HTMLElement} */ (link.closest("[data-slot=file-search-item]"));
     const snippet = /** @type {HTMLElement} */ (row.querySelector("[data-slot=file-search-snippet]"));
     expect(snippet).toHaveTextContent("…the boiler is broken again…");
+    expect(snippet).toHaveClass("surface-secondary");
     expect(within(snippet).getByText("boiler")).toHaveClass("underline");
     // The name didn't match, so nothing in it is underlined.
     expect(row.querySelector("p .font-mono .underline")).toBeNull();
@@ -692,6 +754,14 @@ describe("FileSearch", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Search for a file" }), { target: { value: "lease" } });
     expect(await screen.findByText("Close in meaning")).toBeInTheDocument();
     expect(screen.getByText("Seen in photos")).toBeInTheDocument();
+    const meaningRow = screen.getByRole("link", { name: "Open tenancy.pdf" }).closest("[data-slot=file-search-item]");
+    expect(meaningRow.querySelector(".underline")).toBeNull();
+    const photoRow = screen.getByRole("link", { name: "Open IMG_1.jpg" }).closest("[data-slot=file-search-item]");
+    const thumb = photoRow.querySelector("[data-slot=file-search-photo-thumb]");
+    expect(thumb).toHaveAttribute("src", "/api/v1/photos/thumb?drive_id=d1&path=IMG_1.jpg");
+    expect(thumb).toHaveAttribute("alt", "");
+    expect(thumb).toHaveAttribute("loading", "lazy");
+    expect(thumb).toHaveClass("h-10", "w-10");
   });
 
   it("asks for only folders or only files when you pick one", async () => {
@@ -716,6 +786,26 @@ describe("FileSearch", () => {
     expect(screen.queryByText("Similar names")).not.toBeInTheDocument();
   });
 
+  it("explains close matches under Similar names when more follow the best match", async () => {
+    renderSearch(
+      [
+        { drive_id: "d1", path: "passport.pdf", parent: "", name: "passport.pdf", kind: "file", size: 1, modified: 1, match: "close" },
+        { drive_id: "d1", path: "passports/old.pdf", parent: "passports", name: "old.pdf", kind: "file", size: 1, modified: 1, match: "close" },
+      ],
+      { closeOnly: true },
+    );
+    await openSearchOverlay();
+    fireEvent.change(screen.getByRole("textbox", { name: "Search for a file" }), { target: { value: "pasport" } });
+    const note = await screen.findByText(/Nothing matched exactly\. These names are close\./);
+    const list = /** @type {HTMLElement} */ (document.querySelector('[data-slot="file-search-list"]'));
+    const headings = Array.from(list.children)
+      .filter((child) => child.getAttribute("role") === "presentation" && !child.hasAttribute("data-slot"))
+      .map((child) => child.textContent);
+    expect(headings).toEqual(["Best match", "Similar names"]);
+    expect(note.previousElementSibling).toHaveTextContent("Similar names");
+    expect(screen.getByRole("link", { name: /^Open old\.pdf$/i })).toBeInTheDocument();
+  });
+
   it("separates near misses from real matches in a mixed list", async () => {
     renderSearch([
       { drive_id: "d1", path: "my pasport.pdf", parent: "", name: "my pasport.pdf", kind: "file", size: 1, modified: 1, match: "name" },
@@ -729,6 +819,8 @@ describe("FileSearch", () => {
       "Open my pasport.pdf",
       "Open passport.pdf",
     ]);
+    const closeRow = items[1].closest("[data-slot=file-search-item]");
+    expect(closeRow.querySelector(".underline")).toBeNull();
   });
 
   it("keeps searching while Luna is still indexing drives, and says so", async () => {

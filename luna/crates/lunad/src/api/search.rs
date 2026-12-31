@@ -308,6 +308,7 @@ fn visible_hits(
             "container": hit.container,
             "message_id": hit.message_id,
             "subject": hit.subject,
+            "match_detail": hit.match_detail,
             "match": match_label(candidate.rank.tier),
             "private": private,
             "in_private": in_private,
@@ -933,6 +934,7 @@ mod tests {
                 container: None,
                 message_id: None,
                 subject: None,
+                match_detail: None,
             },
             doc: None,
             passage: None,
@@ -1173,6 +1175,23 @@ mod tests {
         assert!(names_fill_answer(&conn, &admin, &names, 2));
         assert!(!names_fill_answer(&conn, &admin, &names, 3));
         assert!(!names_fill_answer(&conn, &admin, &[], 1));
+    }
+
+    #[test]
+    fn visible_hits_carry_the_mail_match_detail() {
+        let (_dir, conn, _) = member_setup();
+        let admin = crate::auth::CurrentUser {
+            id: "a".into(),
+            username: "max".into(),
+            role: "admin".into(),
+        };
+        let mut mail = candidate("d1", "docs", "981", "message", Tier::Prefix);
+        mail.hit.match_detail = Some("subject");
+        let (got, _) = visible_hits(&conn, &admin, vec![mail], 10, None);
+        assert_eq!(got[0]["match_detail"], "subject");
+        let file = candidate("d1", "docs", "notes.txt", "file", Tier::Prefix);
+        let (got, _) = visible_hits(&conn, &admin, vec![file], 10, None);
+        assert!(got[0]["match_detail"].is_null());
     }
 
     #[test]

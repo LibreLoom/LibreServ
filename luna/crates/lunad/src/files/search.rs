@@ -93,6 +93,9 @@ pub struct SearchHit {
     /// A mail message's subject, so the result reads as mail and not as a
     /// numeric virtual file name.
     pub subject: Option<String>,
+    /// For a mail name or close match, whether the subject (`"subject"`) or
+    /// a sender/recipient (`"person"`) matched.
+    pub match_detail: Option<&'static str>,
 }
 
 #[derive(Debug, Clone)]
@@ -437,6 +440,7 @@ struct MailMatch {
     folder: String,
     message: StoredMessage,
     rank: Rank,
+    detail: &'static str,
 }
 
 /// Messages in this drive's email backups whose subject or people match.
@@ -499,6 +503,7 @@ fn mail_pass(
                 container: Some(mail.container.clone()),
                 message_id: Some(mail.message.id),
                 subject: Some(mail.message.subject.clone()),
+                match_detail: Some(mail.detail),
             },
             rank: mail.rank,
             doc: content_doc(conn, drive_id, &parent, &name, size, modified),
@@ -574,7 +579,7 @@ fn read_mail(root: &Path, rel: &str, query: &Query) -> Result<Vec<MailMatch>, Ma
         let Some(message) = store.message(item.id)? else {
             continue;
         };
-        let Some(rank) = mail_rank(query, &message) else {
+        let Some((rank, detail)) = mail_rank(query, &message) else {
             continue;
         };
         out.push(MailMatch {
@@ -582,6 +587,7 @@ fn read_mail(root: &Path, rel: &str, query: &Query) -> Result<Vec<MailMatch>, Ma
             folder: virtual_folder(&server_folders, &virtual_folders, &message.folder),
             message,
             rank,
+            detail,
         });
     }
     Ok(out)
@@ -605,7 +611,8 @@ fn virtual_folder(server_folders: &[Folder], virtual_folders: &[String], folder:
 /// after a file name match of the same tier (score zero), which is right: a
 /// file named what you typed is a closer answer than a message that mentions
 /// it.
-fn mail_rank(query: &Query, message: &StoredMessage) -> Option<Rank> {
+/// Also says whether the subject or a person won, for the row's match reason.
+fn mail_rank(query: &Query, message: &StoredMessage) -> Option<(Rank, &'static str)> {
     let subject = search_rank::rank(query, reply_subject(&message.subject), false);
     let mut person: Option<Rank> = None;
     for who in std::iter::once(&message.from)
@@ -620,6 +627,18 @@ fn mail_rank(query: &Query, message: &StoredMessage) -> Option<Rank> {
             });
         }
     }
+    let detail = match (&subject, &person) {
+        (None, None) => return None,
+        (Some(_), None) => "subject",
+        (None, Some(_)) => "person",
+        (Some(subject), Some(person)) => {
+            if subject <= person {
+                "subject"
+            } else {
+                "person"
+            }
+        }
+    };
     let subject_only = subject.is_some();
     let mut rank = match (subject, person) {
         (None, None) => return None,
@@ -629,7 +648,7 @@ fn mail_rank(query: &Query, message: &StoredMessage) -> Option<Rank> {
     let days = (message.date.max(0) / 86_400).min(1_000_000) as u32;
     rank.score = (1_000_000 - days) * 2 + u32::from(!subject_only);
     rank.len = search_rank::normalize(reply_subject(&message.subject)).len();
-    Some(rank)
+    Some((rank, detail))
 }
 
 /// A subject without the `Re:` / `Fwd:` marks a reply carries, so every
@@ -875,6 +894,7 @@ fn take(
                 container: None,
                 message_id: None,
                 subject: None,
+                match_detail: None,
             },
             rank,
             doc: None,
@@ -1816,6 +1836,7 @@ mod tests {
                 container: None,
                 message_id: None,
                 subject: None,
+                match_detail: None,
             },
             rank: Rank {
                 tier,
@@ -1979,6 +2000,7 @@ mod tests {
         assert_eq!(by_subject.len(), 1, "{by_subject:?}");
         let hit = &by_subject[0].hit;
         assert_eq!(hit.kind, "message");
+        assert_eq!(hit.match_detail, Some("subject"));
         assert_eq!(hit.parent, "Fastmail.lunamailbak/Inbox");
         assert_eq!(hit.name, "1");
         assert_eq!(hit.modified, 1_764_229_000);
@@ -1989,6 +2011,7 @@ mod tests {
         let by_sender = search("maria chen", KindFilter::All);
         assert_eq!(by_sender.len(), 1, "{by_sender:?}");
         assert_eq!(by_sender[0].hit.name, "1");
+        assert_eq!(by_sender[0].hit.match_detail, Some("person"));
 
         assert!(search("kitchen", KindFilter::Folders).is_empty());
         assert!(search("zebra", KindFilter::All).is_empty());
@@ -2084,6 +2107,7 @@ mod tests {
                 container: None,
                 message_id: None,
                 subject: None,
+                match_detail: None,
             };
             mark_mail_kind(&mut hit);
             hit.kind
@@ -2105,12 +2129,12 @@ mod tests {
     #[test]
     fn a_subject_match_ranks_before_a_sender_only_match() {
         let query = Query::new("maria");
-        let subject = mail_rank(
+        let (subject, _) = mail_rank(
             &query,
             &message_at("Maria's kitchen", "Sam", "sam@example.com", 1_764_229_000),
         )
         .unwrap();
-        let sender = mail_rank(
+        let (sender, _) = mail_rank(
             &query,
             &message_at("Lease renewal", "Maria", "maria@example.com", 1_764_229_000),
         )
@@ -2121,9 +2145,26 @@ mod tests {
     }
 
     #[test]
+    fn mail_rank_reports_whether_the_subject_or_a_person_matched() {
+        let query = Query::new("maria");
+        let (_, subject) = mail_rank(
+            &query,
+            &message_at("Maria's kitchen", "Sam", "sam@example.com", 1_764_229_000),
+        )
+        .unwrap();
+        let (_, person) = mail_rank(
+            &query,
+            &message_at("Lease renewal", "Maria", "maria@example.com", 1_764_229_000),
+        )
+        .unwrap();
+        assert_eq!(subject, "subject");
+        assert_eq!(person, "person");
+    }
+
+    #[test]
     fn newer_mail_in_a_thread_ranks_first() {
         let query = Query::new("kitchen quote");
-        let newer = mail_rank(
+        let (newer, _) = mail_rank(
             &query,
             &message_at(
                 "Re: Kitchen quote and timeline",
@@ -2133,7 +2174,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let older = mail_rank(
+        let (older, _) = mail_rank(
             &query,
             &message_at(
                 "Kitchen quote and timeline",

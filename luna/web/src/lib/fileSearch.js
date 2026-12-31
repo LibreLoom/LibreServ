@@ -58,7 +58,7 @@ export function sharedSubjectKey(row) {
  *   drive_id: string, path: string, parent: string, name: string,
  *   kind: string, size: number, modified: number,
  *   container?: string | null, message_id?: number | null, subject?: string | null,
- *   match: SearchMatch, private?: boolean,
+ *   match: SearchMatch, match_detail?: "subject" | "person" | null, private?: boolean,
  *   snippet?: { text: string, hit: boolean }[] | null,
  * }} SearchHit
  * @typedef {{
@@ -83,6 +83,81 @@ export function parseSearchResponse(data) {
     incomplete: Boolean(data?.incomplete),
     scan: data?.scan ?? null,
   };
+}
+
+/** Why a search with only near misses still showed names. */
+export const CLOSE_ONLY_NOTE = "Nothing matched exactly. These names are close.";
+
+const SECTION_DEFS = [
+  ["name", "Names"],
+  ["close", "Similar names"],
+  ["content", "Found in the text"],
+  ["meaning", "Close in meaning"],
+  ["photo", "Seen in photos"],
+];
+const MATCH_SECTION = {
+  name: "name",
+  close: "close",
+  content: "content",
+  meaning: "meaning",
+  photo: "photo",
+};
+
+/**
+ * Group hits by how they matched, with the one best hit pinned first and
+ * mail last so a mailbox never buries files.
+ * @param {SearchHit[]} hits
+ * @param {boolean} [closeOnly]
+ * @returns {{ key: string, label: string, hits: SearchHit[], note?: string }[]}
+ */
+export function groupSearchHits(hits, closeOnly = false) {
+  if (!Array.isArray(hits) || hits.length === 0) return [];
+  /** @type {{ key: string, label: string, hits: SearchHit[], note?: string }} */
+  const best = { key: "best", label: "Best match", hits: [hits[0]] };
+  /** @type {Map<string, { key: string, label: string, hits: SearchHit[], note?: string }>} */
+  const sections = new Map(SECTION_DEFS.map(([key, label]) => [key, { key, label, hits: [] }]));
+  /** @type {{ key: string, label: string, hits: SearchHit[], note?: string }} */
+  const emails = { key: "emails", label: "Emails", hits: [] };
+  for (let i = 1; i < hits.length; i += 1) {
+    const hit = hits[i];
+    if (hit.kind === "message") {
+      emails.hits.push(hit);
+      continue;
+    }
+    const key = MATCH_SECTION[hit.match] || "name";
+    sections.get(key)?.hits.push(hit);
+  }
+  const groups = [best, ...sections.values(), emails].filter((group) => group.hits.length > 0);
+  if (closeOnly) {
+    const similar = groups.find((group) => group.key === "close");
+    if (similar) similar.note = CLOSE_ONLY_NOTE;
+    else if (best.hits[0]?.match === "close") best.note = CLOSE_ONLY_NOTE;
+  }
+  return groups;
+}
+
+/**
+ * Plain words for why an email hit matched, shown in its row.
+ * @param {{ match?: SearchHit["match"], match_detail?: SearchHit["match_detail"] }} item
+ * @returns {string}
+ */
+export function emailMatchReason(item) {
+  switch (item.match) {
+    case "close":
+      return "Similar name";
+    case "content":
+      return "Found in the text";
+    case "meaning":
+      return "Close in meaning";
+    case "photo":
+      return "Seen in photos";
+    case "name":
+    case undefined:
+    default:
+      if (item.match_detail === "person") return "Matched sender or recipient";
+      if (item.match_detail === "subject") return "Matched subject";
+      return "Matched subject or sender";
+  }
 }
 
 /**

@@ -13,6 +13,19 @@ export function isLunadThumb(thumb) {
 }
 
 /**
+ * Thumbnail URL for a photo at a drive-relative path.
+ * @param {string} driveId
+ * @param {string} path
+ */
+export function photoThumbUrl(driveId, path) {
+  const rel = String(path || "")
+    .split("/")
+    .map((part) => encodeURIComponent(part))
+    .join("/");
+  return `${LUNAD_THUMB}drive_id=${encodeURIComponent(driveId || "")}&path=${rel}`;
+}
+
+/**
  * `srcset` for a grid cell: the small thumbnail and the regular one. Widths
  * name the short edge of a 4:3 photo, since the cell is a square crop, so
  * the browser takes the small one only when it still covers the cell at
