@@ -151,9 +151,6 @@ pub(crate) struct FilterPerson {
 }
 
 fn cover_thumb_url(drive_id: &str, path: &str, has_thumb: i64) -> String {
-    if has_thumb == photos::THUMB_NONE {
-        return String::new();
-    }
     let mut url = photos::thumb_url(drive_id, path);
     if has_thumb == photos::THUMB_PREVIEW {
         url.push_str("&q=preview");
@@ -2688,5 +2685,16 @@ mod tests {
         assert_eq!(normalize_face_hash(" f:abc ").as_deref(), Some("abc"));
         assert_eq!(normalize_face_hash("abc").as_deref(), Some("abc"));
         assert!(normalize_face_hash("  ").is_none());
+    }
+
+    #[test]
+    fn cover_thumb_urls_are_built_for_lazy_photos() {
+        let lazy = cover_thumb_url("d1", "Trips/a.jpg", photos::THUMB_NONE);
+        let full = cover_thumb_url("d1", "Trips/a.jpg", photos::THUMB_FULL);
+        let preview = cover_thumb_url("d1", "Trips/a.jpg", photos::THUMB_PREVIEW);
+        assert!(lazy.starts_with("/api/v1/photos/thumb?drive_id=d1&path=Trips/a.jpg"));
+        assert!(!lazy.contains("q=preview"));
+        assert_eq!(lazy, full);
+        assert_eq!(preview, format!("{full}&q=preview"));
     }
 }

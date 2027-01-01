@@ -97,6 +97,17 @@ pub fn backfill(
         let Some(thumb) = crate::photos::thumb_path(root, drive_id, &photo.path) else {
             break;
         };
+        if !thumb.exists()
+            && let Err(e) = crate::photos::ensure_photo_thumb(root, drive_id, &photo.path)
+        {
+            work.push(FaceWork::Failure {
+                photo,
+                error: format!("could not make thumbnail: {e}"),
+            });
+            processed += 1;
+            std::thread::sleep(PACE);
+            continue;
+        }
         let bytes = match std::fs::read(&thumb) {
             Ok(bytes) => bytes,
             Err(e) => {

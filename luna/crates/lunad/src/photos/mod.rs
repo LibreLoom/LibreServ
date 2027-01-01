@@ -549,6 +549,33 @@ pub fn record_thumb(
     Ok(())
 }
 
+/// Make sure `rel` has its full-quality thumbnail on disk, building it on
+/// demand when the cached file is missing, and record that on its photo row.
+/// Photos inside mail backups are built from their attachment bytes; files
+/// on the drive go through the ordinary decoder. Returns the thumbnail path.
+/// An existing file is left alone (it may be a preview awaiting an upgrade).
+pub fn ensure_photo_thumb(root: &Path, drive_id: &str, rel: &str) -> anyhow::Result<PathBuf> {
+    let dest = thumb_path(root, drive_id, rel)
+        .ok_or_else(|| anyhow::anyhow!("the drive's thumbnail folder is unavailable"))?;
+    if dest.exists() {
+        return Ok(dest);
+    }
+    let (width, height) = if let Some((_, inner)) = crate::files::mailbak_virtual_at(root, rel) {
+        anyhow::ensure!(!inner.is_empty(), "not a photo attachment");
+        photos_indexer::build_attachment_thumb(root, drive_id, rel)?
+    } else {
+        let src = luna_core::path::resolve_child_nofollow(root, rel)?;
+        let kind = if is_video(&src) { "video" } else { "image" };
+        let (w, h, _) = ensure_thumb(&src, &dest, kind)?;
+        (w, h)
+    };
+    if dest.exists() {
+        record_thumb(root, rel, width, height, THUMB_FULL)?;
+        crate::drives::ram_cache::thumb_replaced(drive_id, rel);
+    }
+    Ok(dest)
+}
+
 fn build_thumb_url(drive_id: &str, rel: &str, suffix: &str) -> String {
     const PREFIX: &str = "/api/v1/photos/thumb?drive_id=";
     const PATH_PARAM: &str = "&path=";

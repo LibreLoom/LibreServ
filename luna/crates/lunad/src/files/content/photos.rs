@@ -145,13 +145,12 @@ fn requeue_ocr_deferred_with(
     Ok(())
 }
 
-/// Photos with a thumbnail whose vector is missing or out of date.
+/// Photos whose vector is missing or out of date.
 fn pending(conn: &Connection, limit: usize) -> rusqlite::Result<Vec<(String, i64, i64)>> {
     let mut stmt = conn.prepare_cached(
         "SELECT p.path, p.size, p.mtime FROM photos p
          LEFT JOIN photo_vecs v ON v.path = p.path
-         WHERE p.has_thumb = 1
-           AND (v.path IS NULL OR v.size != p.size OR v.mtime != p.mtime OR v.version != ?1)
+         WHERE v.path IS NULL OR v.size != p.size OR v.mtime != p.mtime OR v.version != ?1
          ORDER BY p.taken_at DESC
          LIMIT ?2",
     )?;
@@ -174,8 +173,7 @@ pub fn backlog(conn: &Connection) -> u64 {
     conn.query_row(
         "SELECT COUNT(*) FROM photos p
          LEFT JOIN photo_vecs v ON v.path = p.path
-         WHERE p.has_thumb = 1
-           AND (v.path IS NULL OR v.size != p.size OR v.mtime != p.mtime OR v.version != ?1)",
+         WHERE v.path IS NULL OR v.size != p.size OR v.mtime != p.mtime OR v.version != ?1",
         params![PHOTO_VERSION],
         |r| r.get::<_, i64>(0),
     )
@@ -274,6 +272,16 @@ pub fn backfill(
         let Some(thumb) = crate::photos::thumb_path(root, drive_id, &path) else {
             break;
         };
+        if !thumb.exists() && crate::photos::ensure_photo_thumb(root, drive_id, &path).is_err() {
+            // A photo whose thumbnail cannot be built is recorded as
+            // unreadable, like a corrupt cached thumbnail, so the pass moves on.
+            rows.push((path, size, mtime, None, None));
+            done += 1;
+            if rows.len() >= 8 {
+                flush(&mut rows)?;
+            }
+            continue;
+        }
         let (vec, doc) = match clip::embed_image(&thumb) {
             Ok(Some(v)) => {
                 let doc = match doc_score(&v) {
@@ -800,6 +808,48 @@ mod tests {
         // stale.jpg changed since its vector was made; far.jpg is too far
         // from the best match.
         assert_eq!(got, ["beach.jpg", "dunes.jpg"]);
+    }
+
+    #[test]
+    fn lazy_photos_without_a_thumbnail_still_need_a_vector() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = super::super::store::tests::drive_conn(dir.path());
+        let names = ["lazy.jpg", "preview.jpg", "full.jpg"];
+        for (name, has_thumb) in names.iter().zip([
+            crate::photos::THUMB_NONE,
+            crate::photos::THUMB_PREVIEW,
+            crate::photos::THUMB_FULL,
+        ]) {
+            conn.execute(
+                "INSERT INTO photos (path, name, size, mtime, has_thumb) VALUES (?1, ?1, 5, 1, ?2)",
+                params![name, has_thumb],
+            )
+            .unwrap();
+        }
+        let queued: HashSet<String> = pending(&conn, 10)
+            .unwrap()
+            .into_iter()
+            .map(|(path, _, _)| path)
+            .collect();
+        assert_eq!(
+            queued,
+            HashSet::from(names.map(str::to_string)),
+            "a lazy photo with no thumbnail file is still photo-searched"
+        );
+        assert_eq!(backlog(&conn), 3);
+
+        conn.execute(
+            "INSERT INTO photo_vecs (path, size, mtime, version, vec, doc) VALUES ('lazy.jpg', 5, 1, ?1, NULL, 0)",
+            params![PHOTO_VERSION],
+        )
+        .unwrap();
+        assert_eq!(backlog(&conn), 2);
+        assert!(
+            !pending(&conn, 10)
+                .unwrap()
+                .iter()
+                .any(|(p, _, _)| p == "lazy.jpg")
+        );
     }
 
     #[test]

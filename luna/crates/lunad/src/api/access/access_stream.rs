@@ -229,30 +229,18 @@ pub(super) async fn public_media(
         };
         match query.variant.as_deref().unwrap_or("content") {
             "thumb" => {
-                let Some(thumb_path) =
-                    crate::photos::thumb_path(&mount, &query.drive_id, &query.path)
-                else {
-                    return Err(json_error(
+                let thumb_path = crate::api::photos::ensure_photo_thumb_on_demand(
+                    mount.clone(),
+                    query.drive_id.clone(),
+                    query.path.clone(),
+                )
+                .await
+                .map_err(|_| {
+                    json_error(
                         StatusCode::NOT_FOUND,
                         "That photo is not part of this shared album.",
-                    ));
-                };
-                if !thumb_path.exists() {
-                    let drive_id = query.drive_id.clone();
-                    let path = query.path.clone();
-                    let mount2 = mount.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        let src = luna_core::path::resolve_child(&mount2, &path).ok()?;
-                        let dest = crate::photos::thumb_path(&mount2, &drive_id, &path)?;
-                        let kind = if crate::photos::is_video(&src) {
-                            "video"
-                        } else {
-                            "image"
-                        };
-                        crate::photos::ensure_thumb(&src, &dest, kind).ok()
-                    })
-                    .await;
-                }
+                    )
+                })?;
                 crate::api::photos::serve_thumb(thumb_path).await
             }
             "download" => {

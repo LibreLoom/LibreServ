@@ -168,8 +168,8 @@ fn runtime_perf_numbers() {
             .read_dir()
             .unwrap()
             .next()
-            .is_some(),
-        "thumbs must be on the photo drive"
+            .is_none(),
+        "the scan writes metadata only, no thumbnails"
     );
     assert!(
         crate::drives::drive_db::find_db_file(&photos).is_some(),
@@ -358,6 +358,14 @@ fn runtime_perf_numbers() {
     );
 
     // --- eMMC write budget: thumbs + photos DB must not land under OS data_dir ---
+    // The scan left no thumbnails; requesting one builds it on demand inside
+    // the drive's own thumbs folder, never under the OS data dir.
+    let thumb = photos::ensure_photo_thumb(&photos, "d1", "p0000.png").unwrap();
+    let thumbs_dir = photos::thumbs_dir(&photos).unwrap();
+    assert!(
+        thumb.starts_with(&thumbs_dir) && thumb.exists(),
+        "an on-demand thumbnail lands in .luna-<uuid>-thumbs on the photo drive"
+    );
     let os_data = dir.path().join("os-data");
     std::fs::create_dir_all(&os_data).unwrap();
     let thumb_bytes_on_drive = dir_byte_size(&photos::thumbs_dir(&photos).unwrap());
