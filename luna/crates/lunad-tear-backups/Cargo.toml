@@ -11,6 +11,7 @@ publish = false
 anyhow.workspace = true
 base64.workspace = true
 blake3.workspace = true
+luna-core = { path = "../luna-core" }
 lunad = { path = "../lunad" }
 lunad-tear-host = { path = "../lunad-tear-host" }
 serde.workspace = true

@@ -1,15 +1,12 @@
-//! Tear host for the core suite.
-//!
-//! Add tests in `src/tests/`, register them in `tests()`, and run:
-//!
-//! ```sh
-//! tear test luna/crates/lunad-tear-core/Cargo.toml
-//! ```
+mod tests;
 
 use tear_host::{ErasedTest, serve_tests};
 
 fn tests() -> Vec<Box<dyn ErasedTest>> {
-    Vec::new()
+    vec![
+        Box::new(tests::path::PathMarkerTest),
+        Box::new(tests::feed::FeedTest),
+    ]
 }
 
 fn main() {

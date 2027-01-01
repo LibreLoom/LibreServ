@@ -6,10 +6,12 @@
 //! tear test luna/crates/lunad-tear-webdav/Cargo.toml
 //! ```
 
+mod tests;
+
 use tear_host::{ErasedTest, serve_tests};
 
 fn tests() -> Vec<Box<dyn ErasedTest>> {
-    Vec::new()
+    tests::all()
 }
 
 fn main() {

@@ -6,10 +6,12 @@
 //! tear test luna/crates/lunad-tear-access/Cargo.toml
 //! ```
 
+mod tests;
+
 use tear_host::{ErasedTest, serve_tests};
 
 fn tests() -> Vec<Box<dyn ErasedTest>> {
-    Vec::new()
+    tests::tests()
 }
 
 fn main() {

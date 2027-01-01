@@ -1887,6 +1887,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "blake3",
+ "luna-core",
  "lunad",
  "lunad-tear-host",
  "serde",
@@ -1909,6 +1910,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tear-host",
+ "tempfile",
  "uuid",
 ]
 

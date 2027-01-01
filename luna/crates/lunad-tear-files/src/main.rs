@@ -6,10 +6,17 @@
 //! tear test luna/crates/lunad-tear-files/Cargo.toml
 //! ```
 
+mod tests;
+
 use tear_host::{ErasedTest, serve_tests};
 
 fn tests() -> Vec<Box<dyn ErasedTest>> {
-    Vec::new()
+    vec![
+        Box::new(tests::FolderFileLifecycleTest),
+        Box::new(tests::TrashRestorePurgeTest),
+        Box::new(tests::CopyMoveJobsTest),
+        Box::new(tests::SearchRecentsExcludedTest),
+    ]
 }
 
 fn main() {

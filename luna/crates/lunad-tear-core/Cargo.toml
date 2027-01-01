@@ -17,4 +17,5 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tear-host = { git = "https://github.com/anomalyco/tear", rev = "1c06d54a822aff3d2ef87039f730e87409c6cc0a" }
+tempfile = "3"
 uuid.workspace = true

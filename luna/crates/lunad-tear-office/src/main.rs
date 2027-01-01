@@ -6,10 +6,32 @@
 //! tear test luna/crates/lunad-tear-office/Cargo.toml
 //! ```
 
+mod tests {
+    mod mailbak;
+    mod notices;
+    mod office;
+    mod system;
+
+    use tear_host::ErasedTest;
+
+    pub fn all() -> Vec<Box<dyn ErasedTest>> {
+        vec![
+            Box::new(office::OfficeSessionAccess),
+            Box::new(office::OfficeBundleHistory),
+            Box::new(mailbak::MailbakDeletes),
+            Box::new(mailbak::MailbakGuards),
+            Box::new(notices::NoticesPerUser),
+            Box::new(system::HealthStorage),
+            Box::new(system::NetworkUpdates),
+            Box::new(system::FreshSetupGates),
+        ]
+    }
+}
+
 use tear_host::{ErasedTest, serve_tests};
 
 fn tests() -> Vec<Box<dyn ErasedTest>> {
-    Vec::new()
+    tests::all()
 }
 
 fn main() {

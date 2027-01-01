@@ -8,8 +8,11 @@
 
 use tear_host::{ErasedTest, serve_tests};
 
+mod support;
+mod tests;
+
 fn tests() -> Vec<Box<dyn ErasedTest>> {
-    Vec::new()
+    tests::tests()
 }
 
 fn main() {

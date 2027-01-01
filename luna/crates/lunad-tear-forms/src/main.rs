@@ -1,15 +1,24 @@
 //! Tear host for the forms suite.
 //!
-//! Add tests in `src/tests/`, register them in `tests()`, and run:
+//! Run with:
 //!
 //! ```sh
 //! tear test luna/crates/lunad-tear-forms/Cargo.toml
 //! ```
 
+mod common;
+mod tests;
+
 use tear_host::{ErasedTest, serve_tests};
 
 fn tests() -> Vec<Box<dyn ErasedTest>> {
-    Vec::new()
+    vec![
+        Box::new(tests::FormLifecycleTest),
+        Box::new(tests::FormValidationLimitsTest),
+        Box::new(tests::FormFileUploadsTest),
+        Box::new(tests::FormPermissionsTest),
+        Box::new(tests::FormConcurrentCapTest),
+    ]
 }
 
 fn main() {
