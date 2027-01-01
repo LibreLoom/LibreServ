@@ -124,7 +124,7 @@ import {
 } from "../../lib/dnd.js";
 import FileRow from "./FileRow.jsx";
 import { perfSinceNavigation } from "../../lib/perf.js";
-import { whenIdleAndStill } from "../../lib/whenStill.js";
+import { afterPageReady } from "../../lib/afterPageReady.js";
 import usePerfJourney from "../../hooks/usePerfJourney.js";
 import useFileSearch from "../../hooks/useFileSearch.js";
 import FileSearchStatus from "./FileSearchStatus.jsx";
@@ -922,15 +922,14 @@ export default function FileBrowser({
     savingRowsRef.current = { driveId, path, source, names };
   }, [listingShown, listing.data, driveId, path, source, addToast]);
 
-  // Warm the text editor as soon as the folder is on screen. It is the most
-  // common file to open, and its chunk landing mid-click is what made the
-  // opening animation stutter the first time. Wait for an idle moment so the
-  // chunk's download and parse don't compete with the listing and thumbnails;
-  // hover and focus on a text file still warm it at once. Not while the list
-  // scrolls, nor the moment it shows (people scroll right away): its ~100 ms
-  // parse would freeze the scroll. Skipped on Data Saver.
+  // Warm the text editor and form builder once the folder has painted, its
+  // queries have settled, and the page is still. Waiting keeps their download
+  // and parse from competing with the listing and thumbnails; hover and focus
+  // on a text file still warm the editor at once. Skipped on Data Saver.
   useEffect(() => {
-    if (!listingShown || /** @type {any} */ (navigator).connection?.saveData) return undefined;
+    if (!listingShown || (typeof navigator !== "undefined" && /** @type {any} */ (navigator).connection?.saveData)) {
+      return undefined;
+    }
     let hasForm = false;
     let hasTextEditorFile = false;
     for (const entry of listing.data || []) {
@@ -940,20 +939,12 @@ export default function FileBrowser({
         hasTextEditorFile = true;
       }
     }
-    // A form chunk is smaller than the text editor's and its folder is a
-    // strong signal; start it with the listing rather than after the idle
-    // window, because people open the form the folder is showing straight
-    // away. Opening one used to pay the whole chunk parse inside the click
-    // (119ms over the viewer's entrance).
-    if (hasForm) warmFormBuilder();
-    // The text editor is ~438 KiB of lazy chunks; only warm it when the
-    // listing actually holds a file it can open (hover/focus still warms on
-    // demand). Folders of photos, videos, or archives no longer pay for it.
-    if (!hasTextEditorFile) return undefined;
-    return whenIdleAndStill(() => {
-      warmTextEditor();
+    if (!hasForm && !hasTextEditorFile) return undefined;
+    return afterPageReady(queryClient, () => {
+      if (hasForm) warmFormBuilder();
+      if (hasTextEditorFile) warmTextEditor();
     });
-  }, [listingShown, listing.data]);
+  }, [listingShown, listing.data, queryClient]);
 
   // A file path answers `list` with a one-entry "folder" containing the
   // file itself — member file grants are virtual roots whose ancestors are

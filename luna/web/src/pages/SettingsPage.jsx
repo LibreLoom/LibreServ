@@ -1,5 +1,6 @@
 import { memo, useCallback, useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import Page from "@libreloom/ui/components/ui/Page.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -11,7 +12,7 @@ import SettingsContent from "../components/settings/SettingsContent";
 import useSettingsSearch from "../components/settings/useSettingsSearch.jsx";
 import { visibleCategories } from "../components/settings/settingsCategories";
 import { preloadCategoryComponents } from "../components/settings/categoryComponents";
-import { whenIdleAndStill } from "../lib/whenStill.js";
+import { afterPageReady } from "../lib/afterPageReady.js";
 import { useAuth } from "../context/AuthContext";
 import { useDeviceTokenSet } from "../hooks/useConnectActive";
 import useNavigationIntent from "../hooks/useNavigationIntent.js";
@@ -51,6 +52,7 @@ export default function SettingsPage() {
   const { user } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const isDesktop = useIsDesktop();
   const isAdmin = user?.role === "admin";
   const deviceTokenSet = useDeviceTokenSet();
@@ -108,15 +110,17 @@ export default function SettingsPage() {
   const activeLabel = categories.find((c) => c.id === activeCategory)?.label;
   usePageTitle(activeLabel ? `${activeLabel} settings` : "Settings");
 
-  // Warm the other category chunks while the page is quiet, so the first tap
-  // on Devices, Users, Security, or About does not suspend behind a spinner.
+  // Warm the other category chunks after the active category has painted and
+  // settled its queries, so the first tap on Devices, Users, Security, or
+  // About does not suspend behind a spinner.
   useEffect(() => {
     if (typeof navigator !== "undefined" && /** @type {any} */ (navigator).connection?.saveData) return undefined;
-    return whenIdleAndStill(
+    return afterPageReady(
+      queryClient,
       () => preloadCategoryComponents(allowedCategoryIds, activeCategory),
       { quietMs: 800, timeout: 2500 },
     );
-  }, [allowedCategoryIds, activeCategory]);
+  }, [allowedCategoryIds, activeCategory, queryClient]);
 
   const selectCategory = useCallback((category) => {
     setPendingHit(null);

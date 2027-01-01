@@ -20,7 +20,7 @@ import useFaviconColor from "./hooks/useFaviconColor.js";
 import { perfEndAfterPaint, perfStart } from "./lib/perf.js";
 import lazyWithPreload from "./lib/lazyWithPreload.js";
 import { FilePage } from "./lib/filePageLazy.js";
-import { whenIdleAndStill } from "./lib/whenStill.js";
+import { afterPageReady } from "./lib/afterPageReady.js";
 import { RefreshCw } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
@@ -73,7 +73,12 @@ const INITIAL_ROUTE_PAGES = {
 };
 
 function savesData() {
-  return Boolean(/** @type {any} */ (navigator).connection?.saveData);
+  return typeof navigator !== "undefined" && Boolean(/** @type {any} */ (navigator).connection?.saveData);
+}
+
+/** @param {string} pathname */
+function normalizePath(pathname) {
+  return pathname.replace(/\/+$/, "") || "/";
 }
 
 /** @param {string} to */
@@ -86,8 +91,8 @@ function preloadNav(to) {
  * alongside the entry bundle and the sign-in check (W1/W2/W15).
  */
 function preloadCurrentRoute() {
-  if (savesData() || typeof window === "undefined") return;
-  const path = window.location.pathname.replace(/\/+$/, "") || "/";
+  if (typeof window === "undefined") return;
+  const path = normalizePath(window.location.pathname);
   let page = INITIAL_ROUTE_PAGES[path];
   if (!page) {
     if (path.startsWith("/files/")) page = FilePage;
@@ -198,6 +203,10 @@ function PageOutlet() {
   // First paint is still: the first route never fades in. Every route after
   // it fades through, so a page change reads as a change.
   const [animateRoutes, setAnimateRoutes] = useState(false);
+  const [routeCommitted, setRouteCommitted] = useState(false);
+  const markRouteCommitted = useCallback(() => {
+    setRouteCommitted(true);
+  }, []);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- enable after the first paint
     setAnimateRoutes(true);
@@ -210,52 +219,67 @@ function PageOutlet() {
     perfStart("W16", { fromInput: true, keep: true });
   }, [location.pathname]);
   return (
-    <div key={location.pathname} className={animateRoutes ? "m-page-enter grow w-full" : "grow w-full"}>
-      <Suspense fallback={<div className="grid min-h-[50dvh] place-items-center"><Spinner /></div>}>
-        <Outlet />
-        <PageRendered />
-      </Suspense>
-    </div>
+    <>
+      <PreloadPages ready={routeCommitted} activePath={location.pathname} />
+      <div key={location.pathname} className={animateRoutes ? "m-page-enter grow w-full" : "grow w-full"}>
+        <Suspense fallback={<div className="grid min-h-[50dvh] place-items-center"><Spinner /></div>}>
+          <Outlet />
+          <PageRendered onCommit={markRouteCommitted} />
+        </Suspense>
+      </div>
+    </>
   );
 }
 
 /**
  * Mounts in the same Suspense boundary as the page, so its effect runs once
- * the (lazy) page has committed: the end of W16.
+ * the (lazy) page has committed: the end of W16, and the gate before
+ * background route preloading may begin.
+ * @param {{ onCommit?: () => void }} props
  */
-function PageRendered() {
+function PageRendered({ onCommit }) {
   useEffect(() => {
     perfEndAfterPaint("W16");
-  }, []);
+    onCommit?.();
+  }, [onCommit]);
   return null;
 }
 
 /**
- * Once the first page is up and the browser is idle, fetch the other pages'
- * code so a tap in the navbar opens them without a blank wait. Skipped on
- * Data Saver.
+ * Once the first page has committed, painted, and finished its initial queries,
+ * fetch the other pages' code while the browser is idle so a tap in the navbar
+ * opens them without a blank wait. Skipped on Data Saver.
+ * @param {{ ready: boolean, activePath: string }} props
  */
-function PreloadPages() {
+function PreloadPages({ ready, activePath }) {
+  const activePathRef = useRef(activePath);
+  activePathRef.current = activePath;
   useEffect(() => {
-    if (savesData()) return undefined;
-    const pages = Object.values(NAV_PAGES);
+    if (!ready || savesData()) return undefined;
+    const initialPath = normalizePath(activePathRef.current);
+    const entries = Object.entries(NAV_PAGES).filter(([path]) => path !== initialPath);
     let index = 0;
     let stopped = false;
     let cancel = () => {};
     const next = () => {
-      if (stopped || index >= pages.length) return;
-      pages[index++].preload()
+      if (stopped || savesData()) return;
+      const currentPath = normalizePath(activePathRef.current);
+      while (index < entries.length && entries[index][0] === currentPath) {
+        index += 1;
+      }
+      if (index >= entries.length) return;
+      entries[index++][1].preload()
         .catch(() => {})
         .then(() => {
-          if (!stopped && index < pages.length) cancel = whenIdleAndStill(next);
+          if (!stopped && index < entries.length) cancel = afterPageReady(queryClient, next);
         });
     };
-    cancel = whenIdleAndStill(next);
+    cancel = afterPageReady(queryClient, next);
     return () => {
       stopped = true;
       cancel();
     };
-  }, []);
+  }, [ready]);
   return null;
 }
 
@@ -317,7 +341,6 @@ function AppShell() {
           100dvh when mobile browser chrome is visible, leaving an empty strip
           below the page that clips cards at the bottom when window.scrollY > 0. */}
       <div data-slot="app-shell" className="relative flex min-h-dvh flex-col surface-primary">
-        <PreloadPages />
         <RecentItemsTracker />
         <LoadingBar />
         <a href="#main-content" className="skip-link">Skip to main content</a>

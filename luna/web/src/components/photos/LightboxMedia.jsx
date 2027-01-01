@@ -103,9 +103,9 @@ function sampleFrame(anim, now) {
  * luna/perf (preview decoded, then full photo decoded) and is the only pane
  * that shows the thumbnail loading ring.
  *
- * @param {{ photo: PhotosPhoto, src: string, downloadSrc?: string, autoPlay?: boolean, interactive?: boolean, lite?: boolean, timed?: boolean, fromGrid?: boolean, overlay?: import("react").ReactNode }} props
+ * @param {{ photo: PhotosPhoto, src: string, downloadSrc?: string, autoPlay?: boolean, interactive?: boolean, lite?: boolean, timed?: boolean, fromGrid?: boolean, overlay?: import("react").ReactNode, onReady?: () => void }} props
  */
-function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interactive = true, lite = false, timed = false, fromGrid = false, overlay = null }) {
+function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interactive = true, lite = false, timed = false, fromGrid = false, overlay = null, onReady = undefined }) {
   // "loading" (thumbnail only) -> "primed" (full media visible, frame growing) -> "grown".
   const [phase, setPhase] = useState("loading");
   const [failed, setFailed] = useState(false);
@@ -229,6 +229,11 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, interact
   const { present: ringPresent } = usePresence(showLoader, { exit: M3_TIME.feedback });
   const hasPreview = Boolean(photo.thumb) || photo.kind === "video";
   const ringMounted = timed && hasPreview && ringPresent;
+
+  useEffect(() => {
+    if (!onReady || (phase === "loading" && !failed && !thumbFallback)) return;
+    onReady();
+  }, [onReady, phase, failed, thumbFallback]);
 
   useEffect(() => {
     if (!canShowLoader) return undefined;
@@ -728,6 +733,7 @@ LightboxMedia.propTypes = {
   timed: PropTypes.bool,
   fromGrid: PropTypes.bool,
   overlay: PropTypes.node,
+  onReady: PropTypes.func,
 };
 
 LightboxMedia.defaultProps = {
@@ -737,6 +743,7 @@ LightboxMedia.defaultProps = {
   timed: false,
   fromGrid: false,
   overlay: null,
+  onReady: undefined,
 };
 
 export default memo(LightboxMedia);

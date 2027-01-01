@@ -100,7 +100,7 @@ import { INDEXING_REFRESH_MS, indexingRefreshDelay } from "../lib/photosIndexing
 import useIndexRescan from "../hooks/useIndexRescan.js";
 import lazyWithPreload from "../lib/lazyWithPreload.js";
 import { driveSource, fileListKey } from "../lib/fileSource.jsx";
-import { whenIdleAndStill } from "../lib/whenStill.js";
+import { afterPageReady } from "../lib/afterPageReady.js";
 import { photosPlacesQuery } from "../lib/photosPlaces.js";
 import { useShortcut, useShortcutsSheet } from "@libreloom/ui/context/ShortcutsContext.jsx";
 import {
@@ -1040,18 +1040,6 @@ export default function PhotosPage() {
       (!isAdmin && drivesEmpty),
   });
 
-  // Get album names only after the Library has stopped scrolling. The
-  // Places code (Leaflet) preloads the same way, so opening the map does
-  // not pay its download and parse inside the page slide; the places
-  // themselves still load when the user opens the map.
-  useEffect(() => {
-    if (activeSegment !== "library" || /** @type {any} */ (navigator).connection?.saveData) return undefined;
-    return whenIdleAndStill(() => {
-      queryClient.prefetchQuery(albumsQuery);
-      PlacesMap.preload().catch(() => {});
-    });
-  }, [activeSegment, queryClient]);
-
   // Toolbar / filter sheet dates -> unix range. A day click sets a single-day
   // range (`dateFrom === dateTo`), which deep-links back out as `#day/`.
   const rangeFromFilters = useMemo(() => {
@@ -1228,6 +1216,24 @@ export default function PhotosPage() {
   const useFullSearch = fullSearchActive && fullQuery.data !== undefined;
   const photoQuery = useFullSearch ? fullQuery : quickQuery;
   const activeQuick = quickSearch && !useFullSearch;
+
+  // Get album names and Places code (Leaflet) only after the Library listing
+  // has loaded, painted, settled its queries, and stopped scrolling, so map
+  // chunks never compete with the first screen of thumbnails or data.
+  const photoListingReady = !photoQuery.isPending && !photoQuery.isFetching;
+  useEffect(() => {
+    if (
+      activeSegment !== "library"
+      || !photoListingReady
+      || (typeof navigator !== "undefined" && /** @type {any} */ (navigator).connection?.saveData)
+    ) {
+      return undefined;
+    }
+    return afterPageReady(queryClient, () => {
+      queryClient.prefetchQuery(albumsQuery);
+      PlacesMap.preload().catch(() => {});
+    });
+  }, [activeSegment, photoListingReady, queryClient]);
 
   // Fetch the page after the last one shown as soon as that one lands, so a
   // jump to the end of the timeline finds it already here (listingAhead.js).

@@ -45,7 +45,7 @@ import {
 import { needsPhotoPreview } from "../../lib/fileKinds.js";
 import { Link } from "react-router-dom";
 import { lockBodyScroll } from "../../utils/bodyScrollLock.js";
-import { whenIdleAndStill } from "../../lib/whenStill.js";
+import { afterPageReady } from "../../lib/afterPageReady.js";
 import { photoSelectionKey } from "../../hooks/useMultiSelect.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import useDialogFocus from "@libreloom/ui/hooks/useDialogFocus.js";
@@ -599,6 +599,13 @@ export default function PhotoLightbox({
   // after the viewer settles or when someone asks for details, never during
   // the photo's opening animation and first decode.
   const [infoPanelMounted, setInfoPanelMounted] = useState(false);
+  const [readyPhotoKey, setReadyPhotoKey] = useState("");
+  const currentPhotoKeyRef = useRef(currentPhotoKey);
+  currentPhotoKeyRef.current = currentPhotoKey;
+  const markCurrentMediaReady = useCallback(() => {
+    setReadyPhotoKey(currentPhotoKeyRef.current);
+  }, []);
+  const activeMediaReady = Boolean(currentPhotoKey && readyPhotoKey === currentPhotoKey);
   const [fromGridKey] = useState(() => (originEl && photo ? photoSelectionKey(photo) : null));
   const [gridFlightActive, setGridFlightActive] = useState(() => Boolean(originEl && photo));
   // Carousel layout anchor: the index the panes render around. It lags the
@@ -1371,12 +1378,20 @@ export default function PhotoLightbox({
   );
 
   const viewing = Boolean(photo);
-  // Warm the details panel once the viewer is still, so its lazy chunk and
-  // Leaflet evaluation stay out of the open-photo path.
+  // Warm the details panel once the active photo has loaded, painted, settled
+  // its queries, and the viewer is still, so its lazy chunk and Leaflet
+  // evaluation stay out of the open-photo path.
   useEffect(() => {
-    if (!viewing || infoPanelMounted) return undefined;
-    return whenIdleAndStill(() => setInfoPanelMounted(true), { quietMs: 700, timeout: 2200 });
-  }, [viewing, infoPanelMounted]);
+    if (
+      !viewing
+      || !activeMediaReady
+      || infoPanelMounted
+      || (typeof navigator !== "undefined" && /** @type {any} */ (navigator).connection?.saveData)
+    ) {
+      return undefined;
+    }
+    return afterPageReady(queryClient, () => setInfoPanelMounted(true), { quietMs: 700, timeout: 2200 });
+  }, [viewing, activeMediaReady, infoPanelMounted, queryClient]);
   // The heart stays in flight until the parent's onFavorite promise settles:
   // PhotosPage resolves it only after the favorite endpoint and a list refresh
   // have both confirmed the stored state.
@@ -2389,6 +2404,7 @@ export default function PhotoLightbox({
                       lite={lite}
                       timed={isCurrent}
                       fromGrid={gridFlight}
+                      onReady={isCurrent ? markCurrentMediaReady : undefined}
                       overlay={
                         showFaceBoxes && isCurrent ? (
                           <PhotoFaceBoxes photo={displayPanePhoto} onSelectFace={handleFaceSelect} />
