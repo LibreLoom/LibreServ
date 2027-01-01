@@ -237,7 +237,7 @@
       "waiting_since": "null"
     }
   ],
-  "GET /api/v1/cloud/backups": [
+  "GET /api/v1/offsite/backups": [
     {
       "can_delete": "boolean",
       "check_problem": "null",
@@ -276,7 +276,7 @@
       "waiting_since": "null|number"
     }
   ],
-  "GET /api/v1/cloud/phrase": {
+  "GET /api/v1/offsite/phrase": {
     "check_due": "boolean",
     "last_checked_at": "number",
     "luna_id": "null|string",
@@ -290,7 +290,7 @@
     "set_at": "null|number",
     "signing_public": "null|string"
   },
-  "GET /api/v1/cloud/phrase/kept-scopes": {
+  "GET /api/v1/offsite/phrase/kept-scopes": {
     "kept": [
       {
         "expires_at": "number",
@@ -300,7 +300,7 @@
       }
     ]
   },
-  "GET /api/v1/cloud/phrase/scopes": {
+  "GET /api/v1/offsite/phrase/scopes": {
     "scopes": [
       {
         "scope": "string",
@@ -312,7 +312,7 @@
     "backup_sources": [],
     "backup_unlocked": "boolean",
     "base_url": "string",
-    "cloud_backup": "string",
+    "offsite_backup": "string",
     "connect_active": "boolean",
     "connect_unreachable?": "string",
     "device_token_set": "boolean",
@@ -688,7 +688,7 @@
   "GET /api/v1/private-backups/mine": {
     "items": [
       {
-        "cloud_backup": "boolean",
+        "offsite_backup": "boolean",
         "drive_backups": "number",
         "drive_id": "string",
         "name": "string",
@@ -1282,7 +1282,7 @@
     "problem": "string",
     "source_missing?": "boolean"
   },
-  "POST /api/v1/cloud/backups": {
+  "POST /api/v1/offsite/backups": {
     "can_delete": "boolean",
     "check_problem": "null",
     "covered_by": "null",
@@ -1311,22 +1311,22 @@
     "waiting_reason": "null",
     "waiting_since": "null"
   },
-  "POST /api/v1/cloud/backups/{id}/check": {
+  "POST /api/v1/offsite/backups/{id}/check": {
     "done": "boolean",
     "problem": "string"
   },
-  "POST /api/v1/cloud/backups/{id}/run": {
+  "POST /api/v1/offsite/backups/{id}/run": {
     "done": "boolean",
     "problem": "string"
   },
-  "POST /api/v1/cloud/identity": {
+  "POST /api/v1/offsite/identity": {
     "luna_id": "string",
     "signing_public": "string"
   },
-  "POST /api/v1/cloud/phrase/challenge": {
+  "POST /api/v1/offsite/phrase/challenge": {
     "challenge": "string"
   },
-  "POST /api/v1/cloud/phrase/check": {
+  "POST /api/v1/offsite/phrase/check": {
     "ok": "boolean"
   },
   "POST /api/v1/connect/device-token/reveal": {
@@ -1574,7 +1574,7 @@
     "name": "string",
     "size": "number"
   },
-  "PUT /api/v1/cloud/phrase": {
+  "PUT /api/v1/offsite/phrase": {
     "rescope_failed": "number",
     "resealing": "boolean",
     "set": "boolean",
