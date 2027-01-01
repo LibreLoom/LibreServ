@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { canViewerOpen } from "../lib/officeConvert.js";
+import { canViewerOpen } from "../lib/viewerKinds.js";
 import { isLightboxMedia, viewerNeedsSession } from "../lib/fileKinds.js";
 import { isTrashPath, joinPath, parentPath, pathBasename } from "../lib/paths.js";
 import { pathContains } from "../lib/shareTree.js";

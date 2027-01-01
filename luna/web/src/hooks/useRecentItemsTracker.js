@@ -10,8 +10,8 @@ const RECENT_POST_DELAY_MS = 1500;
 
 /**
  * Watches the route and records the file or folder being browsed into the
- * signed-in user's recent list (server backed + localStorage fallback). Mount once inside the
- * authenticated app shell — see RecentItemsTracker in App.jsx.
+ * signed-in user's recent list (server backed + localStorage fallback). Mount
+ * in FilePage.jsx because only /files/:id routes produce recent items.
  *
  * The local copy updates on every route change so Home is current right away;
  * the server POST is debounced and flushed when leaving a recent route or

@@ -11,7 +11,7 @@ import FullscreenEditorFrame from "./FullscreenEditorFrame.jsx";
 import PhotoLightbox from "../photos/PhotoLightbox.jsx";
 import { ApiError, apiErrorMessage, postForm } from "../../lib/api.js";
 import { fileExtension, openableKind } from "../../lib/fileKinds.js";
-import { officeConversionFor } from "../../lib/officeConvert.js";
+import { officeConversionHint } from "../../lib/viewerKinds.js";
 import { useFileSource } from "../../lib/fileSource.jsx";
 import { joinPath, parentPath, pathBasename } from "../../lib/paths.js";
 import { perfStart } from "../../lib/perf.js";
@@ -151,7 +151,7 @@ export default function FileViewer({
   // Office-adjacent files get a conversion hint; ones we can convert in the
   // browser also get a Convert & open button that writes a copy next to the
   // original and opens it in the editing view.
-  const conversion = officeConversionFor(name, kind);
+  const conversion = officeConversionHint(name, kind);
   const isOffice = kind === "office";
   const isForm = kind === "form";
   const isDiagram = kind === "diagram";
@@ -242,15 +242,22 @@ export default function FileViewer({
 
   /** Convert to the adjacent office format, upload the copy, open it. */
   async function convertAndOpen() {
-    if (!conversion?.convert || conversionRequest.current) return;
+    if (!conversion?.convertible || conversionRequest.current) return;
     const request = new AbortController();
     conversionRequest.current = request;
     setConverting(true);
     setError(null);
     try {
-      const bytes = await source.fetchBytes(driveId, path, request.signal);
+      const [{ officeConversionFor }, bytes] = await Promise.all([
+        import("../../lib/officeConvert.js").catch(() => {
+          throw new Error("Couldn't convert that file. Check your connection and try again.");
+        }),
+        source.fetchBytes(driveId, path, request.signal),
+      ]);
       if (request.signal.aborted) return;
-      const blob = await conversion.convert(bytes, fileExtension(name));
+      const fullConversion = officeConversionFor(name, kind);
+      if (!fullConversion?.convert) return;
+      const blob = await fullConversion.convert(bytes, fileExtension(name));
       if (request.signal.aborted) return;
       const folder = parentPath(path) ?? "";
       const ext = fileExtension(name);
@@ -600,14 +607,14 @@ export default function FileViewer({
             <p className="mt-3 text-sm text-primary">
               To edit this file, convert it to a{" "}
               <InlinePill>.{conversion.targetExt}</InlinePill> file.
-              {conversion.convert
+              {conversion.convertible
                 ? ""
                 : " Convert it on another device, then upload the copy here."}
             </p>
           )}
 
           <div className="mt-4 flex flex-wrap gap-3">
-            {conversion?.convert && canWrite && !guest && (
+            {conversion?.convertible && canWrite && !guest && (
               <Button
                 surface="secondary"
                 loading={converting}

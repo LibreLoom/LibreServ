@@ -18,6 +18,7 @@ import { folderHref, isTrashPath, pathBasename, TRASH_PATH, trashDisplayName } f
 import useFileNavigation from "../hooks/useFileNavigation.js";
 import useMovedLinkForwarding from "../hooks/useMovedLinkForwarding.js";
 import usePageTitle from "../hooks/usePageTitle.js";
+import useRecentItemsTracker from "../hooks/useRecentItemsTracker.js";
 import { useAuth } from "../context/AuthContext";
 import { CAP, hasCapOnDrive, memberWritableRoots } from "../lib/shareTree.js";
 import { isPresentDrive, isUnopenable } from "../lib/drives.js";
@@ -26,6 +27,7 @@ import { DRIVE_POLL_MS } from "../hooks/detectedDrives.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 export default function FilePage() {
+  useRecentItemsTracker();
   const { id } = useParams();
   const {
     path,

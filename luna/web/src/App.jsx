@@ -15,7 +15,6 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Navbar from "./components/ui/Navbar";
 import LoadingBar from "@libreloom/ui/components/common/LoadingBar.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
-import useRecentItemsTracker from "./hooks/useRecentItemsTracker";
 import useFaviconColor from "./hooks/useFaviconColor.js";
 import { perfEndAfterPaint, perfStart } from "./lib/perf.js";
 import lazyWithPreload from "./lib/lazyWithPreload.js";
@@ -176,12 +175,6 @@ function RequireAuth({ children }) {
   return children;
 }
 
-/** Feeds the Home "Recents" card from wherever the user browses. */
-function RecentItemsTracker() {
-  useRecentItemsTracker();
-  return null;
-}
-
 /** Keeps the tab icon in the current theme's text color. */
 function FaviconColor() {
   useFaviconColor();
@@ -318,7 +311,6 @@ function AppShell() {
           below the page that clips cards at the bottom when window.scrollY > 0. */}
       <div data-slot="app-shell" className="relative flex min-h-dvh flex-col surface-primary">
         <PreloadPages />
-        <RecentItemsTracker />
         <LoadingBar />
         <a href="#main-content" className="skip-link">Skip to main content</a>
         <PageOutlet />

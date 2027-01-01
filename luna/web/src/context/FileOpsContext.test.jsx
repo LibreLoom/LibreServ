@@ -1,8 +1,10 @@
+import { useEffect } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 
+import { JOBS_STORAGE_KEY } from "../lib/fileOps/jobRunner.js";
 import { createFileOpsStore } from "../lib/fileOps/store.js";
 import { FileOpsProvider, useFileOps, useFileOpsState } from "./FileOpsContext.jsx";
 
@@ -32,7 +34,12 @@ function renderWithProviders(ui) {
 }
 
 describe("FileOpsProvider", () => {
-  it("gives components the actions and the state", () => {
+  afterEach(() => {
+    sessionStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it("gives components the actions and the state", async () => {
     renderWithProviders(
       <FileOpsProvider>
         <Probe />
@@ -40,7 +47,50 @@ describe("FileOpsProvider", () => {
     );
     expect(screen.getByText("0 tasks")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
-    expect(screen.getByText("1 tasks")).toBeTruthy();
+    expect(await screen.findByText("1 tasks")).toBeTruthy();
+  });
+
+  it("restores persisted jobs from sessionStorage on mount", async () => {
+    sessionStorage.setItem(
+      JOBS_STORAGE_KEY,
+      JSON.stringify({
+        v: 1,
+        jobs: [
+          {
+            opId: "op_saved",
+            itemId: "it_saved",
+            jobId: "job_saved",
+            kind: "copy",
+            name: "photo.jpg",
+            path: "photo.jpg",
+            title: "photo.jpg",
+            fromDrive: "d1",
+            toDrive: "d2",
+            toPath: "",
+            toLabel: "Spare",
+            createdAt: Date.now(),
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("[]", { status: 200 })));
+    /** @type {ReturnType<typeof useFileOps>|null} */
+    let captured = null;
+    function Capture({ onStore }) {
+      const ops = useFileOps();
+      useEffect(() => {
+        onStore(ops);
+      }, [ops, onStore]);
+      return <Probe />;
+    }
+    const { unmount } = renderWithProviders(
+      <FileOpsProvider>
+        <Capture onStore={(ops) => { captured = ops; }} />
+      </FileOpsProvider>,
+    );
+    expect(await screen.findByText("1 tasks")).toBeTruthy();
+    captured?.destroy();
+    unmount();
   });
 
   it("keeps the same store across re-renders", () => {
