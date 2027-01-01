@@ -249,7 +249,7 @@ fn find_visible(
     let (root, layout) = store_home(conn, drive_id)?;
     let store = Store::existing(&root, &layout, id).ok_or_else(not_found_backup)?;
     if is_deleted(conn, id)? {
-        retire_store(store.root());
+        retire_store(store.root(), drive_id);
         return Err(not_found_backup());
     }
     let manifest = store
@@ -278,7 +278,7 @@ fn is_deleted(conn: &rusqlite::Connection, id: &str) -> Result<bool, ApiError> {
 }
 
 /// Moves a deleted backup's folder out of the way at once, then removes it in the background.
-fn retire_store(root: &Path) {
+fn retire_store(root: &Path, drive_id: &str) {
     let Some(name) = root.file_name().and_then(|n| n.to_str()) else {
         return;
     };
@@ -288,8 +288,12 @@ fn retire_store(root: &Path) {
         .unwrap_or(0);
     let trash = root.with_file_name(format!("{name}{TRASH_MARK}{nanos}"));
     if fs::rename(root, &trash).is_ok() {
+        crate::drives::ram_cache::note_drive_write(drive_id);
+        let drive_id = drive_id.to_string();
         std::thread::spawn(move || {
-            let _ = fs::remove_dir_all(&trash);
+            if fs::remove_dir_all(&trash).is_ok() {
+                crate::drives::ram_cache::note_drive_write(&drive_id);
+            }
         });
     }
 }
@@ -329,7 +333,7 @@ async fn list_backups(
                 continue;
             }
             if is_deleted(&conn, &manifest.protection_id)? {
-                retire_store(store.root());
+                retire_store(store.root(), &drive_id);
                 continue;
             }
             if !can_see(&conn, &user, &manifest)? {
@@ -1076,7 +1080,7 @@ async fn restore(
 
     // Everything that needs the database happens here, then the lock is dropped
     // before the copy starts.
-    let (store, src, copies, dest, final_name, parent_rel, slot) = {
+    let (store, src, copies, dest, final_name, parent_rel, slot, source_id, api_rel) = {
         let conn = lock_db(&state)?;
         let (store, manifest) = find_visible(&conn, &user, &drive_id, &id)?;
         // Held until the copy below finishes, so no backup run can write into
@@ -1271,6 +1275,10 @@ async fn restore(
                     "Luna couldn't find a free name for that copy.",
                 )
             })?;
+        let api_rel = join_rel(
+            &access::normalize_subject_path(&source_sub),
+            &join_rel(&parent_rel, &final_name),
+        );
         (
             store,
             src,
@@ -1279,6 +1287,8 @@ async fn restore(
             final_name,
             parent_rel,
             slot,
+            source_id,
+            api_rel,
         )
     };
 
@@ -1308,6 +1318,11 @@ async fn restore(
                 "Luna couldn't finish restoring that. Some files may be partly copied to the original folder.",
             )
         })?;
+    if let Ok(conn) = state.db.lock() {
+        files::note_write(&conn, &source_id, &api_rel);
+    } else {
+        crate::drives::ram_cache::note_drive_write(&source_id);
+    }
     Ok(Json(json!({
         "name": final_name,
         "path": join_rel(&parent_rel, &final_name),

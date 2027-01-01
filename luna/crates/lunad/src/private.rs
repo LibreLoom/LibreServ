@@ -773,6 +773,9 @@ pub fn adopt_ownerless_folder(
             );
         }
     }
+    if moved {
+        crate::drives::ram_cache::note_drive_write(drive_id);
+    }
     moved
 }
 
@@ -796,6 +799,7 @@ pub fn adopt_ownerless(conn: &rusqlite::Connection, user_id: &str) -> usize {
                     &item.owner,
                     user_id,
                 );
+                crate::drives::ram_cache::note_drive_write(&drive.id);
             }
             true
         })

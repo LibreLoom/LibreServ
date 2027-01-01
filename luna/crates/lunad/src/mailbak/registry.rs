@@ -204,6 +204,7 @@ fn move_inner(
     // backup asking to sign in again, which is safe.
     let data_dir = crate::secrets::root_for(conn).ok();
     if from_drive == to_drive {
+        let before = from.total_changes();
         let mut update = from.prepare("UPDATE mailbaks SET rel_path = ?2 WHERE rel_path = ?1")?;
         for entry in rows {
             let new_rel = repathed(&old_path, &new_path, &entry);
@@ -217,6 +218,9 @@ fn move_inner(
                 &entry.file_id,
             );
         }
+        if from.total_changes() > before {
+            crate::drives::ram_cache::note_drive_write(from_drive);
+        }
         return Ok(());
     }
     // The target is where the file now is, so its drive must be connected.
@@ -226,6 +230,7 @@ fn move_inner(
         return Ok(());
     };
     let to = drive_db::open(&to_root)?;
+    let (from_before, to_before) = (from.total_changes(), to.total_changes());
     for entry in rows {
         let new_rel = repathed(&old_path, &new_path, &entry);
         to.execute(
@@ -261,6 +266,12 @@ fn move_inner(
             &new_rel,
             &entry.file_id,
         );
+    }
+    if from.total_changes() > from_before {
+        crate::drives::ram_cache::note_drive_write(from_drive);
+    }
+    if to.total_changes() > to_before {
+        crate::drives::ram_cache::note_drive_write(to_drive);
     }
     Ok(())
 }
@@ -310,6 +321,9 @@ pub fn delete(
         params![entry.rel_path],
     )? > 0;
     remove_credential(data_dir, drive_id, &entry.rel_path, &entry.file_id);
+    if removed {
+        crate::drives::ram_cache::note_drive_write(drive_id);
+    }
     Ok(removed)
 }
 
@@ -401,6 +415,7 @@ fn rebuild_inner(
     created_by: &str,
 ) -> anyhow::Result<usize> {
     let conn = drive_db::open(root)?;
+    let before = conn.total_changes();
     let mut found = 0;
     for (path, rel_path) in scan(root) {
         let Some(file_id) = read_file_id(&path) else {
@@ -437,6 +452,9 @@ fn rebuild_inner(
                 );
             }
         }
+    }
+    if conn.total_changes() > before {
+        crate::drives::ram_cache::note_drive_write(drive_id);
     }
     Ok(found)
 }

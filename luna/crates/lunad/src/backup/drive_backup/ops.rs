@@ -104,7 +104,7 @@ pub fn delete(db: &crate::Db, conn: &Connection, row: &ProtectionRow) -> anyhow:
     if let Some((root, layout)) = connected_target(conn, &row.target_drive)
         && let Some(store) = Store::existing(&root, &layout, &row.id)
     {
-        retire_store(store.root())?;
+        retire_store(store.root(), &row.target_drive)?;
     }
     Ok(())
 }
@@ -112,7 +112,7 @@ pub fn delete(db: &crate::Db, conn: &Connection, row: &ProtectionRow) -> anyhow:
 /// Moves a store out of the backups folder under a new name, so it stops
 /// being a backup at once, then removes it on a background thread. The
 /// rename is quick, so this can run while the database lock is held.
-fn retire_store(root: &Path) -> anyhow::Result<()> {
+fn retire_store(root: &Path, drive_id: &str) -> anyhow::Result<()> {
     let name = root
         .file_name()
         .and_then(|n| n.to_str())
@@ -123,10 +123,11 @@ fn retire_store(root: &Path) -> anyhow::Result<()> {
     let trash = root.with_file_name(format!("{name}{TRASH_MARK}{stamp}"));
     std::fs::rename(root, &trash)
         .context("Could not delete the backup's files on the backup drive.")?;
-    std::thread::spawn(move || {
-        if let Err(err) = std::fs::remove_dir_all(&trash) {
-            tracing::warn!(error = %err, "could not finish deleting a backup's files");
-        }
+    crate::drives::ram_cache::note_drive_write(drive_id);
+    let drive_id = drive_id.to_string();
+    std::thread::spawn(move || match std::fs::remove_dir_all(&trash) {
+        Ok(()) => crate::drives::ram_cache::note_drive_write(&drive_id),
+        Err(err) => tracing::warn!(error = %err, "could not finish deleting a backup's files"),
     });
     Ok(())
 }
@@ -399,7 +400,7 @@ fn rebuild_one(conn: &Connection, drive: &DriveRow, store: &Store) -> anyhow::Re
         return Ok(false);
     }
     if db::get_meta(conn, &deleted_key(&id))?.is_some() {
-        retire_store(store.root())?;
+        retire_store(store.root(), &drive.id)?;
         return Ok(false);
     }
     if db::get_protection(conn, &id)?.is_some() {

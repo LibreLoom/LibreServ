@@ -1605,13 +1605,21 @@ fn register_backup(
             return;
         }
     };
-    if let Err(error) = registry::register(&drive, file_id, path, &user.id) {
-        tracing::warn!(error = %error, "could not register an email backup");
+    let mut wrote = false;
+    match registry::register(&drive, file_id, path, &user.id) {
+        Ok(()) => wrote = true,
+        Err(error) => tracing::warn!(error = %error, "could not register an email backup"),
     }
-    if let Err(error) = registry::set_schedule(&drive, path, schedule) {
-        tracing::warn!(error = %error, "could not store an email backup's schedule");
+    match registry::set_schedule(&drive, path, schedule) {
+        Ok(()) => wrote = true,
+        Err(error) => tracing::warn!(error = %error, "could not store an email backup's schedule"),
     }
-    let _ = registry::set_paused(&drive, path, false);
+    if registry::set_paused(&drive, path, false).is_ok() {
+        wrote = true;
+    }
+    if wrote {
+        crate::drives::ram_cache::note_drive_write(&drive_row.id);
+    }
 }
 
 // ── small helpers ──────────────────────────────────────────────────────────
@@ -2039,6 +2047,7 @@ mod tests {
             rel: "maria.lunamailbak".to_string(),
             store,
             can_edit: true,
+            initial_changes: 0,
         };
 
         let target = saved_target(dir.path(), &opened).unwrap().unwrap();
@@ -2084,6 +2093,7 @@ mod tests {
             rel: "maria.lunamailbak".to_string(),
             store,
             can_edit: true,
+            initial_changes: 0,
         }
     }
 
@@ -2110,6 +2120,7 @@ mod tests {
             rel: "maria.lunamailbak".to_string(),
             store,
             can_edit: true,
+            initial_changes: 0,
         }
     }
 
@@ -2357,6 +2368,7 @@ mod tests {
             rel: "maria.lunamailbak".to_string(),
             store,
             can_edit: true,
+            initial_changes: 0,
         };
 
         let Err((status, body)) = microsoft_credential(dir.path(), &opened, false, None) else {

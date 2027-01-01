@@ -128,6 +128,8 @@ pub enum Put {
 #[derive(Debug, Clone)]
 pub struct Store {
     root: PathBuf,
+    /// The drive this store lives on, when its root carries a Luna marker.
+    drive_id: Option<String>,
 }
 
 impl Store {
@@ -150,12 +152,21 @@ impl Store {
         // was away, and `create_dir_all` would follow them. Build each folder
         // in turn and refuse a link instead of writing through it.
         let backups = layout.backups_name();
+        let fresh = !target_root.join(&backups).join(protection_id).is_dir();
         let root = ensure_dir(target_root, &[backups.as_str(), protection_id])?;
         ensure_dir(&root, &["current"])?;
         ensure_dir(&root, &["versions"])?;
-        let store = Store { root };
+        let store = Store {
+            root,
+            drive_id: drive_id_for(target_root),
+        };
         store.recover()?;
-        store.clean_stale_rebuilds();
+        if store.clean_stale_rebuilds() {
+            store.note_write();
+        }
+        if fresh {
+            store.note_write();
+        }
         Ok(store)
     }
 
@@ -164,7 +175,17 @@ impl Store {
         check_protection_id(protection_id).ok()?;
         let backups = layout.backups_dir(target_root);
         let root = backups.join(protection_id);
-        (is_real_dir(&backups) && is_real_dir(&root)).then_some(Store { root })
+        (is_real_dir(&backups) && is_real_dir(&root)).then(|| Store {
+            root,
+            drive_id: drive_id_for(target_root),
+        })
+    }
+
+    /// Wake the drive flusher after a real write to the store.
+    fn note_write(&self) {
+        if let Some(id) = &self.drive_id {
+            crate::drives::ram_cache::note_drive_write(id);
+        }
     }
 
     /// The two folders every write goes through. A store read from a drive can
@@ -212,6 +233,7 @@ impl Store {
         tmp.as_file_mut().write_all(&bytes)?;
         tmp.as_file().sync_all()?;
         tmp.persist(self.root.join(MANIFEST)).map_err(|e| e.error)?;
+        self.note_write();
         Ok(())
     }
 
@@ -229,30 +251,36 @@ impl Store {
         now: i64,
     ) -> std::io::Result<Put> {
         self.recover()?;
-        // A live answers database is copied through SQLite's own snapshot,
-        // never as a raw file: a hot journal or an in-flight write would
-        // otherwise leave a torn backup.
-        if rel.ends_with(".lunaform.responses.sqlite") {
-            self.check_dirs()?;
-            let tmp = self.current_dir().join(format!(
-                ".luna-{}-form-snapshot.sqlite",
-                uuid::Uuid::new_v4().simple()
-            ));
-            if let Err(e) = crate::api::forms::store::snapshot_db(src, &tmp) {
+        let result = (|| -> std::io::Result<Put> {
+            // A live answers database is copied through SQLite's own snapshot,
+            // never as a raw file: a hot journal or an in-flight write would
+            // otherwise leave a torn backup.
+            if rel.ends_with(".lunaform.responses.sqlite") {
+                self.check_dirs()?;
+                let tmp = self.current_dir().join(format!(
+                    ".luna-{}-form-snapshot.sqlite",
+                    uuid::Uuid::new_v4().simple()
+                ));
+                if let Err(e) = crate::api::forms::store::snapshot_db(src, &tmp) {
+                    let _ = fs::remove_file(&tmp);
+                    tracing::warn!(
+                        path = %src.display(),
+                        error = %e,
+                        "could not snapshot a form database; copying the file as-is"
+                    );
+                    return self.put_inner(rel, src, src_meta, now);
+                }
+                let meta = fs::metadata(&tmp)?;
+                let result = self.put_inner(rel, &tmp, &meta, now);
                 let _ = fs::remove_file(&tmp);
-                tracing::warn!(
-                    path = %src.display(),
-                    error = %e,
-                    "could not snapshot a form database; copying the file as-is"
-                );
-                return self.put_inner(rel, src, src_meta, now);
+                return result;
             }
-            let meta = fs::metadata(&tmp)?;
-            let result = self.put_inner(rel, &tmp, &meta, now);
-            let _ = fs::remove_file(&tmp);
-            return result;
+            self.put_inner(rel, src, src_meta, now)
+        })();
+        if matches!(result, Ok(Put::Added | Put::Updated)) {
+            self.note_write();
         }
-        self.put_inner(rel, src, src_meta, now)
+        result
     }
 
     fn put_inner(
@@ -356,6 +384,7 @@ impl Store {
         // this whole copy.
         self.repoint(rel, patch::CURRENT, t, None)?;
         prune_empty_parents(&src, &self.current_dir());
+        self.note_write();
         Ok(true)
     }
 
@@ -461,6 +490,9 @@ impl Store {
         }
 
         prune_empty_dirs(&self.versions_dir())?;
+        if removed > 0 {
+            self.note_write();
+        }
         Ok(removed)
     }
 
@@ -529,6 +561,7 @@ impl Store {
             prune_empty_dirs(&dir)?;
             let _ = fs::remove_dir(&dir);
             if freed > 0 {
+                self.note_write();
                 return Ok(freed);
             }
         }
@@ -634,11 +667,12 @@ impl Store {
 
     /// Removes rebuilt-version temp files a stopped Luna left behind. Only old
     /// ones: a download may be using a recent one right now.
-    fn clean_stale_rebuilds(&self) {
+    fn clean_stale_rebuilds(&self) -> bool {
         let Ok(entries) = fs::read_dir(self.versions_dir()) else {
-            return;
+            return false;
         };
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(DAY_SECS as u64);
+        let mut removed = false;
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let stale = entry
@@ -646,9 +680,10 @@ impl Store {
                 .and_then(|m| m.modified())
                 .is_ok_and(|m| m < old);
             if name.starts_with(".rebuild.tmp-") && stale {
-                let _ = fs::remove_file(entry.path());
+                removed |= fs::remove_file(entry.path()).is_ok();
             }
         }
+        removed
     }
 
     fn marker_path(&self) -> PathBuf {
@@ -674,6 +709,7 @@ impl Store {
             self.roll_back(&marker.rel, marker.t)?;
         }
         remove_file_if_exists(&self.marker_path())?;
+        self.note_write();
         Ok(())
     }
 
@@ -922,6 +958,7 @@ impl Store {
                     size: meta.len(),
                     mtime: mtime_secs(&meta),
                     temp: false,
+                    drive_id: None,
                 }));
             }
             Kind::Patch(header) => (header.old_size, header.old_mtime_secs),
@@ -937,11 +974,13 @@ impl Store {
             size,
             mtime,
             temp: true,
+            drive_id: self.drive_id.clone(),
         };
         if !self.write_version(t, rel, &mut out)? {
             return Ok(None);
         }
         out.sync_all()?;
+        self.note_write();
         Ok(Some(guard))
     }
 
@@ -1062,6 +1101,14 @@ impl Store {
     }
 }
 
+/// The drive id for a mounted drive root, when its Luna marker is readable.
+fn drive_id_for(root: &Path) -> Option<String> {
+    luna_core::marker::read_marker(root)
+        .ok()
+        .flatten()
+        .map(|marker| marker.id)
+}
+
 /// One earlier version of a file: when it was saved, what it is, and where it is.
 struct Entry {
     t: i64,
@@ -1103,12 +1150,17 @@ pub struct VersionFile {
     pub mtime: i64,
     /// Rebuilt from patches: the file goes away when this is dropped.
     temp: bool,
+    /// The drive to wake when the rebuilt temp file is removed.
+    drive_id: Option<String>,
 }
 
 impl Drop for VersionFile {
     fn drop(&mut self) {
-        if self.temp {
-            let _ = fs::remove_file(&self.path);
+        if self.temp
+            && fs::remove_file(&self.path).is_ok()
+            && let Some(id) = &self.drive_id
+        {
+            crate::drives::ram_cache::note_drive_write(id);
         }
     }
 }
@@ -1209,13 +1261,17 @@ pub fn list_stores(target_root: &Path, layout: &Layout) -> Vec<Store> {
     let Ok(entries) = fs::read_dir(&backups) else {
         return Vec::new();
     };
+    let drive_id = drive_id_for(target_root);
     let mut stores: Vec<Store> = entries
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
             check_protection_id(&name).ok()?;
-            Some(Store { root: entry.path() })
+            Some(Store {
+                root: entry.path(),
+                drive_id: drive_id.clone(),
+            })
         })
         .collect();
     stores.sort_by(|a, b| a.root.cmp(&b.root));
@@ -1880,7 +1936,10 @@ mod tests {
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
 
         // Even a store that did not come through `open` refuses to write.
-        let store = Store { root: root.clone() };
+        let store = Store {
+            root: root.clone(),
+            drive_id: None,
+        };
         let src_dir = tempfile::tempdir().unwrap();
         let s = source(src_dir.path(), "a.txt", b"x", 1_700_000_000);
         assert!(store.put("a.txt", &s, &meta(&s), NOW).is_err());

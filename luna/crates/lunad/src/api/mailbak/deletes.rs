@@ -285,6 +285,7 @@ mod tests {
             rel: "test.lunamailbak".to_string(),
             store: test_store(),
             can_edit: true,
+            initial_changes: 0,
         };
         assert!(require_idle(&opened).is_ok());
     }

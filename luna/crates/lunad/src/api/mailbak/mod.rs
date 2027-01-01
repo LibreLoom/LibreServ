@@ -69,6 +69,17 @@ pub struct OpenedFile {
     pub store: Store,
     /// The person may change settings, stage deletes and sync.
     pub can_edit: bool,
+    /// SQLite's change count when the store opened, so a successful write
+    /// can wake the drive flusher when this file closes.
+    initial_changes: u64,
+}
+
+impl Drop for OpenedFile {
+    fn drop(&mut self) {
+        if self.store.wrote_since(self.initial_changes) {
+            crate::drives::ram_cache::note_drive_write(&self.drive_id);
+        }
+    }
 }
 
 impl OpenedFile {
@@ -150,6 +161,7 @@ pub fn open_file(
         Store::open_readonly(&abs_path)
     }
     .map_err(mailbak_error)?;
+    let initial_changes = store.total_changes();
     Ok(OpenedFile {
         abs_path,
         drive_id: drive_id.to_string(),
@@ -157,6 +169,7 @@ pub fn open_file(
         rel,
         store,
         can_edit,
+        initial_changes,
     })
 }
 

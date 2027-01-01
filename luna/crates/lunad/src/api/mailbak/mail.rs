@@ -353,6 +353,9 @@ async fn save_attachment(
             let _ = std::fs::remove_file(&temp);
             return Err(copy_failed(&e.to_string()));
         }
+        if let Ok(conn) = state.db.lock() {
+            crate::files::note_write(&conn, &body.dest_drive_id, &rel);
+        }
         state.photos.upsert(&body.dest_drive_id, &rel);
         crate::api::files::invalidate_parent_listing(&state, &body.dest_drive_id, &rel);
         state.touch_io_activity();

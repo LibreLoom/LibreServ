@@ -189,42 +189,49 @@ where
         )));
     }
     let mut store = Store::open(path)?;
-    let settings = store.settings()?;
-    if settings.paused {
-        debug!("email backup is paused; nothing to fetch");
-        return Ok(SyncResult {
-            paused: true,
-            ..SyncResult::default()
-        });
-    }
-    let config = match read_config(&mut store, ctx, settings.folders) {
-        Ok(config) => config,
-        Err(err) => return Err(report(&mut store, err)),
-    };
-    let mut client = match connect(&config.host, config.port, &config.policy) {
-        Ok(client) => client,
-        Err(err) => return Err(report(&mut store, err)),
-    };
-    // The session is always closed, including after a failed folder: whatever
-    // was committed stays, and the next run picks up from `last_uid`.
-    let outcome = sync_session(&mut store, ctx, &config, &mut client);
-    client.logout();
-    match outcome {
-        Ok(result) => {
-            store.set_last_sync_at(unix_now())?;
-            store.clear_problem()?;
-            info!(
-                folders = result.folders,
-                fetched = result.fetched,
-                skipped = result.skipped,
-                too_large = result.too_large,
-                left = result.left,
-                "email backup sync finished"
-            );
-            Ok(result)
+    let initial = store.total_changes();
+    let outcome = (|| -> Result<SyncResult, MailbakError> {
+        let settings = store.settings()?;
+        if settings.paused {
+            debug!("email backup is paused; nothing to fetch");
+            return Ok(SyncResult {
+                paused: true,
+                ..SyncResult::default()
+            });
         }
-        Err(err) => Err(report(&mut store, err)),
+        let config = match read_config(&mut store, ctx, settings.folders) {
+            Ok(config) => config,
+            Err(err) => return Err(report(&mut store, err)),
+        };
+        let mut client = match connect(&config.host, config.port, &config.policy) {
+            Ok(client) => client,
+            Err(err) => return Err(report(&mut store, err)),
+        };
+        // The session is always closed, including after a failed folder: whatever
+        // was committed stays, and the next run picks up from `last_uid`.
+        let outcome = sync_session(&mut store, ctx, &config, &mut client);
+        client.logout();
+        match outcome {
+            Ok(result) => {
+                store.set_last_sync_at(unix_now())?;
+                store.clear_problem()?;
+                info!(
+                    folders = result.folders,
+                    fetched = result.fetched,
+                    skipped = result.skipped,
+                    too_large = result.too_large,
+                    left = result.left,
+                    "email backup sync finished"
+                );
+                Ok(result)
+            }
+            Err(err) => Err(report(&mut store, err)),
+        }
+    })();
+    if store.wrote_since(initial) {
+        crate::drives::ram_cache::note_drive_write(&ctx.drive_id);
     }
+    outcome
 }
 
 /// Read everything a run needs from the file, and the credential from the

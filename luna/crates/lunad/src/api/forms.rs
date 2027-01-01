@@ -319,6 +319,7 @@ fn resolve_form_file(
 
 /// A resolved form file and the hidden folder that holds its files.
 struct FormLoc {
+    drive_id: String,
     path: PathBuf,
     files: PathBuf,
     /// The answer database, already resolved for trash and private forms.
@@ -471,7 +472,12 @@ fn resolve_form(
             "Luna couldn't find where this form keeps its answers.",
         )
     })?;
-    Ok(FormLoc { path, files, db })
+    Ok(FormLoc {
+        drive_id: drive_id.to_string(),
+        path,
+        files,
+        db,
+    })
 }
 
 /// Read and parse the form document. Returns the raw JSON object so
@@ -601,6 +607,7 @@ fn save_form_version(
         // Prune on a write, not on every page load: a shared link can be
         // fetched by anyone, and each fetch must not scan the folder.
         prune_form_versions(&dir);
+        crate::drives::ram_cache::note_drive_write(&form.drive_id);
     }
     Ok(())
 }
@@ -933,6 +940,7 @@ fn apply_auto_delete(form: &FormLoc, now: std::time::SystemTime) -> usize {
             Ok(removed) if removed.is_empty() => {
                 if removed_count > 0 {
                     store::remove_db_backup(&form.db);
+                    crate::drives::ram_cache::note_drive_write(&form.drive_id);
                 }
                 return removed_count;
             }
@@ -944,11 +952,17 @@ fn apply_auto_delete(form: &FormLoc, now: std::time::SystemTime) -> usize {
                 }
                 if removed.len() < AUTO_DELETE_BATCH {
                     store::remove_db_backup(&form.db);
+                    if removed_count > 0 {
+                        crate::drives::ram_cache::note_drive_write(&form.drive_id);
+                    }
                     return removed_count;
                 }
             }
             Err(e) => {
                 tracing::warn!(error = %e, path = %form.path.display(), "could not remove old form answers");
+                if removed_count > 0 {
+                    crate::drives::ram_cache::note_drive_write(&form.drive_id);
+                }
                 return removed_count;
             }
         }
@@ -1020,7 +1034,12 @@ pub fn sweep_auto_delete(state: &AppState, now: std::time::SystemTime) -> usize 
             if !db.is_file() {
                 continue;
             }
-            let form = FormLoc { path, files, db };
+            let form = FormLoc {
+                drive_id: drive.id.clone(),
+                path,
+                files,
+                db,
+            };
             removed += apply_auto_delete(&form, now);
         }
     }
@@ -1645,6 +1664,7 @@ async fn member_save_sqlite(
             )
         }
     })?;
+    crate::drives::ram_cache::note_drive_write(&form.drive_id);
     state.touch_io_activity();
     Ok(Json(json!({ "ok": true, "revision": current + 1 })))
 }
@@ -1881,6 +1901,7 @@ fn delete_response(
             "That response is already gone. Reload the page to see the latest answers.",
         ));
     }
+    crate::drives::ram_cache::note_drive_write(&form.drive_id);
     let names = record_attachments(&doc, &response_json(&record));
     remove_attachments(&doc, &form.files, names.iter());
     state.touch_io_activity();
@@ -1930,6 +1951,9 @@ fn delete_responses(
     // question pictures, so read it before anything is deleted.
     let doc = read_form_document(&form.path)?;
     let removed = store.delete_many(&ids).map_err(|_| answers_io_err())?;
+    if !removed.is_empty() {
+        crate::drives::ram_cache::note_drive_write(&form.drive_id);
+    }
     for record in &removed {
         let names = record_attachments(&doc, &response_json(record));
         remove_attachments(&doc, &form.files, names.iter());
@@ -1971,6 +1995,7 @@ fn clear_responses(
     .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
     .collect();
     store.clear().map_err(|_| answers_io_err())?;
+    crate::drives::ram_cache::note_drive_write(&form.drive_id);
     // A reset must not leave the old answers behind in the editor's restore
     // snapshot.
     let mut backup = form.db.as_os_str().to_os_string();
@@ -3457,7 +3482,9 @@ async fn respond_submit_inner(
     let presented_hash = presented_token.map(hash_edit_token);
 
     let pending = form.files.join(PENDING_DIR);
-    sweep_pending(&pending);
+    if sweep_pending(&pending) {
+        crate::drives::ram_cache::note_drive_write(&form.drive_id);
+    }
     // Before the lock: which saved answer this submit amends, the answers as
     // the lock will check them, and the Stripe check a new paid response
     // needs. Nothing is charged or saved until that check has passed.
@@ -3682,6 +3709,7 @@ async fn respond_submit_inner(
             release(&claimed);
             return replay_response(&store, &doc, &existing, &answers);
         }
+        crate::drives::ram_cache::note_drive_write(&form.drive_id);
         if let Some(payment) = verified_payment.as_deref() {
             link_form_payment(state, payment, &response_id);
         }
@@ -3856,18 +3884,19 @@ fn regular_file(path: &FsPath) -> bool {
 
 /// Remove unsent uploads older than [`PENDING_TTL`], and anything in the
 /// pending folder that isn't a plain file.
-fn sweep_pending(pending: &FsPath) {
+fn sweep_pending(pending: &FsPath) -> bool {
     let Ok(entries) = std::fs::read_dir(pending) else {
-        return;
+        return false;
     };
     let now = std::time::SystemTime::now();
+    let mut removed = false;
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
         if !meta.file_type().is_file() {
-            let _ = std::fs::remove_file(&path);
+            removed |= std::fs::remove_file(&path).is_ok();
             continue;
         }
         let expired = meta
@@ -3876,9 +3905,10 @@ fn sweep_pending(pending: &FsPath) {
             .and_then(|at| now.duration_since(at).ok())
             .is_some_and(|age| age > PENDING_TTL);
         if expired {
-            let _ = std::fs::remove_file(&path);
+            removed |= std::fs::remove_file(&path).is_ok();
         }
     }
+    removed
 }
 
 /// Bytes in the plain files directly inside `dir`.
@@ -4136,7 +4166,9 @@ async fn respond_upload_inner(
     // Unsent: it waits in `pending` until an answer names it, and expires
     // if none does — an upload without an answer can't keep space.
     let pending = form.files.join(PENDING_DIR);
-    sweep_pending(&pending);
+    if sweep_pending(&pending) {
+        crate::drives::ram_cache::note_drive_write(&form.drive_id);
+    }
     let incoming = bytes.len() as u64;
     if dir_file_bytes(&pending).saturating_add(incoming) > MAX_PENDING_BYTES {
         return Err(json_error(
@@ -4146,7 +4178,7 @@ async fn respond_upload_inner(
     }
     check_form_room(&form, incoming)?;
     ensure_real_dir(&form.files)?;
-    let name = write_new_file(state, &pending, ext, &bytes)?;
+    let name = write_new_file(state, &form.drive_id, &pending, ext, &bytes)?;
     Ok(Json(json!({ "ok": true, "name": name })))
 }
 
@@ -4402,6 +4434,7 @@ fn ensure_real_dir(dir: &FsPath) -> Result<(), (StatusCode, Json<Value>)> {
 /// symlinked folder and never following or overwriting an existing entry.
 fn write_new_file(
     state: &AppState,
+    drive_id: &str,
     dir: &FsPath,
     ext: &str,
     bytes: &[u8],
@@ -4426,6 +4459,7 @@ fn write_new_file(
             file.sync_all()
         })
         .map_err(|_| save_err())?;
+    crate::drives::ram_cache::note_drive_write(drive_id);
     state.touch_io_activity();
     Ok(name)
 }
@@ -4730,6 +4764,7 @@ fn save_payment_key(
             )
         })?;
     }
+    crate::drives::ram_cache::note_drive_write(&form.drive_id);
     payment_key_status(state, form)
 }
 
@@ -4742,6 +4777,7 @@ fn delete_payment_key(form: &FormLoc) -> Result<Json<Value>, (StatusCode, Json<V
             "Luna couldn't remove the Stripe key. Try again.",
         )
     })?;
+    crate::drives::ram_cache::note_drive_write(&form.drive_id);
     Ok(Json(json!({ "saved": false, "mode": null })))
 }
 
@@ -5284,14 +5320,20 @@ async fn payment_intent_inner(
     // answers on later pages are not enforced yet: the person is only starting
     // the payment, and a required payment before those pages must not deadlock.
     let pending = form.files.join(PENDING_DIR);
-    sweep_pending(&pending);
+    if sweep_pending(&pending) {
+        crate::drives::ram_cache::note_drive_write(&form.drive_id);
+    }
     let can_attach = |name: &str| regular_file(&pending.join(name));
     check_answers(&doc, &mut answers, Some(&can_attach), true, false)?;
     claims_fit_questions(&doc, &answers, &std::collections::HashSet::new(), &pending)?;
     check_form_room(&form, answers_payload_len(&answers) as u64)?;
     // Fail before the charge if the answer database cannot be opened for
     // writing. A payment must never buy a response the save will refuse.
+    let had_db = form.db.is_file();
     drop(open_store_or_create(&form.db)?);
+    if !had_db {
+        crate::drives::ram_cache::note_drive_write(&form.drive_id);
+    }
     // Only a payment the respondent's logic shows can be charged: the submit
     // asks for no payment for a hidden one.
     let question = match visible_payments(&doc, &answers).as_slice() {
@@ -5477,7 +5519,7 @@ fn store_picture(
         return Err(form_gone());
     }
     check_form_room(form, bytes.len() as u64)?;
-    let name = write_new_file(state, &form.files, ext, bytes)?;
+    let name = write_new_file(state, &form.drive_id, &form.files, ext, bytes)?;
     Ok(Json(json!({ "ok": true, "name": name })))
 }
 

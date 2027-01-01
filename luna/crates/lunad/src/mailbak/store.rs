@@ -527,16 +527,26 @@ WITH appearances(message_id, addr, name, date) AS (
 pub struct Store {
     conn: Connection,
     path: Option<PathBuf>,
+    /// The file was created or its schema written when this store opened.
+    fresh: bool,
+    /// A write this connection made that `total_changes` does not count
+    /// (an incremental vacuum).
+    vacuumed: bool,
 }
 
 impl Store {
     /// Open the file for writing, creating its schema when the file is a new
     /// or zero-byte email backup.
     pub fn open(path: &Path) -> Result<Self, MailbakError> {
+        let fresh = std::fs::metadata(path)
+            .map(|m| m.len() == 0)
+            .unwrap_or(true);
         let conn = schema::open(path)?;
         Ok(Self {
             conn,
             path: Some(path.to_path_buf()),
+            fresh,
+            vacuumed: false,
         })
     }
 
@@ -547,18 +557,37 @@ impl Store {
         Ok(Self {
             conn,
             path: Some(path.to_path_buf()),
+            fresh: false,
+            vacuumed: false,
         })
     }
 
     /// Wrap an already configured connection. Tests use this with an
     /// in-memory database; production code goes through [`Store::open`].
     pub fn from_connection(conn: Connection) -> Self {
-        Self { conn, path: None }
+        Self {
+            conn,
+            path: None,
+            fresh: false,
+            vacuumed: false,
+        }
     }
 
     /// The file this store reads, if it came from disk.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    /// SQLite's count of rows this connection changed, for spotting whether
+    /// a store was written to since a caller opened it.
+    pub fn total_changes(&self) -> u64 {
+        self.conn.total_changes()
+    }
+
+    /// Whether this store changed its file since `total_changes` was `before`:
+    /// its schema was just created, rows changed, or a vacuum ran.
+    pub fn wrote_since(&self, before: u64) -> bool {
+        self.fresh || self.vacuumed || self.conn.total_changes() > before
     }
 
     // ── Meta and settings ──────────────────────────────────────────────────
@@ -2272,6 +2301,7 @@ impl Store {
     /// the rewrite; the commit path checks the free share first.
     pub fn incremental_vacuum(&mut self) -> Result<(), MailbakError> {
         self.conn.execute_batch("PRAGMA incremental_vacuum;")?;
+        self.vacuumed = true;
         Ok(())
     }
 

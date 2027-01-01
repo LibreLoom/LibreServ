@@ -337,8 +337,10 @@ pub fn sync_now(
     let settings = store.settings()?;
     // A manual sync of a backup whose registry row was lost (a copy, or a
     // fresh drive) puts the row back for the periodic tick.
-    if let Ok(conn) = crate::drives::drive_db::open(&root) {
-        let _ = registry::register(&conn, file_id, &rel_path, created_by);
+    if let Ok(conn) = crate::drives::drive_db::open(&root)
+        && registry::register(&conn, file_id, &rel_path, created_by).is_ok()
+    {
+        crate::drives::ram_cache::note_drive_write(drive_id);
     }
     let due = Due {
         drive_id: drive_id.to_string(),
@@ -561,11 +563,11 @@ impl Scheduler {
                 "email backup sync failed"
             ),
         }
-        if let Ok(conn) = crate::drives::drive_db::open(&due.root)
-            && let Err(err) =
-                registry::record_result(&conn, &due.rel_path, result, error.as_deref())
-        {
-            warn!(error = %err, "could not record an email backup's last sync");
+        if let Ok(conn) = crate::drives::drive_db::open(&due.root) {
+            match registry::record_result(&conn, &due.rel_path, result, error.as_deref()) {
+                Ok(()) => crate::drives::ram_cache::note_drive_write(&due.drive_id),
+                Err(err) => warn!(error = %err, "could not record an email backup's last sync"),
+            }
         }
         let key = run_key(&due.drive_id, &due.rel_path);
         match result {

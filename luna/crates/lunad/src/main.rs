@@ -473,10 +473,10 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
     }));
 
     // exFAT and FAT drives have no journal: write out what the kernel holds a
-    // few seconds after a change instead of leaving it for the kernel's own
+    // few seconds after a write instead of leaving it for the kernel's own
     // half-minute timer, so a power cut loses as little as possible.
-    // It sleeps until Luna writes something, a backstop falls due, or (with
-    // no such drive in use) a slow re-check, so an idle Luna stays asleep.
+    // It sleeps until Luna writes something, a drive changes, or the slow
+    // re-check is due, so an idle drive is never written out on a timer.
     let flush_state = state.clone();
     bg_tasks.push(tokio::spawn(async move {
         use lunad::drives::flusher::{IDLE_RECHECK, TICK};
@@ -520,7 +520,7 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
                     continue;
                 }
                 let generation = lunad::drives::ram_cache::drive_write_gen(&d.id);
-                if planner.due(&d.id, generation, std::time::Instant::now()) {
+                if planner.due(&d.id, generation) {
                     if let Ok(mut g) = in_flight.lock() {
                         g.insert(d.id.clone());
                     }
@@ -534,16 +534,11 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
                 }
             }
             planner.retain(&live);
-            // A write-out still running is looked at again soon, as before;
-            // otherwise sleep until the next backstop (or the slow re-check).
+            // A write-out still running is looked at again soon; otherwise
+            // sleep until a write or a drive change wakes the loop (or the
+            // slow re-check).
             let busy = in_flight.lock().map_or(true, |g| !g.is_empty());
-            if !busy {
-                let now = std::time::Instant::now();
-                wait = planner
-                    .next_backstop()
-                    .map_or(IDLE_RECHECK, |at| at.saturating_duration_since(now))
-                    .max(TICK);
-            }
+            wait = if busy { TICK } else { IDLE_RECHECK };
         }
     }));
 

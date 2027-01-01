@@ -306,11 +306,17 @@ fn mirror_registry(state: &AppState, drive_id: &str, rel_path: &str, schedule: &
             return;
         }
     };
-    if let Err(error) = registry::set_schedule(&conn, rel_path, schedule) {
-        tracing::warn!(error = %error, "could not store an email backup's schedule");
+    let mut wrote = false;
+    match registry::set_schedule(&conn, rel_path, schedule) {
+        Ok(()) => wrote = true,
+        Err(error) => tracing::warn!(error = %error, "could not store an email backup's schedule"),
     }
-    if let Err(error) = registry::set_paused(&conn, rel_path, paused) {
-        tracing::warn!(error = %error, "could not store an email backup's pause");
+    match registry::set_paused(&conn, rel_path, paused) {
+        Ok(()) => wrote = true,
+        Err(error) => tracing::warn!(error = %error, "could not store an email backup's pause"),
+    }
+    if wrote {
+        crate::drives::ram_cache::note_drive_write(drive_id);
     }
 }
 
