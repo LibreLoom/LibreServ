@@ -22,10 +22,11 @@ Routes: `/onboarding` (official) and `/diyonboarding` (bring-your-own, $1 mint).
 `/register` redirects to `/diyonboarding`.
 
 Customer accounts are **passwordless**. Signing up asks for only an email
-address: the verification link verifies it and signs the browser in. Signing in
-emails a one-time link (`POST /api/v1/account/login` with an email; the answer
-is the same whether an account exists), and the link signs the browser in. There
-is no password reset. Sensitive actions — revealing a device token, reopening
+address: the verification link verifies it and signs the browser in, and
+registering an existing address answers the same way and emails a sign-in link
+instead. Signing in emails a one-time link (`POST /api/v1/account/login` with an
+email; the answer is the same whether an account exists), and the link signs the
+browser in. There is no password reset. Sensitive actions — revealing a device token, reopening
 pairing, recovering or disconnecting a revoked Luna, deleting past backups,
 turning off payment, disconnecting a Luna when that deletes its copies, and
 viewing or sharing offsite backup records — require a recent emailed-link

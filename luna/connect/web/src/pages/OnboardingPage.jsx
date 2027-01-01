@@ -1026,7 +1026,11 @@ export default function OnboardingPage() {
         return;
       }
       const account = await register(email.trim(), path === "diy" ? "diyonboarding" : "onboarding");
-      if (!account?.email_verified) {
+      if (!account) {
+        setLoginSent(true);
+        return;
+      }
+      if (!account.email_verified) {
         goTo("verify");
         return;
       }
@@ -1167,8 +1171,17 @@ export default function OnboardingPage() {
   const renderLoginSent = () => (
     <StepShell icon={MailOpen} title="Check your inbox">
       <p className="text-muted-foreground text-sm leading-relaxed mb-8 text-pretty">
-        If you have a Luna Connect account, we sent a sign-in link to{" "}
-        <span className="font-mono text-card-foreground">{email.trim()}</span>. Open it in this browser to continue.
+        {isLoginMode ? (
+          <>
+            If you have a Luna Connect account, we sent a sign-in link to{" "}
+            <span className="font-mono text-card-foreground">{email.trim()}</span>. Open it in this browser to continue.
+          </>
+        ) : (
+          <>
+            We sent a link to <span className="font-mono text-card-foreground">{email.trim()}</span>. Open it in this
+            browser to continue.
+          </>
+        )}
       </p>
       <div className="space-y-5">
         <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">

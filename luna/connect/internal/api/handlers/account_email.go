@@ -569,15 +569,15 @@ func emailTokenTTL(purpose string) time.Duration {
 	return verifyEmailTTL
 }
 
-// sendVerificationEmail sends a verification token in the background and logs a
+// sendAccountLinkEmail sends an account link in the background and logs a
 // delivery failure instead of failing the account action that triggered it.
-func (h AccountHandler) sendVerificationEmail(email, token, source string) {
-	if err := h.sendEmailTokenSync(email, token, emailPurposeVerify, source); err != nil {
+func (h AccountHandler) sendAccountLinkEmail(email, token, purpose, source string) {
+	if err := h.sendEmailTokenSync(email, token, purpose, source); err != nil {
 		domain := ""
 		if at := strings.LastIndex(email, "@"); at >= 0 {
 			domain = email[at+1:]
 		}
-		slog.Error("failed to send verification email", "error", err, "email_domain", domain)
+		slog.Error("failed to send account email", "purpose", purpose, "error", err, "email_domain", domain)
 	}
 }
 

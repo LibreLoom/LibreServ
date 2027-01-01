@@ -58,6 +58,7 @@ func (h AccountHandler) CheckPassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h AccountHandler) Register(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	var req struct {
 		Email  string `json:"email"`
 		Source string `json:"source"`
@@ -74,38 +75,41 @@ func (h AccountHandler) Register(w http.ResponseWriter, r *http.Request) {
 		JSONError(w, http.StatusBadRequest, "Enter a valid email address.")
 		return
 	}
+	if !allowAuthAttempt(h.DB, ip, email, authAttemptMax, authAttemptWindow) {
+		JSONError(w, http.StatusTooManyRequests, "Too many tries from this network. Wait a few minutes, then try again.")
+		return
+	}
+	// Registration answers the same whether the address is new or already has
+	// an account, and never starts a session by itself: opening the emailed
+	// link signs the browser in. An existing address gets a sign-in link, a new
+	// one a verification link.
 	// The account row comes first: signup must not depend on Stripe being up.
 	// The Stripe customer is created lazily on the first billing call via
-	// billing.EnsureCustomer (StartCheckout). There is no password: opening the
-	// emailed verification link proves the address and signs this account in.
+	// billing.EnsureCustomer (StartCheckout).
+	source := onboardingSource(req.Source)
 	id := security.NewID("acct")
 	_, err := h.DB.Exec(`INSERT INTO accounts (id, email, email_verified, created_at)
 VALUES (?, ?, 0, ?)`, id, email, time.Now().Unix())
+	purpose := emailPurposeVerify
 	if err != nil {
-		_ = allowAuthAttempt(h.DB, ip, email, authAttemptMax, authAttemptWindow)
-		var exists int
-		if h.DB.QueryRow(`SELECT 1 FROM accounts WHERE email = ?`, email).Scan(&exists) == nil {
-			JSONError(w, http.StatusConflict, "That email already has an account. Sign in instead.")
+		var existingID string
+		if lookupErr := h.DB.QueryRowContext(r.Context(), `SELECT id FROM accounts WHERE email = ?`, email).Scan(&existingID); lookupErr != nil || existingID == "" {
+			JSONError(w, http.StatusInternalServerError, "Could not create the account. Try again.")
 			return
 		}
-		JSONError(w, http.StatusInternalServerError, "Could not create the account. Try again.")
-		return
+		id = existingID
+		purpose = emailPurposeSignIn
 	}
-	h.setSession(w, id)
-	// Best-effort verification email — registration still succeeds if mail is
-	// down, but a script cannot make this site fill a mailbox. Resend has its
-	// own one-minute cooldown once the account exists.
+	// Best-effort email — registration still succeeds if mail is down, but a
+	// script cannot make this site fill a mailbox. The shared one-minute
+	// per-account budget still applies.
 	if registrationMailAllowed(h.DB, id, ip) {
-		verificationToken, _ := h.createEmailToken(r.Context(), id, emailPurposeVerify, "")
-		if verificationToken != "" {
-			source := onboardingSource(req.Source)
-			runInBackground(func() { h.sendVerificationEmail(email, verificationToken, source) })
+		token, err := h.createEmailToken(r.Context(), id, purpose, "")
+		if err == nil && token != "" {
+			runInBackground(func() { h.sendAccountLinkEmail(email, token, purpose, source) })
 		}
 	}
-	JSON(w, http.StatusCreated, map[string]any{
-		"id": id, "email": email, "has_card": false, "email_verified": false,
-		"stripe_publishable_key": stripePublishableKey(),
-	})
+	JSON(w, http.StatusCreated, map[string]any{"ok": true})
 }
 
 // Login emails a one-time sign-in link when the address has an account. It

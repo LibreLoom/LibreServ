@@ -546,14 +546,15 @@ describe("OnboardingPage DIY verify", () => {
     }
   });
 
-  it("shows the server answer when registering an email that already has an account", async () => {
-    register.mockRejectedValueOnce(new Error("That email already has an account. Sign in instead."));
+  it("waits for the emailed link without revealing whether the address is new", async () => {
+    register.mockResolvedValueOnce(null);
     mount("/diyonboarding");
     fireEvent.change(screen.getByLabelText(/email address/i), { target: { value: "taken@example.com" } });
     fireEvent.click(screen.getByRole("button", { name: /create account/i }));
 
-    expect(await screen.findByText(/That email already has an account/i)).toBeTruthy();
-    expect(screen.getByLabelText(/email address/i)).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /Check your inbox/i })).toBeTruthy();
+    expect(screen.getByText(/We sent a link to/i)).toBeTruthy();
+    expect(screen.queryByText(/That email already has an account/i)).toBeNull();
     expect(screen.queryByLabelText(/password/i)).toBeNull();
     expect(register).toHaveBeenCalledWith("taken@example.com", "diyonboarding");
     expect(api.mock.calls.map((call) => call[0])).not.toContain("/api/v1/account/check-email");

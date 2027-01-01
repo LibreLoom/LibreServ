@@ -177,7 +177,7 @@ func TestCSRFRejectsCookiePOSTWithoutToken(t *testing.T) {
 	}
 }
 
-func TestSessionAndCSRFCookiesUseSevenDayMaxAge(t *testing.T) {
+func TestCSRFCookieUsesSevenDayMaxAge(t *testing.T) {
 	h := testServer(t)
 	get := httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
 	grec := httptest.NewRecorder()
@@ -205,13 +205,10 @@ func TestSessionAndCSRFCookiesUseSevenDayMaxAge(t *testing.T) {
 	if orec.Code != http.StatusCreated {
 		t.Fatalf("register %d %s", orec.Code, orec.Body.String())
 	}
-	var sessionMax int
+	// Registration does not start a session; the emailed link does.
 	for _, c := range orec.Result().Cookies() {
 		if c.Name == "luna_connect_session" {
-			sessionMax = c.MaxAge
+			t.Fatalf("register set a session cookie: %+v", c)
 		}
-	}
-	if sessionMax != want {
-		t.Fatalf("session MaxAge %d want %d", sessionMax, want)
 	}
 }

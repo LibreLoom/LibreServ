@@ -120,6 +120,9 @@ func TestVerifyEmailMarksVerified(t *testing.T) {
 	if sessionCookie == nil {
 		t.Fatal("verify link did not set a session cookie")
 	}
+	if sessionCookie.MaxAge != int(SessionTTL.Seconds()) || !sessionCookie.HttpOnly {
+		t.Fatalf("verify session cookie flags: maxage=%d httponly=%v", sessionCookie.MaxAge, sessionCookie.HttpOnly)
+	}
 	assertOnlySession(t, acct, accountID, oldCookie, sessionCookie)
 }
 
@@ -370,6 +373,49 @@ func TestResendVerificationAlreadyVerifiedIsOK(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	if out["email_verified"] != true || out["already_verified"] != true {
 		t.Fatalf("got %#v, want email_verified+already_verified", out)
+	}
+}
+
+func TestRegisterIsIndistinguishableForNewAndExistingAddresses(t *testing.T) {
+	prev := runInBackground
+	runInBackground = func(f func()) { f() }
+	t.Cleanup(func() { runInBackground = prev })
+	d := testDeps(t)
+	recMail := &mail.Recording{}
+	acct := AccountHandler{Deps: d}
+	acct.Mail = recMail
+
+	call := func(address string) (*httptest.ResponseRecorder, []*http.Cookie) {
+		req := httptest.NewRequest(http.MethodPost, "/account/register",
+			strings.NewReader(`{"email":"`+address+`"}`))
+		rec := httptest.NewRecorder()
+		acct.Register(rec, req)
+		return rec, rec.Result().Cookies()
+	}
+	newRec, newCookies := call("fresh@b.co")
+	existingRec, existingCookies := call("fresh@b.co")
+	if newRec.Code != http.StatusCreated || existingRec.Code != http.StatusCreated {
+		t.Fatalf("statuses new=%d existing=%d", newRec.Code, existingRec.Code)
+	}
+	if newRec.Body.String() != existingRec.Body.String() {
+		t.Fatalf("responses differ: new=%s existing=%s", newRec.Body.String(), existingRec.Body.String())
+	}
+	for _, c := range append(newCookies, existingCookies...) {
+		if c.Name == sessionCookieName {
+			t.Fatalf("registration set a session cookie: %+v", c)
+		}
+	}
+	if len(recMail.HTMLSends) != 1 || recMail.HTMLSends[0][1] != "Verify your email for Luna Connect" {
+		t.Fatalf("first registration mail: %+v", recMail.HTMLSends)
+	}
+	clearEmailCooldown(t, acct)
+	if _, _ = call("fresh@b.co"); len(recMail.HTMLSends) != 2 || recMail.HTMLSends[1][1] != "Sign in to Luna Connect" {
+		t.Fatalf("existing-address registration mail: %+v", recMail.HTMLSends)
+	}
+	var verified int
+	_ = d.DB.QueryRow(`SELECT COUNT(*) FROM accounts WHERE email = 'fresh@b.co' AND email_verified = 0`).Scan(&verified)
+	if verified != 1 {
+		t.Fatal("existing-address registration created or verified another account")
 	}
 }
 
