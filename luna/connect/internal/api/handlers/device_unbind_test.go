@@ -128,6 +128,28 @@ func TestAccountUnbindRevokedRequiresStepUp(t *testing.T) {
 	assertDeviceCredentialError(t, statusWithToken(devH, token), http.StatusForbidden, deviceRevokedCode)
 }
 
+func TestAccountUnbindCancelBillingRequiresStepUp(t *testing.T) {
+	d := testDeps(t)
+	acctH := AccountHandler{Deps: d}
+	devH := DeviceHandler{Deps: d}
+	cookie := registerAccount(t, acctH, "cancel-billing-stepup@b.co")
+	verifyEmailFor(t, acctH, "cancel-billing-stepup@b.co")
+	deviceID, uid := mintDevice(t, d, "official")
+	pairDeviceForAccount(t, acctH, devH, cookie, uid)
+
+	rec := accountUnbindRequest(acctH, devH, cookie, deviceID, `{"cancel_billing":true}`)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), stepUpRequiredMessage) {
+		t.Fatalf("disconnect with cancel_billing without step-up: %d %s", rec.Code, rec.Body.String())
+	}
+	var state string
+	if err := d.DB.QueryRow(`SELECT state FROM devices WHERE id = ?`, deviceID).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != "bound" {
+		t.Fatalf("refused cancel_billing unbind changed state to %q", state)
+	}
+}
+
 func TestAccountUnbindRevokedWithStepUp(t *testing.T) {
 	d := testDeps(t)
 	acctH := AccountHandler{Deps: d}

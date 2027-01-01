@@ -728,6 +728,21 @@ describe("BackupsPage per-Luna entries", () => {
     expect(within(cabin).queryByTestId("backup-pricing-table")).toBeNull();
   });
 
+  it("asks for email confirmation before turning off payment", () => {
+    renderTab({
+      me: ENTRY_ME,
+      lunas: ENTRY_LUNAS,
+      stepUp: { ready: true, steppedUp: false, refresh: vi.fn() },
+    });
+    const home = screen.getByTestId("backup-entry-group-entry_1");
+    fireEvent.click(within(home).getByRole("button", { name: /Turn off payment/i }));
+    const confirm = screen.getByTestId("backup-cancel-confirm-entry_1");
+    expect(within(confirm).getByText(/We'll email a link to confirm this browser/)).toBeTruthy();
+    expect(within(confirm).queryByRole("button", { name: "Charge and delete copies" })).toBeNull();
+    expect(within(confirm).getByRole("button", { name: "Send confirmation email" })).toBeTruthy();
+    expect(api).not.toHaveBeenCalledWith("/api/v1/billing/cancel", expect.anything());
+  });
+
   it("cancels only this Luna's payment with its entry_id", async () => {
     api.mockResolvedValue({});
     renderTab({ me: ENTRY_ME, lunas: ENTRY_LUNAS });

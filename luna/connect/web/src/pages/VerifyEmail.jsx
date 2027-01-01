@@ -26,9 +26,10 @@ export default function VerifyEmail() {
   const [token] = useState(() => readToken(searchParams));
   const posted = useRef(false);
   const from = searchParams.get("from") || "";
+  const intent = searchParams.get("intent") || "";
   const fromOnboarding = from === "onboarding" || from === "diyonboarding";
   const [status, setStatus] = useState("verifying");
-  const [purpose, setPurpose] = useState("link");
+  const [purpose, setPurpose] = useState(intent === "step_up" ? "step_up" : "link");
   const [error, setError] = useState("");
 
   useEffect(() => {

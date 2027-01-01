@@ -718,21 +718,37 @@ function DeviceCard({ device: luna, entry, me, lunaNumber, onRemoved, onReload, 
                       Also turn off payment and delete this Luna&apos;s offsite copies.
                     </label>
                   ) : null}
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <Button
+                  {paysForBackups && turnOffPayment ? (
+                    <EmailConfirmAction
+                      stepUp={stepUp}
+                      prompt="We'll email a link to confirm this browser before turning off payment and deleting this Luna's offsite copies."
+                      actionLabel="Disconnect"
                       variant="destructive"
-                      loading={disconnecting}
-                      onClick={() => disconnect(paysForBackups && turnOffPayment)}
-                    >
-                      Disconnect
-                    </Button>
-                    <Button variant="outline" disabled={disconnecting} onClick={() => {
-                      setConfirmDisconnect(false);
-                      setTurnOffPayment(false);
-                    }}>
-                      Keep this Luna
-                    </Button>
-                  </div>
+                      onAction={() => disconnect(true)}
+                      onCancel={() => {
+                        setConfirmDisconnect(false);
+                        setTurnOffPayment(false);
+                      }}
+                      cancelLabel="Keep this Luna"
+                      disabled={disconnecting}
+                    />
+                  ) : (
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <Button
+                        variant="destructive"
+                        loading={disconnecting}
+                        onClick={() => disconnect(false)}
+                      >
+                        Disconnect
+                      </Button>
+                      <Button variant="outline" disabled={disconnecting} onClick={() => {
+                        setConfirmDisconnect(false);
+                        setTurnOffPayment(false);
+                      }}>
+                        Keep this Luna
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
 

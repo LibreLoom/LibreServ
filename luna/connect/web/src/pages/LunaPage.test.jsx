@@ -507,6 +507,28 @@ describe("LunaPage one Luna", () => {
     }));
   });
 
+  it("asks for email confirmation before disconnect deletes paid backups", async () => {
+    authState.me = { ...authState.me, has_card: true };
+    stepUpState.steppedUp = false;
+    startStepUp.mockResolvedValue({ sent: true, email: "o***@example.com" });
+    api.mockImplementation(async (path) => {
+      if (path === "/api/v1/account/devices") return { devices: [boundDevice({ online: false })] };
+      return {};
+    });
+    mount();
+
+    fireEvent.click(await screen.findByRole("button", { name: /Disconnect/i }));
+    const confirm = screen.getByTestId("luna-disconnect-confirm");
+    fireEvent.click(within(confirm).getByRole("checkbox", {
+      name: /Also turn off payment and delete this Luna's offsite copies/i,
+    }));
+    expect(within(confirm).getByText(/We'll email a link to confirm this browser/)).toBeTruthy();
+    expect(within(confirm).queryByRole("button", { name: /^Disconnect$/ })).toBeNull();
+    fireEvent.click(within(confirm).getByRole("button", { name: /Send confirmation email/i }));
+    expect(await within(confirm).findByText("o***@example.com")).toBeTruthy();
+    expect(api.mock.calls.some(([path]) => path === "/api/v1/devices/dev_1")).toBe(false);
+  });
+
   it("keeps a failed Disconnect inside the confirmation", async () => {
     api.mockImplementation(async (path, opts) => {
       if (path === "/api/v1/account/devices") return { devices: [boundDevice()] };

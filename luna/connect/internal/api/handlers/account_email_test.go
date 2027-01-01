@@ -82,7 +82,7 @@ func TestVerifyEmailMarksVerified(t *testing.T) {
 	acct := AccountHandler{Deps: d}
 	seedSMTPProvider(t, acct)
 	withMockNightmail(t, &acct)
-	_ = registerUnverifiedAccount(t, acct, "v@example.com")
+	oldCookie := registerUnverifiedAccount(t, acct, "v@example.com")
 
 	var accountID string
 	if err := acct.DB.QueryRow(`SELECT id FROM accounts WHERE email = ?`, "v@example.com").Scan(&accountID); err != nil {
@@ -109,15 +109,43 @@ func TestVerifyEmailMarksVerified(t *testing.T) {
 	if verified != 1 {
 		t.Fatalf("email_verified = %d, want 1", verified)
 	}
-	// The emailed verification link also signs this browser in.
-	foundSession := false
+	// The emailed verification link also signs this browser in, and the
+	// session created at registration no longer works.
+	var sessionCookie *http.Cookie
 	for _, c := range rec.Result().Cookies() {
 		if c.Name == sessionCookieName && c.Value != "" {
-			foundSession = true
+			sessionCookie = c
 		}
 	}
-	if !foundSession {
+	if sessionCookie == nil {
 		t.Fatal("verify link did not set a session cookie")
+	}
+	assertOnlySession(t, acct, accountID, oldCookie, sessionCookie)
+}
+
+func assertOnlySession(t *testing.T, acct AccountHandler, accountID string, oldCookie, newCookie *http.Cookie) {
+	t.Helper()
+	var oldCount, newCount int
+	if err := acct.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE account_id = ? AND token_hash = ?`,
+		accountID, security.HashToken(oldCookie.Value)).Scan(&oldCount); err != nil {
+		t.Fatal(err)
+	}
+	if oldCount != 0 {
+		t.Fatal("pre-verification session survived verification")
+	}
+	if err := acct.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE account_id = ? AND token_hash = ?`,
+		accountID, security.HashToken(newCookie.Value)).Scan(&newCount); err != nil {
+		t.Fatal(err)
+	}
+	if newCount != 1 {
+		t.Fatalf("new verification session rows = %d, want 1", newCount)
+	}
+	var total int
+	if err := acct.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE account_id = ?`, accountID).Scan(&total); err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 {
+		t.Fatalf("sessions after verification = %d, want 1", total)
 	}
 }
 
@@ -202,6 +230,50 @@ func TestUpdateEmailChangesAddressAndReissuesToken(t *testing.T) {
 	).Scan(&n)
 	if n != 1 {
 		t.Fatalf("tokens = %d, want 1", n)
+	}
+}
+
+func TestUpdateEmailRevokesOldSignInLinks(t *testing.T) {
+	prev := runInBackground
+	runInBackground = func(f func()) { f() }
+	t.Cleanup(func() { runInBackground = prev })
+	d := testDeps(t)
+	acct := AccountHandler{Deps: d}
+	acct.Mail = &mail.Recording{}
+	cookie := registerAccount(t, acct, "old@example.com")
+	var id string
+	if err := d.DB.QueryRow(`SELECT id FROM accounts WHERE email = 'old@example.com'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	clearEmailCooldown(t, acct)
+	oldSignIn, err := acct.createEmailToken(t.Context(), id, emailPurposeSignIn, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/account/email",
+		bytes.NewBufferString(`{"email":"new@example.com"}`))
+	req.AddCookie(cookie)
+	rec := withAccount(acct, acct.UpdateEmail, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update email %d %s", rec.Code, rec.Body.String())
+	}
+	var signInTokens int
+	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM email_tokens WHERE account_id = ? AND purpose = ?`,
+		id, emailPurposeSignIn).Scan(&signInTokens); err != nil || signInTokens != 0 {
+		t.Fatalf("stale sign-in tokens after email change = %d, err %v", signInTokens, err)
+	}
+	verifyReq := httptest.NewRequest(http.MethodPost, "/account/verify-email",
+		strings.NewReader(`{"token":"`+oldSignIn+`"}`))
+	verifyRec := httptest.NewRecorder()
+	acct.VerifyEmail(verifyRec, verifyReq)
+	if verifyRec.Code != http.StatusBadRequest {
+		t.Fatalf("old sign-in token after email change %d %s", verifyRec.Code, verifyRec.Body.String())
+	}
+	var verified int
+	_ = d.DB.QueryRow(`SELECT email_verified FROM accounts WHERE id = ?`, id).Scan(&verified)
+	if verified != 0 {
+		t.Fatal("stale sign-in token verified the account")
 	}
 }
 
@@ -301,54 +373,6 @@ func TestResendVerificationAlreadyVerifiedIsOK(t *testing.T) {
 	}
 }
 
-func TestCheckEmailAvailable(t *testing.T) {
-	d := testDeps(t)
-	acct := AccountHandler{Deps: d}
-
-	req := httptest.NewRequest(http.MethodPost, "/account/check-email",
-		bytes.NewBufferString(`{"email":"fresh@example.com"}`))
-	rec := httptest.NewRecorder()
-	acct.CheckEmail(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (%s)", rec.Code, rec.Body.String())
-	}
-	var out map[string]any
-	_ = json.Unmarshal(rec.Body.Bytes(), &out)
-	if out["available"] != true {
-		t.Fatalf("got %#v, want available true", out)
-	}
-}
-
-func TestCheckEmailRejectsDuplicate(t *testing.T) {
-	d := testDeps(t)
-	acct := AccountHandler{Deps: d}
-	registerAccount(t, acct, "taken@example.com")
-
-	req := httptest.NewRequest(http.MethodPost, "/account/check-email",
-		bytes.NewBufferString(`{"email":"taken@example.com"}`))
-	rec := httptest.NewRecorder()
-	acct.CheckEmail(rec, req)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409 (%s)", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "already has an account") {
-		t.Fatalf("body %q", rec.Body.String())
-	}
-}
-
-func TestCheckEmailRejectsInvalid(t *testing.T) {
-	d := testDeps(t)
-	acct := AccountHandler{Deps: d}
-
-	req := httptest.NewRequest(http.MethodPost, "/account/check-email",
-		bytes.NewBufferString(`{"email":"not-an-email"}`))
-	rec := httptest.NewRecorder()
-	acct.CheckEmail(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400 (%s)", rec.Code, rec.Body.String())
-	}
-}
-
 func TestSignInRequestEmailsLinkOnlyForExistingAccounts(t *testing.T) {
 	d := testDeps(t)
 	prev := runInBackground
@@ -412,6 +436,26 @@ func TestSignInRequestEmailsLinkOnlyForExistingAccounts(t *testing.T) {
 	}
 	if len(recMail.HTMLSends) != 1 {
 		t.Fatalf("per-account cooldown did not hold: %d sends", len(recMail.HTMLSends))
+	}
+}
+
+func TestLoginFailsClosedWhenMailIsNotConfigured(t *testing.T) {
+	d := testDeps(t)
+	acct := AccountHandler{Deps: d}
+	if _, err := d.DB.Exec(`INSERT INTO accounts (id, email, email_verified, created_at) VALUES ('acct_mail', 'known@b.co', 1, ?)`, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range []string{"known@b.co", "unknown@b.co"} {
+		req := httptest.NewRequest(http.MethodPost, "/account/login", strings.NewReader(`{"email":"`+address+`"}`))
+		rec := httptest.NewRecorder()
+		acct.Login(rec, req)
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "Email is not set up") {
+			t.Fatalf("%s without mail: %d %s", address, rec.Code, rec.Body.String())
+		}
+	}
+	var n int
+	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM email_tokens`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("tokens created without mail = %d, err %v", n, err)
 	}
 }
 
@@ -485,7 +529,7 @@ func TestSignInLinkVerifiesAnUnverifiedAccount(t *testing.T) {
 	d := testDeps(t)
 	acct := AccountHandler{Deps: d}
 	acct.Mail = &mail.Recording{}
-	_ = registerAccount(t, acct, "unverified@b.co")
+	oldCookie := registerAccount(t, acct, "unverified@b.co")
 	var id string
 	_ = d.DB.QueryRow(`SELECT id FROM accounts WHERE email = 'unverified@b.co'`).Scan(&id)
 	clearEmailCooldown(t, acct)
@@ -504,6 +548,16 @@ func TestSignInLinkVerifiesAnUnverifiedAccount(t *testing.T) {
 	if verified != 1 {
 		t.Fatalf("email_verified = %d, want 1", verified)
 	}
+	var sessionCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == sessionCookieName && c.Value != "" {
+			sessionCookie = c
+		}
+	}
+	if sessionCookie == nil {
+		t.Fatal("sign-in link did not set a session cookie")
+	}
+	assertOnlySession(t, acct, id, oldCookie, sessionCookie)
 }
 
 func timeNowPlusHour() int64 { return 9999999999 }

@@ -80,6 +80,16 @@ func New(db *database.DB) *Client {
 	}
 }
 
+// Configured reports whether this client has a sending key, so callers can
+// fail closed before accepting a mail-dependent action when mail is not set up.
+func (c *Client) Configured() bool {
+	if c == nil {
+		return false
+	}
+	apiKey, _ := c.resolve()
+	return strings.TrimSpace(apiKey) != ""
+}
+
 func (c *Client) Send(to, subject, text string) error {
 	return c.deliver(to, subject, "", text, false)
 }

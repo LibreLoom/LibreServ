@@ -43,6 +43,7 @@ describe("Login", () => {
     expect(screen.getByText(/If an account exists for/i)).toBeTruthy();
     expect(screen.getByText(/Open the link in this browser to sign in/i)).toBeTruthy();
     expect(screen.queryByLabelText(/password/i)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Back to sign in" })).toBeNull();
   });
 
   it("shows a send failure inline and lets the person try another email", async () => {

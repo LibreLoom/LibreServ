@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -31,34 +32,6 @@ const sessionCookieName = "luna_connect_session"
 // SessionTTL is how long a signed-in Luna Connect browser session lasts.
 // Matches lunad's 7-day session cap so a stolen cookie does not live a month.
 const SessionTTL = 7 * 24 * time.Hour
-
-func (h AccountHandler) CheckEmail(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Email string `json:"email"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-	email := strings.ToLower(strings.TrimSpace(req.Email))
-	// Separate from register/login — onboarding calls this before create and must not burn that bucket.
-	if !allowGuess(h.DB, "email-check:"+ClientIP(r), 60, authAttemptWindow) {
-		JSONError(w, http.StatusTooManyRequests, "Too many tries from this network. Wait a few minutes, then try again.")
-		return
-	}
-	if !auth.ValidEmail(email) {
-		JSONError(w, http.StatusBadRequest, "Enter a valid email address.")
-		return
-	}
-	var exists int
-	err := h.DB.QueryRow(`SELECT 1 FROM accounts WHERE email = ?`, email).Scan(&exists)
-	if err == nil {
-		JSONError(w, http.StatusConflict, "That email already has an account. Sign in instead.")
-		return
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		JSONError(w, http.StatusInternalServerError, "Could not check that email. Try again.")
-		return
-	}
-	JSON(w, http.StatusOK, map[string]any{"available": true})
-}
 
 // CheckPassword tells the staff admin forms whether the password just typed is
 // in a known breach, so they can say so at the first entry instead of after the
@@ -157,6 +130,10 @@ func (h AccountHandler) Login(w http.ResponseWriter, r *http.Request) {
 		JSONError(w, http.StatusBadRequest, "Enter a valid email address.")
 		return
 	}
+	if !mailConfigured(h.Mail) {
+		JSONError(w, http.StatusServiceUnavailable, mailNotSetUpMessage)
+		return
+	}
 	if !allowAuthAttempt(h.DB, ip, email, authAttemptMax, authAttemptWindow) ||
 		!allowGuess(h.DB, "signin-mail:"+ip, 60, authAttemptWindow) {
 		JSONError(w, http.StatusTooManyRequests, "Too many tries from this network. Wait a few minutes, then try again.")
@@ -166,12 +143,16 @@ func (h AccountHandler) Login(w http.ResponseWriter, r *http.Request) {
 	err := h.DB.QueryRowContext(r.Context(), `SELECT id FROM accounts WHERE email = ?`, email).Scan(&accountID)
 	if err == nil && accountID != "" && emailRateLimitOK(h.DB, accountID) {
 		source := onboardingSource(req.Source)
-		token, err := h.createEmailToken(r.Context(), accountID, emailPurposeSignIn, "")
-		if err != nil {
-			slog.Error("sign-in link: could not create token", "error", err)
-		} else if err := h.sendEmailTokenSync(email, token, emailPurposeSignIn, source); err != nil {
-			slog.Error("sign-in link: could not send email", "error", err)
-		}
+		runInBackground(func() {
+			token, err := h.createEmailToken(context.Background(), accountID, emailPurposeSignIn, "")
+			if err != nil {
+				slog.Error("sign-in link: could not create token", "error", err)
+				return
+			}
+			if err := h.sendEmailTokenSync(email, token, emailPurposeSignIn, source); err != nil {
+				slog.Error("sign-in link: could not send email", "error", err)
+			}
+		})
 	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		slog.Error("sign-in link: could not look up account", "error", err)
 	}
@@ -343,6 +324,9 @@ func (h AccountHandler) CancelBilling(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found {
 		JSONError(w, http.StatusNotFound, "That Luna is not on this account.")
+		return
+	}
+	if !requireStepUp(w, r) {
 		return
 	}
 	message, ok := h.cancelBillingFor(w, acct, entry)

@@ -26,7 +26,8 @@ address: the verification link verifies it and signs the browser in. Signing in
 emails a one-time link (`POST /api/v1/account/login` with an email; the answer
 is the same whether an account exists), and the link signs the browser in. There
 is no password reset. Sensitive actions — revealing a device token, reopening
-pairing, recovering or disconnecting a revoked Luna, deleting past backups, and
+pairing, recovering or disconnecting a revoked Luna, deleting past backups,
+turning off payment, disconnecting a Luna when that deletes its copies, and
 viewing or sharing offsite backup records — require a recent emailed-link
 confirmation of the browser session (`POST /api/v1/account/step-up`). The inbox
 is the second factor. Staff console accounts keep their own password + TOTP.

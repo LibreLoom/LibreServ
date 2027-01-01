@@ -29,24 +29,12 @@ func TestAllowGuessUsesDriverTransactions(t *testing.T) {
 	}
 }
 
-func TestCheckEmailNotRateLimitedOnFirstTry(t *testing.T) {
-	d := testDeps(t)
-	acct := AccountHandler{Deps: d}
-	req := httptest.NewRequest(http.MethodPost, "/account/check-email", strings.NewReader(`{"email":"fresh@example.com"}`))
-	req.RemoteAddr = "203.0.113.55:443"
-	rec := httptest.NewRecorder()
-	acct.CheckEmail(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if strings.Contains(rec.Body.String(), "Too many tries") {
-		t.Fatalf("unexpected rate limit: %s", rec.Body.String())
-	}
-}
-
 // Sign-in requests are rate limited per network+email pair, and asking for a
 // link never requires or accepts a password.
 func TestCustomerLoginRequestsAreRateLimited(t *testing.T) {
+	prev := runInBackground
+	runInBackground = func(f func()) { f() }
+	t.Cleanup(func() { runInBackground = prev })
 	d := testDeps(t)
 	acct := AccountHandler{Deps: d}
 	acct.Mail = &mail.Recording{}

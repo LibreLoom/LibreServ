@@ -446,6 +446,8 @@ export default function OnboardingPage() {
   const [resendState, setResendState] = useState("idle");
   const [cooldown, setCooldown] = useState(0);
   const verifyAdvanceLock = useRef(false);
+  const signInCheckLock = useRef(false);
+  const continueAfterVerificationRef = useRef(null);
 
   const [readiness, setReadiness] = useState({
     online: false,
@@ -869,6 +871,7 @@ export default function OnboardingPage() {
     }
     await afterOfficialAccount();
   }
+  continueAfterVerificationRef.current = continueAfterVerification;
 
   /**
    * Leave the inbox-wait step once email is confirmed.
@@ -1036,12 +1039,20 @@ export default function OnboardingPage() {
   };
 
   const checkSignIn = useCallback(async () => {
-    const account = await refresh();
-    if (!account) return false;
-    setLoginSent(false);
-    await continueAfterVerification(account);
-    return true;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (signInCheckLock.current) return null;
+    signInCheckLock.current = true;
+    try {
+      const account = await refresh();
+      if (!account) return false;
+      try {
+        await continueAfterVerificationRef.current?.(account);
+      } finally {
+        setLoginSent(false);
+      }
+      return true;
+    } finally {
+      signInCheckLock.current = false;
+    }
   }, [refresh]);
 
   useEffect(() => {
@@ -1051,8 +1062,8 @@ export default function OnboardingPage() {
       if (cancelled) return;
       try {
         await checkSignIn();
-      } catch {
-        /* keep waiting */
+      } catch (err) {
+        if (!cancelled) setError(err.message || "Could not continue. Try again.");
       }
     };
     const pollWhenVisible = () => {
@@ -1173,7 +1184,7 @@ export default function OnboardingPage() {
             setError("");
             try {
               const signedIn = await checkSignIn();
-              if (!signedIn) {
+              if (signedIn === false) {
                 setError("We do not see a sign-in yet. Open the link in the email, then try again.");
               }
             } catch (err) {

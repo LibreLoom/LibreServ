@@ -44,6 +44,18 @@ const (
 // errMailNotConfigured means this site has no email provider or API key, so a retry cannot help.
 var errMailNotConfigured = lunamail.ErrNotConfigured
 
+// mailConfigured reports whether this handler can actually send a link.
+// Recording senders in tests do not expose Configured and count as configured.
+func mailConfigured(sender lunamail.Sender) bool {
+	if sender == nil {
+		return false
+	}
+	if c, ok := sender.(interface{ Configured() bool }); ok {
+		return c.Configured()
+	}
+	return true
+}
+
 // mailNotSetUpMessage answers a send that failed because this site has no email provider.
 const mailNotSetUpMessage = "Email is not set up on this Luna Connect site. Contact support."
 
@@ -243,8 +255,7 @@ func (h AccountHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 			JSONError(w, http.StatusBadRequest, "This link is invalid or has expired. Request a new one.")
 			return
 		}
-		if _, err := h.DB.ExecContext(r.Context(),
-			`UPDATE accounts SET email_verified = 1 WHERE id = ?`, accountID); err != nil {
+		if err := h.markEmailVerified(r.Context(), accountID); err != nil {
 			JSONError(w, http.StatusInternalServerError, "Could not sign in. Request a new link and try again.")
 			return
 		}
@@ -264,8 +275,7 @@ func (h AccountHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 			JSONError(w, http.StatusBadRequest, "This link is invalid or has expired. Request a new one.")
 			return
 		}
-		if _, err := h.DB.ExecContext(r.Context(),
-			`UPDATE accounts SET email_verified = 1 WHERE id = ?`, accountID); err != nil {
+		if err := h.markEmailVerified(r.Context(), accountID); err != nil {
 			JSONError(w, http.StatusInternalServerError, "Could not verify your email. Request a new link and try again.")
 			return
 		}
@@ -436,14 +446,30 @@ func (h AccountHandler) UpdateEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := h.DB.ExecContext(r.Context(),
+	tx, err := h.DB.BeginTx(r.Context(), nil)
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not update your email address. Try again.")
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(r.Context(),
 		`UPDATE accounts SET email = ? WHERE id = ?`, req.Email, acct.ID); err != nil {
 		JSONError(w, http.StatusInternalServerError, "Could not update your email address. Try again.")
 		return
 	}
-
-	token, err := h.createEmailToken(r.Context(), acct.ID, emailPurposeVerify, "")
+	// The old address must stop authenticating this account at once: links
+	// already sent there (including a sign-in link) cannot verify or sign in
+	// to the address that replaced it.
+	if _, err := tx.ExecContext(r.Context(), `DELETE FROM email_tokens WHERE account_id = ?`, acct.ID); err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not update your email address. Try again.")
+		return
+	}
+	token, err := insertEmailToken(r.Context(), tx, acct.ID, emailPurposeVerify, "")
 	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not send the verification email. Try again in a few minutes.")
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		JSONError(w, http.StatusInternalServerError, "Could not send the verification email. Try again in a few minutes.")
 		return
 	}
@@ -462,6 +488,25 @@ func (h AccountHandler) UpdateEmail(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type emailTokenExecer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+// insertEmailToken adds one token row inside an existing transaction and
+// returns the raw token. Only its hash is stored.
+func insertEmailToken(ctx context.Context, tx emailTokenExecer, accountID, purpose, sessionHash string) (string, error) {
+	token := security.RandomHex(32)
+	now := time.Now()
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO email_tokens (id, account_id, token_hash, purpose, session_hash, expires_at, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		security.NewID("emt"), accountID, security.HashToken(token), purpose, sessionHash,
+		now.Add(emailTokenTTL(purpose)).Unix(), now.Unix()); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
 // createEmailToken replaces the account's outstanding token of the same purpose
 // and returns the new raw token. Only its hash is stored.
 func (h AccountHandler) createEmailToken(ctx context.Context, accountID, purpose, sessionHash string) (string, error) {
@@ -474,19 +519,44 @@ func (h AccountHandler) createEmailToken(ctx context.Context, accountID, purpose
 		`DELETE FROM email_tokens WHERE account_id = ? AND purpose = ?`, accountID, purpose); err != nil {
 		return "", err
 	}
-	token := security.RandomHex(32)
-	now := time.Now()
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO email_tokens (id, account_id, token_hash, purpose, session_hash, expires_at, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		security.NewID("emt"), accountID, security.HashToken(token), purpose, sessionHash,
-		now.Add(emailTokenTTL(purpose)).Unix(), now.Unix()); err != nil {
+	token, err := insertEmailToken(ctx, tx, accountID, purpose, sessionHash)
+	if err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {
 		return "", err
 	}
 	return token, nil
+}
+
+// markEmailVerified marks the account verified and revokes sessions and other
+// verification/sign-in links that existed before it was verified. A session
+// created at registration must not survive the verification that proves the
+// mailbox belongs to whoever opened the link.
+func (h AccountHandler) markEmailVerified(ctx context.Context, accountID string) error {
+	tx, err := h.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var verified int
+	if err := tx.QueryRowContext(ctx, `SELECT email_verified FROM accounts WHERE id = ?`, accountID).Scan(&verified); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET email_verified = 1 WHERE id = ?`, accountID); err != nil {
+		return err
+	}
+	if verified == 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE account_id = ?`, accountID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM email_tokens WHERE account_id = ? AND purpose IN (?, ?)`,
+		accountID, emailPurposeSignIn, emailPurposeVerify); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func emailTokenTTL(purpose string) time.Duration {
@@ -582,7 +652,7 @@ func (h AccountHandler) sendEmailTokenSync(email, token, purpose, source string)
 		intro = "Open this link in the same browser where you asked to confirm it's you."
 		button = "Confirm it's me"
 		footer = "This link expires in 10 minutes. If you did not ask for this, ignore this email."
-		linkURL = baseURL + "/verify-email#token=" + url.QueryEscape(token)
+		linkURL = baseURL + "/verify-email?intent=step_up#token=" + url.QueryEscape(token)
 	default:
 		subject = "Verify your email for Luna Connect"
 		heading = "Verify your email address"

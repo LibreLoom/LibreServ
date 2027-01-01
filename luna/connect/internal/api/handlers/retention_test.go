@@ -30,6 +30,7 @@ func cancelPayment(t *testing.T, email string, seed func(d Deps, id string)) (Ac
 	stampSeededLunaEntries(t, acct.Deps, id)
 	recMail.Sends = nil
 
+	markSteppedUp(t, acct, cookie)
 	req := httptest.NewRequest(http.MethodPost, "/billing/cancel", nil)
 	req.AddCookie(cookie)
 	rec := withAccount(acct, acct.CancelBilling, req)
@@ -41,6 +42,35 @@ func cancelPayment(t *testing.T, email string, seed func(d Deps, id string)) (Ac
 		t.Fatalf("has=%d status=%s sub=%q", has, status, sub)
 	}
 	return acct, recMail, id
+}
+
+func TestCancelBillingRequiresStepUp(t *testing.T) {
+	prev := runInBackground
+	runInBackground = func(f func()) { f() }
+	t.Cleanup(func() { runInBackground = prev })
+	d := testDeps(t)
+	acct := AccountHandler{Deps: d}
+	acct.Mail = &mail.Recording{}
+	cookie := registerAccount(t, acct, "stepup@b.co")
+	var id string
+	_ = acct.DB.QueryRow(`SELECT id FROM accounts WHERE email = ?`, "stepup@b.co").Scan(&id)
+	updateTestEntryBilling(t, acct.Deps, id, "has_card = 1, billing_status = 'dev', stripe_subscription_id = 'sub_dev'")
+	packID := strings.Repeat("e", 64)
+	seedLunaWithPack(t, d, id, "luna-stepup", "dev_stepup", 0, packID)
+	stampSeededLunaEntries(t, acct.Deps, id)
+
+	req := httptest.NewRequest(http.MethodPost, "/billing/cancel", nil)
+	req.AddCookie(cookie)
+	rec := withAccount(acct, acct.CancelBilling, req)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), stepUpRequiredMessage) {
+		t.Fatalf("cancel without step-up: %d %s", rec.Code, rec.Body.String())
+	}
+	if n := countRows(t, acct.Deps, `SELECT COUNT(*) FROM storage_packs WHERE account_id = ? AND luna_id = 'luna-stepup'`, id); n != 1 {
+		t.Fatalf("packs after refused cancel = %d, want 1", n)
+	}
+	if has, status, sub, _ := testEntryBilling(t, acct.Deps, id); has != 1 || status != "dev" || sub != "sub_dev" {
+		t.Fatalf("billing changed after refused cancel: has=%d status=%s sub=%q", has, status, sub)
+	}
 }
 
 func TestCancelDeletesStoredCopiesRightAway(t *testing.T) {

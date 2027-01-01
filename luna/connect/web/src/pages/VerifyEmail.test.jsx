@@ -36,7 +36,7 @@ function renderPage(path = "/verify-email") {
 
 describe("VerifyEmail", () => {
   it("confirms a step-up link without marking the email verified", async () => {
-    window.history.replaceState(null, "", "/verify-email#token=abc");
+    window.history.replaceState(null, "", "/verify-email?intent=step_up#token=abc");
     api.mockResolvedValue({ purpose: "step_up", message: "You're confirmed." });
     renderPage();
     expect(await screen.findByText("You're confirmed!")).toBeTruthy();
@@ -110,6 +110,15 @@ describe("VerifyEmail", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(
       "This link is invalid or has expired. Request a new one.",
     );
+  });
+
+  it("shows the step-up error and a backups return when a step-up link is dead", async () => {
+    api.mockRejectedValue(new Error("This link is invalid or has expired. Request a new one."));
+    renderPage("/verify-email?intent=step_up#token=abc");
+    expect(await screen.findByText("Confirmation failed")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Back to backups" })).toBeTruthy();
+    expect(screen.queryByText("Verification failed")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Back to setup" })).toBeNull();
   });
 
   it("shows an error when the link has no token", async () => {

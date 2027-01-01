@@ -33,9 +33,10 @@ func (h DeviceHandler) Available(w http.ResponseWriter, r *http.Request) {
 }
 
 // Unbind invalidates the rolling credential and clears the account link. The
-// device row and the device token's hash remain. A revoked Luna also requires
-// email step-up so a stolen session cannot finish the emergency disconnect that
-// revocation deliberately left linked to its owner.
+// device row and the device token's hash remain. A revoked Luna, or a request
+// that also turns off payment and deletes its backups, requires email step-up
+// so a stolen session cannot finish the emergency disconnect or destroy data
+// without the mailbox.
 func (h DeviceHandler) Unbind(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	acct, ok := AccountFrom(r.Context())
@@ -65,7 +66,7 @@ func (h DeviceHandler) Unbind(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 	}
-	if d.State == "revoked" {
+	if d.State == "revoked" || req.CancelBilling {
 		if !requireStepUp(w, r) {
 			return
 		}

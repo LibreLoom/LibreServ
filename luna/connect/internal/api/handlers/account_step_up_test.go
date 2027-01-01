@@ -91,7 +91,7 @@ func TestStepUpEmailsASessionLinkWithoutAPassword(t *testing.T) {
 	if len(sends) != 1 || sends[0][1] != "Confirm it's you for Luna Connect" {
 		t.Fatalf("mail sends %+v", sends)
 	}
-	if !strings.Contains(sends[0][2], "/verify-email#token=") {
+	if !strings.Contains(sends[0][2], "/verify-email?intent=step_up#token=") {
 		t.Fatalf("step-up mail does not put the token in the fragment: %s", sends[0][2])
 	}
 

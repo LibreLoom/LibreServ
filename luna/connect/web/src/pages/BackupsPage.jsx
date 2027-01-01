@@ -17,6 +17,7 @@ import { UnlockCard } from "../components/offsite/UnlockCard.jsx";
 import { OffsiteBrowser } from "../components/offsite/OffsiteBrowser.jsx";
 import { ShareLinksCard } from "../components/offsite/ShareLinksCard.jsx";
 import { StepUpCard } from "../components/offsite/StepUpCard.jsx";
+import EmailConfirmAction from "../components/EmailConfirmAction.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { api } from "../api.js";
 import { LINK_MANAGE_URL, useCheckoutReturn } from "../billing/checkout.js";
@@ -65,7 +66,7 @@ function MonthlyCostHighlight({ amount, creditCents = 0, lunaLabel = "" }) {
   );
 }
 
-function CancelPaymentSection({ confirmCancel, setConfirmCancel, busy, onCancel, storedBytes, estimatedMonth, perLuna = false, testIdSuffix = "" }) {
+function CancelPaymentSection({ confirmCancel, setConfirmCancel, busy, onCancel, storedBytes, estimatedMonth, perLuna = false, testIdSuffix = "", stepUp }) {
   const actionsHeadingId = useId();
   const cancelHeadingId = useId();
   // The card only goes with offsite copies, so turning payment off deletes them.
@@ -115,14 +116,16 @@ function CancelPaymentSection({ confirmCancel, setConfirmCancel, busy, onCancel,
             : "Nothing is stored, so nothing is charged or deleted."}
         </p>
       )}
-      <div className="flex flex-col sm:flex-row gap-2">
-        <Button variant="destructive" size="lg" loading={busy} onClick={onCancel}>
-          {stored ? "Charge and delete copies" : "Turn off payment"}
-        </Button>
-        <Button variant="outline" size="lg" onClick={() => setConfirmCancel(false)}>
-          Keep payment on
-        </Button>
-      </div>
+      <EmailConfirmAction
+        stepUp={stepUp}
+        prompt="We'll email a link to confirm this browser before turning off payment."
+        actionLabel={stored ? "Charge and delete copies" : "Turn off payment"}
+        variant="destructive"
+        onAction={onCancel}
+        onCancel={() => setConfirmCancel(false)}
+        cancelLabel="Keep payment on"
+        disabled={busy}
+      />
     </section>
   );
 }
@@ -136,7 +139,7 @@ function billingPaying(source) {
 }
 
 /** One Luna's billing card. */
-function EntryBillingCard({ source, entryId = "", perLuna = false, lunaLabel = "this Luna", paired, hasBackups, onRefresh, error = "", onExternalError }) {
+function EntryBillingCard({ source, entryId = "", perLuna = false, lunaLabel = "this Luna", paired, hasBackups, onRefresh, error = "", onExternalError, stepUp }) {
   const reactivateHeadingId = useId();
   const [busy, setBusy] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
@@ -318,6 +321,7 @@ function EntryBillingCard({ source, entryId = "", perLuna = false, lunaLabel = "
           estimatedMonth={source.estimated_month}
           perLuna={perLuna}
           testIdSuffix={suffix}
+          stepUp={stepUp}
         />
         {shownError && <InlineError>{shownError}</InlineError>}
       </CardContent>
@@ -471,6 +475,7 @@ function GroupedBackups({ groups, focusLunaId, reloadLunas, onNotice, paired, on
                 onRefresh={onRefresh}
                 error=""
                 onExternalError={() => {}}
+                stepUp={stepUp}
               />
             ) : null}
             {groupHasBackups && showFiles ? (

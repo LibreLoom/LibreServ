@@ -425,7 +425,7 @@ offline Luna applies it on return.
 - Server-driven: the delete action for a version appears only when the identity reports
   `versions_deletable` true. No client-side guessing from a record count.
 - The action belongs beside the version picker (`connect/web/src/components/offsite/OffsiteBrowser.jsx:127-147`),
-  which already knows the protection and the snapshot, and uses the same password step-up pattern
+  which already knows the protection and the snapshot, and uses the same email step-up pattern
   as `BackupIdentityGroup` (`connect/web/src/components/BackupIdentityGroup.jsx:92-105`).
 - A whole-backup delete (all versions of one protection) can be offered next to the backup row
   once every scope that backup has touched is complete. It must also remove the backup's key and

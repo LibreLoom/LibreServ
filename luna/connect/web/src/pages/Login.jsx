@@ -101,11 +101,6 @@ export default function Login() {
               >
                 Use a different email
               </Button>
-              <p className="text-center text-sm text-muted-foreground">
-                <Link to="/login" className="text-foreground underline-offset-4 hover:underline">
-                  Back to sign in
-                </Link>
-              </p>
             </CardContent>
           </>
         ) : (
