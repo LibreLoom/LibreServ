@@ -160,25 +160,46 @@ pub(crate) async fn blocking<T: Send + 'static>(
     })
 }
 
+/// Zero-allocation case-insensitive comparison for sorting directory previews.
+fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut a_chars = a.chars().flat_map(char::to_lowercase);
+    let mut b_chars = b.chars().flat_map(char::to_lowercase);
+    loop {
+        match (a_chars.next(), b_chars.next()) {
+            (Some(ac), Some(bc)) => match ac.cmp(&bc) {
+                std::cmp::Ordering::Equal => continue,
+                ord => return ord,
+            },
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (None, None) => return std::cmp::Ordering::Equal,
+        }
+    }
+}
+
+fn cmp_preview_entry(a: &FileEntry, b: &FileEntry) -> std::cmp::Ordering {
+    let a_name = a.original_name.as_deref().unwrap_or(&a.name);
+    let b_name = b.original_name.as_deref().unwrap_or(&b.name);
+    a.hidden
+        .cmp(&b.hidden)
+        .then_with(|| (a.kind != "dir").cmp(&(b.kind != "dir")))
+        .then_with(|| cmp_ignore_case(a_name, b_name))
+        .then_with(|| a_name.cmp(b_name))
+}
+
 /// Caps a directory listing when a caller asks for a bounded preview (`?limit=N`).
-/// When truncation happens, folders stay first (matching the browser's default
-/// A-Z order) and `X-Luna-Truncated: 1` tells the client a full fetch is still
-/// needed when the user opens the folder.
+/// When truncation happens, visible entries stay ahead of dotfiles and folders
+/// stay first (matching the browser's default A-Z order), and `X-Luna-Truncated: 1`
+/// tells the client a full fetch is still needed when the user opens the folder.
 fn apply_list_limit(entries: &mut Vec<FileEntry>, limit: Option<usize>) -> HeaderMap {
     let mut headers = HeaderMap::new();
     let Some(max) = limit.filter(|&n| n > 0) else {
         return headers;
     };
     if entries.len() > max {
-        entries.sort_by(|a, b| {
-            let a_dir = a.kind != "dir";
-            let b_dir = b.kind != "dir";
-            a_dir
-                .cmp(&b_dir)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.name.cmp(&b.name))
-        });
+        entries.select_nth_unstable_by(max, cmp_preview_entry);
         entries.truncate(max);
+        entries.sort_by(cmp_preview_entry);
         headers.insert(
             header::HeaderName::from_static("x-luna-truncated"),
             header::HeaderValue::from_static("1"),
@@ -2885,13 +2906,13 @@ mod disconnected_drive_tests {
     }
 
     #[test]
-    fn apply_list_limit_truncates_with_dirs_first_and_marks_header() {
-        let entry = |name: &str, kind: &str| FileEntry {
+    fn apply_list_limit_truncates_visible_dirs_first_and_marks_header() {
+        let entry = |name: &str, kind: &str, hidden: bool| FileEntry {
             name: name.to_string(),
             kind: kind.to_string(),
             size: 0,
             modified: 0,
-            hidden: false,
+            hidden,
             saving: false,
             save_failed: false,
             original_name: None,
@@ -2902,15 +2923,16 @@ mod disconnected_drive_tests {
             in_private: false,
         };
         let mut items = vec![
-            entry("z.txt", "file"),
-            entry("b-dir", "dir"),
-            entry("a.txt", "file"),
-            entry("a-dir", "dir"),
+            entry(".hidden-dir", "dir", true),
+            entry("z.txt", "file", false),
+            entry("b-dir", "dir", false),
+            entry("a.txt", "file", false),
+            entry("a-dir", "dir", false),
         ];
 
         let headers = apply_list_limit(&mut items, Some(10));
         assert!(headers.get("x-luna-truncated").is_none());
-        assert_eq!(items.len(), 4);
+        assert_eq!(items.len(), 5);
 
         let headers = apply_list_limit(&mut items, Some(3));
         assert_eq!(

@@ -74,7 +74,7 @@ export default function FilePage() {
   // in its predictive cache.
   const username = user?.username;
   useEffect(() => {
-    if (!browsable || !id) return;
+    if (!browsable || !id || !username) return;
     recordRecentDrive(username, id);
   }, [browsable, id, username]);
 

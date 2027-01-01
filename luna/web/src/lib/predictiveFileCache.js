@@ -9,6 +9,9 @@
  *   a 100-entry preview placeholder while the full listing loads on open.
  * - Ranks ready drives by recent usage (opened drives + recent items), then
  *   fills the remaining slots up to 3 from display order.
+ * - Scopes in-flight tracking per QueryClient with session-epoch cancellation
+ *   and ref-counted aborts so sign-out never leaks data and unmounting /files
+ *   never cancels an intent prefetch on click.
  */
 
 import { apiFetch } from "./api.js";
@@ -16,6 +19,7 @@ import { isPresentDrive, isUnopenable } from "./drives.js";
 import { preloadFilePage } from "./filePageLazy.js";
 import { driveSource, fileListKey, fileListPreviewKey } from "./fileSource.jsx";
 import { readRecentItems } from "./recentItems.js";
+import { pathContains, pathKey } from "./shareTree.js";
 
 export const PREDICTIVE_CACHE_STALE_MS = 10_000;
 export const PREDICTIVE_LIST_LIMIT = 100;
@@ -24,8 +28,109 @@ export const PREDICTIVE_TOP_DRIVES = 3;
 const RECENT_DRIVES_LIMIT = 20;
 const RECENT_DRIVES_PREFIX = "luna.recentDrives.";
 
-/** @type {Map<string, Promise<void>>} */
-const inflightPrefetches = new Map();
+/**
+ * @typedef {{ status: "full", entries: object[] }
+ *   | { status: "truncated", entries: object[] }
+ *   | { status: "stale" | "failed" }} PrefetchResult
+ *
+ * @typedef {{
+ *   controller: AbortController,
+ *   epoch: number,
+ *   startedAt: number,
+ *   unabortable: boolean,
+ *   abortableCount: number,
+ *   cleanups: Set<() => void>,
+ *   promise: Promise<PrefetchResult>,
+ * }} InflightEntry
+ *
+ * @typedef {{
+ *   epoch: number,
+ *   inflight: Map<string, InflightEntry>,
+ *   invalidatedAt: Map<string, number>,
+ *   subscribed: boolean,
+ * }} ClientCacheState
+ */
+
+/** @type {WeakMap<import("@tanstack/react-query").QueryClient, ClientCacheState>} */
+const clientStates = new WeakMap();
+
+let globalEpoch = 0;
+
+/**
+ * Get (or initialize) per-QueryClient predictive cache state, including a
+ * lightweight cache listener that records `["files", ...]` invalidation
+ * timestamps so an in-flight prefetch never writes over a concurrent mutation.
+ * @param {import("@tanstack/react-query").QueryClient} queryClient
+ * @returns {ClientCacheState}
+ */
+function getClientState(queryClient) {
+  let state = clientStates.get(queryClient);
+  if (!state) {
+    state = {
+      epoch: globalEpoch,
+      inflight: new Map(),
+      invalidatedAt: new Map(),
+      subscribed: false,
+    };
+    clientStates.set(queryClient, state);
+  }
+  if (!state.subscribed && typeof queryClient.getQueryCache === "function") {
+    state.subscribed = true;
+    const cache = queryClient.getQueryCache();
+    if (cache && typeof cache.subscribe === "function") {
+      cache.subscribe((event) => {
+        if (event?.type !== "updated") return;
+        const actionType = event?.action?.type;
+        if (actionType !== "invalidate" && actionType !== "success") return;
+        const key = event?.query?.queryKey;
+        if (!Array.isArray(key) || key[0] !== "files" || typeof key[1] !== "string") return;
+        if (actionType === "invalidate") {
+          const ts = Date.now();
+          const scope = key[1];
+          const path = typeof key[2] === "string" ? key[2] : undefined;
+          if (path !== undefined) {
+            state.invalidatedAt.set(`${scope}|${path}`, ts);
+          } else {
+            state.invalidatedAt.set(`${scope}|*`, ts);
+          }
+        }
+      });
+    }
+  }
+  return state;
+}
+
+/**
+ * @param {ClientCacheState} state
+ * @param {string} driveId
+ * @param {string} path
+ * @returns {number}
+ */
+function latestInvalidation(state, driveId, path) {
+  const exact = state.invalidatedAt.get(`${driveId}|${path}`) ?? 0;
+  const driveWide = state.invalidatedAt.get(`${driveId}|*`) ?? 0;
+  return Math.max(exact, driveWide);
+}
+
+/**
+ * Cancel all in-flight predictive prefetches and advance the session epoch so
+ * no response from a prior signed-in user can ever land in the cache.
+ * @param {import("@tanstack/react-query").QueryClient | null | undefined} [queryClient]
+ */
+export function resetPredictiveCache(queryClient) {
+  globalEpoch += 1;
+  if (!queryClient) return;
+  const state = clientStates.get(queryClient);
+  if (!state) return;
+  state.epoch = globalEpoch;
+  for (const entry of state.inflight.values()) {
+    for (const cleanup of entry.cleanups) cleanup();
+    entry.cleanups.clear();
+    entry.controller.abort();
+  }
+  state.inflight.clear();
+  state.invalidatedAt.clear();
+}
 
 /** @param {string | undefined} username */
 function recentDrivesKey(username) {
@@ -69,7 +174,7 @@ export function readRecentDrives(username) {
  * @returns {RecentDrive[]}
  */
 export function recordRecentDrive(username, driveId, now = Date.now()) {
-  if (!driveId) return readRecentDrives(username);
+  if (!driveId || !username) return readRecentDrives(username);
   const next = [
     { driveId, at: now },
     ...readRecentDrives(username).filter((entry) => entry.driveId !== driveId),
@@ -127,6 +232,32 @@ function buildDriveRecencyMap({ username, serverRecents } = {}) {
 }
 
 /**
+ * Collect normalized recent item rows (local + server) for grant path matching.
+ * @param {{ username?: string, serverRecents?: any[] }} [options]
+ * @returns {Array<{ driveId: string, path: string, at: number }>}
+ */
+function collectRecentItems({ username, serverRecents } = {}) {
+  /** @type {Array<{ driveId: string, path: string, at: number }>} */
+  const out = [];
+  const push = (driveId, path, at) => {
+    if (typeof driveId !== "string" || !driveId) return;
+    const ts = Number(at);
+    if (!Number.isFinite(ts)) return;
+    out.push({ driveId, path: pathKey(path), at: ts });
+  };
+  for (const item of readRecentItems(username)) {
+    push(item.driveId, item.path, item.at);
+  }
+  if (Array.isArray(serverRecents)) {
+    for (const item of serverRecents) {
+      if (!item || typeof item !== "object") continue;
+      push(item.driveId || item.drive_id, item.path, item.at);
+    }
+  }
+  return out;
+}
+
+/**
  * Pick the top ready drives to prefetch on /files: recently used drives first
  * (most recent first), then remaining ready drives in display order.
  * @template {{ id: string, state?: string, formatting?: boolean }} T
@@ -154,8 +285,9 @@ export function rankDrivesForPrefetch(
 }
 
 /**
- * Pick the top Member grants to prefetch on /files: present non-file grants,
- * ranked by recency of the grant path or its drive, then display order.
+ * Pick the top Member grants to prefetch on /files: present, non-formatting,
+ * non-file grants ranked by grant-specific recency (matching the grant path or
+ * any descendant inside it), then whole-drive recency, then display order.
  * @template {{ drive_id: string, path?: string, is_file?: boolean }} T
  * @param {T[] | undefined} grants
  * @param {Map<string, any>} driveById
@@ -171,41 +303,33 @@ export function rankGrantsForPrefetch(
   const browsable = grants.filter((grant) => {
     if (!grant || grant.is_file === true) return false;
     const drive = driveById.get(grant.drive_id);
-    return drive != null && isPresentDrive(drive);
+    return drive != null && isPresentDrive(drive) && drive.formatting !== true;
   });
   if (browsable.length <= 1) return browsable.slice(0, limit);
 
   const driveRecency = buildDriveRecencyMap({ username, serverRecents });
-  /** @type {Map<string, number>} */
-  const pathRecency = new Map();
-  const notePath = (driveId, path, at) => {
-    if (!driveId || typeof path !== "string") return;
-    const ts = Number(at);
-    if (!Number.isFinite(ts)) return;
-    const key = `${driveId}|${path}`;
-    const prev = pathRecency.get(key);
-    if (prev === undefined || ts > prev) pathRecency.set(key, ts);
-  };
-  for (const item of readRecentItems(username)) {
-    notePath(item.driveId, item.path, item.at);
-  }
-  if (Array.isArray(serverRecents)) {
-    for (const item of serverRecents) {
-      if (!item || typeof item !== "object") continue;
-      notePath(item.driveId || item.drive_id, item.path, item.at);
-    }
-  }
+  const recentItems = collectRecentItems({ username, serverRecents });
 
   return browsable
     .map((grant, index) => {
-      const grantPath = grant.path || "";
-      const exactAt = pathRecency.get(`${grant.drive_id}|${grantPath}`);
-      const driveAt = driveRecency.get(grant.drive_id);
-      const at = Math.max(exactAt ?? -1, driveAt ?? -1);
-      return { grant, index, at };
+      const grantPath = pathKey(grant.path);
+      let grantAt = -1;
+      for (const item of recentItems) {
+        if (item.driveId !== grant.drive_id) continue;
+        if (pathContains(grantPath, item.path) && item.at > grantAt) {
+          grantAt = item.at;
+        }
+      }
+      const driveAt = driveRecency.get(grant.drive_id) ?? -1;
+      // Whole-drive grants inherit drive opens directly; folder grants use
+      // driveAt only as a secondary tie-breaker so a recently visited sibling
+      // grant on the same drive still wins.
+      const primaryAt = grantPath === "" ? Math.max(grantAt, driveAt) : grantAt;
+      return { grant, index, primaryAt, driveAt };
     })
     .sort((a, b) => {
-      if (a.at !== b.at) return b.at - a.at;
+      if (a.primaryAt !== b.primaryAt) return b.primaryAt - a.primaryAt;
+      if (a.driveAt !== b.driveAt) return b.driveAt - a.driveAt;
       return a.index - b.index;
     })
     .slice(0, limit)
@@ -215,6 +339,35 @@ export function rankGrantsForPrefetch(
 /** @returns {boolean} */
 export function savesData() {
   return Boolean(/** @type {any} */ (navigator).connection?.saveData);
+}
+
+/**
+ * Attach a caller's optional AbortSignal to a shared in-flight prefetch entry.
+ * If any caller passes no signal, the entry stays unabortable (survives
+ * navigation away from /files). Otherwise it aborts only once every attached
+ * caller has aborted.
+ * @param {InflightEntry} entry
+ * @param {AbortSignal | undefined} signal
+ */
+function attachCallerSignal(entry, signal) {
+  if (!signal) {
+    entry.unabortable = true;
+    return;
+  }
+  if (signal.aborted) return;
+  entry.abortableCount += 1;
+  const onAbort = () => {
+    entry.cleanups.delete(cleanup);
+    entry.abortableCount = Math.max(0, entry.abortableCount - 1);
+    if (!entry.unabortable && entry.abortableCount === 0) {
+      entry.controller.abort();
+    }
+  };
+  const cleanup = () => {
+    signal.removeEventListener("abort", onAbort);
+  };
+  entry.cleanups.add(cleanup);
+  signal.addEventListener("abort", onAbort, { once: true });
 }
 
 /**
@@ -239,10 +392,14 @@ export async function prefetchDriveRoot(
 ) {
   if (!driveId || signal?.aborted) return;
 
+  const state = getClientState(queryClient);
   const listKey = fileListKey(driveSource, driveId, path);
   const listState = queryClient.getQueryState(listKey);
   if (listState) {
-    const fresh = listState.data !== undefined && now - listState.dataUpdatedAt < PREDICTIVE_CACHE_STALE_MS;
+    const fresh =
+      listState.data !== undefined
+      && !listState.isInvalidated
+      && now - listState.dataUpdatedAt < PREDICTIVE_CACHE_STALE_MS;
     if (fresh || listState.fetchStatus === "fetching") return;
   }
 
@@ -251,53 +408,144 @@ export async function prefetchDriveRoot(
   if (
     previewState
     && previewState.data !== undefined
+    && !previewState.isInvalidated
     && now - previewState.dataUpdatedAt < PREDICTIVE_CACHE_STALE_MS
   ) {
     return;
   }
 
   const dedupeKey = `${driveId}|${path}`;
-  const existing = inflightPrefetches.get(dedupeKey);
-  if (existing) {
-    await existing;
+  const existing = state.inflight.get(dedupeKey);
+  if (existing && existing.epoch === state.epoch) {
+    attachCallerSignal(existing, signal);
+    await existing.promise;
     return;
   }
 
+  const controller = new AbortController();
+  const epoch = state.epoch;
+  const startedAt = now;
   const url = `/api/v1/drives/${encodeURIComponent(driveId)}/files?path=${encodeURIComponent(path)}&limit=${PREDICTIVE_LIST_LIMIT}`;
-  const run = (async () => {
+
+  /** @type {InflightEntry} */
+  const entry = {
+    controller,
+    epoch,
+    startedAt,
+    unabortable: false,
+    abortableCount: 0,
+    cleanups: new Set(),
+    promise: Promise.resolve({ status: "failed" }),
+  };
+  attachCallerSignal(entry, signal);
+
+  entry.promise = (async () => {
     try {
-      const res = await apiFetch(url, { signal });
-      if (!res.ok || signal?.aborted) return;
+      const res = await apiFetch(url, { signal: controller.signal });
+      if (!res.ok || controller.signal.aborted || state.epoch !== epoch) {
+        return { status: "failed" };
+      }
       const entries = await res.json();
-      if (!Array.isArray(entries) || signal?.aborted) return;
+      if (!Array.isArray(entries) || controller.signal.aborted || state.epoch !== epoch) {
+        return { status: "failed" };
+      }
+
+      // Guard against concurrent invalidations or a fresher full listing that
+      // landed while this speculative request was in flight.
+      const current = queryClient.getQueryState(listKey);
+      const invalidatedSinceStart = latestInvalidation(state, driveId, path) >= startedAt;
+      const newerListingLanded = Boolean(current && current.dataUpdatedAt >= startedAt);
+      if (invalidatedSinceStart || newerListingLanded) {
+        return { status: "stale" };
+      }
+
       const truncated = res.headers.get("X-Luna-Truncated") === "1";
       if (truncated) {
         queryClient.setQueryData(previewKey, entries);
-      } else {
+        return { status: "truncated", entries };
+      }
+
+      // If FileBrowser is already fetching listKey itself, avoid clobbering it
+      // directly; if it is awaiting this prefetch via awaitInflightPrefetch, it
+      // receives `entries` from this return value.
+      if (current?.fetchStatus !== "fetching") {
         queryClient.setQueryData(listKey, entries);
         queryClient.removeQueries({ queryKey: previewKey, exact: true });
       }
+      return { status: "full", entries };
     } catch {
       // Speculative prefetches stay quiet on abort, offline, or transient errors.
+      return { status: "failed" };
     } finally {
-      inflightPrefetches.delete(dedupeKey);
+      for (const cleanup of entry.cleanups) cleanup();
+      entry.cleanups.clear();
+      if (state.inflight.get(dedupeKey) === entry) {
+        state.inflight.delete(dedupeKey);
+      }
     }
   })();
 
-  inflightPrefetches.set(dedupeKey, run);
-  await run;
+  state.inflight.set(dedupeKey, entry);
+  await entry.promise;
+}
+
+/**
+ * If a speculative `?limit=100` prefetch is already in flight for `(driveId, path)`,
+ * await it instead of firing a duplicate concurrent HTTP request when FileBrowser
+ * mounts right after a click. Returns the entries when the prefetch succeeded
+ * without truncation; returns `null` when FileBrowser should issue the full fetch.
+ *
+ * @param {import("@tanstack/react-query").QueryClient} queryClient
+ * @param {string} driveId
+ * @param {string} path
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<object[] | null>}
+ */
+export async function awaitInflightPrefetch(queryClient, driveId, path, signal) {
+  if (!driveId) return null;
+  const state = clientStates.get(queryClient);
+  if (!state) return null;
+  const entry = state.inflight.get(`${driveId}|${path}`);
+  if (!entry || entry.epoch !== state.epoch) return null;
+
+  // Keep the network call alive if the caller is still active.
+  attachCallerSignal(entry, signal);
+
+  const result = await new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+    signal?.addEventListener("abort", onAbort, { once: true });
+    entry.promise.then(
+      (res) => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(res);
+      },
+      (err) => {
+        signal?.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+
+  if (result?.status === "full" && state.epoch === entry.epoch) {
+    return result.entries;
+  }
+  return null;
 }
 
 /**
  * Read a cached truncated preview only while it is still inside the 10 second
- * staleness window.
+ * staleness window and has not been invalidated by a mutation.
  * @param {import("@tanstack/react-query").QueryClient} queryClient
  * @param {readonly unknown[]} previewKey
  * @param {number} [now]
  */
 export function readFreshPreview(queryClient, previewKey, now = Date.now()) {
   const state = queryClient.getQueryState(previewKey);
-  if (!state || state.data === undefined) return undefined;
+  if (!state || state.data === undefined || state.isInvalidated) return undefined;
   if (now - state.dataUpdatedAt >= PREDICTIVE_CACHE_STALE_MS) return undefined;
   return state.data;
 }

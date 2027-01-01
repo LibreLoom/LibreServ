@@ -3297,3 +3297,59 @@ async fn a_purge_waits_for_the_drive_lock_while_reads_carry_on() {
         .unwrap();
     assert_eq!(res.status(), 200);
 }
+
+#[tokio::test]
+async fn list_limit_caps_entries_and_sets_truncated_header() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join(".hidden_dir")).unwrap();
+    std::fs::create_dir_all(mount.path().join("Beta")).unwrap();
+    std::fs::create_dir_all(mount.path().join("alpha")).unwrap();
+    std::fs::write(mount.path().join("z.txt"), b"z").unwrap();
+    std::fs::write(mount.path().join("a.txt"), b"a").unwrap();
+
+    let (_dir, app) = test_app(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+
+    // Limit above entry count returns everything with no truncation header.
+    let full = call(
+        &app,
+        json_req(
+            Method::GET,
+            "/api/v1/drives/photos/files?path=&limit=10",
+            "",
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(full.status(), 200);
+    assert!(full.headers().get("x-luna-truncated").is_none());
+    let full_body = axum::body::to_bytes(full.into_body(), 1 << 20).await.unwrap();
+    let full_rows: Vec<serde_json::Value> = serde_json::from_slice(&full_body).unwrap();
+    assert_eq!(full_rows.len(), 5);
+
+    // Limit below entry count returns visible folders first, then visible files, and sets X-Luna-Truncated: 1.
+    let capped = call(
+        &app,
+        json_req(
+            Method::GET,
+            "/api/v1/drives/photos/files?path=&limit=3",
+            "",
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(capped.status(), 200);
+    assert_eq!(
+        capped.headers().get("x-luna-truncated").and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    let capped_body = axum::body::to_bytes(capped.into_body(), 1 << 20).await.unwrap();
+    let capped_rows: Vec<serde_json::Value> = serde_json::from_slice(&capped_body).unwrap();
+    let names: Vec<&str> = capped_rows
+        .iter()
+        .filter_map(|v| v["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["alpha", "Beta", "a.txt"]);
+}

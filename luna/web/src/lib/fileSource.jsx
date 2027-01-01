@@ -926,7 +926,7 @@ export function fileListKey(source, driveId, path) {
 }
 
 export function fileListPreviewKey(source, driveId, path) {
-  return ["files-preview", fileSourceScope(source, driveId), path];
+  return ["files", fileSourceScope(source, driveId), path, "preview"];
 }
 
 /** @type {import("react").Context<FileSource>} */

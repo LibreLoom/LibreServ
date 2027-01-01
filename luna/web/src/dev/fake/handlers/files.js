@@ -134,6 +134,22 @@ function trashRows(world, user, driveId, rel) {
     }));
 }
 
+function applyListLimit(entries, rawLimit) {
+  const limit = Number(rawLimit);
+  if (!Number.isInteger(limit) || limit <= 0 || entries.length <= limit) return entries;
+  const sorted = [...entries].sort((a, b) => {
+    const hiddenDiff = (a.hidden ? 1 : 0) - (b.hidden ? 1 : 0);
+    if (hiddenDiff !== 0) return hiddenDiff;
+    const dirDiff = (b.kind === "dir" ? 1 : 0) - (a.kind === "dir" ? 1 : 0);
+    if (dirDiff !== 0) return dirDiff;
+    const aName = a.original_name || a.name;
+    const bName = b.original_name || b.name;
+    const cmp = aName.toLowerCase().localeCompare(bName.toLowerCase());
+    return cmp !== 0 ? cmp : aName.localeCompare(bName);
+  });
+  return new Res(200, sorted.slice(0, limit), { "X-Luna-Truncated": "1" });
+}
+
 // ── Browsing ────────────────────────────────────────────────────────────────
 get("/api/v1/drives/:id/files", ({ world, user, params, query }) => {
   const driveId = params.id;
@@ -141,7 +157,7 @@ get("/api/v1/drives/:id/files", ({ world, user, params, query }) => {
   if (isTrashPath(rel)) {
     if (rel === TRASH) checkTrashList(world, user, driveId); else checkTrashItem(world, user, driveId, rel);
     needDrive(world, driveId);
-    return trashRows(world, user, driveId, rel);
+    return applyListLimit(trashRows(world, user, driveId, rel), query.limit);
   }
   checkInspect(world, user, driveId, rel);
   needDrive(world, driveId);
@@ -161,17 +177,7 @@ get("/api/v1/drives/:id/files", ({ world, user, params, query }) => {
     }
     out.push(entryOf(world, user, driveId, p, n));
   }
-  const limit = Number(query.limit);
-  if (Number.isInteger(limit) && limit > 0 && out.length > limit) {
-    out.sort((a, b) => {
-      const dirDiff = (b.kind === "dir" ? 1 : 0) - (a.kind === "dir" ? 1 : 0);
-      if (dirDiff !== 0) return dirDiff;
-      const cmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
-      return cmp !== 0 ? cmp : a.name.localeCompare(b.name);
-    });
-    return new Res(200, out.slice(0, limit), { "X-Luna-Truncated": "1" });
-  }
-  return out;
+  return applyListLimit(out, query.limit);
 });
 
 function totalsOf(fs, path, allow) {

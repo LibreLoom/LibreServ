@@ -48,6 +48,8 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { whenIdleAndStill } from "../lib/whenStill.js";
 import { preloadFilePage } from "../lib/filePageLazy.js";
+import { driveSource, fileListKey } from "../lib/fileSource.jsx";
+import { recentsQuery } from "../lib/homeData.js";
 import {
   prefetchDriveRoot,
   prefetchTargetsSequentially,
@@ -898,30 +900,34 @@ export default function FilesPage() {
     [scheduleIntentPrefetch],
   );
 
-  const serverRecents = queryClient.getQueryData(["recents", user?.username]);
+  // Subscribe reactively to server recents populated by AuthProvider/Home
+  // without issuing an extra /api/v1/me/recents request from /files itself.
+  const recents = useQuery({ ...recentsQuery(user?.username), enabled: false });
+  const serverRecents = recents.data;
   const topPrefetchKey = useMemo(() => {
-    if (user?.role === "user") {
-      return rankGrantsForPrefetch(grants, driveById, {
-        username: user?.username,
+    if (!user) return "";
+    if (user.role === "user") {
+      const ranked = rankGrantsForPrefetch(grants, driveById, {
+        username: user.username,
         serverRecents: Array.isArray(serverRecents) ? serverRecents : undefined,
-      })
-        .map((grant) => `${grant.drive_id}\0${grant.path || ""}`)
-        .join("\n");
+      });
+      return ranked.length > 0
+        ? JSON.stringify(ranked.map((grant) => ({ driveId: grant.drive_id, path: grant.path || "" })))
+        : "";
     }
-    return rankDrivesForPrefetch(otherDrives, {
-      username: user?.username,
+    const ranked = rankDrivesForPrefetch(otherDrives, {
+      username: user.username,
       serverRecents: Array.isArray(serverRecents) ? serverRecents : undefined,
-    })
-      .map((drive) => `${drive.id}\0`)
-      .join("\n");
-  }, [user?.role, user?.username, grants, driveById, otherDrives, serverRecents]);
+    });
+    return ranked.length > 0
+      ? JSON.stringify(ranked.map((drive) => ({ driveId: drive.id, path: "" })))
+      : "";
+  }, [user, grants, driveById, otherDrives, serverRecents]);
 
   useEffect(() => {
     if (!topPrefetchKey || savesData()) return undefined;
-    const targets = topPrefetchKey.split("\n").map((line) => {
-      const sep = line.indexOf("\0");
-      return { driveId: line.slice(0, sep), path: line.slice(sep + 1) };
-    });
+    /** @type {Array<{ driveId: string, path: string }>} */
+    const targets = JSON.parse(topPrefetchKey);
     const controller = new AbortController();
     const cancelIdle = whenIdleAndStill(
       () => {
@@ -946,11 +952,12 @@ export default function FilesPage() {
 
   const eject = useMutation({
     mutationFn: (/** @type {any} */ drive) => postJson(`/api/v1/drives/${drive.id}/eject`, {}),
-    onSuccess: () => {
+    onSuccess: (_data, drive) => {
       addToast({ type: "success", message: "Drive ejected. You can unplug it now." });
       setActionError(null);
       queryClient.invalidateQueries({ queryKey: ["drives"] });
       queryClient.invalidateQueries({ queryKey: ["drives-detected"] });
+      if (drive?.id) queryClient.invalidateQueries({ queryKey: fileListKey(driveSource, drive.id) });
     },
     onError: (err) => {
       haptic("error");
@@ -960,11 +967,12 @@ export default function FilesPage() {
 
   const remove = useMutation({
     mutationFn: (/** @type {any} */ drive) => postJson(`/api/v1/drives/${drive.id}/remove`, {}),
-    onSuccess: () => {
+    onSuccess: (_data, drive) => {
       addToast({ type: "success", message: "Drive removed." });
       setActionError(null);
       queryClient.invalidateQueries({ queryKey: ["drives"] });
       queryClient.invalidateQueries({ queryKey: ["drives-detected"] });
+      if (drive?.id) queryClient.invalidateQueries({ queryKey: fileListKey(driveSource, drive.id) });
     },
     onError: (err) => {
       haptic("error");

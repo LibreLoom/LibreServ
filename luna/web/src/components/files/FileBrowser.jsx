@@ -48,7 +48,11 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
 import ToastContext from "@libreloom/ui/context/ToastContext.jsx";
 import { fileListKey, fileListPreviewKey, fileSourceScope, useFileSource } from "../../lib/fileSource.jsx";
-import { PREDICTIVE_CACHE_STALE_MS, readFreshPreview } from "../../lib/predictiveFileCache.js";
+import {
+  PREDICTIVE_CACHE_STALE_MS,
+  awaitInflightPrefetch,
+  readFreshPreview,
+} from "../../lib/predictiveFileCache.js";
 import { BUSY_DRIVE_MESSAGE, isBusyDriveError } from "../../lib/drives.js";
 import { canSeeLinks } from "../../lib/access.js";
 import { MIN_SEARCH_LENGTH, openFileSearch } from "../../lib/fileSearch.js";
@@ -822,7 +826,13 @@ export default function FileBrowser({
   const listingChanged = firstListingScope.current !== listingScope;
   if (listingChanged) firstListingScope.current = listingScope;
   /** @param {{ signal: AbortSignal }} context */
-  const fetchListing = ({ signal }) => /** @type {Promise<FileEntry[]>} */ (source.listDir(driveId, path, signal));
+  const fetchListing = async ({ signal }) => {
+    if (source.kind === "drive") {
+      const prefetched = await awaitInflightPrefetch(queryClient, driveId, path, signal);
+      if (prefetched) return /** @type {FileEntry[]} */ (prefetched);
+    }
+    return /** @type {FileEntry[]} */ (await source.listDir(driveId, path, signal));
+  };
   // Ask for the folder during the render that opens it. useQuery only starts
   // fetching from an effect, and a navigation renders as a transition whose
   // effects wait for the next frame: ~100 ms later on a slow box (W4). Only a
@@ -830,20 +840,21 @@ export default function FileBrowser({
   // an error, or a request in flight all leave it alone.
   const listingState = driveId ? queryClient.getQueryState(listingKey) : null;
   if (driveId && (!listingState || (listingState.status === "pending" && listingState.fetchStatus === "idle"))) {
-    queryClient.prefetchQuery({ queryKey: listingKey, queryFn: fetchListing });
+    queryClient.prefetchQuery({ queryKey: listingKey, queryFn: fetchListing, staleTime: PREDICTIVE_CACHE_STALE_MS });
   }
   const listing = useQuery({
     queryKey: listingKey,
     queryFn: fetchListing,
     enabled: !!driveId,
     staleTime: PREDICTIVE_CACHE_STALE_MS,
-    // Keep the previous folder visible while the next listing loads so the list
-    // card does not collapse empty and pop back in. When opening a drive whose
-    // root exceeded the 100-item predictive cap, show its fresh preview while
-    // the full listing loads.
+    // When opening a folder whose root exceeded the 100-item predictive cap,
+    // show its fresh preview first; otherwise keep the previous folder visible
+    // while the next listing loads so the list card does not collapse empty.
     placeholderData: (previous, query) => {
+      const preview = /** @type {FileEntry[] | undefined} */ (readFreshPreview(queryClient, previewKey));
+      if (preview !== undefined) return preview;
       if (query?.queryKey[1] === listingScope && previous !== undefined) return previous;
-      return /** @type {FileEntry[] | undefined} */ (readFreshPreview(queryClient, previewKey));
+      return undefined;
     },
     // A busy drive is usually free again within a moment, so retry quietly
     // before showing an error people would have to dismiss by hand.
@@ -1750,6 +1761,7 @@ export default function FileBrowser({
       const run = () => qc.prefetchQuery({
         queryKey: fileListKey(src, drive, folderPath),
         queryFn: ({ signal }) => src.listDir(drive, folderPath, signal),
+        staleTime: PREDICTIVE_CACHE_STALE_MS,
       });
       if (immediate) run();
       else prefetchTimer = window.setTimeout(run, 60);

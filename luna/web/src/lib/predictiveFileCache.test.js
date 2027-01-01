@@ -3,11 +3,14 @@ import { QueryClient } from "@tanstack/react-query";
 import {
   PREDICTIVE_CACHE_STALE_MS,
   PREDICTIVE_LIST_LIMIT,
+  awaitInflightPrefetch,
   prefetchDriveRoot,
   rankDrivesForPrefetch,
   rankGrantsForPrefetch,
+  readFreshPreview,
   readRecentDrives,
   recordRecentDrive,
+  resetPredictiveCache,
 } from "./predictiveFileCache.js";
 import { driveSource, fileListKey, fileListPreviewKey } from "./fileSource.jsx";
 import { recordRecentItem } from "./recentItems.js";
@@ -24,6 +27,18 @@ const drive = (id, overrides = {}) => ({
   mounted: true,
   ...overrides,
 });
+
+function deferred() {
+  /** @type {(value: any) => void} */
+  let resolve = () => {};
+  /** @type {(reason?: any) => void} */
+  let reject = () => {};
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 describe("rankDrivesForPrefetch", () => {
   it("puts recently opened drives and recent-item drives ahead of display order and caps at 3", () => {
@@ -53,7 +68,10 @@ describe("rankDrivesForPrefetch", () => {
     expect(ranked.map((d) => d.id)).toEqual(["d4", "d2", "d5"]);
   });
 
-  it("persists deduplicated recent drives per user", () => {
+  it("persists deduplicated recent drives per user and skips anonymous calls", () => {
+    recordRecentDrive(undefined, "d9", 5);
+    expect(readRecentDrives(undefined)).toEqual([]);
+
     recordRecentDrive("alice", "d1", 10);
     recordRecentDrive("alice", "d2", 20);
     recordRecentDrive("alice", "d1", 30);
@@ -65,23 +83,38 @@ describe("rankDrivesForPrefetch", () => {
 });
 
 describe("rankGrantsForPrefetch", () => {
-  it("ranks present non-file grants by recency and skips single-file or unplugged grants", () => {
+  it("ranks present non-file non-formatting grants by recency", () => {
     recordRecentDrive("bob", "d3", 400);
     const driveById = new Map([
       ["d1", drive("d1")],
       ["d2", drive("d2", { state: "missing" })],
       ["d3", drive("d3")],
       ["d4", drive("d4")],
+      ["d5", drive("d5", { formatting: true })],
     ]);
     const grants = [
       { id: "g1", drive_id: "d1", path: "Docs", is_file: false },
       { id: "g2", drive_id: "d1", path: "Single.pdf", is_file: true },
       { id: "g3", drive_id: "d2", path: "Offline", is_file: false },
-      { id: "g4", drive_id: "d3", path: "Media", is_file: false },
+      { id: "g4", drive_id: "d3", path: "", is_file: false },
       { id: "g5", drive_id: "d4", path: "", is_file: false },
+      { id: "g6", drive_id: "d5", path: "Erasing", is_file: false },
     ];
     const ranked = rankGrantsForPrefetch(grants, driveById, { username: "bob" });
     expect(ranked.map((g) => g.id)).toEqual(["g4", "g1", "g5"]);
+  });
+
+  it("ranks sibling grants on the same drive by grant and descendant recency", () => {
+    recordRecentItem("bob", { kind: "file", driveId: "d1", path: "Trips/2026/map.pdf" }, 900);
+    const driveById = new Map([["d1", drive("d1")]]);
+    const grants = [
+      { id: "g1", drive_id: "d1", path: "Alpha", is_file: false },
+      { id: "g2", drive_id: "d1", path: "Beta", is_file: false },
+      { id: "g3", drive_id: "d1", path: "Gamma", is_file: false },
+      { id: "g4", drive_id: "d1", path: "Trips", is_file: false },
+    ];
+    const ranked = rankGrantsForPrefetch(grants, driveById, { username: "bob" });
+    expect(ranked.map((g) => g.id)).toEqual(["g4", "g1", "g2"]);
   });
 });
 
@@ -112,9 +145,9 @@ describe("prefetchDriveRoot", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("stores truncated responses in the preview cache instead of the full listing key", async () => {
+  it("stores truncated responses under the files preview key and respects invalidation", async () => {
     const preview = Array.from({ length: 100 }, (_, i) => ({ name: `file-${i}.txt`, kind: "file" }));
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify(preview), {
+    const fetchMock = vi.fn(async (/** @type {any} */ _url) => new Response(JSON.stringify(preview), {
       status: 200,
       headers: {
         "Content-Type": "application/json",
@@ -124,9 +157,114 @@ describe("prefetchDriveRoot", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const qc = new QueryClient();
+    const previewKey = fileListPreviewKey(driveSource, "d1", "");
     await prefetchDriveRoot(qc, "d1", "");
 
     expect(qc.getQueryData(fileListKey(driveSource, "d1", ""))).toBeUndefined();
-    expect(qc.getQueryData(fileListPreviewKey(driveSource, "d1", ""))).toEqual(preview);
+    expect(readFreshPreview(qc, previewKey)).toEqual(preview);
+
+    // Invalidating ["files", "d1"] invalidates the preview key too.
+    await qc.invalidateQueries({ queryKey: fileListKey(driveSource, "d1") });
+    expect(readFreshPreview(qc, previewKey)).toBeUndefined();
+
+    // Subsequent prefetch re-fetches even inside the 10s window once invalidated.
+    await prefetchDriveRoot(qc, "d1", "");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a coalesced intent prefetch alive when an idle caller aborts", async () => {
+    const gate = deferred();
+    const entries = [{ name: "Docs", kind: "dir" }];
+    let observedSignal = null;
+    const fetchMock = vi.fn((/** @type {any} */ _url, /** @type {any} */ init) => {
+      observedSignal = init?.signal ?? null;
+      return gate.promise;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const qc = new QueryClient();
+    const idleController = new AbortController();
+
+    const idleRun = prefetchDriveRoot(qc, "d1", "", { signal: idleController.signal });
+    // Intent prefetch (no signal) coalesces onto the same in-flight fetch.
+    const intentRun = prefetchDriveRoot(qc, "d1", "");
+
+    // Unmounting /files aborts the idle controller; the shared fetch must survive.
+    idleController.abort();
+    expect(observedSignal?.aborted).toBe(false);
+
+    gate.resolve(new Response(JSON.stringify(entries), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }));
+    await Promise.all([idleRun, intentRun]);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(qc.getQueryData(fileListKey(driveSource, "d1", ""))).toEqual(entries);
+  });
+
+  it("does not overwrite a fresher listing that landed while prefetch was in flight", async () => {
+    const gate = deferred();
+    const fetchMock = vi.fn(() => gate.promise);
+    vi.stubGlobal("fetch", fetchMock);
+
+    const qc = new QueryClient();
+    const listKey = fileListKey(driveSource, "d1", "");
+    const startedAt = Date.now() - 500;
+    const run = prefetchDriveRoot(qc, "d1", "", { now: startedAt });
+
+    const freshEntries = [{ name: "fresh.txt", kind: "file" }];
+    qc.setQueryData(listKey, freshEntries);
+
+    gate.resolve(new Response(JSON.stringify([{ name: "stale.txt", kind: "file" }]), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }));
+    await run;
+
+    expect(qc.getQueryData(listKey)).toEqual(freshEntries);
+  });
+
+  it("drops in-flight prefetches on resetPredictiveCache so prior sessions never populate cache", async () => {
+    const gate = deferred();
+    let observedSignal = null;
+    const fetchMock = vi.fn((/** @type {any} */ _url, /** @type {any} */ init) => {
+      observedSignal = init?.signal ?? null;
+      return gate.promise;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const qc = new QueryClient();
+    const run = prefetchDriveRoot(qc, "d1", "");
+    resetPredictiveCache(qc);
+    expect(observedSignal?.aborted).toBe(true);
+
+    gate.resolve(new Response(JSON.stringify([{ name: "secret.txt", kind: "file" }]), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }));
+    await run;
+
+    expect(qc.getQueryData(fileListKey(driveSource, "d1", ""))).toBeUndefined();
+  });
+
+  it("lets FileBrowser reuse an in-flight non-truncated prefetch without duplicating the request", async () => {
+    const gate = deferred();
+    const entries = [{ name: "Notes", kind: "dir" }];
+    const fetchMock = vi.fn(() => gate.promise);
+    vi.stubGlobal("fetch", fetchMock);
+
+    const qc = new QueryClient();
+    const prefetchRun = prefetchDriveRoot(qc, "d1", "");
+    const browserWait = awaitInflightPrefetch(qc, "d1", "");
+
+    gate.resolve(new Response(JSON.stringify(entries), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }));
+
+    const [reused] = await Promise.all([browserWait, prefetchRun]);
+    expect(reused).toEqual(entries);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
