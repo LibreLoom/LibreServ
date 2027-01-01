@@ -6,6 +6,17 @@ members = [
     "crates/luna-feed",
     "crates/lunad",
     "crates/lunad-tear-host",
+    "crates/lunad-tear-access",
+    "crates/lunad-tear-auth",
+    "crates/lunad-tear-backups",
+    "crates/lunad-tear-core",
+    "crates/lunad-tear-files",
+    "crates/lunad-tear-forms",
+    "crates/lunad-tear-jobs",
+    "crates/lunad-tear-office",
+    "crates/lunad-tear-photos",
+    "crates/lunad-tear-uploads",
+    "crates/lunad-tear-webdav",
 ]
 exclude = ["desktop"]
 

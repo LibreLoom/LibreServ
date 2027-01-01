@@ -6,6 +6,13 @@ temp database and mock drive per trial.
 
 Nothing in `lunad` depends on this crate, and it is not shipped in a release.
 
+The domain suites live in sibling crates (`lunad-tear-auth`,
+`lunad-tear-files`, `lunad-tear-uploads`, `lunad-tear-access`,
+`lunad-tear-forms`, `lunad-tear-photos`, `lunad-tear-jobs`,
+`lunad-tear-webdav`, `lunad-tear-office`, `lunad-tear-backups` and
+`lunad-tear-core`). Each crate is its own Tear host binary, so a suite builds
+and runs independently.
+
 ## Prerequisites
 
 The `tear` CLI must be on `PATH`:
@@ -44,8 +51,18 @@ mounted.
 
 ## Writing a test
 
-Implement `tear_host::Test` with `LunaHost` as its host, put it in
-`src/tests/<name>.rs`, and add it to `tests()` in `src/main.rs`:
+Each suite crate implements `tear_host::Test` with `LunaHost` as its host and
+registers its tests in its own `tests()`. Put tests in `src/tests/<name>.rs`
+inside the suite crate:
+
+Start a trial with one of the host constructors:
+
+- `LunaHost::fresh()`: factory-reset Luna, setup open, no accounts, empty drive.
+- `LunaHost::seeded()`: setup complete, Admin (`ADMIN_ID`) signed in on client
+  `"admin"` and Member (`MEMBER_ID`) signed in on client `"member"`, empty
+  drive.
+- `LunaHost::seeded_with_files(vec![(path, bytes)])`: same accounts, with files
+  placed in the `photos` drive before boot.
 
 ```rust
 use lunad_tear_host::{LunaHost, Reply, Request};
@@ -73,7 +90,7 @@ impl Test for UploadTest {
     }
 
     fn hosts(&self) -> Hosts {
-        Hosts::new().host("luna", LunaHost)
+        Hosts::new().host("luna", LunaHost::seeded())
     }
 
     fn state(&self) {}
@@ -93,17 +110,19 @@ impl Test for UploadTest {
 Useful pieces:
 
 - `Request::get/post/put/patch/delete`, `.json(...)`, `.bytes(...)`,
-  `.header(name, value)`, `.as_client("admin")`.
+  `.header(name, value)`, `.as_client("admin")`. The default client `"default"`
+  is signed out; clients other than `"admin"`/`"member"` start signed out.
 - `Reply { status, headers, body }`; `body` is parsed JSON, UTF-8 text, or
   `{"base64": "..."}` for binary bodies.
 - `w.app::<LunaApp>("luna")` exposes `state()`, `data_dir()`, `drive_root()`,
   `drive_path(rel)`, `read_file(rel)` and `snapshot()`.
 - `w.snapshot("luna")` is the same snapshot at quiet.
 
-Run the crate from the repository root with the Tear CLI:
+Run a suite from the repository root with the Tear CLI:
 
 ```sh
-tear test luna/crates/lunad-tear-host/Cargo.toml --runs 50
+tear test luna/crates/lunad-tear-uploads/Cargo.toml --runs 50
+tear test luna/crates/lunad-tear-host/Cargo.toml --runs 50   # host smoke test
 ```
 
 `cargo test -p lunad-tear-host` does not run Tear tests; the host binary is what

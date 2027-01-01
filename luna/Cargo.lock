@@ -1849,6 +1849,102 @@ dependencies = [
 ]
 
 [[package]]
+name = "lunad-tear-access"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "blake3",
+ "lunad",
+ "lunad-tear-host",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tear-host",
+ "uuid",
+]
+
+[[package]]
+name = "lunad-tear-auth"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "blake3",
+ "lunad",
+ "lunad-tear-host",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tear-host",
+ "uuid",
+]
+
+[[package]]
+name = "lunad-tear-backups"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "blake3",
+ "lunad",
+ "lunad-tear-host",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tear-host",
+ "uuid",
+]
+
+[[package]]
+name = "lunad-tear-core"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "blake3",
+ "luna-core",
+ "luna-feed",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tear-host",
+ "uuid",
+]
+
+[[package]]
+name = "lunad-tear-files"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "blake3",
+ "lunad",
+ "lunad-tear-host",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tear-host",
+ "uuid",
+]
+
+[[package]]
+name = "lunad-tear-forms"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "blake3",
+ "lunad",
+ "lunad-tear-host",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tear-host",
+ "uuid",
+]
+
+[[package]]
 name = "lunad-tear-host"
 version = "0.0.0"
 dependencies = [
@@ -1865,6 +1961,86 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+]
+
+[[package]]
+name = "lunad-tear-jobs"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "blake3",
+ "lunad",
+ "lunad-tear-host",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tear-host",
+ "uuid",
+]
+
+[[package]]
+name = "lunad-tear-office"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "blake3",
+ "lunad",
+ "lunad-tear-host",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tear-host",
+ "uuid",
+]
+
+[[package]]
+name = "lunad-tear-photos"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "blake3",
+ "lunad",
+ "lunad-tear-host",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tear-host",
+ "uuid",
+]
+
+[[package]]
+name = "lunad-tear-uploads"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "blake3",
+ "lunad",
+ "lunad-tear-host",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tear-host",
+ "uuid",
+]
+
+[[package]]
+name = "lunad-tear-webdav"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "blake3",
+ "lunad",
+ "lunad-tear-host",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tear-host",
+ "uuid",
 ]
 
 [[package]]

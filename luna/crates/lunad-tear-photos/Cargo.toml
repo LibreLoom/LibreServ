@@ -1,0 +1,20 @@
+[package]
+name = "lunad-tear-photos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Dev-only Tear suite for Photos, albums, favorites, people and the photo index."
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+blake3.workspace = true
+lunad = { path = "../lunad" }
+lunad-tear-host = { path = "../lunad-tear-host" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tear-host = { git = "https://github.com/anomalyco/tear", rev = "1c06d54a822aff3d2ef87039f730e87409c6cc0a" }
+uuid.workspace = true
