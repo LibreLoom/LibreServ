@@ -41,7 +41,7 @@ pub fn router() -> Router<AppState> {
 pub(crate) async fn sync_if_needed(state: &AppState) {
     if state.connect.poll_needed() {
         let connect = state.connect.clone();
-        let _ = tokio::task::spawn_blocking(move || connect.sync_status_from_cloud()).await;
+        let _ = tokio::task::spawn_blocking(move || connect.sync_status_from_offsite()).await;
     }
 }
 

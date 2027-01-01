@@ -4,7 +4,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { home as greetingMessages } from "../lib/greetings.jsx";
 import {
   backupRow,
-  cloudBackupRow,
+  offsiteBackupRow,
   jsonResponse,
   renderHome,
   stubHomeFetch,
@@ -15,7 +15,7 @@ vi.mock("../components/files/ProtectSheet.jsx", () => ({
     open ? <div data-testid="protect-sheet">{`${driveId}:${path}`}</div> : null,
 }));
 
-vi.mock("../components/cloud/RecoveryPhraseCheck.jsx", () => ({
+vi.mock("../components/offsite/RecoveryPhraseCheck.jsx", () => ({
   default: ({ open = true, lunaId, words, onVerified, onLost, onClose }) =>
     open ? (
       <div data-testid="phrase-check">
@@ -96,7 +96,7 @@ const ADMIN_REQUESTS = [
   "/api/v1/drives/detected",
   "/api/v1/system/health/check",
   "/api/v1/backups",
-  "/api/v1/cloud/backups",
+  "/api/v1/offsite/backups",
 ];
 
 /** Requests every Member view of Home makes before it is settled. */
@@ -104,7 +104,7 @@ const MEMBER_REQUESTS = [
   "/api/v1/me/recents",
   "/api/v1/me/access",
   "/api/v1/backups",
-  "/api/v1/cloud/backups",
+  "/api/v1/offsite/backups",
 ];
 
 /** @param {unknown} url */
@@ -194,9 +194,9 @@ function stubWithConnectLink(link, opts = {}) {
 /** The Needs you row for a Luna that Connect managed but no longer links. */
 const CONNECT_PAUSED = "Luna Connect isn't accepting this Luna's connection";
 const CONNECT_PAUSED_ADMIN =
-  "Cloud backups are paused. Reconnect this Luna on the Luna Connect website.";
+  "Offsite backups are paused. Reconnect this Luna on the Luna Connect website.";
 const CONNECT_PAUSED_MEMBER =
-  "Cloud backups are paused. Ask an Admin to reconnect this Luna on the Luna Connect website.";
+  "Offsite backups are paused. Ask an Admin to reconnect this Luna on the Luna Connect website.";
 
 /** The Recents card, found by its heading. */
 function recentsCard() {
@@ -442,7 +442,7 @@ describe("HomePage", () => {
       expect(screen.queryByText(CONNECT_PAUSED)).not.toBeInTheDocument();
     }
 
-    it("shows cloud backups paused as a Needs you row when Connect unbound this Luna", async () => {
+    it("shows offsite backups paused as a Needs you row when Connect unbound this Luna", async () => {
       stubWithConnectLink({ active: false, managed: true, state: "unbound", token: true });
       renderHome();
       const zone = await screen.findByRole("region", { name: "Needs you" });
@@ -457,7 +457,7 @@ describe("HomePage", () => {
       );
     });
 
-    it("shows cloud backups paused as a Needs you row when Connect revoked this Luna", async () => {
+    it("shows offsite backups paused as a Needs you row when Connect revoked this Luna", async () => {
       stubWithConnectLink({ active: false, managed: true, state: "revoked", token: true });
       renderHome();
       const zone = await screen.findByRole("region", { name: "Needs you" });
@@ -1082,7 +1082,7 @@ describe("HomePage", () => {
     const DUE = { set: true, set_at: 0, luna_id: "luna-1", signing_public: "", check_due: true, phrase_words: 24 };
 
     it("opens the check with the phrase length Luna reports, and closes it once the phrase is verified", async () => {
-      stubHomeFetch({ cloudBackups: [cloudBackupRow()], phrase: DUE });
+      stubHomeFetch({ offsiteBackups: [offsiteBackupRow()], phrase: DUE });
       renderHome();
       await userEvent.click(await screen.findByRole("button", { name: "Check now" }));
       expect(await screen.findByTestId("phrase-check-words")).toHaveTextContent("24");
@@ -1144,7 +1144,7 @@ describe("HomePage", () => {
         "/api/v1/drives",
         "/api/v1/network/status",
         "/api/v1/connect/status",
-        "/api/v1/cloud/phrase",
+        "/api/v1/offsite/phrase",
         "/api/v1/system/updates",
         "/api/v1/drives/d1/summary",
         "/api/v1/drives/d1/health",
@@ -1170,7 +1170,7 @@ describe("HomePage", () => {
       });
       renderHome();
       await screen.findByRole("link", { name: "Open" });
-      const paths = [...MEMBER_REQUESTS, "/api/v1/drives", "/api/v1/cloud/phrase", "/api/v1/drives/d1/summary"];
+      const paths = [...MEMBER_REQUESTS, "/api/v1/drives", "/api/v1/offsite/phrase", "/api/v1/drives/d1/summary"];
       await waitForRequests(fetchMock, paths);
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 50));

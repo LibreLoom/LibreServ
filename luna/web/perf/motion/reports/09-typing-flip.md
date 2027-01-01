@@ -5,7 +5,7 @@
 `settings/SettingsSearch.jsx`, `common/forms/FieldLabel.jsx`.
 
 The subject is the FLIP hook: it runs in every list that reorders (Table,
-SettingsSidebar, SettingsSearch, CloudBackupCategory, ConversationList, the
+SettingsSidebar, SettingsSearch, OffsiteBackupCategory, ConversationList, the
 Photos album grid). A reorder was measured where the list is long and the change
 is big, then the hook itself was timed inside the page.
 
@@ -202,8 +202,8 @@ same shake is not measured twice.
   The rail was therefore not measured; the `m-indicator` proof here is the
   RollingNumber column. If a phone back-navigation should animate the rail, that
   is a change in `SettingsSidebar.jsx` / `SettingsPage.jsx` (groups 07 and 23).
-- **CloudBackupCategory cannot be reordered by an interaction.** The list is
-  three rows in the fake and its order comes from `/api/v1/cloud/backups`; a
+- **OffsiteBackupCategory cannot be reordered by an interaction.** The list is
+  three rows in the fake and its order comes from `/api/v1/offsite/backups`; a
   background refetch is the only way it changes. Not measured. Owner: group 24
   for the component, this hook for the mechanism. The hook proof above carries
   over unchanged.

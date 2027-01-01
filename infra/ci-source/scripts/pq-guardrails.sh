@@ -31,7 +31,7 @@ fi
 # 3. Recovery phrases are 24 words only on every creation path. (Reading a
 #    historical 16-byte fixture is allowed inside the Rust/JS test helpers.)
 if grep -RInE 'newEntropy\( *12 *\)|new_entropy\( *12 *\)' \
-	shared/ui/lib/cloud luna/web/src luna/crates/lunad/src/backup/cloud; then
+	shared/ui/lib/offsite luna/web/src luna/crates/lunad/src/backup/offsite; then
 	fail "a 12-word recovery phrase creation path remains"
 fi
 

@@ -12,11 +12,11 @@ use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::access;
-use crate::api::cloud_backups::connect_store;
+use crate::api::offsite_backups::connect_store;
 use crate::api::response::json_error;
 use crate::auth::{self, CurrentUser};
 use crate::backup::access_list::{self, PrivateSource};
-use crate::backup::cloud::ops;
+use crate::backup::offsite::ops;
 use crate::backup::drive_backup;
 use crate::backup::status::BackupState;
 use crate::db::{self, ProtectionRow};
@@ -114,7 +114,7 @@ async fn mine(State(state): State<AppState>, Extension(user): Extension<CurrentU
                 "path": format!("/{}", item.path),
                 "name": item.name(),
                 "drive_backups": mine.iter().filter(|r| r.kind == db::PROTECTION_DRIVE).count(),
-                "cloud_backup": mine.iter().any(|r| r.kind == db::PROTECTION_CLOUD),
+                "offsite_backup": mine.iter().any(|r| r.kind == db::PROTECTION_OFFSITE),
             }));
         }
     }
@@ -158,7 +158,7 @@ async fn summary(
 }
 
 /// Removes every backup of a private item whose owner has been deleted from
-/// this Luna. Admin only. Cloud copies go through Connect first.
+/// this Luna. Admin only. Offsite copies go through Connect first.
 async fn remove_owner(
     State(state): State<AppState>,
     Extension(user): Extension<CurrentUser>,
@@ -194,17 +194,17 @@ async fn remove_owner(
             "One of these backups is busy right now. Try again in a minute.",
         ));
     }
-    let (cloud, local): (Vec<ProtectionRow>, Vec<ProtectionRow>) = rows
+    let (offsite, local): (Vec<ProtectionRow>, Vec<ProtectionRow>) = rows
         .into_iter()
-        .partition(|r| r.kind == db::PROTECTION_CLOUD);
+        .partition(|r| r.kind == db::PROTECTION_OFFSITE);
     let mut removed = 0usize;
 
-    if !cloud.is_empty() {
-        let ids: Vec<String> = cloud.into_iter().map(|r| r.id).collect();
+    if !offsite.is_empty() {
+        let ids: Vec<String> = offsite.into_iter().map(|r| r.id).collect();
         let connect = state.connect.clone();
         let db = state.db.clone();
         let job = tokio::task::spawn_blocking(move || -> Result<Option<usize>, String> {
-            // Their copies in the cloud can only be removed through Connect.
+            // Their copies offsite can only be removed through Connect.
             let Some(store) = connect_store(&connect, &db) else {
                 return Ok(None);
             };
@@ -219,16 +219,16 @@ async fn remove_owner(
             Ok(Ok(None)) => {
                 return Err(json_error(
                     StatusCode::SERVICE_UNAVAILABLE,
-                    "Connect this Luna to Luna Connect in Settings -> About -> Advanced. Luna can only delete the cloud copies through Luna Connect.",
+                    "Connect this Luna to Luna Connect in Settings -> About -> Advanced. Luna can only delete offsite copies through Luna Connect.",
                 ));
             }
             // The engine's error can be a raw database or network fault, so it goes to the
             // log and the person gets a plain message.
             Ok(Err(text)) => {
-                tracing::warn!(error = %text, "could not delete a private cloud backup");
+                tracing::warn!(error = %text, "could not delete a private offsite backup");
                 return Err(json_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "Luna couldn't delete the cloud copies of these backups. Try again.",
+                    "Luna couldn't delete offsite copies of these backups. Try again.",
                 ));
             }
             Err(_) => {
@@ -296,16 +296,16 @@ fn display_name(conn: &Connection, id: &str) -> String {
 }
 
 /// Whether a backup needs someone to look at it: not active, failing, or
-/// (cloud) its last check found a problem. A private folder is never held by a
+/// (offsite) its last check found a problem. A private folder is never held by a
 /// bigger backup, so it always answers for itself.
 fn needs_look(db: &crate::Db, conn: &Connection, row: &ProtectionRow, now: i64) -> bool {
     if row.state != db::PROTECTION_ACTIVE {
         return true;
     }
-    if row.kind == db::PROTECTION_CLOUD {
+    if row.kind == db::PROTECTION_OFFSITE {
         ops::last_check_problem(conn, &row.id).is_some()
             || (ops::state(row, now) != BackupState::Ok
-                && !crate::backup::cloud::run::unlocked_first_upload_in_progress(db, conn, row))
+                && !crate::backup::offsite::run::unlocked_first_upload_in_progress(db, conn, row))
     } else {
         drive_backup::state(row, now) != BackupState::Ok
     }
@@ -494,7 +494,7 @@ mod tests {
         assert_eq!(items[0]["path"], "/Private");
         assert_eq!(items[0]["name"], "Private");
         assert_eq!(items[0]["drive_backups"], 1);
-        assert_eq!(items[0]["cloud_backup"], false);
+        assert_eq!(items[0]["offsite_backup"], false);
     }
 
     #[tokio::test]

@@ -2,7 +2,7 @@ import { Suspense } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 
-vi.mock("./categories/CloudBackupCategory.jsx", () => ({ default: () => <section aria-label="cloud backup" /> }));
+vi.mock("./categories/OffsiteBackupCategory.jsx", () => ({ default: () => <section aria-label="offsite backup" /> }));
 vi.mock("./categories/RemoteCategory.jsx", () => ({ default: () => <section aria-label="luna connect" /> }));
 
 import { visibleCategories } from "./settingsCategories.js";
@@ -19,10 +19,10 @@ describe("visibleCategories", () => {
     }
   });
 
-  it("gives everyone one Luna Connect entry, with cloud backup inside", () => {
+  it("gives everyone one Luna Connect entry, with offsite backup inside", () => {
     for (const isAdmin of [false, true]) {
       expect(ids(isAdmin, true)).toContain("luna_connect");
-      expect(ids(isAdmin, false)).not.toContain("cloud_backup");
+      expect(ids(isAdmin, false)).not.toContain("offsite_backup");
     }
   });
 
@@ -44,8 +44,8 @@ describe("visibleCategories", () => {
 });
 
 describe("category components", () => {
-  it("maps the merged entry and the old Cloud backup id to the same component", async () => {
-    expect(CATEGORY_COMPONENTS.cloud_backup).toBe(CATEGORY_COMPONENTS.luna_connect);
+  it("maps the merged entry and the old Offsite backup id to the same component", async () => {
+    expect(CATEGORY_COMPONENTS.offsite_backup).toBe(CATEGORY_COMPONENTS.luna_connect);
     expect(CATEGORY_COMPONENTS.luna_connect).toBeTruthy();
     expect(CATEGORY_COMPONENTS.external_services).toBeUndefined();
     await expect(CATEGORY_COMPONENTS.luna_connect.preload()).resolves.toMatchObject({
@@ -53,7 +53,7 @@ describe("category components", () => {
     });
   });
 
-  it("draws the connect card and the cloud backup card together", async () => {
+  it("draws the connect card and offsite backup card together", async () => {
     const Connect = CATEGORY_COMPONENTS.luna_connect;
     render(
       <Suspense fallback={null}>
@@ -61,6 +61,6 @@ describe("category components", () => {
       </Suspense>,
     );
     expect(await screen.findByRole("region", { name: "luna connect" })).toBeTruthy();
-    expect(screen.getByRole("region", { name: "cloud backup" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "offsite backup" })).toBeTruthy();
   });
 });

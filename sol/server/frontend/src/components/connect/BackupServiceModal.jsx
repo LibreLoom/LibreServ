@@ -174,7 +174,7 @@ export default function BackupServiceModal({ open, onClose, onSaved, service, re
 
   return (
     <>
-    <ModalCard title="Cloud backup storage" onClose={onClose} size="lg" loading={loading} data-slot="backup-service-modal">
+    <ModalCard title="Offsite backup storage" onClose={onClose} size="lg" loading={loading} data-slot="backup-service-modal">
       {({close}) => (
       <div className="p-5 space-y-5">
         <div className="flex items-start gap-3 pb-4 border-b border-primary/10">

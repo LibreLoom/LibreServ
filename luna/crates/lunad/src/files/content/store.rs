@@ -167,6 +167,9 @@ pub fn pending_count(
 
 /// Save what reading `file` produced. Replaces any older text for it.
 /// Returns the row id.
+///
+/// Uses the caller's open transaction when `conn` is already inside one, and
+/// opens its own transaction when in autocommit mode.
 pub fn record(
     conn: &Connection,
     drive_id: &str,
@@ -175,9 +178,28 @@ pub fn record(
     detail: &str,
     text: Option<&str>,
 ) -> anyhow::Result<i64> {
-    let tx = conn.unchecked_transaction()?;
+    if conn.is_autocommit() {
+        let tx = conn.unchecked_transaction()?;
+        let id = record_in_tx(&tx, drive_id, file, state, detail, text)?;
+        tx.commit()?;
+        Ok(id)
+    } else {
+        record_in_tx(conn, drive_id, file, state, detail, text)
+    }
+}
+
+/// The statements of [`record`], run on whatever transaction `conn` carries.
+/// The caller owns the commit or rollback.
+pub fn record_in_tx(
+    conn: &Connection,
+    drive_id: &str,
+    file: &Pending,
+    state: State,
+    detail: &str,
+    text: Option<&str>,
+) -> anyhow::Result<i64> {
     // Upsert keeps the row id stable, so a re-read file keeps its id.
-    let id: i64 = tx.query_row(
+    let id: i64 = conn.query_row(
         "INSERT INTO content_docs
            (drive_id, parent, name, size, modified, version, state, detail, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
@@ -199,16 +221,18 @@ pub fn record(
         ],
         |r| r.get(0),
     )?;
-    tx.execute("DELETE FROM content_fts WHERE rowid = ?1", params![id])?;
+    conn.execute("DELETE FROM content_fts WHERE rowid = ?1", params![id])?;
     if let Some(text) = text.filter(|t| !t.is_empty()) {
-        tx.execute(
+        conn.execute(
             "INSERT INTO content_fts (rowid, body) VALUES (?1, ?2)",
             params![id, text],
         )?;
     }
-    tx.execute("DELETE FROM content_vecs WHERE doc_id = ?1", params![id])?;
-    tx.execute("DELETE FROM content_meaning WHERE doc_id = ?1", params![id])?;
-    tx.commit()?;
+    conn.execute("DELETE FROM content_vecs WHERE doc_id = ?1", params![id])?;
+    conn.execute(
+        "DELETE FROM content_meaning WHERE doc_id = ?1",
+        params![id],
+    )?;
     Ok(id)
 }
 
@@ -367,6 +391,43 @@ pub(crate) mod tests {
             })
             .unwrap();
         assert_eq!(body, "second words");
+    }
+
+    #[test]
+    fn records_inside_one_transaction_share_a_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = drive_conn(dir.path());
+        let pending = |name: &str| Pending {
+            parent: String::new(),
+            name: name.into(),
+            size: 5,
+            modified: 1,
+        };
+        let a = pending("a.txt");
+        let b = pending("b.txt");
+        let tx = conn.unchecked_transaction().unwrap();
+        record(&tx, "d1", &a, State::Text, "", Some("first words")).unwrap();
+        record_in_tx(&tx, "d1", &b, State::Text, "", Some("second words")).unwrap();
+        tx.commit().unwrap();
+        let count = || -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM content_docs", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(count(), 2);
+
+        let c = pending("c.txt");
+        let tx = conn.unchecked_transaction().unwrap();
+        record_in_tx(&tx, "d1", &c, State::Text, "", Some("rolled back")).unwrap();
+        tx.rollback().unwrap();
+        assert_eq!(count(), 2);
+        let rolled_back: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM content_fts WHERE content_fts MATCH 'rolled'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rolled_back, 0);
     }
 
     #[test]

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   backupRow,
-  cloudBackupRow,
+  offsiteBackupRow,
   jsonResponse,
   renderHome,
   stubHomeFetch,
@@ -14,7 +14,7 @@ vi.mock("../components/files/ProtectSheet.jsx", () => ({
     open ? <div data-testid="protect-sheet">{`${driveId}:${path}`}</div> : null,
 }));
 
-vi.mock("../components/cloud/RecoveryPhraseCheck.jsx", () => ({
+vi.mock("../components/offsite/RecoveryPhraseCheck.jsx", () => ({
   default: ({ open = true, verify, onClose }) =>
     open ? (
       <div data-testid="phrase-check">
@@ -29,8 +29,8 @@ const ADMIN_QUERIES = [
   "/api/v1/drives",
   "/api/v1/drives/detected",
   "/api/v1/backups",
-  "/api/v1/cloud/backups",
-  "/api/v1/cloud/phrase",
+  "/api/v1/offsite/backups",
+  "/api/v1/offsite/phrase",
   "/api/v1/system/health/check",
   "/api/v1/network/status",
   "/api/v1/connect/status",
@@ -40,8 +40,8 @@ const ADMIN_QUERIES = [
 const MEMBER_QUERIES = [
   "/api/v1/drives",
   "/api/v1/backups",
-  "/api/v1/cloud/backups",
-  "/api/v1/cloud/phrase",
+  "/api/v1/offsite/backups",
+  "/api/v1/offsite/phrase",
   "/api/v1/me/access",
 ];
 
@@ -506,9 +506,9 @@ describe("Needs you on Home", () => {
       expect(screen.queryByText("old")).not.toBeInTheDocument();
     });
 
-    it("lists a failing cloud backup with its reason", async () => {
+    it("lists a failing offsite backup with its reason", async () => {
       const fetchMock = stubHomeFetch({
-        cloudBackups: [cloudBackupRow({ state: "failing", last_error: "Cloud upload failed." })],
+        offsiteBackups: [offsiteBackupRow({ state: "failing", last_error: "Offsite upload failed." })],
       });
       renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
@@ -516,16 +516,16 @@ describe("Needs you on Home", () => {
       const row = within(zone).getByRole("listitem");
       expect(within(row).getByText("Documents")).toHaveAttribute("data-slot", "inline-pill");
       expect(within(row).getByText("backup didn't finish")).toBeInTheDocument();
-      expect(within(row).getByText("Cloud upload failed.")).toBeInTheDocument();
+      expect(within(row).getByText("Offsite upload failed.")).toBeInTheDocument();
       expect(within(zone).getByRole("button", { name: "Open Documents backup" })).toBeInTheDocument();
     });
 
-    it("still shows drive backup rows when the cloud request fails", async () => {
+    it("still shows drive backup rows when offsite request fails", async () => {
       const base = stubHomeFetch({
         backups: [backupRow({ state: "failing", last_error: "The backup drive is full." })],
       });
       const fetchMock = vi.fn(async (url, init) => {
-        if (new URL(String(url), "http://localhost").pathname === "/api/v1/cloud/backups") {
+        if (new URL(String(url), "http://localhost").pathname === "/api/v1/offsite/backups") {
           return jsonResponse({ error: "down" }, 500);
         }
         return base(url, init);
@@ -612,14 +612,14 @@ describe("Needs you on Home", () => {
 
   describe("recovery phrase (Admin)", () => {
     it("shows the recovery phrase reminder, and Check now opens the check until it is closed", async () => {
-      const fetchMock = stubHomeFetch({ cloudBackups: [cloudBackupRow()], phrase: DUE_PHRASE });
+      const fetchMock = stubHomeFetch({ offsiteBackups: [offsiteBackupRow()], phrase: DUE_PHRASE });
       renderHome();
       await settle(fetchMock, ADMIN_QUERIES);
       const zone = needsYouZone();
       const row = within(zone).getByRole("listitem");
       expect(within(row).getByText("Check your recovery phrase")).toBeInTheDocument();
       expect(
-        within(row).getByText("Check that your recovery phrase still opens your cloud backups."),
+        within(row).getByText("Check that your recovery phrase still opens your offsite backups."),
       ).toBeInTheDocument();
       await userEvent.click(within(row).getByRole("button", { name: "Check now" }));
       expect(await screen.findByTestId("phrase-check")).toHaveTextContent("verify ready");
@@ -686,7 +686,7 @@ describe("Needs you on Home", () => {
         drives: [FAMILY_PHOTOS, BACKUP_DRIVE_UNOPENABLE],
         backups: [backupRow({ state: "failing", last_error: "The backup drive is full." })],
         detected: [NEW_DRIVE],
-        cloudBackups: [cloudBackupRow()],
+        offsiteBackups: [offsiteBackupRow()],
         phrase: DUE_PHRASE,
       });
       renderHome();
@@ -749,10 +749,10 @@ describe("Needs you on Home", () => {
       expect(paths.filter((path) => /^\/api\/v1\/drives\/[^/]+\/health$/.test(path))).toEqual([]);
     });
 
-    it("shows a Member the recovery phrase reminder with their own cloud backup", async () => {
+    it("shows a Member the recovery phrase reminder with their own offsite backup", async () => {
       const fetchMock = stubHomeFetch({
         role: "user",
-        cloudBackups: [cloudBackupRow()],
+        offsiteBackups: [offsiteBackupRow()],
         phrase: DUE_PHRASE,
       });
       renderHome();

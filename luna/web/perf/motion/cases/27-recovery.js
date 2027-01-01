@@ -1,6 +1,6 @@
 // Group 27 — Recovery phrase and encryption.
 //
-// Surfaces: `components/cloud/*` (RecoveryPhraseCard and its four dialogs,
+// Surfaces: `components/offsite/*` (RecoveryPhraseCard and its four dialogs,
 // PhraseWordsInput's 24 boxes, PhraseWriteDown's two steps) and
 // `components/protect/*` (no motion of their own: rows and notes only).
 //
@@ -19,7 +19,7 @@
 /** A phrase that passes the BIP-39 checksum the flow checks locally. */
 const VALID_PHRASE = [...Array(23).fill("abandon"), "art"].join(" ");
 
-const CARD = '[data-slot="cloud-backup-category"]';
+const CARD = '[data-slot="offsite-backup-category"]';
 
 /** Luna Connect with a device token and the phrase set. */
 const CONNECT_SET = { id: "settings/remote-on", url: "/settings#luna_connect" };

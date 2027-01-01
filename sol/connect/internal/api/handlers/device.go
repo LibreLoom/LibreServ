@@ -283,7 +283,7 @@ func (h *DeviceHandler) buildStatus(ctx context.Context, deviceID, planID, keyHi
 		},
 		"backup": {
 			"state": "disabled",
-			"label": "Cloud Backup Storage",
+			"label": "Offsite Backup Storage",
 		},
 		"tunnel": {
 			"state": "disabled",

@@ -58,7 +58,7 @@ The server decides; the client never claims a drive is empty.
 - every partition mounts read-only and contains only entries the filesystem or
   an OS creates on its own: `lost+found`, `System Volume Information`, empty
   `$RECYCLE.BIN` / `.Trashes` / `.Trash-*`, `.fseventsd`, `.Spotlight-V100`,
-  and Luna's own marker and cloud recovery files (the flow recreates them).
+  and Luna's own marker and offsite recovery files (the flow recreates them).
 
 **Everything else waits 30 seconds**, counted on the server from when it issued
 the preview: unreadable or unknown filesystems, locked LUKS containers, installer
@@ -82,7 +82,7 @@ One function, one path, for every caller:
 4. `wipefs`, one GPT partition across the disk, then either `mkfs.exfat`, or
    `luksFormat` (password on stdin, never argv) + open + `mkfs.ext4 -m 0`.
 5. Mount the exact new partition/mapper, write and verify a fresh `.luna-*`
-   marker, copy cloud recovery files, register in one transaction.
+   marker, copy offsite recovery files, register in one transaction.
 
 **The marker is the commit point.** A format interrupted at any step leaves no
 valid marker, so after a restart the drive simply shows as needing setup and

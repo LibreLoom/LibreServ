@@ -71,7 +71,7 @@ fn list_failed(_: AuthError) -> (StatusCode, Json<Value>) {
     )
 }
 
-/// Cloud backups can only be opened with a recovery phrase, so while any
+/// Offsite backups can only be opened with a recovery phrase, so while any
 /// exist, one Admin who holds a phrase must stay. `admin_id` is the Admin
 /// about to be demoted or removed; the check only applies when they hold a
 /// phrase and no other Admin does.
@@ -88,7 +88,7 @@ fn check_recovery_admin_kept(
     let protections = crate::db::list_protections(conn).map_err(internal)?;
     if !protections
         .iter()
-        .any(|p| p.kind == crate::db::PROTECTION_CLOUD)
+        .any(|p| p.kind == crate::db::PROTECTION_OFFSITE)
     {
         return Ok(());
     }
@@ -109,7 +109,7 @@ fn check_recovery_admin_kept(
     }
     Err(json_error(
         StatusCode::CONFLICT,
-        "Luna needs at least one Admin with a recovery phrase while cloud backups exist.",
+        "Luna needs at least one Admin with a recovery phrase while offsite backups exist.",
     ))
 }
 
@@ -368,17 +368,17 @@ async fn remove(
             "Luna could not remove this user. Try again.",
         )
     })?;
-    // A Luna with no cloud identity has no share links, so there is nothing to turn off yet.
-    let has_identity = matches!(crate::backup::cloud::identity::load(&conn), Ok(Some(_)));
+    // A Luna with no offsite identity has no share links, so there is nothing to turn off yet.
+    let has_identity = matches!(crate::backup::offsite::identity::load(&conn), Ok(Some(_)));
     drop(conn);
     if has_identity {
         // Turn off the person's share links on Luna Connect now. If Connect is unreachable, the
-        // revocation stays recorded and the next cloud sweep tries again.
+        // revocation stays recorded and the next offsite sweep tries again.
         let connect = state.connect.clone();
         let db = state.db.clone();
         tokio::task::spawn_blocking(move || {
-            if let Some(store) = crate::api::cloud_backups::connect_store(&connect, &db) {
-                crate::backup::cloud::ops::revoke_pending_share_links(&db, &store);
+            if let Some(store) = crate::api::offsite_backups::connect_store(&connect, &db) {
+                crate::backup::offsite::ops::revoke_pending_share_links(&db, &store);
             }
         });
     }
@@ -1092,7 +1092,7 @@ mod tests {
         assert_eq!(body["moved"], 0);
     }
 
-    // ---- the last Admin who can open cloud backups ----------------------
+    // ---- the last Admin who can open offsite backups ----------------------
 
     fn give_phrase(h: &Harness, user_id: &str) {
         let conn = h.state.db.lock().unwrap();
@@ -1111,13 +1111,13 @@ mod tests {
         .unwrap();
     }
 
-    fn seed_cloud_backup(h: &Harness) {
+    fn seed_offsite_backup(h: &Harness) {
         let conn = h.state.db.lock().unwrap();
         db::insert_protection(
             &conn,
             &db::NewProtection {
-                id: "cloud-1",
-                kind: db::PROTECTION_CLOUD,
+                id: "offsite-1",
+                kind: db::PROTECTION_OFFSITE,
                 source_drive: "d1",
                 source_path: "docs",
                 target_drive: "",
@@ -1140,26 +1140,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn demoting_the_last_admin_with_a_phrase_is_refused_while_cloud_backups_exist() {
+    async fn demoting_the_last_admin_with_a_phrase_is_refused_while_offsite_backups_exist() {
         let h = harness();
         give_phrase(&h, &h.admin_id);
-        seed_cloud_backup(&h);
+        seed_offsite_backup(&h);
         let actor = second_admin_without_phrase(&h);
         let uri = format!("/api/v1/users/{}", h.admin_id);
         let (status, body) = send(&h, "PATCH", &uri, &actor, Some(json!({ "role": "user" }))).await;
         assert_eq!(status, 409, "{body}");
         assert_eq!(
             body["error"],
-            "Luna needs at least one Admin with a recovery phrase while cloud backups exist."
+            "Luna needs at least one Admin with a recovery phrase while offsite backups exist."
         );
         assert_eq!(user_row(&h, &h.admin_id).unwrap().role, "admin");
     }
 
     #[tokio::test]
-    async fn removing_the_last_admin_with_a_phrase_is_refused_while_cloud_backups_exist() {
+    async fn removing_the_last_admin_with_a_phrase_is_refused_while_offsite_backups_exist() {
         let h = harness();
         give_phrase(&h, &h.admin_id);
-        seed_cloud_backup(&h);
+        seed_offsite_backup(&h);
         let actor = second_admin_without_phrase(&h);
         let uri = format!("/api/v1/users/{}", h.admin_id);
         let (status, body) = send(&h, "DELETE", &uri, &actor, None).await;
@@ -1171,7 +1171,7 @@ mod tests {
     async fn an_admin_can_be_removed_when_another_admin_holds_a_phrase() {
         let h = harness();
         give_phrase(&h, &h.admin_id);
-        seed_cloud_backup(&h);
+        seed_offsite_backup(&h);
         let actor = second_admin_without_phrase(&h);
         let sam_id = h
             .state
@@ -1193,7 +1193,7 @@ mod tests {
     async fn an_admin_can_go_when_another_admin_holds_a_phrase() {
         let h = harness();
         give_phrase(&h, &h.admin_id);
-        seed_cloud_backup(&h);
+        seed_offsite_backup(&h);
         let actor = second_admin_without_phrase(&h);
         let sam_id = h
             .state
@@ -1212,7 +1212,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_last_phrase_admin_can_go_when_no_cloud_backup_exists() {
+    async fn the_last_phrase_admin_can_go_when_no_offsite_backup_exists() {
         let h = harness();
         give_phrase(&h, &h.admin_id);
         let actor = second_admin_without_phrase(&h);
@@ -1225,7 +1225,7 @@ mod tests {
     async fn removing_a_member_is_not_blocked_by_the_recovery_rule() {
         let h = harness();
         give_phrase(&h, &h.admin_id);
-        seed_cloud_backup(&h);
+        seed_offsite_backup(&h);
         let uri = format!("/api/v1/users/{}", h.member_id);
         let (status, body) = send(&h, "DELETE", &uri, &h.admin_token, None).await;
         assert_eq!(status, 200, "{body}");

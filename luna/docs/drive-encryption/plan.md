@@ -38,7 +38,7 @@ this is not a claim that standard LUKS2 can only be opened by Luna.
 - Password requests and temporary copies are zeroized on drop. Passwords travel
   through stdin or memory-only file descriptors, never command arguments, logs,
   the database or a disk file. The active volume key lives in the kernel mapper.
-- The drive password has no recovery mechanism. The cloud recovery phrase is a
+- The drive password has no recovery mechanism. Offsite recovery phrase is a
   separate credential. An independent backup may still contain recoverable files.
 - There is no idle auto-lock. Power loss removes the active kernel key. A daemon
   restart may leave the mapping open, so startup verifies actual mapper, mount
@@ -116,7 +116,7 @@ An existing drive may keep its familiar ID and name, but formatting starts a new
 content generation. Keep explicit whole-drive member access; revoke old public
 links, file/folder and album grants. Remove stale recents/forwarding references,
 stop affected backup rules, and invalidate records of copies erased from a backup
-target. Preserve cloud snapshots and copies on other drives. Recreate current
+target. Preserve offsite snapshots and copies on other drives. Recreate current
 Luna recovery material on the new filesystem.
 
 Only a verified completed operation may produce success UI. Progress reports
@@ -132,7 +132,7 @@ operations Interrupted and never automatically repeats destructive work.
 
 Drive encryption protects the contents at rest while the mapper is closed. Drive
 labels remain visible, and the central Luna database can retain paths and other
-metadata. It does not replace Luna permissions or cloud backup encryption.
+metadata. It does not replace Luna permissions or offsite backup encryption.
 
 Drive backup creation and each run refuse an encrypted source paired with a
 plain destination. Formatting a source or destination stops affected rules so

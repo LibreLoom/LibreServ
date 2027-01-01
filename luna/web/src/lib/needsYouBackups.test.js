@@ -3,7 +3,7 @@ import { buildBackupItems, buildPhraseItem, visibleBackupRows } from "./needsYou
 
 const MISSING = "The folder or drive that this backup copies isn't available right now.";
 const FALLBACK = "The last backup didn't finish. Select Open to see why.";
-const PHRASE_DETAIL = "Check that your recovery phrase still opens your cloud backups.";
+const PHRASE_DETAIL = "Check that your recovery phrase still opens your offsite backups.";
 
 /** @returns {any} */
 function drive(overrides = {}) {
@@ -28,13 +28,13 @@ function drive(overrides = {}) {
 }
 
 /** @returns {any} */
-function cloud(overrides = {}) {
+function offsite(overrides = {}) {
   return drive({
     id: "c1",
-    kind: "cloud",
+    kind: "offsite",
     source_name: "Documents",
     source_path: "Documents",
-    destination: "Cloud",
+    destination: "Offsite",
     target_drive: undefined,
     target_drive_name: undefined,
     last_checked_at: 0,
@@ -49,7 +49,7 @@ const MEMBER = { isAdmin: false, userId: "sam" };
 
 describe("visibleBackupRows", () => {
   it("lets an Admin see other users' rows that are not private", () => {
-    const rows = [drive({ id: "d1", created_by: "sam" }), cloud({ id: "c1", created_by: "sam" })];
+    const rows = [drive({ id: "d1", created_by: "sam" }), offsite({ id: "c1", created_by: "sam" })];
     expect(visibleBackupRows(rows, ADMIN)).toEqual(rows);
   });
 
@@ -142,37 +142,37 @@ describe("buildBackupItems", () => {
     expect(item.detail).toBe("Last backed up 2 days ago.");
   });
 
-  it("titles a cloud backup whose original is missing, with the missing-source detail", () => {
+  it("titles an offsite backup whose original is missing, with the missing-source detail", () => {
     const [item] = buildBackupItems({
-      backupRows: [cloud({ source_missing: true, state: "ok", status: "active" })],
+      backupRows: [offsite({ source_missing: true, state: "ok", status: "active" })],
       ...ADMIN,
     });
-    expect(item.id).toBe("backup:cloud:c1");
+    expect(item.id).toBe("backup:offsite:c1");
     expect(item.title).toEqual([{ name: "Documents" }, " backup can't find its original"]);
     expect(item.detail).toBe(MISSING);
   });
 
-  it("uses the check problem as the detail when a cloud backup has only a check problem", () => {
+  it("uses the check problem as the detail when an offsite backup has only a check problem", () => {
     const [item] = buildBackupItems({
-      backupRows: [cloud({ check_problem: "The cloud copy could not be read." })],
+      backupRows: [offsite({ check_problem: "Offsite copy could not be read." })],
       ...ADMIN,
     });
     expect(item.title).toEqual([{ name: "Documents" }, " backup needs attention"]);
-    expect(item.detail).toBe("The cloud copy could not be read.");
+    expect(item.detail).toBe("Offsite copy could not be read.");
   });
 
-  it("ports the card case: a failing cloud backup shows its reason", () => {
+  it("ports the card case: a failing offsite backup shows its reason", () => {
     const [item] = buildBackupItems({
-      backupRows: [cloud({ state: "failing", last_error: "Cloud upload failed." })],
+      backupRows: [offsite({ state: "failing", last_error: "Offsite upload failed." })],
       ...ADMIN,
     });
     expect(item.title).toEqual([{ name: "Documents" }, " backup didn't finish"]);
-    expect(item.detail).toBe("Cloud upload failed.");
+    expect(item.detail).toBe("Offsite upload failed.");
   });
 
   it("prefers the reason text over the missing-source detail", () => {
     const [item] = buildBackupItems({
-      backupRows: [cloud({ source_missing: true, last_error: "Gone.", state: "failing" })],
+      backupRows: [offsite({ source_missing: true, last_error: "Gone.", state: "failing" })],
       ...ADMIN,
     });
     expect(item.detail).toBe("Gone.");
@@ -186,13 +186,13 @@ describe("buildBackupItems", () => {
   it("does not count a backup whose original was deleted", () => {
     const rows = [
       drive({ status: "source_gone", state: "failing", last_error: "old" }),
-      cloud({ status: "source_gone", state: "failing", source_missing: true }),
+      offsite({ status: "source_gone", state: "failing", source_missing: true }),
     ];
     expect(buildBackupItems({ backupRows: rows, ...ADMIN })).toEqual([]);
   });
 
   it("produces nothing for healthy rows", () => {
-    const rows = [drive(), cloud({ last_checked_at: 0 })];
+    const rows = [drive(), offsite({ last_checked_at: 0 })];
     expect(buildBackupItems({ backupRows: rows, ...ADMIN })).toEqual([]);
   });
 
@@ -229,17 +229,17 @@ describe("buildBackupItems", () => {
   it("returns items sorted by id", () => {
     const rows = [
       drive({ id: "b2", state: "failing" }),
-      cloud({ id: "c1", state: "failing" }),
+      offsite({ id: "c1", state: "failing" }),
       drive({ id: "a1", state: "stale" }),
     ];
     const items = buildBackupItems({ backupRows: rows, ...ADMIN });
-    expect(items.map((item) => item.id)).toEqual(["backup:cloud:c1", "backup:drive:a1", "backup:drive:b2"]);
+    expect(items.map((item) => item.id)).toEqual(["backup:offsite:c1", "backup:drive:a1", "backup:drive:b2"]);
   });
 });
 
 describe("buildPhraseItem", () => {
-  it("returns the reminder for an Admin when a check is due and a cloud backup is visible", () => {
-    expect(buildPhraseItem({ backupRows: [cloud()], phrase: { check_due: true }, ...ADMIN })).toEqual({
+  it("returns the reminder for an Admin when a check is due and an offsite backup is visible", () => {
+    expect(buildPhraseItem({ backupRows: [offsite()], phrase: { check_due: true }, ...ADMIN })).toEqual({
       id: "phrase-check",
       rank: 90,
       tone: "info",
@@ -250,13 +250,13 @@ describe("buildPhraseItem", () => {
   });
 
   it("returns null when the check is not due", () => {
-    const rows = [cloud()];
+    const rows = [offsite()];
     expect(buildPhraseItem({ backupRows: rows, phrase: { check_due: false }, ...ADMIN })).toBeNull();
     expect(buildPhraseItem({ backupRows: rows, phrase: {}, ...ADMIN })).toBeNull();
   });
 
   it("returns null when there is no phrase status", () => {
-    const rows = [cloud()];
+    const rows = [offsite()];
     expect(buildPhraseItem({ backupRows: rows, phrase: null, ...ADMIN })).toBeNull();
     expect(buildPhraseItem({ backupRows: rows, phrase: undefined, ...ADMIN })).toBeNull();
     expect(buildPhraseItem({ backupRows: rows, ...ADMIN })).toBeNull();
@@ -266,18 +266,18 @@ describe("buildPhraseItem", () => {
     expect(buildPhraseItem({ backupRows: [drive()], phrase: { check_due: true }, ...ADMIN })).toBeNull();
   });
 
-  it("returns null when the only cloud backup is someone else's private row", () => {
-    const rows = [cloud({ private: true, created_by: "sam" })];
+  it("returns null when the only offsite backup is someone else's private row", () => {
+    const rows = [offsite({ private: true, created_by: "sam" })];
     expect(buildPhraseItem({ backupRows: rows, phrase: { check_due: true }, ...ADMIN })).toBeNull();
   });
 
-  it("returns null for a Member when the only cloud backup belongs to someone else", () => {
-    const rows = [cloud({ created_by: "admin" })];
+  it("returns null for a Member when the only offsite backup belongs to someone else", () => {
+    const rows = [offsite({ created_by: "admin" })];
     expect(buildPhraseItem({ backupRows: rows, phrase: { check_due: true }, ...MEMBER })).toBeNull();
   });
 
-  it("returns the reminder for a Member who owns a cloud backup", () => {
-    const rows = [cloud({ created_by: "sam" })];
+  it("returns the reminder for a Member who owns an offsite backup", () => {
+    const rows = [offsite({ created_by: "sam" })];
     const item = buildPhraseItem({ backupRows: rows, phrase: { check_due: true }, ...MEMBER });
     expect(item?.id).toBe("phrase-check");
     expect(item?.action).toEqual({ label: "Check now", intent: "check-phrase" });

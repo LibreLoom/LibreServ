@@ -97,7 +97,7 @@ pub struct ConnectStatus {
     pub subdomain: Option<String>,
     pub tunnel_active: bool,
     pub backup_unlocked: bool,
-    pub cloud_backup: &'static str,
+    pub offsite_backup: &'static str,
     pub paired: bool,
     pub unclaimed: bool,
     pub state: ConnectState,
@@ -263,12 +263,12 @@ impl ConnectService {
             .get("backup_unlocked")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let cloud_backup = if !active {
-            super::CLOUD_BACKUP_NOT_LINKED
+        let offsite_backup = if !active {
+            super::OFFSITE_BACKUP_NOT_LINKED
         } else if !backup_unlocked {
-            super::CLOUD_BACKUP_NO_PAYMENT
+            super::OFFSITE_BACKUP_NO_PAYMENT
         } else {
-            super::CLOUD_BACKUP_READY
+            super::OFFSITE_BACKUP_READY
         };
         let connect_error =
             if token_malformed || (connect_state == ConnectState::Bound && token.is_none()) {
@@ -312,7 +312,7 @@ impl ConnectService {
                 .flatten(),
             tunnel_active,
             backup_unlocked: backup_unlocked && active,
-            cloud_backup,
+            offsite_backup,
             paired: active,
             unclaimed: matches!(connect_state, ConnectState::Unbound | ConnectState::Pairing),
             state: connect_state,
@@ -1281,7 +1281,7 @@ impl ConnectService {
         Ok(())
     }
 
-    pub fn sync_status_from_cloud(&self) {
+    pub fn sync_status_from_offsite(&self) {
         let _ = self.poll_status();
     }
 

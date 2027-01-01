@@ -12,7 +12,7 @@ use std::time::Duration;
 use rusqlite::Connection;
 
 use super::face_worker::{self, Unavailable};
-use crate::photos::faces::{self, FACE_INPUT_MAX, MAX_FACES};
+use crate::photos::faces::{self, FACE_INPUT_MAX, FaceWork, MAX_FACES};
 
 /// A breath between photos, so a slow scan keeps serving people first.
 const PACE: Duration = Duration::from_millis(5);

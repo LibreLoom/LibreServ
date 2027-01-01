@@ -333,7 +333,7 @@ impl Encoder {
         }
         let fail = |e: std::io::Error| Unavailable::Failed(e.to_string());
         let mut io = SandboxIo::new().map_err(fail)?;
-        io.limit_memory(WORKER_MEMORY);
+        io.limit_memory(crate::budget::child_memory_limit(WORKER_MEMORY));
         let model_arg = io.input_path(&model).map_err(fail)?;
         let mut cmd = std::process::Command::new(bin);
         cmd.arg(model_arg)

@@ -111,7 +111,7 @@ mod tests {
             subdomain: None,
             tunnel_active: active,
             backup_unlocked: false,
-            cloud_backup: "not_linked",
+            offsite_backup: "not_linked",
             paired: active,
             unclaimed: !active,
             state: if active {

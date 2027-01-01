@@ -24,8 +24,8 @@ const SearchResults = memo(SettingsSearchResults);
 /** Hash without `#`. In-app Links use history.push, so we read the router location. */
 function categoryFromHash(hash, allowedCategoryIds) {
   const raw = String(hash || "").replace(/^#/, "");
-  // Cloud backup is part of Luna Connect now; old links still land there.
-  const id = raw === "cloud_backup" ? "luna_connect" : raw;
+  // Offsite backup is part of Luna Connect now; old links still land there.
+  const id = raw === "offsite_backup" ? "luna_connect" : raw;
   return allowedCategoryIds.includes(id) ? id : null;
 }
 

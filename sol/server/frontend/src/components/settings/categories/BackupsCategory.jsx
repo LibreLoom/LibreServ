@@ -5,8 +5,8 @@ import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import {
   ShieldCheck,
   ShieldAlert,
-  CloudOff,
-  Cloud,
+  CircleOff,
+  DatabaseBackup,
   Plus,
   ChevronDown,
   RotateCcw,
@@ -191,8 +191,8 @@ export default function BackupsCategory() {
     tone = "neutral";
     return {
       tone,
-      icon: Cloud,
-      text: "For real peace of mind, keep a copy somewhere else too — backups on this device won't survive a fire or theft. Add off-site storage below.",
+      icon: DatabaseBackup,
+      text: "For real peace of mind, keep a copy somewhere else too — backups on this device won't survive a fire or theft. Add offsite storage below.",
     };
   }, [stats]);
 
@@ -353,7 +353,7 @@ export default function BackupsCategory() {
           </div>
         ) : stats.totalApps === 0 ? (
           <div className="px-4 py-6 text-center">
-            <Cloud size={32} className="mx-auto mb-2" aria-hidden="true" />
+            <DatabaseBackup size={32} className="mx-auto mb-2" aria-hidden="true" />
             <p className="text-sm text-primary mb-1">No apps installed yet</p>
             <p className="text-xs max-w-sm mx-auto">
               Once you install apps, this page becomes your safety net — one tap saves a copy of everything an app knows, so mistakes are never permanent.
@@ -418,7 +418,7 @@ export default function BackupsCategory() {
       </SettingsCard>
 
       {!loading && !loadError && stats.totalApps > 0 && (
-        <SettingsCard icon={Cloud} title="Your apps" padding={false} index={1}>
+        <SettingsCard icon={DatabaseBackup} title="Your apps" padding={false} index={1}>
           <div className="px-4 pt-3 pb-1">
             <p className="text-xs">
               Tap an app to see its saved copies and restore one. Backups happen while the app keeps running.
@@ -453,7 +453,7 @@ export default function BackupsCategory() {
                             </Pill>
                           ) : (
                             <Pill variant="muted" className="shrink-0">
-                              <CloudOff size={ICON_SIZE.xs} aria-hidden="true" />
+                              <CircleOff size={ICON_SIZE.xs} aria-hidden="true" />
                               No backups
                             </Pill>
                           )}
@@ -644,11 +644,11 @@ export default function BackupsCategory() {
         </SettingsCard>
       )}
 
-      {/* Always show backup location guidance: a destination type alone does not prove its storage is off-site. */}
+      {/* Always show backup location guidance: a destination type alone does not prove its storage is offsite. */}
       {!loading && !loadError && (
-        <SettingsCard icon={CloudOff} title="Keep a copy somewhere else" padding={false} index={3}>
+        <SettingsCard icon={CircleOff} title="Keep a copy somewhere else" padding={false} index={3}>
           <SettingsRow
-            label={hasCustomS3CompatibleDestination || hasUnknownS3CompatibleDestination ? "Check your backup location" : hasConnectManagedDestination ? "Connect backup storage" : "Off-site backup storage"}
+            label={hasCustomS3CompatibleDestination || hasUnknownS3CompatibleDestination ? "Check your backup location" : hasConnectManagedDestination ? "Connect backup storage" : "Offsite backup storage"}
             description={hasCustomS3CompatibleDestination
                 ? "An S3 or B2 destination is configured. Confirm it is hosted somewhere else; a custom S3-compatible server on this network could be lost with this Sol."
                 : hasUnknownS3CompatibleDestination

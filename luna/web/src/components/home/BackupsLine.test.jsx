@@ -43,7 +43,7 @@ function backup(overrides = {}) {
   };
 }
 
-function cloudBackup(overrides = {}) {
+function offsiteBackup(overrides = {}) {
   return backup({
     id: "c1",
     source_name: "Documents",
@@ -57,13 +57,13 @@ function cloudBackup(overrides = {}) {
   });
 }
 
-/** Rows as Home builds them: drive rows first, then cloud rows. */
-function rowsOf(drive = [], cloud = []) {
-  return buildBackupRows(drive, cloud);
+/** Rows as Home builds them: drive rows first, then offsite rows. */
+function rowsOf(drive = [], offsite = []) {
+  return buildBackupRows(drive, offsite);
 }
 
 /** Renders the line with a fake API for the all backups modal it can open. */
-function renderLine(rows, users = []) {
+function renderLine(rows, users = [], { initialEntries = ["/"] } = {}) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url) => {
@@ -75,7 +75,7 @@ function renderLine(rows, users = []) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={initialEntries}>
         <ToastProvider>
           <BackupsLine rows={rows} />
         </ToastProvider>
@@ -149,13 +149,13 @@ describe("BackupsLine", () => {
     expect(screen.queryByText("old")).not.toBeInTheDocument();
   });
 
-  it("says when the copies were last tested, using the newest cloud check", () => {
+  it("says when the copies were last tested, using the newest offsite check", () => {
     renderLine(
       rowsOf(
         [backup()],
         [
-          cloudBackup({ id: "c1", last_checked_at: Math.floor(Date.now() / 1000) - 3 * 24 * 3600 }),
-          cloudBackup({
+          offsiteBackup({ id: "c1", last_checked_at: Math.floor(Date.now() / 1000) - 3 * 24 * 3600 }),
+          offsiteBackup({
             id: "c2",
             source_name: "Notes",
             source_path: "Notes",
@@ -164,11 +164,11 @@ describe("BackupsLine", () => {
         ],
       ),
     );
-    expect(screen.getByText("Cloud backups last checked 1 h ago")).toBeInTheDocument();
+    expect(screen.getByText("Offsite backups last checked 1 h ago")).toBeInTheDocument();
   });
 
-  it("leaves out the last tested time when no cloud backup was checked yet", () => {
-    renderLine(rowsOf([backup()], [cloudBackup({ last_checked_at: undefined })]));
+  it("leaves out the last tested time when no offsite backup was checked yet", () => {
+    renderLine(rowsOf([backup()], [offsiteBackup({ last_checked_at: undefined })]));
     expect(screen.getByText("All backed up")).toBeInTheDocument();
     expect(screen.queryByText(/copies last tested/)).not.toBeInTheDocument();
   });
@@ -187,6 +187,14 @@ describe("BackupsLine", () => {
   it("opens the all backups modal", async () => {
     renderLine(rowsOf([backup({ state: "stale" })]), [{ id: "u1", username: "max", display_name: "Max" }]);
     await userEvent.click(screen.getByRole("button", { name: "See all backups" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("You")).toBeInTheDocument();
+  });
+
+  it("opens the all backups modal when the page asks for it", async () => {
+    renderLine(rowsOf([backup()]), [{ id: "u1", username: "max", display_name: "Max" }], {
+      initialEntries: ["/?backups=all"],
+    });
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("You")).toBeInTheDocument();
   });

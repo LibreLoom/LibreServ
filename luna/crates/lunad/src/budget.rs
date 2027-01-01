@@ -130,6 +130,25 @@ pub fn limits_from(available_bytes: u64, total_bytes: u64) -> Limits {
     }
 }
 
+/// Address-space cap for one sandboxed helper program.
+///
+/// `desired` is the ceiling chosen for the 2 GiB reference hardware. On a
+/// smaller box (512 MB / 1 GB targets) scale it to current free memory so one
+/// optional child process cannot consume the whole machine; the helper fails
+/// cleanly under the cap instead of pushing the kernel into OOM.
+pub fn child_memory_limit(desired: u64) -> u64 {
+    let m = meminfo();
+    child_memory_limit_from(desired, m.available_bytes, m.total_bytes)
+}
+
+pub fn child_memory_limit_from(desired: u64, available_bytes: u64, total_bytes: u64) -> u64 {
+    if total_bytes >= 1536 * MIB {
+        return desired;
+    }
+    let scaled = available_bytes.saturating_mul(3) / 4;
+    desired.min(scaled.max(128 * MIB))
+}
+
 /// Blocking HEIF slot (photos runs on `spawn_blocking`).
 pub fn acquire_heif_slot_blocking() -> HeifPermit {
     static BLOCKING: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
@@ -229,6 +248,34 @@ Cached:           300000 kB
         let m = meminfo();
         assert!(m.total_bytes > 0);
         assert!(m.available_bytes > 0);
+    }
+
+    #[test]
+    fn child_memory_caps_follow_the_box_tier() {
+        // 2 GiB reference hardware keeps the desired ceilings.
+        assert_eq!(
+            child_memory_limit_from(768 * MIB, 400 * MIB, 2 * 1024 * MIB),
+            768 * MIB
+        );
+        // 1 GB box: 3/4 of free memory, still enough for the text encoder.
+        assert_eq!(
+            child_memory_limit_from(768 * MIB, 700 * MIB, 1024 * MIB),
+            525 * MIB
+        );
+        // 512 MB box: a helper cannot claim more than a small share of RAM.
+        assert_eq!(
+            child_memory_limit_from(768 * MIB, 300 * MIB, 512 * MIB),
+            225 * MIB
+        );
+        // Never below the small floor, never above the requested ceiling.
+        assert_eq!(
+            child_memory_limit_from(768 * MIB, 100 * MIB, 512 * MIB),
+            128 * MIB
+        );
+        assert_eq!(
+            child_memory_limit_from(64 * MIB, 300 * MIB, 512 * MIB),
+            64 * MIB
+        );
     }
 
     #[test]

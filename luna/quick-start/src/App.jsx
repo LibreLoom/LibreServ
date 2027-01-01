@@ -73,7 +73,7 @@ function IndexPanel() {
       <div className="mt-[0.12in] border-[1.5pt] border-ink px-[0.1in] py-[0.09in]">
         <p className={`${chip} border-ink bg-ink text-paper`}>Option 1: Recommended</p>
         <h3 className={panelH3}>Set up with Luna Connect</h3>
-        <p className="mb-[0.08in]">Remote access from anywhere, with optional cloud backup.</p>
+        <p className="mb-[0.08in]">Remote access from anywhere, with optional offsite backup.</p>
         <p className="bg-ink px-[0.06in] py-[0.04in] text-center font-mono text-[7.5pt] text-paper">Start on the panel beside this one <ArrowRight /></p>
       </div>
       <p className="mt-[0.12in] flex items-center gap-[0.08in] font-mono text-[9pt] leading-none before:flex-1 before:border-t-[0.75pt] before:border-accent before:content-[''] after:flex-1 after:border-t-[0.75pt] after:border-accent after:content-['']">
@@ -120,7 +120,7 @@ function LocalPanel() {
         <li>Create the first Admin account. An Admin manages people, settings, drives, and all files except other people&apos;s private files and folders.</li>
         <li>Name Luna, finish setup, then plug in a USB drive. Nothing on the drive changes until you add it in Luna.</li>
       </ol>
-      <p className={`${footnote} mt-[0.16in]`}>Remote access and cloud backup stay off unless you link Luna Connect later.</p>
+      <p className={`${footnote} mt-[0.16in]`}>Remote access and offsite backup stay off unless you link Luna Connect later.</p>
     </section>
   );
 }

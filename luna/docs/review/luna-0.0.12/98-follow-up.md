@@ -9,15 +9,15 @@ current state of the branch.
 The project has no users yet. The review rule is now: **do not carry
 compatibility code for older schemas or file formats**. Old data is either
 refused and left untouched, or reset. The rule applies to the whole review
-range, not only the cloud tables.
+range, not only offsite tables.
 
 Consequences applied here:
 
 - A form answers sidecar from another schema version is refused on open and
   left exactly as it is. There is no v1-v3 upgrade.
-- A 0.0.12 `luna.db` with the old `cloud_identity.signing_seed` or
+- A 0.0.12 `luna.db` with the old `offsite_identity.signing_seed` or
   `backup_keys.key/dedup_key` columns has those tables dropped and recreated.
-  Cloud setup starts over.
+  Offsite setup starts over.
 - The old `children` condition-group shape is no longer read. Only `items` is
   accepted, on the server and in the web helper.
 - The old file-id-keyed `mailbaks` registry table is dropped and rebuilt from
@@ -107,7 +107,7 @@ Consequences applied here:
 | `1d6fdf6c2` | R-forms-7: hidden, disabled or unreachable answers no longer feed variables. |
 | `8b131bf16` | R-forms-7 (Yjs): seed matching, clearing, per-id merging and no fallback seed beside peers. |
 | `08411a411` | R-FR-1, R-FR-2, R-FR-3, R-PAY-1 remainder, R-forms-2, R-forms-3, R-PAY-6: durable payment record, shared preflight, edit re-verification, paid rehydration, required visible payment, and an amount-change reset. |
-| `55c186601` | H8 and the no-backcompat sweep: old sidecars are refused; old cloud tables are reset; old condition groups are gone. |
+| `55c186601` | H8 and the no-backcompat sweep: old sidecars are refused; old offsite tables are reset; old condition groups are gone. |
 | `5888e2500` | R-PAY-6 / R-forms-3: the respondent's form, including its price, is frozen for seven days. An owner edit creates a new version for new respondents; the person already filling the form keeps the price they saw. |
 | `c7e9b5c71` | The form snapshot caps, the redirect payment return, refusal of paid edits after close, and the SQLite editor's accepted revision. |
 | `c046702f0` | R-EW-12: calendar events use the invite's own wall clock, including all-day dates. |

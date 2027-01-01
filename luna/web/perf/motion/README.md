@@ -129,10 +129,10 @@ the record of who proved what.
 | 21 | Forms responder and inputs | `luna/web/src/components/files/forms/{FormResponder,ResponderBlocks,FormBehaviorSettings}.jsx`, `forms/inputs/*` | m-tick, m-check, m-expand, m-slide, m-fade, m-press | js:form-responder |
 | 22 | SQLite and data views | `luna/web/src/components/files/forms/sqlite/*`, `src/components/files/SqliteFileEditor.jsx` | m-resize-x, m-resize-y, m-handoff, m-fade | |
 | 23 | Settings shell and appearance | `luna/web/src/pages/SettingsPage.jsx`, `components/settings/{SettingsContent,useSettingsSearch}.jsx`, `categories/{AppearanceCategory,StorageBreakdown,AccessCategory}.jsx` | m-page-enter, m-late, m-resize-x, m-fade, m-handoff | js:appearance-preview |
-| 24 | Settings cards | `luna/web/src/components/settings/categories/{SystemUpdatesCard,SystemChecksCard,CloudBackupCategory,RemoteCategory,DeviceTokenAdvanced,UsersCategory,OpenSourceLicenses,DevicesCategory,LunaConnectCategory,AboutCategory,UpdateSourceCard,EditUserModal,ResetLunaCard}.jsx` | m-late, m-spin, m-expand, m-menu | |
+| 24 | Settings cards | `luna/web/src/components/settings/categories/{SystemUpdatesCard,SystemChecksCard,OffsiteBackupCategory,RemoteCategory,DeviceTokenAdvanced,UsersCategory,OpenSourceLicenses,DevicesCategory,LunaConnectCategory,AboutCategory,UpdateSourceCard,EditUserModal,ResetLunaCard}.jsx` | m-late, m-spin, m-expand, m-menu | |
 | 25 | Setup | `luna/web/src/pages/SetupPage.jsx`, `components/setup/*` | m-axis-x, m-dot, m-progress-fill, m-expand, m-late | |
 | 26 | Sign-in, 404, share pages | `luna/web/src/pages/{LoginPage,NotFoundPage,PublicSharePage,SharedPage}.jsx`, `components/share/*` | m-clamp-fade, m-slow-fade, m-late, m-dialog | |
-| 27 | Recovery phrase and encryption | `luna/web/src/components/cloud/*`, `components/protect/*`, `pages/*` encryption surfaces | m-late, m-fade, m-expand | |
+| 27 | Recovery phrase and encryption | `luna/web/src/components/offsite/*`, `components/protect/*`, `pages/*` encryption surfaces | m-late, m-fade, m-expand | |
 | 28 | Drives and formatting | `luna/web/src/components/drives/*`, `components/files/DriveHealthDetails.jsx`, `pages` drive setup | m-spin, m-late, m-progress-fill, m-dialog, m-slide | |
 | 29 | Mail backup | `luna/web/src/components/files/mailbak/*` | m-press-row, m-page-enter, m-spin, m-late | |
 | 30 | Document viewers | `luna/web/src/components/files/viewers/*`, `office/*`, `MarkdownTableEditor.jsx`, `markdownTables.css` | m-progress-scale, m-fade, m-late | js:epub-page-turn |

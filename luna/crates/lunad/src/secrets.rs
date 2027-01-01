@@ -153,14 +153,14 @@ pub fn rotate_jwt_secret(data_dir: &Path) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-// ---- Cloud backup secrets ----
+// ---- Offsite backup secrets ----
 //
 // The signing seed and each backup key version are secrets, so they are files
 // here and not columns in `luna.db`. The database keeps only the rows that
 // describe them (the Luna id, a key's version and age). They sit in the same
 // folder as the database, which is the data folder.
 
-const CLOUD_SEED_FILE: &str = "cloud-signing-seed";
+const OFFSITE_SEED_FILE: &str = "offsite-signing-seed";
 const BACKUP_KEYS_DIR: &str = "backup-keys";
 
 /// The data folder for the database `conn` is open on: the folder `luna.db`
@@ -174,21 +174,21 @@ pub fn root_for(conn: &Connection) -> anyhow::Result<PathBuf> {
         .ok_or_else(|| anyhow::anyhow!("Luna's secrets need a database on disk."))
 }
 
-pub fn save_cloud_seed(root: &Path, seed: &[u8]) -> anyhow::Result<()> {
-    Ok(write_private_file(&root.join(CLOUD_SEED_FILE), seed)?)
+pub fn save_offsite_seed(root: &Path, seed: &[u8]) -> anyhow::Result<()> {
+    Ok(write_private_file(&root.join(OFFSITE_SEED_FILE), seed)?)
 }
 
-/// `None` means no seed has been saved, which is a Luna that never set up cloud backup.
-pub fn load_cloud_seed(root: &Path) -> anyhow::Result<Option<Zeroizing<Vec<u8>>>> {
-    match fs::read(root.join(CLOUD_SEED_FILE)) {
+/// `None` means no seed has been saved, which is a Luna that never set up offsite backup.
+pub fn load_offsite_seed(root: &Path) -> anyhow::Result<Option<Zeroizing<Vec<u8>>>> {
+    match fs::read(root.join(OFFSITE_SEED_FILE)) {
         Ok(bytes) => Ok(Some(Zeroizing::new(bytes))),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
 
-pub fn remove_cloud_seed(root: &Path) -> anyhow::Result<()> {
-    remove_if_present(&root.join(CLOUD_SEED_FILE))
+pub fn remove_offsite_seed(root: &Path) -> anyhow::Result<()> {
+    remove_if_present(&root.join(OFFSITE_SEED_FILE))
 }
 
 /// A protection id names a file, so it must be a plain name.
@@ -279,9 +279,9 @@ pub fn remove_backup_keys(
     }
 }
 
-/// Remove every cloud backup secret (factory reset).
-pub fn remove_all_cloud_secrets(root: &Path) -> anyhow::Result<()> {
-    remove_cloud_seed(root)?;
+/// Remove every offsite backup secret (factory reset).
+pub fn remove_all_offsite_secrets(root: &Path) -> anyhow::Result<()> {
+    remove_offsite_seed(root)?;
     match fs::remove_dir_all(root.join(BACKUP_KEYS_DIR)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
@@ -289,15 +289,15 @@ pub fn remove_all_cloud_secrets(root: &Path) -> anyhow::Result<()> {
     }
 }
 
-/// Remove every secret this Luna owns on its own disk: cloud keys, mail
+/// Remove every secret this Luna owns on its own disk: offsite keys, mail
 /// credentials and the master key that seals form Stripe keys.
 ///
-/// Factory reset calls this instead of [`remove_all_cloud_secrets`]. Files on
+/// Factory reset calls this instead of [`remove_all_offsite_secrets`]. Files on
 /// the drives are kept, but no saved sign-in may outlive the people it
 /// belonged to: a later Admin who adopts an old drive must see Reconnect, not
 /// a working mailbox.
 pub fn remove_all_local_secrets(root: &Path) -> anyhow::Result<()> {
-    remove_all_cloud_secrets(root)?;
+    remove_all_offsite_secrets(root)?;
     match fs::remove_dir_all(root.join(MAIL_CREDENTIALS_DIR)) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::NotFound => {}
@@ -701,19 +701,19 @@ mod tests {
     }
 
     #[test]
-    fn the_cloud_seed_is_a_private_file_and_can_be_removed() {
+    fn the_offsite_seed_is_a_private_file_and_can_be_removed() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(load_cloud_seed(dir.path()).unwrap().is_none());
-        save_cloud_seed(dir.path(), &[7; 32]).unwrap();
+        assert!(load_offsite_seed(dir.path()).unwrap().is_none());
+        save_offsite_seed(dir.path(), &[7; 32]).unwrap();
         assert_eq!(
-            load_cloud_seed(dir.path()).unwrap().unwrap().as_slice(),
+            load_offsite_seed(dir.path()).unwrap().unwrap().as_slice(),
             &[7; 32]
         );
         #[cfg(unix)]
-        assert_eq!(mode(&dir.path().join("cloud-signing-seed")), 0o600);
-        remove_cloud_seed(dir.path()).unwrap();
-        assert!(load_cloud_seed(dir.path()).unwrap().is_none());
-        remove_cloud_seed(dir.path()).unwrap();
+        assert_eq!(mode(&dir.path().join("offsite-signing-seed")), 0o600);
+        remove_offsite_seed(dir.path()).unwrap();
+        assert!(load_offsite_seed(dir.path()).unwrap().is_none());
+        remove_offsite_seed(dir.path()).unwrap();
     }
 
     #[test]
@@ -735,7 +735,7 @@ mod tests {
         assert!(load_backup_key(dir.path(), "p1", 2).is_err());
         // Another protection whose id starts the same way is untouched.
         assert!(load_backup_key(dir.path(), "p10", 1).is_ok());
-        remove_all_cloud_secrets(dir.path()).unwrap();
+        remove_all_offsite_secrets(dir.path()).unwrap();
         assert!(load_backup_key(dir.path(), "p10", 1).is_err());
     }
 
@@ -749,14 +749,14 @@ mod tests {
         )
         .unwrap();
         master_key(dir.path()).unwrap();
-        save_cloud_seed(dir.path(), &[7; 32]).unwrap();
+        save_offsite_seed(dir.path(), &[7; 32]).unwrap();
         save_backup_key(dir.path(), "p1", 1, &[1; 32], &[2; 32]).unwrap();
 
         remove_all_local_secrets(dir.path()).unwrap();
 
         assert!(!dir.path().join("mail-credentials").exists());
         assert!(!dir.path().join("master_key").exists());
-        assert!(!dir.path().join("cloud-signing-seed").exists());
+        assert!(!dir.path().join("offsite-signing-seed").exists());
         assert!(!dir.path().join("backup-keys").exists());
     }
 

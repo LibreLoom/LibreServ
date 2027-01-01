@@ -2,8 +2,8 @@ pub mod access;
 pub mod auth;
 pub mod backup_folder;
 pub mod backups;
-pub mod cloud_backups;
-pub mod cloud_phrase;
+pub mod offsite_backups;
+pub mod offsite_phrase;
 pub mod connect;
 #[cfg(test)]
 pub(crate) mod contract;
@@ -49,8 +49,8 @@ pub fn router() -> Router<AppState> {
         .merge(health::router())
         .merge(auth::router())
         .merge(backups::router())
-        .merge(cloud_backups::router())
-        .merge(cloud_phrase::router())
+        .merge(offsite_backups::router())
+        .merge(offsite_phrase::router())
         .merge(backup_folder::router())
         .merge(private_backups::router())
         .merge(connect::router())

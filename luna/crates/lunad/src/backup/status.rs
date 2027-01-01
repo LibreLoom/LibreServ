@@ -22,13 +22,13 @@ pub(crate) fn waiting_reason(error: &str) -> Option<&str> {
         "Luna can't find this drive. Make sure it is plugged in, or unplug it and plug it in again." => {
             Some("Connect the original drive.")
         }
-        "Your cloud storage is full." => Some("Cloud storage is full."),
-        super::cloud::ops::NOT_SET_UP
-        | "Add a payment card at Luna Connect (connect.luna.libreloom.org), then start the cloud backup." => {
+        "Your offsite storage is full." => Some("Offsite storage is full."),
+        super::offsite::ops::NOT_SET_UP
+        | "Add a payment card at Luna Connect (connect.luna.libreloom.org), then start offsite backup." => {
             Some(error)
         }
         _ if error.starts_with("Add a payment card at connect.luna.libreloom.org")
-            || error.starts_with("Cloud storage is full.") =>
+            || error.starts_with("Offsite storage is full.") =>
         {
             Some(error)
         }
@@ -57,7 +57,7 @@ pub(crate) fn waiting(
 /// Fewer files than this going missing never counts as "most of the source is gone".
 pub const MASS_DELETE_MIN: usize = 20;
 
-/// The one "most of the source is gone" rule, for drive and cloud backups alike: a run that
+/// The one "most of the source is gone" rule, for drive and offsite backups alike: a run that
 /// would remove or mark as deleted at least [`MASS_DELETE_MIN`] files, and more than half of
 /// what the backup held before the run, is held until a person says to go on. `missing` is
 /// how many of those files the source no longer has, `total` how many the backup held.

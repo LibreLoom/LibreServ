@@ -335,13 +335,13 @@ impl Refresh {
 }
 
 /// Rows the screen is built from: drive states, backups, and the people a
-/// cloud backup needs a recovery phrase from.
+/// offsite backup needs a recovery phrase from.
 fn shown_table(table: &str) -> bool {
     matches!(table, "drives" | "protections" | "users" | "user_keys")
 }
 
 /// Hooks `luna.db` so a change to a row the screen shows asks for a new look,
-/// a drive change wakes the FAT/exFAT write-out loop, and a new cloud backup
+/// a drive change wakes the FAT/exFAT write-out loop, and a new offsite backup
 /// key version starts moving data to it.
 /// SQLite allows one update hook per connection; this is it.
 pub fn watch_db(conn: &mut rusqlite::Connection) {

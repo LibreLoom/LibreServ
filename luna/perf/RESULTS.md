@@ -68,7 +68,7 @@ wakeups. The HDMI console refresh (10 s) is the floor on a fresh box.
   migrates once; uploads off the async runtime with 256 KiB chunks; photo
   listing SQL limited; thumbnail semaphore; health check and fstrim off the
   lock; auth activity writes deduped; search indexer blocks when idle;
-  cloud backup reuses unchanged chunks; folder index diffs instead of
+  offsite backup reuses unchanged chunks; folder index diffs instead of
   rewriting; scrub and job progress batched; name search answers first
   (`quick=1`) and skips the typo pass when exact names fill the answer;
   idle threads wait on events (netlink, Condvar, Notify) instead of timers.

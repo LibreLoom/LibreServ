@@ -89,6 +89,19 @@ pub fn register(
     rel_path: &str,
     created_by: &str,
 ) -> anyhow::Result<()> {
+    let result = register_inner(conn, file_id, rel_path, created_by);
+    if result.is_ok() {
+        crate::mailbak::scheduler::nudge();
+    }
+    result
+}
+
+fn register_inner(
+    conn: &Connection,
+    file_id: &str,
+    rel_path: &str,
+    created_by: &str,
+) -> anyhow::Result<()> {
     let file_id = file_id.trim();
     if file_id.is_empty() {
         anyhow::bail!("an email backup needs a file id");

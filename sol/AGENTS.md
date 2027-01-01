@@ -50,7 +50,7 @@ sol/
 ├── connect/                  # Sol Connect — cloud SaaS (independent Go 1.27
 │                             # module, chi/v5 API, SQLite, Stripe billing). Provides
 │                             # external services to Sol devices: email relay,
-│                             # DNS/domain, cloud backups, tunnel access, AI inference,
+│                             # DNS/domain, offsite backups, tunnel access, AI inference,
 │                             # human support. Own configs, admin API, device API.
 │
 ├── iso/                      # kiosk service + setup-code generator

@@ -45,7 +45,7 @@ export function pillChecks(systemChecks) {
   return Object.entries(checks)
     .filter(([name, result]) => {
       if (result?.status === "warning") {
-        const kind = /^(drive|cloud)_backup_/.exec(name)?.[1];
+        const kind = /^(drive|offsite)_backup_/.exec(name)?.[1];
         // The daemon appends the age of the last copy to the recorded reason.
         const error = result.more?.replace(/ Last (?:good copy|full backup): [^.]*\.$/, "");
         return !backupWaitingReason({ kind, last_error: error });

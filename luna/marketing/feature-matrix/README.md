@@ -31,7 +31,7 @@ Advantages for Luna:
 1. Buy once, no monthly plan. Luna: $49 once; no monthly fee. Google Drive: free 15 GB; paid from $1.99/mo. OneDrive: free 5 GB; paid from $1.99/mo.
 2. Your files live on a drive you own. Luna: read on any PC; add drives. Google Drive / OneDrive: in Google's / Microsoft's cloud; buy space.
 3. No online account needed. Luna: local login; works at home. Google Drive / OneDrive: their account is required.
-4. Cloud backup locked with your recovery phrase. Luna: you hold the phrase. Google Drive / OneDrive: Google / Microsoft holds the keys (personal accounts).
+4. Offsite backup locked with your recovery phrase. Luna: you hold the phrase. Google Drive / OneDrive: Google / Microsoft holds the keys (personal accounts).
 5. Open source. Luna: anyone can inspect it. Google Drive / OneDrive: closed source.
 
 Disadvantages of the cloud services (not present on Luna):
@@ -46,9 +46,9 @@ Disadvantages of the cloud services (not present on Luna):
 Luna:
 
 - `luna/README.md`: $49 file box, local-first, no subscription, drives served as-is.
-- `luna/AGENTS.md`, `luna/connect/README.md`, and `luna/connect/internal/api/handlers/price_copy.go`: Luna Connect off by default; cloud backup costs $8/TB/month on monthly average storage, with a $3 monthly minimum once used and $0.01/GB egress after 3x stored amount.
+- `luna/AGENTS.md`, `luna/connect/README.md`, and `luna/connect/internal/api/handlers/price_copy.go`: Luna Connect off by default; offsite backup costs $8/TB/month on monthly average storage, with a $3 monthly minimum once used and $0.01/GB egress after 3x stored amount.
 - `luna/docs/drive-format/plan.md`: exFAT by default; LUKS2 + ext4 optional.
-- `luna/docs/backups/SPEC.md` and `luna/docs/backups/ARCHIVE_MODEL.md`: cloud backups are sealed to users' recovery phrases; Connect cannot decrypt contents.
+- `luna/docs/backups/SPEC.md` and `luna/docs/backups/ARCHIVE_MODEL.md`: offsite backups are sealed to users' recovery phrases; Connect cannot decrypt contents.
 - `LICENSE`: AGPL-3.0; `luna/web/src/lib/openSourceLicenses.js` lists the third-party open-source components.
 
 Google Drive:

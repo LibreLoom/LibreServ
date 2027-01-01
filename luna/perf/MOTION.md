@@ -257,7 +257,7 @@ tables, profiles and per-run numbers.
 | 41 | The SQLite grid and result table rebuilt on every editor state change; its sidebar width glide relaid 60 rows per frame | `SqliteGrid.jsx`, `QueryResultTable.jsx`, `SqliteEditor.jsx` | 305–539ms tasks; 91–122ms layout | 69–231ms; 11–13ms |
 | 42 | The setup preflight built 18 folded rows inside the slide commit, and a sub-step swap stacked a second axis-x | `PreflightStep.jsx`, `SetupPage.jsx` | 3–7 missed, 30–39ms layout | 0–1 missed, 20ms |
 | 43 | `m-slow-fade` transitioned `transform` while the class it pairs with uses `translate`, so the 404 moon line's rise snapped | `motion.css` | opacity only | opacity + translate |
-| 44 | The phrase check paid 84ms of ML-DSA key derivation inside the click | `cloudPhrase.js`, `RecoveryPhraseCheck.jsx` | 92ms task, 2 missed | 0ms task, 17ms delay |
+| 44 | The phrase check paid 84ms of ML-DSA key derivation inside the click | `offsitePhrase.js`, `RecoveryPhraseCheck.jsx` | 92ms task, 2 missed | 0ms task, 17ms delay |
 | 45 | Entering photo select mode rebuilt every thumbnail's image subtree | `PhotoThumb.jsx` | 95ms task | 72ms |
 | 46 | The form builder's lazy chunk loaded inside the click | `FileBrowser.jsx`, `editorWarm.js` | 176ms task | 99ms |
 | 47 | A replaced 100-row search answer committed every row at once | `FileSearch.jsx` | 84ms task | 59ms |
@@ -321,7 +321,7 @@ CSS/text locator (`input[aria-label=…]`, `[role="radio"]:has-text(…)`,
 
 | Defect | Where | Before | After |
 |---|---|---|---|
-| Phrase check paid 84ms of ML-DSA key derivation inside the click | `cloudPhrase.js`, `RecoveryPhraseCheck.jsx` | 92ms task, 2 missed | 0ms task, 17ms start delay: **pass** |
+| Phrase check paid 84ms of ML-DSA key derivation inside the click | `offsitePhrase.js`, `RecoveryPhraseCheck.jsx` | 92ms task, 2 missed | 0ms task, 17ms start delay: **pass** |
 | The quick and full search answers commit every row at once | `FileSearch.jsx` | 84ms task | 57ms (first slice of rows, still 7ms over) |
 | The form builder's chunk loaded inside the click | `FileBrowser.jsx`, `editorWarm.js` | 176ms task | 99–119ms; the residue is Motion's `measureScroll` for the Reorder projection (74ms), inherent to the drag implementation |
 | Entering photo select mode rebuilt every thumbnail's image subtree | `PhotoThumb.jsx` | 95ms task | 72ms |

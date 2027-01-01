@@ -1,4 +1,5 @@
 import { Suspense, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { ChevronRight, Shield } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
@@ -15,8 +16,18 @@ const AllBackupsModal = lazyWithPreload(() => import("./AllBackupsModal.jsx"));
  * @param {{ rows?: any[] }} props
  */
 export default function BackupsLine({ rows }) {
+  const [params, setParams] = useSearchParams();
   const [showAll, setShowAll] = useState(false);
+  const openAll = showAll || params.get("backups") === "all";
   if (!rows || rows.length === 0) return null;
+  const closeAll = () => {
+    setShowAll(false);
+    if (params.has("backups")) {
+      const next = new URLSearchParams(params);
+      next.delete("backups");
+      setParams(next, { replace: true });
+    }
+  };
   const lastTested = lastTestedLine(rows);
   return (
     <section aria-label="Backups">
@@ -36,9 +47,9 @@ export default function BackupsLine({ rows }) {
           </Button>
         </div>
       </Card>
-      {showAll && (
+      {openAll && (
         <Suspense fallback={<div className="pointer-events-none fixed inset-0 z-50 grid place-items-center"><Spinner /></div>}>
-          <AllBackupsModal open onClose={() => setShowAll(false)} backups={rows} />
+          <AllBackupsModal open onClose={closeAll} backups={rows} />
         </Suspense>
       )}
     </section>

@@ -71,18 +71,18 @@ function failingDriveRow(overrides = {}) {
 }
 
 /**
- * A healthy cloud backup, so it does not add a backup row but does show the phrase row.
+ * A healthy offsite backup, so it does not add a backup row but does show the phrase row.
  * @returns {any}
  */
-function healthyCloudRow(overrides = {}) {
+function healthyOffsiteRow(overrides = {}) {
   return {
     id: "c1",
-    kind: "cloud",
+    kind: "offsite",
     private: false,
     source_drive: "s1",
     source_path: "Documents",
     source_name: "Documents",
-    destination: "Cloud",
+    destination: "Offsite",
     state: "ok",
     status: "active",
     last_ok_at: 0,
@@ -123,7 +123,7 @@ function fullAdminInput(overrides = {}) {
         },
       },
     },
-    backupRows: [failingDriveRow(), healthyCloudRow()],
+    backupRows: [failingDriveRow(), healthyOffsiteRow()],
     phrase: { check_due: true },
     connect: { state: "revoked", connect_error: "This Luna's Connect access was revoked." },
     network: { has_default_route: false },
@@ -496,7 +496,7 @@ describe("system check rows (Admin)", () => {
       emptyInput({
         systemChecks: {
           checks: {
-            cloud_backup_c1: { status: "failed", category: "backups", details: { folder: "Photos" } },
+            offsite_backup_c1: { status: "failed", category: "backups", details: { folder: "Photos" } },
           },
         },
       }),
@@ -534,13 +534,13 @@ describe("Connect state, no route, new drive, and no drives (Admin)", () => {
         rank: 50,
         tone: "problem",
         title: ["Luna Connect needs attention"],
-        detail: "Luna Connect revoked this Luna, so cloud backups are paused. Reconnect it on the Luna Connect website.",
+        detail: "Luna Connect revoked this Luna, so offsite backups are paused. Reconnect it on the Luna Connect website.",
         action: { label: "Open Luna Connect", href: "https://connect.luna.libreloom.org" },
       },
     ]);
   });
 
-  it("shows a paused cloud backups row for a managed Luna with a saved token that unlinked", () => {
+  it("shows a paused offsite backups row for a managed Luna with a saved token that unlinked", () => {
     const items = buildNeedsYouItems(
       emptyInput({
         connectLink: { managed: true, device_token_set: true, connect_active: false, state: "unbound" },
@@ -552,13 +552,13 @@ describe("Connect state, no route, new drive, and no drives (Admin)", () => {
         rank: 55,
         tone: "warning",
         title: ["Luna Connect isn't accepting this Luna's connection"],
-        detail: "Cloud backups are paused. Reconnect this Luna on the Luna Connect website.",
+        detail: "Offsite backups are paused. Reconnect this Luna on the Luna Connect website.",
         action: { label: "Open Luna Connect", href: "https://connect.luna.libreloom.org" },
       },
     ]);
   });
 
-  it("tells a Member an Admin handles the paused cloud backups, with no action", () => {
+  it("tells a Member an Admin handles the paused offsite backups, with no action", () => {
     const items = buildNeedsYouItems(
       emptyInput({
         ...MEMBER,
@@ -571,7 +571,7 @@ describe("Connect state, no route, new drive, and no drives (Admin)", () => {
         rank: 55,
         tone: "warning",
         title: ["Luna Connect isn't accepting this Luna's connection"],
-        detail: "Cloud backups are paused. Ask an Admin to reconnect this Luna on the Luna Connect website.",
+        detail: "Offsite backups are paused. Ask an Admin to reconnect this Luna on the Luna Connect website.",
       },
     ]);
     expect(items[0].action).toBeUndefined();
@@ -586,7 +586,7 @@ describe("Connect state, no route, new drive, and no drives (Admin)", () => {
     );
     expect(ids(items)).toEqual(["device-token"]);
     expect(items[0].detail).toBe(
-      "Luna Connect revoked this Luna, so cloud backups are paused. Reconnect it on the Luna Connect website.",
+      "Luna Connect revoked this Luna, so offsite backups are paused. Reconnect it on the Luna Connect website.",
     );
   });
 
@@ -602,12 +602,12 @@ describe("Connect state, no route, new drive, and no drives (Admin)", () => {
     }
   });
 
-  it("says the website relinks a cloud backup whose device token is still saved", () => {
-    const notSetUp = "Connect this Luna to Luna Connect in Settings -> About -> Advanced to use cloud backups.";
+  it("says the website relinks an offsite backup whose device token is still saved", () => {
+    const notSetUp = "Connect this Luna to Luna Connect in Settings -> About -> Advanced to use offsite backups.";
     const items = buildNeedsYouItems(
       emptyInput({
         backupRows: [
-          healthyCloudRow({ state: "waiting", waiting_reason: notSetUp, last_error: notSetUp, waiting_since: 1 }),
+          healthyOffsiteRow({ state: "waiting", waiting_reason: notSetUp, last_error: notSetUp, waiting_since: 1 }),
         ],
         connect: { managed: true, device_token_set: true, connect_active: false },
       }),
@@ -705,7 +705,7 @@ describe("ordering", () => {
             },
           },
         },
-        backupRows: [failingDriveRow(), healthyCloudRow()],
+        backupRows: [failingDriveRow(), healthyOffsiteRow()],
         phrase: { check_due: true },
         connect: { connect_error: "Revoked." },
         network: { has_default_route: false },
@@ -743,7 +743,7 @@ describe("Member view", () => {
         backupRows: [
           failingDriveRow({ id: "own", created_by: "sam", last_error: "Drive unplugged." }),
           failingDriveRow({ id: "theirs", created_by: "admin" }),
-          healthyCloudRow({ id: "own-cloud", created_by: "sam" }),
+          healthyOffsiteRow({ id: "own-offsite", created_by: "sam" }),
         ],
         phrase: null,
       }),
@@ -758,7 +758,7 @@ describe("Member view", () => {
         backupRows: [
           failingDriveRow({ id: "own", created_by: "sam" }),
           failingDriveRow({ id: "theirs", created_by: "admin" }),
-          healthyCloudRow({ id: "own-cloud", created_by: "sam" }),
+          healthyOffsiteRow({ id: "own-offsite", created_by: "sam" }),
         ],
         phrase: { check_due: true },
       }),
@@ -770,7 +770,7 @@ describe("Member view", () => {
       rank: 90,
       tone: "info",
       title: ["Check your recovery phrase"],
-      detail: "Check that your recovery phrase still opens your cloud backups.",
+      detail: "Check that your recovery phrase still opens your offsite backups.",
       action: { label: "Check now", intent: "check-phrase" },
     });
   });
@@ -783,7 +783,7 @@ describe("Member view", () => {
         backupRows: [
           failingDriveRow({ id: "own", created_by: "sam" }),
           failingDriveRow({ id: "theirs", created_by: "admin" }),
-          healthyCloudRow({ id: "own-cloud", created_by: "sam" }),
+          healthyOffsiteRow({ id: "own-offsite", created_by: "sam" }),
         ],
         phrase: { check_due: true },
       }),
@@ -801,13 +801,13 @@ describe("Member view", () => {
     expect(buildNeedsYouItems(emptyInput({ isAdmin: false, userId: "sam", drives: [] }))).toEqual([]);
   });
 
-  it("does not show a Member's phrase row when only another person's cloud backup exists", () => {
+  it("does not show a Member's phrase row when only another person's offsite backup exists", () => {
     const items = buildNeedsYouItems(
       emptyInput({
         isAdmin: false,
         userId: "sam",
         phrase: { check_due: true },
-        backupRows: [healthyCloudRow({ created_by: "admin" })],
+        backupRows: [healthyOffsiteRow({ created_by: "admin" })],
       }),
     );
     expect(items).toEqual([]);
@@ -847,25 +847,25 @@ describe("backups and the phrase row (Admin and Member)", () => {
     expect(items).toEqual([]);
   });
 
-  it("shows the phrase row only when the check is due and a visible cloud backup exists", () => {
-    const withCloud = emptyInput({ phrase: { check_due: true }, backupRows: [healthyCloudRow()] });
-    expect(ids(buildNeedsYouItems(withCloud))).toEqual(["phrase-check"]);
+  it("shows the phrase row only when the check is due and a visible offsite backup exists", () => {
+    const withOffsite = emptyInput({ phrase: { check_due: true }, backupRows: [healthyOffsiteRow()] });
+    expect(ids(buildNeedsYouItems(withOffsite))).toEqual(["phrase-check"]);
 
-    const notDue = emptyInput({ phrase: { check_due: false }, backupRows: [healthyCloudRow()] });
+    const notDue = emptyInput({ phrase: { check_due: false }, backupRows: [healthyOffsiteRow()] });
     expect(buildNeedsYouItems(notDue)).toEqual([]);
 
-    const noCloud = emptyInput({ phrase: { check_due: true }, backupRows: [failingDriveRow()] });
-    expect(ids(buildNeedsYouItems(noCloud))).toEqual(["backup:drive:b1"]);
+    const noOffsite = emptyInput({ phrase: { check_due: true }, backupRows: [failingDriveRow()] });
+    expect(ids(buildNeedsYouItems(noOffsite))).toEqual(["backup:drive:b1"]);
 
-    const onlyHiddenCloud = emptyInput({
+    const onlyHiddenOffsite = emptyInput({
       phrase: { check_due: true },
-      backupRows: [healthyCloudRow({ private: true, created_by: "sam" })],
+      backupRows: [healthyOffsiteRow({ private: true, created_by: "sam" })],
     });
-    expect(buildNeedsYouItems(onlyHiddenCloud)).toEqual([]);
+    expect(buildNeedsYouItems(onlyHiddenOffsite)).toEqual([]);
   });
 
   it("shows no phrase row when the phrase is null", () => {
-    expect(buildNeedsYouItems(emptyInput({ phrase: null, backupRows: [healthyCloudRow()] }))).toEqual([]);
+    expect(buildNeedsYouItems(emptyInput({ phrase: null, backupRows: [healthyOffsiteRow()] }))).toEqual([]);
   });
 });
 
@@ -926,7 +926,7 @@ describe("purity", () => {
       ...fullAdminInput({
         backupRows: [
           failingDriveRow({ id: "own", created_by: "sam" }),
-          healthyCloudRow({ id: "own-cloud", created_by: "sam" }),
+          healthyOffsiteRow({ id: "own-offsite", created_by: "sam" }),
         ],
         phrase: { check_due: true },
       }),

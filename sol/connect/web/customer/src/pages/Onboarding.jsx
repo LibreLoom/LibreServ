@@ -718,7 +718,7 @@ export default function Onboarding() {
         <p className="text-muted-foreground text-sm leading-relaxed text-pretty">
           <span className="font-mono text-card-foreground">Connect</span> is the
           cloud companion. It gives your server a domain (like yourserver.com),
-          email, access from anywhere, cloud backup, real human support, and
+          email, access from anywhere, offsite backup, real human support, and
           more.
         </p>
       </div>

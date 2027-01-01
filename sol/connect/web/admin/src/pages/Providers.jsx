@@ -15,7 +15,7 @@ const SERVICE_FIELDS = {
   backup: {
     label: "Backups (Backblaze B2)",
     description:
-      "When a device enables cloud backups, Connect creates one private B2 bucket per device and a scoped key for it. Enter the master B2 account credentials here.",
+      "When a device enables offsite backups, Connect creates one private B2 bucket per device and a scoped key for it. Enter the master B2 account credentials here.",
     credentials: [
       { key: "account_id", label: "B2 key ID", placeholder: "001xxxxxxxxxxxxxxxxxxxxx" },
       { key: "application_key", label: "B2 application key", placeholder: "K0xxxxxxxxxxxxxxxxxxxx", type: "password" },

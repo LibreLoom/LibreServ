@@ -70,10 +70,10 @@ does not start blind.
   with whatever encryption design returns.
 
 **Relation to the recovery phrase: none.** The drive password was independent of
-the cloud recovery phrase and had no recovery path ("forget it and the files are
-gone", said in the format sheet). Only the format flow touched cloud material: it
-copied the cloud identity recovery files onto the new filesystem
-(`backup::cloud::identity::copy_to_drive_at`). That function is cloud-backup code
+offsite recovery phrase and had no recovery path ("forget it and the files are
+gone", said in the format sheet). Only the format flow touched offsite material: it
+copied offsite identity recovery files onto the new filesystem
+(`backup::offsite::identity::copy_to_drive_at`). That function is offsite-backup code
 and stays.
 
 ### Formatting
@@ -83,7 +83,7 @@ and stays.
 | `drives/format.rs` | One backend, `run()`: unmount everything on the disk (refuse if busy), `wipefs`, one partition across the disk (`sfdisk`), optional LUKS container, then `mkfs`. `Target` = filesystem (exFAT or ext4) + label + encrypt. `FormatError` (Busy, Unresponsive, MissingTool). `Mkfs` trait + mock so tests never hit a device. |
 | `drives/ext4.rs` | `mkfs.ext4 -m 0` and `free_bytes` (statvfs). |
 | `drives/wipe.rs` | Read-only "what would be lost" measurement (`used_bytes`, `Contents`) for the review step and for `Inspection.used_bytes`. Its original job was the 16 MiB "meaningful content" threshold; the threshold was dropped in 3babf20c (every format gets the 30 s review) and only the measuring is left. |
-| `drives/format_lifecycle.rs` | `quiesce_for_format` (refuse open documents / running copies, hold backup run slots, flush RAM cache, unwatch indexers, unmount), `finish_format`, `invalidate_formatted_contents` (new content generation: revoke links and path grants, stop backup rules, clear recents), `register_formatted` (mount the exact new partition, write and verify a fresh marker, copy cloud identity, register in one transaction), and `startup` (mark unfinished operations `interrupted`). |
+| `drives/format_lifecycle.rs` | `quiesce_for_format` (refuse open documents / running copies, hold backup run slots, flush RAM cache, unwatch indexers, unmount), `finish_format`, `invalidate_formatted_contents` (new content generation: revoke links and path grants, stop backup rules, clear recents), `register_formatted` (mount the exact new partition, write and verify a fresh marker, copy offsite identity, register in one transaction), and `startup` (mark unfinished operations `interrupted`). |
 | `api/formatting.rs` | `/api/v1/drive-format/{capabilities, plans, plans/{id}/review, plans/{id}/start, operations, operations/{id}}`. Admin-only. |
 | Web | `FormatDriveSheet` (Choose, Review, Format, Result), `lib/formatNotifications.js`, "Format details" / "Format" buttons on drive cards, format hand-off from `InspectModal`. |
 | DB | tables `drive_format_plans`, `drive_format_operations`; `drives.converting` (reused as the "a format is running or must be reviewed" gate). |
@@ -142,7 +142,7 @@ and stays.
 - Format code was written in one large generated commit (3babf20c, "Implemented
   by Codex; committed as-is"); `api/formatting.rs` mixed HTTP, SQL, planning and
   execution in dense one-line queries.
-- Single keyslot, no recovery: forgetting the password loses the data; the cloud
+- Single keyslot, no recovery: forgetting the password loses the data; offsite
   recovery phrase does not help. A redesign must decide whether to link them.
 - Encrypted drives could only use ext4; there was no cross-platform reader.
 - No idle auto-lock; no way to migrate a plain drive to encrypted without erasing.
@@ -201,8 +201,8 @@ lost `encrypted`, `locked` and `converting`; adopt only takes `label`.
   error (and `is_unresponsive`, now only used by its own tests); they harden
   plain mounting too.
 - The daemon still disables core dumps (`sandbox::disable_daemon_core_dumps`);
-  the cloud recovery phrase passes through it as well.
-- `backup/cloud/identity::copy_to_drive_at` still runs when a drive is added.
+  offsite recovery phrase passes through it as well.
+- `backup/offsite/identity::copy_to_drive_at` still runs when a drive is added.
 - `docs/drive-encryption/plan.md` describes the removed code; its banner points to
   the rebuild plan.
 - `web/src/dev/contract/lunad-responses.json` is stale (still has the removed

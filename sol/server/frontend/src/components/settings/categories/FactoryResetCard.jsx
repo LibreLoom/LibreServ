@@ -79,7 +79,7 @@ function FactoryResetCard({ index = 2, className = "" }) {
           <ul className="list-disc list-inside space-y-1 ml-2">
             <li>All installed apps and their data</li>
             <li>All routes and SSL certificates</li>
-            <li>All backups (local and cloud)</li>
+            <li>All backups (local and offsite)</li>
             <li>All users and their settings</li>
             <li>All security events and audit logs</li>
             <li>All network and notification settings</li>

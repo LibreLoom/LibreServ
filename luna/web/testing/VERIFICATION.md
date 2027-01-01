@@ -26,11 +26,11 @@ Open `http://localhost:3001/__states` from `cd luna/web && npm run dev`. Each ro
 | Realtime form presence | `files/edit-form`, `files/edit-form-collab` (real lunad) | Edit a form; the card being worked in gets the peer’s colour and name chip, not a text cursor. |
 | Link shares cannot save | `public/file-edit` (real lunad) | Edit a text file through a full link, save, reopen: the change is there under the same name. |
 | Member Home folder wording | `home/member-calm` | Your files. |
-| Test scenarios moved on | `settings/users-orphans`, `settings/cloud-backups`, `files/upload-folder` | These no longer mention the retired edit page, the separate Cloud backup entry or the folder-menu second line. |
+| Test scenarios moved on | `settings/users-orphans`, `settings/offsite-backups`, `files/upload-folder` | These no longer mention the retired edit page, the separate Offsite backup entry or the folder-menu second line. |
 | Photos pages don’t animate | `gallery/segment-motion` | Library -> Albums slides in from the right; back comes from the left; an album slides in. Reduce Motion drops it. |
 | Custom colours card | `settings/appearance` | Enable custom colours: presets and three compact colour rows; Reset to default at the bottom. |
 | Orphan private folders | `settings/users-orphans`, `files/private-ownerless` | The ownerless card lists each folder with its drive and its own Give control; giving one leaves the other. |
-| Cloud backup separate entry | `settings/cloud-backups` | Settings -> Luna Connect holds both the address and cloud backup. |
+| Offsite backup separate entry | `settings/offsite-backups` | Settings -> Luna Connect holds both the address and offsite backup summary; backups are managed from Home. |
 | File open/close lag | `files/open-close-speed` | With 5,000 files, opening and closing a file shows no pause and no growing delay over repeats. |
 
 **Not reachable in the fake:** saving through a full link and live presence (`public/file-edit`, `files/edit-form-collab`) need the real lunad collab/upload path; those scenarios are marked `realLunadOnly` and say so.

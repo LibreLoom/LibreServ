@@ -58,7 +58,7 @@ tempfile = "3"
 lzma-rust2.workspace = true
 zstd.workspace = true
 semver.workspace = true
-# Cloud backup crypto (backup/cloud/crypto.rs): key agreement, signatures, AEAD, KDF, recovery phrases.
+# Offsite backup crypto (backup/offsite/crypto.rs): key agreement, signatures, AEAD, KDF, recovery phrases.
 bip39 = "3"
 aes-gcm = "0.10"
 chacha20poly1305 = "0.10"
@@ -68,7 +68,7 @@ hmac = "0.12"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 ml-kem = { version = "0.3.3", features = ["hazmat"] }
 ml-dsa = "0.1.1"
-# Cloud backup chunking (backup/cloud/format.rs): content-defined chunk boundaries.
+# Offsite backup chunking (backup/offsite/format.rs): content-defined chunk boundaries.
 fastcdc = "3"
 calamine = "0.39.0"
 cfb = "0.16.0"

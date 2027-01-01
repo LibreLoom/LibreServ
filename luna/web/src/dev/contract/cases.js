@@ -232,9 +232,9 @@ export const CASES = {
   },
   "GET /api/v1/drives/:id/backups/:bid/versions": { url: (w) => { const b = backupOnDrive(w); return b ? `/api/v1/drives/${q(b.target_drive)}/backups/${q(b.id)}/versions?path=${q("notes.txt")}` : null; } },
   "GET /api/v1/drives/:id/backups/:bid/download": { skip: "file bytes, not JSON" },
-  "GET /api/v1/cloud/backups": plain("/api/v1/cloud/backups"),
-  "GET /api/v1/cloud/phrase": plain("/api/v1/cloud/phrase"),
-  "GET /api/v1/cloud/phrase/scopes": plain("/api/v1/cloud/phrase/scopes"),
+  "GET /api/v1/offsite/backups": plain("/api/v1/offsite/backups"),
+  "GET /api/v1/offsite/phrase": plain("/api/v1/offsite/phrase"),
+  "GET /api/v1/offsite/phrase/scopes": plain("/api/v1/offsite/phrase/scopes"),
 
   // Private folders
   "GET /api/v1/private-backups/summary": plain("/api/v1/private-backups/summary"),

@@ -114,7 +114,7 @@ if ids:
 PY
 fi
 
-# Luna Connect mock: cloud backup unlocked + domain hostname + device-token so
+# Luna Connect mock: offsite backup unlocked + domain hostname + device-token so
 # External Services UI shows (connect_active). lunad terminals must set
 # LUNA_CONNECT_URL=http://127.0.0.1:18765 (see environment.json).
 if [ -f "${REPO_ROOT}/luna/scripts/mocks/seed-mock-connect.sh" ]; then

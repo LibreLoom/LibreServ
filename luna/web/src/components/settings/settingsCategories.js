@@ -2,8 +2,8 @@ import { Info, Laptop, Palette, Plug, Shield, Users } from "lucide-react";
 
 // adminOnly categories change this Luna itself (updates), so they stay hidden
 // from members who cannot change them.
-// Luna Connect and cloud backup share one entry: pairing, the address and
-// what is stored in the cloud are one thing to the person using them, and the
+// Luna Connect and offsite backup share one entry: pairing, the address and
+// what is stored offsite are one thing to the person using them, and the
 // recovery phrase card lives there too.
 // Labels match Sol's clean category style (Appearance, Security, About)
 // rather than euphemistic phrasing.
@@ -13,7 +13,7 @@ const CATEGORIES = [
     label: "Luna Connect",
     icon: Plug,
     keywords: [
-      "cloud", "cloud backup", "backup", "cloud storage", "remote access",
+      "offsite", "offsite backup", "backup", "offsite storage", "remote access",
       "pair", "pairing", "link", "address", "public address", "url", "domain",
       "network", "outside home", "recovery phrase", "recovery words", "phrase",
       "private backup", "storage", "website",

@@ -39,11 +39,11 @@ Recents                        │ Drives
 | Drive health warning or failure | `/api/v1/drives/{id}/health` -> `describeDriveHealth` (`warning` / `error`) | Open Files | not on Home |
 | A backup failed or its source is missing | `needsALook` rows from `lib/backupRows.js` | Open (ProtectSheet) | inside BackupsCard |
 | Device token problem | `connect.device_token_error` | Open Device token (`/settings#about`, with the one-shot `focus: "device-token"` state) | inside ConnectionCard |
-| Cloud backups paused | managed Luna with a saved token that unlinked (`connectLink`) | Open Luna Connect (Admins; Members see the note with no action) | standalone Callout |
+| Offsite backups paused | managed Luna with a saved token that unlinked (`connectLink`) | Open Luna Connect (Admins; Members see the note with no action) | standalone Callout |
 | No internet route (only when true) | `network.has_default_route === false` | — / Settings | ConnectionCard headline |
 | New drive detected | `/api/v1/drives/detected` | Add drive (opens the Files page at its Unrecognized or Locked drives section) | "New drive detected" card after the drive cards, not a Needs you row |
 | Drive almost full | drive summary `free_bytes` / `total_bytes` (already fetched) | Browse files | not flagged |
-| Check your recovery phrase | `phrase.check_due` + a cloud backup exists | Check now (RecoveryPhraseCheck) | inside BackupsCard |
+| Check your recovery phrase | `phrase.check_due` + an offsite backup exists | Check now (RecoveryPhraseCheck) | inside BackupsCard |
 | No drives yet (first run) | no adopted drives | "Plug a USB drive into Luna to get started." | separate EmptyState |
 
 **Drive cards:** name, `DriveStatusPill`, free space, folder shortcuts as pills, `Browse files`. Unplugged / ejected / problem states keep their current copy. The "N folders · N files at the root" line is removed.
@@ -104,10 +104,10 @@ Greeting and `TipPill`. The drive picker modal and Home's `InspectModal` flow ar
 - D5 Admins get every applicable row; Members get only their own failing backups, the phrase reminder, and the paused-Connect note (no action). A private backup not created by the viewer never shows.
 - D6 Failed checks only (`status === "failed"`), one row each, action "Open system checks" to `/settings#about`. Excludes: `backups` category, `drive_*_smart`, `network` without a no-route row, `connect`/`remote_access` without a device-token row, `drive_*_read_write` for a drive with a drive-failed or drive-health row.
 - D7 Drive health row for `warning`/`error` pills only; drive failed row when `state === "failed"`. Both action "Open Files" to `/files`.
-- D8 Backup row (Admin: any non-foreign-private; Member: own) when `needsALook`: failing, stale, or cloud source missing. Detail is `last_error`, then `check_problem`, then a short sentence. Intent `open-backup`, payload is the row.
+- D8 Backup row (Admin: any non-foreign-private; Member: own) when `needsALook`: failing, stale, or offsite source missing. Detail is `last_error`, then `check_problem`, then a short sentence. Intent `open-backup`, payload is the row.
 - D9 Device token row (`connect.device_token_error`, to `/settings#about` with the one-shot `focus: "device-token"` state); a paused-Connect row for a managed Luna with a saved token that unlinked (rank 55; Admins get "Open Luna Connect", Members no action) unless a device-token row already covers it; no-route row (Admin, `has_default_route === false` strictly); no new-drive row: detected devices get the "New drive detected" card after the drive cards instead (Admin only), and "No drives yet" is hidden while one is waiting.
 - D10 Almost full: Admin only, state `as_is` or `readonly`, mounted, total > 0, free under 10% of total. Detail "`<free>` free of `<total>`" via the shared byte formatter; action "Browse files" to `/files/<id>`.
-- D11 Phrase reminder for anyone when `check_due` is true and the viewer can see a cloud backup row; intent `check-phrase`, label "Check now".
+- D11 Phrase reminder for anyone when `check_due` is true and the viewer can see an offsite backup row; intent `check-phrase`, label "Check now".
 - D12 No drives yet: Admin only, once loaded, zero drives; no action; the old EmptyState is removed.
 - D13 NeedsYou.jsx shows 5 rows with "Show N more" / "Show fewer"; null when empty; region named "Needs you" with a mono heading; status color on the icon only; `surface="primary"` buttons; `Link` for href, `onAction(item)` for intents.
 - D14 BackupsLine hidden when there are no rows; shows `backupHeadline` and `lastTestedLine` plus "See all backups" (AllBackupsModal); sits below the Needs you zone, above Recents/Drives.

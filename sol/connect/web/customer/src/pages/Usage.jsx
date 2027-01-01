@@ -8,7 +8,7 @@ import { Mail, Globe, HardDrive, Zap, Router, AlertCircle } from "lucide-react";
 
 const serviceConfig = {
   smtp:   { label: "Email",         icon: Mail,      unit: "emails",      limitKey: "smtp_monthly" },
-  backup: { label: "Cloud backup",  icon: HardDrive, unit: "GB",          limitKey: "backup_gb" },
+  backup: { label: "Offsite backup",  icon: HardDrive, unit: "GB",          limitKey: "backup_gb" },
   ai:     { label: "AI assistant",  icon: Zap,       unit: "credits",     limitKey: "ai_credit_cents" },
   domain: { label: "Domain & DNS",  icon: Globe,     unit: "queries",     limitKey: null },
   tunnel: { label: "Tunnel",        icon: Router,    unit: "GB",          limitKey: "tunnel_gb_per_mo" },

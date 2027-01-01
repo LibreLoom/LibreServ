@@ -1321,7 +1321,7 @@ mod tests {
                 "/api/v1/connect/device-token/reveal",
                 Some(json!({})),
             ),
-            (Method::PUT, "/api/v1/cloud/phrase", Some(json!({}))),
+            (Method::PUT, "/api/v1/offsite/phrase", Some(json!({}))),
             (
                 Method::POST,
                 "/api/v1/system/factory-reset",

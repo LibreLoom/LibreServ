@@ -40,7 +40,7 @@ const HEALTH_WORN = {
 const PHRASE_NOT_DUE = { set: true, set_at: 0, luna_id: "luna-1", signing_public: "", check_due: false };
 
 /** The requests a Member makes. Admin-only requests must never be among them. */
-const MEMBER_PATHS = ["/api/v1/backups", "/api/v1/cloud/backups", "/api/v1/cloud/phrase", "/api/v1/drives"];
+const MEMBER_PATHS = ["/api/v1/backups", "/api/v1/offsite/backups", "/api/v1/offsite/phrase", "/api/v1/drives"];
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -79,11 +79,11 @@ function backup(overrides = {}) {
   };
 }
 
-/** One cloud backup as /api/v1/cloud/backups returns it. Healthy unless overridden. */
-function cloudBackup(overrides = {}) {
+/** One offsite backup as /api/v1/offsite/backups returns it. Healthy unless overridden. */
+function offsiteBackup(overrides = {}) {
   return backup({
     id: "c1",
-    kind: "cloud",
+    kind: "offsite",
     source_name: "Documents",
     source_path: "Documents",
     target_drive: undefined,
@@ -106,8 +106,8 @@ function adminRoutes(overrides = {}) {
     "/api/v1/drives/d1/summary": answer(SUMMARY_ROOMY),
     "/api/v1/drives/d1/health": answer(HEALTH_OK),
     "/api/v1/backups": answer([]),
-    "/api/v1/cloud/backups": answer([]),
-    "/api/v1/cloud/phrase": answer(PHRASE_NOT_DUE),
+    "/api/v1/offsite/backups": answer([]),
+    "/api/v1/offsite/phrase": answer(PHRASE_NOT_DUE),
     ...overrides,
   };
 }
@@ -190,7 +190,7 @@ describe("useNeedsYou for an Admin", () => {
       action: { label: "Open", intent: "open-backup" },
     });
     expect(result.current.items[2]).toMatchObject({
-      detail: "Luna Connect revoked this Luna, so cloud backups are paused. Reconnect it on the Luna Connect website.",
+      detail: "Luna Connect revoked this Luna, so offsite backups are paused. Reconnect it on the Luna Connect website.",
       action: { label: "Open Luna Connect", href: "https://connect.luna.libreloom.org" },
     });
     expect(result.current.items[3]).toMatchObject({
@@ -417,7 +417,7 @@ describe("useNeedsYou for an Admin", () => {
     const fetchMock = stubFetch(
       adminRoutes({
         "/api/v1/backups": answer([backup({ id: "b1" })]),
-        "/api/v1/cloud/backups": answer([cloudBackup({ id: "c1" })]),
+        "/api/v1/offsite/backups": answer([offsiteBackup({ id: "c1" })]),
       }),
     );
 
@@ -427,7 +427,7 @@ describe("useNeedsYou for an Admin", () => {
       "/api/v1/drives/d1/summary",
       "/api/v1/drives/d1/health",
       "/api/v1/system/health/check",
-      "/api/v1/cloud/backups",
+      "/api/v1/offsite/backups",
     ])));
     await settle(result);
     expect(ids(result)).toEqual([]);
@@ -458,8 +458,8 @@ describe("useNeedsYou for a Member", () => {
         backup({ id: "b-sam", state: "failing", last_error: "Disk full", created_by: "sam" }),
         backup({ id: "b-admin", state: "failing", created_by: "admin", private: false }),
       ]),
-      "/api/v1/cloud/backups": answer([]),
-      "/api/v1/cloud/phrase": answer(PHRASE_NOT_DUE),
+      "/api/v1/offsite/backups": answer([]),
+      "/api/v1/offsite/phrase": answer(PHRASE_NOT_DUE),
     });
 
     const { result } = renderNeedsYou();
@@ -470,13 +470,13 @@ describe("useNeedsYou for a Member", () => {
     expect(ids(result)).toEqual(["backup:drive:b-sam"]);
   });
 
-  it("shows the recovery phrase reminder when they have a cloud backup of their own", async () => {
+  it("shows the recovery phrase reminder when they have an offsite backup of their own", async () => {
     auth.user = MEMBER;
     stubFetch({
       "/api/v1/drives": answer([]),
       "/api/v1/backups": answer([]),
-      "/api/v1/cloud/backups": answer([cloudBackup({ id: "c-sam", created_by: "sam" })]),
-      "/api/v1/cloud/phrase": answer({ ...PHRASE_NOT_DUE, check_due: true }),
+      "/api/v1/offsite/backups": answer([offsiteBackup({ id: "c-sam", created_by: "sam" })]),
+      "/api/v1/offsite/phrase": answer({ ...PHRASE_NOT_DUE, check_due: true }),
     });
 
     const { result } = renderNeedsYou();
@@ -495,8 +495,8 @@ describe("useNeedsYou for a Member", () => {
     stubFetch({
       "/api/v1/drives": answer([DRIVE_OK]),
       "/api/v1/backups": answer([backup({ id: "b-sam", created_by: "sam" })]),
-      "/api/v1/cloud/backups": answer([]),
-      "/api/v1/cloud/phrase": answer(PHRASE_NOT_DUE),
+      "/api/v1/offsite/backups": answer([]),
+      "/api/v1/offsite/phrase": answer(PHRASE_NOT_DUE),
     });
 
     const { result } = renderNeedsYou();

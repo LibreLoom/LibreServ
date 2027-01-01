@@ -54,7 +54,7 @@ Every goal below exists to keep this path smooth and safe for a non-technical us
 
 - [x] User can create a backup of any installed app
 - [x] User can restore from an existing backup
-- [x] User can configure automatic cloud backups (Backblaze B2 or S3)
+- [x] User can configure automatic offsite backups (Backblaze B2 or S3)
 - [ ] Backup system revamped for scale (current implementation works but isn't scalable)
 
 ## Remote access

@@ -236,17 +236,17 @@ def test_suite() -> None:
         st, _, data = http_req(
             "POST",
             "/api/v1/domain",
-            body=json.dumps({"subdomain": "cloudvault"}).encode("utf-8"),
+            body=json.dumps({"subdomain": "offsitevault"}).encode("utf-8"),
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         )
         assert st == 200
         dom_resp = json.loads(data)
-        assert dom_resp["subdomain"] == "cloudvault"
-        assert dom_resp["hostname"] == "cloudvault.luna.servers.libreloom.org"
-        assert dom_resp["tunnel_token"] == "mock-cloudvault-tunnel-token"
+        assert dom_resp["subdomain"] == "offsitevault"
+        assert dom_resp["hostname"] == "offsitevault.luna.servers.libreloom.org"
+        assert dom_resp["tunnel_token"] == "mock-offsitevault-tunnel-token"
 
-        print(">> [5/10] Testing Cloud Backup upload, get, delete, stats...")
-        test_payload = b"Mock Luna Cloud Backup Blob 2026 Test Data!"
+        print(">> [5/10] Testing Offsite Backup upload, get, delete, stats...")
+        test_payload = b"Mock Luna Offsite Backup Blob 2026 Test Data!"
         test_hash = hashlib.sha256(test_payload).hexdigest()
         object_rel = "backups/volumes/vol1/chunk001.bin"
 

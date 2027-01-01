@@ -17,7 +17,7 @@ birthday cake), if that still seems worth building after people ship.
 
 ## Not doing
 
-- No cloud, no uploaded face data, no external API. Everything runs on the box.
+- No offsite, no uploaded face data, no external API. Everything runs on the box.
 - No guessing names from mail, contacts, signed-in users, or file names. A person
   is named only by someone typing a name.
 - No estimated age, gender, emotion, or ethnicity. The models answer only "are
@@ -635,7 +635,7 @@ Library):
 
 - Face vectors, boxes and local groups stay in the drive microdb; names, hides
   and group links live in `luna.db`. Neither is sent to Connect or any network
-  request. Drive and cloud backups already skip `.luna-<uuid>` bookkeeping
+  request. Drive and offsite backups already skip `.luna-<uuid>` bookkeeping
   folders (`backup/scope.rs`), so the drive microdb does not travel in backups;
   `luna.db` stays on this Luna only. Names in `luna.db` are not protected by a
   drive's encryption (that is the cost of one cross-drive person), so deletion

@@ -1,7 +1,7 @@
-import { backup, cloudBackup, DAY, drive, summary, user } from "../fake/world.js";
+import { backup, offsiteBackup, DAY, drive, summary, user } from "../fake/world.js";
 
 const ago = (s) => Math.floor(Date.now() / 1000) - s;
-void ago; void backup; void cloudBackup; void DAY; void drive; void summary; void user;
+void ago; void backup; void offsiteBackup; void DAY; void drive; void summary; void user;
 
 /** @type {import("./registry.js").Scenario[]} */
 export default [
@@ -48,7 +48,7 @@ export default [
     },
     check: [
       "The app opens normally: no phrase screen, no setup detour",
-      "Settings -> Cloud backup shows Recovery phrase as Not set up, with a Set up button",
+      "Settings -> Offsite backup shows Recovery phrase as Not set up, with a Set up button",
       "Set up opens the phrase dialog; saving it fills in the card",
     ],
     url: "/settings#luna_connect",

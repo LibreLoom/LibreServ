@@ -145,6 +145,30 @@ pub struct Reply {
     pub body: Value,
 }
 
+/// The stable id of the Admin a seeded trial starts with.
+pub const ADMIN_ID: &str = "user-admin";
+/// The stable id of the Member a seeded trial starts with.
+pub const MEMBER_ID: &str = "user-member";
+/// The username and password-client name of the seeded Admin session.
+pub const ADMIN_CLIENT: &str = "admin";
+/// The username and password-client name of the seeded Member session.
+pub const MEMBER_CLIENT: &str = "member";
+
+/// How much state a fresh trial starts with.
+///
+/// `LunaHost::fresh()` starts like a factory-reset Luna (setup open, no
+/// accounts); `LunaHost::seeded()` starts after setup with an Admin and a
+/// Member already signed in on their own named clients. Both still use real
+/// HTTP requests and a fresh temp data dir and mock drive per trial.
+#[derive(Clone, Debug, Default)]
+pub struct LunaConfig {
+    pub seed_users: bool,
+    pub complete_setup: bool,
+    /// Files to place in the mock drive before the app boots, as
+    /// drive-relative paths and their bytes.
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
 /// One `lunad` process's state for a trial.
 pub struct LunaApp {
     // Taken and shut down first in `Drop`, before the router/state and temp
@@ -170,6 +194,11 @@ impl LunaApp {
     /// Boot a fresh app: a temp data dir, an empty `photos` mock drive, and the
     /// real API router with the daemon's auth and public-limit layers.
     pub fn open() -> anyhow::Result<Self> {
+        Self::open_with(LunaConfig::default())
+    }
+
+    /// Boot a trial from a chosen initial fixture.
+    pub fn open_with(config: LunaConfig) -> anyhow::Result<Self> {
         let root = tempfile::tempdir()?;
         let data_dir = root.path().join("data");
         let drive_root = root.path().join("drive");
@@ -194,6 +223,34 @@ impl LunaApp {
                 .to_str()
                 .ok_or_else(|| anyhow::anyhow!("temp drive path is not UTF-8"))?,
         )?;
+
+        for (rel, bytes) in &config.files {
+            let rel = rel.trim_start_matches('/');
+            if rel.split('/').any(|part| part == "..") {
+                anyhow::bail!("seed file path must not climb out: {rel}");
+            }
+            let path = drive_root.join(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&path, bytes)?;
+        }
+
+        if config.seed_users {
+            for (id, username, display_name, role) in [
+                (ADMIN_ID, "admin", "Admin", "admin"),
+                (MEMBER_ID, "member", "Member", "user"),
+            ] {
+                lunad::db::insert_user(&conn, id, username, display_name, "!seeded-session", role)?;
+            }
+            if config.complete_setup {
+                lunad::db::set_meta(
+                    &conn,
+                    "setup",
+                    r#"{"name":"Luna","setup_completed":true,"current_step":"done","step_data":{}}"#,
+                )?;
+            }
+        }
 
         let drive_manager = std::sync::Arc::new(lunad::drives::DriveManager::new(
             lunad::drives::mount::shared_mock(),
@@ -225,11 +282,29 @@ impl LunaApp {
             .enable_all()
             .build()?;
 
+        let mut sessions = BTreeMap::new();
+        if config.seed_users {
+            for (client, id) in [(ADMIN_CLIENT, ADMIN_ID), (MEMBER_CLIENT, MEMBER_ID)] {
+                let user = state
+                    .auth
+                    .user(id)?
+                    .ok_or_else(|| anyhow::anyhow!("seeded user {id} is missing"))?;
+                let token = state.auth.issue(&user)?;
+                sessions.insert(
+                    client.to_string(),
+                    Session {
+                        cookie: Some(format!("luna_session={token}")),
+                        csrf: Some(format!("tear-csrf-{client}")),
+                    },
+                );
+            }
+        }
+
         Ok(Self {
             runtime: Some(runtime),
             router,
             state,
-            sessions: Mutex::new(BTreeMap::new()),
+            sessions: Mutex::new(sessions),
             data_dir,
             drive_root,
             _root: root,
@@ -631,7 +706,43 @@ fn collect_entries(root: &Path, dir: &Path, out: &mut BTreeMap<String, Value>) -
 
 /// The host Tear drives: one fresh `LunaApp` per trial, real HTTP requests
 /// through its router, and a read-only snapshot at quiet.
-pub struct LunaHost;
+///
+/// Construct it with [`LunaHost::fresh`] for a factory-reset Luna (setup open,
+/// no accounts) or [`LunaHost::seeded`] for a finished setup with an Admin on
+/// client `"admin"` and a Member on client `"member"` already signed in.
+#[derive(Clone, Debug, Default)]
+pub struct LunaHost {
+    config: LunaConfig,
+}
+
+impl LunaHost {
+    /// No accounts, setup open, empty drive.
+    pub fn fresh() -> Self {
+        Self::default()
+    }
+
+    /// Admin and Member signed in, setup completed, empty drive.
+    pub fn seeded() -> Self {
+        Self {
+            config: LunaConfig {
+                seed_users: true,
+                complete_setup: true,
+                files: Vec::new(),
+            },
+        }
+    }
+
+    /// Like [`Self::seeded`], with files placed in the mock drive before boot.
+    pub fn seeded_with_files(files: Vec<(String, Vec<u8>)>) -> Self {
+        Self {
+            config: LunaConfig {
+                seed_users: true,
+                complete_setup: true,
+                files,
+            },
+        }
+    }
+}
 
 impl Host for LunaHost {
     type App = LunaApp;
@@ -640,7 +751,8 @@ impl Host for LunaHost {
     type Snap = Value;
 
     fn open(&self, _ctx: &HostCtx) -> Result<Self::App, Failure> {
-        LunaApp::open().map_err(|e| Failure::assert("open", format!("could not open lunad: {e:#}")))
+        LunaApp::open_with(self.config.clone())
+            .map_err(|e| Failure::assert("open", format!("could not open lunad: {e:#}")))
     }
 
     fn act(

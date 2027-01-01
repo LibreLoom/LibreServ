@@ -1973,12 +1973,12 @@ mod tests {
     }
 
     #[test]
-    fn adopt_does_not_copy_the_cloud_signing_key() {
+    fn adopt_does_not_copy_the_offsite_signing_key() {
         let mounter = shared_mock();
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
         let conn = db::open(&dir.join("luna.db")).unwrap();
-        crate::backup::cloud::identity::load_or_create(&conn, 1).unwrap();
+        crate::backup::offsite::identity::load_or_create(&conn, 1).unwrap();
         let mgr = DriveManager::new(mounter.clone(), dir);
         let dev = detected("sdz", None);
 
@@ -1987,7 +1987,7 @@ mod tests {
         let drive = drive_db::open(Path::new(&row.mount_point)).unwrap();
         let has_signing_keys: bool = drive
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'cloud_signing_keys')",
+                "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'offsite_signing_keys')",
                 [],
                 |r| r.get(0),
             )

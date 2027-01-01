@@ -119,7 +119,7 @@ works too. Every line has the message `perf` and a `journey` field, so
 | New photos arriving while Luna runs, per settled batch (`photos.new`: count) | `photos/photos_indexer.rs` | D5 |
 | One thumbnail (`photos.thumb`, kind image/heic/video; debug) | `photos::ensure_thumb` | D5 |
 | Search request (`search`); neural passes `search.meaning`, `search.photos`, `search.photo_query` (debug) | `api/search.rs`, `files/search.rs` | W10 / W11 |
-| Cloud backup run (`backup.cloud`: files, uploaded bytes) | `backup/cloud/ops.rs` | D7 |
+| Offsite backup run (`backup.offsite`: files, uploaded bytes) | `backup/offsite/ops.rs` | D7 |
 | Drive backup run (`backup.drive`: copied, unchanged) | `backup/drive_backup.rs` | D8 |
 | Every `LUNA_PERF_SAMPLE_SECS` (default 30): RSS, peak RSS (VmHWM), CPU s and %, voluntary context switches per minute (the closest `/proc` proxy for wakeups), threads, MemAvailable | `perf::spawn_sampler` | D2, D2b, D3, M2 |
 
@@ -215,7 +215,7 @@ everything in `<dir>`: config, SQLite DB, pack store. It mints `C_DEVICES`
 (5000) unbound device tokens, registers `perf@example.test`, marks it verified
 with a card, binds one Luna and gives it a public name. `c2` times
 `GET /api/v1/status` with that Luna's token (`C_RUNS`, 200). `c5` uploads
-`C_PACKS` (8) random 32 MiB packs, as lunad's cloud backup does, and prints
+`C_PACKS` (8) random 32 MiB packs, as lunad's offsite backup does, and prints
 MB/s plus Connect's own `Server-Timing` split (body read to disk, store put,
 DB commit). `CONNECT_WEB=<dist>` serves another web build. Production runs
 PostgreSQL and Backblaze B2; this measures SQLite and the local store.

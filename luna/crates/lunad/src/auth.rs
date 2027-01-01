@@ -1496,7 +1496,7 @@ fn device_token_scope_error(
         }
         return Ok(());
     }
-    // Account, setup, Connect, cloud, system, mail, office, access and
+    // Account, setup, Connect, offsite, system, mail, office, access and
     // drive-configuration mutations belong to the browser. A device token is
     // for files and its own devices, never for formatting a drive, resetting
     // passwords, or changing account/system configuration, whatever its scopes.
@@ -1506,7 +1506,7 @@ fn device_token_scope_error(
                 || path.starts_with("/api/v1/setup")
                 || path.starts_with("/api/v1/connect/")
                 || path.starts_with("/api/v1/users")
-                || path.starts_with("/api/v1/cloud/")
+                || path.starts_with("/api/v1/offsite/")
                 || path.starts_with("/api/v1/system/")
                 || path.starts_with("/api/v1/drive-format/")
                 || path.starts_with("/api/v1/mailbak/")
@@ -1752,7 +1752,7 @@ pub fn categorize_api_request(
         return ("Files", "Opened files", "Opened files");
     }
     if path.starts_with("/api/v1/backups")
-        || path.starts_with("/api/v1/cloud/backups")
+        || path.starts_with("/api/v1/offsite/backups")
         || path.starts_with("/api/v1/private-backups")
     {
         if write {

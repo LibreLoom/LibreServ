@@ -18,7 +18,7 @@ import SoftwareUpdateCard from "../components/home/SoftwareUpdateCard.jsx";
 import TipPill from "../components/common/TipPill.jsx";
 import { KIND_ALBUM } from "../lib/access.js";
 import { memberAccessRoots } from "../lib/shareTree.js";
-import { PHRASE_CHECKED_TOAST, PHRASE_QUERY_KEY } from "../lib/cloudPhraseStatus.js";
+import { PHRASE_CHECKED_TOAST, PHRASE_QUERY_KEY } from "../lib/offsitePhraseStatus.js";
 import { readRecentItems } from "../lib/recentItems.js";
 import { perfAppReady } from "../lib/perf.js";
 import { myAccessQuery, recentsQuery } from "../lib/homeData.js";
@@ -41,7 +41,7 @@ import BackupsLine from "../components/home/BackupsLine.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const ProtectSheet = lazyWithPreload(() => import("../components/files/ProtectSheet.jsx"));
-const RecoveryPhraseCheck = lazyWithPreload(() => import("../components/cloud/RecoveryPhraseCheck.jsx"));
+const RecoveryPhraseCheck = lazyWithPreload(() => import("../components/offsite/RecoveryPhraseCheck.jsx"));
 const NeedsYouCard = memo(NeedsYou);
 const HomeNotices = memo(NoticesCard);
 const HomeBackups = memo(BackupsLine);
@@ -82,7 +82,7 @@ export default function HomePage() {
 
   const connect = useConnectStatus();
   // A Luna that Connect managed, that still holds its device token, and that Connect no longer
-  // links: cloud backups are paused. Wait for the answer, so a slow or failed read never claims
+  // links: offsite backups are paused. Wait for the answer, so a slow or failed read never claims
   // it. A pairing window and a healthy link have their own state.
   const connectLink = useMemo(
     () =>
@@ -166,7 +166,7 @@ export default function HomePage() {
         setPhraseCheckMounted(true);
         setCheckingPhrase(true);
         // The wordlist and crypto live in their own chunk; fetch them while the dialog opens.
-        import("../lib/cloudPhrase.js").catch(() => {});
+        import("../lib/offsitePhrase.js").catch(() => {});
         break;
       default:
         break;
@@ -429,12 +429,12 @@ export default function HomePage() {
           <RecoveryPhraseCheck
             open={checkingPhrase}
             verify={(words) =>
-              import("../lib/cloudPhrase.js")
+              import("../lib/offsitePhrase.js")
                 .then(({ checkPhraseWords }) => checkPhraseWords(words, phrase.luna_id))
                 .then(Boolean)
             }
             onPhraseComplete={(words) =>
-              import("../lib/cloudPhrase.js").then(({ prewarmPhraseKeys }) =>
+              import("../lib/offsitePhrase.js").then(({ prewarmPhraseKeys }) =>
                 prewarmPhraseKeys(words, phrase.luna_id))
             }
             words={phrase.phrase_words}

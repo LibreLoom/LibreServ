@@ -575,68 +575,59 @@ fn get_recents_sync(
     state: AppState,
     user: crate::auth::CurrentUser,
 ) -> Result<Json<Vec<files::recents::RecentItem>>, (StatusCode, Json<Value>)> {
-    let conn = state.db.lock().map_err(|_| {
+    let busy = || {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Luna's index is busy. Try again.",
         )
-    })?;
-
-    let drives = crate::db::list_drives(&conn).map_err(|_| {
-        json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Luna couldn't read drive status.",
-        )
-    })?;
+    };
+    let (drives, ready_drives): (Vec<crate::db::DriveRow>, std::collections::HashSet<String>) = {
+        let conn = state.db.lock().map_err(|_| busy())?;
+        let drives = crate::db::list_drives(&conn).map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna couldn't read drive status.",
+            )
+        })?;
+        let ready: std::collections::HashSet<String> = drives
+            .iter()
+            .filter(|d| (d.state == "as_is" || d.state == "readonly") && !d.mount_point.is_empty())
+            .map(|d| d.id.clone())
+            .collect();
+        (drives, ready)
+    };
     let known_drives: std::collections::HashSet<String> =
         drives.iter().map(|d| d.id.clone()).collect();
-    let ready_drives: std::collections::HashSet<String> = drives
-        .into_iter()
-        .filter(|d| (d.state == "as_is" || d.state == "readonly") && !d.mount_point.is_empty())
-        .map(|d| d.id)
-        .collect();
 
-    let mut stmt = conn
-        .prepare(
-            "SELECT drive_id, path, kind, accessed_at
-             FROM user_recents
-             WHERE user_id = ?1
-             ORDER BY accessed_at DESC",
-        )
-        .map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't read your recents.",
-            )
-        })?;
+    // Open each ready drive's microdb outside the central lock and read its
+    // rows for this user.
+    let mut drive_dbs: std::collections::HashMap<String, rusqlite::Connection> =
+        std::collections::HashMap::new();
+    let mut rows: Vec<(String, String, String, i64)> = Vec::new();
+    for drive in drives.iter().filter(|d| ready_drives.contains(&d.id)) {
+        match files::open_drive_db(drive) {
+            Ok(dconn) => match files::recents::list_for_user(&dconn, &user.id) {
+                Ok(mut found) => {
+                    rows.append(&mut found);
+                    drive_dbs.insert(drive.id.clone(), dconn);
+                }
+                Err(_) => continue,
+            },
+            Err(_) => continue,
+        }
+    }
+    rows.sort_by(|a, b| b.3.cmp(&a.3));
 
-    let rows: Vec<(String, String, String, i64)> = stmt
-        .query_map(rusqlite::params![user.id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })
-        .map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't read your recents.",
-            )
-        })?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't read your recents.",
-            )
-        })?;
-
+    let conn = state.db.lock().map_err(|_| busy())?;
     let mut items = Vec::new();
-    let mut to_delete = Vec::new();
-    let mut to_update = Vec::new();
+    let mut to_delete: Vec<(String, String)> = Vec::new();
+    let mut to_update: Vec<(String, String, String, String, String, i64)> = Vec::new();
 
     // Return everything the daemon keeps; the Home card shows the same list.
     let limit = files::recents::RECENTS_LIMIT_PER_USER;
 
-    // Every row (already capped at RECENTS_LIMIT_PER_USER) is checked so stale
-    // ones get pruned, and up to RECENTS_LIMIT_PER_USER items are returned.
+    // Every row (already capped per drive) is checked so stale ones get
+    // pruned, and up to RECENTS_LIMIT_PER_USER items are returned.
     for (drive_id, path, kind, at) in rows {
         if !known_drives.contains(&drive_id) {
             to_delete.push((drive_id, path));
@@ -696,30 +687,52 @@ fn get_recents_sync(
             }
         }
     }
+    drop(conn);
 
+    // Apply deletes and retargeted rows in one transaction per drive.
+    let mut deletes_by_drive: std::collections::HashMap<String, Vec<(String, String)>> =
+        std::collections::HashMap::new();
+    let mut upserts_by_drive: std::collections::HashMap<
+        String,
+        Vec<(String, String, String, i64)>,
+    > = std::collections::HashMap::new();
+    for (drive_id, path) in to_delete {
+        deletes_by_drive
+            .entry(drive_id.clone())
+            .or_default()
+            .push((drive_id, path));
+    }
     for (old_d, old_p, new_d, new_p, new_kind, at) in to_update {
-        let _ = conn.execute(
-            "DELETE FROM user_recents WHERE user_id = ?1 AND drive_id = ?2 AND path = ?3",
-            rusqlite::params![user.id, old_d, old_p],
-        );
-        let _ = conn.execute(
-            "INSERT INTO user_recents (user_id, drive_id, path, kind, accessed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(user_id, drive_id, path) DO UPDATE SET
-                accessed_at = max(user_recents.accessed_at, excluded.accessed_at)",
-            rusqlite::params![user.id, new_d, new_p, new_kind, at],
-        );
+        deletes_by_drive
+            .entry(old_d.clone())
+            .or_default()
+            .push((old_d, old_p));
+        upserts_by_drive
+            .entry(new_d.clone())
+            .or_default()
+            .push((new_d, new_p, new_kind, at));
     }
-    for (d, p) in to_delete {
-        let _ = conn.execute(
-            "DELETE FROM user_recents WHERE user_id = ?1 AND drive_id = ?2 AND path = ?3",
-            rusqlite::params![user.id, d, p],
-        );
+    for (drive_id, deletes) in deletes_by_drive {
+        if let Some(dconn) = drive_dbs.get(&drive_id) {
+            let upserts = upserts_by_drive.remove(&drive_id).unwrap_or_default();
+            if let Err(error) = files::recents::apply_changes(dconn, &user.id, &deletes, &upserts)
+            {
+                tracing::debug!(drive = %drive_id, error = %error, "could not prune recents");
+            }
+        }
     }
-
+    for (drive_id, upserts) in upserts_by_drive {
+        if let Some(dconn) = drive_dbs.get(&drive_id)
+            && let Err(error) =
+                files::recents::apply_changes(dconn, &user.id, &[], &upserts)
+        {
+            tracing::debug!(drive = %drive_id, error = %error, "could not update recents");
+        }
+    }
+    items.sort_by(|a, b| b.at.cmp(&a.at));
     let mut seen = std::collections::HashSet::new();
     items.retain(|item| seen.insert((item.kind.clone(), item.drive_id.clone(), item.path.clone())));
-    items.truncate(10);
+    items.truncate(limit);
 
     Ok(Json(items))
 }
@@ -729,34 +742,50 @@ async fn record_recent(
     Extension(user): Extension<crate::auth::CurrentUser>,
     Json(body): Json<RecordRecentBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let conn = state.db.lock().map_err(|_| {
-        json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Luna's index is busy. Try again.",
-        )
-    })?;
     let path = request_path(&body.path.unwrap_or_default())?;
     if path.is_empty() {
         // Opening a drive root is not a recent item — there is nothing to save.
         return Ok(Json(json!({ "ok": true })));
     }
-    if !crate::auth::can_inspect_path(&user, &conn, &body.drive_id, &path) {
-        return Err(json_error(
-            StatusCode::FORBIDDEN,
-            "You don't have permission to open this.",
-        ));
-    }
+    let save_failed = || {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't save that recent item.",
+        )
+    };
+    let drive = {
+        let conn = state.db.lock().map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna's index is busy. Try again.",
+            )
+        })?;
+        if !crate::auth::can_inspect_path(&user, &conn, &body.drive_id, &path) {
+            return Err(json_error(
+                StatusCode::FORBIDDEN,
+                "You don't have permission to open this.",
+            ));
+        }
+        files::drive_root(&conn, &body.drive_id).ok()
+    };
+    let Some(drive) = drive else {
+        return Err(save_failed());
+    };
+    let drive_conn = files::open_drive_db(&drive).map_err(|_| save_failed())?;
     let kind = body.kind.as_deref().unwrap_or("file");
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    files::recents::record(&conn, &user.id, &body.drive_id, &path, kind, now_ms).map_err(|_| {
-        json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Luna couldn't save that recent item.",
-        )
-    })?;
+    files::recents::record(
+        &drive_conn,
+        &user.id,
+        &body.drive_id,
+        &path,
+        kind,
+        now_ms,
+    )
+    .map_err(|_| save_failed())?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -765,29 +794,61 @@ async fn delete_recent(
     Extension(user): Extension<crate::auth::CurrentUser>,
     Query(query): Query<DeleteRecentQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let conn = state.db.lock().map_err(|_| {
+    let busy = || {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Luna's index is busy. Try again.",
         )
-    })?;
+    };
     if let (Some(drive_id), Some(path)) = (query.drive_id, query.path) {
         // Recents key on the canonical path — the removal must spell it
         // the same way the record did, or it silently matches nothing.
         let path = request_path(&path)?;
-        files::recents::remove(&conn, &user.id, &drive_id, &path).map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't remove that recent item.",
-            )
-        })?;
+        let drive = {
+            let conn = state.db.lock().map_err(|_| busy())?;
+            files::drive_root(&conn, &drive_id).ok()
+        };
+        if let Some(drive) = drive {
+            let drive_conn = files::open_drive_db(&drive).map_err(|_| {
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Luna couldn't remove that recent item.",
+                )
+            })?;
+            files::recents::remove(&drive_conn, &user.id, &path).map_err(|_| {
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Luna couldn't remove that recent item.",
+                )
+            })?;
+        }
     } else {
-        files::recents::clear_user(&conn, &user.id).map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't clear recents.",
-            )
-        })?;
+        let drives = {
+            let conn = state.db.lock().map_err(|_| busy())?;
+            crate::db::list_drives(&conn).map_err(|_| {
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Luna couldn't clear recents.",
+                )
+            })?
+        };
+        for drive in drives {
+            if !matches!(drive.state.as_str(), "as_is" | "readonly")
+                || drive.mount_point.is_empty()
+            {
+                continue;
+            }
+            let Ok(drive_conn) = files::open_drive_db(&drive) else {
+                continue;
+            };
+            if let Err(error) = files::recents::clear_user(&drive_conn, &user.id) {
+                tracing::warn!(
+                    drive = %drive.id,
+                    error = %error,
+                    "could not clear recents on a drive"
+                );
+            }
+        }
     }
     Ok(Json(json!({ "ok": true })))
 }
@@ -2744,7 +2805,25 @@ mod disconnected_drive_tests {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
-        crate::db::upsert_drive(&conn, "d1", "Vault", "missing", "ext4", "sdb", "").unwrap();
+        let root = dir.path().join("drive");
+        std::fs::create_dir_all(&root).unwrap();
+        let prefix = luna_core::marker::pick_prefix(&root).unwrap();
+        crate::drives::drive_db::create(
+            &root,
+            &luna_core::marker::Marker::new("d1", "Vault"),
+            &prefix,
+        )
+        .unwrap();
+        crate::db::upsert_drive(
+            &conn,
+            "d1",
+            "Vault",
+            "as_is",
+            "ext4",
+            "sdb",
+            root.to_str().unwrap(),
+        )
+        .unwrap();
         crate::db::set_drive_encrypted(&conn, "d1", true).unwrap();
         crate::db::set_drive_disconnected(&conn, "d1").unwrap();
         let member = crate::auth::CurrentUser {
@@ -2818,9 +2897,10 @@ mod disconnected_drive_tests {
 
     #[test]
     fn disconnecting_a_drive_keeps_its_recent_items_instead_of_deleting_them() {
-        let (_dir, state, member, _admin) = state_with_disconnected_drive();
+        let (dir, state, member, _admin) = state_with_disconnected_drive();
+        let root = dir.path().join("drive");
         {
-            let conn = state.db.lock().unwrap();
+            let conn = crate::drives::drive_db::open(&root).unwrap();
             conn.execute(
                 "INSERT INTO user_recents (user_id, drive_id, path, kind, accessed_at)
                  VALUES (?1, 'd1', 'Notes', 'dir', 100)",
@@ -2831,10 +2911,8 @@ mod disconnected_drive_tests {
         let Json(items) = get_recents_sync(state.clone(), member.clone()).unwrap();
         assert!(items.is_empty(), "recents are hidden while disconnected");
 
-        let count: i64 = state
-            .db
-            .lock()
-            .unwrap()
+        let drive_conn = crate::drives::drive_db::open(&root).unwrap();
+        let count: i64 = drive_conn
             .query_row(
                 "SELECT count(*) FROM user_recents WHERE drive_id = 'd1'",
                 [],

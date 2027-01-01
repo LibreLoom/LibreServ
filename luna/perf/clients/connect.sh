@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Luna Connect journeys that run on one machine: C2 (device status pull) and
-# C5 (cloud backup pack upload). C3/C4 (pages) run from luna/connect/web with
+# C5 (offsite backup pack upload). C3/C4 (pages) run from luna/connect/web with
 # perf/clients/connect-pages.mjs; this script's `start` prints its env.
 # See luna/perf/README.md -> "Desktop and Connect".
 #

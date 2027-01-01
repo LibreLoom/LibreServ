@@ -13,12 +13,12 @@ Read-only recon for `luna/v0.0.12..HEAD` (`5e8119744..0850cd91b`). Reviewed `lun
 | `POST /api/v1/account/step-up` | `account_email.go:122` | session + verified email | password re-check, one step-up token (10 min), synchronous Nightmail send |
 | `POST /api/v1/account/resend-verification` | `account_email.go:282` | session | 3/60 s per account, replaces verification token |
 | `POST /api/v1/account/email` | `account_email.go:344` | session, unverified only | changes address, replaces verification token, 3/60 s |
-| `GET /api/v1/cloud/lunas` | `cloud_read.go:64` | session + verified | Luna names, sizes, dates, link state; not step-up gated |
-| `GET /api/v1/cloud/lunas/{lunaID}/records/{kind}` | `cloud_read.go:164` | session + verified + **step-up** | all records of one kind; billed egress |
-| `GET /api/v1/cloud/lunas/{lunaID}/packs/{id}` | `cloud_read.go:178` | session + verified | streams pack; deliberately not step-up gated (`server.go:131`) |
-| `POST /api/v1/cloud/lunas/{lunaID}/delete` | `cloud_delete.go:33` | session + verified + password | purge one identity under storage lock |
-| `POST /api/v1/cloud/lunas/{lunaID}/private/challenge`, `/open` | `private_open.go:360,374` | session + verified + **step-up** | 30-minute private session token |
-| `GET/POST/DELETE /api/v1/cloud/share-links` | `share_links.go:146,86,184` | session + verified + **step-up** | one live link per Luna; create replaces old |
+| `GET /api/v1/offsite/lunas` | `offsite_read.go:64` | session + verified | Luna names, sizes, dates, link state; not step-up gated |
+| `GET /api/v1/offsite/lunas/{lunaID}/records/{kind}` | `offsite_read.go:164` | session + verified + **step-up** | all records of one kind; billed egress |
+| `GET /api/v1/offsite/lunas/{lunaID}/packs/{id}` | `offsite_read.go:178` | session + verified | streams pack; deliberately not step-up gated (`server.go:131`) |
+| `POST /api/v1/offsite/lunas/{lunaID}/delete` | `offsite_delete.go:33` | session + verified + password | purge one identity under storage lock |
+| `POST /api/v1/offsite/lunas/{lunaID}/private/challenge`, `/open` | `private_open.go:360,374` | session + verified + **step-up** | 30-minute private session token |
+| `GET/POST/DELETE /api/v1/offsite/share-links` | `share_links.go:146,86,184` | session + verified + **step-up** | one live link per Luna; create replaces old |
 | `GET /api/v1/share` | `share_links.go:204` | `X-Share-Token` only | Luna name, owner email, expiry; writes `last_opened_at` |
 | `GET /api/v1/share/records/{kind}` | `share_links.go:235` | share token | all record names + base64 ciphertext/signed records |
 | `GET /api/v1/share/packs/{id}` | `share_links.go:248` | share token | streams pack with 3x stored-bytes cap |
@@ -31,7 +31,7 @@ Web routes: `/verify-email` (`App.jsx:62`), `/share` (`App.jsx:83`), `/backups` 
 ## 2. Data flows
 
 1. Owner: session -> `POST /account/step-up` with password -> token emailed -> `/verify-email#token` -> `POST /account/verify-email` -> `sessions.stepped_up_at` -> records/share APIs.
-2. Share recipient: `/share#<token>` -> `GET /api/v1/share` -> phrase unlock in browser -> `GET /api/v1/share/records/*` and `/packs/*` -> private challenge/open if needed. The phrase, not the link, chooses what decrypts (`cloudUnlock.js:24-98`).
+2. Share recipient: `/share#<token>` -> `GET /api/v1/share` -> phrase unlock in browser -> `GET /api/v1/share/records/*` and `/packs/*` -> private challenge/open if needed. The phrase, not the link, chooses what decrypts (`offsiteUnlock.js:24-98`).
 3. Luna device: saved device token -> `POST /devices/pair/claim` -> rolling bearer credential -> `POST /token/refresh` -> `/storage/*` and `/status`.
 4. Site mail: handlers -> `mail.Client.deliver` -> `POST {base_url}/v1/emails/send` (`mail.go:142`); provider row is read on every send (`mail.go:215-237`).
 
@@ -58,8 +58,8 @@ Web routes: `/verify-email` (`App.jsx:62`), `/share` (`App.jsx:83`), `/backups` 
 
 - **Cards:** `BackupRow` is now one card per backup (`BackupRow.jsx:9-36`). `BackupIdentityGroup` owns per-identity expansion in `sessionStorage` (`BackupIdentityGroup.jsx:8-35`), while `BackupsPage` owns `chosenId` and `unlocked` (`BackupsPage.jsx:118-159`). `unlocked` is keyed by `lunaId`, so changing Luna drops decrypted data.
 - **B2 fix:** `loadScopeRecord` now checks the `storage_records` index before asking object storage for a `pscopes` object, avoiding a false private-scope error for ordinary B2 packs (`private_open.go:160-176`). B2 404 is wrapped as `fs.ErrNotExist` (`b2_files.go:91-94`), and `Auto.Get` maps both-backend misses to not-exist (`auto.go:77-86`).
-- **Remaining error path:** `Auto.isNotExist` still string-matches `"not found"` (`auto.go:212-215`), so a 5xx body containing that phrase can be misread as absence. `writePack` turns every storage error into 404 (`cloud_read.go:376-383`), so a B2 outage looks like a missing backup.
-- **Authorization:** `DeleteLuna` checks verified email, password, account-scoped identity, then repeats the check under the storage lock (`cloud_delete.go:33-79`). Share create checks `cloudLunaOnAccount` (`share_links.go:99`). No cross-account IDOR found in the changed handlers. Stripe code was not changed in this range; no payment bypass found in the diff.
+- **Remaining error path:** `Auto.isNotExist` still string-matches `"not found"` (`auto.go:212-215`), so a 5xx body containing that phrase can be misread as absence. `writePack` turns every storage error into 404 (`offsite_read.go:376-383`), so a B2 outage looks like a missing backup.
+- **Authorization:** `DeleteLuna` checks verified email, password, account-scoped identity, then repeats the check under the storage lock (`offsite_delete.go:33-79`). Share create checks `offsiteLunaOnAccount` (`share_links.go:99`). No cross-account IDOR found in the changed handlers. Stripe code was not changed in this range; no payment bypass found in the diff.
 
 ## 6. Pairing and unbind
 
@@ -81,7 +81,7 @@ No pairing backend file changed in `luna/v0.0.12..HEAD`; the existing state mach
 
 ## 8. Existing tests and gaps
 
-Present: share replacement/dead-link/IDOR/egress tests (`share_links_test.go`), step-up binding/single-use/gate tests (`account_step_up_test.go`), B2 missing-object and migration tests (`auto_test.go`, `cloud_read_test.go`), VerifyEmail and SharePage UI tests, Nightmail client tests (`mail_test.go`).
+Present: share replacement/dead-link/IDOR/egress tests (`share_links_test.go`), step-up binding/single-use/gate tests (`account_step_up_test.go`), B2 missing-object and migration tests (`auto_test.go`, `offsite_read_test.go`), VerifyEmail and SharePage UI tests, Nightmail client tests (`mail_test.go`).
 
 Gaps:
 - No HTTP-middleware test for `/account/verify-email` or `POST /account/step-up`; handler tests bypass CSRF/cookies.
@@ -126,19 +126,19 @@ Fix sketch: render the share-link card outside the phrase-unlocked branch, gated
 
 ### R-connect-3: Share record reads are uncapped and unauthenticated beyond the bearer link
 Severity: P2 (high)
-Where: `share_links.go:204-242`, `cloud_read.go:243-291` (`887ebe9be`)
+Where: `share_links.go:204-242`, `offsite_read.go:243-291` (`887ebe9be`)
 What: `GET /share/records/{kind}` returns every record of a kind for the Luna, with no egress cap or rate limit. Only pack downloads use `reserveShareEgress` (`share_links.go:284-305`). `Info` also writes `last_opened_at` on every request.
 Why it matters: Anyone with a leaked link can repeatedly pull the full encrypted record set and metadata, consuming bandwidth and DB work; only pack bytes are capped.
-Evidence: `writeRecords` bills egress but never refuses (`cloud_read.go:288-291`); `Pack` has the only cap.
+Evidence: `writeRecords` bills egress but never refuses (`offsite_read.go:288-291`); `Pack` has the only cap.
 Repro / test gap: Loop `/api/v1/share/records/snapshots` with one valid token; no 429. No test covers record-read limits.
 Fix sketch: apply a per-link record-read budget or rate limit, and cap total egress consistently with packs.
 
 ### R-connect-4: Missing private-scope index row downgrades a private pack to ordinary
 Severity: P2 (medium)
-Where: `private_open.go:160-176`, `cloud_read.go:352-375` (`67c123226`)
+Where: `private_open.go:160-176`, `offsite_read.go:352-375` (`67c123226`)
 What: `loadScopeRecord` returns `(false, nil)` when the `storage_records` row for `pscopes/<scope>` is absent. `writePack` then treats the pack as non-private and serves it without `X-Private-Token`. A deleted or failed pscopes record is enough to bypass the private-session check for that pack's ciphertext.
 Why it matters: The pack is encrypted, but the private gate is defense in depth; any account session or share link can fetch the bytes without proving the phrase. It also makes missing metadata look like a normal backup.
-Evidence: index miss returns `false` (`private_open.go:171-176`); `writePack` only requires a session when `isPrivate` (`cloud_read.go:359-375`).
+Evidence: index miss returns `false` (`private_open.go:171-176`); `writePack` only requires a session when `isPrivate` (`offsite_read.go:359-375`).
 Repro / test gap: Write a private pack and pscope, delete the pscope record, then GET the pack without a private header. No test covers a missing pscope object.
 Fix sketch: carry an explicit private flag on `storage_packs`, or return an error/500 when a pack's scope looks private but its pscope cannot be read.
 

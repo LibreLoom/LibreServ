@@ -90,7 +90,7 @@ var pathOverrides = map[string][]string{
 	"keys":                  {"go-build", "luna-ci", "luna-pq-guardrails"},
 	"luna/crates/luna-feed": {"luna-ci", "luna-pq-guardrails"},
 	"luna/desktop":          {"luna-ci", "luna-pq-guardrails"},
-	"shared/ui/lib/cloud":   {"luna-web-typecheck", "luna-pq-guardrails"},
+	"shared/ui/lib/offsite":   {"luna-web-typecheck", "luna-pq-guardrails"},
 }
 
 // repoWideTests are the tests whose WorkDir is the repo root: any change can

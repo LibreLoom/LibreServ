@@ -55,7 +55,7 @@ const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
 export function buildNeedsYouItems(input) {
   const isAdmin = !!input?.isAdmin;
   const userId = input?.userId ?? "";
-  // After a remote unbind, a cloud backup still holding its device token waits on the website,
+  // After a remote unbind, an offsite backup still holding its device token waits on the website,
   // not on another token, so the row says the step that actually relinks it.
   const backupRows = (input?.backupRows ?? []).map((row) => withConnectLinkReason(row, input?.connect));
 
@@ -89,7 +89,7 @@ function connectPaused(link) {
 }
 
 /**
- * Cloud backups are paused while a managed Luna with a device token is unlinked. An Admin can
+ * Offsite backups are paused while a managed Luna with a device token is unlinked. An Admin can
  * relink or remove it on the website; a Member can only be told an Admin handles it.
  * @param {NeedsYouInput} input
  * @returns {NeedsYouItem | null}
@@ -103,8 +103,8 @@ function connectPausedItem(input) {
     tone: "warning",
     title: ["Luna Connect isn't accepting this Luna's connection"],
     detail: isAdmin
-      ? "Cloud backups are paused. Reconnect this Luna on the Luna Connect website."
-      : "Cloud backups are paused. Ask an Admin to reconnect this Luna on the Luna Connect website.",
+      ? "Offsite backups are paused. Reconnect this Luna on the Luna Connect website."
+      : "Offsite backups are paused. Ask an Admin to reconnect this Luna on the Luna Connect website.",
     ...(isAdmin ? { action: { label: "Open Luna Connect", href: LUNA_CONNECT_URL } } : {}),
   };
 }
@@ -150,7 +150,7 @@ function buildAdminItems(input) {
   // A revoked Luna always carries the credential-rejected error; the website is where it is fixed.
   const revoked = input.connect?.state === "revoked";
   const connectError = revoked
-    ? "Luna Connect revoked this Luna, so cloud backups are paused. Reconnect it on the Luna Connect website."
+    ? "Luna Connect revoked this Luna, so offsite backups are paused. Reconnect it on the Luna Connect website."
     : input.connect?.connect_error || "";
   const connectShown = typeof connectError === "string" && connectError.trim() !== "";
   if (connectShown) items.push(deviceTokenItem(connectError, revoked));

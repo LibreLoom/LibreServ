@@ -31,7 +31,7 @@ function backup(overrides = {}) {
   };
 }
 
-function cloudBackup(overrides = {}) {
+function offsiteBackup(overrides = {}) {
   return {
     id: "c1",
     kind: "folder",
@@ -58,50 +58,52 @@ function json(body, status = 200) {
 function stubBackupApi({
   drives = [],
   backups = [],
-  cloudBackups = [],
+  offsiteBackups = [],
   connect = { connect_active: false },
   onCreate,
   onRun,
   onDelete,
-  onCloudCreate,
-  onCloudRun,
-  onCloudDelete,
-  cloudCreateGate,
+  onOffsiteCreate,
+  onOffsiteRun,
+  onOffsiteCheck,
+  onOffsiteDelete,
+  offsiteCreateGate,
   runReply = { status: 200, body: { done: true } },
-  cloudRunReply = { status: 200, body: { done: true } },
+  offsiteRunReply = { status: 200, body: { done: true } },
   deleteReply = { status: 200, body: {} },
   privateItem = { private: false, inside_private: false, mine: false, owner_name: "" },
   covered = [],
   onOldCopiesDelete,
   phrase = { set: true, set_at: 1, luna_id: "luna-1", signing_public: "sig" },
-  cloudCreateReply = null,
+  offsiteCreateReply = null,
   onIdentity,
   onResume,
 } = /** @type {{
   drives?: any[],
   backups?: any[],
-  cloudBackups?: any[],
-  connect?: { connect_active: boolean, cloud_backup?: string },
+  offsiteBackups?: any[],
+  connect?: { connect_active: boolean, offsite_backup?: string },
   onCreate?: (body: any) => void,
   onRun?: (body: any) => void,
   onDelete?: (url: string) => void,
-  onCloudCreate?: (body: any) => void,
-  onCloudRun?: (url: string) => void,
-  onCloudDelete?: (url: string) => void,
-  cloudCreateGate?: Promise<unknown>,
+  onOffsiteCreate?: (body: any) => void,
+  onOffsiteRun?: (url: string) => void,
+  onOffsiteCheck?: (url: string) => void,
+  onOffsiteDelete?: (url: string) => void,
+  offsiteCreateGate?: Promise<unknown>,
   runReply?: { status: number, body: any },
-  cloudRunReply?: { status: number, body: any },
+  offsiteRunReply?: { status: number, body: any },
   deleteReply?: { status: number, body: any },
   privateItem?: { private: boolean, inside_private: boolean, mine: boolean, owner_name: string },
   covered?: Array<{ kind: string, target_drive: string, path: string, name: string }>,
   onOldCopiesDelete?: (url: string) => void,
   phrase?: any,
-  cloudCreateReply?: { status: number, body: any } | null,
+  offsiteCreateReply?: { status: number, body: any } | null,
   onIdentity?: () => void,
   onResume?: (url: string) => void,
 }} */ ({})) {
-  // The cloud list changes when a backup is created or deleted, like the server's does.
-  const cloud = cloudBackups.map((b) => ({ ...b }));
+  // Offsite list changes when a backup is created or deleted, like the server's does.
+  const offsite = offsiteBackups.map((b) => ({ ...b }));
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url, init) => {
@@ -113,12 +115,12 @@ function stubBackupApi({
       if (u.includes("/setup")) {
         return json({ setup_completed: true });
       }
-      if (u.startsWith("/api/v1/cloud/identity") && method === "POST") {
+      if (u.startsWith("/api/v1/offsite/identity") && method === "POST") {
         onIdentity?.();
         phrase = { ...phrase, luna_id: "luna-new", signing_public: "sig-new" };
         return json({ luna_id: "luna-new", signing_public: "sig-new" });
       }
-      if (u.startsWith("/api/v1/cloud/phrase")) {
+      if (u.startsWith("/api/v1/offsite/phrase")) {
         return json(phrase);
       }
       if (u.startsWith("/api/v1/private-backups/item")) {
@@ -128,34 +130,38 @@ function stubBackupApi({
         onOldCopiesDelete?.(u);
         return json({ ok: true });
       }
-      if (u.startsWith("/api/v1/cloud/backups")) {
+      if (u.startsWith("/api/v1/offsite/backups")) {
         if (method === "POST" && /\/run(\?|$)/.test(u)) {
-          onCloudRun?.(u);
-          return json(cloudRunReply.body, cloudRunReply.status);
+          onOffsiteRun?.(u);
+          return json(offsiteRunReply.body, offsiteRunReply.status);
+        }
+        if (method === "POST" && /\/check(\?|$)/.test(u)) {
+          onOffsiteCheck?.(u);
+          return json({ done: true });
         }
         if (method === "DELETE") {
-          onCloudDelete?.(u);
+          onOffsiteDelete?.(u);
           const id = u.split("/").pop();
-          const index = cloud.findIndex((b) => b.id === id);
-          if (index >= 0) cloud.splice(index, 1);
+          const index = offsite.findIndex((b) => b.id === id);
+          if (index >= 0) offsite.splice(index, 1);
           return json(deleteReply.body, deleteReply.status);
         }
         if (method === "POST") {
           const body = JSON.parse(init?.body || "{}");
-          await cloudCreateGate;
-          onCloudCreate?.(body);
-          if (cloudCreateReply) return json(cloudCreateReply.body, cloudCreateReply.status);
-          const created = cloudBackup({
+          await offsiteCreateGate;
+          onOffsiteCreate?.(body);
+          if (offsiteCreateReply) return json(offsiteCreateReply.body, offsiteCreateReply.status);
+          const created = offsiteBackup({
             id: "c-new",
             source_drive: body.source_drive_id,
             source_path: body.source_path,
             source_name: body.source_path,
             last_ok_at: 0,
           });
-          cloud.push(created);
+          offsite.push(created);
           return json(created);
         }
-        return json(cloud);
+        return json(offsite);
       }
       if (u.includes("/api/v1/drives") && !u.includes("/detected") && !u.includes("/files") && !u.includes("/health")) {
         return json(drives);
@@ -184,8 +190,8 @@ function stubBackupApi({
         return json(backups);
       }
       if (u.includes("/api/v1/connect/status")) {
-        // A linked Luna can store cloud copies unless a test says otherwise, as lunad answers.
-        return json({ cloud_backup: connect.connect_active ? "ready" : "not_linked", ...connect });
+        // A linked Luna can store offsite copies unless a test says otherwise, as lunad answers.
+        return json({ offsite_backup: connect.connect_active ? "ready" : "not_linked", ...connect });
       }
       return new Response("{}", { status: 500 });
     }),
@@ -242,7 +248,7 @@ describe("ProtectSheet", () => {
     expect(await screen.findByText("Backup started.")).toBeInTheDocument();
   });
 
-  it("explains when a second drive is missing but still shows cloud", async () => {
+  it("explains when a second drive is missing but still shows offsite", async () => {
     stubBackupApi({
       drives: [{ id: "d1", label: "Main", mount_point: "/mnt/main" }],
       backups: [],
@@ -250,7 +256,7 @@ describe("ProtectSheet", () => {
     });
     renderSheet();
     expect(await screen.findByText(/Plug in another drive to turn this on/i)).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: /In the cloud/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Offsite/i })).toBeInTheDocument();
     expect(screen.getByText(/Link this Luna to Luna Connect/)).toBeInTheDocument();
   });
 
@@ -273,24 +279,24 @@ describe("ProtectSheet", () => {
     expect(await screen.findByRole("option", { name: "Archive" })).toBeInTheDocument();
   });
 
-  it("keeps a cloud backup out of the On other drives section", async () => {
+  it("keeps an offsite backup out of the On other drives section", async () => {
     stubBackupApi({
       drives: [
         { id: "d1", label: "Main", mount_point: "/mnt/main" },
         { id: "d2", label: "Backup", mount_point: "/mnt/backup" },
       ],
-      // Even if a cloud row ever reached the drive list, it must not show as a drive backup.
+      // Even if an offsite row ever reached the drive list, it must not show as a drive backup.
       backups: [
         backup({
           id: "c1",
-          kind: "cloud",
+          kind: "offsite",
           target_drive: "",
           target_drive_name: "Unnamed drive",
           last_ok_at: 0,
           first_done: false,
         }),
       ],
-      cloudBackups: [],
+      offsiteBackups: [],
     });
     renderSheet();
     const section = (await screen.findByRole("heading", { name: /On other drives/i })).closest("section");
@@ -578,32 +584,32 @@ describe("ProtectSheet", () => {
     expect(screen.getByRole("button", { name: "Delete backup" })).toBeInTheDocument();
   });
 
-  it("shows a cloud backup problem on the cloud row", async () => {
+  it("shows an offsite backup problem offsite row", async () => {
     stubBackupApi({
       drives: [{ id: "d1", label: "Main", mount_point: "/mnt/main" }],
       connect: { connect_active: true },
-      cloudBackups: [
-        cloudBackup({
+      offsiteBackups: [
+        offsiteBackup({
           state: "failing",
           last_ok_at: 0,
-          last_error: "Cloud backup for this account is full. Remove some files, then try again.",
+          last_error: "Offsite backup for this account is full. Remove some files, then try again.",
         }),
       ],
     });
     renderSheet();
     expect(
       await screen.findByText(
-        "Cloud backup for this account is full. Remove some files, then try again.",
+        "Offsite backup for this account is full. Remove some files, then try again.",
       ),
     ).toBeInTheDocument();
   });
 
-  it("says First backup in progress and labels the button Backing up while a cloud run is in flight", async () => {
+  it("says First backup in progress and labels the button Backing up while an offsite run is in flight", async () => {
     stubBackupApi({
       drives: [{ id: "d1", label: "Main", mount_point: "/mnt/main" }],
       connect: { connect_active: true },
-      cloudBackups: [
-        cloudBackup({ state: "ok", last_ok_at: 0, first_done: false, running: true }),
+      offsiteBackups: [
+        offsiteBackup({ state: "ok", last_ok_at: 0, first_done: false, running: true }),
       ],
     });
     renderSheet();
@@ -614,78 +620,95 @@ describe("ProtectSheet", () => {
     expect(screen.queryByRole("button", { name: "Back up now" })).not.toBeInTheDocument();
   });
 
-  it("says Backing up while a later cloud backup is running", async () => {
+  it("says Backing up while a later offsite backup is running", async () => {
     stubBackupApi({
       drives: [{ id: "d1", label: "Main", mount_point: "/mnt/main" }],
       connect: { connect_active: true },
-      cloudBackups: [cloudBackup({ state: "ok", running: true })],
+      offsiteBackups: [offsiteBackup({ state: "ok", running: true })],
     });
     renderSheet();
     expect((await screen.findAllByText("Backing up")).length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: "Backing up" })).toBeDisabled();
   });
 
-  it("lets an admin back up a folder to the cloud when connected", async () => {
+  it("lets an admin back up a folder offsite when connected", async () => {
     const user = userEvent.setup();
-    const onCloudCreate = vi.fn();
+    const onOffsiteCreate = vi.fn();
     stubBackupApi({
       drives: [{ id: "d1", label: "Main", mount_point: "/mnt/main" }],
       connect: { connect_active: true },
-      cloudBackups: [],
-      onCloudCreate,
+      offsiteBackups: [],
+      onOffsiteCreate,
     });
     renderSheet();
-    await user.click(await screen.findByRole("button", { name: "Back up to the cloud" }));
+    await user.click(await screen.findByRole("button", { name: "Back up offsite" }));
     await waitFor(() =>
-      expect(onCloudCreate).toHaveBeenCalledWith({ source_drive_id: "d1", source_path: "photos" }),
+      expect(onOffsiteCreate).toHaveBeenCalledWith({ source_drive_id: "d1", source_path: "photos" }),
     );
-    expect(await screen.findByText("Cloud backup started.")).toBeInTheDocument();
+    expect(await screen.findByText("Offsite backup started.")).toBeInTheDocument();
   });
 
-  it("confirms before deleting a cloud backup and calls the cloud delete route", async () => {
+  it("lets an admin check an offsite backup from its details sheet", async () => {
     const user = userEvent.setup();
-    const onCloudDelete = vi.fn();
+    const onOffsiteCheck = vi.fn();
+    stubBackupApi({
+      drives: [{ id: "d1", label: "Main", mount_point: "/mnt/main" }],
+      connect: { connect_active: true, offsite_backup: "ready" },
+      offsiteBackups: [offsiteBackup({ id: "c1" })],
+      onOffsiteCheck,
+    });
+    renderSheet();
+    await user.click(await screen.findByRole("button", { name: "Check" }));
+    await waitFor(() =>
+      expect(onOffsiteCheck).toHaveBeenCalledWith(expect.stringContaining("/api/v1/offsite/backups/c1/check")),
+    );
+    expect(await screen.findByText("Offsite backup check passed.")).toBeInTheDocument();
+  });
+
+  it("confirms before deleting an offsite backup and calls offsite delete route", async () => {
+    const user = userEvent.setup();
+    const onOffsiteDelete = vi.fn();
     stubBackupApi({
       drives: [{ id: "d1", label: "Main", mount_point: "/mnt/main" }],
       connect: { connect_active: true },
-      cloudBackups: [cloudBackup({ id: "c1" })],
-      onCloudDelete,
+      offsiteBackups: [offsiteBackup({ id: "c1" })],
+      onOffsiteDelete,
     });
     renderSheet();
-    await user.click(await screen.findByRole("button", { name: "Delete cloud backup" }));
-    const dialog = await screen.findByRole("dialog", { name: /Delete cloud backup\?/ });
+    await user.click(await screen.findByRole("button", { name: "Delete offsite backup" }));
+    const dialog = await screen.findByRole("dialog", { name: /Delete offsite backup\?/ });
     expect(within(dialog).getByText(/The original files stay/)).toBeInTheDocument();
-    await user.click(within(dialog).getByRole("button", { name: "Delete cloud backup" }));
+    await user.click(within(dialog).getByRole("button", { name: "Delete offsite backup" }));
     await waitFor(() =>
-      expect(onCloudDelete).toHaveBeenCalledWith(expect.stringContaining("/api/v1/cloud/backups/c1")),
+      expect(onOffsiteDelete).toHaveBeenCalledWith(expect.stringContaining("/api/v1/offsite/backups/c1")),
     );
-    expect(await screen.findByText("Cloud backup deleted.")).toBeInTheDocument();
+    expect(await screen.findByText("Offsite backup deleted.")).toBeInTheDocument();
   });
 
-  it("asks for a payment card and blocks Back up to the cloud while Luna Connect has none", async () => {
+  it("asks for a payment card and blocks Back up offsite while Luna Connect has none", async () => {
     stubBackupApi({
       drives: [{ id: "d1", label: "Main", mount_point: "/mnt/main" }],
-      connect: { connect_active: true, cloud_backup: "no_payment" },
-      cloudBackups: [],
+      connect: { connect_active: true, offsite_backup: "no_payment" },
+      offsiteBackups: [],
     });
     renderSheet();
     expect(await screen.findByText(/Add a payment card at Luna Connect/)).toBeInTheDocument();
     expect(screen.getByText("connect.luna.libreloom.org")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Back up to the cloud" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Back up offsite" })).toBeDisabled();
   });
 
   it("does not ask for a card when Connect pairing is the problem", async () => {
     stubBackupApi({
       drives: [{ id: "d1", label: "Main", mount_point: "/mnt/main" }],
-      connect: { connect_active: true, cloud_backup: "not_linked" },
-      cloudBackups: [],
+      connect: { connect_active: true, offsite_backup: "not_linked" },
+      offsiteBackups: [],
     });
     renderSheet();
-    expect(await screen.findByRole("button", { name: "Back up to the cloud" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "Back up offsite" })).toBeDisabled();
     expect(screen.queryByText(/Add a payment card/)).not.toBeInTheDocument();
   });
 
-  it("keeps Back up to the cloud disabled while it is being added, then shows the cloud row", async () => {
+  it("keeps Back up offsite disabled while it is being added, then shows offsite row", async () => {
     const user = userEvent.setup();
     /** @type {((value?: unknown) => void) | undefined} */
     let resolveCreate;
@@ -695,11 +718,11 @@ describe("ProtectSheet", () => {
     stubBackupApi({
       drives: [{ id: "d1", label: "Main", mount_point: "/mnt/main" }],
       connect: { connect_active: true },
-      cloudBackups: [],
-      cloudCreateGate: createGate,
+      offsiteBackups: [],
+      offsiteCreateGate: createGate,
     });
     renderSheet();
-    const btn = await screen.findByRole("button", { name: "Back up to the cloud" });
+    const btn = await screen.findByRole("button", { name: "Back up offsite" });
     expect(btn).not.toBeDisabled();
 
     await user.click(btn);
@@ -708,11 +731,11 @@ describe("ProtectSheet", () => {
     expect(btn).toBeDisabled();
     expect(btn).toHaveAttribute("aria-busy", "true");
 
-    // Complete the POST; the list refetches and the cloud row replaces the button
+    // Complete the POST; the list refetches and offsite row replaces the button
     resolveCreate?.();
 
-    expect(await screen.findByRole("button", { name: "Delete cloud backup" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Back up to the cloud" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Delete offsite backup" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Back up offsite" })).not.toBeInTheDocument();
     expect(screen.getByText("On")).toBeInTheDocument();
   });
 
@@ -724,7 +747,7 @@ describe("ProtectSheet", () => {
       ],
       backups: [backup({ id: "b1", target_drive: "d2", target_drive_name: "Backup", can_delete: false })],
       connect: { connect_active: true },
-      cloudBackups: [cloudBackup({ id: "c1" })],
+      offsiteBackups: [offsiteBackup({ id: "c1" })],
       privateItem: { private: true, inside_private: false, mine: false, owner_name: "Sam" },
     });
     renderSheet();
@@ -734,12 +757,12 @@ describe("ProtectSheet", () => {
     expect(screen.getByText("Backup")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Back up now" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Delete backup" })).not.toBeInTheDocument();
-    // No create controls, and the cloud section is hidden.
+    // No create controls, and offsite section is hidden.
     expect(screen.queryByText(/Back up to/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Back up" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Choose a drive" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: /In the cloud/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Delete cloud backup" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /Offsite/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete offsite backup" })).not.toBeInTheDocument();
   });
 
   it("a folder inside your own private item can be backed up like the item", async () => {
@@ -750,7 +773,7 @@ describe("ProtectSheet", () => {
       ],
       backups: [],
       connect: { connect_active: true },
-      cloudBackups: [],
+      offsiteBackups: [],
       privateItem: { private: true, inside_private: true, mine: true, owner_name: "Max" },
       // The private item's own backup never holds this folder (db::covering_protection).
       covered: [],
@@ -759,7 +782,7 @@ describe("ProtectSheet", () => {
     expect(await screen.findByText("This folder is private, so only you can back it up.")).toBeInTheDocument();
     expect(screen.queryByText(/Included in the backup of/)).not.toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "Choose a drive" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Back up to the cloud" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back up offsite" })).toBeInTheDocument();
   });
 
   it("a folder a bigger backup already holds says so and offers no backup of its own", async () => {
@@ -770,17 +793,17 @@ describe("ProtectSheet", () => {
       ],
       backups: [],
       connect: { connect_active: true },
-      cloudBackups: [],
+      offsiteBackups: [],
       covered: [
         { kind: "drive", target_drive: "d2", path: "family", name: "family" },
-        { kind: "cloud", target_drive: "", path: "family", name: "family" },
+        { kind: "offsite", target_drive: "", path: "family", name: "family" },
       ],
     });
     renderSheet();
     expect((await screen.findAllByText("family")).length).toBe(2);
     expect(screen.getAllByText(/Included in the backup of/)).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "Choose a drive" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Back up to the cloud" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Back up offsite" })).not.toBeInTheDocument();
   });
 
   it("an existing backup a bigger one has taken over shows a notice and no Back up now", async () => {
@@ -792,7 +815,7 @@ describe("ProtectSheet", () => {
       backups: [
         backup({ id: "b1", target_drive: "d2", target_drive_name: "Backup", covered_by: { path: "family", name: "family" } }),
       ],
-      cloudBackups: [],
+      offsiteBackups: [],
       covered: [{ kind: "drive", target_drive: "d2", path: "family", name: "family" }],
     });
     renderSheet();
@@ -808,16 +831,16 @@ describe("ProtectSheet", () => {
       ],
       backups: [],
       connect: { connect_active: true },
-      cloudBackups: [cloudBackup({ id: "c1" })],
+      offsiteBackups: [offsiteBackup({ id: "c1" })],
       privateItem: { private: true, inside_private: false, mine: true, owner_name: "Max" },
     });
     renderSheet();
     expect(await screen.findByText("This folder is private, so only you can back it up.")).toBeInTheDocument();
-    expect(screen.getByText("Its cloud copy opens only with your recovery phrase. Without the phrase, it can't be restored.")).toBeInTheDocument();
+    expect(screen.getByText("Its offsite copy opens only with your recovery phrase. Without the phrase, it can't be restored.")).toBeInTheDocument();
     expect(screen.queryByText(/Private items inside/)).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /On other drives/i })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: /In the cloud/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Delete cloud backup" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Offsite/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete offsite backup" })).toBeInTheDocument();
   });
 
   it("old phrase versions show with Remove now; confirming calls DELETE and toasts", async () => {
@@ -826,8 +849,8 @@ describe("ProtectSheet", () => {
     stubBackupApi({
       drives: [{ id: "d1", label: "Main", mount_point: "/mnt/main" }],
       connect: { connect_active: true },
-      cloudBackups: [
-        cloudBackup({
+      offsiteBackups: [
+        offsiteBackup({
           id: "c1",
           old_phrase_copies: { count: 2, removed_at: Math.floor(Date.UTC(2026, 2, 3, 12) / 1000) },
         }),
@@ -838,7 +861,7 @@ describe("ProtectSheet", () => {
     expect(await screen.findByText(/Older versions made with your old recovery phrase/)).toBeInTheDocument();
     expect(screen.getByText(/removed/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Remove now" }));
-    const dialog = await screen.findByRole("dialog", { name: /Remove older cloud versions\?/ });
+    const dialog = await screen.findByRole("dialog", { name: /Remove older offsite versions\?/ });
     expect(within(dialog).getByText(/will be gone/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Remove" }));
     await waitFor(() =>
@@ -868,80 +891,80 @@ describe("ProtectSheet", () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["private-backups-mine"] });
   });
 
-  it("refreshes the private backup lists when a cloud backup is deleted from the sheet", async () => {
+  it("refreshes the private backup lists when an offsite backup is deleted from the sheet", async () => {
     const user = userEvent.setup();
     stubBackupApi({
       drives: [{ id: "d1", label: "Main", mount_point: "/mnt/main" }],
       connect: { connect_active: true },
-      cloudBackups: [cloudBackup({ id: "c1" })],
+      offsiteBackups: [offsiteBackup({ id: "c1" })],
     });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const invalidate = vi.spyOn(client, "invalidateQueries");
     renderSheet({}, client);
-    await user.click(await screen.findByRole("button", { name: "Delete cloud backup" }));
-    const dialog = await screen.findByRole("dialog", { name: /Delete cloud backup\?/ });
-    await user.click(within(dialog).getByRole("button", { name: "Delete cloud backup" }));
-    expect(await screen.findByText("Cloud backup deleted.")).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Delete offsite backup" }));
+    const dialog = await screen.findByRole("dialog", { name: /Delete offsite backup\?/ });
+    await user.click(within(dialog).getByRole("button", { name: "Delete offsite backup" }));
+    expect(await screen.findByText("Offsite backup deleted.")).toBeInTheDocument();
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["private-backups-summary"] });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["private-backups-mine"] });
   });
 });
 
 describe("ProtectButton", () => {
-  describe("starting a cloud backup with a phrase step", () => {
-    const connected = { connect_active: true, cloud_backup: "ready" };
+  describe("starting an offsite backup with a phrase step", () => {
+    const connected = { connect_active: true, offsite_backup: "ready" };
 
     it("starts the backup straight away when a phrase is saved, once", async () => {
       const user = userEvent.setup();
-      const onCloudCreate = vi.fn();
-      stubBackupApi({ connect: connected, onCloudCreate });
+      const onOffsiteCreate = vi.fn();
+      stubBackupApi({ connect: connected, onOffsiteCreate });
       renderSheet();
-      await user.click(await screen.findByRole("button", { name: "Back up to the cloud" }));
-      await waitFor(() => expect(onCloudCreate).toHaveBeenCalledTimes(1));
-      expect(onCloudCreate).toHaveBeenCalledWith({ source_drive_id: "d1", source_path: "photos" });
-      expect(await screen.findByText("Cloud backup started.")).toBeInTheDocument();
+      await user.click(await screen.findByRole("button", { name: "Back up offsite" }));
+      await waitFor(() => expect(onOffsiteCreate).toHaveBeenCalledTimes(1));
+      expect(onOffsiteCreate).toHaveBeenCalledWith({ source_drive_id: "d1", source_path: "photos" });
+      expect(await screen.findByText("Offsite backup started.")).toBeInTheDocument();
     });
 
     it("asks for a recovery phrase first when none is saved, and creates nothing", async () => {
       const user = userEvent.setup();
-      const onCloudCreate = vi.fn();
+      const onOffsiteCreate = vi.fn();
       stubBackupApi({
         connect: connected,
-        onCloudCreate,
+        onOffsiteCreate,
         phrase: { set: false, set_at: 0, luna_id: "luna-1", signing_public: "sig" },
       });
       renderSheet();
-      await user.click(await screen.findByRole("button", { name: "Back up to the cloud" }));
+      await user.click(await screen.findByRole("button", { name: "Back up offsite" }));
       expect(await screen.findByRole("dialog", { name: "Set up your recovery phrase" })).toBeInTheDocument();
-      expect(onCloudCreate).not.toHaveBeenCalled();
-      expect(screen.queryByText("Cloud backup started.")).not.toBeInTheDocument();
+      expect(onOffsiteCreate).not.toHaveBeenCalled();
+      expect(screen.queryByText("Offsite backup started.")).not.toBeInTheDocument();
     });
 
     it("opens the phrase setup when Luna refuses with 409 needs_phrase anyway", async () => {
       const user = userEvent.setup();
       stubBackupApi({
         connect: connected,
-        cloudCreateReply: { status: 409, body: { error: "Set up your recovery phrase first, then start the cloud backup.", code: "needs_phrase" } },
+        offsiteCreateReply: { status: 409, body: { error: "Set up your recovery phrase first, then start offsite backup.", code: "needs_phrase" } },
       });
       renderSheet();
-      await user.click(await screen.findByRole("button", { name: "Back up to the cloud" }));
+      await user.click(await screen.findByRole("button", { name: "Back up offsite" }));
       expect(await screen.findByRole("dialog", { name: "Set up your recovery phrase" })).toBeInTheDocument();
-      expect(screen.queryByText("Cloud backup started.")).not.toBeInTheDocument();
+      expect(screen.queryByText("Offsite backup started.")).not.toBeInTheDocument();
     });
 
     it("sends only one backup request on rapid clicks", async () => {
       const user = userEvent.setup();
-      const onCloudCreate = vi.fn();
+      const onOffsiteCreate = vi.fn();
       let release = () => {};
       const gate = new Promise((resolve) => { release = () => resolve(null); });
-      stubBackupApi({ connect: connected, onCloudCreate, cloudCreateGate: gate });
+      stubBackupApi({ connect: connected, onOffsiteCreate, offsiteCreateGate: gate });
       renderSheet();
-      const button = await screen.findByRole("button", { name: "Back up to the cloud" });
+      const button = await screen.findByRole("button", { name: "Back up offsite" });
       await user.dblClick(button);
       await user.click(button);
       release();
-      await waitFor(() => expect(onCloudCreate).toHaveBeenCalledTimes(1));
-      expect(onCloudCreate).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(onOffsiteCreate).toHaveBeenCalledTimes(1));
+      expect(onOffsiteCreate).toHaveBeenCalledTimes(1);
     });
   });
 });

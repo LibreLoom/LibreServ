@@ -206,7 +206,7 @@ describe("fake POST /api/v1/system/factory-reset", () => {
     });
   });
 
-  it("takes no connect choice and starts a new cloud identity", async () => {
+  it("takes no connect choice and starts a new offsite identity", async () => {
     const world = startFake((w) => {
       bound(w);
       w.phrase = { ...w.phrase, luna_id: "luna-1", signing_public: "OLDKEY" };

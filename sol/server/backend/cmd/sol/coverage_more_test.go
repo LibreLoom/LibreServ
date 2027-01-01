@@ -166,7 +166,7 @@ func TestEnsureSecretsCompleteAndGenerated(t *testing.T) {
 	t.Cleanup(func() { config.SetTestConfig(original) })
 
 	complete := &config.Config{Auth: config.AuthConfig{
-		JWTSecret: "jwt", CSRFSecret: "csrf", CloudEncryptionKey: "cloud",
+		JWTSecret: "jwt", CSRFSecret: "csrf", OffsiteEncryptionKey: "offsite",
 		MFA: config.AuthMFAConfig{TOTPEncryptionKey: "totp"},
 	}}
 	config.SetTestConfig(complete)
@@ -193,7 +193,7 @@ func TestEnsureSecretsCompleteAndGenerated(t *testing.T) {
 	}
 	if len(generated.Auth.JWTSecret) < 32 ||
 		len(generated.Auth.CSRFSecret) < 32 ||
-		len(generated.Auth.CloudEncryptionKey) < 32 ||
+		len(generated.Auth.OffsiteEncryptionKey) < 32 ||
 		len(generated.Auth.MFA.TOTPEncryptionKey) < 32 {
 		t.Fatalf("one or more secrets were not generated: %+v", generated.Auth)
 	}
@@ -201,7 +201,7 @@ func TestEnsureSecretsCompleteAndGenerated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"jwt_secret", "csrf_secret", "cloud_encryption_key", "totp_encryption_key"} {
+	for _, key := range []string{"jwt_secret", "csrf_secret", "offsite_encryption_key", "totp_encryption_key"} {
 		if !strings.Contains(string(saved), key) {
 			t.Errorf("saved config missing %s: %s", key, saved)
 		}

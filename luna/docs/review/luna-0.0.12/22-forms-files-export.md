@@ -284,7 +284,7 @@ What: every save from the browser SQLite editor snapshots the previous database 
 the UI ever restores it, and no retention path except "Clear all answers" removes
 it. Auto-delete's promise — "Answers older than this are removed by Luna" with
 pictures and files — purges rows from the live database only, so after one editor
-save the deleted answers stay in `.bak` forever, travel into every drive/cloud
+save the deleted answers stay in `.bak` forever, travel into every drive/offsite
 backup that walks the tree, and are downloadable by any member who can read the
 folder through the generic files API (the sibling sidecar is downloadable today:
 `http_tests.rs:1301`-`:1314`). The same is true of deleting one response from the

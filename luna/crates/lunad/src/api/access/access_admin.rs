@@ -340,7 +340,7 @@ pub(super) async fn add_member(
 }
 
 fn refresh_backup_access(state: &AppState, conn: &rusqlite::Connection, drive_id: &str) {
-    use crate::backup::cloud::ops;
+    use crate::backup::offsite::ops;
 
     let changed = ops::on_grants_changed(conn, drive_id);
     crate::backup::drive_backup::on_grants_changed(conn, drive_id);
@@ -353,7 +353,7 @@ fn refresh_backup_access(state: &AppState, conn: &rusqlite::Connection, drive_id
     let db = state.db.clone();
     let health = state.health_cache.clone();
     drop(tokio::task::spawn_blocking(move || {
-        if let Some(store) = crate::api::cloud_backups::connect_store(&connect, &db) {
+        if let Some(store) = crate::api::offsite_backups::connect_store(&connect, &db) {
             ops::run_marked(&db, &store, &connect, &changed, db::now_unix());
             health.invalidate();
         }

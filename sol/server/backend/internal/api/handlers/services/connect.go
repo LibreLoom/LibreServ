@@ -128,7 +128,7 @@ func (h *ConnectHandler) Activate(w http.ResponseWriter, r *http.Request) {
 		if errors.As(err, &apiErr) {
 			switch apiErr.StatusCode {
 			case http.StatusUnauthorized:
-				// The cloud has no record of this key (typo, truncated paste).
+				// Offsite has no record of this key (typo, truncated paste).
 				JSONError(w, http.StatusBadRequest,
 					"That Connect key didn't work. Check that you copied the whole key from connect.serv.libreloom.org, then paste it again.")
 				return

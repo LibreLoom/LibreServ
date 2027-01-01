@@ -315,7 +315,7 @@ func (s *BackupService) CreateRepository(ctx context.Context, repo *BackupReposi
 	}
 
 	if s.encryptionKey == "" {
-		return fmt.Errorf("cloud encryption key not configured — cannot encrypt repository credentials")
+		return fmt.Errorf("offsite encryption key not configured — cannot encrypt repository credentials")
 	}
 
 	password := repo.Password

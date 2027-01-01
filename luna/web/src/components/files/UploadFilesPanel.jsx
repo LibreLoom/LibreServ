@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import PropTypes from "prop-types";
-import { FolderUp, Upload, UploadCloud } from "lucide-react";
+import { FolderUp, Upload } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
@@ -93,7 +93,7 @@ export default function UploadFilesPanel({
           }
         }}
       >
-        <UploadCloud size={22} aria-hidden="true" />
+        <Upload size={22} aria-hidden="true" />
         <span className="text-sm">Choose files or drop them here</span>
         <div className="flex flex-wrap items-center justify-center gap-2">
           <Button

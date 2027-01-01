@@ -7,7 +7,7 @@ const LunaConnectCategory = lazyWithPreload(() => import("./categories/LunaConne
 export const CATEGORY_COMPONENTS = {
   appearance: AppearanceCategory,
   // Retired id: old links still land on the merged Luna Connect entry.
-  cloud_backup: LunaConnectCategory,
+  offsite_backup: LunaConnectCategory,
   luna_connect: LunaConnectCategory,
   users: lazyWithPreload(() => import("./categories/UsersCategory.jsx")),
   devices: lazyWithPreload(() => import("./categories/DevicesCategory.jsx")),

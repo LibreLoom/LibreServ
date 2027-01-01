@@ -3,7 +3,7 @@ import { getDrives, getJson } from "../lib/api";
 import { canProtect } from "../lib/canProtect";
 
 /**
- * True when Protect should appear: two+ drives, or cloud backup connected.
+ * True when Protect should appear: two+ drives, or offsite backup connected.
  * Logical OR — not bitwise.
  */
 export default function useCanProtect(enabled = true) {
@@ -15,6 +15,6 @@ export default function useCanProtect(enabled = true) {
   });
   return canProtect({
     driveCount: (drives.data || []).length,
-    cloudBackupConnected: Boolean(connect.data?.connect_active),
+    offsiteBackupConnected: Boolean(connect.data?.connect_active),
   });
 }

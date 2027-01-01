@@ -1,6 +1,6 @@
 // Files: browsing, trash, uploads, copy/move, private folders, backups, search,
 // viewers and editors. Handlers live in ../fake/handlers/files.js.
-import { drive, smartHealth, summary, user, backup, cloudBackup } from "../fake/world.js";
+import { drive, smartHealth, summary, user, backup, offsiteBackup } from "../fake/world.js";
 import { addDir, addFile, addMany, demoTree, fsOpts, viewerSamples } from "../fake/handlers/files.js";
 
 const ago = (s) => Math.floor(Date.now() / 1000) - s;
@@ -401,7 +401,7 @@ export default [
   // ── Protect (backups) ─────────────────────────────────────────────────────
   {
     id: "files/protect-one-drive", area: A, title: "Protect with only one drive", url: "/files/d1",
-    check: ["Open Protect on Documents", "Explains a second drive is needed for drive backups", "Cloud section is still there"],
+    check: ["Open Protect on Documents", "Explains a second drive is needed for drive backups", "Offsite section is still there"],
   },
   {
     id: "files/protect-new", area: A, title: "Protect a folder for the first time", url: "/files/d1",
@@ -414,26 +414,26 @@ export default [
     check: ["Row shows the problem", "Back up now shows the same problem next to the backup, not in a toast"],
   },
   {
-    id: "files/protect-cloud-off", area: A, title: "Cloud backup without Luna Connect", url: "/files/d1",
+    id: "files/protect-offsite-off", area: A, title: "Offsite backup without Luna Connect", url: "/files/d1",
     seed: (w) => { demo(w); w.connect = { enabled: false }; },
-    check: ["Cloud backup tells you to turn on Luna Connect first", "Doesn't offer a button that can't work"],
+    check: ["Offsite backup tells you to turn on Luna Connect first", "Doesn't offer a button that can't work"],
   },
   {
-    id: "files/protect-cloud-on", area: A, title: "Cloud backup with Luna Connect on", url: "/files/d1",
-    seed: (w) => { demo(w); w.connect = { paired: true, enabled: true, backup_unlocked: true }; w.connectActive = true; w.cloudBackups.push(cloudBackup({ source_drive: "d1", source_path: "Documents", source_name: "Documents" })); },
-    check: ["Documents shows a cloud backup row with last backed up time", "Photos offers to start one", "Older versions option asks first"],
+    id: "files/protect-offsite-on", area: A, title: "Offsite backup with Luna Connect on", url: "/files/d1",
+    seed: (w) => { demo(w); w.connect = { paired: true, enabled: true, backup_unlocked: true }; w.connectActive = true; w.offsiteBackups.push(offsiteBackup({ source_drive: "d1", source_path: "Documents", source_name: "Documents" })); },
+    check: ["Documents shows an offsite backup row with last backed up time", "Photos offers to start one", "Older versions option asks first"],
   },
   {
-    id: "files/protect-cloud-no-phrase", area: A, title: "Cloud backup before any recovery phrase", url: "/files/d1",
+    id: "files/protect-offsite-no-phrase", area: A, title: "Offsite backup before any recovery phrase", url: "/files/d1",
     seed: (w) => { demo(w); w.connect = { paired: true, enabled: true, backup_unlocked: true }; w.connectActive = true; w.phrase = { ...w.phrase, set: false }; },
     check: [
-      "Photos offers 'Back up to the cloud'",
+      "Photos offers 'Back up offsite'",
       "Pressing it asks for a recovery phrase first, in a dialog, instead of failing",
-      "Saving the phrase starts the cloud backup and toasts 'Cloud backup started.'",
+      "Saving the phrase starts offsite backup and toasts 'Offsite backup started.'",
     ],
   },
   {
-    id: "files/protect-cloud-no-card", area: A, title: "Cloud backup, no payment card", url: "/files/d1",
+    id: "files/protect-offsite-no-card", area: A, title: "Offsite backup, no payment card", url: "/files/d1",
     seed: (w) => { demo(w); w.connect = { paired: true, enabled: true, backup_unlocked: false }; w.connectActive = true; },
     check: ["Says a card is needed, and where to add it"],
   },
@@ -458,7 +458,7 @@ export default [
     check: [
       "Protect on Diary/2025 says this folder is private and only you can back it up",
       "It does not say 'Included in the backup of Diary': the private item's backup never holds it",
-      "Choose a drive and Back up to the cloud both work",
+      "Choose a drive and Back up offsite both work",
     ],
   },
   {

@@ -63,7 +63,7 @@ fn prospective_access_json(
     use crate::backup::access_list::{self, AccessList};
     let access = if owner.is_empty() {
         access_list::for_source(conn, drive, path)?
-    } else if kind == db::PROTECTION_CLOUD {
+    } else if kind == db::PROTECTION_OFFSITE {
         AccessList {
             users: vec![owner.to_string()],
             admins: false,
@@ -79,7 +79,7 @@ fn prospective_access_json(
 }
 
 /// Which backups of a larger folder already hold this one, per kind and place they go to.
-/// A drive backup covers it only for the same backup drive; the cloud covers it for the cloud.
+/// A drive backup covers it only for the same backup drive; offsite covers it for offsite.
 async fn covered(
     State(state): State<AppState>,
     Extension(user): Extension<CurrentUser>,
@@ -153,7 +153,7 @@ async fn list(
     let now = db::now_unix();
     let backups: Vec<Value> = rows
         .iter()
-        // Cloud backups share this table but their state lives in the cloud list;
+        // Offsite backups share this table but their state lives offsite list;
         // showing one here would dress it up as a drive backup.
         .filter(|row| row.kind == db::PROTECTION_DRIVE)
         .filter(|row| drive_backup::visible_to(row, &user))
@@ -255,11 +255,11 @@ async fn remove(
         }
         row
     };
-    // A cloud backup lives in Luna Connect: its records, key copies and packs have to go
+    // An offsite backup lives in Luna Connect: its records, key copies and packs have to go
     // too, or the person would be told it is deleted while the ciphertext stays behind.
-    // The cloud route does that work; this one must not drop the row by itself.
-    if row.kind == db::PROTECTION_CLOUD {
-        return crate::api::cloud_backups::delete_cloud(&state, &id).await;
+    // Offsite route does that work; this one must not drop the row by itself.
+    if row.kind == db::PROTECTION_OFFSITE {
+        return crate::api::offsite_backups::delete_offsite(&state, &id).await;
     }
     if drive_backup::is_running(&state.db, &id) {
         return Err(json_error(
@@ -642,14 +642,14 @@ mod tests {
             .collect()
     }
 
-    /// Insert a cloud backup row. Its copies live in Luna Connect, not on a drive.
-    fn seed_cloud(state: &AppState, id: &str, access_json: &str, created_by: &str) {
+    /// Insert an offsite backup row. Its copies live in Luna Connect, not on a drive.
+    fn seed_offsite(state: &AppState, id: &str, access_json: &str, created_by: &str) {
         let conn = state.db.lock().unwrap_or_else(|p| p.into_inner());
         db::insert_protection(
             &conn,
             &db::NewProtection {
                 id,
-                kind: db::PROTECTION_CLOUD,
+                kind: db::PROTECTION_OFFSITE,
                 source_drive: "",
                 source_path: "",
                 target_drive: "",
@@ -667,11 +667,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cloud_backup_deleted_through_this_route_is_not_dropped_without_the_cloud() {
+    async fn a_offsite_backup_deleted_through_this_route_is_not_dropped_without_the_offsite() {
         let f = fixture();
-        seed_cloud(
+        seed_offsite(
             &f.state,
-            "cloud-one",
+            "offsite-one",
             r#"{"users":[],"admins":true}"#,
             &f.admin_id,
         );
@@ -679,7 +679,7 @@ mod tests {
         let (status, json) = send(
             &f.router,
             "DELETE",
-            "/api/v1/backups/cloud-one",
+            "/api/v1/backups/offsite-one",
             &f.admin_token,
             None,
         )
@@ -693,9 +693,9 @@ mod tests {
             "{json}"
         );
         let conn = f.state.db.lock().unwrap_or_else(|p| p.into_inner());
-        assert!(db::get_protection(&conn, "cloud-one").unwrap().is_some());
+        assert!(db::get_protection(&conn, "offsite-one").unwrap().is_some());
         assert!(
-            db::get_meta(&conn, "deleted_backup:cloud-one")
+            db::get_meta(&conn, "deleted_backup:offsite-one")
                 .unwrap()
                 .is_none()
         );
@@ -743,11 +743,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_leaves_cloud_backups_to_the_cloud_list() {
+    async fn list_leaves_offsite_backups_to_the_offsite_list() {
         let f = fixture();
         let everyone = r#"{"users":[],"admins":true}"#;
         seed(&f.state, "drive-one", "photos", everyone, &f.admin_id);
-        seed_cloud(&f.state, "cloud-one", everyone, &f.admin_id);
+        seed_offsite(&f.state, "offsite-one", everyone, &f.admin_id);
 
         let (status, json) = send(&f.router, "GET", "/api/v1/backups", &f.admin_token, None).await;
         assert_eq!(status, axum::http::StatusCode::OK);

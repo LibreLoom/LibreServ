@@ -52,7 +52,7 @@ fn run_ffprobe(src: &Path) -> Option<String> {
     let ffprobe = super::which_ffprobe()?;
     // Same sandboxing as ffmpeg: untrusted input on an inherited fd.
     let mut io = crate::sandbox::SandboxIo::new().ok()?;
-    io.limit_memory(super::DECODE_MEMORY);
+    io.limit_memory(crate::budget::child_memory_limit(super::DECODE_MEMORY));
     let input = io.input_path(src).ok()?;
     let mut cmd = std::process::Command::new(ffprobe);
     cmd.args([

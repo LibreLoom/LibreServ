@@ -46,9 +46,20 @@ pub const RETRY: Duration = Duration::from_secs(15 * 60);
 /// [`running`] and [`next_run`] without threading a handle through every
 /// route; a manual sync fills the same map before the periodic loop starts.
 static SHARED: OnceLock<Shared> = OnceLock::new();
+static NUDGE: OnceLock<Arc<tokio::sync::Notify>> = OnceLock::new();
 
 fn shared() -> &'static Shared {
     SHARED.get_or_init(Shared::default)
+}
+
+fn nudge_notify() -> &'static Arc<tokio::sync::Notify> {
+    NUDGE.get_or_init(|| Arc::new(tokio::sync::Notify::new()))
+}
+
+/// Wake the scheduler after a backup is added, changed, moved or removed so it
+/// does not wait for its idle recheck.
+pub fn nudge() {
+    nudge_notify().notify_one();
 }
 
 /// A backup's identity in the scheduler's memory. The file id is not enough:
@@ -144,7 +155,24 @@ impl Shared {
         let mut running = lock(&self.running);
         if running.as_deref() == Some(key) {
             *running = None;
+            drop(running);
+            nudge();
         }
+    }
+
+    /// How long the scheduler can sleep before it next has work: the earliest
+    /// planned run, capped at the idle recheck so a changed file is noticed
+    /// even without an explicit nudge.
+    fn next_wait(&self) -> Duration {
+        const IDLE_RECHECK: Duration = Duration::from_secs(15 * 60);
+        let now = crate::db::now_unix();
+        let plans = lock(&self.plans);
+        if plans.is_empty() {
+            return IDLE_RECHECK;
+        }
+        let earliest = plans.values().map(|plan| plan.at).min().unwrap_or(now);
+        let secs = earliest.saturating_sub(now) as u64;
+        Duration::from_secs(secs.clamp(1, IDLE_RECHECK.as_secs()))
     }
 
     fn is_running(&self) -> bool {
@@ -247,13 +275,21 @@ pub fn spawn(state: &crate::AppState) -> tokio::task::JoinHandle<()> {
         state.job_manager.clone(),
     );
     tokio::spawn(async move {
-        let mut ticker = crate::clock::interval(TICK);
         loop {
-            ticker.tick().await;
             let tick = scheduler.clone();
             // The tick opens files and registries. It runs off the async
             // workers, and the loop waits for it, so two ticks never overlap.
             let _ = tokio::task::spawn_blocking(move || tick.tick()).await;
+            let wait = if scheduler.shared.is_running() {
+                Duration::from_secs(5 * 60)
+            } else {
+                scheduler.shared.next_wait()
+            };
+            tokio::select! {
+                _ = crate::clock::sleep(wait) => {}
+                _ = nudge_notify().notified() => {}
+                _ = crate::drives::flusher::drives_changed() => {}
+            }
         }
     })
 }

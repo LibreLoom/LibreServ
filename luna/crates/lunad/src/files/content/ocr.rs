@@ -80,7 +80,8 @@ pub fn ocr_pdf(path: &Path) -> std::io::Result<Outcome> {
     let mut sink = TextSink::new();
     for (pages_read, page) in (1..=OCR_PDF_MAX_PAGES).enumerate() {
         let mut io = SandboxIo::new()?;
-        io.limit_memory(OCR_MEMORY).limit_cpu(OCR_CPU_SECS);
+        io.limit_memory(crate::budget::child_memory_limit(OCR_MEMORY))
+            .limit_cpu(OCR_CPU_SECS);
         let input = io.input_path(path)?;
         let base = io.out_path("page")?;
         let mut cmd = std::process::Command::new(&pdftoppm);
@@ -131,7 +132,7 @@ pub fn ocr_pdf(path: &Path) -> std::io::Result<Outcome> {
 
 fn run_tesseract(tesseract: &Path, image: &Path) -> std::io::Result<Outcome> {
     let mut io = SandboxIo::new()?;
-    io.limit_memory(OCR_MEMORY).limit_cpu(OCR_CPU_SECS);
+    io.limit_memory(crate::budget::child_memory_limit(OCR_MEMORY)).limit_cpu(OCR_CPU_SECS);
     let input = io.input_path(image)?;
     let base = io.out_path("ocr")?;
     let mut cmd = std::process::Command::new(tesseract);

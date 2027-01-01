@@ -36,8 +36,10 @@ const MAX_EMBEDDING_DIM: u32 = 2048;
 /// library and stacks on top of the models' resident size). Sized to fit a
 /// 1 GB box.
 const WORKER_MEMORY: u64 = 768 * 1024 * 1024;
-/// Free memory needed before starting the worker.
-const START_FREE_BYTES: u64 = 128 * 1024 * 1024;
+/// Free memory needed before starting the worker. Placeholder until the face
+/// models are calibrated on 1 GB and 512 MB hardware (Phase 0 of the People
+/// plan); 128 MiB was far too little headroom for a model worker.
+const START_FREE_BYTES: u64 = 256 * 1024 * 1024;
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// After this many failures in a row, people scanning rests for a while.
@@ -312,7 +314,7 @@ fn start() -> Result<Running, Unavailable> {
     }
     let fail = |e: io::Error| Unavailable::Failed(e.to_string());
     let mut io = SandboxIo::new().map_err(fail)?;
-    io.limit_memory(WORKER_MEMORY);
+    io.limit_memory(crate::budget::child_memory_limit(WORKER_MEMORY));
     let mut cmd = std::process::Command::new(bin);
     cmd.arg(&dir).stderr(Stdio::piped());
     let mut child = sandbox::spawn_piped(&mut cmd, &io).map_err(fail)?;

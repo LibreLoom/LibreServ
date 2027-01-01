@@ -64,7 +64,7 @@ const FAT32_MAX_FILE: u64 = 4 * 1024 * 1024 * 1024 - 1;
 pub struct Manifest {
     pub format: u32,
     pub protection_id: String,
-    /// The lasting Luna id (plan §5). None until this Luna has a cloud identity.
+    /// The lasting Luna id (plan §5). None until this Luna has an offsite identity.
     #[serde(default)]
     pub luna_id: Option<String>,
     pub source_drive_id: String,

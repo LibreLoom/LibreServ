@@ -1226,7 +1226,7 @@ fn a_claim_applies_the_status_reply_so_a_reopen_returns_its_address_at_once() {
     assert_eq!(status.subdomain.as_deref(), Some("photos"));
     assert!(status.tunnel_active);
     assert!(status.backup_unlocked);
-    assert_eq!(status.cloud_backup, CLOUD_BACKUP_READY);
+    assert_eq!(status.offsite_backup, OFFSITE_BACKUP_READY);
     assert_eq!(connect.bound_account_id().as_deref(), Some("acct-reopen"));
     assert_eq!(
         connect.wan_ip().map(|ip| ip.to_string()).as_deref(),

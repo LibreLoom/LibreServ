@@ -743,7 +743,7 @@ describe("settings category coverage", () => {
     render(<BackupsCategory />);
 
     expect(await screen.findByText("2 of 1 apps backed up")).toBeVisible();
-    expect(screen.getByText("Off-site backup storage")).toBeVisible();
+    expect(screen.getByText("Offsite backup storage")).toBeVisible();
     expect(screen.getByText("Copies from apps that are no longer installed")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Notes backups" }));
     expect(screen.getByText(/Automatic backups on/)).toBeVisible();
@@ -796,7 +796,7 @@ describe("settings category coverage", () => {
     );
   });
 
-  it("asks users to confirm a configured S3 or B2 destination is hosted off-site", async () => {
+  it("asks users to confirm a configured S3 or B2 destination is hosted offsite", async () => {
     requestMock.mockImplementation(async (path) => {
       if (path === "/backups") return jsonResponse({ backups: [] });
       if (path === "/apps") return jsonResponse({ apps: [{ id: "notes", name: "Notes" }] });
@@ -856,7 +856,7 @@ describe("settings category coverage", () => {
     expect(screen.queryByText(/custom S3-compatible server on this network/)).not.toBeInTheDocument();
   });
 
-  it("keeps the off-site setup card when the only destination is on this device", async () => {
+  it("keeps the offsite setup card when the only destination is on this device", async () => {
     requestMock.mockImplementation(async (path) => {
       if (path === "/backups") return jsonResponse({ backups: [] });
       if (path === "/apps") return jsonResponse({ apps: [] });
@@ -865,10 +865,10 @@ describe("settings category coverage", () => {
       return jsonResponse({});
     });
     render(<BackupsCategory />);
-    expect(await screen.findByText("Off-site backup storage")).toBeVisible();
+    expect(await screen.findByText("Offsite backup storage")).toBeVisible();
   });
 
-  it("keeps the off-site check visible for SFTP because its location may be on this network", async () => {
+  it("keeps the offsite check visible for SFTP because its location may be on this network", async () => {
     requestMock.mockImplementation(async (path) => {
       if (path === "/backups") return jsonResponse({ backups: [] });
       if (path === "/apps") return jsonResponse({ apps: [] });
@@ -877,7 +877,7 @@ describe("settings category coverage", () => {
       return jsonResponse({});
     });
     render(<BackupsCategory />);
-    expect(await screen.findByText("Off-site backup storage")).toBeVisible();
+    expect(await screen.findByText("Offsite backup storage")).toBeVisible();
     expect(screen.getByText(/confirm the SFTP server is somewhere else/)).toBeVisible();
   });
 

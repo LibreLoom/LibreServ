@@ -80,11 +80,11 @@ func TestFreshMigrationCreatesConsolidatedSchema(t *testing.T) {
 	if tables["support_audit"] {
 		t.Error("support_audit should not exist after fresh migration")
 	}
-	if tables["cloud_backup_config"] {
-		t.Error("cloud_backup_config table should not exist after fresh migration")
+	if tables["offsite_backup_config"] {
+		t.Error("offsite_backup_config table should not exist after fresh migration")
 	}
-	if tables["cloud_backups"] {
-		t.Error("cloud_backups table should not exist after fresh migration")
+	if tables["offsite_backups"] {
+		t.Error("offsite_backups table should not exist after fresh migration")
 	}
 
 	columns := db.getExistingColumns()
@@ -143,8 +143,8 @@ func TestReconcileSchemaRepairsOldDatabase(t *testing.T) {
 	CREATE TABLE IF NOT EXISTS backups (id TEXT PRIMARY KEY, app_id TEXT, type TEXT NOT NULL, path TEXT NOT NULL, size INTEGER, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, checksum TEXT, source TEXT DEFAULT 'local', FOREIGN KEY (app_id) REFERENCES apps(id) ON DELETE SET NULL);
 	CREATE TABLE IF NOT EXISTS routes (id TEXT PRIMARY KEY, subdomain TEXT NOT NULL, domain TEXT NOT NULL, backend TEXT NOT NULL, app_id TEXT, ssl BOOLEAN DEFAULT TRUE, enabled BOOLEAN DEFAULT TRUE, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE(subdomain, domain));
 	CREATE TABLE IF NOT EXISTS dns_provider_configs (id TEXT PRIMARY KEY, provider TEXT NOT NULL, domain TEXT NOT NULL, api_token TEXT NOT NULL, enabled BOOLEAN DEFAULT TRUE, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
-	CREATE TABLE IF NOT EXISTS cloud_backup_config (id TEXT PRIMARY KEY, provider TEXT NOT NULL, bucket TEXT, region TEXT, key_id TEXT, key_secret TEXT, endpoint TEXT, enabled INTEGER DEFAULT 0, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP);
-	CREATE TABLE IF NOT EXISTS cloud_backups (id TEXT PRIMARY KEY, backup_id TEXT NOT NULL, remote_path TEXT NOT NULL, size INTEGER DEFAULT 0, uploaded_at DATETIME DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (backup_id) REFERENCES backups(id) ON DELETE CASCADE);
+	CREATE TABLE IF NOT EXISTS offsite_backup_config (id TEXT PRIMARY KEY, provider TEXT NOT NULL, bucket TEXT, region TEXT, key_id TEXT, key_secret TEXT, endpoint TEXT, enabled INTEGER DEFAULT 0, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP);
+	CREATE TABLE IF NOT EXISTS offsite_backups (id TEXT PRIMARY KEY, backup_id TEXT NOT NULL, remote_path TEXT NOT NULL, size INTEGER DEFAULT 0, uploaded_at DATETIME DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (backup_id) REFERENCES backups(id) ON DELETE CASCADE);
 	CREATE TABLE IF NOT EXISTS backup_schedules (id TEXT PRIMARY KEY, app_id TEXT, type TEXT NOT NULL, cron_expr TEXT NOT NULL, enabled BOOLEAN DEFAULT TRUE, stop_before_backup BOOLEAN DEFAULT FALSE, compress BOOLEAN DEFAULT TRUE, include_config BOOLEAN DEFAULT TRUE, include_logs BOOLEAN DEFAULT FALSE, retention INTEGER DEFAULT 7, last_run TIMESTAMP, next_run TIMESTAMP, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (app_id) REFERENCES apps(id) ON DELETE CASCADE);
 	CREATE TABLE IF NOT EXISTS support_sessions (id TEXT PRIMARY KEY, code TEXT NOT NULL, token TEXT NOT NULL, scopes TEXT NOT NULL, status TEXT NOT NULL, expires_at TIMESTAMP NOT NULL, created_at TIMESTAMP NOT NULL);
 	CREATE TABLE IF NOT EXISTS support_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, actor TEXT, action TEXT, occurred_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
@@ -164,7 +164,7 @@ func TestReconcileSchemaRepairsOldDatabase(t *testing.T) {
 			t.Errorf("%s table missing after reconcile", name)
 		}
 	}
-	for _, name := range []string{"cloud_backup_config", "cloud_backups", "support_sessions", "support_audit"} {
+	for _, name := range []string{"offsite_backup_config", "offsite_backups", "support_sessions", "support_audit"} {
 		if tables[name] {
 			t.Errorf("%s table should be dropped after reconcile", name)
 		}

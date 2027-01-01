@@ -102,7 +102,7 @@ func (c *RealClient) doRequest(ctx context.Context, method, path string, body in
 	return resp, nil
 }
 
-// ConnectAPIError is returned when the Connect cloud responds with a non-2xx
+// ConnectAPIError is returned when the Connect offsite responds with a non-2xx
 // status. StatusCode lets callers tell an invalid key (401) from a revoked key
 // (403) or an already-activated account (409) apart from each other and from
 // network failures (plain wrapped errors), so user-facing messages can say

@@ -38,7 +38,7 @@ build outputs, dependency caches, and the toolchains and packs installed under
 `luna/dev/`. It keeps Luna's databases, settings, and mock data. Use `make clean CLEAN_DRY_RUN=1` to
 list the paths it would remove.
 
-For testing drives and cloud flows, use the mock drive and mock Connect helpers
+For testing drives and offsite flows, use the mock drive and mock Connect helpers
 below. The local server starts with its own data directory and uses the local
 Connect mock address by default.
 
@@ -104,7 +104,7 @@ meant to point dev Luna at another Connect server.
 Inspect and control mock status while the server is running (or configure state ahead of time when stopped):
 
 ```sh
-# View current status, domain, active mode, and cloud backup usage
+# View current status, domain, active mode, and offsite backup usage
 make mock-connect ARGS="status"
 
 # Mint a device token and mock rolling credential into dev/
@@ -113,14 +113,14 @@ make mock-connect ARGS="mint-device --write"
 # Change subdomain (e.g. photos -> photos.luna.servers.libreloom.org)
 make mock-connect ARGS="domain set photos"
 
-# Toggle cloud backup status ($8/TB/month)
+# Toggle offsite backup status ($8/TB/month)
 make mock-connect ARGS="backup unlock"
 make mock-connect ARGS="backup lock"
 
 # Inspect stored backup objects and simulated monthly storage cost
 make mock-connect ARGS="backup stats"
 
-# Clear stored cloud backup objects
+# Clear stored offsite backup objects
 make mock-connect ARGS="backup clean"
 
 # Switch response modes and error simulations
@@ -128,7 +128,7 @@ make mock-connect ARGS="mode set bound"         # normal connected state
 make mock-connect ARGS="mode set unbound"       # HTTP 403 unbound JSON (device not linked)
 make mock-connect ARGS="mode set challenge"     # Cloudflare Bot Fight Mode HTML challenge
 make mock-connect ARGS="mode set 401"           # HTTP 401 unauthorized / invalid token
-make mock-connect ARGS="mode set storage_full"  # HTTP 413 cloud backup quota exceeded
+make mock-connect ARGS="mode set storage_full"  # HTTP 413 offsite backup quota exceeded
 ```
 
 ### Mock Endpoints
@@ -137,7 +137,7 @@ make mock-connect ARGS="mode set storage_full"  # HTTP 413 cloud backup quota ex
 - `GET /api/v1/status`: Device status, tunnel token, and pairing state
 - `POST /api/v1/domain`: Sets domain/subdomain
 - `GET /api/v1/domain/available`: Subdomain availability check
-- `PUT /api/v1/backup/objects/*`: Stores cloud backup chunks into `dev/mock-cloud-storage/`
+- `PUT /api/v1/backup/objects/*`: Stores offsite backup chunks into `dev/mock-offsite-storage/`
 - `GET /api/v1/backup/objects/*`: Restores stored backup chunks and tracks egress bandwidth
 - `DELETE /api/v1/backup/objects/*`: Deletes stored backup chunks
 - `GET /api/v1/backup/status`: Reports stored object count, total bytes, egress, and simulated cost

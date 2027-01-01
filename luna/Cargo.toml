@@ -62,7 +62,7 @@ codegen-units = 1
 strip = true
 
 # Tests build at opt-level 0, where crypto (Argon2, ML-KEM/ML-DSA, ed25519,
-# ChaCha) and chunking run 50-100x slower than shipped; every cloud-backup and
+# ChaCha) and chunking run 50-100x slower than shipped; every offsite-backup and
 # user-creating test paid for it (single tests took minutes). Optimize all
 # third-party dependencies and leave our own crates unoptimized so they still
 # compile fast and debug well. Dependencies rebuild only when versions change.

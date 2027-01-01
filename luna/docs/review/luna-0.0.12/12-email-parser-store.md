@@ -166,7 +166,7 @@ document text; only a future image OCR pass is skipped.
 Why it matters: the person reads "Read text in attachments" as "don't read my
 attachments" and switches it off for a mailbox with, say, medical PDFs. The
 text is still extracted and searchable, and the derived copies live in the
-drive microdb where the drive/cloud backup keeps them. That is a privacy
+drive microdb where the drive/offsite backup keeps them. That is a privacy
 expectation the UI sets and the code does not honour. The design's own wording
 ("OCR stops reading new pictures") hints at the narrower behaviour, but the
 control's label is the promise users act on, and the same Settings card lists

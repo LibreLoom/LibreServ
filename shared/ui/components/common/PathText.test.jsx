@@ -27,12 +27,12 @@ describe("PathText", () => {
 
   it("stops at punctuation and a sentence that continues after the path", () => {
     const { container } = render(
-      <PathText text="Connect it in Settings -> About -> Advanced to use cloud backups." />,
+      <PathText text="Connect it in Settings -> About -> Advanced to use offsite backups." />,
     );
     const trail = /** @type {HTMLElement} */ (container.querySelector('[data-slot="path-trail"]'));
-    expect(within(trail).queryByText(/to use cloud backups/)).toBeNull();
+    expect(within(trail).queryByText(/to use offsite backups/)).toBeNull();
     expect(container.textContent).toBe(
-      "Connect it in SettingsAboutAdvanced to use cloud backups.",
+      "Connect it in SettingsAboutAdvanced to use offsite backups.",
     );
   });
 });

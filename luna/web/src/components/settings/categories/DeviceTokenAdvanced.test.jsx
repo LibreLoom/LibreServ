@@ -270,7 +270,7 @@ describe("DeviceTokenAdvanced", () => {
     expect(screen.getByText("Changing or removing it disconnects this Luna from Luna Connect.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Remove token" }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/Luna's address and cloud backups stop/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Luna's address and offsite backups stop/)).toBeInTheDocument();
     expect(within(dialog).getByText(/stays in your account until you remove it on the Luna Connect website/)).toBeInTheDocument();
     expect(within(dialog).getByText(/Your files are not affected/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Remove device token" }));

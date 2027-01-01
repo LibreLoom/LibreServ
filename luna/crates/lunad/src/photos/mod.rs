@@ -2268,7 +2268,7 @@ fn ensure_video_thumb(src: &Path, dest: &Path) -> anyhow::Result<(u32, u32, bool
     // source on an inherited fd and writes its frame into a nobody-owned
     // staging dir; we copy the result out ourselves.
     let mut io = crate::sandbox::SandboxIo::new()?;
-    io.limit_memory(DECODE_MEMORY);
+    io.limit_memory(crate::budget::child_memory_limit(DECODE_MEMORY));
     let input = io.input_path(src)?;
     let frame = io.out_path("frame.jpg")?;
     // Frame 0 of a phone video is often black or a blurred start; one second

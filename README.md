@@ -55,10 +55,10 @@ npm run dev                                                 # proxies /api and /
 ```
 
 First run: open <http://localhost:3000> and complete the setup wizard to create
-the admin user. Empty `jwt_secret`, `csrf_secret`, `cloud_encryption_key`, and
+the admin user. Empty `jwt_secret`, `csrf_secret`, `offsite_encryption_key`, and
 `mfa.totp_encryption_key` values are generated and written back to the config
 file. If the config is read-only, set `SOL_AUTH_JWT_SECRET`,
-`SOL_AUTH_CSRF_SECRET`, `SOL_AUTH_CLOUD_ENCRYPTION_KEY`, and
+`SOL_AUTH_CSRF_SECRET`, `SOL_AUTH_OFFSITE_ENCRYPTION_KEY`, and
 `SOL_AUTH_MFA_TOTP_ENCRYPTION_KEY` instead.
 
 To reset dev data: `rm -rf sol/server/backend/dev/{data,apps,logs}`.

@@ -293,9 +293,9 @@ pub fn run_all(db: &crate::Db, now: i64) -> bool {
 /// Holds a backup's place among the backups being copied right now. Two runs of
 /// one backup at once (the schedule and "Back up now") would both move files into
 /// `versions/`. The set lives in the [`crate::Db`], so databases never share it.
-/// A run holds a slot while it copies; a restore, delete, cloud run or key move
+/// A run holds a slot while it copies; a restore, delete, offsite run or key move
 /// holds one so nothing else touches the backup meanwhile. Always taken before the
-/// cloud run lock (`cloud::run::RunSlot`), and only ever tried, never waited on.
+/// offsite run lock (`offsite::run::RunSlot`), and only ever tried, never waited on.
 pub struct RunSlot {
     holds: Arc<Mutex<HashSet<String>>>,
     id: String,
@@ -482,11 +482,11 @@ fn run_inner(
         let access = access_list::for_row(c, &row);
         // `None` when there is no identity here (a lost system DB) or it cannot be
         // read: either way the manifest keeps its Luna id.
-        let luna_id = match crate::backup::cloud::identity::load(c) {
+        let luna_id = match crate::backup::offsite::identity::load(c) {
             Ok(Some(identity)) => Some(Some(identity.luna_id)),
             Ok(None) => None,
             Err(e) => {
-                tracing::warn!(error = %e, "could not read the cloud identity; keeping the manifest's Luna id");
+                tracing::warn!(error = %e, "could not read offsite identity; keeping the manifest's Luna id");
                 None
             }
         };
@@ -2280,7 +2280,7 @@ mod tests {
     }
 
     #[test]
-    fn manifest_gets_the_luna_id_once_cloud_setup_has_run() {
+    fn manifest_gets_the_luna_id_once_offsite_setup_has_run() {
         let s = setup();
         write(&docs(&s).join("a.txt"), "one");
         let id = make_backup(&s);
@@ -2288,7 +2288,7 @@ mod tests {
         assert_eq!(manifest(&s, &id).luna_id, None);
 
         let luna_id = with_conn(&s.db, |c| {
-            crate::backup::cloud::identity::load_or_create(c, NOW)
+            crate::backup::offsite::identity::load_or_create(c, NOW)
         })
         .unwrap()
         .luna_id;
@@ -2302,7 +2302,7 @@ mod tests {
         write(&docs(&s).join("a.txt"), "one");
         let id = make_backup(&s);
         let luna_id = with_conn(&s.db, |c| {
-            crate::backup::cloud::identity::load_or_create(c, NOW)
+            crate::backup::offsite::identity::load_or_create(c, NOW)
         })
         .unwrap()
         .luna_id;
@@ -2312,7 +2312,7 @@ mod tests {
         // A damaged signing key makes identity::load fail.
         {
             let conn = s.db.lock().unwrap();
-            crate::secrets::save_cloud_seed(&crate::secrets::root_for(&conn).unwrap(), &[1])
+            crate::secrets::save_offsite_seed(&crate::secrets::root_for(&conn).unwrap(), &[1])
                 .unwrap();
         }
         run(&s.db, &id, NOW + 60).unwrap();
@@ -2325,7 +2325,7 @@ mod tests {
         write(&docs(&s).join("a.txt"), "one");
         let id = make_backup(&s);
         let luna_id = with_conn(&s.db, |c| {
-            crate::backup::cloud::identity::load_or_create(c, NOW)
+            crate::backup::offsite::identity::load_or_create(c, NOW)
         })
         .unwrap()
         .luna_id;
@@ -2335,7 +2335,7 @@ mod tests {
         // A lost system DB has no identity row at all.
         s.db.lock()
             .unwrap()
-            .execute("DELETE FROM cloud_identity", [])
+            .execute("DELETE FROM offsite_identity", [])
             .unwrap();
         run(&s.db, &id, NOW + 60).unwrap();
         assert_eq!(manifest(&s, &id).luna_id, Some(luna_id));

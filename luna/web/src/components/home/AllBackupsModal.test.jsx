@@ -127,20 +127,20 @@ describe("AllBackupsModal", () => {
     expect(screen.queryByText("Nothing matched")).not.toBeInTheDocument();
   });
 
-  it("says there are no cloud backups when only drive backups exist", async () => {
+  it("says there are no offsite backups when only drive backups exist", async () => {
     renderModal([backup({ id: "d", source_name: "Photos", created_by: "u1" })]);
-    await userEvent.click(await screen.findByRole("radio", { name: "Cloud" }));
-    expect(screen.getByText("No cloud backups")).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("radio", { name: "Offsite" }));
+    expect(screen.getByText("No offsite backups")).toBeInTheDocument();
     expect(
-      screen.getByText("To make one, open Files, choose a drive or folder, then select Back up and Back up to the cloud."),
+      screen.getByText("To make one, open Files, choose a drive or folder, then select Back up and Back up offsite."),
     ).toBeInTheDocument();
     expect(screen.queryByText("No backups yet")).not.toBeInTheDocument();
     expect(screen.queryByText("Nothing matched")).not.toBeInTheDocument();
   });
 
-  it("says there are no drive backups when only cloud backups exist", async () => {
+  it("says there are no drive backups when only offsite backups exist", async () => {
     renderModal([
-      backup({ id: "k", kind: "cloud", source_name: "Cloud photos", destination: "Cloud", created_by: "u1" }),
+      backup({ id: "k", kind: "offsite", source_name: "Offsite photos", destination: "Offsite", created_by: "u1" }),
     ]);
     await userEvent.click(await screen.findByRole("radio", { name: "Drives" }));
     expect(screen.getByText("No drive backups")).toBeInTheDocument();
@@ -171,13 +171,13 @@ describe("AllBackupsModal", () => {
     expect(screen.queryByText("No backups yet")).not.toBeInTheDocument();
   });
 
-  it("Cloud chip shows only cloud rows", async () => {
+  it("Offsite chip shows only offsite rows", async () => {
     renderModal([
       ...BACKUPS,
-      backup({ id: "k", kind: "cloud", source_name: "Cloud photos", destination: "Cloud", created_by: "u1" }),
+      backup({ id: "k", kind: "offsite", source_name: "Offsite photos", destination: "Offsite", created_by: "u1" }),
     ]);
-    await userEvent.click(await screen.findByRole("radio", { name: "Cloud" }));
-    expect(screen.getByText("Cloud photos")).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("radio", { name: "Offsite" }));
+    expect(screen.getByText("Offsite photos")).toBeInTheDocument();
     expect(screen.queryByText("Photos")).not.toBeInTheDocument();
     expect(screen.queryByText("Music")).not.toBeInTheDocument();
   });
@@ -205,12 +205,12 @@ describe("AllBackupsModal", () => {
     );
   });
 
-  it("shows a first cloud upload as First backup in progress and labels its button Backing up", async () => {
+  it("shows a first offsite upload as First backup in progress and labels its button Backing up", async () => {
     renderModal([
       backup({
         id: "c1",
-        kind: "cloud",
-        destination: "Cloud",
+        kind: "offsite",
+        destination: "Offsite",
         state: "in_progress",
         first_done: false,
         last_ok_at: 0,
@@ -224,12 +224,12 @@ describe("AllBackupsModal", () => {
     expect(screen.queryByRole("button", { name: "Back up now" })).not.toBeInTheDocument();
   });
 
-  it("says Backing up while a later cloud backup is running", async () => {
+  it("says Backing up while a later offsite backup is running", async () => {
     renderModal([
       backup({
         id: "c2",
-        kind: "cloud",
-        destination: "Cloud",
+        kind: "offsite",
+        destination: "Offsite",
         state: "ok",
         first_done: true,
         running: true,
@@ -307,15 +307,15 @@ describe("AllBackupsModal", () => {
     expect(within(group).queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
   });
 
-  it("a source-gone drive row links to the Backups folder; a cloud one links to Luna Connect", async () => {
+  it("a source-gone drive row links to the Backups folder; an offsite one links to Luna Connect", async () => {
     renderModal([
       backup({ id: "s", source_name: "Old photos", status: "source_gone", created_by: "u1" }),
       backup({
         id: "k",
-        kind: "cloud",
-        source_name: "Cloud docs",
+        kind: "offsite",
+        source_name: "Offsite docs",
         status: "source_gone",
-        destination: "Cloud",
+        destination: "Offsite",
         created_by: "u1",
       }),
     ]);

@@ -620,7 +620,7 @@ fn add_network_checks(checks: &mut Checks, probes: &Probes) {
                 WARNING,
                 "Luna can't reach the internet.",
                 Some(
-                    "Updates, setting the clock, and Luna Connect (remote access and cloud backup) need the internet. Luna still works on your home network; check that your router or modem is online.",
+                    "Updates, setting the clock, and Luna Connect (remote access and offsite backup) need the internet. Luna still works on your home network; check that your router or modem is online.",
                 ),
             )
         } else {
@@ -645,7 +645,7 @@ fn add_network_checks(checks: &mut Checks, probes: &Probes) {
                 "connect",
                 "network",
                 WARNING,
-                "Remote access and cloud backup don't work.",
+                "Remote access and offsite backup don't work.",
                 None,
             )
             .more(err.clone());
@@ -659,7 +659,7 @@ fn add_network_checks(checks: &mut Checks, probes: &Probes) {
                 None,
             )
             .more(format!(
-                "{err} Until then, cloud backups may not upload, and changes made in Luna Connect don't reach this Luna."
+                "{err} Until then, offsite backups may not upload, and changes made in Luna Connect don't reach this Luna."
             ));
     } else {
         checks.add(
@@ -1136,8 +1136,8 @@ fn folder_name(row: &crate::db::ProtectionRow, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
-/// Backup rows (category `backups`): one per drive or cloud backup, plus a
-/// row for each person on a cloud backup's access list who has no recovery
+/// Backup rows (category `backups`): one per drive or offsite backup, plus a
+/// row for each person on an offsite backup's access list who has no recovery
 /// phrase. Warnings only — a backup problem never blocks setup or marks Luna
 /// unhealthy, but it must never go unseen.
 pub fn backup_checks(
@@ -1147,7 +1147,7 @@ pub fn backup_checks(
 ) -> HashMap<String, HealthCheckResult> {
     let first_upload = |row: &crate::db::ProtectionRow| {
         db.is_some_and(|db| {
-            crate::backup::cloud::run::unlocked_first_upload_in_progress(db, conn, row)
+            crate::backup::offsite::run::unlocked_first_upload_in_progress(db, conn, row)
         })
     };
     use crate::backup::drive_backup::state as drive_state;
@@ -1263,14 +1263,14 @@ pub fn backup_checks(
     }
 
     for row in crate::db::list_protections(conn).unwrap_or_default() {
-        if row.kind != crate::db::PROTECTION_CLOUD || !row.private_owner.is_empty() {
+        if row.kind != crate::db::PROTECTION_OFFSITE || !row.private_owner.is_empty() {
             continue;
         }
         if crate::backup::drive_backup::covered_by(conn, &row).is_some() {
             continue;
         }
         let folder = folder_name(&row, &drive_label(&row.source_drive));
-        let name = format!("cloud_backup_{}", row.id);
+        let name = format!("offsite_backup_{}", row.id);
         let uploading = first_upload(&row);
         let details = json!({ "folder": folder, "last_ok_at": row.last_ok_at });
         let last_copy = format!("Last full backup: {}.", last(row.last_ok_at));
@@ -1284,13 +1284,13 @@ pub fn backup_checks(
                 &name,
                 "backups",
                 PASSED,
-                format!("{folder}'s cloud backup is stopped: {reason}"),
+                format!("{folder}'s offsite backup is stopped: {reason}"),
                 Some(details),
             );
         } else if !uploading
             && !row.last_error.is_empty()
             && matches!(
-                crate::backup::cloud::ops::state(&row, now),
+                crate::backup::offsite::ops::state(&row, now),
                 BackupState::Failing
             )
         {
@@ -1299,7 +1299,7 @@ pub fn backup_checks(
                     &name,
                     "backups",
                     WARNING,
-                    format!("The cloud backup of {folder} is out of date."),
+                    format!("Offsite backup of {folder} is out of date."),
                     Some(details),
                 )
                 .more(format!("{} {last_copy}", row.last_error));
@@ -1309,30 +1309,30 @@ pub fn backup_checks(
                     &name,
                     "backups",
                     WARNING,
-                    format!("The cloud backup of {folder} hasn't run in 2 days."),
+                    format!("Offsite backup of {folder} hasn't run in 2 days."),
                     Some(details),
                 )
                 .more(format!("Luna tries again every 6 hours. {last_copy}"));
-        } else if let Some(problem) = crate::backup::cloud::ops::last_check_problem(conn, &row.id) {
+        } else if let Some(problem) = crate::backup::offsite::ops::last_check_problem(conn, &row.id) {
             checks
                 .add(
                     &name,
                     "backups",
                     WARNING,
-                    format!("The last check of {folder}'s cloud backup found problems."),
+                    format!("The last check of {folder}'s offsite backup found problems."),
                     Some(details),
                 )
                 .more(problem);
         } else {
             let message = if uploading {
-                format!("Luna is backing up {folder} to the cloud for the first time.")
+                format!("Luna is backing up {folder} offsite for the first time.")
             } else if row.last_ok_at > 0 {
                 format!(
-                    "{folder} was backed up to the cloud {}.",
+                    "{folder} was backed up offsite {}.",
                     ago(row.last_ok_at, now)
                 )
             } else {
-                format!("Luna will back up {folder} to the cloud soon.")
+                format!("Luna will back up {folder} offsite soon.")
             };
             checks.add(&name, "backups", PASSED, message, Some(details));
         }
@@ -1356,16 +1356,16 @@ pub fn backup_checks(
             } else {
                 user.display_name.clone()
             };
-            let phrase_name = format!("cloud_phrase_{}_{}", row.id, user.id);
+            let phrase_name = format!("offsite_phrase_{}_{}", row.id, user.id);
             checks
                 .add(
                     &phrase_name,
                     "backups",
                     WARNING,
-                    format!("{who} hasn't set a recovery phrase, so they can't open this cloud backup."),
+                    format!("{who} hasn't set a recovery phrase, so they can't open this offsite backup."),
                     Some(json!({ "folder": folder, "user_id": user.id })),
                 )
-                .more("Without a recovery phrase, this person can't get their files back from the cloud.");
+                .more("Without a recovery phrase, this person can't get their files back from offsite.");
         }
     }
 
@@ -1432,7 +1432,7 @@ pub fn backup_checks(
     checks.0
 }
 
-/// Whether a backup row needs someone's attention. Mirrors the warnings the drive and cloud
+/// Whether a backup row needs someone's attention. Mirrors the warnings the drive and offsite
 /// loops raise: a stopped or gone row is final, and a paused, failing, or
 /// out-of-date backup needs a look. Only private rows reach this, and a private folder is never held
 /// by a bigger backup, so it always answers for itself.
@@ -1454,11 +1454,11 @@ fn row_needs_look(
     (!uploading
         && ((!row.last_error.is_empty()
             && matches!(
-                crate::backup::cloud::ops::state(row, now),
+                crate::backup::offsite::ops::state(row, now),
                 BackupState::Failing
             ))
             || now - row.last_ok_at.max(row.created_at) >= 2 * 86_400))
-        || crate::backup::cloud::ops::last_check_problem(conn, &row.id).is_some()
+        || crate::backup::offsite::ops::last_check_problem(conn, &row.id).is_some()
 }
 
 /// The mail inside this Luna's email backups, as the two search rows see it:
@@ -2820,13 +2820,13 @@ mod tests {
         add_private_row(
             &conn,
             "c1",
-            crate::db::PROTECTION_CLOUD,
+            crate::db::PROTECTION_OFFSITE,
             "u1",
             "/Diary",
             "",
             now - 3 * 86_400,
         );
-        // A cloud row whose access list names the owner with no phrase: still not named.
+        // An offsite row whose access list names the owner with no phrase: still not named.
         conn.execute(
             "UPDATE protections SET access_json = '{\"users\":[\"u1\"]}' WHERE id = 'c1'",
             [],
@@ -2835,8 +2835,8 @@ mod tests {
 
         let checks = backup_checks(&conn, now, None);
         assert!(!checks.contains_key("drive_backup_p1"));
-        assert!(!checks.contains_key("cloud_backup_c1"));
-        assert!(!checks.keys().any(|k| k.starts_with("cloud_phrase_")));
+        assert!(!checks.contains_key("offsite_backup_c1"));
+        assert!(!checks.keys().any(|k| k.starts_with("offsite_phrase_")));
         let owner_checks: Vec<_> = checks
             .keys()
             .filter(|k| k.starts_with("private_backups_"))
@@ -2906,14 +2906,14 @@ mod tests {
     }
 
     #[test]
-    fn cloud_backup_row_follows_its_record() {
+    fn offsite_backup_row_follows_its_record() {
         let (_dir, conn) = setup();
         let now = 10_000_000;
         crate::db::insert_protection(
             &conn,
             &crate::db::NewProtection {
                 id: "c1",
-                kind: crate::db::PROTECTION_CLOUD,
+                kind: crate::db::PROTECTION_OFFSITE,
                 source_drive: "a",
                 source_path: "/family",
                 target_drive: "",
@@ -2923,10 +2923,10 @@ mod tests {
             },
         )
         .unwrap();
-        let key = "cloud_backup_c1";
+        let key = "offsite_backup_c1";
         let fresh = &backup_checks(&conn, now, None)[key];
         assert_eq!(fresh.status, PASSED, "nothing run yet is not a failure");
-        assert_eq!(fresh.message, "Luna will back up family to the cloud soon.");
+        assert_eq!(fresh.message, "Luna will back up family offsite soon.");
 
         conn.execute(
             "UPDATE protections SET created_at = ?1 WHERE id = 'c1'",
@@ -2937,7 +2937,7 @@ mod tests {
         assert_eq!(stale.status, WARNING);
         assert_eq!(
             stale.message,
-            "The cloud backup of family hasn't run in 2 days."
+            "Offsite backup of family hasn't run in 2 days."
         );
 
         conn.execute(
@@ -2950,7 +2950,7 @@ mod tests {
         assert_eq!(stopped.status, PASSED);
         assert_eq!(
             stopped.message,
-            "family's cloud backup is stopped: Luna stopped this backup."
+            "family's offsite backup is stopped: Luna stopped this backup."
         );
     }
 }

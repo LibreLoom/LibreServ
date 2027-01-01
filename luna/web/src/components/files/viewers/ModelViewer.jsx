@@ -57,7 +57,7 @@ async function parseModel(THREE, ext, bytes, plain) {
         }));
       }
       if (!geometry.getIndex()) {
-        // A point cloud with no faces.
+        // A point offsite with no faces.
         return new THREE.Points(geometry, new THREE.PointsMaterial({ color: plain.color, size: 0.01 }));
       }
       return new THREE.Mesh(geometry, plain);

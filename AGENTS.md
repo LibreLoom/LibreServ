@@ -51,7 +51,7 @@ Not covered: code comments, logs, internal docs. Home greetings (pigeons, snacks
 | Can look / Can add and change | `Read` / `Write` + TermHint |
 | internet box | `router or modem` |
 | LAN socket — the same kind of socket your home internet uses | `RJ45 (ethernet) cable` |
-| Spare copy in the cloud | `Cloud backup` |
+| Spare copy in the cloud | `Offsite backup` |
 | Apps and helper tools | `Apps and access tokens` |
 | Luna is asking this drive how it feels | `Checking this drive's health` |
 | this box (for Luna) | `Luna` / `this Luna` |
@@ -80,7 +80,7 @@ T3 Code creates worktrees without installing Luna. When you need the full local 
 - When a run is authorized: start it in the background and poll its log for the `EXIT` line (a full luna run takes about 11 minutes; a shell exit is not a result). One run at a time. Bounds live in `.ci.conf` (default: gentle); never pass `--session` unless told. Flags are `-x` short, `--long` long.
 - **Luna has two tiers.** `./ci run -p luna-fast` is the edit loop: the web unit tests, then the Rust workspace tests, one after the other (about 2 minutes of web plus a Rust compile and ~90 s of tests; run in parallel they starve each other and time out). `./ci run -p luna` is the release gate: clippy, the Rust and web suites, desktop, Android, the OS script checks and the browser E2E. Each gate lane's time is appended to `luna/target/ci-lane-times.log`, so a green run still shows where its minutes went. Don't add work the `connect` profile or `./release` already does to `luna/ci.sh`.
 - Async waits in web tests: never pass a short timeout to `waitFor` / `findBy*` / `vi.waitFor` to make a test pass. Both app test setups install the same 10 s default (`shared/ui/test/waitFor.js`); it returns the moment the condition holds.
-- Test runs rewrite `luna/web/testing/results.json`, `luna/crates/lunad/src/backup/cloud/fixture.json` and `luna/web/src/dev/contract/lunad-responses.json` (the JSON shapes lunad's API tests see; written only by a full `./ci run -p luna`). Don't hand-edit them. Keep them out of feature commits unless regenerating them, and commit them separately as `test(luna): ...` or `chore(luna): ...`. If a lunad response changes shape, fix the fake lunad (`luna/web/src/dev/fake/`) in the feature commit, or add an entry with a reason to `luna/web/src/dev/contract/known-gaps.js`.
+- Test runs rewrite `luna/web/testing/results.json`, `luna/crates/lunad/src/backup/offsite/fixture.json` and `luna/web/src/dev/contract/lunad-responses.json` (the JSON shapes lunad's API tests see; written only by a full `./ci run -p luna`). Don't hand-edit them. Keep them out of feature commits unless regenerating them, and commit them separately as `test(luna): ...` or `chore(luna): ...`. If a lunad response changes shape, fix the fake lunad (`luna/web/src/dev/fake/`) in the feature commit, or add an entry with a reason to `luna/web/src/dev/contract/known-gaps.js`.
 - A failure in a file you didn't touch: re-run once via `./ci`. Report it as flaky only if it then passes. Never skip it silently.
 - Never commit a phase or task with failing or unfinished verification without saying so in the commit body.
 

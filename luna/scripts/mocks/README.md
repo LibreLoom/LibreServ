@@ -21,7 +21,7 @@ That writes `dev/device-token` and `dev/connect-credential`. Secret files are
 mode `0600`. The removed `mint-token` command is not used, and `device-token`
 is the single pairing token, not the old permanent bearer.
 
-For the usual paired development setup with an address and cloud backup:
+For the usual paired development setup with an address and offsite backup:
 
 ```bash
 bash scripts/mocks/seed-mock-connect.sh

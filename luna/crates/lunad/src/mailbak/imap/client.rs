@@ -44,6 +44,19 @@ const MAX_REPLY_LINES: usize = 10_000;
 /// growing until the box swaps.
 const MAX_REPLY_BYTES: usize = 256 * 1024 * 1024;
 
+/// The reply cap for this box: the 2 GiB reference profile keeps the generous
+/// ceiling, while smaller boxes scale the buffered reply to free memory so a
+/// mail backup cannot consume the whole machine.
+fn reply_byte_cap() -> usize {
+    const MIB: u64 = 1024 * 1024;
+    let m = crate::budget::meminfo();
+    if m.total_bytes >= 1536 * MIB {
+        MAX_REPLY_BYTES
+    } else {
+        (m.available_bytes / 4).clamp(16 * MIB, MAX_REPLY_BYTES as u64) as usize
+    }
+}
+
 /// The byte stream an IMAP client talks over.
 ///
 /// Production passes a [`TlsStream`]. The unit tests pass a plain
@@ -87,6 +100,8 @@ pub struct Client<T: Transport> {
     events: VecDeque<WireEvent>,
     tag: u32,
     greeting_done: bool,
+    /// Reply bytes this connection may buffer; sized from memory on attach.
+    reply_cap: usize,
 }
 
 impl Client<TlsStream> {
@@ -116,6 +131,7 @@ impl<T: Transport> Client<T> {
             events: VecDeque::new(),
             tag: 0,
             greeting_done: false,
+            reply_cap: reply_byte_cap(),
         }
     }
 
@@ -455,14 +471,14 @@ impl<T: Transport> Client<T> {
                     _ => {
                         bytes = bytes.saturating_add(line.len());
                         lines.push(ReplyLine::new(line));
-                        if lines.len() > MAX_REPLY_LINES || bytes > MAX_REPLY_BYTES {
+                        if lines.len() > MAX_REPLY_LINES || bytes > self.reply_cap {
                             return Err(reply_too_large());
                         }
                     }
                 },
                 WireEvent::Literal(data) => {
                     bytes = bytes.saturating_add(data.len());
-                    if bytes > MAX_REPLY_BYTES {
+                    if bytes > self.reply_cap {
                         return Err(reply_too_large());
                     }
                     attach_literal(&mut lines, data);

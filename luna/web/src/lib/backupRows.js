@@ -2,10 +2,10 @@ import { formatRecentAgo } from "./recentItems";
 
 /**
  * One backup as Home shows it. Drive rows come from /api/v1/backups,
- * cloud rows from /api/v1/cloud/backups.
+ * offsite rows from /api/v1/offsite/backups.
  * @typedef {{
  *   id: string,
- *   kind: "drive" | "cloud",
+ *   kind: "drive" | "offsite",
  *   private: boolean,
  *   source_drive: string,
  *   source_path: string,
@@ -31,26 +31,26 @@ import { formatRecentAgo } from "./recentItems";
  */
 
 /**
- * Turns drive and cloud backup lists into one list of rows, most urgent first.
+ * Turns drive and offsite backup lists into one list of rows, most urgent first.
  * Private backups are kept; the caller decides how to show them.
  * @param {any[]} [driveList]
- * @param {any[]} [cloudList]
+ * @param {any[]} [offsiteList]
  * @returns {BackupRow[]}
  */
-export function buildBackupRows(driveList = [], cloudList = []) {
+export function buildBackupRows(driveList = [], offsiteList = []) {
   const drive = (driveList || []).map((b) => ({
     ...b,
     kind: /** @type {const} */ ("drive"),
     private: !!b.private,
     destination: b.target_drive_name || "",
   }));
-  const cloud = (cloudList || []).map((b) => ({
+  const offsite = (offsiteList || []).map((b) => ({
     ...b,
-    kind: /** @type {const} */ ("cloud"),
+    kind: /** @type {const} */ ("offsite"),
     private: !!b.private,
-    destination: "Cloud",
+    destination: "Offsite",
   }));
-  return sortByUrgency([...drive, ...cloud]);
+  return sortByUrgency([...drive, ...offsite]);
 }
 
 /**
@@ -73,15 +73,15 @@ export function coveredByHint(covered) {
   return "This backup is included in a bigger backup. If that backup is stopped or deleted, this one starts again by itself.";
 }
 
-/** lunad's reason while cloud backups wait for a Luna Connect device token. */
+/** lunad's reason while offsite backups wait for a Luna Connect device token. */
 const CONNECT_NOT_SET_UP =
-  "Connect this Luna to Luna Connect to use cloud backups.";
+  "Connect this Luna to Luna Connect to use offsite backups.";
 
 /** Older lunad releases sent this longer reason, with the settings path spelled out. */
 const CONNECT_NOT_SET_UP_LEGACY =
-  "Connect this Luna to Luna Connect in Settings -> About -> Advanced to use cloud backups.";
+  "Connect this Luna to Luna Connect in Settings -> About -> Advanced to use offsite backups.";
 
-/** What a cloud backup says once the link is gone but the device token is still saved. */
+/** What an offsite backup says once the link is gone but the device token is still saved. */
 export const LINK_AGAIN_REASON =
   "Waiting for this Luna to be linked again on the Luna Connect website.";
 
@@ -98,7 +98,7 @@ export function connectLinkGone(connect) {
 }
 
 /**
- * A cloud backup waiting on Connect says how to set a device token. After a remote unbind or
+ * An offsite backup waiting on Connect says how to set a device token. After a remote unbind or
  * revoke the token is already saved, so another one would not link it: the row should name the
  * website instead. Returns the row unchanged when that is not its wait.
  * @param {any} backup
@@ -106,7 +106,7 @@ export function connectLinkGone(connect) {
  * @returns {any}
  */
 export function withConnectLinkReason(backup, connect) {
-  if (!backup || backup.kind !== "cloud" || !connectLinkGone(connect)) return backup;
+  if (!backup || backup.kind !== "offsite" || !connectLinkGone(connect)) return backup;
   if (backupWaitingReason(backup) !== CONNECT_NOT_SET_UP) return backup;
   return { ...backup, waiting_reason: LINK_AGAIN_REASON, last_error: LINK_AGAIN_REASON };
 }
@@ -119,9 +119,9 @@ export function backupWaitingReason({ kind, last_error: error, waiting_reason: r
   if (reason !== undefined) {
     return reason === CONNECT_NOT_SET_UP_LEGACY ? CONNECT_NOT_SET_UP : reason;
   }
-  if (!error || (kind !== "drive" && kind !== "cloud")) return null;
+  if (!error || (kind !== "drive" && kind !== "offsite")) return null;
   if (error.startsWith("Waiting: ")) return error.slice("Waiting: ".length);
-  if (kind !== "cloud") return null;
+  if (kind !== "offsite") return null;
   if (error === "Waiting for an Admin to set up the recovery phrase.") {
     return "An Admin needs to set up the recovery phrase.";
   }
@@ -131,15 +131,15 @@ export function backupWaitingReason({ kind, last_error: error, waiting_reason: r
   if (error === "Luna can't find this drive. Make sure it is plugged in, or unplug it and plug it in again.") {
     return "Connect the original drive.";
   }
-  if (error === "Your cloud storage is full.") {
-    return "Cloud storage is full. Delete a cloud backup you no longer need or ask Luna Connect support to raise the limit.";
+  if (error === "Your offsite storage is full.") {
+    return "Offsite storage is full. Delete an offsite backup you no longer need or ask Luna Connect support to raise the limit.";
   }
-  if (error.startsWith("Cloud storage is full.")) return error;
+  if (error.startsWith("Offsite storage is full.")) return error;
   if (error === CONNECT_NOT_SET_UP_LEGACY) return CONNECT_NOT_SET_UP;
   if (
     error === CONNECT_NOT_SET_UP ||
     error.startsWith("Add a payment card at connect.luna.libreloom.org") ||
-    error === "Add a payment card at Luna Connect (connect.luna.libreloom.org), then start the cloud backup."
+    error === "Add a payment card at Luna Connect (connect.luna.libreloom.org), then start offsite backup."
   ) return error;
   return null;
 }
@@ -147,7 +147,7 @@ export function backupWaitingReason({ kind, last_error: error, waiting_reason: r
 /**
  * A paused backup (rebuilt from a drive) needs a look: it doesn't run until resumed.
  * Otherwise a backup needs a look when it is still running and its last copy failed
- * or went stale. A cloud backup also needs a look when its last check or
+ * or went stale. An offsite backup also needs a look when its last check or
  * last run reported a problem. Stopped and deleted-source backups are finished, not broken.
  * @param {any} b
  * @param {number} [now] Current time in milliseconds.
@@ -161,7 +161,7 @@ export function needsALook(b, now = Date.now()) {
   }
   if (b.state === "in_progress") return !!b.check_problem;
   if (b.state === "failing" || b.state === "stale") return true;
-  return b.kind === "cloud" && (!!b.check_problem || !!b.source_missing);
+  return b.kind === "offsite" && (!!b.check_problem || !!b.source_missing);
 }
 
 /**
@@ -199,14 +199,14 @@ export function backupStatus(b, now = Date.now()) {
       : { label: "First backup in progress", variant: "default" };
   }
   if (b.state === "stale") return { label: lastBackedUpLine(b.last_ok_at, now), variant: "warning" };
-  if (b.kind === "cloud" && b.check_problem) return { label: "Check failed", variant: "warning" };
+  if (b.kind === "offsite" && b.check_problem) return { label: "Check failed", variant: "warning" };
   if (!b.last_ok_at) return { label: "No copy yet", variant: "default" };
   return { label: "Backup successful", variant: "success" };
 }
 
-/** What a backup copies, in words: "Folder backup", "Drive backup" or "Cloud backup". */
+/** What a backup copies, in words: "Folder backup", "Drive backup" or "Offsite backup". */
 export function backupKindLabel(b) {
-  if (b.kind === "cloud") return "Cloud backup";
+  if (b.kind === "offsite") return "Offsite backup";
   return b.source_path ? "Folder backup" : "Drive backup";
 }
 
@@ -279,7 +279,7 @@ export function backupHeadline(rows) {
 }
 
 /**
- * Second line of the card: when the newest cloud copy was tested. Null when none was,
+ * Second line of the card: when the newest offsite copy was tested. Null when none was,
  * since the headline already says how many backups there are.
  * @param {BackupRow[]} rows
  * @param {number} [now]
@@ -287,13 +287,13 @@ export function backupHeadline(rows) {
  */
 export function lastTestedLine(rows, now = Date.now()) {
   const checks = rows
-    .filter((r) => r.kind === "cloud" && r.last_checked_at)
+    .filter((r) => r.kind === "offsite" && r.last_checked_at)
     .map((r) => Number(r.last_checked_at));
   if (checks.length === 0) return null;
   const ago = formatRecentAgo(Math.max(...checks) * 1000, now);
   // "2 days ago", or "on Mar 4" once it is a date.
   const when = ago === "Just now" ? "just now" : /ago$/.test(ago) ? ago : `on ${ago}`;
-  return `Cloud backups last checked ${when}`;
+  return `Offsite backups last checked ${when}`;
 }
 
 /**

@@ -1,7 +1,7 @@
 import { Suspense, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, CloudUpload, Lock, Play, Shield, Trash2 } from "lucide-react";
+import { ChevronRight, Lock, Play, Shield, Trash2, Upload } from "lucide-react";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -21,7 +21,7 @@ import {
   privateGroups,
 } from "../../lib/backupRows.js";
 import { useAuth } from "../../context/AuthContext.jsx";
-import { MovingNote } from "../cloud/RecoveryPhraseCard.jsx";
+import { MovingNote } from "../offsite/RecoveryPhraseCard.jsx";
 import BackupItem from "../protect/BackupItem.jsx";
 import { BACKUPS_PATH, folderHref } from "../../lib/paths.js";
 import lazyWithPreload from "../../lib/lazyWithPreload.js";
@@ -35,13 +35,13 @@ const CONNECT_BACKUPS_URL = "https://connect.luna.libreloom.org/backups";
 const FILTERS = [
   { value: "all", label: "All" },
   { value: "needs", label: "Needs attention" },
-  { value: "cloud", label: "Cloud" },
+  { value: "offsite", label: "Offsite" },
   { value: "drives", label: "Drives" },
 ];
 
 function filterBackups(list, filter) {
   if (filter === "needs") return list.filter((row) => needsALook(row));
-  if (filter === "cloud") return list.filter((b) => b.kind === "cloud");
+  if (filter === "offsite") return list.filter((b) => b.kind === "offsite");
   if (filter === "drives") return list.filter((b) => b.kind === "drive");
   return list;
 }
@@ -59,10 +59,10 @@ function emptyStateCopy(filter, hasAnyBackups) {
       description: "No backup needs your attention right now.",
     };
   }
-  if (filter === "cloud") {
+  if (filter === "offsite") {
     return {
-      title: "No cloud backups",
-      description: "To make one, open Files, choose a drive or folder, then select Back up and Back up to the cloud.",
+      title: "No offsite backups",
+      description: "To make one, open Files, choose a drive or folder, then select Back up and Back up offsite.",
     };
   }
   if (filter === "drives") {
@@ -82,7 +82,7 @@ const linkClass =
 
 /** Where the copies of a stopped backup live, as a link. */
 function CopiesLink({ backup }) {
-  if (backup.kind === "cloud") {
+  if (backup.kind === "offsite") {
     return (
       <a
         href={CONNECT_BACKUPS_URL}
@@ -156,7 +156,7 @@ function BackupRow({ backup, onOpen, onRun, running, onResume, resuming, member 
             disabled={busy}
             onClick={() => onRun(backup)}
           >
-            <CloudUpload size={ICON_SIZE.sm} aria-hidden="true" />
+            <Upload size={ICON_SIZE.sm} aria-hidden="true" />
             {backingUp ? "Backing up" : "Back up now"}
           </Button>
         )}
@@ -252,7 +252,7 @@ export default function AllBackupsModal({ open, onClose, backups = [] }) {
       });
       queryClient.invalidateQueries({ queryKey: ["private-backups-summary"] });
       queryClient.invalidateQueries({ queryKey: ["backups"] });
-      queryClient.invalidateQueries({ queryKey: ["cloud-backups"] });
+      queryClient.invalidateQueries({ queryKey: ["offsite-backups"] });
     },
     onError: (err) => {
       toast.addToast({
@@ -267,17 +267,17 @@ export default function AllBackupsModal({ open, onClose, backups = [] }) {
   const runNow = useMutation({
     mutationFn: (/** @type {{ backup: any }} */ { backup }) =>
       postJson(
-        backup.kind === "cloud" ? `/api/v1/cloud/backups/${backup.id}/run` : `/api/v1/backups/${backup.id}/run`,
+        backup.kind === "offsite" ? `/api/v1/offsite/backups/${backup.id}/run` : `/api/v1/backups/${backup.id}/run`,
         {},
       ),
     onSuccess: (res, { backup }) => {
-      const what = backup.kind === "cloud" ? "Cloud backup" : "Backup";
+      const what = backup.kind === "offsite" ? "Offsite backup" : "Backup";
       if (res?.problem) {
         if (backupWaitingReason({ kind: backup.kind, last_error: res.problem })) return;
         // The problem can come before the copy starts (busy, drive not connected) or partway.
         toast.addToast({
           type: "error",
-          message: backup.kind === "cloud" ? "Luna couldn't make the cloud backup" : "Luna couldn't make the backup",
+          message: backup.kind === "offsite" ? "Luna couldn't make the offsite backup" : "Luna couldn't make the backup",
           description: res.problem,
         });
         return;
@@ -289,7 +289,7 @@ export default function AllBackupsModal({ open, onClose, backups = [] }) {
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["backups"] });
-      queryClient.invalidateQueries({ queryKey: ["cloud-backups"] });
+      queryClient.invalidateQueries({ queryKey: ["offsite-backups"] });
     },
     onError: (err) => {
       toast.addToast({
@@ -396,7 +396,7 @@ export default function AllBackupsModal({ open, onClose, backups = [] }) {
         variant="danger"
         confirmLabel="Remove backups"
       >
-        <p>Removes every backup of their private items, on drives and in the cloud.</p>
+        <p>Removes every backup of their private items, on drives and offsite.</p>
       </ConfirmModal>
       {sheet && (
         <Suspense fallback={null}>

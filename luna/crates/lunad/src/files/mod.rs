@@ -308,6 +308,16 @@ fn heal_drive_db(drive: &DriveRow) -> Result<rusqlite::Connection, FilesError> {
     }
 }
 
+/// Open the microdb for an already registered, connected drive. `None` when
+/// the drive is gone, disconnected or its microdb cannot be opened.
+pub(crate) fn drive_db_for(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+) -> Option<rusqlite::Connection> {
+    let drive = drive_root(conn, drive_id).ok()?;
+    open_drive_db(&drive).ok()
+}
+
 pub(crate) fn open_drive_db(drive: &DriveRow) -> Result<rusqlite::Connection, FilesError> {
     match crate::drives::drive_db::open(Path::new(&drive.mount_point)) {
         Ok(conn) => Ok(conn),

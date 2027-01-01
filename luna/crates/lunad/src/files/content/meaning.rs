@@ -30,6 +30,8 @@ const PASSAGE_WORDS: usize = 60;
 const MAX_PASSAGES: usize = 48;
 /// Files returned per drive.
 const MAX_FILES: usize = 40;
+/// Files embedded before one drive-microdb commit.
+const MEANING_GROUP: usize = 8;
 
 static MODEL: OnceLock<Option<Arc<Model>>> = OnceLock::new();
 
@@ -169,6 +171,7 @@ pub fn backfill(conn: &Connection, drive_id: &str, budget: usize) -> anyhow::Res
         })?
         .collect::<Result<Vec<_>, _>>()?
     };
+    let mut batch: Vec<(i64, Vec<(usize, Passage, Vec<u8>)>)> = Vec::new();
     for (doc, body) in &todo {
         // Selected passages are ordered and do not overlap. Borrow their
         // UTF-8 slices without copying or rescanning preceding passages.
@@ -191,24 +194,43 @@ pub fn backfill(conn: &Connection, drive_id: &str, budget: usize) -> anyhow::Res
                 Some((i, p, m2v::to_i8(&v)))
             })
             .collect();
-        let tx = conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM content_vecs WHERE doc_id = ?1", params![doc])?;
-        {
-            let mut ins = tx.prepare_cached(
-                "INSERT INTO content_vecs (doc_id, chunk, start, len, vec) VALUES (?1, ?2, ?3, ?4, ?5)",
-            )?;
-            for (i, p, v) in &vecs {
-                ins.execute(params![doc, *i as i64, p.start as i64, p.len as i64, v])?;
-            }
+        batch.push((*doc, vecs));
+        if batch.len() >= MEANING_GROUP {
+            save_vectors(conn, &batch)?;
+            batch.clear();
         }
-        tx.execute(
+    }
+    save_vectors(conn, &batch)?;
+    Ok(todo.len())
+}
+
+/// Write a group of docs' passage vectors in one transaction.
+fn save_vectors(
+    conn: &Connection,
+    rows: &[(i64, Vec<(usize, Passage, Vec<u8>)>)],
+) -> anyhow::Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut ins_vec = tx.prepare_cached(
+            "INSERT INTO content_vecs (doc_id, chunk, start, len, vec) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        let mut ins_meaning = tx.prepare_cached(
             "INSERT INTO content_meaning (doc_id, version) VALUES (?1, ?2)
              ON CONFLICT (doc_id) DO UPDATE SET version = excluded.version",
-            params![doc, MEANING_VERSION],
         )?;
-        tx.commit()?;
+        for (doc, vecs) in rows {
+            tx.execute("DELETE FROM content_vecs WHERE doc_id = ?1", params![doc])?;
+            for (i, p, v) in vecs {
+                ins_vec.execute(params![doc, *i as i64, p.start as i64, p.len as i64, v])?;
+            }
+            ins_meaning.execute(params![doc, MEANING_VERSION])?;
+        }
     }
-    Ok(todo.len())
+    tx.commit()?;
+    Ok(())
 }
 
 /// Files whose meaning still needs embedding on this drive.

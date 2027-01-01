@@ -57,7 +57,7 @@ describe("buildSystemCheckItems", () => {
 
   it("leaves out backup checks, which backup rows already cover", () => {
     const items = build({
-      cloud_backup_c1: { status: "failed", category: "backups", details: { folder: "Photos" } },
+      offsite_backup_c1: { status: "failed", category: "backups", details: { folder: "Photos" } },
       protect_3f6a: { status: "failed", category: "backups" },
     });
     expect(items).toEqual([]);

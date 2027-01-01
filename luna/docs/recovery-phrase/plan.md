@@ -4,15 +4,15 @@ Planning only. Nothing here is built yet.
 
 ## 1. What's true today
 
-- **The card exists, but almost nobody can reach it.** `RecoveryPhraseCard.jsx` is the last card inside `CloudBackupCategory`, which sits in **External services**. That category shows only to an Admin, and only while `{data_dir}/device-token` holds a correctly formatted token (`connect_active`). Members never see it. A Luna with no device token shows it to nobody. (Checked in a browser against a real `lunad` on 2026-10-20: the category is missing without a token and appears with one.)
+- **The card exists, but almost nobody can reach it.** `RecoveryPhraseCard.jsx` is the last card inside `OffsiteBackupCategory`, which sits in **External services**. That category shows only to an Admin, and only while `{data_dir}/device-token` holds a correctly formatted token (`connect_active`). Members never see it. A Luna with no device token shows it to nobody. (Checked in a browser against a real `lunad` on 2026-10-20: the category is missing without a token and appears with one.)
 - **External services was copied from Sol.** Cursor Agent built it in `5732977e` and `6391432c` (August 2026) to "match LibreServ". Nobody designed it for Luna.
 - **The state gallery couldn't show it either.** `Gallery.jsx:157` appends `?__mock=` after the URL's `#`, so every scenario whose URL has a hash (42 of them) loads without its seed. Fix separately.
-- **Copy points to a place that doesn't exist.** `private_run.rs` `NO_PHRASE` says "Set up your recovery phrase in Settings -> Cloud backup". The gallery scenario `home/no-phrase` checks for "Settings -> Security / Devices", which is wrong too.
-- **Cloud backup starts without a phrase.** `POST /api/v1/cloud/backups` and `ProtectSheet.jsx` never look at the phrase. The backup is created and then sits held: "Set up your recovery phrase…" for private items, "Waiting for an Admin…" for shared ones. The `home/no-phrase` note says that state shouldn't be possible.
+- **Copy points to a place that doesn't exist.** `private_run.rs` `NO_PHRASE` says "Set up your recovery phrase in Settings -> Offsite backup". The gallery scenario `home/no-phrase` checks for "Settings -> Security / Devices", which is wrong too.
+- **Offsite backup starts without a phrase.** `POST /api/v1/offsite/backups` and `ProtectSheet.jsx` never look at the phrase. The backup is created and then sits held: "Set up your recovery phrase…" for private items, "Waiting for an Admin…" for shared ones. The `home/no-phrase` note says that state shouldn't be possible.
 - **"Change" and "Get a new phrase" do the same thing.** Both call `openSetup(true)`. The check-first `{kind: "change"}` dialog is wired up but nothing opens it.
-- **Replacing a phrase needs nothing but a live session.** `PUT /api/v1/cloud/phrase` asks for neither the old phrase nor a password. Anyone at an unlocked browser can swap someone's phrase.
+- **Replacing a phrase needs nothing but a live session.** `PUT /api/v1/offsite/phrase` asks for neither the old phrase nor a password. Anyone at an unlocked browser can swap someone's phrase.
 - **Replacing a phrase is expensive, and it happens automatically.** Two rules compare stored keys on every run:
-  - `keys::ensure_key` compares the saved reader list (`cloud_recipients:<protection>:<version>` meta, public keys included) with today's. Any difference starts a new key version with a fresh dedup key (decision 2026-10-17), so every shared backup the person is on uploads again in full.
+  - `keys::ensure_key` compares the saved reader list (`offsite_recipients:<protection>:<version>` meta, public keys included) with today's. Any difference starts a new key version with a fresh dedup key (decision 2026-10-17), so every shared backup the person is on uploads again in full.
   - `private::ensure_scope` compares the active scope's `seal_public` with the owner's key. A difference retires the scope as `old_phrase` (removed after 30 days).
 - **After a replacement, only the newest shared version is sealed to the new phrase** (`run.rs` `publish_and_copy` -> `keys::publish_key`). The person loses their own access to older versions, though Admins and others on the backup keep theirs.
 - **Luna keeps every shared key version.** `backup_keys` rows are never deleted (`db::list_backup_keys`), so Luna can re-seal older versions to someone's new key itself.
@@ -23,10 +23,10 @@ Planning only. Nothing here is built yet.
 
 Remove **External services** from Luna completely. Two categories replace it:
 
-- **Cloud backup** (cloud icon). For every role, shown only while Connect is active. With Connect off there is no category and no card. Order:
+- **Offsite backup** (offsite icon). For every role, shown only while Connect is active. With Connect off there is no category and no card. Order:
   1. **Recovery phrase** (everyone)
-  2. Cloud backup list (everyone; the API already limits it to what each person may see)
-  3. Cloud restore / Private restore (these already hide themselves from non-Admins)
+  2. Offsite backup list (everyone; the API already limits it to what each person may see)
+  3. Offsite restore / Private restore (these already hide themselves from non-Admins)
 - **Luna Connect** (plug icon). Admins only, shown only while Connect is active. Holds today's `RemoteCategory` card (address, tunnel status, Open Luna Connect).
 
 Why not Security: a phrase means nothing without Connect, and Security is always shown. The category name also makes the existing `NO_PHRASE` copy true.
@@ -35,27 +35,27 @@ Also update `luna/AGENTS.md` ("External Services UI shows only when `connect_act
 
 ## 3. The card
 
-Title `Recovery phrase`, `KeyRound` icon. InfoHint: "The 24 words that open your cloud backups. Luna never sees them."
+Title `Recovery phrase`, `KeyRound` icon. InfoHint: "The 24 words that open your offsite backups. Luna never sees them."
 
 | State | Surface | Actions |
 |---|---|---|
 | Loading | `Checking your recovery phrase…` | — |
 | Load failed | `Could not load your recovery phrase. Try again later.` | — |
-| **Not set** | Pill `Not set up` · "Cloud backups of your files can start once you set one up." | `Set up` (primary) |
+| **Not set** | Pill `Not set up` · "Offsite backups of your files can start once you set one up." | `Set up` (primary) |
 | Set | Pill `Ready` · "Set up on October 3, 2026 · Last checked October 10" (or `· Not checked yet` while `last_checked_at` is 0) | `Check my phrase`, `Change phrase` |
 | Set, check due | Pill `Check due` · same line as Set | `Check my phrase` becomes primary |
 | Old-phrase copies waiting | Extra row: "Backups made with your old phrase · removed on November 19" | `Delete now` (confirm says what's lost) |
 | Lost phrase | Collapsible row: `Lost your recovery phrase?` | `Get a new phrase` (accent, §4.3) |
 
 - "Not set" copy for a Member while no Admin has a phrase adds one line: "Shared backups also wait for an Admin to set up theirs."
-- Status additions to `GET /api/v1/cloud/phrase`: `last_checked_at`, `admin_has_phrase`, `old_phrase_copies {count, removed_at}` (move it here from the backup rows, or keep both).
+- Status additions to `GET /api/v1/offsite/phrase`: `last_checked_at`, `admin_has_phrase`, `old_phrase_copies {count, removed_at}` (move it here from the backup rows, or keep both).
 - **Check my phrase** gets the first-class redesign asked for in `home/check-overdue`: title `Check my phrase`, one word box per position (paste spreads across boxes, BIP39 autocomplete, a word turns invalid when it isn't on the list), 24 boxes, and a clear right/wrong outcome. The same component serves the first step of a change, and the Home reminder.
 
 ## 4. Replacing a phrase: two questions
 
 Two things decide how a replacement is handled, and they're independent:
 - **Do you still have your phrase?** This only decides how you prove it's you: the old phrase, or your Luna password.
-- **Could someone else have your phrase?** This decides what Luna does with your cloud backups. It's asked in both flows, so someone who lost their phrase but fears it was found gets the same protection as someone whose phrase leaked (decided 2026-10-20: a wording question, not a separate path).
+- **Could someone else have your phrase?** This decides what Luna does with your offsite backups. It's asked in both flows, so someone who lost their phrase but fears it was found gets the same protection as someone whose phrase leaked (decided 2026-10-20: a wording question, not a separate path).
 
 | | **Someone else can't have it** | **Someone else may have it** |
 |---|---|---|
@@ -92,7 +92,7 @@ And for private items, which depend on both answers:
 Both flows ask it the same way, as two card answers: **"Could someone else have your phrase?"**
 Each answer carries its consequences as short icon-led facts, never as a paragraph.
 - `No, it's only mine` (or, in the lost flow, `No, it's just lost`): "Your new phrase takes over." and "Nothing uploads again." The lost flow replaces those with "Shared backups stay open." and "Older private items kept 30 days, then removed."
-- `Someone may have it`: "New files stop opening with the old phrase.", "Backups move to the new phrase over the next few days.", "Unchanged files still open with the old phrase.", and "Connect also needs your sign-in or a share link." The lost flow adds "Older private items removed at the next cloud backup."
+- `Someone may have it`: "New files stop opening with the old phrase.", "Backups move to the new phrase over the next few days.", "Unchanged files still open with the old phrase.", and "Connect also needs your sign-in or a share link." The lost flow adds "Older private items removed at the next offsite backup."
 
 ### 4.2 Change phrase (you have it)
 
@@ -106,7 +106,7 @@ Each answer carries its consequences as short icon-led facts, never as a paragra
 
 ### 4.3 Get a new phrase (you lost it)
 
-1. Collapsible row -> `Get a new phrase` opens a ConfirmModal (`warning` haptic) that names what's lost: "Private items backed up with your old phrase can't be opened anymore." Plus, for shared backups: "Your shared cloud backups stay open to you with the new phrase."
+1. Collapsible row -> `Get a new phrase` opens a ConfirmModal (`warning` haptic) that names what's lost: "Private items backed up with your old phrase can't be opened anymore." Plus, for shared backups: "Your shared offsite backups stay open to you with the new phrase."
 2. The question (§4.1). The private line follows the answer: "No" -> "Luna keeps them for 30 days in case you find your phrase, then removes them." "Someone may have it" -> "Luna removes them now."
 3. Re-enter your Luna password, in a field in the same modal.
 4. Show and confirm the new phrase.
@@ -118,11 +118,11 @@ The leak closes over days instead of never, and no backup waits on it.
 
 **Right away.** The save marks the backup, and the run it queues starts key version N+1 with the dedup key of version N (§4.5). That run, and every one after it, works as it does today: every chunk is looked up in the backup's dedup scope (`run.rs` `CopyState::chunk` -> `db::find_chunk`), which hasn't changed. Unchanged chunks stay in their version-N packs, and new and changed chunks go into new packs under N+1. The new snapshot is sealed under N+1 and points at packs from both versions.
 
-**Readers open each pack with the version that sealed it.** Today every reader opens all of a snapshot's packs with that snapshot's key version: Connect's `readerFor` (`connect/web/src/lib/cloudDownload.js`) passes one key to `makePackReader`, and Luna's run, check and restore do the same. Change them to try each version key they hold, newest first, until the wrapped pack key opens. AEAD fails fast on a wrong key, and a backup has only a few versions.
-- `shared/ui/lib/cloud/cloudFormat.js`: a `makePackReaderForVersions(getPack, keysByVersion)` built on the existing `makePackReaderWith`.
+**Readers open each pack with the version that sealed it.** Today every reader opens all of a snapshot's packs with that snapshot's key version: Connect's `readerFor` (`connect/web/src/lib/offsiteDownload.js`) passes one key to `makePackReader`, and Luna's run, check and restore do the same. Change them to try each version key they hold, newest first, until the wrapped pack key opens. AEAD fails fast on a wrong key, and a backup has only a few versions.
+- `shared/ui/lib/offsite/offsiteFormat.js`: a `makePackReaderForVersions(getPack, keysByVersion)` built on the existing `makePackReaderWith`.
 - Luna: the same in `format::open_pack`'s callers (the `unwrap_key` closure), fed by `db::list_backup_keys`.
 - No format change: `PACK_VERSION` stays 1.
-- Connect's unlock (`cloudUnlock.js`) already collects `keysByVersion` for every version the phrase opens. Share links with `requireLatest` keep working: the latest version's copy is there.
+- Connect's unlock (`offsiteUnlock.js`) already collects `keysByVersion` for every version the phrase opens. Share links with `requireLatest` keep working: the latest version's copy is there.
 
 **In the background, on the idle trickle,** Luna moves every version-N pack that a retained snapshot still points at:
 1. Download it (Luna holds no pack bytes locally) and open it with the version-N key.
@@ -143,13 +143,13 @@ Order: packs the newest snapshot uses first, since current files matter most; th
 
 **A second leak mid-move** starts N+2. The move then targets N+2, and packs already moved to N+1 move again.
 
-**Private items (phase 5):** Luna can't open private packs, so it can't move them. "Someone may have it" starts a new private scope, and its first backup packs every file still on the drive again from the source files. Older versions and deleted files that exist only in the old scope stay there, now opened by the new phrase (§5) but also by anyone who already used the old phrase. So when you still have your phrase, the flow ends with an optional step: `Delete older private versions`, which names what's lost (earlier versions and deleted files that exist only in the cloud). Skipping it keeps them, and the copy says the old phrase may still open them.
+**Private items (phase 5):** Luna can't open private packs, so it can't move them. "Someone may have it" starts a new private scope, and its first backup packs every file still on the drive again from the source files. Older versions and deleted files that exist only in the old scope stay there, now opened by the new phrase (§5) but also by anyone who already used the old phrase. So when you still have your phrase, the flow ends with an optional step: `Delete older private versions`, which names what's lost (earlier versions and deleted files that exist only offsite). Skipping it keeps them, and the copy says the old phrase may still open them.
 
-**Locking.** A run, a delete, a key move step and a re-seal all take the backup's cloud lock (`cloud::run::RunSlot`). Run, delete and restore also take the `drive_backup` hold first; a move step and a re-seal take only the cloud lock and treat a held `drive_backup` hold as busy. Delete takes both, so no step or re-seal can write records for a backup being removed. A run that finds the cloud lock taken by a move or re-seal skips quietly (`CloudOutcome::busy`): nothing is recorded as a protection error and the next run retries. A move leaves snapshots under a key version with a different dedup key alone (a membership change); readers open those with their own version key. The `moving` status counts only backups whose newest reader list names the caller (Admins: every backup they can see).
+**Locking.** A run, a delete, a key move step and a re-seal all take the backup's offsite lock (`offsite::run::RunSlot`). Run, delete and restore also take the `drive_backup` hold first; a move step and a re-seal take only offsite lock and treat a held `drive_backup` hold as busy. Delete takes both, so no step or re-seal can write records for a backup being removed. A run that finds offsite lock taken by a move or re-seal skips quietly (`OffsiteOutcome::busy`): nothing is recorded as a protection error and the next run retries. A move leaves snapshots under a key version with a different dedup key alone (a membership change); readers open those with their own version key. The `moving` status counts only backups whose newest reader list names the caller (Admins: every backup they can see).
 
 ### 4.5 The save
 
-One endpoint, `PUT /api/v1/cloud/phrase`:
+One endpoint, `PUT /api/v1/offsite/phrase`:
 
 | Field | Values | Notes |
 |---|---|---|
@@ -160,17 +160,17 @@ One endpoint, `PUT /api/v1/cloud/phrase`:
 Phase 5 adds `rescoped` when the proof is the old phrase (§5).
 
 **Proof:**
-- Old phrase: the browser calls `POST /api/v1/cloud/phrase/challenge`, then signs the challenge with the **old** auth key under a new domain, `phrase-replace`. It signs the challenge together with the new `seal_public`, `auth_public`, a hash of `self_sealed`, `exposed` and `rescoped_hash` (a SHA-256 of the `rescoped` list sorted by scope, each entry as `scope` and `sealed_scope_secret` in the canonical encoding; an empty list hashes the empty string), so a copied request can't be resent with other keys. The PUT takes the challenge (`take_challenge`, single use) and verifies against the stored `auth_public`. A separate domain means a phrase-check signature can never be replayed as a replacement.
+- Old phrase: the browser calls `POST /api/v1/offsite/phrase/challenge`, then signs the challenge with the **old** auth key under a new domain, `phrase-replace`. It signs the challenge together with the new `seal_public`, `auth_public`, a hash of `self_sealed`, `exposed` and `rescoped_hash` (a SHA-256 of the `rescoped` list sorted by scope, each entry as `scope` and `sealed_scope_secret` in the canonical encoding; an empty list hashes the empty string), so a copied request can't be resent with other keys. The PUT takes the challenge (`take_challenge`, single use) and verifies against the stored `auth_public`. A separate domain means a phrase-check signature can never be replayed as a replacement.
 - Password: `auth.verify_password_for_user` (`auth.rs`). A wrong password should count toward the same lockout as a wrong sign-in; check that it does.
 
 **In one SQLite transaction:**
 1. Save the new user keys (`set_user_keys`, as today: the new phrase shows "Not checked yet" until its first check).
-2. For every shared version whose saved reader list (`cloud_recipients:<backup>:<version>` meta) includes this person: replace their `seal_public` in that meta. `ensure_key` then sees the same readers, so an unexposed replacement starts no new version.
-3. `exposed` only: mark each of those backups to rotate (`cloud_rotate:<backup>` meta, "keep dedup"). The save does **not** create version N+1 itself: a run publishes sealed copies to every recipient only when `ensure_key` starts the version during that run (`run.rs`, `is_new`). So `ensure_key` reads the mark, starts N+1 with version N's dedup key, and clears the mark, and the run then publishes N+1 to everyone on the backup, Admins included, through the path that already works. The save queues a run for each marked backup so new files are shut off from the old phrase within minutes, not at the next 6-hour run.
+2. For every shared version whose saved reader list (`offsite_recipients:<backup>:<version>` meta) includes this person: replace their `seal_public` in that meta. `ensure_key` then sees the same readers, so an unexposed replacement starts no new version.
+3. `exposed` only: mark each of those backups to rotate (`offsite_rotate:<backup>` meta, "keep dedup"). The save does **not** create version N+1 itself: a run publishes sealed copies to every recipient only when `ensure_key` starts the version during that run (`run.rs`, `is_new`). So `ensure_key` reads the mark, starts N+1 with version N's dedup key, and clears the mark, and the run then publishes N+1 to everyone on the backup, Admins included, through the path that already works. The save queues a run for each marked backup so new files are shut off from the old phrase within minutes, not at the next 6-hour run.
 4. Queue a re-seal job for this person.
 5. Private: retire the active scope with the 30-day grace when not exposed, and with no grace when exposed. From phase 5 on, a replacement proven with the old phrase keeps the scope instead (§5).
 
-**After the transaction, in the background (the same pattern as today's `publish_users`):** the re-seal job writes a sealed, signed copy of every version key this person is on, plus the new user list. "Every version this person is on" = every version whose saved reader list includes them. That matches the copies they hold today: removing someone from a backup starts a new version without them, and keeps their copies of older versions (`keys.rs` test: "Bob's old copy stays for version 1 only"). If removal ever starts deleting old copies, this set must skip versions they were removed from. Each copy replaces the old phrase's copy under the same name. The job is retried on every run until it finishes. Until then, `GET /api/v1/cloud/phrase` reports `resealing: true`, and the card says "Updating your cloud backups to the new phrase…".
+**After the transaction, in the background (the same pattern as today's `publish_users`):** the re-seal job writes a sealed, signed copy of every version key this person is on, plus the new user list. "Every version this person is on" = every version whose saved reader list includes them. That matches the copies they hold today: removing someone from a backup starts a new version without them, and keeps their copies of older versions (`keys.rs` test: "Bob's old copy stays for version 1 only"). If removal ever starts deleting old copies, this set must skip versions they were removed from. Each copy replaces the old phrase's copy under the same name. The job is retried on every run until it finishes. Until then, `GET /api/v1/offsite/phrase` reports `resealing: true`, and the card says "Updating your offsite backups to the new phrase…".
 
 **Checked 2026-10-20, and what phase 3 adds because of it:**
 - **Password re-entry has no lockout.** `auth.verify_password_for_user` (`auth.rs`) only compares the hash; the per-account lockout lives in the login path (`login_user_key` in `api/auth.rs`). Phase 3 runs the password proof through the same per-account bucket, so the lost flow can't be used to guess passwords. (`api/search.rs` calls the same function and has the same gap; fix it there too.)
@@ -188,7 +188,7 @@ Phase 5 adds `rescoped` when the proof is the old phrase (§5).
 - Early development, no migrations: switch the format and drop today's direct-to-owner sealing.
 
 **During a change (you have your phrase):** after step 3 of §4.2, the browser holds both the old and the new keys. It:
-1. fetches the person's scopes from a new `GET /api/v1/cloud/phrase/scopes` (scope id plus `sealed_scope_secret`);
+1. fetches the person's scopes from a new `GET /api/v1/offsite/phrase/scopes` (scope id plus `sealed_scope_secret`);
 2. opens each secret with the old phrase's key and seals it to the new public key;
 3. sends them in the PUT as `rescoped: [{ scope, sealed_scope_secret }]`.
 
@@ -196,13 +196,13 @@ Luna stores them in the same transaction and republishes each `pscopes/<scope>` 
 
 **Memory:** a new scope's secret key is wiped (`zeroize`) right after it is sealed to the owner, and the seed and the intermediate secret parts are wiped inside `new_scope_keys` and `seal_pair`. This is best effort: copies the compiler leaves in registers or on the stack are out of reach.
 
-**Kept copy of the previous secret (30 days).** When a change is made with the old phrase and is **not** exposed, and a scope is re-sealed, Luna keeps the previous `sealed_scope_secret` and its `seal_public` in `cloud_private_kept` (one row per scope, newest previous only) for `OLD_PHRASE_GRACE` (30 days). `GET /api/v1/cloud/phrase/kept-scopes` returns the signed-in person's own unexpired copies and nobody else's. `restorePrivateFromPhrase` tries it for any scope the current copy does not open, so a restore with the old phrase still works. One rule ends it: the copy is removed when the new phrase is checked successfully (`POST /cloud/phrase/check`), when the 30 days pass (the `retire_old_phrases` sweep), or when its scope is deleted. **When exposed, nothing is kept**, and copies kept earlier are cleared, so the old phrase cannot keep opening that history. A change proven with the Luna password keeps nothing new (there is no key to re-seal with); if exposed it also clears earlier kept copies. The kept copy is never logged or returned to anyone but its owner. It lives only in Luna's database, so it does not survive losing that database.
+**Kept copy of the previous secret (30 days).** When a change is made with the old phrase and is **not** exposed, and a scope is re-sealed, Luna keeps the previous `sealed_scope_secret` and its `seal_public` in `offsite_private_kept` (one row per scope, newest previous only) for `OLD_PHRASE_GRACE` (30 days). `GET /api/v1/offsite/phrase/kept-scopes` returns the signed-in person's own unexpired copies and nobody else's. `restorePrivateFromPhrase` tries it for any scope the current copy does not open, so a restore with the old phrase still works. One rule ends it: the copy is removed when the new phrase is checked successfully (`POST /offsite/phrase/check`), when the 30 days pass (the `retire_old_phrases` sweep), or when its scope is deleted. **When exposed, nothing is kept**, and copies kept earlier are cleared, so the old phrase cannot keep opening that history. A change proven with the Luna password keeps nothing new (there is no key to re-seal with); if exposed it also clears earlier kept copies. The kept copy is never logged or returned to anyone but its owner. It lives only in Luna's database, so it does not survive losing that database.
 
 **If exposed,** Luna also starts a new scope for new data (new key pair and new dedup key); the old one stays as history. `Delete older private versions` retires the old scope with no grace.
 
-**Readers:** Connect's unlock (`privateUnlock.js`) and `shared/ui/lib/cloud/cloudPrivate.js` (`privateUnwrap`) gain one step: open `sealed_scope_secret` with the phrase's key, then use the scope secret wherever they use the owner secret today. Restore after database loss (`private_recover.rs`) gets the same step.
+**Readers:** Connect's unlock (`privateUnlock.js`) and `shared/ui/lib/offsite/offsitePrivate.js` (`privateUnwrap`) gain one step: open `sealed_scope_secret` with the phrase's key, then use the scope secret wherever they use the owner secret today. Restore after database loss (`private_recover.rs`) gets the same step.
 
-**Test vectors:** extend the shared crypto vectors (`crates/lunad/src/backup/cloud/crypto.rs`, `shared/ui/lib/cloud/backupCrypto.test.js`) with one scope key pair, a sealed scope secret, and a pack key sealed to it, so Rust and the browser agree byte for byte.
+**Test vectors:** extend the shared crypto vectors (`crates/lunad/src/backup/offsite/crypto.rs`, `shared/ui/lib/offsite/backupCrypto.test.js`) with one scope key pair, a sealed scope secret, and a pack key sealed to it, so Rust and the browser agree byte for byte.
 
 ## 6. Decisions
 
@@ -213,20 +213,20 @@ All decided 2026-10-20:
 3. **"Delete now" for old-phrase copies:** on both the card and the shield sheet.
 4. **One question decides the handling:** "Could someone else have your phrase?", asked whether you still have it or not (§4). Having it only changes the proof.
 5. **Can't have it:** no new key version. Luna re-seals every version to the new phrase, and nothing uploads again.
-6. **May have it:** a new key version that keeps the dedup key, with readers that open each pack with the version that sealed it, and old packs moved to it in the background (§4.4). Private versions only in the cloud, which Luna can't move, get an optional `Delete older private versions` step when you still have your phrase; if you skip it, they stay and the copy says so. When you've lost it, old private copies are removed at once.
+6. **May have it:** a new key version that keeps the dedup key, with readers that open each pack with the version that sealed it, and old packs moved to it in the background (§4.4). Private versions only offsite, which Luna can't move, get an optional `Delete older private versions` step when you still have your phrase; if you skip it, they stay and the copy says so. When you've lost it, old private copies are removed at once.
 
 ## 7. Around the card
 
-- **Phrase before the first cloud backup.** In `ProtectSheet`, "Back up to the cloud" with no phrase opens the phrase setup in a dialog and creates the backup after the phrase is saved. Server side, `POST /api/v1/cloud/backups` refuses with 409 `needs_phrase` when the caller has none, so the held-without-phrase state can't be created. Shared backups started by a Member while no Admin has a phrase still wait, with today's copy.
+- **Phrase before the first offsite backup.** In `ProtectSheet`, "Back up offsite" with no phrase opens the phrase setup in a dialog and creates the backup after the phrase is saved. Server side, `POST /api/v1/offsite/backups` refuses with 409 `needs_phrase` when the caller has none, so the held-without-phrase state can't be created. Shared backups started by a Member while no Admin has a phrase still wait, with today's copy.
   - **Built 2 Nov 2026** as `PhraseSetupModal`, which also backs the Settings card's `Set up` button. It is the only place a phrase is asked for; nothing in setup asks for one.
 - **Home.** With the gate in place, `home/no-phrase` can't happen for new backups. Drop the scenario. The `check-phrase` intent opens the redesigned check.
-- **Copy fixes.** `NO_PHRASE` stays "Settings -> Cloud backup", which becomes true. Say "phrase", never "words", for the phrase itself (AGENTS.md wall of shame). Shipped copy to fix:
+- **Copy fixes.** `NO_PHRASE` stays "Settings -> Offsite backup", which becomes true. Say "phrase", never "words", for the phrase itself (AGENTS.md wall of shame). Shipped copy to fix:
   - `RecoveryPhraseCheck.jsx`: "Check my words", "Type your recovery words…", "Could not check your words…", "Your words match…"
   - `RecoveryPhraseCard.jsx`: "…locked with recovery words only you know…", "Lost your recovery words?", "Enter your current words", "Enter your current recovery words first…"
   - `RecoveryPhraseSetup.jsx`: "Select the words and copy them by hand", "Type these words from your list…" (name the positions instead: "Type words 3, 7 and 11 of your phrase")
   - `needsYouBackups.js`: "Make sure your recovery words still open…"
   - `RestoreForm.jsx` and Connect's `UnlockCard.jsx`: placeholder "Your recovery words, with spaces between them"
-  - `cloud_phrase.rs`: "Those words don't match the recovery phrase…" -> "That doesn't match the recovery phrase set for your account."
+  - `offsite_phrase.rs`: "Those words don't match the recovery phrase…" -> "That doesn't match the recovery phrase set for your account."
   - Fine as they are: lengths and positions ("24 words", "Word 3", "has 18 words. It needs 24.", "Check each word.")
 - **Last-Admin guard.** No change: replacing a phrase stays allowed, and `users.rs` keeps blocking demote and remove (§6, decision 1).
 
@@ -239,8 +239,8 @@ All decided 2026-10-20:
 
 Each phase ships on its own and leaves Luna working.
 
-1. **Placement and card states:** remove External services, add the Cloud backup and Luna Connect categories, the status fields, the card table in §3, the copy fixes. Web, plus a small status change in `cloud_phrase.rs`.
-2. **Gate:** phrase before the first cloud backup (ProtectSheet inline setup, plus the 409 on create).
+1. **Placement and card states:** remove External services, add offsite backup and Luna Connect categories, the status fields, the card table in §3, the copy fixes. Web, plus a small status change in `offsite_phrase.rs`.
+2. **Gate:** phrase before the first offsite backup (ProtectSheet inline setup, plus the 409 on create).
 3. **Replacing a phrase:** the save in §4.5 (proof, `exposed`, the transaction, the re-seal job), the §4.1 question, both flows, the check redesign, and readers that open each pack with the version that sealed it (§4.4). Private items follow §4.2. "Someone may have it" starts its new version here, but old packs stay under the old key until phase 4, so its copy in this phase says: "Your old phrase stops working right away. Files you add or change from now on open only with the new phrase. Older copies still open for anyone who already used your old phrase."
 4. **Background move** for shared backups (§4.4): the pack move on the idle trickle, snapshot rewrites, the `Moving to your new phrase` status, the pause when storage fills. The "Someone may have it" copy switches to the §4.1 wording.
 5. **Private history:** the per-scope key pair (§5), the browser re-seal in the change flow, the Connect and restore readers, the test vectors, `Delete older private versions`. The private lines in §4.2 go away.
@@ -250,7 +250,7 @@ Each phase ships on its own and leaves Luna working.
 Fix the gallery's `#` URL bug (§1) first, or none of these load their seed.
 
 - `settings/phrase-not-set`: Connect on, no phrase. The card shows `Not set up` with a `Set up` button (shipped 2 Nov 2026).
-- `settings/connect-off`: neither Cloud backup nor Luna Connect in the sidebar.
+- `settings/connect-off`: neither Offsite backup nor Luna Connect in the sidebar.
 - `settings/phrase-set-check-due`: pill `Check due`, check is the primary action.
 - `settings/phrase-change`: old phrase, then "I want a new phrase", then the new phrase. A wrong old phrase is refused.
 - `settings/phrase-change-exposed`: old phrase, then "Someone may have it". The copy says what can't be taken back.
@@ -258,6 +258,6 @@ Fix the gallery's `#` URL bug (§1) first, or none of these load their seed.
 - `settings/phrase-moving`: a backup row and the card show `Moving to your new phrase · 40%`, with no problem state.
 - `settings/phrase-moving-full`: Connect storage fills mid-move. The move pauses and says what to do; nothing old is deleted.
 - `settings/phrase-lost`: the confirm names what's lost, needs the password, then shows the old-phrase copies row.
-- `settings/phrase-resealing`: right after a save, the card says "Updating your cloud backups to the new phrase…" until the re-seal job finishes.
-- `files/protect-cloud-no-phrase`: "Back up to the cloud" opens the phrase dialog first, then starts the backup (shipped 2 Nov 2026).
+- `settings/phrase-resealing`: right after a save, the card says "Updating your offsite backups to the new phrase…" until the re-seal job finishes.
+- `files/protect-offsite-no-phrase`: "Back up offsite" opens the phrase dialog first, then starts the backup (shipped 2 Nov 2026).
 - Drop `home/no-phrase` (§7).

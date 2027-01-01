@@ -157,7 +157,7 @@ export default function TroubleshootPage() {
           ? { state: INFO, detail: "Couldn't check Sol Connect." }
           : connect.connected
             ? { state: PASS, detail: "Sol Connect is connected." }
-            : { state: INFO, detail: "Not connected. Only needed for email, a domain name, cloud backups, and remote access through Sol." },
+            : { state: INFO, detail: "Not connected. Only needed for email, a domain name, offsite backups, and remote access through Sol." },
       };
     },
   });

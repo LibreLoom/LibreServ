@@ -2,14 +2,14 @@ import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { getJson } from "../lib/api.js";
 import { buildBackupRows } from "../lib/backupRows.js";
-import { getPhraseStatus, PHRASE_QUERY_KEY } from "../lib/cloudPhraseStatus.js";
+import { getPhraseStatus, PHRASE_QUERY_KEY } from "../lib/offsitePhraseStatus.js";
 
 /**
- * The one place that reads drive backups, cloud backups and the recovery phrase
+ * The one place that reads drive backups, offsite backups and the recovery phrase
  * status. Home shares this result with its Needs you list.
  *
- * rows are empty until both backup lists have answered. A failed cloud list
- * (Connect off) only means no cloud rows.
+ * rows are empty until both backup lists have answered. A failed offsite list
+ * (Connect off) only means no offsite rows.
  *
  * @returns {{
  *   rows: import("../lib/backupRows.js").BackupRow[],
@@ -24,10 +24,10 @@ export default function useBackupRows() {
     queryFn: () => getJson("/api/v1/backups"),
     retry: false,
   });
-  // Connect may be off, so a failed cloud query only means no cloud rows.
-  const cloudQuery = useQuery({
-    queryKey: ["cloud-backups"],
-    queryFn: () => getJson("/api/v1/cloud/backups"),
+  // Connect may be off, so a failed offsite query only means no offsite rows.
+  const offsiteQuery = useQuery({
+    queryKey: ["offsite-backups"],
+    queryFn: () => getJson("/api/v1/offsite/backups"),
     retry: false,
   });
   const phraseQuery = useQuery({
@@ -37,16 +37,16 @@ export default function useBackupRows() {
   });
 
   const backupsData = backupsQuery.data;
-  const cloudData = cloudQuery.data;
-  const cloudSettled = !cloudQuery.isPending;
+  const offsiteData = offsiteQuery.data;
+  const offsiteSettled = !offsiteQuery.isPending;
   const rows = useMemo(
-    () => (backupsData && cloudSettled ? buildBackupRows(backupsData, cloudData ?? []) : []),
-    [backupsData, cloudData, cloudSettled],
+    () => (backupsData && offsiteSettled ? buildBackupRows(backupsData, offsiteData ?? []) : []),
+    [backupsData, offsiteData, offsiteSettled],
   );
 
   return {
     rows,
-    isLoading: backupsQuery.isPending || cloudQuery.isPending,
+    isLoading: backupsQuery.isPending || offsiteQuery.isPending,
     isError: backupsQuery.isError,
     phrase: phraseQuery.data ?? null,
   };

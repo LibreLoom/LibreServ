@@ -355,7 +355,7 @@ func (f failingConnectClient) ConnectKey() string { return "" }
 
 // TestConnectActivateErrorMessages covers the plain-language, actionable
 // activation errors: each failure mode must say what happened and what to do
-// (invalid key, revoked key, already-active key, cloud unreachable) instead of
+// (invalid key, revoked key, already-active key, offsite unreachable) instead of
 // one generic "could not connect" message.
 func TestConnectActivateErrorMessages(t *testing.T) {
 	tests := []struct {
@@ -367,7 +367,7 @@ func TestConnectActivateErrorMessages(t *testing.T) {
 		{"invalid key", &connect.ConnectAPIError{StatusCode: http.StatusUnauthorized, Message: "invalid Connect key"}, http.StatusBadRequest, "didn't work"},
 		{"revoked key", &connect.ConnectAPIError{StatusCode: http.StatusForbidden, Message: "this Connect key has been revoked"}, http.StatusBadRequest, "turned off"},
 		{"key already active elsewhere", &connect.ConnectAPIError{StatusCode: http.StatusConflict, Message: "This account already has an activated device. Deactivate it first to activate a new one."}, http.StatusConflict, "already in use"},
-		{"cloud unreachable", fmt.Errorf("connect request failed: EOF"), http.StatusBadGateway, "couldn't reach"},
+		{"offsite unreachable", fmt.Errorf("connect request failed: EOF"), http.StatusBadGateway, "couldn't reach"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

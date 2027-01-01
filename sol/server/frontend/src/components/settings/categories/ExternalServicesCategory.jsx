@@ -139,7 +139,7 @@ const SERVICE_META = [
   {
     id: "backup",
     Icon: Database,
-    title: "Cloud backup storage",
+    title: "Offsite backup storage",
     desc: "Where your backups are stored. Multiple destinations allowed.",
   },
   {

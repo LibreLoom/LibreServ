@@ -16,7 +16,7 @@
     {
       "name": "luna-backend",
       "command": "cd luna && LUNA_CONNECT_URL=http://127.0.0.1:18765 make dev-daemon",
-      "description": "Luna lunad API server on http://localhost:8090 (LUNA_DATA_DIR=luna/dev). Uses the local Connect mock from start.sh (LUNA_CONNECT_URL=http://127.0.0.1:18765) so External Services / cloud backup stay available."
+      "description": "Luna lunad API server on http://localhost:8090 (LUNA_DATA_DIR=luna/dev). Uses the local Connect mock from start.sh (LUNA_CONNECT_URL=http://127.0.0.1:18765) so External Services / offsite backup stay available."
     },
     {
       "name": "luna-frontend",

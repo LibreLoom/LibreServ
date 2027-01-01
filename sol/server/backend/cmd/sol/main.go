@@ -156,15 +156,15 @@ func main() {
 	backupService := storage.NewBackupService(db, runtimeClient, backupBase, cfg.Apps.DataPath)
 	backupService.SetServerSecret(cfg.Auth.JWTSecret)
 
-	if cfg.Auth.CloudEncryptionKey == "" {
-		slog.Error("auth.cloud_encryption_key is not set — cloud backup credentials cannot be encrypted. Set SOL_AUTH_CLOUD_ENCRYPTION_KEY or auth.cloud_encryption_key in config")
+	if cfg.Auth.OffsiteEncryptionKey == "" {
+		slog.Error("auth.offsite_encryption_key is not set — offsite backup credentials cannot be encrypted. Set SOL_AUTH_OFFSITE_ENCRYPTION_KEY or auth.offsite_encryption_key in config")
 		os.Exit(1)
 	}
-	if cfg.Auth.CloudEncryptionKey == cfg.Auth.CSRFSecret {
-		slog.Error("auth.cloud_encryption_key cannot be the same as auth.csrf_secret for security reasons.")
+	if cfg.Auth.OffsiteEncryptionKey == cfg.Auth.CSRFSecret {
+		slog.Error("auth.offsite_encryption_key cannot be the same as auth.csrf_secret for security reasons.")
 		os.Exit(1)
 	}
-	backupService.SetEncryptionKey(cfg.Auth.CloudEncryptionKey)
+	backupService.SetEncryptionKey(cfg.Auth.OffsiteEncryptionKey)
 
 	// Clean up ghost database backup records from previous "Save DB" downloads.
 	if err := backupService.CleanupGhostDatabaseBackups(context.Background()); err != nil {
@@ -435,7 +435,7 @@ func main() {
 	if d := cfg.Network.Caddy.DefaultDomain; d != "" {
 		issuerURL = "https://" + d
 	}
-	oidcStorage := oidc.NewStorageWithAuthService(db, authService, cfg.Auth.CloudEncryptionKey, slog.Default())
+	oidcStorage := oidc.NewStorageWithAuthService(db, authService, cfg.Auth.OffsiteEncryptionKey, slog.Default())
 	oidcHandler, err := oidc.NewProvider(oidcStorage, issuerURL, slog.Default())
 	if err != nil {
 		slog.Warn("failed to initialize OIDC provider", "error", err)
@@ -674,14 +674,14 @@ func ensureStrongCSRFSecret(cfg *config.Config) error {
 	return nil
 }
 
-// ensureSecrets autogenerates JWT/CSRF/cloud-encryption secrets if missing and persists them.
+// ensureSecrets autogenerates JWT/CSRF/offsite-encryption secrets if missing and persists them.
 func ensureSecrets(cfgPath string) error {
 	cfg := config.Get()
 	missingJWT := cfg.Auth.JWTSecret == ""
 	missingCSRF := cfg.Auth.CSRFSecret == ""
-	missingCloud := cfg.Auth.CloudEncryptionKey == ""
+	missingOffsite := cfg.Auth.OffsiteEncryptionKey == ""
 	missingTOTPKey := cfg.Auth.MFA.TOTPEncryptionKey == ""
-	if !missingJWT && !missingCSRF && !missingCloud && !missingTOTPKey {
+	if !missingJWT && !missingCSRF && !missingOffsite && !missingTOTPKey {
 		return nil
 	}
 
@@ -691,7 +691,7 @@ func ensureSecrets(cfgPath string) error {
 	// - If the config path is not writable, fail fast with a clear remediation.
 	if cfgPath == "" {
 		return fmt.Errorf(
-			"missing required secrets and no config path was provided to persist generated secrets; set env vars SOL_AUTH_JWT_SECRET, SOL_AUTH_CSRF_SECRET, and SOL_AUTH_CLOUD_ENCRYPTION_KEY (recommended for read-only configs) or run with a writable --config path",
+			"missing required secrets and no config path was provided to persist generated secrets; set env vars SOL_AUTH_JWT_SECRET, SOL_AUTH_CSRF_SECRET, and SOL_AUTH_OFFSITE_ENCRYPTION_KEY (recommended for read-only configs) or run with a writable --config path",
 		)
 	}
 	writable, err := config.IsWritableFilePath(cfgPath)
@@ -700,7 +700,7 @@ func ensureSecrets(cfgPath string) error {
 	}
 	if !writable {
 		return fmt.Errorf(
-			"missing required secrets but config file is not writable (%q). Provide secrets via env (SOL_AUTH_JWT_SECRET, SOL_AUTH_CSRF_SECRET, SOL_AUTH_CLOUD_ENCRYPTION_KEY) or make the config path writable",
+			"missing required secrets but config file is not writable (%q). Provide secrets via env (SOL_AUTH_JWT_SECRET, SOL_AUTH_CSRF_SECRET, SOL_AUTH_OFFSITE_ENCRYPTION_KEY) or make the config path writable",
 			cfgPath,
 		)
 	}
@@ -722,12 +722,12 @@ func ensureSecrets(cfgPath string) error {
 		cfg.Auth.CSRFSecret = secret
 		updated = true
 	}
-	if missingCloud {
+	if missingOffsite {
 		secret, err := auth.GenerateSecureKey(32)
 		if err != nil {
-			return fmt.Errorf("generate cloud encryption key: %w", err)
+			return fmt.Errorf("generate offsite encryption key: %w", err)
 		}
-		cfg.Auth.CloudEncryptionKey = secret
+		cfg.Auth.OffsiteEncryptionKey = secret
 		updated = true
 	}
 	if missingTOTPKey {

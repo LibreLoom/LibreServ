@@ -1,16 +1,14 @@
-//! Serves the `lunad` Tear tests over the host protocol.
+//! Serves the core Tear host smoke test.
 //!
-//! Tests are added as modules under `src/tests/` and registered in `tests()`.
-//! There are none yet; run this host with:
-//!
-//! ```sh
-//! tear test luna/crates/lunad-tear-host/Cargo.toml
-//! ```
+//! Domain test suites live in their own crates next to this one so they build
+//! and run independently.
+
+mod smoke;
 
 use tear_host::{ErasedTest, serve_tests};
 
 fn tests() -> Vec<Box<dyn ErasedTest>> {
-    Vec::new()
+    vec![Box::new(smoke::HostSmokeTest)]
 }
 
 fn main() {

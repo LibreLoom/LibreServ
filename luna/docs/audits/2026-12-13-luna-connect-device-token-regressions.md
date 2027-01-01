@@ -37,9 +37,9 @@ The contract says "Settings -> Luna Connect always shows for everyone"
 
 Consequences:
 
-- A fresh Luna has no sidebar entry for pairing, address, cloud backup, or the
+- A fresh Luna has no sidebar entry for pairing, address, offsite backup, or the
   recovery phrase.
-- `/settings#luna_connect` and the retired `/settings#cloud_backup` alias fall
+- `/settings#luna_connect` and the retired `/settings#offsite_backup` alias fall
   back to Appearance because `categoryFromHash` filters on the visible ids
   (`luna/web/src/pages/SettingsPage.jsx:24-31`).
 - Settings search builds from visible categories only
@@ -115,7 +115,7 @@ website is where the account link is repaired.
 ### 5. Every "Open Device token" button lands at the top of About
 
 `luna/web/src/components/settings/categories/RemoteCategory.jsx:121-122` and
-`:208-209`; `CloudBackupCategory.jsx:298-301`; `luna/web/src/lib/needsYou.js:247`
+`:208-209`; `OffsiteBackupCategory.jsx:298-301`; `luna/web/src/lib/needsYou.js:247`
 
 ```jsx
 <Link to="/settings#about">Open Device token</Link>
@@ -130,12 +130,12 @@ contract requires ("Settings -> Luna Connect ... links there") dead-ends.
 **Fix:** add a real target (for example `#about` plus a token focus, reusing the
 settings-search `pendingHit` scroll/flash path), and use it in all four links.
 
-### 6. Cloud backup sends a Luna that already has a token back to the token page
+### 6. Offsite backup sends a Luna that already has a token back to the token page
 
-`luna/web/src/components/settings/categories/CloudBackupCategory.jsx:286-303`
+`luna/web/src/components/settings/categories/OffsiteBackupCategory.jsx:286-303`
 
 ```jsx
-? "Cloud backup needs Luna Connect. Pair this Luna with its device token."
+? "Offsite backup needs Luna Connect. Pair this Luna with its device token."
 ...
 <Link to="/settings#about"><span>Open Device token</span></Link>
 ```
@@ -242,7 +242,7 @@ a support dead end.
 | `luna/connect/web/src/pages/BackupsPage.jsx:124-250` vs `:513-647` | Two backups implementations ship side by side: the old single `BackupFilesCard` path and the grouped multi-Luna path, with drifted copy. |
 | `BackupsPage.jsx:46, 70, 583-585` | `MonthlyCostHighlight` and `CancelPaymentSection` use hard-coded DOM ids; `GroupedBackups` renders one per Luna, so duplicate ids and broken `aria-labelledby` on multi-Luna accounts. |
 | `BackupsPage.jsx:379, 417, 442` | `BackupPricingTable` is rendered inside every state branch of every Luna's billing card; a three-Luna page shows the same table several times. |
-| `BackupsPage.jsx:233, 430, 767` | The same thing is "Cloud backups", "Your backups", and "Cloud backup". |
+| `BackupsPage.jsx:233, 430, 767` | The same thing is "Offsite backups", "Your backups", and "Offsite backup". |
 | `AdminTokensPage.jsx:296-317` | Five filter buttons plus Refresh in one row, active filter styled as a filled button: a fake segmented control. |
 | `AdminTokensPage.jsx:356-368` | The action column has an empty header, and empty values print as "None". |
 | `AdminTokensPage.jsx:377-381` | A password form (`DeviceTokenReveal`) is mounted inside a table cell, so the row grows when staff reveal. |
@@ -258,7 +258,7 @@ a support dead end.
 | `luna/web/src/components/settings/categories/DeviceTokenAdvanced.jsx:199-201` | Set and Remove share the same "Saved on Luna only..." description, which is false for Set (nothing is saved yet). |
 | `luna/web/src/components/settings/categories/UpdateSourceCard.jsx:77, 133` | The device token lives inside an `AlertTriangle` "Advanced" card shared with update-feed settings. That icon means "something is wrong" everywhere else. |
 | `luna/web/src/components/settings/SettingsContent.jsx:34-36` + `RemoteCategory.jsx:61-64` | The page title and the first card are both "Luna Connect". |
-| `luna/web/src/components/settings/categories/CloudBackupCategory.jsx:286-301` | Two adjacent cards on the same page send an unbound Luna to different places. |
+| `luna/web/src/components/settings/categories/OffsiteBackupCategory.jsx:286-301` | Two adjacent cards on the same page send an unbound Luna to different places. |
 | `luna/web/src/pages/SetupPage.jsx:625-629` | The no-token notice sits above a form that can still be submitted. |
 | `luna/connect/web/src/pages/OnboardingPage.jsx:1222-1247` | A second progress indicator ("1 of 2" plus a bar) inside a page that already has a six-step progress bar. |
 
@@ -279,15 +279,15 @@ a support dead end.
 | `AdminTokensPage.jsx:116, 131, 150` | Native `window.confirm` for revoke/unlink/purge, while the customer app uses inline confirm panels. Same operation also has "Reset tunnel link" vs "Regenerate connection" labels. |
 | `AdminTokensPage.jsx:278` | "100 Lunas · file name TOKENS" dot-joined meta with an all-caps filename in prose. |
 | `AdminAccountsPage.jsx:532` | Delete-account confirm is one ~40-word sentence rendered in `window.confirm`. |
-| `luna/connect/web/src/lib/backupRows.js:65` | User-visible reason: "Connect this Luna to Luna Connect in Settings -> About -> Advanced to use cloud backups." Literal ASCII path and it never names the device token. |
+| `luna/connect/web/src/lib/backupRows.js:65` | User-visible reason: "Connect this Luna to Luna Connect in Settings -> About -> Advanced to use offsite backups." Literal ASCII path and it never names the device token. |
 | `luna/web/src/components/settings/categories/ResetLunaCard.jsx:45, 60, 80` | Reset copy never says resetting does not unlink the Luna from Luna Connect or that the token survives, which `DESIGN.md:243` requires. |
-| `luna/web/src/components/settings/categories/DeviceTokenAdvanced.jsx:21, 220, 243-247` | Remove-while-connected copy says Luna "stays in your account" but not that the address and cloud backups stop working. |
+| `luna/web/src/components/settings/categories/DeviceTokenAdvanced.jsx:21, 220, 243-247` | Remove-while-connected copy says Luna "stays in your account" but not that the address and offsite backups stop working. |
 | `luna/web/src/components/settings/categories/RemoteCategory.jsx:169-173` vs `:177-179` | Path is "Settings -> About -> Advanced -> Device token" in one branch and stops at "Advanced" in the other; the adjacent button says a third thing. |
 | `luna/web/src/components/settings/categories/DeviceTokenAdvanced.jsx:294`, `SetupPage.jsx:420`, `quick-start/src/App.jsx:236` | One token field, three placeholders: asterisks, a real sample token, and the same real sample. |
 | `luna/web/src/components/settings/categories/DeviceTokenAdvanced.jsx:295-304` | Typing 19 characters flags the field invalid and disables Save with no message. Setup already shows "A device token has 20 letters and numbers." |
 | `luna/web/src/components/setup/DiscoveryPaths.jsx:47-48` | Stale comment still says "pairing code". |
 | `luna/web/src/components/settings/settingsCategories.js:5-7` | Comment still says the device token lives in the Luna Connect category; it moved to About. |
-| `luna/web/src/pages/HomePage.jsx:379` | Still navigates to the retired `/settings#cloud_backup` id, kept alive only by an alias. |
+| `luna/web/src/pages/HomePage.jsx:379` | Still navigates to the retired `/settings#offsite_backup` id, kept alive only by an alias. |
 | `luna/web/src/components/settings/categories/AboutCategory.jsx:64` | "Made with love" heart uses `text-error`, which reads as a warning. |
 
 ### Visual / layout defects
@@ -423,7 +423,7 @@ with a `surface`/`audience` prop would prevent the next drift.
    one placeholder, one validation message.
 7. Rename the API/schema residue (`device-codes`, `code_*`) in one pass.
 8. Delete the aspirational/stale copy: "Staff can show it again", the
-   "different Luna" line on the naming step, the retired `cloud_backup` id.
+   "different Luna" line on the naming step, the retired `offsite_backup` id.
 
 ---
 

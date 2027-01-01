@@ -21,7 +21,7 @@ import {
   SearchX,
   Trash2,
   TriangleAlert,
-  UploadCloud,
+  Upload,
   X,
 } from "lucide-react";
 import { useToneColor } from "@libreloom/ui/lib/iconImage.js";
@@ -161,7 +161,7 @@ function browserCanPickFolder() {
 }
 
 const UPLOAD_MENU_OPTIONS = [
-  { value: "files", label: "Upload files", icon: UploadCloud },
+  { value: "files", label: "Upload files", icon: Upload },
   { value: "folder", label: "Upload a folder", icon: FolderUp },
 ];
 
@@ -2068,7 +2068,7 @@ export default function FileBrowser({
                   }}
                   onKeyDown={onKeyDown}
                 >
-                  <UploadCloud size={14} aria-hidden="true" />
+                  <Upload size={14} aria-hidden="true" />
                   Upload
                   <ChevronDown
                     size={14}
@@ -2089,7 +2089,7 @@ export default function FileBrowser({
               type="button"
               onClick={() => filePicker.current?.click()}
             >
-              <UploadCloud size={14} aria-hidden="true" />
+              <Upload size={14} aria-hidden="true" />
               Upload
             </Button>
           )}
@@ -2203,7 +2203,7 @@ export default function FileBrowser({
                   {folderActions}
                   {enableUploadDrop && !isPicker ? (
                     <Button variant="outline" surface={surface} size="sm" type="button" tabIndex={-1}>
-                      <UploadCloud size={14} aria-hidden="true" />
+                      <Upload size={14} aria-hidden="true" />
                       Upload
                       {canPickFolder ? <ChevronDown size={14} aria-hidden="true" /> : null}
                     </Button>

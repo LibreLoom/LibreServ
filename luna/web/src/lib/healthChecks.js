@@ -60,8 +60,8 @@ export function labelFor(name) {
   const driveSmart = name.match(/^drive_(.+)_smart$/);
   if (driveSmart) return "Hard drive wear check";
   if (name.startsWith("protect_")) return "Protected folder";
-  if (name.startsWith("cloud_backup_")) return "Cloud backup";
-  if (name.startsWith("cloud_phrase_")) return "Cloud recovery phrase";
+  if (name.startsWith("offsite_backup_")) return "Offsite backup";
+  if (name.startsWith("offsite_phrase_")) return "Offsite recovery phrase";
   // Sentence case: only the first word is capitalized.
   const words = String(name).replace(/_/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
@@ -74,10 +74,10 @@ export function displayLabel(name, check) {
     const target = check?.details?.target_drive;
     return target ? `${folder}: copy on ${target}` : `${folder}: protected copy`;
   }
-  if (check?.details?.folder && name.startsWith("cloud_backup_")) {
-    return `${check.details.folder}: cloud backup`;
+  if (check?.details?.folder && name.startsWith("offsite_backup_")) {
+    return `${check.details.folder}: offsite backup`;
   }
-  if (check?.details?.folder && name.startsWith("cloud_phrase_")) {
+  if (check?.details?.folder && name.startsWith("offsite_phrase_")) {
     return `${check.details.folder}: recovery phrase`;
   }
   const label = check?.details?.drive_label;

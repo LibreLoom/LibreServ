@@ -7,10 +7,10 @@ use rusqlite::params;
 
 /// Open (and initialize) the central metadata database.
 ///
-/// Drive-scoped high-churn metadata (file index, scrub hashes, photos, trash
-/// paths, upload sessions) lives in each drive's `.luna` SQLite microdb.
-/// This OS-disk DB keeps users, auth, access members/links, protection rules,
-/// jobs, and the thin drives registry.
+/// Drive-scoped metadata (file index, scrub hashes, photos, trash paths,
+/// upload sessions, recents, forwarding addresses) lives in each drive's
+/// `.luna` SQLite microdb. This OS-disk DB keeps users, auth, access
+/// members/links, albums, protection rules, jobs, and the thin drives registry.
 pub fn open(path: &Path) -> anyhow::Result<Connection> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -35,7 +35,7 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.pragma_update(None, "cache_size", -4096i64)?; // 4 MiB
     conn.pragma_update(None, "mmap_size", 32i64 * 1024 * 1024)?;
-    reset_old_cloud_tables(&conn)?;
+    reset_old_offsite_tables(&conn)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS meta (
             key TEXT PRIMARY KEY,
@@ -67,6 +67,28 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
             updated_at INTEGER NOT NULL,
             user_id TEXT NOT NULL DEFAULT ''
         );
+        -- User-owned photo albums and their cross-drive items. Albums live in
+        -- the central DB so they remain when a drive is unplugged; home_drive_id
+        -- is the drive the album was created on (used by URLs and access rows).
+        CREATE TABLE IF NOT EXISTS albums (
+            id TEXT PRIMARY KEY,
+            home_drive_id TEXT NOT NULL,
+            owner_user_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            cover_path TEXT NOT NULL DEFAULT '',
+            cover_drive_id TEXT NOT NULL DEFAULT '',
+            contrib_path TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS album_items (
+            album_id TEXT NOT NULL,
+            drive_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            added_at INTEGER NOT NULL,
+            PRIMARY KEY (album_id, drive_id, path)
+        );
+        CREATE INDEX IF NOT EXISTS album_items_drive_path
+            ON album_items(drive_id, path);
         CREATE TABLE IF NOT EXISTS deleted_users (
             id TEXT PRIMARY KEY NOT NULL,
             username TEXT NOT NULL DEFAULT '',
@@ -163,7 +185,7 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
         );
         CREATE TABLE IF NOT EXISTS protections (
             id TEXT PRIMARY KEY,
-            kind TEXT NOT NULL,                 -- 'drive' | 'cloud'
+            kind TEXT NOT NULL,                 -- 'drive' | 'offsite'
             source_drive TEXT NOT NULL,
             source_path TEXT NOT NULL,          -- drive-relative real path, no leading/trailing slash
             target_drive TEXT NOT NULL DEFAULT '',  -- drive kind only
@@ -182,7 +204,7 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
             notes TEXT NOT NULL DEFAULT '',          -- files the last good run couldn't copy as they are, one per line
             UNIQUE (kind, source_drive, source_path, target_drive)
         );
-        CREATE TABLE IF NOT EXISTS cloud_identity (
+        CREATE TABLE IF NOT EXISTS offsite_identity (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             luna_id TEXT NOT NULL,
             created_at INTEGER NOT NULL
@@ -218,7 +240,7 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
             updated_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS form_payments_form ON form_payments(form_tag);
-        CREATE TABLE IF NOT EXISTS cloud_packs (
+        CREATE TABLE IF NOT EXISTS offsite_packs (
             id TEXT PRIMARY KEY,
             scope TEXT NOT NULL,
             state TEXT NOT NULL CHECK (state IN ('pending', 'live', 'marked', 'deleting')),
@@ -227,8 +249,8 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
             marked_at INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS cloud_packs_scope_state ON cloud_packs (scope, state);
-        CREATE TABLE IF NOT EXISTS cloud_chunks (
+        CREATE INDEX IF NOT EXISTS offsite_packs_scope_state ON offsite_packs (scope, state);
+        CREATE TABLE IF NOT EXISTS offsite_chunks (
             scope TEXT NOT NULL,
             chunk_id BLOB NOT NULL,
             pack_id TEXT NOT NULL,
@@ -236,8 +258,8 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
             len INTEGER NOT NULL,
             PRIMARY KEY (scope, chunk_id)
         );
-        CREATE INDEX IF NOT EXISTS cloud_chunks_pack ON cloud_chunks (pack_id);
-        CREATE TABLE IF NOT EXISTS cloud_snapshots (
+        CREATE INDEX IF NOT EXISTS offsite_chunks_pack ON offsite_chunks (pack_id);
+        CREATE TABLE IF NOT EXISTS offsite_snapshots (
             id TEXT PRIMARY KEY,
             protection_id TEXT NOT NULL,
             created_at INTEGER NOT NULL,
@@ -245,16 +267,16 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
             tree_pack_id TEXT NOT NULL,
             record BLOB NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS cloud_snapshots_protection ON cloud_snapshots (protection_id);
-        CREATE TABLE IF NOT EXISTS cloud_snapshot_packs (
+        CREATE INDEX IF NOT EXISTS offsite_snapshots_protection ON offsite_snapshots (protection_id);
+        CREATE TABLE IF NOT EXISTS offsite_snapshot_packs (
             snapshot_id TEXT NOT NULL,
             pack_id TEXT NOT NULL,
             PRIMARY KEY (snapshot_id, pack_id)
         );
-        CREATE INDEX IF NOT EXISTS cloud_snapshot_packs_pack ON cloud_snapshot_packs (pack_id);
-        -- Snapshot records committed locally but not yet acknowledged by the cloud. Written in the
-        -- same transaction as the snapshot; cleared only after the cloud has the record.
-        CREATE TABLE IF NOT EXISTS cloud_publish_outbox (
+        CREATE INDEX IF NOT EXISTS offsite_snapshot_packs_pack ON offsite_snapshot_packs (pack_id);
+        -- Snapshot records committed locally but not yet acknowledged by offsite. Written in the
+        -- same transaction as the snapshot; cleared only after offsite has the record.
+        CREATE TABLE IF NOT EXISTS offsite_publish_outbox (
             snapshot_id TEXT PRIMARY KEY,
             protection_id TEXT NOT NULL,
             scope TEXT NOT NULL,
@@ -263,14 +285,14 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
             bytes BLOB NOT NULL,
             created_at INTEGER NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS cloud_runs (
+        CREATE TABLE IF NOT EXISTS offsite_runs (
             id TEXT PRIMARY KEY,
             protection_id TEXT NOT NULL,
             scope TEXT NOT NULL,
             started_at INTEGER NOT NULL,
             ended_at INTEGER NOT NULL DEFAULT 0
         );
-        CREATE TABLE IF NOT EXISTS cloud_private_scopes (
+        CREATE TABLE IF NOT EXISTS offsite_private_scopes (
             scope TEXT PRIMARY KEY,
             owner TEXT NOT NULL,
             seal_public BLOB NOT NULL,
@@ -281,14 +303,14 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
             retire_after INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS cloud_private_scopes_owner ON cloud_private_scopes(owner);
-        CREATE TABLE IF NOT EXISTS cloud_private_kept (
+        CREATE INDEX IF NOT EXISTS offsite_private_scopes_owner ON offsite_private_scopes(owner);
+        CREATE TABLE IF NOT EXISTS offsite_private_kept (
             scope TEXT PRIMARY KEY,
             seal_public BLOB NOT NULL,
             sealed_scope_secret BLOB NOT NULL,
             expires_at INTEGER NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS cloud_private_trees (
+        CREATE TABLE IF NOT EXISTS offsite_private_trees (
             snapshot_id TEXT PRIMARY KEY,
             scope TEXT NOT NULL,
             tree BLOB NOT NULL
@@ -336,8 +358,11 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
         "phrase_words",
         "INTEGER NOT NULL DEFAULT 0",
     )?;
-    crate::files::forwarding::migrate(&conn)?;
-    crate::files::recents::migrate(&conn)?;
+    // Legacy placement: recents and forwarding addresses now live in each
+    // drive's microdb. Drop the old central tables; no migration path.
+    let _ = conn.execute_batch(
+        "DROP TABLE IF EXISTS user_recents; DROP TABLE IF EXISTS path_moves;",
+    );
     // Legacy sharing tables — replaced by access_members/access_links.
     let _ = conn.execute_batch("DROP TABLE IF EXISTS grants; DROP TABLE IF EXISTS shares;");
     // Links minted before raw-token storage can't be re-shown — '' stays empty.
@@ -352,12 +377,12 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
     Ok(conn)
 }
 
-/// No backcompat: the 0.0.12 cloud tables kept the signing seed and backup
+/// No backcompat: the 0.0.12 offsite tables kept the signing seed and backup
 /// keys in NOT NULL columns the current code never writes. Drop the old
-/// tables; the current schema recreates them and cloud setup starts over.
-fn reset_old_cloud_tables(conn: &Connection) -> anyhow::Result<()> {
-    if table_has_column(conn, "cloud_identity", "signing_seed")? {
-        conn.execute("DROP TABLE cloud_identity", [])?;
+/// tables; the current schema recreates them and offsite setup starts over.
+fn reset_old_offsite_tables(conn: &Connection) -> anyhow::Result<()> {
+    if table_has_column(conn, "offsite_identity", "signing_seed")? {
+        conn.execute("DROP TABLE offsite_identity", [])?;
     }
     if table_has_column(conn, "backup_keys", "key")? {
         conn.execute("DROP TABLE backup_keys", [])?;
@@ -461,6 +486,16 @@ fn trim_housekeeping(conn: &Connection) -> rusqlite::Result<()> {
                     WHERE rank > ?2
                 ))",
         params![now - JOBS_MAX_AGE_SECS, JOBS_KEPT_PER_USER],
+    )?;
+    // Finished jobs keep only their outcome, never the paths they touched:
+    // filenames must not linger on the OS disk once a job is over. Clear any
+    // paths left on rows from before this rule (and from a crash mid-finish).
+    conn.execute(
+        "UPDATE jobs
+         SET from_path = '', to_path = '', from_private = 0, to_private = 0
+         WHERE state != 'running'
+           AND (from_path != '' OR to_path != '' OR from_private != 0 OR to_private != 0)",
+        [],
     )?;
     // Rate-limit buckets only mean anything while their window or lock is
     // live. Expired ones are dead weight keyed per client.
@@ -651,7 +686,7 @@ pub fn delete_drive_cascade(conn: &Connection, id: &str) -> anyhow::Result<()> {
         }
     }
     // Backups of this drive's folders stay, with their copies: the original is gone.
-    // (Cloud backups are marked by the cloud engine.)
+    // (Offsite backups are marked by offsite engine.)
     tx.execute(
         "UPDATE protections SET state = 'source_gone', stop_reason = ?2
          WHERE kind = 'drive' AND source_drive = ?1 AND state = 'active'",
@@ -686,24 +721,26 @@ pub fn factory_reset(conn: &Connection) -> anyhow::Result<()> {
         "rate_limit_buckets",
         "notices",
         "notice_dismissals",
-        "cloud_identity",
+        "offsite_identity",
         "user_keys",
         "backup_keys",
-        "cloud_packs",
-        "cloud_chunks",
-        "cloud_snapshots",
-        "cloud_snapshot_packs",
-        "cloud_publish_outbox",
-        "cloud_runs",
-        "cloud_private_scopes",
-        "cloud_private_kept",
-        "cloud_private_trees",
+        "offsite_packs",
+        "offsite_chunks",
+        "offsite_snapshots",
+        "offsite_snapshot_packs",
+        "offsite_publish_outbox",
+        "offsite_runs",
+        "offsite_private_scopes",
+        "offsite_private_kept",
+        "offsite_private_trees",
+        "album_items",
+        "albums",
     ] {
         tx.execute(&format!("DELETE FROM {table}"), [])?;
     }
     tx.execute("DELETE FROM meta", [])?;
     tx.commit()?;
-    // The cloud signing seed, backup keys, mailbox credentials and the master
+    // Offsite signing seed, backup keys, mailbox credentials and the master
     // key belong to the identity just wiped. Files on the drives stay, but no
     // saved sign-in may survive to be used by the next Admin.
     if let Ok(root) = crate::secrets::root_for(conn) {
@@ -826,10 +863,21 @@ pub fn update_job_progress(
 }
 
 pub fn set_job_state(conn: &Connection, id: &str, state: &str, error: &str) -> anyhow::Result<()> {
-    conn.execute(
-        "UPDATE jobs SET state = ?2, error = ?3, updated_at = ?4 WHERE id = ?1",
-        params![id, state, error, now_unix()],
-    )?;
+    if state == "running" {
+        conn.execute(
+            "UPDATE jobs SET state = ?2, error = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id, state, error, now_unix()],
+        )?;
+    } else {
+        // A finished job has no reason to keep filenames in luna.db.
+        conn.execute(
+            "UPDATE jobs
+             SET state = ?2, error = ?3, updated_at = ?4,
+                 from_path = '', to_path = '', from_private = 0, to_private = 0
+             WHERE id = ?1",
+            params![id, state, error, now_unix()],
+        )?;
+    }
     Ok(())
 }
 
@@ -931,7 +979,7 @@ pub fn delete_user(conn: &Connection, id: &str) -> anyhow::Result<()> {
         params![id, now_unix()],
     )?;
     tx.execute("DELETE FROM users WHERE id = ?1", params![id])?;
-    // Their access to future backups is closed by the next cloud sweep; the Luna's live share
+    // Their access to future backups is closed by the next offsite sweep; the Luna's live share
     // link is turned off at the same time, or sooner by the delete route. Recorded in this
     // transaction, so a delete never happens without the record.
     queue_share_revoke(&tx, id)?;
@@ -943,6 +991,21 @@ pub fn delete_user(conn: &Connection, id: &str) -> anyhow::Result<()> {
         && let Err(error) = crate::mailbak::registry::remove_credentials_created_by(&root, id, conn)
     {
         tracing::warn!(error = %error, "could not remove a deleted user's mail credentials");
+    }
+    // Recents live on each drive's microdb now. Purge the deleted account's
+    // rows from every mounted drive, best effort: an unmounted drive keeps
+    // its rows and is handled the next time that person's data is cleared.
+    for drive in list_drives(conn).unwrap_or_default() {
+        let Some(drive_conn) = crate::files::drive_db_for(conn, &drive.id) else {
+            continue;
+        };
+        if let Err(error) = crate::files::recents::clear_user(&drive_conn, id) {
+            tracing::warn!(
+                drive = %drive.id,
+                error = %error,
+                "could not clear a deleted user's recents"
+            );
+        }
     }
     Ok(())
 }
@@ -1139,7 +1202,7 @@ where
 }
 
 /// Meta key prefix for a pending share-link revocation that Luna Connect has not confirmed yet.
-const SHARE_REVOKE_PREFIX: &str = "cloud_share_revoke:";
+const SHARE_REVOKE_PREFIX: &str = "offsite_share_revoke:";
 
 /// Records that Luna Connect must turn off the Luna's live share link after `user_id` is removed.
 /// Lunad retries it until Connect confirms, so a Connect outage only delays the revocation.
@@ -1542,9 +1605,9 @@ pub fn delete_access_for_subject(
     Ok(())
 }
 
-/// Protection kinds: a second drive, or the cloud.
+/// Protection kinds: a second drive, or offsite.
 pub const PROTECTION_DRIVE: &str = "drive";
-pub const PROTECTION_CLOUD: &str = "cloud";
+pub const PROTECTION_OFFSITE: &str = "offsite";
 /// Protection states. `stopped` is set by a person; `source_gone` means the
 /// protected item was removed or its drive was unplugged for good.
 pub const PROTECTION_ACTIVE: &str = "active";
@@ -1938,15 +2001,15 @@ pub fn protections_on_drive(
     Ok(rows)
 }
 
-// ---- Cloud backup (Protect rebuild) ----
+// ---- Offsite backup (Protect rebuild) ----
 //
 // Packs belong to one dedup scope (the shared backup, or one private owner).
 // Pack states: pending (uploading) -> live (referenced by a snapshot) ->
 // marked (no snapshot uses it; 24 h grace) -> deleting (being removed).
 
-/// This Luna's cloud identity: its id and the seed for its signing key.
+/// This Luna's offsite identity: its id and the seed for its signing key.
 #[derive(Debug, Clone, PartialEq)]
-pub struct CloudIdentity {
+pub struct OffsiteIdentity {
     pub luna_id: String,
     pub signing_seed: Vec<u8>,
     pub created_at: i64,
@@ -1955,10 +2018,10 @@ pub struct CloudIdentity {
 /// The seed is read from the secrets store, not the database. An identity row
 /// whose seed file is gone is an error: quietly minting a new identity would
 /// cut this Luna off from its backups.
-pub fn get_cloud_identity(conn: &Connection) -> anyhow::Result<Option<CloudIdentity>> {
+pub fn get_offsite_identity(conn: &Connection) -> anyhow::Result<Option<OffsiteIdentity>> {
     let row: Option<(String, i64)> = conn
         .query_row(
-            "SELECT luna_id, created_at FROM cloud_identity WHERE id = 1",
+            "SELECT luna_id, created_at FROM offsite_identity WHERE id = 1",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -1966,9 +2029,9 @@ pub fn get_cloud_identity(conn: &Connection) -> anyhow::Result<Option<CloudIdent
     let Some((luna_id, created_at)) = row else {
         return Ok(None);
     };
-    let seed = crate::secrets::load_cloud_seed(&crate::secrets::root_for(conn)?)?
-        .ok_or_else(|| anyhow::anyhow!("Luna could not find its cloud signing key."))?;
-    Ok(Some(CloudIdentity {
+    let seed = crate::secrets::load_offsite_seed(&crate::secrets::root_for(conn)?)?
+        .ok_or_else(|| anyhow::anyhow!("Luna could not find its offsite signing key."))?;
+    Ok(Some(OffsiteIdentity {
         luna_id,
         signing_seed: seed.to_vec(),
         created_at,
@@ -1976,22 +2039,22 @@ pub fn get_cloud_identity(conn: &Connection) -> anyhow::Result<Option<CloudIdent
 }
 
 /// Saves the seed to the secrets store first, then the row that says it exists.
-pub fn set_cloud_identity(
+pub fn set_offsite_identity(
     conn: &Connection,
     luna_id: &str,
     seed: &[u8],
     now: i64,
 ) -> anyhow::Result<()> {
-    crate::secrets::save_cloud_seed(&crate::secrets::root_for(conn)?, seed)?;
+    crate::secrets::save_offsite_seed(&crate::secrets::root_for(conn)?, seed)?;
     conn.execute(
-        "INSERT OR REPLACE INTO cloud_identity (id, luna_id, created_at)
+        "INSERT OR REPLACE INTO offsite_identity (id, luna_id, created_at)
          VALUES (1, ?1, ?2)",
         params![luna_id, now],
     )?;
     Ok(())
 }
 
-/// Public keys and the sealed private key for one user's cloud access.
+/// Public keys and the sealed private key for one user's offsite access.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UserKeys {
     pub user_id: String,
@@ -2265,7 +2328,7 @@ pub fn insert_pending_pack(
     now: i64,
 ) -> anyhow::Result<()> {
     conn.execute(
-        "INSERT INTO cloud_packs (id, scope, state, run_id, size, marked_at, created_at)
+        "INSERT INTO offsite_packs (id, scope, state, run_id, size, marked_at, created_at)
          VALUES (?1, ?2, 'pending', ?3, 0, 0, ?4)",
         params![id, scope, run_id, now],
     )?;
@@ -2275,7 +2338,7 @@ pub fn insert_pending_pack(
 /// Record the real byte size of a pack once it is sealed, so storage totals are not zero.
 pub fn record_pack_size(conn: &Connection, id: &str, size: i64) -> anyhow::Result<()> {
     conn.execute(
-        "UPDATE cloud_packs SET size = ?2 WHERE id = ?1",
+        "UPDATE offsite_packs SET size = ?2 WHERE id = ?1",
         params![id, size],
     )?;
     Ok(())
@@ -2283,7 +2346,7 @@ pub fn record_pack_size(conn: &Connection, id: &str, size: i64) -> anyhow::Resul
 
 pub fn set_pack_live(conn: &Connection, id: &str, size: i64) -> anyhow::Result<()> {
     conn.execute(
-        "UPDATE cloud_packs SET state = 'live', size = ?2 WHERE id = ?1",
+        "UPDATE offsite_packs SET state = 'live', size = ?2 WHERE id = ?1",
         params![id, size],
     )?;
     Ok(())
@@ -2292,18 +2355,18 @@ pub fn set_pack_live(conn: &Connection, id: &str, size: i64) -> anyhow::Result<(
 /// Ids of packs in one scope with the given state.
 pub fn list_packs(conn: &Connection, scope: &str, state: &str) -> anyhow::Result<Vec<String>> {
     let mut stmt =
-        conn.prepare("SELECT id FROM cloud_packs WHERE scope = ?1 AND state = ?2 ORDER BY id")?;
+        conn.prepare("SELECT id FROM offsite_packs WHERE scope = ?1 AND state = ?2 ORDER BY id")?;
     let rows = stmt
         .query_map(params![scope, state], |r| r.get(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
 
-/// Remove a pack and its chunk index entries (after the file is gone from the cloud).
+/// Remove a pack and its chunk index entries (after the file is gone from offsite).
 pub fn delete_pack_row(conn: &Connection, id: &str) -> anyhow::Result<()> {
     let tx = conn.unchecked_transaction()?;
-    tx.execute("DELETE FROM cloud_chunks WHERE pack_id = ?1", params![id])?;
-    tx.execute("DELETE FROM cloud_packs WHERE id = ?1", params![id])?;
+    tx.execute("DELETE FROM offsite_chunks WHERE pack_id = ?1", params![id])?;
+    tx.execute("DELETE FROM offsite_packs WHERE id = ?1", params![id])?;
     tx.commit()?;
     Ok(())
 }
@@ -2317,8 +2380,8 @@ pub fn find_chunk(
 ) -> anyhow::Result<Option<(String, i64, i64)>> {
     let row = conn
         .query_row(
-            "SELECT c.pack_id, c.offset, c.len FROM cloud_chunks c
-             JOIN cloud_packs p ON p.id = c.pack_id
+            "SELECT c.pack_id, c.offset, c.len FROM offsite_chunks c
+             JOIN offsite_packs p ON p.id = c.pack_id
              WHERE c.scope = ?1 AND c.chunk_id = ?2
                AND p.state NOT IN ('marked', 'deleting')",
             params![scope, chunk_id],
@@ -2337,7 +2400,7 @@ pub fn insert_chunk(
     len: i64,
 ) -> anyhow::Result<()> {
     conn.execute(
-        "INSERT OR REPLACE INTO cloud_chunks (scope, chunk_id, pack_id, offset, len)
+        "INSERT OR REPLACE INTO offsite_chunks (scope, chunk_id, pack_id, offset, len)
          VALUES (?1, ?2, ?3, ?4, ?5)",
         params![scope, chunk_id, pack_id, offset, len],
     )?;
@@ -2366,9 +2429,9 @@ fn snapshot_from_row(r: &rusqlite::Row) -> rusqlite::Result<SnapshotInsert> {
     })
 }
 
-pub fn insert_cloud_snapshot(conn: &Connection, s: &SnapshotInsert) -> anyhow::Result<()> {
+pub fn insert_offsite_snapshot(conn: &Connection, s: &SnapshotInsert) -> anyhow::Result<()> {
     conn.execute(
-        "INSERT INTO cloud_snapshots
+        "INSERT INTO offsite_snapshots
             (id, protection_id, created_at, key_version, tree_pack_id, record)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
@@ -2384,13 +2447,13 @@ pub fn insert_cloud_snapshot(conn: &Connection, s: &SnapshotInsert) -> anyhow::R
 }
 
 /// Snapshots of one protection, newest first.
-pub fn list_cloud_snapshots(
+pub fn list_offsite_snapshots(
     conn: &Connection,
     protection_id: &str,
 ) -> anyhow::Result<Vec<SnapshotInsert>> {
     let mut stmt = conn.prepare(
         "SELECT id, protection_id, created_at, key_version, tree_pack_id, record
-         FROM cloud_snapshots WHERE protection_id = ?1 ORDER BY created_at DESC, rowid DESC",
+         FROM offsite_snapshots WHERE protection_id = ?1 ORDER BY created_at DESC, rowid DESC",
     )?;
     let rows = stmt
         .query_map(params![protection_id], snapshot_from_row)?
@@ -2400,15 +2463,15 @@ pub fn list_cloud_snapshots(
 
 /// Delete a snapshot and its pack links. Packs it used are not removed here;
 /// `mark_unused_packs_tx` finds the ones nothing uses anymore.
-pub fn delete_cloud_snapshot(conn: &Connection, id: &str) -> anyhow::Result<()> {
+pub fn delete_offsite_snapshot(conn: &Connection, id: &str) -> anyhow::Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute(
-        "DELETE FROM cloud_snapshot_packs WHERE snapshot_id = ?1",
+        "DELETE FROM offsite_snapshot_packs WHERE snapshot_id = ?1",
         params![id],
     )?;
-    tx.execute("DELETE FROM cloud_snapshots WHERE id = ?1", params![id])?;
+    tx.execute("DELETE FROM offsite_snapshots WHERE id = ?1", params![id])?;
     tx.execute(
-        "DELETE FROM cloud_private_trees WHERE snapshot_id = ?1",
+        "DELETE FROM offsite_private_trees WHERE snapshot_id = ?1",
         params![id],
     )?;
     tx.commit()?;
@@ -2423,7 +2486,7 @@ pub fn start_run(
     now: i64,
 ) -> anyhow::Result<()> {
     conn.execute(
-        "INSERT INTO cloud_runs (id, protection_id, scope, started_at, ended_at)
+        "INSERT INTO offsite_runs (id, protection_id, scope, started_at, ended_at)
          VALUES (?1, ?2, ?3, ?4, 0)",
         params![id, protection_id, scope, now],
     )?;
@@ -2432,7 +2495,7 @@ pub fn start_run(
 
 pub fn end_run(conn: &Connection, id: &str, now: i64) -> anyhow::Result<()> {
     conn.execute(
-        "UPDATE cloud_runs SET ended_at = ?2 WHERE id = ?1",
+        "UPDATE offsite_runs SET ended_at = ?2 WHERE id = ?1",
         params![id, now],
     )?;
     Ok(())
@@ -2441,7 +2504,7 @@ pub fn end_run(conn: &Connection, id: &str, now: i64) -> anyhow::Result<()> {
 /// Ids of runs in one scope that have not ended yet.
 pub fn open_runs(conn: &Connection, scope: &str) -> anyhow::Result<Vec<String>> {
     let mut stmt =
-        conn.prepare("SELECT id FROM cloud_runs WHERE scope = ?1 AND ended_at = 0 ORDER BY id")?;
+        conn.prepare("SELECT id FROM offsite_runs WHERE scope = ?1 AND ended_at = 0 ORDER BY id")?;
     let rows = stmt
         .query_map(params![scope], |r| r.get(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2467,30 +2530,30 @@ pub(crate) fn commit_snapshot_in(
     snap: &SnapshotInsert,
     pack_ids: &[String],
 ) -> anyhow::Result<()> {
-    insert_cloud_snapshot(tx, snap)?;
+    insert_offsite_snapshot(tx, snap)?;
     for pack_id in pack_ids {
         let state: Option<String> = tx
             .query_row(
-                "SELECT state FROM cloud_packs WHERE id = ?1",
+                "SELECT state FROM offsite_packs WHERE id = ?1",
                 params![pack_id],
                 |r| r.get(0),
             )
             .optional()?;
         match state.as_deref() {
             None => anyhow::bail!(
-                "Luna lost its record of part of this cloud backup, so this backup didn't finish."
+                "Luna lost its record of part of this offsite backup, so this backup didn't finish."
             ),
             Some("deleting") => anyhow::bail!(
-                "Part of this cloud backup was being deleted, so this backup didn't finish."
+                "Part of this offsite backup was being deleted, so this backup didn't finish."
             ),
             _ => {}
         }
         tx.execute(
-            "INSERT OR IGNORE INTO cloud_snapshot_packs (snapshot_id, pack_id) VALUES (?1, ?2)",
+            "INSERT OR IGNORE INTO offsite_snapshot_packs (snapshot_id, pack_id) VALUES (?1, ?2)",
             params![snap.id, pack_id],
         )?;
         tx.execute(
-            "UPDATE cloud_packs SET state = 'live', marked_at = 0 WHERE id = ?1",
+            "UPDATE offsite_packs SET state = 'live', marked_at = 0 WHERE id = ?1",
             params![pack_id],
         )?;
     }
@@ -2507,11 +2570,11 @@ pub fn mark_unused_packs_tx(
     let tx = conn.transaction()?;
     let ids: Vec<String> = {
         let mut stmt = tx.prepare(
-            "SELECT id FROM cloud_packs
+            "SELECT id FROM offsite_packs
              WHERE scope = ?1 AND state = 'live'
-               AND id NOT IN (SELECT pack_id FROM cloud_snapshot_packs)
-               AND id NOT IN (SELECT sp.pack_id FROM cloud_snapshot_packs sp
-                              JOIN cloud_publish_outbox o ON o.snapshot_id = sp.snapshot_id)
+               AND id NOT IN (SELECT pack_id FROM offsite_snapshot_packs)
+               AND id NOT IN (SELECT sp.pack_id FROM offsite_snapshot_packs sp
+                              JOIN offsite_publish_outbox o ON o.snapshot_id = sp.snapshot_id)
              ORDER BY id",
         )?;
         stmt.query_map(params![scope], |r| r.get(0))?
@@ -2519,7 +2582,7 @@ pub fn mark_unused_packs_tx(
     };
     for id in &ids {
         tx.execute(
-            "UPDATE cloud_packs SET state = 'marked', marked_at = ?2 WHERE id = ?1",
+            "UPDATE offsite_packs SET state = 'marked', marked_at = ?2 WHERE id = ?1",
             params![id, now],
         )?;
     }
@@ -2527,7 +2590,7 @@ pub fn mark_unused_packs_tx(
     Ok(ids)
 }
 
-/// One snapshot record waiting to reach the cloud.
+/// One snapshot record waiting to reach offsite.
 #[derive(Debug, Clone)]
 pub struct OutboxRow {
     pub snapshot_id: String,
@@ -2538,7 +2601,7 @@ pub struct OutboxRow {
 }
 
 /// Queue a snapshot's signed record for publication, inside the transaction that commits the
-/// snapshot. The row stays until `clear_outbox` runs after the cloud acknowledges the record.
+/// snapshot. The row stays until `clear_outbox` runs after offsite acknowledges the record.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_outbox_in(
     tx: &rusqlite::Transaction,
@@ -2551,17 +2614,17 @@ pub(crate) fn insert_outbox_in(
     now: i64,
 ) -> anyhow::Result<()> {
     tx.execute(
-        "INSERT INTO cloud_publish_outbox (snapshot_id, protection_id, scope, kind, name, bytes, created_at)
+        "INSERT INTO offsite_publish_outbox (snapshot_id, protection_id, scope, kind, name, bytes, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![snapshot_id, protection_id, scope, kind, name, bytes, now],
     )?;
     Ok(())
 }
 
-/// Snapshot records still waiting for the cloud, oldest first.
+/// Snapshot records still waiting for offsite, oldest first.
 pub fn pending_outbox(conn: &Connection) -> anyhow::Result<Vec<OutboxRow>> {
     let mut stmt = conn.prepare(
-        "SELECT snapshot_id, scope, kind, name, bytes FROM cloud_publish_outbox
+        "SELECT snapshot_id, scope, kind, name, bytes FROM offsite_publish_outbox
          ORDER BY created_at, snapshot_id",
     )?;
     let rows = stmt
@@ -2578,38 +2641,38 @@ pub fn pending_outbox(conn: &Connection) -> anyhow::Result<Vec<OutboxRow>> {
     Ok(rows)
 }
 
-/// Remove a snapshot's outbox row once the cloud has its record.
+/// Remove a snapshot's outbox row once offsite has its record.
 pub fn clear_outbox(conn: &Connection, snapshot_id: &str) -> anyhow::Result<()> {
     conn.execute(
-        "DELETE FROM cloud_publish_outbox WHERE snapshot_id = ?1",
+        "DELETE FROM offsite_publish_outbox WHERE snapshot_id = ?1",
         params![snapshot_id],
     )?;
     Ok(())
 }
 
-/// Startup cleanup after a crash or restart: no cloud run can still be going, so every run
+/// Startup cleanup after a crash or restart: no offsite run can still be going, so every run
 /// without an end time is over. Packs those runs uploaded but never committed are marked
 /// for the normal cleanup (after its 24 h wait), and their chunk index rows are dropped so
 /// no later run reuses them. Returns how many runs were ended.
 pub fn recover_interrupted_runs(conn: &Connection, now: i64) -> anyhow::Result<usize> {
     let tx = conn.unchecked_transaction()?;
     let ended = tx.execute(
-        "UPDATE cloud_runs SET ended_at = ?1 WHERE ended_at = 0",
+        "UPDATE offsite_runs SET ended_at = ?1 WHERE ended_at = 0",
         params![now],
     )?;
     tx.execute(
-        "DELETE FROM cloud_chunks WHERE pack_id IN (
-             SELECT p.id FROM cloud_packs p
+        "DELETE FROM offsite_chunks WHERE pack_id IN (
+             SELECT p.id FROM offsite_packs p
              WHERE p.state = 'pending'
-               AND p.run_id IN (SELECT id FROM cloud_runs WHERE ended_at = ?1)
-               AND p.id NOT IN (SELECT pack_id FROM cloud_snapshot_packs))",
+               AND p.run_id IN (SELECT id FROM offsite_runs WHERE ended_at = ?1)
+               AND p.id NOT IN (SELECT pack_id FROM offsite_snapshot_packs))",
         params![now],
     )?;
     tx.execute(
-        "UPDATE cloud_packs SET state = 'marked', marked_at = ?1
+        "UPDATE offsite_packs SET state = 'marked', marked_at = ?1
          WHERE state = 'pending'
-           AND run_id IN (SELECT id FROM cloud_runs WHERE ended_at = ?1)
-           AND id NOT IN (SELECT pack_id FROM cloud_snapshot_packs)",
+           AND run_id IN (SELECT id FROM offsite_runs WHERE ended_at = ?1)
+           AND id NOT IN (SELECT pack_id FROM offsite_snapshot_packs)",
         params![now],
     )?;
     tx.commit()?;
@@ -2620,12 +2683,12 @@ pub fn recover_interrupted_runs(conn: &Connection, now: i64) -> anyhow::Result<u
 /// and no unfinished run in the scope started before the mark (it might still use them).
 pub fn deletable_packs(conn: &Connection, scope: &str, now: i64) -> anyhow::Result<Vec<String>> {
     let mut stmt = conn.prepare(
-        "SELECT p.id FROM cloud_packs p
+        "SELECT p.id FROM offsite_packs p
          WHERE p.scope = ?1 AND p.state = 'marked' AND ?2 - p.marked_at >= 86400
-           AND p.id NOT IN (SELECT sp.pack_id FROM cloud_snapshot_packs sp
-                            JOIN cloud_publish_outbox o ON o.snapshot_id = sp.snapshot_id)
+           AND p.id NOT IN (SELECT sp.pack_id FROM offsite_snapshot_packs sp
+                            JOIN offsite_publish_outbox o ON o.snapshot_id = sp.snapshot_id)
            AND NOT EXISTS (
-               SELECT 1 FROM cloud_runs r
+               SELECT 1 FROM offsite_runs r
                WHERE r.scope = ?1 AND r.started_at <= p.marked_at AND r.ended_at = 0)
          ORDER BY p.id",
     )?;
@@ -2669,7 +2732,7 @@ fn private_scope_from_row(r: &rusqlite::Row) -> rusqlite::Result<PrivateScope> {
 
 pub fn insert_private_scope(conn: &Connection, s: &PrivateScope) -> anyhow::Result<()> {
     conn.execute(
-        "INSERT INTO cloud_private_scopes (scope, owner, seal_public, scope_public, sealed_scope_secret, dedup_key, state, retire_after, created_at)
+        "INSERT INTO offsite_private_scopes (scope, owner, seal_public, scope_public, sealed_scope_secret, dedup_key, state, retire_after, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             s.scope,
@@ -2695,14 +2758,14 @@ pub fn set_private_scope_seal(
     sealed_scope_secret: &[u8],
 ) -> anyhow::Result<()> {
     conn.execute(
-        "UPDATE cloud_private_scopes SET seal_public = ?2, sealed_scope_secret = ?3 WHERE scope = ?1",
+        "UPDATE offsite_private_scopes SET seal_public = ?2, sealed_scope_secret = ?3 WHERE scope = ?1",
         params![scope, owner_public, sealed_scope_secret],
     )?;
     Ok(())
 }
 
 pub fn get_private_scope(conn: &Connection, scope: &str) -> anyhow::Result<Option<PrivateScope>> {
-    let sql = format!("SELECT {PRIVATE_SCOPE_COLUMNS} FROM cloud_private_scopes WHERE scope = ?1");
+    let sql = format!("SELECT {PRIVATE_SCOPE_COLUMNS} FROM offsite_private_scopes WHERE scope = ?1");
     Ok(conn
         .query_row(&sql, params![scope], private_scope_from_row)
         .optional()?)
@@ -2714,7 +2777,7 @@ pub fn active_private_scope(
     owner: &str,
 ) -> anyhow::Result<Option<PrivateScope>> {
     let sql = format!(
-        "SELECT {PRIVATE_SCOPE_COLUMNS} FROM cloud_private_scopes
+        "SELECT {PRIVATE_SCOPE_COLUMNS} FROM offsite_private_scopes
          WHERE owner = ?1 AND state = 'active' ORDER BY created_at DESC LIMIT 1"
     );
     Ok(conn
@@ -2730,7 +2793,7 @@ pub fn list_private_scopes(
     let rows = match owner {
         Some(owner) => {
             let sql = format!(
-                "SELECT {PRIVATE_SCOPE_COLUMNS} FROM cloud_private_scopes
+                "SELECT {PRIVATE_SCOPE_COLUMNS} FROM offsite_private_scopes
                  WHERE owner = ?1 ORDER BY created_at, scope"
             );
             let mut stmt = conn.prepare(&sql)?;
@@ -2739,7 +2802,7 @@ pub fn list_private_scopes(
         }
         None => {
             let sql = format!(
-                "SELECT {PRIVATE_SCOPE_COLUMNS} FROM cloud_private_scopes ORDER BY created_at, scope"
+                "SELECT {PRIVATE_SCOPE_COLUMNS} FROM offsite_private_scopes ORDER BY created_at, scope"
             );
             let mut stmt = conn.prepare(&sql)?;
             stmt.query_map([], private_scope_from_row)?
@@ -2756,7 +2819,7 @@ pub fn set_private_scope_state(
     retire_after: i64,
 ) -> anyhow::Result<()> {
     conn.execute(
-        "UPDATE cloud_private_scopes SET state = ?2, retire_after = ?3 WHERE scope = ?1",
+        "UPDATE offsite_private_scopes SET state = ?2, retire_after = ?3 WHERE scope = ?1",
         params![scope, state, retire_after],
     )?;
     Ok(())
@@ -2766,15 +2829,15 @@ pub fn set_private_scope_state(
 pub fn delete_private_scope(conn: &Connection, scope: &str) -> anyhow::Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute(
-        "DELETE FROM cloud_private_trees WHERE scope = ?1",
+        "DELETE FROM offsite_private_trees WHERE scope = ?1",
         params![scope],
     )?;
     tx.execute(
-        "DELETE FROM cloud_private_kept WHERE scope = ?1",
+        "DELETE FROM offsite_private_kept WHERE scope = ?1",
         params![scope],
     )?;
     tx.execute(
-        "DELETE FROM cloud_private_scopes WHERE scope = ?1",
+        "DELETE FROM offsite_private_scopes WHERE scope = ?1",
         params![scope],
     )?;
     tx.commit()?;
@@ -2793,7 +2856,7 @@ pub struct KeptScopeSecret {
 
 pub fn keep_scope_secret(conn: &Connection, kept: &KeptScopeSecret) -> anyhow::Result<()> {
     conn.execute(
-        "INSERT OR REPLACE INTO cloud_private_kept (scope, seal_public, sealed_scope_secret, expires_at)
+        "INSERT OR REPLACE INTO offsite_private_kept (scope, seal_public, sealed_scope_secret, expires_at)
          VALUES (?1, ?2, ?3, ?4)",
         params![
             kept.scope,
@@ -2813,7 +2876,7 @@ pub fn list_kept_scope_secrets(
 ) -> anyhow::Result<Vec<KeptScopeSecret>> {
     let mut stmt = conn.prepare(
         "SELECT k.scope, k.seal_public, k.sealed_scope_secret, k.expires_at
-         FROM cloud_private_kept k JOIN cloud_private_scopes s ON s.scope = k.scope
+         FROM offsite_private_kept k JOIN offsite_private_scopes s ON s.scope = k.scope
          WHERE s.owner = ?1 AND k.expires_at > ?2 ORDER BY k.scope",
     )?;
     let rows = stmt
@@ -2832,7 +2895,7 @@ pub fn list_kept_scope_secrets(
 /// Drops every kept copy for one owner's scopes.
 pub fn clear_kept_scope_secrets(conn: &Connection, owner: &str) -> anyhow::Result<()> {
     conn.execute(
-        "DELETE FROM cloud_private_kept WHERE scope IN (SELECT scope FROM cloud_private_scopes WHERE owner = ?1)",
+        "DELETE FROM offsite_private_kept WHERE scope IN (SELECT scope FROM offsite_private_scopes WHERE owner = ?1)",
         params![owner],
     )?;
     Ok(())
@@ -2841,7 +2904,7 @@ pub fn clear_kept_scope_secrets(conn: &Connection, owner: &str) -> anyhow::Resul
 /// Drops kept copies whose 30 days are over.
 pub fn clear_expired_kept_scope_secrets(conn: &Connection, now: i64) -> anyhow::Result<()> {
     conn.execute(
-        "DELETE FROM cloud_private_kept WHERE expires_at <= ?1",
+        "DELETE FROM offsite_private_kept WHERE expires_at <= ?1",
         params![now],
     )?;
     Ok(())
@@ -2850,7 +2913,7 @@ pub fn clear_expired_kept_scope_secrets(conn: &Connection, now: i64) -> anyhow::
 pub fn get_private_tree(conn: &Connection, snapshot_id: &str) -> anyhow::Result<Option<Vec<u8>>> {
     Ok(conn
         .query_row(
-            "SELECT tree FROM cloud_private_trees WHERE snapshot_id = ?1",
+            "SELECT tree FROM offsite_private_trees WHERE snapshot_id = ?1",
             params![snapshot_id],
             |r| r.get(0),
         )
@@ -2859,7 +2922,7 @@ pub fn get_private_tree(conn: &Connection, snapshot_id: &str) -> anyhow::Result<
 
 pub fn private_snapshot_ids(conn: &Connection, scope: &str) -> anyhow::Result<Vec<String>> {
     let mut stmt = conn.prepare(
-        "SELECT snapshot_id FROM cloud_private_trees WHERE scope = ?1 ORDER BY snapshot_id",
+        "SELECT snapshot_id FROM offsite_private_trees WHERE scope = ?1 ORDER BY snapshot_id",
     )?;
     let rows = stmt
         .query_map(params![scope], |r| r.get(0))?
@@ -2873,7 +2936,7 @@ pub fn has_private_snapshot(
     snapshot_id: &str,
 ) -> anyhow::Result<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM cloud_private_trees WHERE scope = ?1 AND snapshot_id = ?2)",
+        "SELECT EXISTS(SELECT 1 FROM offsite_private_trees WHERE scope = ?1 AND snapshot_id = ?2)",
         params![scope, snapshot_id],
         |row| row.get(0),
     )?)
@@ -2885,7 +2948,7 @@ pub fn private_scope_of_snapshot(
 ) -> anyhow::Result<Option<String>> {
     Ok(conn
         .query_row(
-            "SELECT scope FROM cloud_private_trees WHERE snapshot_id = ?1",
+            "SELECT scope FROM offsite_private_trees WHERE snapshot_id = ?1",
             params![snapshot_id],
             |r| r.get(0),
         )
@@ -2894,10 +2957,10 @@ pub fn private_scope_of_snapshot(
 
 /// IDs of Luna's indexed shared snapshots. Private snapshots live in the same table but
 /// Connect lists them under a separate, scope-protected record kind.
-pub fn list_shared_cloud_snapshot_ids(conn: &Connection) -> anyhow::Result<Vec<String>> {
+pub fn list_shared_offsite_snapshot_ids(conn: &Connection) -> anyhow::Result<Vec<String>> {
     let mut stmt = conn.prepare(
-        "SELECT id FROM cloud_snapshots
-         WHERE id NOT IN (SELECT snapshot_id FROM cloud_private_trees)",
+        "SELECT id FROM offsite_snapshots
+         WHERE id NOT IN (SELECT snapshot_id FROM offsite_private_trees)",
     )?;
     Ok(stmt
         .query_map([], |row| row.get(0))?
@@ -2927,7 +2990,7 @@ pub(crate) fn commit_private_snapshot_in(
 ) -> anyhow::Result<()> {
     commit_snapshot_in(tx, snap, pack_ids)?;
     tx.execute(
-        "INSERT INTO cloud_private_trees (snapshot_id, scope, tree) VALUES (?1, ?2, ?3)",
+        "INSERT INTO offsite_private_trees (snapshot_id, scope, tree) VALUES (?1, ?2, ?3)",
         params![snap.id, scope, tree_json],
     )?;
     Ok(())
@@ -3794,7 +3857,7 @@ mod tests {
         assert_eq!(open_runs(&conn, "s").unwrap(), Vec::<String>::new());
         let (state, marked_at): (String, i64) = conn
             .query_row(
-                "SELECT state, marked_at FROM cloud_packs WHERE id = 'orphan'",
+                "SELECT state, marked_at FROM offsite_packs WHERE id = 'orphan'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -3803,7 +3866,7 @@ mod tests {
         assert!(find_chunk(&conn, "s", b"chunk-a").unwrap().is_none());
         let live: String = conn
             .query_row(
-                "SELECT state FROM cloud_packs WHERE id = 'committed'",
+                "SELECT state FROM offsite_packs WHERE id = 'committed'",
                 [],
                 |r| r.get(0),
             )
@@ -4203,7 +4266,7 @@ mod tests {
         add("parent", PROTECTION_DRIVE, "docs", "b1", "");
         add("child", PROTECTION_DRIVE, "docs/sub", "b1", "");
         add("other-target", PROTECTION_DRIVE, "docs/sub", "b2", "");
-        add("cloud-child", PROTECTION_CLOUD, "docs/sub", "", "");
+        add("offsite-child", PROTECTION_OFFSITE, "docs/sub", "", "");
         add("private-child", PROTECTION_DRIVE, "docs/vault", "b1", "ann");
         add("sibling", PROTECTION_DRIVE, "docsy", "b1", "");
         // A private item and a folder inside it, both owned by the same person.
@@ -4228,10 +4291,10 @@ mod tests {
         assert_eq!(covered("child"), None);
         record_protection_ok(&conn, "parent", 5, "{}").unwrap();
         assert_eq!(covered("child"), Some("parent".to_string()));
-        // Another backup drive, the cloud, a private item and a name that only
+        // Another backup drive, offsite, a private item and a name that only
         // starts the same way are all separate.
         assert_eq!(covered("other-target"), None);
-        assert_eq!(covered("cloud-child"), None);
+        assert_eq!(covered("offsite-child"), None);
         assert_eq!(covered("private-child"), None);
         assert_eq!(covered("sibling"), None);
         // The parent itself is never covered by itself.
@@ -4369,7 +4432,7 @@ mod tests {
             Some(row)
         );
         assert!(
-            find_protection(&conn, PROTECTION_CLOUD, "d1", "docs", "")
+            find_protection(&conn, PROTECTION_OFFSITE, "d1", "docs", "")
                 .unwrap()
                 .is_none()
         );
@@ -4580,7 +4643,7 @@ mod tests {
         assert!(list_protections(&conn).unwrap().is_empty());
     }
 
-    fn cloud_snap(id: &str, protection: &str, created_at: i64) -> SnapshotInsert {
+    fn offsite_snap(id: &str, protection: &str, created_at: i64) -> SnapshotInsert {
         SnapshotInsert {
             id: id.into(),
             protection_id: protection.into(),
@@ -4598,7 +4661,7 @@ mod tests {
 
     fn pack_state(conn: &Connection, id: &str) -> String {
         conn.query_row(
-            "SELECT state FROM cloud_packs WHERE id = ?1",
+            "SELECT state FROM offsite_packs WHERE id = ?1",
             params![id],
             |r| r.get(0),
         )
@@ -4606,12 +4669,12 @@ mod tests {
     }
 
     #[test]
-    fn cloud_identity_roundtrip() {
+    fn offsite_identity_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(&dir.path().join("luna.db")).unwrap();
-        assert!(get_cloud_identity(&conn).unwrap().is_none());
-        set_cloud_identity(&conn, "luna-1", &[7; 32], 42).unwrap();
-        let id = get_cloud_identity(&conn).unwrap().unwrap();
+        assert!(get_offsite_identity(&conn).unwrap().is_none());
+        set_offsite_identity(&conn, "luna-1", &[7; 32], 42).unwrap();
+        let id = get_offsite_identity(&conn).unwrap().unwrap();
         assert_eq!(id.luna_id, "luna-1");
         assert_eq!(id.signing_seed, vec![7; 32]);
         assert_eq!(id.created_at, 42);
@@ -4703,9 +4766,9 @@ mod tests {
         );
         assert!(find_chunk(&conn, "s", &[1]).unwrap().is_none());
         // A deleting pack is hidden too.
-        commit_snapshot_tx(&mut conn, &cloud_snap("snap1", "prot", 1), &["p1".into()]).unwrap();
+        commit_snapshot_tx(&mut conn, &offsite_snap("snap1", "prot", 1), &["p1".into()]).unwrap();
         conn.execute(
-            "UPDATE cloud_packs SET state = 'deleting' WHERE id = 'p1'",
+            "UPDATE offsite_packs SET state = 'deleting' WHERE id = 'p1'",
             [],
         )
         .unwrap();
@@ -4718,7 +4781,7 @@ mod tests {
         let mut conn = open(&dir.path().join("luna.db")).unwrap();
         live_pack(&conn, "p1", "s");
         live_pack(&conn, "p2", "s");
-        commit_snapshot_tx(&mut conn, &cloud_snap("snap1", "prot", 1), &["p1".into()]).unwrap();
+        commit_snapshot_tx(&mut conn, &offsite_snap("snap1", "prot", 1), &["p1".into()]).unwrap();
         assert_eq!(
             mark_unused_packs_tx(&mut conn, "s", 1000).unwrap(),
             vec!["p2"]
@@ -4728,7 +4791,7 @@ mod tests {
         // A new snapshot that uses marked p2 brings it back to live.
         commit_snapshot_tx(
             &mut conn,
-            &cloud_snap("snap2", "prot", 2),
+            &offsite_snap("snap2", "prot", 2),
             &["p1".into(), "p2".into()],
         )
         .unwrap();
@@ -4739,7 +4802,7 @@ mod tests {
                 .is_empty()
         );
         assert!(deletable_packs(&conn, "s", 1_000_000).unwrap().is_empty());
-        assert_eq!(list_cloud_snapshots(&conn, "prot").unwrap().len(), 2);
+        assert_eq!(list_offsite_snapshots(&conn, "prot").unwrap().len(), 2);
     }
 
     #[test]
@@ -4748,13 +4811,13 @@ mod tests {
         let mut conn = open(&dir.path().join("luna.db")).unwrap();
         live_pack(&conn, "p1", "s");
         conn.execute(
-            "UPDATE cloud_packs SET state = 'deleting' WHERE id = 'p1'",
+            "UPDATE offsite_packs SET state = 'deleting' WHERE id = 'p1'",
             [],
         )
         .unwrap();
-        let err = commit_snapshot_tx(&mut conn, &cloud_snap("snap1", "prot", 1), &["p1".into()]);
+        let err = commit_snapshot_tx(&mut conn, &offsite_snap("snap1", "prot", 1), &["p1".into()]);
         assert!(err.is_err());
-        assert!(list_cloud_snapshots(&conn, "prot").unwrap().is_empty());
+        assert!(list_offsite_snapshots(&conn, "prot").unwrap().is_empty());
     }
 
     #[test]
@@ -4765,7 +4828,7 @@ mod tests {
         live_pack(&conn, "unused", "s");
         live_pack(&conn, "elsewhere", "other");
         insert_pending_pack(&conn, "uploading", "s", "run", 1).unwrap();
-        commit_snapshot_tx(&mut conn, &cloud_snap("snap1", "prot", 1), &["used".into()]).unwrap();
+        commit_snapshot_tx(&mut conn, &offsite_snap("snap1", "prot", 1), &["used".into()]).unwrap();
         assert_eq!(
             mark_unused_packs_tx(&mut conn, "s", 500).unwrap(),
             vec!["unused"]
@@ -4832,24 +4895,24 @@ mod tests {
     }
 
     #[test]
-    fn cloud_snapshot_list_and_delete() {
+    fn offsite_snapshot_list_and_delete() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(&dir.path().join("luna.db")).unwrap();
-        insert_cloud_snapshot(&conn, &cloud_snap("a", "prot", 1)).unwrap();
-        insert_cloud_snapshot(&conn, &cloud_snap("b", "prot", 2)).unwrap();
-        insert_cloud_snapshot(&conn, &cloud_snap("c", "other", 3)).unwrap();
-        let ids: Vec<String> = list_cloud_snapshots(&conn, "prot")
+        insert_offsite_snapshot(&conn, &offsite_snap("a", "prot", 1)).unwrap();
+        insert_offsite_snapshot(&conn, &offsite_snap("b", "prot", 2)).unwrap();
+        insert_offsite_snapshot(&conn, &offsite_snap("c", "other", 3)).unwrap();
+        let ids: Vec<String> = list_offsite_snapshots(&conn, "prot")
             .unwrap()
             .into_iter()
             .map(|s| s.id)
             .collect();
         assert_eq!(ids, vec!["b", "a"]);
-        delete_cloud_snapshot(&conn, "a").unwrap();
-        assert_eq!(list_cloud_snapshots(&conn, "prot").unwrap().len(), 1);
+        delete_offsite_snapshot(&conn, "a").unwrap();
+        assert_eq!(list_offsite_snapshots(&conn, "prot").unwrap().len(), 1);
     }
 
     #[test]
-    fn cloud_runs_open_and_end() {
+    fn offsite_runs_open_and_end() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(&dir.path().join("luna.db")).unwrap();
         start_run(&conn, "r1", "prot", "s", 10).unwrap();
@@ -4860,10 +4923,10 @@ mod tests {
     }
 
     #[test]
-    fn factory_reset_clears_cloud_tables() {
+    fn factory_reset_clears_offsite_tables() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(&dir.path().join("luna.db")).unwrap();
-        set_cloud_identity(&conn, "luna-1", &[1; 32], 1).unwrap();
+        set_offsite_identity(&conn, "luna-1", &[1; 32], 1).unwrap();
         insert_backup_key(
             &conn,
             &BackupKey {
@@ -4875,14 +4938,14 @@ mod tests {
             },
         )
         .unwrap();
-        insert_cloud_snapshot(&conn, &cloud_snap("a", "prot", 1)).unwrap();
+        insert_offsite_snapshot(&conn, &offsite_snap("a", "prot", 1)).unwrap();
         start_run(&conn, "r1", "prot", "s", 1).unwrap();
         factory_reset(&conn).unwrap();
-        assert!(get_cloud_identity(&conn).unwrap().is_none());
-        assert!(!dir.path().join("cloud-signing-seed").exists());
+        assert!(get_offsite_identity(&conn).unwrap().is_none());
+        assert!(!dir.path().join("offsite-signing-seed").exists());
         assert!(latest_backup_key(&conn, "prot").unwrap().is_none());
         assert!(!dir.path().join("backup-keys").exists());
-        assert!(list_cloud_snapshots(&conn, "prot").unwrap().is_empty());
+        assert!(list_offsite_snapshots(&conn, "prot").unwrap().is_empty());
         assert!(open_runs(&conn, "s").unwrap().is_empty());
     }
 
@@ -4933,7 +4996,7 @@ mod tests {
         insert_protection(&conn, &new_protection("prot", "d1", "docs")).unwrap();
         live_pack(&conn, "pk1", "scope-a");
         live_pack(&conn, "pk2", "scope-a");
-        let snap = cloud_snap("ps1", "prot", 5);
+        let snap = offsite_snap("ps1", "prot", 5);
         commit_private_snapshot_tx(
             &mut conn,
             &snap,
@@ -4952,7 +5015,7 @@ mod tests {
             private_scope_of_snapshot(&conn, "ps1").unwrap(),
             Some("scope-a".to_string())
         );
-        delete_cloud_snapshot(&conn, "ps1").unwrap();
+        delete_offsite_snapshot(&conn, "ps1").unwrap();
         assert!(get_private_tree(&conn, "ps1").unwrap().is_none());
     }
 
@@ -4964,20 +5027,20 @@ mod tests {
         live_pack(&conn, "pk1", "scope-a");
         commit_private_snapshot_tx(
             &mut conn,
-            &cloud_snap("ps1", "prot", 5),
+            &offsite_snap("ps1", "prot", 5),
             &["pk1".to_string()],
             "scope-a",
             b"{}",
         )
         .unwrap();
-        assert!(list_shared_cloud_snapshot_ids(&conn).unwrap().is_empty());
-        insert_cloud_snapshot(&conn, &cloud_snap("shared-1", "prot", 6)).unwrap();
+        assert!(list_shared_offsite_snapshot_ids(&conn).unwrap().is_empty());
+        insert_offsite_snapshot(&conn, &offsite_snap("shared-1", "prot", 6)).unwrap();
         assert_eq!(
-            list_shared_cloud_snapshot_ids(&conn).unwrap(),
+            list_shared_offsite_snapshot_ids(&conn).unwrap(),
             vec!["shared-1"]
         );
         let n: i64 = conn
-            .query_row("SELECT COUNT(*) FROM cloud_snapshots", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM offsite_snapshots", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 2);
     }
@@ -4991,7 +5054,7 @@ mod tests {
         live_pack(&conn, "pk1", "scope-a");
         commit_private_snapshot_tx(
             &mut conn,
-            &cloud_snap("ps1", "prot", 5),
+            &offsite_snap("ps1", "prot", 5),
             &["pk1".to_string()],
             "scope-a",
             b"{}",
@@ -5004,16 +5067,16 @@ mod tests {
     }
 
     #[test]
-    fn old_cloud_tables_are_dropped_and_recreated() {
+    fn old_offsite_tables_are_dropped_and_recreated() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("luna.db");
         {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(
-                "CREATE TABLE cloud_identity (
+                "CREATE TABLE offsite_identity (
                     id INTEGER PRIMARY KEY, luna_id TEXT NOT NULL,
                     signing_seed BLOB NOT NULL, created_at INTEGER NOT NULL);
-                 INSERT INTO cloud_identity VALUES (1, 'old-luna', x'00', 1);
+                 INSERT INTO offsite_identity VALUES (1, 'old-luna', x'00', 1);
                  CREATE TABLE backup_keys (
                     protection_id TEXT NOT NULL, version INTEGER NOT NULL,
                     key BLOB NOT NULL, dedup_key BLOB NOT NULL,
@@ -5022,12 +5085,12 @@ mod tests {
             .unwrap();
         }
         let conn = open(&path).unwrap();
-        assert!(get_cloud_identity(&conn).unwrap().is_none());
+        assert!(get_offsite_identity(&conn).unwrap().is_none());
         assert!(latest_backup_key(&conn, "p1").unwrap().is_none());
         // The current schema still works after the reset.
-        set_cloud_identity(&conn, "new-luna", &[7; 32], 2).unwrap();
+        set_offsite_identity(&conn, "new-luna", &[7; 32], 2).unwrap();
         assert_eq!(
-            get_cloud_identity(&conn).unwrap().unwrap().luna_id,
+            get_offsite_identity(&conn).unwrap().unwrap().luna_id,
             "new-luna"
         );
     }

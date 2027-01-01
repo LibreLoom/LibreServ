@@ -27,8 +27,8 @@ import { readRecentItems } from "../lib/recentItems.js";
  *   Ids not listed answer the default healthy body. A null entry answers null.
  * @property {Record<string, any>} [systemChecks] Answer for /api/v1/system/health/check.
  * @property {Array<Record<string, any>>} [backups] Answer for /api/v1/backups.
- * @property {Array<Record<string, any>>} [cloudBackups] Answer for /api/v1/cloud/backups.
- * @property {Record<string, any>} [phrase] Answer for /api/v1/cloud/phrase.
+ * @property {Array<Record<string, any>>} [offsiteBackups] Answer for /api/v1/offsite/backups.
+ * @property {Record<string, any>} [phrase] Answer for /api/v1/offsite/phrase.
  * @property {any} [connect] Answer for /api/v1/connect/status. Pass 403 to answer HTTP 403.
  * @property {any} [network] Answer for /api/v1/network/status. Pass 403 to answer HTTP 403.
  * @property {Array<Record<string, any>>} [access] Answer for /api/v1/me/access.
@@ -105,7 +105,7 @@ export function stubHomeFetch(opts = {}) {
     health = {},
     systemChecks = { overall_pass: true, checks: {} },
     backups = [],
-    cloudBackups = [],
+    offsiteBackups = [],
     phrase = { set: true, set_at: 0, luna_id: "luna-1", signing_public: "", check_due: false, phrase_words: 24 },
     connect = { enabled: false },
     network = { ethernet_connected: true, has_default_route: true },
@@ -172,8 +172,8 @@ export function stubHomeFetch(opts = {}) {
     if (path === "/api/v1/system/health/check") return jsonResponse(systemChecks);
     if (path === "/api/v1/system/updates") return jsonResponse({ update_available: false });
     if (path === "/api/v1/backups") return jsonResponse(backups);
-    if (path === "/api/v1/cloud/backups") return jsonResponse(cloudBackups);
-    if (path === "/api/v1/cloud/phrase") return jsonResponse(phrase);
+    if (path === "/api/v1/offsite/backups") return jsonResponse(offsiteBackups);
+    if (path === "/api/v1/offsite/phrase") return jsonResponse(phrase);
     if (path === "/api/v1/network/status") {
       if (network === 403) return jsonResponse({ error: "nope" }, 403);
       return jsonResponse(network);
@@ -251,15 +251,15 @@ export function backupRow(overrides = {}) {
 }
 
 /**
- * A cloud backup row as /api/v1/cloud/backups returns it.
+ * An offsite backup row as /api/v1/offsite/backups returns it.
  *
  * @param {Record<string, any>} [overrides]
  * @returns {Record<string, any>}
  */
-export function cloudBackupRow(overrides = {}) {
+export function offsiteBackupRow(overrides = {}) {
   return backupRow({
     id: "c1",
-    kind: "cloud",
+    kind: "offsite",
     source_name: "Documents",
     source_path: "Documents",
     target_drive: undefined,

@@ -15,7 +15,7 @@ import { PAUSED_FROM_DRIVE_HINT, backupWaitingReason, lastBackedUpLine, needsALo
 
 const MISSING_SOURCE_DETAIL = "The folder or drive that this backup copies isn't available right now.";
 const FALLBACK_DETAIL = "The last backup didn't finish. Select Open to see why.";
-const PHRASE_DETAIL = "Check that your recovery phrase still opens your cloud backups.";
+const PHRASE_DETAIL = "Check that your recovery phrase still opens your offsite backups.";
 
 /**
  * A viewer sees their own rows. An Admin also sees everyone's rows, except a private row
@@ -49,7 +49,7 @@ function backupTitle(row) {
   if (backupWaitingReason(row)) return [{ name: row.source_name }, " backup is waiting"];
   if (row.state === "failing") return [{ name: row.source_name }, " backup didn't finish"];
   if (row.state === "stale") return [{ name: row.source_name }, " backup is out of date"];
-  if (row.kind === "cloud" && row.state !== "in_progress" && row.source_missing) {
+  if (row.kind === "offsite" && row.state !== "in_progress" && row.source_missing) {
     return [{ name: row.source_name }, " backup can't find its original"];
   }
   return [{ name: row.source_name }, " backup needs attention"];
@@ -130,7 +130,7 @@ export function buildBackupItems({ backupRows, isAdmin, userId, now } = {}) {
 
 /**
  * The recovery phrase reminder. It shows when a check is due and the viewer can see
- * at least one cloud backup, because the phrase opens those.
+ * at least one offsite backup, because the phrase opens those.
  * @param {{
  *   backupRows?: BackupRow[] | null,
  *   phrase?: { check_due?: boolean } | null,
@@ -141,8 +141,8 @@ export function buildBackupItems({ backupRows, isAdmin, userId, now } = {}) {
  */
 export function buildPhraseItem({ backupRows, phrase, isAdmin, userId } = {}) {
   if (phrase?.check_due !== true) return null;
-  const hasCloud = visibleBackupRows(backupRows, { isAdmin, userId }).some((row) => row.kind === "cloud");
-  if (!hasCloud) return null;
+  const hasOffsite = visibleBackupRows(backupRows, { isAdmin, userId }).some((row) => row.kind === "offsite");
+  if (!hasOffsite) return null;
   return {
     id: "phrase-check",
     rank: 90,

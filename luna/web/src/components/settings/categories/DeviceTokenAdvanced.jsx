@@ -26,7 +26,7 @@ const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
 
 /** A working link, not just a saved state: a rejected credential is already disconnected. */
 const CONNECTED_COPY =
-  "Luna's address and cloud backups stop. It stays in your account until you remove it on the Luna Connect website.";
+  "Luna's address and offsite backups stop. It stays in your account until you remove it on the Luna Connect website.";
 
 /** A pairing window closes with the token, and Connect can reopen it from the website later. */
 const PAIRING_COPY =

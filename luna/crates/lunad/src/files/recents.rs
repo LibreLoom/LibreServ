@@ -1,9 +1,10 @@
-//! Per-user recent items tracking in SQLite.
+//! Per-user recent items tracking in each drive's SQLite microdb.
 //!
-//! When files or folders are visited, they are recorded into `user_recents`.
-//! When a file or folder is moved or renamed, its recent entries are updated
-//! and deduplicated. When a file is trashed or deleted, its recent entries
-//! are removed. Drives are never recents: opening a drive root records nothing.
+//! When files or folders are visited, they are recorded into `user_recents`
+//! on that drive. When a file or folder is moved or renamed, its recent entries
+//! are updated (across drive databases when the move crosses drives) and
+//! deduplicated. When a file is trashed or deleted, its recent entries are
+//! removed. Drives are never recents: opening a drive root records nothing.
 
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -26,36 +27,12 @@ pub struct RecentItem {
     pub at: i64,
 }
 
-pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS user_recents (
-            user_id TEXT NOT NULL,
-            drive_id TEXT NOT NULL,
-            path TEXT NOT NULL,
-            kind TEXT NOT NULL,
-            accessed_at INTEGER NOT NULL,
-            PRIMARY KEY (user_id, drive_id, path)
-        );
-        CREATE INDEX IF NOT EXISTS idx_user_recents_user_accessed
-        ON user_recents (user_id, accessed_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_user_recents_drive_path
-        ON user_recents (drive_id, path);",
-    )?;
-    // Older versions stored whole drives at an empty path. They are not useful
-    // recents, so clear them out rather than carry them forward.
-    conn.execute(
-        "DELETE FROM user_recents WHERE kind = 'drive' OR path = ''",
-        [],
-    )?;
-    Ok(())
-}
-
 fn is_trash(path: &str) -> bool {
     let alias = super::TRASH_API_ALIAS;
     path == alias || path.starts_with(&format!("{alias}/"))
 }
 
-/// Record an accessed item for `user_id`.
+/// Record an accessed item for `user_id` in this drive's database.
 pub fn record(
     conn: &Connection,
     user_id: &str,
@@ -73,18 +50,19 @@ pub fn record(
         "file" | "folder" => kind,
         _ => "file",
     };
-
-    conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
         "INSERT INTO user_recents (user_id, drive_id, path, kind, accessed_at)
          VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(user_id, drive_id, path) DO UPDATE SET
+         ON CONFLICT(user_id, path) DO UPDATE SET
+            drive_id = excluded.drive_id,
             accessed_at = excluded.accessed_at,
             kind = excluded.kind",
         params![user_id, drive_id, path, kind, now_ms],
     )?;
 
     // Keep table small per user
-    conn.execute(
+    tx.execute(
         "DELETE FROM user_recents
          WHERE user_id = ?1
            AND rowid NOT IN (
@@ -95,17 +73,19 @@ pub fn record(
            )",
         params![user_id, RECENTS_LIMIT_PER_USER as i64],
     )?;
-
+    tx.commit()?;
     Ok(())
 }
 
 /// Retarget recents after a move or rename.
 /// Merges duplicates if the target path is already recorded for that user,
-/// keeping the newer timestamp.
+/// keeping the newer timestamp. `old_conn` and `new_conn` are the source and
+/// destination drive databases (the same connection for a same-drive move).
 pub fn repath(
-    conn: &Connection,
+    old_conn: &Connection,
     old_drive: &str,
     old_path: &str,
+    new_conn: &Connection,
     new_drive: &str,
     new_path: &str,
 ) -> anyhow::Result<()> {
@@ -121,14 +101,13 @@ pub fn repath(
     }
 
     let (from, to) = crate::files::index::subtree_bounds(&old_path);
-    let mut stmt = conn.prepare_cached(
-        "SELECT user_id, path, kind, accessed_at
-         FROM user_recents
-         WHERE drive_id = ?1 AND (path = ?2 OR (path >= ?3 AND path < ?4))",
-    )?;
-
-    let rows: Vec<(String, String, String, i64)> = stmt
-        .query_map(params![old_drive, old_path, from, to], |r| {
+    let rows: Vec<(String, String, String, i64)> = {
+        let mut stmt = old_conn.prepare_cached(
+            "SELECT user_id, path, kind, accessed_at
+             FROM user_recents
+             WHERE drive_id = ?1 AND (path = ?2 OR (path >= ?3 AND path < ?4))",
+        )?;
+        stmt.query_map(params![old_drive, old_path, from, to], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -136,33 +115,73 @@ pub fn repath(
                 r.get::<_, i64>(3)?,
             ))
         })?
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?
+    };
+    if rows.is_empty() {
+        return Ok(());
+    }
 
-    for (user_id, current_path, kind, accessed_at) in rows {
-        let suffix = &current_path[old_path.len()..];
-        let target_path = format!("{new_path}{suffix}");
+    let targets: Vec<(String, String, String, i64, String)> = rows
+        .into_iter()
+        .map(|(user_id, current_path, kind, accessed_at)| {
+            let suffix = &current_path[old_path.len()..];
+            let target_path = format!("{new_path}{suffix}");
+            (user_id, current_path, kind, accessed_at, target_path)
+        })
+        .collect();
 
-        // Delete old row
-        conn.execute(
-            "DELETE FROM user_recents WHERE user_id = ?1 AND drive_id = ?2 AND path = ?3",
-            params![user_id, old_drive, current_path],
-        )?;
+    if std::ptr::eq(old_conn, new_conn) {
+        let tx = old_conn.unchecked_transaction()?;
+        {
+            let mut del = tx.prepare(
+                "DELETE FROM user_recents WHERE user_id = ?1 AND drive_id = ?2 AND path = ?3",
+            )?;
+            let mut ins = tx.prepare(
+                "INSERT INTO user_recents (user_id, drive_id, path, kind, accessed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(user_id, path) DO UPDATE SET
+                    drive_id = excluded.drive_id,
+                    accessed_at = max(user_recents.accessed_at, excluded.accessed_at)",
+            )?;
+            for (user_id, current_path, kind, accessed_at, target_path) in targets {
+                del.execute(params![user_id, old_drive, current_path])?;
+                ins.execute(params![user_id, new_drive, target_path, kind, accessed_at])?;
+            }
+        }
+        tx.commit()?;
+    } else {
+        let old_tx = old_conn.unchecked_transaction()?;
+        {
+            let mut del = old_tx.prepare(
+                "DELETE FROM user_recents WHERE user_id = ?1 AND drive_id = ?2 AND path = ?3",
+            )?;
+            for (user_id, current_path, _, _, _) in &targets {
+                del.execute(params![user_id, old_drive, current_path])?;
+            }
+        }
+        old_tx.commit()?;
 
-        // Insert or update target with max accessed_at (deduplicating cleanly)
-        conn.execute(
-            "INSERT INTO user_recents (user_id, drive_id, path, kind, accessed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(user_id, drive_id, path) DO UPDATE SET
-                accessed_at = max(user_recents.accessed_at, excluded.accessed_at)",
-            params![user_id, new_drive, target_path, kind, accessed_at],
-        )?;
+        let new_tx = new_conn.unchecked_transaction()?;
+        {
+            let mut ins = new_tx.prepare(
+                "INSERT INTO user_recents (user_id, drive_id, path, kind, accessed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(user_id, path) DO UPDATE SET
+                    drive_id = excluded.drive_id,
+                    accessed_at = max(user_recents.accessed_at, excluded.accessed_at)",
+            )?;
+            for (user_id, _, kind, accessed_at, target_path) in &targets {
+                ins.execute(params![user_id, new_drive, target_path, kind, accessed_at])?;
+            }
+        }
+        new_tx.commit()?;
     }
 
     Ok(())
 }
 
-/// Delete recents at or under `path` on `drive_id` (e.g. when trashed).
-pub fn drop_under(conn: &Connection, drive_id: &str, path: &str) -> anyhow::Result<usize> {
+/// Delete recents at or under `path` in this drive's database (e.g. when trashed).
+pub fn drop_under(conn: &Connection, path: &str) -> anyhow::Result<usize> {
     let path = normalize_subject_path(path);
     if path.is_empty() {
         return Ok(0);
@@ -170,29 +189,23 @@ pub fn drop_under(conn: &Connection, drive_id: &str, path: &str) -> anyhow::Resu
     let (from, to) = crate::files::index::subtree_bounds(&path);
     let count = conn.execute(
         "DELETE FROM user_recents
-         WHERE drive_id = ?1 AND (path = ?2 OR (path >= ?3 AND path < ?4))",
-        params![drive_id, path, from, to],
+         WHERE path = ?1 OR (path >= ?2 AND path < ?3)",
+        params![path, from, to],
     )?;
     Ok(count)
 }
 
-/// Remove a single item from a user's recents.
-pub fn remove(
-    conn: &Connection,
-    user_id: &str,
-    drive_id: &str,
-    path: &str,
-) -> anyhow::Result<usize> {
+/// Remove a single item from a user's recents in this drive's database.
+pub fn remove(conn: &Connection, user_id: &str, path: &str) -> anyhow::Result<usize> {
     let path = normalize_subject_path(path);
     let count = conn.execute(
-        "DELETE FROM user_recents
-         WHERE user_id = ?1 AND drive_id = ?2 AND path = ?3",
-        params![user_id, drive_id, path],
+        "DELETE FROM user_recents WHERE user_id = ?1 AND path = ?2",
+        params![user_id, path],
     )?;
     Ok(count)
 }
 
-/// Clear all recents for a user.
+/// Clear all recents for a user in this drive's database.
 pub fn clear_user(conn: &Connection, user_id: &str) -> anyhow::Result<usize> {
     let count = conn.execute(
         "DELETE FROM user_recents WHERE user_id = ?1",
@@ -201,13 +214,65 @@ pub fn clear_user(conn: &Connection, user_id: &str) -> anyhow::Result<usize> {
     Ok(count)
 }
 
+/// Rows for `user_id` in this drive's database, newest first.
+/// Each row is `(drive_id, path, kind, accessed_at)`.
+pub fn list_for_user(
+    conn: &Connection,
+    user_id: &str,
+) -> anyhow::Result<Vec<(String, String, String, i64)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT drive_id, path, kind, accessed_at
+         FROM user_recents
+         WHERE user_id = ?1
+         ORDER BY accessed_at DESC",
+    )?;
+    let rows = stmt.query_map(params![user_id], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Apply deletes and retargeted inserts for one user in a single transaction
+/// on this drive's database.
+pub fn apply_changes(
+    conn: &Connection,
+    user_id: &str,
+    deletes: &[(String, String)],
+    upserts: &[(String, String, String, i64)],
+) -> anyhow::Result<()> {
+    if deletes.is_empty() && upserts.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut del = tx.prepare(
+            "DELETE FROM user_recents WHERE user_id = ?1 AND drive_id = ?2 AND path = ?3",
+        )?;
+        for (drive_id, path) in deletes {
+            del.execute(params![user_id, drive_id, path])?;
+        }
+        let mut ins = tx.prepare(
+            "INSERT INTO user_recents (user_id, drive_id, path, kind, accessed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(user_id, path) DO UPDATE SET
+                drive_id = excluded.drive_id,
+                accessed_at = max(user_recents.accessed_at, excluded.accessed_at)",
+        )?;
+        for (drive_id, path, kind, at) in upserts {
+            ins.execute(params![user_id, drive_id, path, kind, at])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn test_conn() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
-        migrate(&conn).unwrap();
+        crate::drives::drive_db::migrate_schema(&conn).unwrap();
         conn
     }
 
@@ -228,31 +293,6 @@ mod tests {
     }
 
     #[test]
-    fn migrate_discards_drive_rows_from_older_versions() {
-        let conn = Connection::open_in_memory().unwrap();
-        migrate(&conn).unwrap();
-        for (path, kind) in [("", "drive"), ("Docs", "folder")] {
-            conn.execute(
-                "INSERT INTO user_recents (user_id, drive_id, path, kind, accessed_at)
-                 VALUES ('user1', 'd1', ?1, ?2, 1000)",
-                params![path, kind],
-            )
-            .unwrap();
-        }
-
-        migrate(&conn).unwrap();
-
-        let paths: Vec<String> = conn
-            .prepare("SELECT path FROM user_recents WHERE user_id = 'user1'")
-            .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        assert_eq!(paths, vec!["Docs".to_string()]);
-    }
-
-    #[test]
     fn record_and_repath_renamed_file_without_duplicates() {
         let conn = test_conn();
         record(&conn, "user1", "d1", "whiteboard.excalidraw", "file", 1000).unwrap();
@@ -261,7 +301,15 @@ mod tests {
         record(&conn, "user1", "d1", "67.excalidraw", "file", 2000).unwrap();
 
         // Now repath whiteboard.excalidraw -> 67.excalidraw
-        repath(&conn, "d1", "whiteboard.excalidraw", "d1", "67.excalidraw").unwrap();
+        repath(
+            &conn,
+            "d1",
+            "whiteboard.excalidraw",
+            &conn,
+            "d1",
+            "67.excalidraw",
+        )
+        .unwrap();
 
         // There should be only ONE entry for 67.excalidraw and 0 for whiteboard.excalidraw
         let mut stmt = conn
@@ -285,7 +333,7 @@ mod tests {
         record(&conn, "user1", "d1", "projects/b.txt", "file", 1500).unwrap();
         record(&conn, "user1", "d1", "other/c.txt", "file", 2000).unwrap();
 
-        repath(&conn, "d1", "projects", "d1", "archive/projects").unwrap();
+        repath(&conn, "d1", "projects", &conn, "d1", "archive/projects").unwrap();
 
         let mut stmt = conn
             .prepare("SELECT path FROM user_recents WHERE user_id = 'user1' ORDER BY path")
@@ -307,13 +355,26 @@ mod tests {
     }
 
     #[test]
+    fn repath_moves_across_drive_databases() {
+        let old = test_conn();
+        let new = test_conn();
+        record(&old, "user1", "d1", "notes/a.txt", "file", 1000).unwrap();
+        repath(&old, "d1", "notes", &new, "d2", "archive/notes").unwrap();
+        assert!(list_for_user(&old, "user1").unwrap().is_empty());
+        let rows = list_for_user(&new, "user1").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "d2");
+        assert_eq!(rows[0].1, "archive/notes/a.txt");
+    }
+
+    #[test]
     fn drop_under_removes_trashed_items() {
         let conn = test_conn();
         record(&conn, "user1", "d1", "notes/quick.md", "file", 1000).unwrap();
         record(&conn, "user2", "d1", "notes/quick.md", "file", 1050).unwrap();
         record(&conn, "user1", "d1", "docs/keep.md", "file", 2000).unwrap();
 
-        let dropped = drop_under(&conn, "d1", "notes").unwrap();
+        let dropped = drop_under(&conn, "notes").unwrap();
         assert_eq!(dropped, 2);
 
         let mut stmt = conn

@@ -491,19 +491,19 @@ func (d *DB) reconcileSchema() error {
 	}
 
 	// Migrate data from deprecated tables before dropping them.
-	// cloud_backup_config -> backup_repositories (config data maps cleanly).
-	if existingTables["cloud_backup_config"] {
-		d.migrateCloudBackupConfig()
+	// offsite_backup_config -> backup_repositories (config data maps cleanly).
+	if existingTables["offsite_backup_config"] {
+		d.migrateOffsiteBackupConfig()
 	}
 
-	// cloud_backups tracked remote-upload metadata (backup_id -> remote_path,
+	// offsite_backups tracked remote-upload metadata (backup_id -> remote_path,
 	// uploaded_at) — it was NOT a standalone backup record. The actual backup
 	// data already lives in the backups table, so there is nothing meaningful
 	// to migrate. We log the row count for visibility and drop the table.
-	if existingTables["cloud_backups"] {
+	if existingTables["offsite_backups"] {
 		var count int
-		if err := d.db.QueryRow(`SELECT COUNT(*) FROM cloud_backups`).Scan(&count); err == nil && count > 0 {
-			slog.Warn("Dropping cloud_backups table with data (upload-tracking metadata, not restorable backups)",
+		if err := d.db.QueryRow(`SELECT COUNT(*) FROM offsite_backups`).Scan(&count); err == nil && count > 0 {
+			slog.Warn("Dropping offsite_backups table with data (upload-tracking metadata, not restorable backups)",
 				"rows", count,
 				"note", "actual backup records are already in the backups table")
 		}
@@ -512,7 +512,7 @@ func (d *DB) reconcileSchema() error {
 	// Drop deprecated tables (data migrated or logged above).
 	// support_sessions / support_audit were never queried by Go code; DROP IF
 	// EXISTS is idempotent and safe (no re-run of destructive data transforms).
-	deprecatedTables := []string{"cloud_backup_config", "cloud_backups", "support_audit", "support_sessions"}
+	deprecatedTables := []string{"offsite_backup_config", "offsite_backups", "support_audit", "support_sessions"}
 	for _, table := range deprecatedTables {
 		if existingTables[table] {
 			slog.Warn("Dropping deprecated table", "table", table)
@@ -652,27 +652,27 @@ func (d *DB) recreateRevokedTokensTable() error {
 	return tx.Commit()
 }
 
-// migrateCloudBackupConfig migrates rows from the deprecated cloud_backup_config
+// migrateOffsiteBackupConfig migrates rows from the deprecated offsite_backup_config
 // table into backup_repositories. Rows that cannot be migrated (e.g. missing
 // required fields) are logged and skipped rather than blocking startup.
-func (d *DB) migrateCloudBackupConfig() {
+func (d *DB) migrateOffsiteBackupConfig() {
 	// Check if there's any data to migrate
 	var count int
-	err := d.db.QueryRow(`SELECT COUNT(*) FROM cloud_backup_config`).Scan(&count)
+	err := d.db.QueryRow(`SELECT COUNT(*) FROM offsite_backup_config`).Scan(&count)
 	if err != nil {
-		slog.Warn("Could not count cloud_backup_config rows (skipping migration)", "error", err)
+		slog.Warn("Could not count offsite_backup_config rows (skipping migration)", "error", err)
 		return
 	}
 	if count == 0 {
-		slog.Info("cloud_backup_config is empty, no data to migrate")
+		slog.Info("offsite_backup_config is empty, no data to migrate")
 		return
 	}
 
-	slog.Info("Migrating cloud_backup_config data to backup_repositories", "rows", count)
+	slog.Info("Migrating offsite_backup_config data to backup_repositories", "rows", count)
 
 	// Inspect available columns — older schemas may not have all fields.
 	cols := d.getExistingColumns()
-	ccCols := cols["cloud_backup_config"]
+	ccCols := cols["offsite_backup_config"]
 
 	// Build query dynamically based on what columns exist
 	selectCols := []string{"id"}
@@ -705,10 +705,10 @@ func (d *DB) migrateCloudBackupConfig() {
 		selectCols = append(selectCols, "CURRENT_TIMESTAMP AS created_at")
 	}
 
-	query := fmt.Sprintf("SELECT %s FROM cloud_backup_config", strings.Join(selectCols, ", "))
+	query := fmt.Sprintf("SELECT %s FROM offsite_backup_config", strings.Join(selectCols, ", "))
 	rows, err := d.db.Query(query)
 	if err != nil {
-		slog.Error("Failed to query cloud_backup_config for migration", "error", err)
+		slog.Error("Failed to query offsite_backup_config for migration", "error", err)
 		return
 	}
 	defer rows.Close()
@@ -719,13 +719,13 @@ func (d *DB) migrateCloudBackupConfig() {
 		var appID, credentials sql.NullString
 
 		if err := rows.Scan(&id, &appID, &repoType, &repoPath, &password, &credentials, &createdAt); err != nil {
-			slog.Error("Failed to scan cloud_backup_config row", "error", err)
+			slog.Error("Failed to scan offsite_backup_config row", "error", err)
 			skipped++
 			continue
 		}
 
 		if repoPath == "" {
-			slog.Warn("Skipping cloud_backup_config row with empty repo_path", "id", id)
+			slog.Warn("Skipping offsite_backup_config row with empty repo_path", "id", id)
 			skipped++
 			continue
 		}
@@ -743,12 +743,12 @@ func (d *DB) migrateCloudBackupConfig() {
 			VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
 			id, appIDVal, repoType, repoPath, password, credentials, isAppSpecific, createdAt, createdAt)
 		if err != nil {
-			slog.Error("Failed to migrate cloud_backup_config row", "id", id, "error", err)
+			slog.Error("Failed to migrate offsite_backup_config row", "id", id, "error", err)
 			skipped++
 			continue
 		}
 		migrated++
 	}
 
-	slog.Info("cloud_backup_config migration complete", "migrated", migrated, "skipped", skipped)
+	slog.Info("offsite_backup_config migration complete", "migrated", migrated, "skipped", skipped)
 }

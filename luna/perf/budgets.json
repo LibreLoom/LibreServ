@@ -32,7 +32,7 @@
     "D4":  { "product": "lunad", "name": "First scan of library (index + photos)", "ms": 900000, "note": "W4 stays within 2x budget during the scan" },
     "D5":  { "product": "lunad", "name": "Thumbnails for 10k new photos incl. HEIC", "ms": 1200000 },
     "D6":  { "product": "lunad", "name": "Rescan with nothing changed", "ms": 30000 },
-    "D7":  { "product": "lunad", "name": "Cloud backup run, nothing changed", "ms": 60000 },
+    "D7":  { "product": "lunad", "name": "Offsite backup run, nothing changed", "ms": 60000 },
     "D8":  { "product": "lunad", "name": "Drive-to-drive backup 100 GB first run", "bound": "disk, not CPU" },
     "M1":  { "product": "box", "name": "Whole box with office doc open + search running", "rule": "no OOM kill, no swap" },
     "M2":  { "product": "box", "name": "Memory left for page cache in normal use", "min_free_mb": 500 },
@@ -53,6 +53,6 @@
     "C2":  { "product": "connect", "name": "Device status pull, server side", "ms": 50 },
     "C3":  { "product": "connect", "name": "Onboarding page cold load, mid-range 4G", "ms": 1500 },
     "C4":  { "product": "connect", "name": "Dashboard after login", "ms": 1000 },
-    "C5":  { "product": "connect", "name": "Cloud backup throughput through Connect", "min_link_fraction": 0.9 }
+    "C5":  { "product": "connect", "name": "Offsite backup throughput through Connect", "min_link_fraction": 0.9 }
   }
 }

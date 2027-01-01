@@ -1,7 +1,7 @@
 # Sol Connect
 
 Cloud SaaS companion for Sol home servers. Provides external services:
-email relay, domain & DNS, cloud backup storage, tunnel access, AI inference,
+email relay, domain & DNS, offsite backup storage, tunnel access, AI inference,
 and human support.
 
 ## Run

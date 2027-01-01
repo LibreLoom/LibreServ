@@ -14,7 +14,8 @@ Generated from `src/dev/scenarios/*.scenarios.js`. Start a case with the
 | Home | `home/calm` | `/` | Nothing needs you |
 | Home | `home/check-overdue` | `/` | Needs you: recovery phrase check is overdue |
 | Home | `home/check-paste-file` | `/` | Recovery phrase check: pasting the downloaded file |
-| Home | `home/cloud-check-problem` | `/` | Needs you: cloud backup check found a problem |
+| Home | `home/offsite-check-problem` | `/` | Needs you: offsite backup check found a problem |
+| Home | `home/offsite-run-fails` | `/?backups=all` | Running an offsite backup fails from All backups |
 | Home | `home/connect-403` | `/` | Connect status refuses (403) |
 | Home | `home/connect-revoked` | `/` | Needs you: Connect access revoked |
 | Home | `home/drive-full` | `/` | Needs you: drive almost full |
@@ -150,10 +151,10 @@ Generated from `src/dev/scenarios/*.scenarios.js`. Start a case with the
 | Files | `files/private-others` | `/files/d1` | Someone else's private folder (I'm an Admin) |
 | Files | `files/private-own` | `/files/d1` | My own private folder |
 | Files | `files/private-ownerless` | `/settings#users` | Private folders that belong to nobody |
-| Files | `files/protect-cloud-no-card` | `/files/d1` | Cloud backup, no payment card |
-| Files | `files/protect-cloud-no-phrase` | `/files/d1` | Cloud backup before any recovery phrase |
-| Files | `files/protect-cloud-off` | `/files/d1` | Cloud backup without Luna Connect |
-| Files | `files/protect-cloud-on` | `/files/d1` | Cloud backup with Luna Connect on |
+| Files | `files/protect-offsite-no-card` | `/files/d1` | Offsite backup, no payment card |
+| Files | `files/protect-offsite-no-phrase` | `/files/d1` | Offsite backup before any recovery phrase |
+| Files | `files/protect-offsite-off` | `/files/d1` | Offsite backup without Luna Connect |
+| Files | `files/protect-offsite-on` | `/files/d1` | Offsite backup with Luna Connect on |
 | Files | `files/protect-covered-by-parent` | `/files/d1` | Folder already held by a bigger folder's backup |
 | Files | `files/protect-inside-private` | `/files/d1` | Protect a folder inside your private one |
 | Files | `files/protect-new` | `/files/d1` | Protect a folder for the first time |
@@ -294,9 +295,8 @@ Generated from `src/dev/scenarios/*.scenarios.js`. Start a case with the
 | Settings: Devices | `settings/devices-list` | `/settings#devices` | Devices: connected, connecting, needs sign in, long name |
 | Settings: Devices | `settings/devices-load-fails` | `/settings#devices` | Devices can't load |
 | Settings: Devices | `settings/devices-sign-out` | `/settings#devices` | Sign out all apps and devices |
-| Settings: Luna Connect | `settings/cloud-backups` | `/settings#luna_connect` | Cloud backups: ok, source missing, check problem |
-| Settings: Luna Connect | `settings/cloud-no-card` | `/settings#luna_connect` | Connect on but no payment card |
-| Settings: Luna Connect | `settings/cloud-run-fails` | `/settings#luna_connect` | Running a cloud backup fails |
+| Settings: Luna Connect | `settings/offsite-backups` | `/settings#luna_connect` | Offsite backups are managed from Home |
+| Settings: Luna Connect | `settings/offsite-no-card` | `/settings#luna_connect` | Connect on but no payment card |
 | Settings: Luna Connect | `settings/connect-off` | `/settings` | Luna Connect is off |
 | Settings: Luna Connect | `settings/luna-connect-admin` | `/settings#luna_connect` | Luna Connect for an Admin |
 | Settings: Luna Connect | `settings/phrase-24-words` | `/settings#luna_connect` | Recovery phrase check for a 24-word phrase |
@@ -305,10 +305,10 @@ Generated from `src/dev/scenarios/*.scenarios.js`. Start a case with the
 | Settings: Luna Connect | `settings/phrase-check-wrong` | `/settings#luna_connect` | Recovery phrase check with the wrong words |
 | Settings: Luna Connect | `settings/phrase-lost` | `/settings#luna_connect` | Lost phrase, nobody else has it |
 | Settings: Luna Connect | `settings/phrase-lost-exposed` | `/settings#luna_connect` | Lost phrase that may have been found |
-| Settings: Luna Connect | `settings/phrase-moving` | `/settings#luna_connect` | Cloud backups moving to the new phrase in the background |
+| Settings: Luna Connect | `settings/phrase-moving` | `/settings#luna_connect` | Offsite backups moving to the new phrase in the background |
 | Settings: Luna Connect | `settings/phrase-moving-full` | `/settings#luna_connect` | Move paused because Connect storage is full |
 | Settings: Luna Connect | `settings/phrase-not-set` | `/settings#luna_connect` | No recovery phrase yet |
-| Settings: Luna Connect | `settings/phrase-resealing` | `/settings#luna_connect` | Cloud backups still moving to the new phrase |
+| Settings: Luna Connect | `settings/phrase-resealing` | `/settings#luna_connect` | Offsite backups still moving to the new phrase |
 | Settings: Luna Connect | `settings/phrase-set-check-due` | `/settings#luna_connect` | Recovery phrase check is due |
 | Settings: Luna Connect | `settings/remote-off` | `/settings#luna_connect` | Remote access off |
 | Settings: Luna Connect | `settings/remote-on` | `/settings#luna_connect` | Remote access on |

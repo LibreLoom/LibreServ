@@ -326,7 +326,7 @@ async fn save_setup(
         )
     })?;
     // Setup closes only behind the first Admin's account, so a wizard can never finish
-    // before anyone can sign in. A recovery phrase is not part of this: it opens cloud
+    // before anyone can sign in. A recovery phrase is not part of this: it opens offsite
     // backups, which stay off until someone turns them on.
     if body.setup_completed == Some(true) && !has_users {
         return Err(json_error(

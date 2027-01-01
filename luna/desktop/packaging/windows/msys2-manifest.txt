@@ -42,7 +42,7 @@ a2dca7211c2c6a3bb335c074167db9929f62da55d566df29aea26e5e88f35bfc  mingw-w64-x86_
 d2e0c72a461e3d128caeac9fbf113fb3cce14644acece32339e448b984d8938d  mingw-w64-x86_64-vulkan-headers-1~1.4.363.0-1-any.pkg.tar.zst
 5e0f305cf0190f0644e8e66fe0ad37fa274f621fdeb55e7645179665df292593  mingw-w64-x86_64-shaderc-2026.3-1-any.pkg.tar.zst
 f9858d910df27d3762590e5da75e2589f9f0216ebbf1b6d58bdddbab3d4f35ad  mingw-w64-x86_64-lcms2-2.19.1-1-any.pkg.tar.zst
-b869803666bcfa6709efc0a773b1cd0df1432b727a68fd694232fdf9ed4d8402  mingw-w64-x86_64-libcloudproviders-0.3.6-2-any.pkg.tar.zst
+b869803666bcfa6709efc0a773b1cd0df1432b727a68fd694232fdf9ed4d8402  mingw-w64-x86_64-liboffsiteproviders-0.3.6-2-any.pkg.tar.zst
 d99e3344892456a64e6a307f9a4b606844add6b3303da166dbfda96326224fc3  mingw-w64-x86_64-shared-mime-info-2.5.1-1-any.pkg.tar.zst
 010e4b4b6817c3dcaafcbd7f7ecbd3951d3ca1bd18a96c077faa876811b2597b  mingw-w64-x86_64-librsvg-2.63.2-1-any.pkg.tar.zst
 b79dcaea6713e8d09af334de946db364eb501b5be2ec2f75dc7608e61b5d0316  mingw-w64-x86_64-libxml2-2.15.4-1-any.pkg.tar.zst

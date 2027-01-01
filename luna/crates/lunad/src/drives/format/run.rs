@@ -11,7 +11,7 @@
 //! 4. `wipefs` each partition and the disk, one GPT partition across the whole
 //!    disk, then either `mkfs.exfat` or LUKS2 (password on stdin) + `mkfs.ext4`;
 //! 5. mount the exact new partition (or mapper), write and verify a fresh
-//!    `.luna-*` marker, copy the cloud recovery files onto it, and register the
+//!    `.luna-*` marker, copy offsite recovery files onto it, and register the
 //!    drive in one transaction.
 //!
 //! **The marker is the commit point.** A format interrupted anywhere leaves no
@@ -582,7 +582,7 @@ pub struct Quiesced {
     state: AppState,
     id: String,
     _backups: Vec<crate::backup::drive_backup::RunSlot>,
-    _cloud: Vec<crate::backup::cloud::run::RunSlot>,
+    _offsite: Vec<crate::backup::offsite::run::RunSlot>,
 }
 
 impl Drop for Quiesced {
@@ -678,7 +678,7 @@ pub fn quiesce(
         (drive, protections)
     };
     let mut backups = Vec::new();
-    let mut cloud = Vec::new();
+    let mut offsite = Vec::new();
     for protection in protections {
         backups.push(
             crate::backup::drive_backup::try_hold(&state.db, &protection.id).ok_or_else(|| {
@@ -687,10 +687,10 @@ pub fn quiesce(
                 ))
             })?,
         );
-        cloud.push(
-            crate::backup::cloud::run::RunSlot::take(&state.db, &protection.id).ok_or_else(|| {
+        offsite.push(
+            crate::backup::offsite::run::RunSlot::take(&state.db, &protection.id).ok_or_else(|| {
                 FormatError::Other(format!(
-                    "Wait for cloud backups using this drive to finish, then try {trying} again."
+                    "Wait for offsite backups using this drive to finish, then try {trying} again."
                 ))
             })?,
         );
@@ -700,7 +700,7 @@ pub fn quiesce(
         state: state.clone(),
         id: id.to_string(),
         _backups: backups,
-        _cloud: cloud,
+        _offsite: offsite,
     };
     if !state.ram_cache.dirty_rels_for_drive(id).is_empty() && !registered_mount_live(state, &drive)
     {
@@ -817,7 +817,7 @@ fn has_holders(sys_block: &Path, disk: &str) -> bool {
 
 /// A format starts a new content generation. Keep explicit whole-drive member
 /// access, revoke file/folder and album grants, revoke all public links, and
-/// stop backup rules without deleting cloud snapshots or copies on other drives.
+/// stop backup rules without deleting offsite snapshots or copies on other drives.
 pub fn invalidate_formatted_contents(conn: &Connection, id: &str) -> anyhow::Result<()> {
     conn.execute(
         "DELETE FROM access_members WHERE drive_id = ?1 \

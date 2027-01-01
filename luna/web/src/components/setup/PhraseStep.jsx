@@ -4,9 +4,9 @@ import { AlertCircle, RefreshCw } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { apiErrorMessage } from "../../lib/api";
-import { buildPhraseBody, createIdentity, savePhrase } from "../../lib/cloudPhrase";
+import { buildPhraseBody, createIdentity, savePhrase } from "../../lib/offsitePhrase";
 import { useAuth } from "../../context/AuthContext";
-import PhraseWriteDown from "../cloud/PhraseWriteDown.jsx";
+import PhraseWriteDown from "../offsite/PhraseWriteDown.jsx";
 
 /**
  * Setup step: make Luna's keys, show a new recovery phrase to write down, confirm three words, save.

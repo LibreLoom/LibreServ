@@ -141,7 +141,7 @@ async fn seed_phrase(app: &axum::Router, cookie: &str, csrf: &str) {
         app,
         req_with_csrf(
             Method::POST,
-            "/api/v1/cloud/identity",
+            "/api/v1/offsite/identity",
             None,
             Some(cookie),
             Some(csrf),
@@ -151,7 +151,7 @@ async fn seed_phrase(app: &axum::Router, cookie: &str, csrf: &str) {
     assert_eq!(res.status(), 200, "identity failed: {}", text(res).await);
 
     let vectors: serde_json::Value =
-        serde_json::from_str(include_str!("../backup/cloud/vectors.json")).unwrap();
+        serde_json::from_str(include_str!("../backup/offsite/vectors.json")).unwrap();
     let b64_of_hex = |hex: &str| {
         let bytes: Vec<u8> = (0..hex.len())
             .step_by(2)
@@ -168,7 +168,7 @@ async fn seed_phrase(app: &axum::Router, cookie: &str, csrf: &str) {
         app,
         req_with_csrf(
             Method::PUT,
-            "/api/v1/cloud/phrase",
+            "/api/v1/offsite/phrase",
             Some(&body),
             Some(cookie),
             Some(csrf),
@@ -584,7 +584,7 @@ async fn completing_setup_clears_step_data() {
     );
 
     // (b) With an Admin, finishing works and clears the draft. No recovery phrase is needed:
-    // it opens cloud backups, which are off until someone turns them on.
+    // it opens offsite backups, which are off until someone turns them on.
     let (cookie, csrf) = sign_in_first_admin(&app).await;
     let res = call(
         &app,
@@ -610,7 +610,7 @@ async fn finishing_setup_needs_no_recovery_phrase() {
     let (_dir, app) = test_app();
     let (cookie, csrf) = sign_in_first_admin(&app).await;
 
-    // Signed in with no phrase: setup still finishes. The phrase opens cloud backups,
+    // Signed in with no phrase: setup still finishes. The phrase opens offsite backups,
     // which are off until someone turns them on, so it is asked for there instead.
     let res = call(
         &app,

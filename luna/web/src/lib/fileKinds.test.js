@@ -153,7 +153,7 @@ describe("fileKinds", () => {
     for (const name of ["a.step", "a.stp", "a.iges", "a.blend", "a.dwg"]) {
       expect(openableKind(name), name).toBe(null);
     }
-    // Office formats the bundled x2t can't read: doc, the cloud pointers,
+    // Office formats the bundled x2t can't read: doc, offsite pointers,
     // iWork/WPS/HWP/StarOffice, diagrams, fixed-layout, mht/epub/fb2 as
     // office docs (epub still opens via the ebook kind).
     const notOffice = [

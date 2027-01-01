@@ -35,6 +35,10 @@ use crate::mailbak::mime as mail;
 
 /// Files fetched per query; small so a re-read folder jumps the queue soon.
 const BATCH: usize = 32;
+/// Read records collected before one drive-microdb commit.
+const RECORD_GROUP: usize = 8;
+/// Extracted text bytes held before one commit, to stay inside the memory budget.
+const RECORD_TEXT_BYTES: usize = 4 * 1024 * 1024;
 /// Below this much free memory the reader waits instead of starting a file.
 const MIN_FREE_BYTES: u64 = 320 * 1024 * 1024;
 /// How long to wait for memory before giving the pass up until next time.
@@ -403,8 +407,11 @@ fn pass(
             if batch.is_empty() {
                 break;
             }
+            let mut records: Vec<(Pending, ReadRecord)> = Vec::new();
+            let mut record_bytes = 0usize;
             for file in batch {
                 if !still_mounted(shared, drive_id, root) {
+                    flush_records(&conn, drive_id, &mut records, &mut record_bytes)?;
                     return Ok(false);
                 }
                 // Other drives' kicks wait; this drive's re-kicks are absorbed.
@@ -412,12 +419,19 @@ fn pass(
                     queue(msg, queued);
                 }
                 if !wait_for_memory() {
+                    flush_records(&conn, drive_id, &mut records, &mut record_bytes)?;
                     anyhow::bail!("not enough free memory to read files");
                 }
-                read_one(&conn, drive_id, root, &file, &mut containers)?;
+                let record = read_one_record(&conn, drive_id, root, &file, &mut containers);
+                record_bytes += record.text.as_ref().map_or(0, String::len);
+                records.push((file, record));
+                if records.len() >= RECORD_GROUP || record_bytes >= RECORD_TEXT_BYTES {
+                    flush_records(&conn, drive_id, &mut records, &mut record_bytes)?;
+                }
                 set_progress(shared, drive_id, |p| p.left = p.left.saturating_sub(1));
                 thread::sleep(PACE);
             }
+            flush_records(&conn, drive_id, &mut records, &mut record_bytes)?;
         }
         // Meaning vectors for the text read so far (and for text read before
         // the model was installed). In small steps, so an unplug stops it soon.
@@ -549,6 +563,60 @@ fn wait_for_memory_with(available: impl Fn() -> u64, pause: Duration) -> bool {
     false
 }
 
+/// What reading one file produced, before it is saved to the drive microdb.
+struct ReadRecord {
+    state: State,
+    detail: String,
+    text: Option<String>,
+}
+
+/// One batch's unsaved records: written in small groups with one commit each.
+fn flush_records(
+    conn: &Connection,
+    drive_id: &str,
+    records: &mut Vec<(Pending, ReadRecord)>,
+    record_bytes: &mut usize,
+) -> anyhow::Result<()> {
+    if records.is_empty() {
+        return Ok(());
+    }
+    let mut tx = conn.unchecked_transaction()?;
+    for (file, record) in records.iter() {
+        let saved = {
+            let sp = tx.savepoint()?;
+            match store::record_in_tx(
+                &sp,
+                drive_id,
+                file,
+                record.state,
+                &record.detail,
+                record.text.as_deref(),
+            ) {
+                Ok(_) => {
+                    sp.commit()?;
+                    Ok(())
+                }
+                Err(e) => {
+                    sp.rollback()?;
+                    Err(e)
+                }
+            }
+        };
+        if let Err(e) = saved {
+            // Keep the files recorded before the failure; the failing one and
+            // the rest of the batch are not written.
+            tx.commit()?;
+            records.clear();
+            *record_bytes = 0;
+            return Err(e);
+        }
+    }
+    tx.commit()?;
+    records.clear();
+    *record_bytes = 0;
+    Ok(())
+}
+
 /// Read one file and save the result.
 fn read_one(
     conn: &Connection,
@@ -557,65 +625,86 @@ fn read_one(
     file: &Pending,
     containers: &mut Containers,
 ) -> anyhow::Result<()> {
-    let rel = file.rel();
-    let save = |state: State, detail: &str, text: Option<&str>| -> anyhow::Result<()> {
-        store::record(conn, drive_id, file, state, detail, text)?;
-        Ok(())
+    let record = read_one_record(conn, drive_id, root, file, containers);
+    store::record(
+        conn,
+        drive_id,
+        file,
+        record.state,
+        &record.detail,
+        record.text.as_deref(),
+    )?;
+    Ok(())
+}
+
+/// Read one file without writing its result.
+fn read_one_record(
+    conn: &Connection,
+    drive_id: &str,
+    root: &Path,
+    file: &Pending,
+    containers: &mut Containers,
+) -> ReadRecord {
+    let record = |state: State, detail: &str, text: Option<String>| ReadRecord {
+        state,
+        detail: detail.to_string(),
+        text,
     };
+    let rel = file.rel();
     // Hidden folders and Luna's own bookkeeping are never searched, so
     // their files are never read.
     if rel.split('/').any(|seg| seg.starts_with('.')) || crate::files::is_internal_temp(&rel) {
-        return save(State::Skipped, "", None);
+        return record(State::Skipped, "", None);
     }
     // A folder marked `.noindex`, or a backup whose "Search this backup from
     // anywhere" is off, is never read. Text read before it was excluded is
     // dropped by `sweep_excluded`.
     if crate::photos::excluded_from(root, &rel, crate::photos::IndexPart::Search) {
-        return save(State::Skipped, EXCLUDED_DETAIL, None);
+        return record(State::Skipped, EXCLUDED_DETAIL, None);
     }
     // An email backup is one SQLite database: its bytes are not words, and
     // its mail is read as virtual files below.
     if container::is_mailbak_name(&file.name) {
-        return save(State::Skipped, "email backup", None);
+        return record(State::Skipped, "email backup", None);
     }
     if let Some((container_rel, inner)) = container::split_ref(&rel) {
         let disk = root.join(crate::private::disk_rel(root, container_rel));
         match std::fs::metadata(&disk) {
             Ok(meta) if meta.is_file() => {
-                return read_virtual(conn, drive_id, root, file, containers, container_rel, inner);
+                return read_virtual(root, file, containers, container_rel, inner);
             }
             // A folder whose name happens to end in `.lunamailbak`: what is
             // inside it are real files, read from the disk.
             Ok(_) => {}
-            Err(_) => return save(State::Skipped, "email backup is gone", None),
+            Err(_) => return record(State::Skipped, "email backup is gone", None),
         }
     }
     let Some(format) = formats::format_for(&file.name) else {
-        return save(State::Skipped, "", None);
+        return record(State::Skipped, "", None);
     };
     if format == Format::Image
         && let Some(why) = ocr_wait(conn, &rel, &file.name)
     {
-        return save(State::Deferred, why, None);
+        return record(State::Deferred, why, None);
     }
     let path = match luna_core::path::resolve_child_nofollow(root, &rel) {
         Ok(p) => p,
-        Err(e) => return save(State::Failed, &format!("open: {e}"), None),
+        Err(e) => return record(State::Failed, &format!("open: {e}"), None),
     };
     match std::fs::symlink_metadata(&path) {
         Ok(m) if m.is_file() => {}
-        _ => return save(State::Skipped, "not a regular file", None),
+        _ => return record(State::Skipped, "not a regular file", None),
     }
     let outcome = worker::extract_file(&path, format, file.size.max(0) as u64);
     match outcome {
-        Outcome::Text(text) if text.trim().is_empty() => save(State::Empty, "", None),
-        Outcome::Text(text) => save(State::Text, "", Some(&text)),
-        Outcome::Protected => save(State::Protected, "", None),
-        Outcome::TooBig => save(State::TooBig, "", None),
-        Outcome::Unavailable => save(State::Unavailable, "", None),
+        Outcome::Text(text) if text.trim().is_empty() => record(State::Empty, "", None),
+        Outcome::Text(text) => record(State::Text, "", Some(text)),
+        Outcome::Protected => record(State::Protected, "", None),
+        Outcome::TooBig => record(State::TooBig, "", None),
+        Outcome::Unavailable => record(State::Unavailable, "", None),
         Outcome::Failed(why) => {
             tracing::debug!(drive_id, path = %rel, why, "could not read file contents");
-            save(State::Failed, &why, None)
+            record(State::Failed, &why, None)
         }
     }
 }
@@ -742,37 +831,34 @@ fn placeholders(count: usize) -> String {
 /// Read one file inside an email backup: a message as its cleaned words, or
 /// an attachment through the usual sandboxed extractors and OCR.
 fn read_virtual(
-    conn: &Connection,
-    drive_id: &str,
     root: &Path,
     file: &Pending,
     containers: &mut Containers,
     container_rel: &str,
     inner: &str,
-) -> anyhow::Result<()> {
-    let save = |state: State, detail: &str, text: Option<&str>| -> anyhow::Result<()> {
-        store::record(conn, drive_id, file, state, detail, text)?;
-        Ok(())
+) -> ReadRecord {
+    let record = |state: State, detail: &str, text: Option<String>| ReadRecord {
+        state,
+        detail: detail.to_string(),
+        text,
     };
     let Containers { open, bodies } = containers;
     let Some(tree) = open_backup(open, root, container_rel) else {
-        return save(State::Skipped, "email backup is unreadable", None);
+        return record(State::Skipped, "email backup is unreadable", None);
     };
     let entry = match tree.stat(inner) {
         Ok(Some(entry)) => entry,
-        Ok(None) => return save(State::Skipped, "no longer in the backup", None),
+        Ok(None) => return record(State::Skipped, "no longer in the backup", None),
         Err(crate::mailbak::errors::MailbakError::OverBudget) => {
-            return save(State::Deferred, "read budget", None);
+            return record(State::Deferred, "read budget", None);
         }
-        Err(e) => return save(State::Failed, &format!("read: {e}"), None),
+        Err(e) => return record(State::Failed, &format!("read: {e}"), None),
     };
     match entry.kind {
-        container::VirtualKind::Folder => save(State::Skipped, "folder", None),
-        container::VirtualKind::Message => {
-            read_message(conn, drive_id, file, tree, inner, &entry, bodies)
-        }
+        container::VirtualKind::Folder => record(State::Skipped, "folder", None),
+        container::VirtualKind::Message => read_message(tree, inner, &entry, bodies),
         container::VirtualKind::Attachment => {
-            read_attachment(conn, drive_id, root, file, tree, inner, &entry)
+            read_attachment(root, file, tree, inner, &entry)
         }
     }
 }
@@ -781,34 +867,32 @@ fn read_virtual(
 /// people, then its clean body with quoted reply history and the signature
 /// cut off. A copy of the same body in the same thread is not read twice.
 fn read_message(
-    conn: &Connection,
-    drive_id: &str,
-    file: &Pending,
     tree: &container::Container,
     inner: &str,
     entry: &container::VirtualEntry,
     bodies: &mut HashSet<(String, [u8; 32])>,
-) -> anyhow::Result<()> {
-    let save = |state: State, detail: &str, text: Option<&str>| -> anyhow::Result<()> {
-        store::record(conn, drive_id, file, state, detail, text)?;
-        Ok(())
+) -> ReadRecord {
+    let record = |state: State, detail: &str, text: Option<String>| ReadRecord {
+        state,
+        detail: detail.to_string(),
+        text,
     };
     if entry.size > MAX_MESSAGE_BYTES {
-        return save(State::TooBig, "", None);
+        return record(State::TooBig, "", None);
     }
     let raw = match tree.read(inner) {
         Ok(raw) => raw,
         Err(crate::mailbak::errors::MailbakError::OverBudget) => {
-            return save(State::Deferred, "read budget", None);
+            return record(State::Deferred, "read budget", None);
         }
-        Err(e) => return save(State::Failed, &format!("open: {e}"), None),
+        Err(e) => return record(State::Failed, &format!("open: {e}"), None),
     };
     let parsed = mail::parse(&raw);
     let body = mail::clean_text(&parsed);
     if !body.trim().is_empty() {
         let digest = *blake3::hash(body.as_bytes()).as_bytes();
         if !bodies.insert((parsed.thread_key.clone(), digest)) {
-            return save(State::Empty, "same as another copy in its thread", None);
+            return record(State::Empty, "same as another copy in its thread", None);
         }
     }
     let mut sink = TextSink::new();
@@ -817,9 +901,9 @@ fn read_message(
     sink.push(&body);
     let text = sink.finish();
     if text.trim().is_empty() {
-        save(State::Empty, "", None)
+        record(State::Empty, "", None)
     } else {
-        save(State::Text, "", Some(&text))
+        record(State::Text, "", Some(text))
     }
 }
 
@@ -827,51 +911,50 @@ fn read_message(
 /// are copied to a private temp file and read by the same sandboxed extractor
 /// (or OCR) as any other file on the drive.
 fn read_attachment(
-    conn: &Connection,
-    drive_id: &str,
     root: &Path,
     file: &Pending,
     tree: &container::Container,
     inner: &str,
     entry: &container::VirtualEntry,
-) -> anyhow::Result<()> {
-    let save = |state: State, detail: &str, text: Option<&str>| -> anyhow::Result<()> {
-        store::record(conn, drive_id, file, state, detail, text)?;
-        Ok(())
+) -> ReadRecord {
+    let record = |state: State, detail: &str, text: Option<String>| ReadRecord {
+        state,
+        detail: detail.to_string(),
+        text,
     };
     let Some(format) = formats::format_for(&entry.name) else {
-        return save(State::Skipped, "not a kind Luna reads", None);
+        return record(State::Skipped, "not a kind Luna reads", None);
     };
     // "Read text in attachments" also covers the OCR of a picture attached
     // to mail; the switch lives on the backup, not on a folder marker.
     if format == Format::Image
         && crate::photos::excluded_from(root, &file.rel(), crate::photos::IndexPart::Ocr)
     {
-        return save(State::Skipped, "not read for text", None);
+        return record(State::Skipped, "not read for text", None);
     }
     if entry.size > format.max_input_bytes() {
-        return save(State::TooBig, "", None);
+        return record(State::TooBig, "", None);
     }
     let bytes = match tree.read(inner) {
         Ok(bytes) => bytes,
         Err(crate::mailbak::errors::MailbakError::OverBudget) => {
-            return save(State::Deferred, "read budget", None);
+            return record(State::Deferred, "read budget", None);
         }
-        Err(e) => return save(State::Failed, &format!("open: {e}"), None),
+        Err(e) => return record(State::Failed, &format!("open: {e}"), None),
     };
     let outcome = match extract_bytes(&bytes, format, &entry.name) {
         Ok(outcome) => outcome,
-        Err(e) => return save(State::Failed, &format!("open: {e}"), None),
+        Err(e) => return record(State::Failed, &format!("open: {e}"), None),
     };
     match outcome {
-        Outcome::Text(text) if text.trim().is_empty() => save(State::Empty, "", None),
-        Outcome::Text(text) => save(State::Text, "", Some(&text)),
-        Outcome::Protected => save(State::Protected, "", None),
-        Outcome::TooBig => save(State::TooBig, "", None),
-        Outcome::Unavailable => save(State::Unavailable, "", None),
+        Outcome::Text(text) if text.trim().is_empty() => record(State::Empty, "", None),
+        Outcome::Text(text) => record(State::Text, "", Some(text)),
+        Outcome::Protected => record(State::Protected, "", None),
+        Outcome::TooBig => record(State::TooBig, "", None),
+        Outcome::Unavailable => record(State::Unavailable, "", None),
         Outcome::Failed(why) => {
-            tracing::debug!(drive_id, path = %file.rel(), why, "could not read attachment contents");
-            save(State::Failed, &why, None)
+            tracing::debug!(path = %file.rel(), why, "could not read attachment contents");
+            record(State::Failed, &why, None)
         }
     }
 }

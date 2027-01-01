@@ -4,7 +4,7 @@ Status: shipped. The recorder landed as `70528ac0` (`api/contract.rs`), the web 
 
 ## What I found
 
-**How `fixture.json` is made today.** `luna/crates/lunad/src/backup/cloud/fixture.rs` is `#[cfg(test)] mod fixture;`. Its `#[test] fn write_fixture()` builds a fixed value and writes it with `serde_json::to_string_pretty(..) + "\n"`. The path is `concat!(env!("CARGO_MANIFEST_DIR"), "/src/backup/cloud/fixture.json")`. The web side imports it as plain JSON (`src/lib/cloudRestore.test.js`). `luna/ci.sh` runs `cargo test --workspace` at line 35, before `npm test -- --run` at line 153. So one full `./ci run -profile luna` writes the file first and then has vitest read it.
+**How `fixture.json` is made today.** `luna/crates/lunad/src/backup/offsite/fixture.rs` is `#[cfg(test)] mod fixture;`. Its `#[test] fn write_fixture()` builds a fixed value and writes it with `serde_json::to_string_pretty(..) + "\n"`. The path is `concat!(env!("CARGO_MANIFEST_DIR"), "/src/backup/offsite/fixture.json")`. The web side imports it as plain JSON (`src/lib/offsiteRestore.test.js`). `luna/ci.sh` runs `cargo test --workspace` at line 35, before `npm test -- --run` at line 153. So one full `./ci run -profile luna` writes the file first and then has vitest read it.
 
 **There is no shared `send()` helper.** About 12 modules each define their own `send`, `call` or `get_json`. But about 30 test routers in `api/*.rs` (all except `network.rs`) layer `crate::auth::guard` (`src/auth.rs:803`) through `Router::layer`. That middleware runs after routing, so `axum::extract::MatchedPath` (axum 0.8) is in the request's extensions and gives `/api/v1/drives/{drive_id}/backups/{id}/versions`. **The guard is the central hook**, under `#[cfg(test)]`.
 
@@ -63,7 +63,7 @@ Status: shipped. The recorder landed as `70528ac0` (`api/contract.rs`), the web 
 8. **Coverage order:**
    - **First:** every GET the fake registers. That is the list `scripts/states-coverage.mjs` builds from `handlerPatterns()`: about 65 routes across `core`, `files`, `settings`, `gallery` and `access`.
    - **Plus one POST:** `POST /api/v1/drives/{}/inspect`.
-   - **Must check on the first run:** drives, drives/:id/summary and health, backups, drives/:id/backups (plus list and versions), private-backups/*, jobs, me/recents, auth/me, users, system/updates, cloud/backups and cloud/phrase.
+   - **Must check on the first run:** drives, drives/:id/summary and health, backups, drives/:id/backups (plus list and versions), private-backups/*, jobs, me/recents, auth/me, users, system/updates, offsite/backups and offsite/phrase.
    - Other POST, PUT, PATCH and DELETE routes are recorded by Rust now and checked by the web test later.
 
 9. **Sequencing.**
@@ -77,7 +77,7 @@ Status: shipped. The recorder landed as `70528ac0` (`api/contract.rs`), the web 
 Replace the "Running tests" bullet that starts "Test runs rewrite" with this:
 
 ```
-- Test runs rewrite `luna/web/testing/results.json`, `luna/crates/lunad/src/backup/cloud/fixture.json` and `luna/web/src/dev/contract/lunad-responses.json` (the JSON shapes lunad's API tests see; written only by a full `./ci run -profile luna`). Don't hand-edit them. Keep them out of feature commits unless regenerating them, and commit them separately as `test(luna): ...` or `chore(luna): ...`. If a lunad response changes shape, fix the fake lunad (`luna/web/src/dev/fake/`) in the feature commit, or add an entry with a reason to `luna/web/src/dev/contract/known-gaps.js`.
+- Test runs rewrite `luna/web/testing/results.json`, `luna/crates/lunad/src/backup/offsite/fixture.json` and `luna/web/src/dev/contract/lunad-responses.json` (the JSON shapes lunad's API tests see; written only by a full `./ci run -profile luna`). Don't hand-edit them. Keep them out of feature commits unless regenerating them, and commit them separately as `test(luna): ...` or `chore(luna): ...`. If a lunad response changes shape, fix the fake lunad (`luna/web/src/dev/fake/`) in the feature commit, or add an entry with a reason to `luna/web/src/dev/contract/known-gaps.js`.
 ```
 
 ---
@@ -105,7 +105,7 @@ Do NOT create or edit luna/web/src/dev/contract/lunad-responses.json by hand. CI
 routing and `req.extensions().get::<axum::extract::MatchedPath>()` holds the route pattern
 (e.g. `/api/v1/drives/{drive_id}/backups/{id}/versions`). Hook a test-only recorder there. It turns each JSON
 2xx body into a *shape* and merges shapes in a way that gives the same result in any order, so parallel test order never changes the file. Model:
-luna/crates/lunad/src/backup/cloud/fixture.rs (test-only module, CARGO_MANIFEST_DIR path, pretty JSON + "\n").
+luna/crates/lunad/src/backup/offsite/fixture.rs (test-only module, CARGO_MANIFEST_DIR path, pretty JSON + "\n").
 
 ## 1. api/mod.rs
 Add next to the other `pub mod` lines:
@@ -209,7 +209,7 @@ Do not touch the llvm-cov line: it reruns the same tests and must not rewrite th
 
 ## 5. AGENTS.md
 Replace the "Running tests" bullet beginning "Test runs rewrite" with exactly:
-- Test runs rewrite `luna/web/testing/results.json`, `luna/crates/lunad/src/backup/cloud/fixture.json` and `luna/web/src/dev/contract/lunad-responses.json` (the JSON shapes lunad's API tests see; written only by a full `./ci run -profile luna`). Don't hand-edit them. Keep them out of feature commits unless regenerating them, and commit them separately as `test(luna): ...` or `chore(luna): ...`. If a lunad response changes shape, fix the fake lunad (`luna/web/src/dev/fake/`) in the feature commit, or add an entry with a reason to `luna/web/src/dev/contract/known-gaps.js`.
+- Test runs rewrite `luna/web/testing/results.json`, `luna/crates/lunad/src/backup/offsite/fixture.json` and `luna/web/src/dev/contract/lunad-responses.json` (the JSON shapes lunad's API tests see; written only by a full `./ci run -profile luna`). Don't hand-edit them. Keep them out of feature commits unless regenerating them, and commit them separately as `test(luna): ...` or `chore(luna): ...`. If a lunad response changes shape, fix the fake lunad (`luna/web/src/dev/fake/`) in the feature commit, or add an entry with a reason to `luna/web/src/dev/contract/known-gaps.js`.
 
 ## Acceptance criteria
 - `cargo check -p lunad --tests` and `cargo check -p lunad` (non-test) both compile.
@@ -366,6 +366,6 @@ Commit: `test(luna): contract test for the fake lunad against lunad response sha
 ### Critical files for implementation
 - /home/plainskill/Projects/LibreServ/luna/crates/lunad/src/auth.rs
 - /home/plainskill/Projects/LibreServ/luna/crates/lunad/src/api/mod.rs
-- /home/plainskill/Projects/LibreServ/luna/crates/lunad/src/backup/cloud/fixture.rs
+- /home/plainskill/Projects/LibreServ/luna/crates/lunad/src/backup/offsite/fixture.rs
 - /home/plainskill/Projects/LibreServ/luna/web/src/dev/fake/engine.js
 - /home/plainskill/Projects/LibreServ/luna/ci.sh

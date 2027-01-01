@@ -182,7 +182,7 @@ post("/api/v1/setup", ({ world, user, body }) => {
     if (!isAdmin(user)) return fail(403, "Only an Admin can change setup.");
   }
   // Setup closes only behind the first Admin's account. A recovery phrase is not part of
-  // it: the phrase opens cloud backups, which stay off until someone turns them on.
+  // it: the phrase opens offsite backups, which stay off until someone turns them on.
   if (body.setup_completed === true && world.users.length === 0) {
     return fail(409, "Create your Luna account before you finish setup.");
   }
@@ -312,7 +312,7 @@ del("/api/v1/users/:id", ({ world, user, params }) => {
   if (params.id === user.id) return fail(400, "You can't remove your own account.");
   const target = world.users.find((u) => u.id === params.id);
   if (target?.role === "admin" && lastAdmin(world, target.id)) {
-    return fail(409, "Luna needs at least one Admin with a recovery phrase while cloud backups exist.");
+    return fail(409, "Luna needs at least one Admin with a recovery phrase while offsite backups exist.");
   }
   if (target) {
     world.users = world.users.filter((u) => u.id !== params.id);
@@ -887,7 +887,7 @@ get("/api/v1/connect/status", ({ world, user }) => {
     base_url: "https://connect.luna.libreloom.org",
     tunnel_active: active && Boolean(connect.tunnel_active),
     backup_unlocked: active && Boolean(connect.backup_unlocked),
-    cloud_backup: !active ? "not_linked" : connect.backup_unlocked ? "ready" : "no_payment",
+    offsite_backup: !active ? "not_linked" : connect.backup_unlocked ? "ready" : "no_payment",
     paired: active,
     unclaimed: state === "unbound" || state === "pairing",
     state,
@@ -907,7 +907,7 @@ get("/api/v1/connect/status", ({ world, user }) => {
 }, { public: true });
 
 // ── Home data: recents, backups and private items live in files.js / backups.js ──
-get("/api/v1/cloud/phrase", ({ world }) => ({
+get("/api/v1/offsite/phrase", ({ world }) => ({
   set: Boolean(world.phrase?.set),
   set_at: world.phrase?.set_at ?? null,
   luna_id: world.phrase?.luna_id || null,

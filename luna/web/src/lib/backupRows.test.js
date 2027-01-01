@@ -38,10 +38,10 @@ function drive(overrides = {}) {
 }
 
 /** @returns {any} */
-function cloud(overrides = {}) {
+function offsite(overrides = {}) {
   return {
     id: "c1",
-    kind: "cloud",
+    kind: "offsite",
     source_drive: "s1",
     source_name: "Documents",
     source_path: "Documents",
@@ -65,11 +65,11 @@ describe("buildBackupRows", () => {
     expect(row.private).toBe(false);
   });
 
-  it("gives cloud rows the destination Cloud", () => {
-    const rows = buildBackupRows([], [cloud()]);
+  it("gives offsite rows the destination Offsite", () => {
+    const rows = buildBackupRows([], [offsite()]);
     expect(rows).toHaveLength(1);
-    expect(rows[0].kind).toBe("cloud");
-    expect(rows[0].destination).toBe("Cloud");
+    expect(rows[0].kind).toBe("offsite");
+    expect(rows[0].destination).toBe("Offsite");
   });
 
   it("defaults both lists to empty", () => {
@@ -80,7 +80,7 @@ describe("buildBackupRows", () => {
   it("keeps private rows and sorts the most urgent first", () => {
     const rows = buildBackupRows(
       [drive({ id: "ok", last_ok_at: 100 }), drive({ id: "hard", hard: true, last_ok_at: 500 })],
-      [cloud({ id: "priv", private: true, last_ok_at: 50 })],
+      [offsite({ id: "priv", private: true, last_ok_at: 50 })],
     );
     expect(rows.map((r) => r.id)).toEqual(["hard", "priv", "ok"]);
     expect(rows.find((r) => r.id === "priv").private).toBe(true);
@@ -89,7 +89,7 @@ describe("buildBackupRows", () => {
 
 describe("needsALook", () => {
   it("counts a disconnected-drive wait at 24 hours and keeps its waiting status", () => {
-    const row = cloud({
+    const row = offsite({
       paused: null,
       state: "waiting",
       waiting_reason: "Connect the original drive.",
@@ -129,10 +129,10 @@ describe("needsALook", () => {
   });
 
   it("shows an active first upload and keeps independent check warnings", () => {
-    const uploading = cloud({
+    const uploading = offsite({
       state: "in_progress",
       waiting_reason: null,
-      last_error: "Your cloud storage is full.",
+      last_error: "Your offsite storage is full.",
       source_missing: true,
     });
     expect(needsALook(uploading, NOW)).toBe(false);
@@ -145,19 +145,19 @@ describe("needsALook", () => {
   });
 
   it("says First backup in progress or Backing up whenever a run is in flight", () => {
-    const first = cloud({ state: "ok", running: true, first_done: false, last_ok_at: 0 });
+    const first = offsite({ state: "ok", running: true, first_done: false, last_ok_at: 0 });
     expect(backupStatus(first, NOW)).toEqual({ label: "First backup in progress", variant: "default" });
     expect(lastCopyLine(first, NOW)).toBe("Backing up…");
     expect(backupHeadline([first])).toBe("First backup in progress");
 
-    const later = cloud({ state: "ok", running: true, first_done: true, last_ok_at: NOW / 1000 - 300 });
+    const later = offsite({ state: "ok", running: true, first_done: true, last_ok_at: NOW / 1000 - 300 });
     expect(backupStatus(later, NOW)).toEqual({ label: "Backing up", variant: "default" });
     expect(lastCopyLine(later, NOW)).toBe("Last backed up 5 min ago.");
   });
 
-  it("flags a cloud row with a check problem", () => {
-    expect(needsALook(cloud({ check_problem: "The copy could not be read." }))).toBe(true);
-    expect(needsALook(cloud({ check_problem: "The copy could not be read.", status: "stopped" }))).toBe(false);
+  it("flags an offsite row with a check problem", () => {
+    expect(needsALook(offsite({ check_problem: "The copy could not be read." }))).toBe(true);
+    expect(needsALook(offsite({ check_problem: "The copy could not be read.", status: "stopped" }))).toBe(false);
   });
 
   it("does not flag a drive row with a check problem", () => {
@@ -167,7 +167,7 @@ describe("needsALook", () => {
 
 describe("backupStatus", () => {
   it("shows Backup paused when either destination holds a large deletion", () => {
-    for (const backup of [cloud, drive]) {
+    for (const backup of [offsite, drive]) {
       expect(backupStatus(backup({ source_missing: true }))).toEqual({
         label: "Backup paused",
         variant: "warning",
@@ -196,7 +196,7 @@ describe("sortByUrgency and lastCopyLine", () => {
 
   it("says when there is no good copy yet", () => {
     expect(lastCopyLine(drive(), NOW)).toBe("Not backed up yet.");
-    expect(lastCopyLine(cloud({ last_ok_at: NOW / 1000 - 300 }), NOW)).toBe("Last backed up 5 min ago.");
+    expect(lastCopyLine(offsite({ last_ok_at: NOW / 1000 - 300 }), NOW)).toBe("Last backed up 5 min ago.");
     expect(lastCopyLine(drive({ last_ok_at: NOW / 1000 - 2 * 86400 }), NOW)).toBe("Last backed up 2 days ago.");
   });
 });
@@ -217,30 +217,30 @@ describe("groupByCreator and backupHeadline", () => {
     expect(backupHeadline([drive()])).toBe("1 backup has no copy yet");
     expect(backupHeadline([drive(), drive({ id: "d2" })])).toBe("2 backups have no copy yet");
     expect(backupHeadline([drive({ state: "stale" })])).toBe("1 backup needs attention");
-    expect(backupHeadline([drive({ state: "stale" }), cloud({ check_problem: "x" })])).toBe(
+    expect(backupHeadline([drive({ state: "stale" }), offsite({ check_problem: "x" })])).toBe(
       "2 backups need attention",
     );
   });
 });
 
 describe("lastTestedLine", () => {
-  it("is empty when no cloud backup was ever checked", () => {
+  it("is empty when no offsite backup was ever checked", () => {
     expect(lastTestedLine([drive(), drive({ id: "d2" })], NOW)).toBeNull();
-    expect(lastTestedLine([cloud({ last_checked_at: undefined })], NOW)).toBeNull();
+    expect(lastTestedLine([offsite({ last_checked_at: undefined })], NOW)).toBeNull();
   });
 
-  it("uses the newest cloud check when there is one", () => {
+  it("uses the newest offsite check when there is one", () => {
     const rows = [
       drive(),
-      cloud({ last_checked_at: (NOW - 5 * DAY) / 1000 }),
-      cloud({ id: "c2", last_checked_at: (NOW - 2 * DAY) / 1000 }),
+      offsite({ last_checked_at: (NOW - 5 * DAY) / 1000 }),
+      offsite({ id: "c2", last_checked_at: (NOW - 2 * DAY) / 1000 }),
     ];
-    expect(lastTestedLine(rows, NOW)).toBe("Cloud backups last checked 2 days ago");
+    expect(lastTestedLine(rows, NOW)).toBe("Offsite backups last checked 2 days ago");
   });
 
   it("reads Just now as just now", () => {
-    const rows = [drive(), cloud({ last_checked_at: NOW / 1000 - 10 })];
-    expect(lastTestedLine(rows, NOW)).toBe("Cloud backups last checked just now");
+    const rows = [drive(), offsite({ last_checked_at: NOW / 1000 - 10 })];
+    expect(lastTestedLine(rows, NOW)).toBe("Offsite backups last checked just now");
   });
 });
 
@@ -263,8 +263,8 @@ describe("privateGroups", () => {
 });
 
 describe("a Luna Connect link this Luna lost", () => {
-  const NOT_SET_UP = "Connect this Luna to Luna Connect to use cloud backups.";
-  const LEGACY_NOT_SET_UP = "Connect this Luna to Luna Connect in Settings -> About -> Advanced to use cloud backups.";
+  const NOT_SET_UP = "Connect this Luna to Luna Connect to use offsite backups.";
+  const LEGACY_NOT_SET_UP = "Connect this Luna to Luna Connect in Settings -> About -> Advanced to use offsite backups.";
   const linkGone = { managed: true, device_token_set: true, connect_active: false };
 
   it("is only an old link when the device token is still saved and Connect is not active", () => {
@@ -276,7 +276,7 @@ describe("a Luna Connect link this Luna lost", () => {
   });
 
   it("names the website instead of another device token", () => {
-    const waiting = cloud({ state: "waiting", waiting_reason: LEGACY_NOT_SET_UP, last_error: LEGACY_NOT_SET_UP });
+    const waiting = offsite({ state: "waiting", waiting_reason: LEGACY_NOT_SET_UP, last_error: LEGACY_NOT_SET_UP });
     const shown = withConnectLinkReason(waiting, linkGone);
     expect(shown.waiting_reason).toBe(LINK_AGAIN_REASON);
     expect(shown.last_error).toBe(LINK_AGAIN_REASON);
@@ -285,13 +285,13 @@ describe("a Luna Connect link this Luna lost", () => {
   });
 
   it("prints the short reason without the settings path", () => {
-    expect(backupWaitingReason({ kind: "cloud", last_error: LEGACY_NOT_SET_UP })).toBe(NOT_SET_UP);
-    expect(backupWaitingReason({ kind: "cloud", waiting_reason: LEGACY_NOT_SET_UP })).toBe(NOT_SET_UP);
+    expect(backupWaitingReason({ kind: "offsite", last_error: LEGACY_NOT_SET_UP })).toBe(NOT_SET_UP);
+    expect(backupWaitingReason({ kind: "offsite", waiting_reason: LEGACY_NOT_SET_UP })).toBe(NOT_SET_UP);
     expect(NOT_SET_UP).not.toMatch(/Settings ->/);
   });
 
   it("leaves a different wait and a drive backup alone", () => {
-    const other = cloud({ state: "waiting", waiting_reason: "Unlock the original drive with its password." });
+    const other = offsite({ state: "waiting", waiting_reason: "Unlock the original drive with its password." });
     expect(withConnectLinkReason(other, linkGone)).toBe(other);
     const driveWaiting = drive({ waiting_reason: NOT_SET_UP });
     expect(withConnectLinkReason(driveWaiting, linkGone)).toBe(driveWaiting);

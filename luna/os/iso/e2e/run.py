@@ -944,7 +944,7 @@ def login_admin(lu):
 # e2e.sh mounts the file at /vectors.json; the repo path is for runs outside the container.
 VECTORS = "/vectors.json" if os.path.exists("/vectors.json") else os.path.normpath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..",
-                 "crates", "lunad", "src", "backup", "cloud", "vectors.json"))
+                 "crates", "lunad", "src", "backup", "offsite", "vectors.json"))
 
 
 def set_test_phrase(lu):
@@ -956,8 +956,8 @@ def set_test_phrase(lu):
     def b64(hex_text):
         return base64.b64encode(bytes.fromhex(hex_text)).decode()
 
-    lu.post("/api/v1/cloud/identity")
-    c, b = lu.req("PUT", "/api/v1/cloud/phrase", {
+    lu.post("/api/v1/offsite/identity")
+    c, b = lu.req("PUT", "/api/v1/offsite/phrase", {
         "seal_public": b64(vectors["seal_public"]),
         "auth_public": b64(vectors["auth_public"]),
         "self_sealed": "AA==",

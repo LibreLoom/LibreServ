@@ -260,8 +260,13 @@ fn failure_backoff(attempts: i64) -> i64 {
 }
 
 /// Record a failed face scan with durable exponential backoff (capped at
-/// 15 minutes). A changed photo starts its retry count over.
+/// 15 minutes). A changed photo starts its retry count over. Runs in the
+/// caller's transaction when one is open.
 pub fn record_failure(conn: &Connection, photo: &ScanPhoto, error: &str) -> anyhow::Result<()> {
+    record_failure_tx(conn, photo, error)
+}
+
+fn record_failure_tx(conn: &Connection, photo: &ScanPhoto, error: &str) -> anyhow::Result<()> {
     let now = crate::db::now_unix();
     let previous: Option<(i64, i64, i64, i64)> = conn
         .query_row(
@@ -978,43 +983,65 @@ fn store_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-/// Save one photo's face scan, replacing older face rows for that path.
-///
-/// A rescan matches faces in pinned groups (and faces with user rejections)
-/// to new detections by box IoU so their `face_uid`, group and rejections
-/// survive; new detections enter local/cross-drive grouping.
+/// One write item for a face-backfill batch.
+pub enum FaceWork {
+    /// A photo whose faces were detected and should be stored.
+    Scan {
+        photo: ScanPhoto,
+        faces: Vec<DetectedFace>,
+    },
+    /// A photo whose scan failed and should be retried later.
+    Failure { photo: ScanPhoto, error: String },
+}
+
+struct ScanEffects {
+    path: String,
+    pending_links: Vec<PersonLink>,
+    dead_groups: Vec<String>,
+    generation: u64,
+}
+
+struct LocalCache {
+    generation: u64,
+    entry: CentroidCache,
+}
+
 #[allow(clippy::too_many_arguments)]
-pub fn store_scan(
-    conn: &Connection,
+fn scan_photo_tx(
+    tx: &Connection,
     house: Option<&Connection>,
     mounts: &[(String, PathBuf)],
     drive_id: &str,
     root: &Path,
     photo: &ScanPhoto,
     faces: &[DetectedFace],
-) -> anyhow::Result<()> {
-    let _serial = store_lock().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(house) = house {
-        ensure_house_schema(house)?;
-    }
-    let now = crate::db::now_unix();
-    let tx = conn.unchecked_transaction()?;
-    let old_faces = load_old_faces(&tx, &photo.path)?;
-    let old_rejections = load_rejections_for_path(&tx, &photo.path)?;
+    now: i64,
+    cache_slot: &mut Option<LocalCache>,
+) -> anyhow::Result<ScanEffects> {
+    let old_faces = load_old_faces(tx, &photo.path)?;
+    let old_rejections = load_rejections_for_path(tx, &photo.path)?;
     if !old_faces.is_empty() {
         tx.execute("DELETE FROM faces WHERE path = ?1", params![photo.path])?;
         invalidate_centroid_cache();
+        *cache_slot = None;
     }
     let generation = cache_generation();
-    let key = cache_key(conn, house, mounts, drive_id, root);
-    let cached = {
-        let guard = centroid_cache().lock().unwrap_or_else(|e| e.into_inner());
-        guard.as_ref().filter(|cache| cache.key == key).cloned()
-    };
-    let mut cache = match cached {
-        Some(cache) => cache,
-        None => build_centroid_cache(&key, &tx, house, mounts, drive_id)?,
-    };
+    let key = cache_key(tx, house, mounts, drive_id, root);
+    let reusable = cache_slot
+        .as_ref()
+        .is_some_and(|cache| cache.generation == generation && cache.entry.key == key);
+    if !reusable {
+        let cached = {
+            let guard = centroid_cache().lock().unwrap_or_else(|e| e.into_inner());
+            guard.as_ref().filter(|cache| cache.key == key).cloned()
+        };
+        let entry = match cached {
+            Some(cache) => cache,
+            None => build_centroid_cache(&key, tx, house, mounts, drive_id)?,
+        };
+        *cache_slot = Some(LocalCache { generation, entry });
+    }
+    let cache = &mut cache_slot.as_mut().expect("cache loaded").entry;
 
     let detections: Vec<&DetectedFace> = faces.iter().take(MAX_FACES).collect();
     let vectors: Vec<Vec<f32>> = detections
@@ -1066,13 +1093,13 @@ pub fn store_scan(
                 (uuid::Uuid::new_v4().to_string(), HashSet::new(), None)
             };
         let group_id = if let Some(group_id) = preserved_group {
-            add_vector_to_group(&mut cache, drive_id, &group_id, vector);
+            add_vector_to_group(cache, drive_id, &group_id, vector);
             touched_groups.insert(group_id.clone());
             group_id
         } else {
             let group_id = assign_face_to_group(
-                &tx,
-                &mut cache,
+                tx,
+                cache,
                 drive_id,
                 vector,
                 &rejected_persons,
@@ -1106,7 +1133,7 @@ pub fn store_scan(
         final_uids.insert(face_uid);
     }
 
-    merge_unpinned_groups(&tx, &mut cache, drive_id, now, &mut touched_groups)?;
+    merge_unpinned_groups(tx, cache, drive_id, now, &mut touched_groups)?;
 
     let empty_groups: Vec<String> = cache
         .groups
@@ -1146,7 +1173,7 @@ pub fn store_scan(
                 "UPDATE face_groups SET updated_at = ?1 WHERE id = ?2",
                 params![now, group_id],
             )?;
-            refresh_group_cover(&tx, group_id, now)?;
+            refresh_group_cover(tx, group_id, now)?;
         }
     }
 
@@ -1174,18 +1201,134 @@ pub fn store_scan(
         ],
     )?;
 
-    tx.commit()?;
-    if let Some(house) = house {
+    Ok(ScanEffects {
+        path: photo.path.clone(),
+        pending_links,
+        dead_groups,
+        generation,
+    })
+}
+
+/// Apply a small batch of face scans and scan failures in one drive-microdb
+/// transaction (with a savepoint per item so one failure does not undo the
+/// rest), then write any house-database person links.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_work(
+    conn: &Connection,
+    house: Option<&Connection>,
+    mounts: &[(String, PathBuf)],
+    drive_id: &str,
+    root: &Path,
+    work: &[FaceWork],
+) -> Vec<anyhow::Result<()>> {
+    if work.is_empty() {
+        return Vec::new();
+    }
+    let _serial = store_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let now = crate::db::now_unix();
+    let mut results: Vec<anyhow::Result<()>> = Vec::with_capacity(work.len());
+    let mut effects: Vec<Option<ScanEffects>> = Vec::with_capacity(work.len());
+    let mut cache: Option<LocalCache> = None;
+    let mut final_generation: Option<u64> = None;
+
+    let mut tx = match conn.unchecked_transaction() {
+        Ok(tx) => tx,
+        Err(e) => {
+            let message = format!("could not start face save: {e}");
+            return work
+                .iter()
+                .map(|_| Err(anyhow::anyhow!("{message}")))
+                .collect();
+        }
+    };
+    for item in work {
+        match item {
+            FaceWork::Failure { photo, error } => {
+                let saved = {
+                    let sp = match tx.savepoint() {
+                        Ok(sp) => sp,
+                        Err(e) => {
+                            results.push(Err(anyhow::anyhow!("could not start savepoint: {e}")));
+                            effects.push(None);
+                            continue;
+                        }
+                    };
+                    match record_failure_tx(&sp, photo, error) {
+                        Ok(()) => sp.commit().map_err(anyhow::Error::new),
+                        Err(e) => {
+                            let _ = sp.rollback();
+                            Err(e)
+                        }
+                    }
+                };
+                results.push(saved);
+                effects.push(None);
+            }
+            FaceWork::Scan { photo, faces } => {
+                let scanned = (|| -> anyhow::Result<ScanEffects> {
+                    if let Some(house) = house {
+                        ensure_house_schema(house)?;
+                    }
+                    let sp = tx.savepoint()?;
+                    match scan_photo_tx(
+                        &sp,
+                        house,
+                        mounts,
+                        drive_id,
+                        root,
+                        photo,
+                        faces,
+                        now,
+                        &mut cache,
+                    ) {
+                        Ok(effects) => {
+                            sp.commit()?;
+                            Ok(effects)
+                        }
+                        Err(e) => {
+                            let _ = sp.rollback();
+                            Err(e)
+                        }
+                    }
+                })();
+                match scanned {
+                    Ok(eff) => {
+                        final_generation = Some(eff.generation);
+                        results.push(Ok(()));
+                        effects.push(Some(eff));
+                    }
+                    Err(e) => {
+                        cache = None;
+                        invalidate_centroid_cache();
+                        results.push(Err(e));
+                        effects.push(None);
+                    }
+                }
+            }
+        }
+    }
+    if let Err(e) = tx.commit() {
+        let message = format!("could not commit face saves: {e}");
+        return work
+            .iter()
+            .map(|_| Err(anyhow::anyhow!("{message}")))
+            .collect();
+    }
+    if let (Some(generation), Some(cache)) = (final_generation, cache.take()) {
+        store_cache_if_current(generation, cache.entry);
+    }
+    for (idx, effect) in effects.into_iter().enumerate() {
+        let Some(effect) = effect else { continue };
+        let Some(house) = house else { continue };
         let result = (|| -> anyhow::Result<()> {
-            ensure_house_schema(house)?;
-            for link in &pending_links {
+            for link in &effect.pending_links {
                 house.execute(
                     "INSERT OR IGNORE INTO person_links (person_id, drive_id, group_id)
                      VALUES (?1, ?2, ?3)",
                     params![link.person_id, link.drive_id, link.group_id],
                 )?;
             }
-            for group_id in &dead_groups {
+            for group_id in &effect.dead_groups {
                 house.execute(
                     "DELETE FROM person_links WHERE drive_id = ?1 AND group_id = ?2",
                     params![drive_id, group_id],
@@ -1196,14 +1339,45 @@ pub fn store_scan(
         if let Err(err) = result {
             let _ = conn.execute(
                 "DELETE FROM face_scans WHERE path = ?1",
-                params![photo.path],
+                params![effect.path],
             );
             invalidate_centroid_cache();
-            return Err(err.context("could not save people links"));
+            results[idx] = Err(err.context("could not save people links"));
         }
     }
-    store_cache_if_current(generation, cache);
-    Ok(())
+    results
+}
+
+/// Save one photo's face scan, replacing older face rows for that path.
+///
+/// A rescan matches faces in pinned groups (and faces with user rejections)
+/// to new detections by box IoU so their `face_uid`, group and rejections
+/// survive; new detections enter local/cross-drive grouping.
+#[allow(clippy::too_many_arguments)]
+pub fn store_scan(
+    conn: &Connection,
+    house: Option<&Connection>,
+    mounts: &[(String, PathBuf)],
+    drive_id: &str,
+    root: &Path,
+    photo: &ScanPhoto,
+    faces: &[DetectedFace],
+) -> anyhow::Result<()> {
+    let mut results = apply_work(
+        conn,
+        house,
+        mounts,
+        drive_id,
+        root,
+        &[FaceWork::Scan {
+            photo: photo.clone(),
+            faces: faces.to_vec(),
+        }],
+    );
+    match results.pop() {
+        Some(result) => result,
+        None => Ok(()),
+    }
 }
 
 /// Remove every face row, scan row and rejection for a deleted photo. An
@@ -2347,6 +2521,61 @@ mod tests {
             )
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn apply_work_batches_scans_and_failures() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("drive");
+        std::fs::create_dir(&root).unwrap();
+        let conn = drive_conn(&root, "d1");
+        for path in ["a.jpg", "b.jpg", "c.jpg"] {
+            conn.execute(
+                "INSERT INTO photos (path, name, size, mtime, kind)
+                 VALUES (?1, ?1, 10, 1, 'image')",
+                params![path],
+            )
+            .unwrap();
+        }
+        let photo = |path: &str| ScanPhoto {
+            path: path.into(),
+            size: 10,
+            mtime: 1,
+        };
+        let work = vec![
+            FaceWork::Scan {
+                photo: photo("a.jpg"),
+                faces: vec![detected(0, 0.1)],
+            },
+            FaceWork::Failure {
+                photo: photo("b.jpg"),
+                error: "could not decode thumbnail".into(),
+            },
+            FaceWork::Scan {
+                photo: photo("c.jpg"),
+                faces: vec![detected(0, 0.5)],
+            },
+        ];
+        let results = apply_work(&conn, None, &[], "d1", &root, &work);
+        assert_eq!(results.len(), 3);
+        assert!(results.into_iter().all(|r| r.is_ok()));
+        let scans = |path: &str| -> (Option<i64>, String) {
+            conn.query_row(
+                "SELECT count, error FROM face_scans WHERE path = ?1",
+                params![path],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(scans("a.jpg"), (Some(1), String::new()));
+        assert_eq!(scans("c.jpg"), (Some(1), String::new()));
+        let (count, error) = scans("b.jpg");
+        assert_eq!(count, None);
+        assert_eq!(error, "could not decode thumbnail");
+        let faces: i64 = conn
+            .query_row("SELECT COUNT(*) FROM faces", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(faces, 2);
     }
 
     #[test]

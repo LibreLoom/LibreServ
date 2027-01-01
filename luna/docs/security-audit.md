@@ -149,7 +149,7 @@ device token; Connect holds the B2 credentials and writes to a private bucket pe
   fixed: 25 Luna IDs per account; buckets and keys are deleted when a Luna is purged.
 - **B3 — Buckets were keyed by the client-chosen Luna ID alone, with a truncated name** — fixed:
   keyed by account and Luna, named by hash.
-- **B4 — A stolen device token could erase the off-site copy at once** — mitigated: deleted packs and
+- **B4 — A stolen device token could erase the offsite copy at once** — mitigated: deleted packs and
   records stay in storage for 7 days (`storage_pending_deletes`) and are removed by a background job.
 - **B5 — Unsaved B2 keys were left active** — fixed: revoked right away.
 - **B6 — A failed B2 delete left the bytes behind** — fixed: the same background job retries.

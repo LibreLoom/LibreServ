@@ -189,20 +189,20 @@ func validateSecrets(cfg *config.Config, result *ValidationResult) {
 		})
 	}
 
-	if cfg.Auth.CloudEncryptionKey == "" {
+	if cfg.Auth.OffsiteEncryptionKey == "" {
 		result.Issues = append(result.Issues, SecurityIssue{
 			Severity:       "HIGH",
 			Category:       "Encryption",
-			Message:        "Cloud backup encryption key is not configured",
-			Recommendation: "Set auth.cloud_encryption_key in config or SOL_AUTH_CLOUD_ENCRYPTION_KEY environment variable",
+			Message:        "Offsite backup encryption key is not configured",
+			Recommendation: "Set auth.offsite_encryption_key in config or SOL_AUTH_OFFSITE_ENCRYPTION_KEY environment variable",
 		})
 		result.Passed = false
-	} else if cfg.Auth.CloudEncryptionKey == cfg.Auth.CSRFSecret {
+	} else if cfg.Auth.OffsiteEncryptionKey == cfg.Auth.CSRFSecret {
 		result.Issues = append(result.Issues, SecurityIssue{
 			Severity:       "HIGH",
 			Category:       "Encryption",
-			Message:        "Cloud backup encryption key is the same as the CSRF secret",
-			Recommendation: "Use a dedicated key for auth.cloud_encryption_key to isolate cloud backup credential encryption from CSRF protection",
+			Message:        "Offsite backup encryption key is the same as the CSRF secret",
+			Recommendation: "Use a dedicated key for auth.offsite_encryption_key to isolate offsite backup credential encryption from CSRF protection",
 		})
 		result.Passed = false
 	}

@@ -365,7 +365,7 @@ Count added, merged and left alone. A second run over the same copy finds every 
 The snapshot lives in a private folder:
 
 - Private items are stored under `.luna-<drive-uuid>-<id>` names and shown under their real names only to the owner and the people they share them with. Admins cannot see another person's private items, and zips and shared drive backups skip them.
-- A private folder can still be a cloud backup source on its own, sealed to the owner's keys. A shared drive backup skips private items by design.
+- A private folder can still be an offsite backup source on its own, sealed to the owner's keys. A shared drive backup skips private items by design.
 - The content index treats `.vcf` and `.json` as text up to the 32 MiB text cap, and resolves private paths; search checks the caller's access before returning a hit. Contact names and numbers can therefore be found in Luna search by their owner only. An address book with photos that exceeds the cap is simply not content-indexed; the file itself is unaffected.
 - The sidecar contains no contact data, only the device name, counts and hashes.
 - The app never logs contact names, numbers or addresses. Cache files are deleted after export and restore.

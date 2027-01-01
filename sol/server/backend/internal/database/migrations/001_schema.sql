@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS backups (
     size INTEGER,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     checksum TEXT,
-    source TEXT DEFAULT 'local' CHECK(source IN ('local', 'uploaded', 'cloud')),
+    source TEXT DEFAULT 'local' CHECK(source IN ('local', 'uploaded', 'offsite')),
     format TEXT DEFAULT 'tar',
     snapshot_id TEXT,
     repo_id TEXT,
@@ -139,7 +139,7 @@ CREATE TABLE IF NOT EXISTS backup_schedules (
     FOREIGN KEY (app_id) REFERENCES apps(id) ON DELETE CASCADE
 );
 
--- Backup repositories: restic-backed local or cloud repos
+-- Backup repositories: restic-backed local or offsite repos
 CREATE TABLE IF NOT EXISTS backup_repositories (
     id TEXT PRIMARY KEY,
     app_id TEXT,

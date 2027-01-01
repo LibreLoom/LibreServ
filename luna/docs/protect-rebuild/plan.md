@@ -1,17 +1,17 @@
 # Protect rebuild — plan for review (2026-10-16)
 
-Status: draft, not started. Replaces today's Protect (local copies) and cloud backup entirely.
+Status: draft, not started. Replaces today's Protect (local copies) and offsite backup entirely.
 
 ## 1. Principles
 - **Object-based, bound forever.** A backup belongs to one protected object (a folder or a drive) and stays listed until someone deletes the backup itself. No orphans.
-- **The shield stays the entry point.** Any folder or drive -> shield -> "Back up to the cloud" (only if Connect is set up) / "Back up to another drive" (only if another drive is attached).
+- **The shield stays the entry point.** Any folder or drive -> shield -> "Back up offsite" (only if Connect is set up) / "Back up to another drive" (only if another drive is attached).
 - **A backup never crosses into a private item.** Private items are backed up only by their owner, from their own shield. Items never change privacy state; only moves cross the boundary.
-- **Where you download from:** drive backups only from that drive's **Backups** folder in Luna. Cloud backups only from the **Connect web UI**. There is no "restore onto a new Luna".
+- **Where you download from:** drive backups only from that drive's **Backups** folder in Luna. Offsite backups only from the **Connect web UI**. There is no "restore onto a new Luna".
 - **Reassurance is part of the feature:** every backup shows its state, and Luna proves copies are readable.
 
 ## 2. Core model
 `protections` (Luna system DB, rebuilt):
-- `id` (minted at creation, never reused), `kind` (`drive` | `cloud`), `source_drive`, `source_path`, `private_owner` (user id, or null), `created_by`, `created_at`, `target_drive` (drive kind only), status fields (`last_ok_at`, `failing_since`, `last_error`, `hard`, `last_checked_at`).
+- `id` (minted at creation, never reused), `kind` (`drive` | `offsite`), `source_drive`, `source_path`, `private_owner` (user id, or null), `created_by`, `created_at`, `target_drive` (drive kind only), status fields (`last_ok_at`, `failing_since`, `last_error`, `hard`, `last_checked_at`).
 - The path follows moves and renames the way grants do (`access::repath_subjects_move`), including moves to another drive. A cross-drive move gives a private item a new id and the new drive's prefix (`jobs.rs`), so the protection must be moved in the same step, never matched by item id.
 - Downloads never write `.luna-` names back onto a drive: a carried store keeps its source drive's UUID and would be invisible elsewhere.
 - On every repath, check `private::boundary_for`: a source moved **into** a private item, or onto its own target drive, stops its backup and shows "Stopped: this folder is now inside a private item, so only its owner can back it up." / "…now on the backup drive itself". The backup is kept. Only a *shared* backup stops this way: its access list would hand private files to everyone on it. A private folder is its own backup and ignores parent backups.
@@ -20,11 +20,11 @@ Status: draft, not started. Replaces today's Protect (local copies) and cloud ba
 - **A drive moved to another Luna:** user ids in its manifests match nobody there. Its backups follow the ownerless-items rule (`private.rs` `ownerless`/`adopt_ownerless`): Admin-only until an Admin gives them away.
 
 Who can do what:
-- Back up a folder: anyone with Read on it, since a backup changes nothing and Read can already download it all. Permission is about the destination: a drive backup also needs Write on the target drive; a cloud backup needs your recovery phrase set up. A whole drive: Admin. A private item: its owner only, even if it's shared with others. They get the drive backup through the saved access list, but cloud copies are sealed to the owner alone. Their shield sheet says "Only <owner> can back up this item."
+- Back up a folder: anyone with Read on it, since a backup changes nothing and Read can already download it all. Permission is about the destination: a drive backup also needs Write on the target drive; an offsite backup needs your recovery phrase set up. A whole drive: Admin. A private item: its owner only, even if it's shared with others. They get the drive backup through the saved access list, but offsite copies are sealed to the owner alone. Their shield sheet says "Only <owner> can back up this item."
 - One backup per object per destination. If one already exists, the shield shows it and its status instead of starting another.
 - **The access list** = users whose Read covers the **source root** (a grant on the root or an ancestor), plus, for shared backups only, a standing **Admins** entry. Never: grants only on a sub-path inside the source, upload-only (drop-box) grants, form respond links, or guest links (`access_links`). Guest links never see the Backups folder either.
 - The **Admins** entry is a role, not a frozen list of people: whoever is Admin now is on every **shared** backup, including ones whose source is gone. It never applies to a private item's backup: there an Admin can only delete, except through the ownerless-items rule. Someone already on a frozen list who sets up a phrase later gets a sealed copy; that isn't an edit.
-- Seeing a backup follows the access list saved with it, not the live source. Each successful run saves the source's current grants (drive manifest / cloud snapshot). A grant change on a healthy source also re-saves the list right away (so removed access doesn't wait for a run that may be failing). A missing or failed source never changes it. So if a drive dies, everyone with access at the last good run keeps it. Access removed on a healthy source carries over at the next run. Once the source is gone the list is frozen and nobody edits it.
+- Seeing a backup follows the access list saved with it, not the live source. Each successful run saves the source's current grants (drive manifest / offsite snapshot). A grant change on a healthy source also re-saves the list right away (so removed access doesn't wait for a run that may be failing). A missing or failed source never changes it. So if a drive dies, everyone with access at the last good run keeps it. Access removed on a healthy source carries over at the next run. Once the source is gone the list is frozen and nobody edits it.
 - Delete a backup: an Admin, or the person who started it while the saved list still gives them Read. Private backups: the owner only (an Admin can delete one but never open it — see §7).
 
 What's included:
@@ -42,7 +42,7 @@ What's included:
 
 ## 3. Versions and retention (both destinations)
 - Latest version always, plus at most 3 earlier ones: about 1 day, 1 week and 1 month old. Only files that changed have any. Deleted files: 30 days, then gone (clock frozen while the source is missing or gone, §2).
-- Cloud versions cost only changed chunks. Drive versions of files under 1 MiB are full copies; bigger files keep only the changed blocks, so the short history matters most for small files there.
+- Offsite versions cost only changed chunks. Drive versions of files under 1 MiB are full copies; bigger files keep only the changed blocks, so the short history matters most for small files there.
 - The latest version is never thinned. When the target fills up, the oldest versions go first, with a warning, never silently.
 
 ## 4. Drive backups
@@ -61,7 +61,7 @@ Storage on the target drive, under Luna's namespace: `.luna-<uuid>-backups/<prot
   - **Restore to original folder.** Never overwrites: if something is already there, the restored copy is named `<name> (restored 16 Oct)`, then `(restored 16 Oct 2)`, …, and the name is checked with `private::sibling_clash` so it can't collide with a hidden private item. Needs Write on the original folder. Disabled with the reason if the original drive isn't connected.
   - A private item's backup restores into that private item, by its owner only. If the item itself is gone, it is recreated as a private item for the owner (`private::create`), never as a plain folder.
 
-## 5. Cloud backups
+## 5. Offsite backups
 ### Format
 - Files are split into content-defined chunks (FastCDC, about 1 MiB average). Small files are bundled.
 - Chunk id = `HMAC-SHA256(dedup_key, chunk)`. Connect can't check for known files.
@@ -76,7 +76,7 @@ Storage on the target drive, under Luna's namespace: `.luna-<uuid>-backups/<prot
 - **Backup key** (one per shared backup): random. Luna holds it, and seals a copy on Connect to the public key of every user on that backup's saved access list (Admins are always on it, since they can read every non-private file).
   - A new access list on a successful run, or a grant change while the source is healthy: Luna re-seals the copies. Seconds, nothing re-uploaded.
   - **Someone removed from a list:** (precisely: the recipient set, everyone on the list with a phrase plus current Admins with a phrase, loses any key, for any reason: removal, demotion, or deleted account) the backup starts a new **key version** for every later pack and tree, sealed only to the current list; their sealed copies are deleted and the Luna's share link is turned off, because a link belongs to the Luna now. Copy says plainly what's true: what they could open before can't be taken back; everything backed up after their removal is closed to them, even if they kept an old key. A plain phrase change doesn't start a new key version; for a leaked or lost phrase see `luna/docs/recovery-phrase/plan.md` §4.
-  - **Someone added to a list** gets only what's backed up from then on (user decision, 2026-10-16): adding a recipient also starts a new key version, and the newcomer is sealed only that version and later ones. Earlier versions and files deleted before they joined stay closed to them in the cloud.
+  - **Someone added to a list** gets only what's backed up from then on (user decision, 2026-10-16): adding a recipient also starts a new key version, and the newcomer is sealed only that version and later ones. Earlier versions and files deleted before they joined stay closed to them offsite.
   - A run seals each pack and its tree under the key version current at that moment; if the version changed mid-run, the commit seals under the new one.
   - The shared dedup key is stored wrapped under each key version and re-wrapped on every new version.
   - Every signed sealed copy covers: recipient public key, protection id, key version, Luna id.
@@ -92,19 +92,19 @@ Storage on the target drive, under Luna's namespace: `.luna-<uuid>-backups/<prot
     - Admins joining or leaving never touches the signing key, so there is no rotation.
     - Only if the system DB **and** every drive copy are lost: Luna creates a new signing key. Each user adopts it by entering their phrase in Luna's own signed-in web UI (the same trusted route as first setup), which **adds** a second self-sealed public key and keeps the old one. Until a user does that, Connect shows them "Open Luna and enter your recovery phrase once to keep using your backups." Old signatures stay checkable through the old self-sealed public key, which is never replaced.
     - Belt and braces: after database-loss recovery, Luna starts new key versions (and a new private dedup key per owner) for all new data, so even a key it got back from Connect is never used to write.
-- **Luna id:** random, minted by **Luna itself** at the first cloud setup (not Connect's device id, which changes with every new device token). Kept in the system DB, written into every drive manifest, and it tags every drive copy of the signing key. Luna registers it with Connect. It goes into every HKDF `info` and is never minted again, even after database loss, or every phrase would derive a different key. After database loss Luna accepts an id from Connect only if an attached drive holds a signing key tagged with it. Moving the id to a new device token needs a signature from the signing key.
+- **Luna id:** random, minted by **Luna itself** at the first offsite setup (not Connect's device id, which changes with every new device token). Kept in the system DB, written into every drive manifest, and it tags every drive copy of the signing key. Luna registers it with Connect. It goes into every HKDF `info` and is never minted again, even after database loss, or every phrase would derive a different key. After database loss Luna accepts an id from Connect only if an attached drive holds a signing key tagged with it. Moving the id to a new device token needs a signature from the signing key.
 - **Auth key:** each phrase also derives a hybrid Ed25519 + ML-DSA-65 **auth key** (own HKDF label); its public half is in the signed user list. Public keys are public, so every claim to hold a phrase (re-linking after database loss, rebuilding a private index, the phrase check, opening a private scope on Connect) signs a fresh challenge with it.
 - Copies and private indexes are found through the signed recipient lists and records, and labelled with the user id they were sealed under, so they still open after user ids change. The phrase's keys, not the id, decide who can read them.
-- **Private items:** packs and trees are sealed to the owner's public key. Only that owner's phrase opens them: not Luna, not an Admin, not us. Luna keeps a local plain index (trees, chunk ids, pack map) so incremental runs never unlock the cloud.
+- **Private items:** packs and trees are sealed to the owner's public key. Only that owner's phrase opens them: not Luna, not an Admin, not us. Luna keeps a local plain index (trees, chunk ids, pack map) so incremental runs never unlock offsite.
   - The owner's private dedup key is random, held by Luna, and a copy is sealed to the owner on Connect.
   - Rebuilding a private index (after database loss) happens **in the owner's browser**: they enter their phrase on a Luna page, the browser decrypts the trees and dedup key and hands Luna the plain index (names Luna already holds on its drives). The phrase never reaches Luna.
 - **Recovery phrase:** 24 words from the BIP39 English list (256 bits, built-in checksum, unique 4-letter prefixes). Made **in the browser** (`crypto.getRandomValues`); Luna never receives the words. Keys derive from the 32 bytes of entropy (not the word string), fixed salt, `info` = label ‖ Luna id, labels `x25519` / `mlkem` / `self` / `auth`. One spec file with test vectors, read by both the Rust and JS tests. Sealing: ephemeral X25519 plus an ML-KEM-768 encapsulation, both shared secrets fed through HKDF, then XChaCha20-Poly1305 with associated data (RustCrypto in Luna; `@noble/curves`, `@noble/post-quantum` + `@noble/ciphers` in the browser). A copy opens only with both secrets, so it stays safe if either X25519 or ML-KEM is broken later. Both halves come from the same phrase entropy (256 bits), so the phrase caps the strength of the whole scheme. Signatures are hybrid too: Ed25519 plus ML-DSA-65 over the same bytes (`luna-sig-v2` prefix), valid only if both halves verify. Both come from one 32-byte seed (the ML-DSA seed is HKDF of it, label `luna-mldsa-v1`), and signing is hedged. A public signing key is 1984 bytes and a signature 3373.
 - **Signing key** is made only once the Luna id exists and every drive has been scanned for a copy, and is written to every adopted drive before its first signature.
 
 ### Per-user setup (required before anything of theirs uploads)
-1. The first time someone backs up to the cloud, or opens Settings -> Cloud backup -> "Get your recovery phrase".
-2. The first phrase on a Luna must be an Admin's: a Member's first cloud backup waits with "Waiting for an Admin to set up cloud backup". This keeps every shared backup openable by an Admin.
-3. One screen states it plainly: "Your recovery phrase opens your cloud backups. Write it down: if you lose it, your private items in the cloud can't be opened by anyone, including us."
+1. The first time someone backs up offsite, or opens Settings -> Offsite backup -> "Get your recovery phrase".
+2. The first phrase on a Luna must be an Admin's: a Member's first offsite backup waits with "Waiting for an Admin to set up offsite backup". This keeps every shared backup openable by an Admin.
+3. One screen states it plainly: "Your recovery phrase opens your offsite backups. Write it down: if you lose it, your private items offsite can't be opened by anyone, including us."
 4. Show the words. Offer **Print** and **Download**.
 5. Confirm 3 random words while the phrase is still on screen. Public keys and the self-sealed blob upload only after that, and backup starts only after that. Luna never stores the words or anything per word.
 6. Every few months: "Check your recovery phrase": type all the words; the browser derives the keys and signs a challenge from Luna with the auth key. Nothing secret leaves the browser.
@@ -132,7 +132,7 @@ Superseded by `luna/docs/recovery-phrase/plan.md` §4. Two independent questions
 - Sealed backup keys, the signed user public-key list, the snapshot list and the Luna id live on Connect, so nothing needed is only in the system DB.
 - Users live in `luna.db` (`config.rs:76`) and nothing backs that file up, so after the loss there are no accounts. Recovery:
   1. Luna is set up again (normal setup page, new Admin account) and re-binds to the same Connect account, which hands back the Luna id; Luna accepts it only if an attached drive holds a signing key tagged with it.
-  2. The new Admin enters their old recovery phrase **in the browser**. Luna shows its recovered signing public key, and the browser compares it with its self-sealed copy before handing over anything. Any old phrase works; recovery rebuilds what that phrase opens and leaves the rest alone. Luna takes its signing key back from a drive copy tagged with the Luna id Connect handed back, and only that one. The browser opens its self-sealed copy of the signing public key, checks every signature (key list, sealed copies, Luna id), then hands Luna the unsealed shared backup keys. Luna rebuilds its shared index from the cloud.
+  2. The new Admin enters their old recovery phrase **in the browser**. Luna shows its recovered signing public key, and the browser compares it with its self-sealed copy before handing over anything. Any old phrase works; recovery rebuilds what that phrase opens and leaves the rest alone. Luna takes its signing key back from a drive copy tagged with the Luna id Connect handed back, and only that one. The browser opens its self-sealed copy of the signing public key, checks every signature (key list, sealed copies, Luna id), then hands Luna the unsealed shared backup keys. Luna rebuilds its shared index from offsite.
   3. Drive protections are rebuilt from each drive's `manifest.json`.
   4. Old user ids in manifests and access lists match nobody: those backups follow the ownerless-items rule (Admin-only until an Admin gives them away). A person who sets up a new account and enters their old phrase is re-linked by public key, after signing a challenge with their auth key.
   5. Each private index is rebuilt when its owner does the same (in the browser, above). Until then those packs are left alone, never deleted as unknown.
@@ -140,13 +140,13 @@ Superseded by `luna/docs/recovery-phrase/plan.md` §4. Two independent questions
 ### Space and first uploads
 - A first backup of several TB on the idle trickle takes days or weeks, so it shows its own state: "First backup in progress · 1.2 of 3.4 TB", not "failing".
 - Connect storage full: backups pause, the Backups card shows it with what to do (free space or a bigger plan), nothing old is deleted to make room.
-- Admins see total cloud usage, private items included, as one total; never per person for private items. Admins can delete a deleted user's private backups to free space.
+- Admins see total offsite usage, private items included, as one total; never per person for private items. Admins can delete a deleted user's private backups to free space.
 
 ### What Connect sees
 Account, device, pack ids and sizes, upload times, how many sealed copies of each backup key exist. Private packs carry an opaque scope id per owner per phrase, not the owner's public key. The Admin session API returns only the account total and a combined private status; listing or downloading a private scope needs an auth-key signature (signed in or by share link). Never names, folder layout, contents, or per-person private sizes.
-- **Unbinding** (factory reset, removing the device token) stops public access and uploads but keeps paid cloud copies while payment is on; binding again to the same account reattaches the backups. Factory reset removes the drive markers and with them the drive copies of the signing key; its copy says cloud backups stay downloadable from Connect only.
+- **Unbinding** (factory reset, removing the device token) stops public access and uploads but keeps paid offsite copies while payment is on; binding again to the same account reattaches the backups. Factory reset removes the drive markers and with them the drive copies of the signing key; its copy says offsite backups stay downloadable from Connect only.
 
-## 6. Connect web UI (the only place to download cloud backups)
+## 6. Connect web UI (the only place to download offsite backups)
 - **Sign in: Admin only** (the household Connect account). Members never sign in to Connect.
 - **Enter a recovery phrase.** It opens exactly what that phrase's key pair has sealed copies for: the shared backups on that user's saved access lists, plus that user's private items. Keys stay in the browser; decryption happens there. The Admin's own phrase opens every shared backup.
 - **Browse by user** (grouped by who started each backup), version picker, Download a file or a folder as a zip.
@@ -158,11 +158,11 @@ Account, device, pack ids and sizes, upload times, how many sealed copies of eac
   - Making, listing or revoking a link requires the account password plus an emailed confirmation bound to the same browser session; the step-up lasts 30 minutes. Pack downloads already under way stay open.
   - The link alone opens nothing: it reaches encrypted data, and the phrase is still required. The phrase opens only what its own key has copies for.
   - Against phishing: the link page shows the Luna's name and who sent it, and phrase prompts everywhere say "Only type your recovery phrase on <Connect domain>." Honest limit: Connect serves the page that reads the phrase, so "not us" depends on that page doing what it says. The code is open and the page is built reproducibly.
-- Removes: today's `backup_objects` / `backup_bindings` path model, `BackupBrowser.jsx`, `backupTree.js`. Unlinking no longer starts a 30-day purge: paid cloud copies stay while payment is on.
+- Removes: today's `backup_objects` / `backup_bindings` path model, `BackupBrowser.jsx`, `backupTree.js`. Unlinking no longer starts a 30-day purge: paid offsite copies stay while payment is on.
 
 ## 7. Private items, Admin side
-- **Cloud:** Admins can't open private backups, by design. They see the Private items row and a combined status ("All backed up" / "1 problem") so they can fix the cause (full drive, subscription), while details go to the owner.
-- **Deleted user:** their private backups stay listed ("Private items · deleted user"). An Admin can delete them but not open them. Drive copies follow the existing rules for a deleted owner's private items; cloud copies are unreadable without the phrase.
+- **Offsite:** Admins can't open private backups, by design. They see the Private items row and a combined status ("All backed up" / "1 problem") so they can fix the cause (full drive, subscription), while details go to the owner.
+- **Deleted user:** their private backups stay listed ("Private items · deleted user"). An Admin can delete them but not open them. Drive copies follow the existing rules for a deleted owner's private items; offsite copies are unreadable without the phrase.
 
 ## 8. Status and reassurance (Luna)
 - **Shield sheet:** each existing backup with its state ("Backed up 2 hours ago · Backup drive", "Waiting: drive not connected", "First backup in progress · 40%"), plus a line shown on **every** folder and drive, whether or not anything private is inside: "Private items inside aren't included. Their owners back them up separately."
@@ -172,16 +172,16 @@ Account, device, pack ids and sizes, upload times, how many sealed copies of eac
   - Below, only when there's something to do (at most 3, most urgent first): failing backups with the reason and a fix button; `Check your recovery phrase` when due. Only about existing backups, never nudges about unprotected items.
   - Empty: `No backups yet.` / `Click the shield icon beside an item to back it up.`
   - Backup problems show here only, not in Home's "Needs a look" card; the system health pill still counts them.
-- **See all backups** opens a ModalCard: grouped by user (same as Connect), rows with name, destination pill, status pill, last good copy; one **Private items** row per user with a combined status; filter chips `All` / `Needs a look` / `Cloud` / `Drives`. Clicking a row opens its shield sheet, or, if the source is gone, its Backups-folder entry or a link to Connect. No downloads here.
+- **See all backups** opens a ModalCard: grouped by user (same as Connect), rows with name, destination pill, status pill, last good copy; one **Private items** row per user with a combined status; filter chips `All` / `Needs a look` / `Offsite` / `Drives`. Clicking a row opens its shield sheet, or, if the source is gone, its Backups-folder entry or a link to Connect. No downloads here.
 - **Health checks** read the same records (`backup/status.rs` rules stay).
 - **Toasts** only for user actions (backup started or deleted). Failures live in status, not toasts.
 
 ## 9. Teardown
 Luna:
-- `backup/protect.rs`, `backup/cloud_backup.rs`, `put_private_manifest`, the `backup_manifest` table, the old `protections` table, `.luna-<uuid>-protected` (`Layout::protected_name`, `is_protected_store`).
+- `backup/protect.rs`, `backup/offsite_backup.rs`, `put_private_manifest`, the `backup_manifest` table, the old `protections` table, `.luna-<uuid>-protected` (`Layout::protected_name`, `is_protected_store`).
 - `api/protections.rs` routes.
-- Web: `ProtectSheet.jsx`, `CloudBackupCategory.jsx`, `canProtect.js` / `useCanProtect.js` (rebuild them).
-- Desktop/Android: **only** any Protect or cloud-backup screens that call these APIs (none found today). `desktop/src/backup.rs` and Android `PhotoBackupWorker.kt` copy *from* a computer or phone *to* Luna: they are not Protect and are not touched. In copy, the new feature is "Backups"; those keep their own names (for example "Photo upload from this phone") so the two never read alike.
+- Web: `ProtectSheet.jsx`, `OffsiteBackupCategory.jsx`, `canProtect.js` / `useCanProtect.js` (rebuild them).
+- Desktop/Android: **only** any Protect or offsite-backup screens that call these APIs (none found today). `desktop/src/backup.rs` and Android `PhotoBackupWorker.kt` copy *from* a computer or phone *to* Luna: they are not Protect and are not touched. In copy, the new feature is "Backups"; those keep their own names (for example "Photo upload from this phone") so the two never read alike.
 
 Connect: the backup handlers, `backup_objects` / `backup_bindings`, the object store layout, `BackupBrowser.jsx`.
 
@@ -189,13 +189,13 @@ No migrations (early development).
 
 ## 10. Phases
 1. Model + drive backups: protections table, engine, versions, manifest, Backups folder, shield sheet, status.
-2. Cloud format + user key pairs + backup keys + recovery phrase setup (Luna side), uploads, retention, cleanup, checks, plus the minimal Connect storage endpoints (device-authenticated blob store with hash and quota checks), so phase 2 is tested against the real store, not only a fake.
+2. Offsite format + user key pairs + backup keys + recovery phrase setup (Luna side), uploads, retention, cleanup, checks, plus the minimal Connect storage endpoints (device-authenticated blob store with hash and quota checks), so phase 2 is tested against the real store, not only a fake.
 3. Connect: new storage API, browser-side decryption, by-user browse, download, share backup links.
 4. Private item backups: owner keys, local index, opaque rows.
 5. Home Backups card + See all backups modal, health checks, phrase-check reminders, desktop/Android.
 
 ## 11. Open for review
-Decided: no gate on Members starting cloud backups; only the Admin signs in to Connect; Backups folder restores to the original folder too; drive and cloud keep the same versions; no Admin challenge for private items anywhere.
+Decided: no gate on Members starting offsite backups; only the Admin signs in to Connect; Backups folder restores to the original folder too; drive and offsite keep the same versions; no Admin challenge for private items anywhere.
 
 Nothing open.
 

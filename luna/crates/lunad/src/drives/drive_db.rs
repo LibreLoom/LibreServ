@@ -1,7 +1,8 @@
 //! Per-drive SQLite microdb: the `.luna-<uuid>.sqlite3` file at each drive root.
 //!
-//! Holds drive identity plus high-churn metadata that must not wear the OS
-//! eMMC: file index, scrub hashes, photos, trash paths, and upload sessions.
+//! Holds drive identity plus drive-scoped metadata that must not wear the OS
+//! eMMC: file index, scrub hashes, photos, trash paths, upload sessions,
+//! per-user recents, and forwarding addresses for moved files.
 //! Uses DELETE journal mode so adopt never leaves `.sqlite3-wal` /
 //! `.sqlite3-shm` sidecars next to the root marker.
 //!
@@ -10,8 +11,8 @@
 //! upload temps) shares it. `open` locates the marker by name shape, so the
 //! prefix never needs to be threaded through callers.
 //!
-//! Central `luna.db` still owns users, access members/links, protection
-//! *rules*, jobs, and the thin drives registry.
+//! Central `luna.db` still owns users, access members/links, albums,
+//! protection *rules*, jobs, and the thin drives registry.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -212,7 +213,6 @@ fn rewrite_drive_ids(conn: &Connection, old_id: &str, new_id: &str) -> anyhow::R
         "UPDATE indexed_dirs SET drive_id = ?1 WHERE drive_id = ?2",
         "UPDATE file_hashes SET drive_id = ?1 WHERE drive_id = ?2",
         "UPDATE uploads SET drive_id = ?1 WHERE drive_id = ?2",
-        "UPDATE album_items SET drive_id = ?1 WHERE drive_id = ?2",
     ] {
         conn.execute(sql, params![new_id, old_id])?;
     }
@@ -586,26 +586,32 @@ pub fn migrate_schema(conn: &Connection) -> anyhow::Result<()> {
             created_at INTEGER NOT NULL,
             PRIMARY KEY (user_id, path)
          );
-         CREATE TABLE IF NOT EXISTS albums (
-            id TEXT PRIMARY KEY,
-            owner_user_id TEXT NOT NULL,
-            name TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            cover_path TEXT NOT NULL DEFAULT '',
-            cover_drive_id TEXT NOT NULL DEFAULT '',
-            contrib_path TEXT NOT NULL DEFAULT ''
-         );
-         CREATE TABLE IF NOT EXISTS album_items (
-            album_id TEXT NOT NULL,
+         -- Photo cleanup and the timeline's album filter look rows up by
+         -- path alone; the primary key leads with user_id.
+         CREATE INDEX IF NOT EXISTS favorites_path ON favorites(path);
+         -- Per-user recent items. The drive is implicit from this database;
+         -- drive_id is still stored so the row shape matches the API.
+         CREATE TABLE IF NOT EXISTS user_recents (
+            user_id TEXT NOT NULL,
             drive_id TEXT NOT NULL,
             path TEXT NOT NULL,
-            added_at INTEGER NOT NULL,
-            PRIMARY KEY (album_id, drive_id, path)
+            kind TEXT NOT NULL,
+            accessed_at INTEGER NOT NULL,
+            PRIMARY KEY (user_id, path)
          );
-         -- Photo cleanup and the timeline's album filter look rows up by
-         -- path alone; the primary keys lead with user_id / album_id.
-         CREATE INDEX IF NOT EXISTS favorites_path ON favorites(path);
-         CREATE INDEX IF NOT EXISTS album_items_drive_path ON album_items(drive_id, path);
+         CREATE INDEX IF NOT EXISTS idx_user_recents_user_accessed
+            ON user_recents (user_id, accessed_at DESC);
+         CREATE INDEX IF NOT EXISTS idx_user_recents_drive_path
+            ON user_recents (drive_id, path);
+         -- Forwarding addresses for moved/renamed files on this drive. The
+         -- old drive is implicit from this database.
+         CREATE TABLE IF NOT EXISTS path_moves (
+            old_path TEXT PRIMARY KEY,
+            new_drive TEXT NOT NULL,
+            new_path TEXT NOT NULL,
+            moved_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS path_moves_moved_at ON path_moves(moved_at);
          CREATE TABLE IF NOT EXISTS trash_meta (
             entry_name TEXT PRIMARY KEY NOT NULL,
             original_path TEXT NOT NULL
@@ -722,11 +728,12 @@ pub fn migrate_schema(conn: &Connection) -> anyhow::Result<()> {
     let _ = conn.execute_batch(
         "DROP TABLE IF EXISTS album_members;
          DROP TABLE IF EXISTS album_invites;
-         DROP TABLE IF EXISTS archive;",
+         DROP TABLE IF EXISTS archive;
+         DROP TABLE IF EXISTS albums;
+         DROP TABLE IF EXISTS album_items;",
     );
     // Additive columns for existing drive DBs (CREATE TABLE IF NOT EXISTS
     // does not alter already-created tables).
-    ensure_column(conn, "albums", "cover_drive_id", "TEXT NOT NULL DEFAULT ''")?;
     ensure_column(
         conn,
         "photos",

@@ -31,7 +31,7 @@ const FAIL = {
       ...PASS.checks.network,
       status: "warning",
       message: "Luna can't reach the internet.",
-      more: "Updates, setting the clock, and Luna Connect (remote access and cloud backup) need the internet. Luna still works on your home network; check that your router or modem is online.",
+      more: "Updates, setting the clock, and Luna Connect (remote access and offsite backup) need the internet. Luna still works on your home network; check that your router or modem is online.",
     },
   },
 };
@@ -51,7 +51,7 @@ const fresh = (over = {}) => (w) => {
 const STEPS_CHECK = [
   "Welcome -> System check -> Account -> Name -> Done, with a step counter",
   "Back works on every step and keeps what you typed",
-  "No recovery phrase step: a phrase is only asked for when someone turns on cloud backup",
+  "No recovery phrase step: a phrase is only asked for when someone turns on offsite backup",
 ];
 
 /** @type {import("./registry.js").Scenario[]} */

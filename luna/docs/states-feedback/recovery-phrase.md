@@ -1,27 +1,27 @@
 # Recovery phrase: check modal redesign and phrase as a required setup step
 
-Status: shipped 23 Oct 2026 (lunad `bc423af0`, web `2ce3ed70`). The check is rebuilt on `PhraseWordsInput` and stays. **The required setup step was removed 2 Nov 2026** (see §1, decisions A and B): a phrase only opens cloud backups, so it is asked for when someone turns on cloud backup, not during setup. "What's true today" below describes the pre-change code and stays as history.
+Status: shipped 23 Oct 2026 (lunad `bc423af0`, web `2ce3ed70`). The check is rebuilt on `PhraseWordsInput` and stays. **The required setup step was removed 2 Nov 2026** (see §1, decisions A and B): a phrase only opens offsite backups, so it is asked for when someone turns on offsite backup, not during setup. "What's true today" below describes the pre-change code and stays as history.
 
 ## 0. What's true today
 
 **How a Luna ends up with no phrase.** Setup is Welcome -> System check -> Account -> Name -> Done, and none of those steps makes a phrase. A phrase is made only from:
-- the Recovery phrase card (Settings -> Cloud backup, Connect on only),
-- the inline setup in ProtectSheet, when someone first picks "Back up to the cloud",
+- the Recovery phrase card (Settings -> Offsite backup, Connect on only),
+- the inline setup in ProtectSheet, when someone first picks "Back up offsite",
 - `restoreFromPhrase` when no phrase is set yet.
 
-The keys come from `derive(entropy, luna_id)`, so the browser first calls `POST /api/v1/cloud/identity`. That runs `identity::load_or_create_connected`, which makes the Luna id and signing key.
+The keys come from `derive(entropy, luna_id)`, so the browser first calls `POST /api/v1/offsite/identity`. That runs `identity::load_or_create_connected`, which makes the Luna id and signing key.
 
 **Endpoints.**
-- `GET`/`PUT /api/v1/cloud/phrase`
-- `POST /api/v1/cloud/identity`
-- `POST /api/v1/cloud/phrase/challenge`
-- `POST /api/v1/cloud/phrase/check`
-- `GET /api/v1/cloud/phrase/scopes` and `/kept-scopes`
+- `GET`/`PUT /api/v1/offsite/phrase`
+- `POST /api/v1/offsite/identity`
+- `POST /api/v1/offsite/phrase/challenge`
+- `POST /api/v1/offsite/phrase/check`
+- `GET /api/v1/offsite/phrase/scopes` and `/kept-scopes`
 
-All are in `luna/crates/lunad/src/api/cloud_phrase.rs`.
+All are in `luna/crates/lunad/src/api/offsite_phrase.rs`.
 
-**What needs a phrase.** Only cloud backups:
-- shared ones (`ops::check_new_backup`, the 409 in `cloud_backups.rs`, the key copies in `keys.rs`),
+**What needs a phrase.** Only offsite backups:
+- shared ones (`ops::check_new_backup`, the 409 in `offsite_backups.rs`, the key copies in `keys.rs`),
 - private ones (`private_run.rs` `NO_PHRASE`),
 - private and shared restore,
 - the last-Admin guard in `users.rs`,
@@ -31,27 +31,27 @@ Backups to local drives don't use it.
 
 **Things found while checking**, which the briefs fix:
 1. `register_public` is only called when an identity is first made (`identity.rs:137`). If Connect is off when the id is made, Connect never gets this Luna's signing key. Making the id during setup, while Connect is off by default, makes this the normal case.
-2. `POST /cloud/phrase/check` answers 400 both for a wrong phrase and for an expired challenge. The web treats 400 as "wrong phrase", so a slow check is reported as a wrong phrase.
+2. `POST /offsite/phrase/check` answers 400 both for a wrong phrase and for an expired challenge. The web treats 400 as "wrong phrase", so a slow check is reported as a wrong phrase.
 3. The downloaded phrase file has lines like `1. abandon`. Pasting it gives tokens like `1.`, and the check modal rejects them.
 4. ProtectSheet and PhraseReplaceFlow each have their own copy of the show-and-confirm code from `RecoveryPhraseSetup.jsx`.
 
 ## 1. Decisions for you
 
-**A. A Luna set up again (after a reset or a lost system disk) can no longer bring back its cloud backups through Luna.**
+**A. A Luna set up again (after a reset or a lost system disk) can no longer bring back its offsite backups through Luna.**
 `known_luna_id` only gets the old Luna id back from key copies on drives that are already added (`connected_roots` reads the `drives` table). There are no drives during setup ("Now plug in a USB drive" comes after Done). So a phrase step during setup makes a new id every time:
-- "Bring back cloud backups" (`CloudRestoreCard`) can't open the old records any more.
+- "Bring back offsite backups" (`OffsiteRestoreCard`) can't open the old records any more.
 - The person also writes down a new phrase they don't need, when the restore needs their old one.
-- No files are lost: Connect's web unlock (`connect/web/src/lib/cloudUnlock.js`) works from the account's list of Luna ids, so the old phrase still opens old backups there.
-- **Recommended:** ship the setup step now, then a follow-up lunad change. When a drive is added that holds exactly one other Luna id, and this Luna's id has never been used (no cloud backups, snapshots or private scopes), Luna switches to the drive's id and clears every account's keys. The forced phrase screen then asks for "the recovery phrase you used before" and runs the restore. That follow-up is not in the briefs below; it waits for your yes.
-- **Resolved 2 Nov 2026: the setup step was dropped, so this cost is gone.** Luna makes its id the first time someone turns on cloud backup, which is after drives are added, so `known_luna_id` can find the old id on a drive. The unbuilt follow-up above is no longer needed.
+- No files are lost: Connect's web unlock (`connect/web/src/lib/offsiteUnlock.js`) works from the account's list of Luna ids, so the old phrase still opens old backups there.
+- **Recommended:** ship the setup step now, then a follow-up lunad change. When a drive is added that holds exactly one other Luna id, and this Luna's id has never been used (no offsite backups, snapshots or private scopes), Luna switches to the drive's id and clears every account's keys. The forced phrase screen then asks for "the recovery phrase you used before" and runs the restore. That follow-up is not in the briefs below; it waits for your yes.
+- **Resolved 2 Nov 2026: the setup step was dropped, so this cost is gone.** Luna makes its id the first time someone turns on offsite backup, which is after drives are added, so `known_luna_id` can find the old id on a drive. The unbuilt follow-up above is no longer needed.
 
 **B. Members and later Admins.** Setup only covers the first Admin. The briefs add a required phrase screen at first sign-in for any account without a phrase, which is what makes "a Luna can't be without one" true for everyone. The web enforces it; lunad's existing 409 stays as a backstop. If you'd rather not require it for Members, drop part F2 and keep the card's "Not set up" state and `settings/phrase-member-not-set`.
 - **Taken 2 Nov 2026: part F2 is dropped.** No account is required to have a phrase, and nothing blocks the app on one. The card's `Not set up` state is built, and `settings/phrase-not-set` covers it.
 
 **Taken in this spec (tell me if you want otherwise):**
-- ~~**The phrase is required at setup even with Connect off.**~~ Overruled 2 Nov 2026: it is not required at setup at all. The 90-day reminder already only shows when you can see a cloud backup (`buildPhraseItem`), so a Luna without Connect isn't nagged.
-- **Where the card lives:** Settings -> Cloud backup, now shown to everyone all the time. With Connect off it shows the phrase card plus one line saying cloud backup needs Luna Connect.
-  - Max questioned the phrase being under Security. The phrase only opens cloud backups. And "Settings -> Cloud backup" is already the copy in lunad (`NO_PHRASE`, the 409).
+- ~~**The phrase is required at setup even with Connect off.**~~ Overruled 2 Nov 2026: it is not required at setup at all. The 90-day reminder already only shows when you can see an offsite backup (`buildPhraseItem`), so a Luna without Connect isn't nagged.
+- **Where the card lives:** Settings -> Offsite backup, now shown to everyone all the time. With Connect off it shows the phrase card plus one line saying offsite backup needs Luna Connect.
+  - Max questioned the phrase being under Security. The phrase only opens offsite backups. And "Settings -> Offsite backup" is already the copy in lunad (`NO_PHRASE`, the 409).
   - The other option is Security, next to the "You" card. Say so if you prefer it.
 - **The phrase length (24) is stored on Luna** (`phrase_words`). Then the check shows exactly the right number of boxes and needs no length switch. It shows only whether the phrase is 24 words, it stays in Luna's database, and Connect never gets it.
 
@@ -134,7 +134,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 
 > **Removed 2 Nov 2026.** This section is history. The step is gone from the wizard; the same
 > `PhraseStep` now runs inside `PhraseSetupModal`, opened from the Settings card's `Set up`
-> button and from "Back up to the cloud" when no phrase is saved yet.
+> button and from "Back up offsite" when no phrase is saved yet.
 
 **Order:** Welcome -> System check -> Account -> **Recovery phrase** -> Name -> Done, with dots `n / 6`.
 - Step id `phrase`, label `Recovery phrase`.
@@ -144,11 +144,11 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 **What the person sees (on the setup card, `surface-secondary`):**
 
 1. **Show.**
-   - On mount: `POST /api/v1/cloud/identity`, with the small line `Making your recovery phrase…` while it runs.
+   - On mount: `POST /api/v1/offsite/identity`, with the small line `Making your recovery phrase…` while it runs.
    - If that fails: Luna's message inline (`AlertCircle` + text), plus a `Try again` button.
    - Heading `Write down your recovery phrase`.
-   - Lead `Your recovery phrase locks your cloud backups so only you can open them.` "cloud backups" is a `TermHint`: `Copies of your files kept online with Luna Connect. You can turn this on later.`
-   - Second line `Write these 24 words on paper, in order. If you lose them, no one can open your cloud backups for you, including us.`
+   - Lead `Your recovery phrase locks your offsite backups so only you can open them.` "offsite backups" is a `TermHint`: `Copies of your files kept online with Luna Connect. You can turn this on later.`
+   - Second line `Write these 24 words on paper, in order. If you lose them, no one can open your offsite backups for you, including us.`
    - The 24-word line, then the word grid.
    - Buttons `Print`, `Download`, `Copy` (outline), and primary `I wrote it down`.
    - Small line `Leaving this page before you finish makes a new phrase.` This is true, and a `beforeunload` guard covers it until the save.
@@ -178,7 +178,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 - `RecoveryPhraseCard` loses its "Not set up" state, the Member "Shared backups also wait…" line and `openSetup`.
 - ProtectSheet loses its inline setup.
 - `RecoveryPhraseSetup.jsx` is deleted.
-- lunad's 409 `needs_phrase` on creating a cloud backup stays as a backstop, with copy that points at a reload (the reload brings up the phrase screen).
+- lunad's 409 `needs_phrase` on creating an offsite backup stays as a backstop, with copy that points at a reload (the reload brings up the phrase screen).
 
 ---
 
@@ -187,12 +187,12 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 **Owned files:**
 - `luna/crates/lunad/src/api/setup.rs`
 - `luna/crates/lunad/src/auth/guard_tests.rs`
-- `luna/crates/lunad/src/api/cloud_phrase.rs`
+- `luna/crates/lunad/src/api/offsite_phrase.rs`
 - `luna/crates/lunad/src/api/auth.rs` (only the `me` handler)
 - `luna/crates/lunad/src/db.rs` (`user_keys` only)
-- `luna/crates/lunad/src/backup/cloud/identity.rs`
-- `luna/crates/lunad/src/api/cloud_backups.rs` (one string)
-- `luna/crates/lunad/src/backup/cloud/private_run.rs` (one string)
+- `luna/crates/lunad/src/backup/offsite/identity.rs`
+- `luna/crates/lunad/src/api/offsite_backups.rs` (one string)
+- `luna/crates/lunad/src/backup/offsite/private_run.rs` (one string)
 - `luna/os/iso/e2e/run.py`
 - Every file that only needs `phrase_words: 0` added to a `UserKeys { … }` literal: run `grep -rn "UserKeys {" luna/crates/lunad/src` and touch nothing else in those files.
 
@@ -206,13 +206,13 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
    - Extend `valid_steps_cover_wizard` with `"phrase"`.
    - In `anonymous_setup_writes_are_lan_only`, change the "LAN client writes freely" assertion: `setup_completed` from a LAN peer with no account is now `CONFLICT`. Add one assertion that a progress-only body (`{"current_step":"preflight"}`) from the LAN is still `OK`.
 2. **`guard_tests.rs`**
-   - Add a helper `seed_phrase(app, cookie, csrf)`. It calls `POST /api/v1/cloud/identity`, then `PUT /api/v1/cloud/phrase` with `seal_public` and `auth_public` from `crate::backup::cloud` `vectors.json`, hex decoded and base64 encoded, and `self_sealed: "AA=="`.
+   - Add a helper `seed_phrase(app, cookie, csrf)`. It calls `POST /api/v1/offsite/identity`, then `PUT /api/v1/offsite/phrase` with `seal_public` and `auth_public` from `crate::backup::offsite` `vectors.json`, hex decoded and base64 encoded, and `self_sealed: "AA=="`.
    - Use the helper before every `setup_completed: true` that expects 200 (around line 401).
    - Rewrite `completing_setup_clears_step_data`:
      - (a) no account -> 409 with `code == "needs_phrase"`;
      - (b) register, sign in, seed the phrase, finish -> 200 and `step_data` cleared.
    - Add `finishing_setup_needs_the_admins_recovery_phrase`: a signed-in Admin without keys gets 409 `needs_phrase`; after `seed_phrase`, 200.
-3. **`cloud_phrase.rs`**
+3. **`offsite_phrase.rs`**
    - `SetBody` gains `#[serde(default)] words: Option<u8>`. Anything other than `None`, 24 -> 400 `"A recovery phrase has 24 words."`
    - Save it as `phrase_words` (`None` -> 0).
    - `check` keeps it (`..keys` already does).
@@ -232,7 +232,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
    - Add `"phrase_set": crate::db::get_user_keys(&conn, &user.id).ok().flatten().is_some()` to the signed-in JSON. The fallback JSON when the lock fails leaves it out; the web treats a missing value as "don't block".
    - Test: `me_reports_phrase_set` (false before a PUT, true after).
 6. **`identity.rs`**
-   - Add the meta key `cloud_identity_registered`, which holds the Luna id that was registered.
+   - Add the meta key `offsite_identity_registered`, which holds the Luna id that was registered.
    - `register_public` returns `bool` (true on a 2xx).
    - New `fn ensure_registered(db: &crate::Db, connect: &ConnectService, identity: &Identity)`: if `connect.has_valid_device_code()` and the meta value isn't `identity.luna_id`, call `register_public`; on true, `db::set_meta`.
    - Take the DB lock only to read and write the meta value, never across the network call.
@@ -241,16 +241,16 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
      - `an_identity_made_while_connect_was_unreachable_registers_on_the_next_load`: first load against `http://127.0.0.1:1`, then against `fake_connect`. The seen lines include one `POST …/signing-public`, and a third load sends none.
      - `no_device_token_means_no_registration_attempt`.
 7. **Copy**
-   - `cloud_backups.rs` NEEDS_PHRASE message -> `"You need a recovery phrase first. Reload this page to set one up."`
-   - `private_run.rs` `NO_PHRASE` -> `"This private item's owner hasn't set up a recovery phrase yet, so its cloud backup can't start."`
+   - `offsite_backups.rs` NEEDS_PHRASE message -> `"You need a recovery phrase first. Reload this page to set one up."`
+   - `private_run.rs` `NO_PHRASE` -> `"This private item's owner hasn't set up a recovery phrase yet, so its offsite backup can't start."`
 8. **`os/iso/e2e/run.py`**
-   - Add `set_test_phrase(lu)`. It reads `luna/crates/lunad/src/backup/cloud/vectors.json`, turns the hex into base64, calls `lu.post("/api/v1/cloud/identity")`, then `lu.req("PUT", "/api/v1/cloud/phrase", {seal_public, auth_public, "self_sealed": "AA==", "words": 24})`, and checks for 200.
+   - Add `set_test_phrase(lu)`. It reads `luna/crates/lunad/src/backup/offsite/vectors.json`, turns the hex into base64, calls `lu.post("/api/v1/offsite/identity")`, then `lu.req("PUT", "/api/v1/offsite/phrase", {seal_public, auth_public, "self_sealed": "AA==", "words": 24})`, and checks for 200.
    - Call it right before every `setup_completed: True` POST (lines ~416, 906, 1253, 1505, 1603, 1737, 1768, 1837), after the Admin is signed in.
 
 **Acceptance:**
 - Setup can't be finished through the API without the caller's phrase.
 - `/auth/me` has `phrase_set`.
-- `PUT /cloud/phrase` stores `words`, and `GET` returns `phrase_words`.
+- `PUT /offsite/phrase` stores `words`, and `GET` returns `phrase_words`.
 - A wrong check is 403.
 - A Luna id made while Connect was off gets registered once Connect is reachable, and only once.
 - The phrase status no longer has `admin_has_phrase`.
@@ -267,22 +267,22 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 ## Brief F (sonnet): web
 
 **Owned files:**
-- New in `luna/web/src/components/cloud/`: `PhraseWordsInput.jsx` (+`.test.jsx`), `PhraseWriteDown.jsx` (+test), `PhraseSetupModal.jsx` (the dialog that replaced `PhraseGate.jsx`, removed 2 Nov 2026)
+- New in `luna/web/src/components/offsite/`: `PhraseWordsInput.jsx` (+`.test.jsx`), `PhraseWriteDown.jsx` (+test), `PhraseSetupModal.jsx` (the dialog that replaced `PhraseGate.jsx`, removed 2 Nov 2026)
 - New: `luna/web/src/components/setup/PhraseStep.jsx` (+test)
-- Changed in `luna/web/src/components/cloud/`: `RecoveryPhraseCheck.jsx` (+test), `RecoveryPhraseCard.jsx` (+test), `PhraseReplaceFlow.jsx` (+test), `RestoreForm.jsx`
-- Deleted: `luna/web/src/components/cloud/RecoveryPhraseSetup.jsx` and its test
+- Changed in `luna/web/src/components/offsite/`: `RecoveryPhraseCheck.jsx` (+test), `RecoveryPhraseCard.jsx` (+test), `PhraseReplaceFlow.jsx` (+test), `RestoreForm.jsx`
+- Deleted: `luna/web/src/components/offsite/RecoveryPhraseSetup.jsx` and its test
 - `luna/web/src/components/files/ProtectSheet.jsx` (+test)
-- In `luna/web/src/components/settings/`: `categories/CloudBackupCategory.jsx` (+test), `settingsCategories.js` (+`settingsCategories.test.jsx`)
+- In `luna/web/src/components/settings/`: `categories/OffsiteBackupCategory.jsx` (+test), `settingsCategories.js` (+`settingsCategories.test.jsx`)
 - `luna/web/src/pages/SetupPage.jsx` (+test), `pages/HomePage.jsx` (+`HomePage.test.jsx`, `HomeNeedsYou.test.jsx`)
 - `luna/web/src/App.jsx`
-- `luna/web/src/lib/cloudPhrase.js` (+test), `lib/cloudRestore.js`
+- `luna/web/src/lib/offsitePhrase.js` (+test), `lib/offsiteRestore.js`
 - `luna/web/src/test/homeHarness.jsx`
 - `luna/AGENTS.md` (one line)
 
 **Changes:**
 
 **F1. Building blocks**
-- **`lib/cloudPhrase.js`:**
+- **`lib/offsitePhrase.js`:**
   - `normalizePhraseStatus` adds `phrase_words` (24, otherwise 0) and drops `admin_has_phrase`.
   - `REFUSED_STATUSES = new Set([403])`. Any other 4xx throws Luna's message through `apiErrorMessage`.
   - `buildPhraseBody` adds `words: 24`.
@@ -307,30 +307,30 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
   - `handleFinish`: an error with `code === "needs_phrase"` sets the step to `PHRASE`.
 - ~~**`PhraseGate.jsx`:** wraps the children of `RequireAuth` in `App.jsx`.~~ Deleted 2 Nov 2026. Nothing blocks the app on a phrase.
   - If `user.phrase_set === false`, it renders a full page instead of the app: `surface-primary` page, a centered `surface-secondary` card (`max-w-md rounded-large-element`).
-  - Heading `Set up your recovery phrase`; lead `Every account on this Luna has its own recovery phrase. It locks your cloud backups so only you can open them.`
+  - Heading `Set up your recovery phrase`; lead `Every account on this Luna has its own recovery phrase. It locks your offsite backups so only you can open them.`
   - Then `PhraseWriteDown` (`saveLabel="Save recovery phrase"`) and a ghost `Sign out` button with `surface="secondary"`.
   - On save: toast `Recovery phrase saved.`, then `refresh()`.
   - Anything other than strict `false` renders the children.
 
 **F3. Card and placement**
-- **`settingsCategories.js`:** `cloud_backup` loses `connectOnly`; `luna_connect` keeps it.
-- **`CloudBackupCategory.jsx`:**
+- **`settingsCategories.js`:** `offsite_backup` loses `connectOnly`; `luna_connect` keeps it.
+- **`OffsiteBackupCategory.jsx`:**
   - `RecoveryPhraseCard` stays first.
   - Get "connected" from `useConnectActive()`, not `/connect/status`; Members can't read that.
-  - With Connect off, show only the card's "not linked" text. Admin: `Cloud backup needs Luna Connect. Add your device token in` + the path Settings › About › Advanced (lucide chevrons between the steps) + a `Open Advanced` button linking to `/settings#about`. Member: `Cloud backup needs Luna Connect. An Admin can turn it on.`
-  - With Connect off, skip the cloud-backups query and the restore cards.
+  - With Connect off, show only the card's "not linked" text. Admin: `Offsite backup needs Luna Connect. Add your device token in` + the path Settings › About › Advanced (lucide chevrons between the steps) + a `Open Advanced` button linking to `/settings#about`. Member: `Offsite backup needs Luna Connect. An Admin can turn it on.`
+  - With Connect off, skip offsite-backups query and the restore cards.
 - **`RecoveryPhraseCard.jsx`:**
   - Remove the not-set branch, `openSetup`, `createIdentity`, the Member line and the `RecoveryPhraseSetup` import.
   - The set line becomes `24 words · Set up on October 3, 2026 · Last checked October 10`. The length part is left out while `phrase_words` is 0.
   - The check passes `words`, `onVerified` (fires the §2 toast, then closes) and `onLost={() => setDialog({ kind: "lost" })}`.
 - **`PhraseReplaceFlow.jsx`:** replace its own show and confirm screens with `PhraseWriteDown` inside its `ModalCard`. Keep the titles `Your new recovery phrase` / `Confirm your new phrase` and the `Save recovery phrase` label. Pass `words` and `onLost` through to the check step.
-- **`HomePage.jsx`:** the check gets `words={phrase.phrase_words}`, `onVerified` (fires the same toast, then `closeCheck()`), and `onLost={() => navigate("/settings#cloud_backup")}`.
+- **`HomePage.jsx`:** the check gets `words={phrase.phrase_words}`, `onVerified` (fires the same toast, then `closeCheck()`), and `onLost={() => navigate("/settings#offsite_backup")}`.
 - **`ProtectSheet.jsx`:** remove `openPhraseSetup`, the `phraseSetup` state and `RecoveryPhraseSetup`. A 409 `needs_phrase` shows Luna's message inline in the sheet.
 
 **F4. Copy and docs**
-- `cloudRestore.js`: "…Set it up again in Settings -> Cloud backup." stays (it's true again).
+- `offsiteRestore.js`: "…Set it up again in Settings -> Offsite backup." stays (it's true again).
 - `RestoreForm.jsx` placeholder -> `Your recovery phrase, with a space between each word`.
-- `luna/AGENTS.md`: "The Cloud backup and Luna Connect categories show only when `connect_active`" -> "Cloud backup always shows (the recovery phrase card lives there); Luna Connect shows only when `connect_active`".
+- `luna/AGENTS.md`: "Offsite backup and Luna Connect categories show only when `connect_active`" -> "Offsite backup always shows (the recovery phrase card lives there); Luna Connect shows only when `connect_active`".
 
 **Render tests to add or update.** Every new component gets one; the contrast check runs on whatever a test renders.
 - **`PhraseWordsInput.test.jsx`:**
@@ -352,7 +352,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 - **`PhraseSetupModal`** (replaced `PhraseGate.test.jsx`, 2 Nov 2026): opening it shows the phrase to write down; saving toasts and closes.
 - **`SetupPage.test.jsx`:** Account -> Name with `4 / 5`; a saved `phrase` step resumes at naming; finishing never asks for a phrase.
 - **`RecoveryPhraseCard.test.jsx`:** `Not set up` with a `Set up` button, which opens the dialog; the length shows in the set line.
-- **`CloudBackupCategory.test.jsx` and `settingsCategories.test.jsx`:** the category shows with Connect off (card plus line, no list).
+- **`OffsiteBackupCategory.test.jsx` and `settingsCategories.test.jsx`:** the category shows with Connect off (card plus line, no list).
 - **`ProtectSheet.test.jsx`:** a 409 `needs_phrase` opens the phrase dialog, and nothing is created until it is saved.
 - **`PhraseReplaceFlow.test.jsx` and the Home tests:** updated for the changes above.
 
@@ -361,7 +361,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 - Setup never asks for a phrase.
 - An account without a phrase reaches the app normally.
 - The check modal follows §2 exactly (copy, keyboard, haptics, toast).
-- The card shows in Cloud backup with Connect off.
+- The card shows in Offsite backup with Connect off.
 - No "words" for the phrase itself in any shipped string.
 
 **Scenarios closed:** `home/check-overdue`, `home/no-phrase`.
@@ -391,7 +391,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
   - Factory reset also sets `world.phrase = { set: false, set_at: 0, luna_id: "", signing_public: "", check_due: false, last_checked_at: 0, phrase_words: 0 }`.
   - Drop `admin_has_phrase` wherever it appears.
 - **`settings.js`:**
-  - `PUT /api/v1/cloud/phrase` stores `phrase_words: body.words || 0` and sets `last_checked_at: 0`.
+  - `PUT /api/v1/offsite/phrase` stores `phrase_words: body.words || 0` and sets `last_checked_at: 0`.
   - It sets `resealing: true` only when a phrase was already set (a replacement), never on the first save.
 
 **Scenarios** (as shipped 23 Oct 2026; the setup ones were undone 2 Nov 2026 — see the note under §3):
@@ -402,17 +402,17 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
   - Add:
     - `setup/phrase-step`: signed in, `current_step: "phrase"`.
     - `setup/phrase-refresh`: same seed; checks that a refresh shows a new phrase and the line about leaving.
-    - `setup/phrase-identity-fails`: fault `POST /api/v1/cloud/identity` 409 with Luna's message.
-    - `setup/phrase-save-fails`: fault `PUT /api/v1/cloud/phrase` 500; the inline error keeps the confirm step.
+    - `setup/phrase-identity-fails`: fault `POST /api/v1/offsite/identity` 409 with Luna's message.
+    - `setup/phrase-save-fails`: fault `PUT /api/v1/offsite/phrase` 500; the inline error keeps the confirm step.
     - `setup/finish-without-phrase`: saved step `name`, phrase not set -> resumes on the phrase step.
 - **`auth.scenarios.js`:** add `auth/member-needs-phrase`: a Member signed in with the phrase not set; the gate shows, Sign out works, and saving opens Home.
 - **`settings.scenarios.js`:**
   - Remove `settings/phrase-not-set` and `settings/phrase-member-not-set`.
-  - Change `settings/connect-off`: Cloud backup is in the sidebar with the phrase card and the "needs Luna Connect" line; Luna Connect isn't.
+  - Change `settings/connect-off`: Offsite backup is in the sidebar with the phrase card and the "needs Luna Connect" line; Luna Connect isn't.
   - Add `settings/phrase-24-words`: the check shows 24 boxes and no switch.
-- **`files.scenarios.js`:** remove `files/cloud-backup-no-phrase`.
+- **`files.scenarios.js`:** remove `files/offsite-backup-no-phrase`.
 
-**What those scenarios are now (2 Nov 2026):** the four `setup/phrase-*` scenarios are gone with the step. `setup/finish-without-phrase` now checks that setup finishes without a phrase. `auth/member-needs-phrase` opens the app normally and checks the card's `Not set up` state. `settings/phrase-not-set` exists again (it is the card's new state). `files/protect-cloud-no-phrase` replaces `files/cloud-backup-no-phrase`: pressing "Back up to the cloud" asks for a phrase in a dialog, then starts the backup.
+**What those scenarios are now (2 Nov 2026):** the four `setup/phrase-*` scenarios are gone with the step. `setup/finish-without-phrase` now checks that setup finishes without a phrase. `auth/member-needs-phrase` opens the app normally and checks the card's `Not set up` state. `settings/phrase-not-set` exists again (it is the card's new state). `files/protect-offsite-no-phrase` replaces `files/offsite-backup-no-phrase`: pressing "Back up offsite" asks for a phrase in a dialog, then starts the backup.
 - **`home.scenarios.js`:**
   - `home/check-overdue` check lines become: "Check now opens Check my phrase with 24 numbered boxes", "Pasting `abandon` ×23 + `art` fills every box", "Check closes the dialog, toasts 'Your recovery phrase is correct.' and the row clears".
   - Add `home/check-paste-file`: pasting the downloaded file's numbered lines fills the boxes.
@@ -429,8 +429,8 @@ Don't edit `testing/results.json`. Its notes for the removed scenarios stay as h
 **Order:** L, F and H can run at the same time, because they own different files. F and H assume L's API shapes: `phrase_set`, `phrase_words`, `words`, 403 on a wrong check, 409 `needs_phrase` on finish. Then one `./ci run -profile luna`. The identity follow-up from decision A comes after you answer.
 
 ### Critical files for implementation
-- `/home/plainskill/Projects/LibreServ/luna/web/src/components/cloud/RecoveryPhraseCheck.jsx`
+- `/home/plainskill/Projects/LibreServ/luna/web/src/components/offsite/RecoveryPhraseCheck.jsx`
 - `/home/plainskill/Projects/LibreServ/luna/web/src/pages/SetupPage.jsx`
 - `/home/plainskill/Projects/LibreServ/luna/crates/lunad/src/api/setup.rs`
-- `/home/plainskill/Projects/LibreServ/luna/crates/lunad/src/api/cloud_phrase.rs`
-- `/home/plainskill/Projects/LibreServ/luna/crates/lunad/src/backup/cloud/identity.rs`
+- `/home/plainskill/Projects/LibreServ/luna/crates/lunad/src/api/offsite_phrase.rs`
+- `/home/plainskill/Projects/LibreServ/luna/crates/lunad/src/backup/offsite/identity.rs`

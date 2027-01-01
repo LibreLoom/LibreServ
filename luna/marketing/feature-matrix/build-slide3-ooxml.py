@@ -67,7 +67,7 @@ ADVANTAGES = [
      ("✓", "Local login; works at home"),
      ("—", "Google account required"),
      ("—", "Microsoft account required")),
-    ("Cloud backup locked with your recovery phrase",
+    ("Offsite backup locked with your recovery phrase",
      ("✓", "You hold the phrase"),
      ("—", "Google holds the keys"),
      ("—", "Microsoft holds the keys")),
@@ -97,10 +97,10 @@ DISADVANTAGES = [
 ]
 
 FOOTNOTE = (
-    "US prices (before tax) and policies checked December 2026. Cloud backup row covers personal accounts; "
+    "US prices (before tax) and policies checked December 2026. Offsite backup row covers personal accounts; "
     "work plans add controls not shown. OneDrive's free 5 GB includes Outlook.com attachments; its 15 GB "
     "mailbox allowance is separate. Gemini in Drive needs a Google AI or Workspace plan; Copilot in OneDrive "
-    "needs Microsoft 365 Personal or Family (owner only on Family). Luna's optional cloud backup costs "
+    "needs Microsoft 365 Personal or Family (owner only on Family). Luna's optional offsite backup costs "
     "$8/TB per month (monthly average), with a $3 monthly minimum; extra downloads beyond 3 times stored "
     "data cost $0.01/GB. Local features need no subscription. Sources: Luna docs; Google One and Google Help; "
     "Microsoft 365 docs."

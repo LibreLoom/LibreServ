@@ -31,7 +31,7 @@ If 1.7 hasn't landed, `upload-slow` (a) stays open after this stream.
 | 13 | Folder download (zip) | `<a href={source.downloadHref(…)}>` in `DriveFileExplorer.jsx` `DownloadButton`, `FileRow.jsx`, `FileBrowser.jsx` (`d` shortcut, selection bar) | `GET …/files/content?download=1` -> `serve_folder_zip` **builds the whole zip into a temp file before it sends headers** | **None.** The click seems to do nothing for a while. | An error such as `"That folder has too many files…"` arrives as a JSON body that the browser downloads or shows | Browser download bar | **Yes**, last and deferrable (R2 + F8) |
 | 14 | Gallery "download selected" | `GalleryPage.jsx` -> `downloadSelected` -> `POST /api/v1/gallery/download` -> `saveDownloadResponse` | Streamed to a file the person picks (`showSaveFilePicker`); `res.blob()` only where the browser has no picker | None | Error toast naming the failure (no save location, no space, connection, server message); **no per-photo fallback**. Over 200 photos is refused up front. | Browser download or the chosen file | No, and not planned |
 | 15 | Editor saves, form pictures, office sessions | `saveFile`, `uploadFormPicture`, … | n/a | Editors own their save state | n/a | n/a | No |
-| 16 | Cloud restore / private restore | `CloudRestoreCard.jsx`, `PrivateRestoreCard.jsx` | n/a | Their own stateful cards | n/a | n/a | No. Settings and recovery flows, not file explorer work. |
+| 16 | Offsite restore / private restore | `OffsiteRestoreCard.jsx`, `PrivateRestoreCard.jsx` | n/a | Their own stateful cards | n/a | n/a | No. Settings and recovery flows, not file explorer work. |
 
 ### Facts from lunad that the design relies on
 
@@ -758,7 +758,7 @@ Self-check rules for every brief: never run tests. Frontend agents may run only 
 ## 6. Out of scope (logged)
 
 - **Signing out while uploads run:** this stream adds no in-app guard. Rows fail with a sign-in error and can be retried.
-- **Editor saves, form pictures, cloud and private restore:** they keep their own state.
+- **Editor saves, form pictures, offsite and private restore:** they keep their own state.
 
 ## 7. Choices Max can overrule
 

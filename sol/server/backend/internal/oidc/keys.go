@@ -27,7 +27,7 @@ func isNotFound(err error) bool {
 // EnsureSigningKey returns the current RSA signing key for OIDC token signing.
 //
 // On first call (no existing key in DB), it generates a 2048-bit RSA key,
-// encrypts the private key PEM with AES-GCM using the cloud encryption key,
+// encrypts the private key PEM with AES-GCM using offsite encryption key,
 // and persists it in the oidc_signing_keys table with is_current=1.
 //
 // On subsequent calls, it loads and decrypts the current key from the DB.

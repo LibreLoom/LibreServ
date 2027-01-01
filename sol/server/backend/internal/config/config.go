@@ -43,10 +43,10 @@ type Config struct {
 
 // AuthConfig holds auth-related settings.
 type AuthConfig struct {
-	JWTSecret          string        `mapstructure:"jwt_secret" yaml:"jwt_secret"`
-	CSRFSecret         string        `mapstructure:"csrf_secret" yaml:"csrf_secret"`
-	CloudEncryptionKey string        `mapstructure:"cloud_encryption_key" yaml:"cloud_encryption_key"`
-	MFA                AuthMFAConfig `mapstructure:"mfa" yaml:"mfa"`
+	JWTSecret            string        `mapstructure:"jwt_secret" yaml:"jwt_secret"`
+	CSRFSecret           string        `mapstructure:"csrf_secret" yaml:"csrf_secret"`
+	OffsiteEncryptionKey string        `mapstructure:"offsite_encryption_key" yaml:"offsite_encryption_key"`
+	MFA                  AuthMFAConfig `mapstructure:"mfa" yaml:"mfa"`
 }
 
 // AuthMFAConfig holds multi-factor-auth settings. TOTPEncryptionKey (AES-GCM)

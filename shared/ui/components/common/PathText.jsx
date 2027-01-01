@@ -5,7 +5,7 @@ import PathTrail from "./PathTrail.jsx";
 // Server strings can only carry an ASCII path like `Settings -> About -> Advanced`.
 // Match that chain so the web UI can draw it with PathTrail instead.
 const PATH_CHAIN = /([A-Z][A-Za-z0-9'-]*(?: [A-Z][A-Za-z0-9'-]*)*)((?: -> [^.,;:!?\n]+)+)/g;
-// A sentence can keep going after the last step ("Advanced to use cloud backups").
+// A sentence can keep going after the last step ("Advanced to use offsite backups").
 const CONTINUATION = /\s+(?:to|as|for|so|then|and|from|on|in)\s+/;
 
 /**

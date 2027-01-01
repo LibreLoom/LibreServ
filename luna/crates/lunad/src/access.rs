@@ -328,8 +328,34 @@ pub fn repath_subjects_move(
     }
     // Every Luna move and rename passes through here, so this is also where
     // in-app links get their forwarding address and recents update.
-    crate::files::forwarding::record(conn, old_drive, &old_path, new_drive, &new_path)?;
-    crate::files::recents::repath(conn, old_drive, &old_path, new_drive, &new_path)?;
+    if let Some(old_conn) = crate::files::drive_db_for(conn, old_drive) {
+        crate::files::forwarding::record_on_drive(
+            &old_conn,
+            old_drive,
+            &old_path,
+            new_drive,
+            &new_path,
+        )?;
+        if old_drive == new_drive {
+            let _ = crate::files::recents::repath(
+                &old_conn,
+                old_drive,
+                &old_path,
+                &old_conn,
+                new_drive,
+                &new_path,
+            );
+        } else if let Some(new_conn) = crate::files::drive_db_for(conn, new_drive) {
+            let _ = crate::files::recents::repath(
+                &old_conn,
+                old_drive,
+                &old_path,
+                &new_conn,
+                new_drive,
+                &new_path,
+            );
+        }
+    }
     let mut moved = 0usize;
     for table in SUBJECT_TABLES {
         let mut stmt = conn.prepare(&format!(
@@ -372,7 +398,9 @@ pub fn drop_subjects_under(conn: &Connection, drive_id: &str, path: &str) -> any
     if path.is_empty() {
         return Ok(0);
     }
-    let _ = crate::files::recents::drop_under(conn, drive_id, &path);
+    if let Some(drive_conn) = crate::files::drive_db_for(conn, drive_id) {
+        let _ = crate::files::recents::drop_under(&drive_conn, &path);
+    }
     let mut dropped = 0usize;
     for table in SUBJECT_TABLES {
         let mut stmt = conn.prepare(&format!(

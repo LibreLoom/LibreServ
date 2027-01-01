@@ -105,12 +105,12 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
     let mut conn = db::open(&cfg.db_path())?;
     // Row changes the HDMI console shows ask it to look again (no polling).
     lunad::system::console::watch_db(&mut conn);
-    // Nothing is uploading yet, so any cloud backup run left open by a crash or restart is over.
+    // Nothing is uploading yet, so any offsite backup run left open by a crash or restart is over.
     let ended_runs = db::recover_interrupted_runs(&conn, db::now_unix())?;
     if ended_runs > 0 {
         tracing::info!(
             ended_runs,
-            "ended cloud backup runs interrupted by a restart"
+            "ended offsite backup runs interrupted by a restart"
         );
     }
     let drive_manager = std::sync::Arc::new(DriveManager::new(
@@ -662,32 +662,32 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
         }
     }));
 
-    // Cloud backups: copy every active backup to Luna Connect every 6 hours,
+    // Offsite backups: copy every active backup to Luna Connect every 6 hours,
     // and check a sample of each one once a day. Each loop awaits its own run
     // before waiting again, so runs never overlap.
-    let cloud_db = state.db.clone();
-    let cloud_connect = state.connect.clone();
-    let cloud_health = state.health_cache.clone();
-    let cloud_work = state.clone();
+    let offsite_db = state.db.clone();
+    let offsite_connect = state.connect.clone();
+    let offsite_health = state.health_cache.clone();
+    let offsite_work = state.clone();
     bg_tasks.push(tokio::spawn(async move {
         let mut ticker = lunad::clock::interval(std::time::Duration::from_secs(6 * 60 * 60));
         loop {
             ticker.tick().await;
-            let db = cloud_db.clone();
-            let connect = cloud_connect.clone();
-            let work_state = cloud_work.clone();
+            let db = offsite_db.clone();
+            let connect = offsite_connect.clone();
+            let work_state = offsite_work.clone();
             let changed = tokio::task::spawn_blocking(move || {
                 let _work = work_state.begin_work();
-                let store = lunad::api::cloud_backups::connect_store(&connect, &db);
+                let store = lunad::api::offsite_backups::connect_store(&connect, &db);
                 let store_ref = store
                     .as_ref()
-                    .map(|s| s as &dyn lunad::backup::cloud::store::CloudStore);
-                lunad::backup::cloud::ops::run_all(&db, store_ref, &connect, lunad::db::now_unix())
+                    .map(|s| s as &dyn lunad::backup::offsite::store::OffsiteStore);
+                lunad::backup::offsite::ops::run_all(&db, store_ref, &connect, lunad::db::now_unix())
             })
             .await
             .unwrap_or(false);
             if changed {
-                cloud_health.invalidate();
+                offsite_health.invalidate();
             }
         }
     }));
@@ -703,8 +703,8 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
             let connect = check_connect.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 // Without Connect there is nothing to check against.
-                if let Some(store) = lunad::api::cloud_backups::connect_store(&connect, &db) {
-                    lunad::backup::cloud::ops::check_all(&db, &store, lunad::db::now_unix());
+                if let Some(store) = lunad::api::offsite_backups::connect_store(&connect, &db) {
+                    lunad::backup::offsite::ops::check_all(&db, &store, lunad::db::now_unix());
                 }
             })
             .await;
@@ -801,7 +801,7 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
             let work_state = scrub_state.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 let _work = work_state.begin_work();
-                let _ = lunad::drives::scrub::scrub_all_drives_unlocked(&db);
+                let _ = lunad::drives::scrub::periodic_scrub_all_drives_unlocked(&db);
                 if let Ok(conn) = db.lock() {
                     let _ = lunad::db::set_meta(&conn, "last_periodic_scrub_at", &now.to_string());
                     let _ = lunad::db::wal_checkpoint_passive(&conn);

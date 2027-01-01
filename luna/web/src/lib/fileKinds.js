@@ -72,7 +72,7 @@ const CONTACT_EXT = new Set(["vcf"]);
  * doesn't cover. Deliberately absent: doc (reader absent in this build),
  * csv/tsv (see the "csv" kind below), pdf/djvu/xps/oxps, epub/fb2,
  * mht/mhtml (the converter hangs on them), the vsdx family, iWork/WPS/HWP/
- * StarOffice formats, and gdoc/gsheet/gslides (cloud pointer files, not
+ * StarOffice formats, and gdoc/gsheet/gslides (offsite pointer files, not
  * documents). Mirrors document_type_for in lunad's api/office.rs.
  */
 export const OFFICE_FORMATS = {

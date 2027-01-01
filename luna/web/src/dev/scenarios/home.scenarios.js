@@ -1,4 +1,4 @@
-import { backup, cloudBackup, DAY, DEFAULT_NOW, drive, HOUR, smartHealth, summary, user } from "../fake/world.js";
+import { backup, offsiteBackup, DAY, DEFAULT_NOW, drive, HOUR, smartHealth, summary, user } from "../fake/world.js";
 import { addFile, demoTree } from "../fake/handlers/files.js";
 
 const at = (s, now = DEFAULT_NOW) => Math.floor(now / 1000) - s;
@@ -49,11 +49,20 @@ export default [
     check: [NEEDS, "The error text is shown as the detail"],
   },
   {
-    id: "home/cloud-check-problem",
+    id: "home/offsite-check-problem",
     area: "Home",
-    title: "Needs you: cloud backup check found a problem",
-    seed: (w) => { w.cloudBackups = [cloudBackup({ check_problem: "The cloud copy could not be read." })]; },
+    title: "Needs you: offsite backup check found a problem",
+    seed: (w) => { w.offsiteBackups = [offsiteBackup({ check_problem: "Offsite copy could not be read." })]; },
     check: [NEEDS, "Detail repeats the check's problem"],
+  },
+  {
+    id: "home/offsite-run-fails",
+    area: "Home",
+    title: "Running an offsite backup fails from All backups",
+    url: "/?backups=all",
+    seed: (w) => { w.connect = { state: "bound", paired: true, enabled: true, connect_active: true, backup_unlocked: true }; w.connectActive = true; w.offsiteBackups = [offsiteBackup({ id: "c1" })]; },
+    faults: [{ match: "POST /api/v1/offsite/backups/*/run", mode: "502", message: "Luna couldn't reach Luna Connect, or Luna Connect had a problem. Check your internet connection, then try again." }],
+    check: ["The error appears as a toast naming the offsite backup", "The modal stays open"],
   },
   {
     id: "home/check-overdue",
@@ -61,7 +70,7 @@ export default [
     title: "Needs you: recovery phrase check is overdue",
     now: Date.UTC(2027, 3, 1),
     seed: (w) => {
-      w.cloudBackups = [cloudBackup({ last_checked_at: at(200 * DAY), last_ok_at: at(HOUR) })];
+      w.offsiteBackups = [offsiteBackup({ last_checked_at: at(200 * DAY), last_ok_at: at(HOUR) })];
       w.phrase = { ...w.phrase, check_due: true };
     },
     check: [NEEDS, "Row asks you to check your recovery phrase", "Check now opens Check my phrase with 12 numbered boxes", "Pasting `abandon` ×11 + `about` fills every box", "Check closes the dialog, toasts 'Your recovery phrase is correct.' and the row clears"],
@@ -72,7 +81,7 @@ export default [
     title: "Recovery phrase check: pasting the downloaded file",
     now: Date.UTC(2027, 3, 1),
     seed: (w) => {
-      w.cloudBackups = [cloudBackup({ last_checked_at: at(200 * DAY), last_ok_at: at(HOUR) })];
+      w.offsiteBackups = [offsiteBackup({ last_checked_at: at(200 * DAY), last_ok_at: at(HOUR) })];
       w.phrase = { ...w.phrase, check_due: true };
     },
     check: [NEEDS, "Check now opens Check my phrase", "Pasting the downloaded file's numbered lines (1. abandon, 2. abandon, …) fills the boxes in order"],
@@ -223,7 +232,7 @@ export default [
       "The row says to reconnect this Luna on the Luna Connect website",
       "Its button opens the Luna Connect website, where this Luna is relinked",
       "The revoked state is explained without asking for a replacement token",
-      "The row also says cloud backups are paused",
+      "The row also says offsite backups are paused",
     ],
   },
   {
@@ -256,7 +265,7 @@ export default [
       w.connectActive = false;
       w.systemChecks = { overall_pass: false, checks: { drive_d1_smart: { status: "failed", message: "Drive 1 is failing. Copy your files to another drive now.", category: "drives" }, disk_space: { status: "failed", message: "Luna's system disk is almost full, so Luna may stop working.", more: "This disk holds Luna's accounts and settings, not your files. To clear temporary files, select Free up space in Settings -> About -> System checks.", category: "system" } } };
       w.backups = [backup({ state: "failing", last_error: "Backup drive is full. Free up some space on it and try again." }), backup({ state: "stale", source_name: "Documents" })];
-      w.cloudBackups = [cloudBackup({ state: "failing", last_error: "Cloud storage is full." })];
+      w.offsiteBackups = [offsiteBackup({ state: "failing", last_error: "Offsite storage is full." })];
       w.phrase = { ...w.phrase, check_due: true };
       w.detected = [{ name: "sdb", model: "USB stick", size_bytes: 16 * GB, fs_type: "fat32" }];
       w.updates = { update_available: true, current_version: "1.4.2", latest_version: "1.5.0" };

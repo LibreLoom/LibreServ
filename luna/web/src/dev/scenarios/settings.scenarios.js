@@ -1,5 +1,5 @@
-import { SIG_PUBLIC_LEN } from "@libreloom/ui/lib/cloud/backupCrypto.js";
-import { cloudBackup, DAY, DEFAULT_NOW, drive, HOUR, summary, user } from "../fake/world.js";
+import { SIG_PUBLIC_LEN } from "@libreloom/ui/lib/offsite/backupCrypto.js";
+import { offsiteBackup, DAY, DEFAULT_NOW, drive, HOUR, summary, user } from "../fake/world.js";
 import { addDir } from "../fake/handlers/files.js";
 
 const at = (s) => Math.floor(DEFAULT_NOW / 1000) - s;
@@ -18,7 +18,7 @@ const setPhrase = (w, extra = {}) => {
     device_token: "7K4M2Q9XR8N36T5W1PZH",
   };
   w.connectActive = true;
-  w.cloudBackups = [cloudBackup()];
+  w.offsiteBackups = [offsiteBackup()];
   w.phrase = { set: true, set_at: at(90 * DAY), luna_id: "luna-1", signing_public: SIGNING_PUBLIC, check_due: false, last_checked_at: at(DAY), ...extra };
 };
 
@@ -361,7 +361,7 @@ export default [
       "Security has no app sign-out row",
     ],
   },
-  // ── Cloud backup and recovery phrase ────────────────────────────────────────────────
+  // ── Offsite backup and recovery phrase ────────────────────────────────────────────────
   {
     id: "settings/connect-off",
     area: "Settings: Luna Connect",
@@ -369,42 +369,33 @@ export default [
     url: "/settings",
     seed: (w) => { w.connect = { state: "unbound", paired: false, device_token: "7K4M2Q9XR8N36T5W1PZH" }; },
     check: [
-      "Luna Connect is in the sidebar, with one card for the pairing and address, the recovery phrase card, and the line saying cloud backup needs Luna Connect",
+      "Luna Connect is in the sidebar, with one card for the pairing and address, the recovery phrase card, and the line saying offsite backup needs Luna Connect",
       "Settings opens on Appearance, not Luna Connect",
     ],
   },
   {
-    id: "settings/cloud-backups",
+    id: "settings/offsite-backups",
     area: "Settings: Luna Connect",
-    title: "Cloud backups: ok, source missing, check problem",
+    title: "Offsite backups are managed from Home",
     url: "/settings#luna_connect",
     seed: (w) => {
       w.connect = { state: "bound", paired: true, enabled: true, connect_active: true, backup_unlocked: true };
       w.connectActive = true;
-      w.cloudBackups = [
-        cloudBackup({ source_name: "Documents" }),
-        cloudBackup({ source_name: "Old photos" }),
-        cloudBackup({ source_name: "Taxes", check_problem: "The cloud copy could not be read." }),
+      w.offsiteBackups = [
+        offsiteBackup({ source_name: "Documents" }),
+        offsiteBackup({ source_name: "Old photos" }),
+        offsiteBackup({ source_name: "Taxes", check_problem: "Offsite copy could not be read." }),
       ];
     },
-    check: ["The page holds both the Luna Connect address and cloud backup", "Run now works on the first", "Check works and clears the problem", "Delete asks first", "While one backup runs, only that row's buttons show it working"],
+    check: ["The page holds both the Luna Connect address and offsite backup summary", "See all backups opens Home with the full list", "The page does not repeat the backup rows or their actions"],
   },
   {
-    id: "settings/cloud-no-card",
+    id: "settings/offsite-no-card",
     area: "Settings: Luna Connect",
     title: "Connect on but no payment card",
     url: "/settings#luna_connect",
-    seed: (w) => { w.connect = { state: "bound", paired: true, enabled: true, connect_active: true, backup_unlocked: false }; w.connectActive = true; w.cloudBackups = [cloudBackup()]; },
+    seed: (w) => { w.connect = { state: "bound", paired: true, enabled: true, connect_active: true, backup_unlocked: false }; w.connectActive = true; w.offsiteBackups = []; },
     check: ["Says a card is needed before backing up, and where to add it"],
-  },
-  {
-    id: "settings/cloud-run-fails",
-    area: "Settings: Luna Connect",
-    title: "Running a cloud backup fails",
-    url: "/settings#luna_connect",
-    seed: (w) => { w.connect = { state: "bound", paired: true, enabled: true, connect_active: true, backup_unlocked: true }; w.connectActive = true; w.cloudBackups = [cloudBackup()]; },
-    faults: [{ match: "POST /api/v1/cloud/backups/*/run", mode: "502", message: "Luna couldn't reach Luna Connect, or Luna Connect had a problem. Check your internet connection, then try again." }],
-    check: ["Problem stays on the backup card, not a toast"],
   },
   {
     id: "settings/phrase-not-set",
@@ -431,7 +422,7 @@ export default [
     seed: (w) => {
       w.connect = { state: "bound", paired: true, enabled: true, connect_active: true, backup_unlocked: true };
       w.connectActive = true;
-      w.cloudBackups = [cloudBackup()];
+      w.offsiteBackups = [offsiteBackup()];
       w.phrase = { ...w.phrase, check_due: true };
       w.phraseWrong = true;
     },
@@ -445,7 +436,7 @@ export default [
     seed: (w) => {
       w.connect = { state: "bound", paired: true, enabled: true, connect_active: true, backup_unlocked: true };
       w.connectActive = true;
-      w.cloudBackups = [cloudBackup()];
+      w.offsiteBackups = [offsiteBackup()];
       w.phrase = { ...w.phrase, phrase_words: 24, check_due: true };
     },
     check: ["The check shows 24 boxes and no switch between 12 and 24", "Any valid 24 words pass"],
@@ -458,7 +449,7 @@ export default [
     seed: (w) => {
       w.connect = { state: "bound", paired: true, enabled: true, connect_active: true, backup_unlocked: true };
       w.connectActive = true;
-      w.cloudBackups = [cloudBackup()];
+      w.offsiteBackups = [offsiteBackup()];
       w.phrase = { ...w.phrase, check_due: true };
     },
     check: [
@@ -489,8 +480,8 @@ export default [
       "Current phrase is accepted, then 'Could someone else have your phrase?' appears",
       "'Someone may have it' lists that new files stop opening with the old phrase, that backups move over the next few days, that unchanged files still open with the old phrase, and that Connect also needs a sign-in or share link",
       "No older-private-items fact appears under either answer in this flow",
-      "After confirming the new phrase, the toast says 'Recovery phrase changed.' and the card shows the 'Updating cloud backups' panel",
-      "A last step 'Delete older private versions?' names earlier versions and files deleted from the drive that exist only in the cloud, and says Cancel keeps them and the old phrase may still open them",
+      "After confirming the new phrase, the toast says 'Recovery phrase changed.' and the card shows the 'Updating offsite backups' panel",
+      "A last step 'Delete older private versions?' names earlier versions and files deleted from the drive that exist only offsite, and says Cancel keeps them and the old phrase may still open them",
       "'Delete older versions' shows the toast 'Older private versions will be deleted.'; Cancel closes with nothing deleted",
     ],
   },
@@ -502,7 +493,7 @@ export default [
     seed: (w) => setPhrase(w),
     check: [
       "'Get a new phrase' confirm names the private items that can't be opened",
-      "After 'Someone may have it', the private fact says older private items are removed at the next cloud backup",
+      "After 'Someone may have it', the private fact says older private items are removed at the next offsite backup",
       "Asks for the Luna password, then the new phrase, then the toast 'New recovery phrase saved.'",
     ],
   },
@@ -525,11 +516,11 @@ export default [
   {
     id: "settings/phrase-resealing",
     area: "Settings: Luna Connect",
-    title: "Cloud backups still moving to the new phrase",
+    title: "Offsite backups still moving to the new phrase",
     url: "/settings#luna_connect",
     seed: (w) => setPhrase(w, { resealing: true }),
     check: [
-      "The card shows the 'Updating cloud backups' panel under the phrase row",
+      "The card shows the 'Updating offsite backups' panel under the phrase row",
       "No problem pill or toast appears while it runs",
       "Status is re-read every few seconds and the line goes away when it finishes",
     ],
@@ -537,16 +528,16 @@ export default [
   {
     id: "settings/phrase-moving",
     area: "Settings: Luna Connect",
-    title: "Cloud backups moving to the new phrase in the background",
+    title: "Offsite backups moving to the new phrase in the background",
     url: "/settings#luna_connect",
     seed: (w) => {
       setPhrase(w);
       w.phrase.moving = { percent: 40.9, paused_full: false };
-      w.cloudBackups = [cloudBackup({ moving: { percent: 40.9, paused_full: false } })];
+      w.offsiteBackups = [offsiteBackup({ moving: { percent: 40.9, paused_full: false } })];
     },
     check: [
-      "The card shows the 'Updating cloud backups' panel with 40% and a progress bar",
-      "The cloud backup row in All backups shows its own update line",
+      "The card shows the 'Updating offsite backups' panel with 40% and a progress bar",
+      "Offsite backup row in All backups shows its own update line",
       "Nothing shows a problem: no warning pill, no toast, no Needs you entry",
     ],
   },
@@ -558,11 +549,11 @@ export default [
     seed: (w) => {
       setPhrase(w);
       w.phrase.moving = { percent: 40, paused_full: true };
-      w.cloudBackups = [cloudBackup({ moving: { percent: 40, paused_full: true } })];
+      w.offsiteBackups = [offsiteBackup({ moving: { percent: 40, paused_full: true } })];
     },
     check: [
-      "The card and the backup row say Connect storage is full and the move is paused",
-      "They say nothing old was deleted and to free up space or add storage",
+      "The card says Connect storage is full and the move is paused",
+      "It says nothing old was deleted and to free up space or add storage",
       "The message stays inline: no toast and no error pill",
     ],
   },
@@ -598,7 +589,7 @@ export default [
     seed: (w) => { w.connect = { state: "revoked", paired: false, connect_active: false, device_token: "7K4M2Q9XR8N36T5W1PZH" }; w.connectActive = false; },
     check: [
       "Reconnect-required state is shown in plain words, with a link to the Luna Connect website",
-      "Cloud backup says to reconnect before turning it on",
+      "Offsite backup says to reconnect before turning it on",
       "Settings -> About -> Advanced -> Device token links the Luna Connect website and offers no replace or remove action",
     ],
   },
@@ -696,7 +687,7 @@ export default [
     area: "Settings: About",
     title: "Erase and start over",
     url: "/settings#about",
-    check: ["Asks for the Luna password and clear confirmation naming what is erased", "Says cloud backups are left alone, and that a linked Luna can be disconnected on the Luna Connect website", "Confirming sends you to setup"],
+    check: ["Asks for the Luna password and clear confirmation naming what is erased", "Says offsite backups are left alone, and that a linked Luna can be disconnected on the Luna Connect website", "Confirming sends you to setup"],
   },
   {
     id: "settings/factory-reset-fails",
@@ -713,7 +704,7 @@ export default [
     title: "Luna Connect for an Admin",
     url: "/settings#luna_connect",
     seed: (w) => { w.connect = { state: "bound", paired: true, enabled: true, connect_active: true, backup_unlocked: true }; w.connectActive = true; },
-    check: ["Luna Connect category shows for an Admin, with the remote access card", "Cloud backup is inside Luna Connect, not a separate sidebar entry"],
+    check: ["Luna Connect category shows for an Admin, with the remote access card", "Offsite backup is inside Luna Connect, not a separate sidebar entry"],
   },
   // ── Whole-page ────────────────────────────────────────────────────────────
   {

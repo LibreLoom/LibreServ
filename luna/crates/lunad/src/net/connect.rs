@@ -43,9 +43,9 @@ pub const TUNNEL_TOKEN_MISSING_MSG: &str = "A remote address is set, but Luna do
 pub const TUNNEL_NOT_RUNNING_MSG: &str =
     "Remote access is set up, but it is not running yet. Luna will keep trying.";
 
-pub const CLOUD_BACKUP_NOT_LINKED: &str = "not_linked";
-pub const CLOUD_BACKUP_NO_PAYMENT: &str = "no_payment";
-pub const CLOUD_BACKUP_READY: &str = "ready";
+pub const OFFSITE_BACKUP_NOT_LINKED: &str = "not_linked";
+pub const OFFSITE_BACKUP_NO_PAYMENT: &str = "no_payment";
+pub const OFFSITE_BACKUP_READY: &str = "ready";
 
 /// Cuts the Connect poll loop's wait short. A reconnect wake also asks the
 /// next cycle to rotate the credential before normal status work.
@@ -242,7 +242,7 @@ impl ConnectService {
             .unwrap_or(false)
     }
 
-    /// Record that Luna Connect refused to store a cloud copy for a missing payment card, so
+    /// Record that Luna Connect refused to store an offsite copy for a missing payment card, so
     /// the UI says so before the next status pull confirms it.
     pub fn mark_backup_locked(&self) {
         if let Err(err) = self.update_state(|state| {
@@ -251,7 +251,7 @@ impl ConnectService {
             }
             state["backup_unlocked"] = json!(false);
         }) {
-            tracing::warn!(error = ?err, "could not record that cloud backup needs a payment card");
+            tracing::warn!(error = ?err, "could not record that offsite backup needs a payment card");
         }
     }
 
@@ -850,8 +850,8 @@ fn classify_403(
 }
 
 /// A backup upload Connect refused. Its own 4xx messages (no payment card,
-/// cloud backup full, file too large) are written for users, so they pass
-/// through — the cloud backup status shows them as they are.
+/// offsite backup full, file too large) are written for users, so they pass
+/// through — offsite backup status shows them as they are.
 fn classify_backup_reply(
     status: u16,
     content_type: &str,

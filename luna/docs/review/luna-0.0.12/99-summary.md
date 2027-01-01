@@ -7,7 +7,7 @@ evidence-based, not copied from the design docs.
 
 **Current state:** `98-follow-up.md` records the decisions taken after this
 summary and the fixes that followed. The no-backcompat rule is in force: old
-sidecars are refused, old cloud tables are reset, and old condition groups are
+sidecars are refused, old offsite tables are reset, and old condition groups are
 no longer read.
 
 Baseline: Rust workspace tests passed (2,302 lunad tests before the fixes).
@@ -113,8 +113,8 @@ are not fixed on this branch.
     and a fallback seed broadcasts into a live room; concurrent `questions`
     keys conflict as whole values. A dropped connection or slow sync can lose
     one editor's question list. See `24-forms-ui-ydoc.md`.
-16. **P1, H8: upgrading a 0.0.12 `luna.db` breaks cloud identity.** The old
-    `cloud_identity.signing_seed` and `backup_keys.key/dedup_key` columns are
+16. **P1, H8: upgrading a 0.0.12 `luna.db` breaks offsite identity.** The old
+    `offsite_identity.signing_seed` and `backup_keys.key/dedup_key` columns are
     `NOT NULL`, while the new code inserts without them and reads the seed
     from a file. A 0.0.12 box needs a migration or a documented reset. See
     `00-inventory.md` and `04-platform-map.md` F7.
@@ -192,7 +192,7 @@ are not fixed on this branch.
 
 1. Bind mail credentials to the file's drive/path and make a copy open to
    Reconnect; this closes the remaining P1 in the email feature.
-2. Add the 0.0.12 cloud-seed/backup-key migration, or document and gate the
+2. Add the 0.0.12 offsite-seed/backup-key migration, or document and gate the
    required reset before the next release.
 3. Fix the paid responder end-to-end (edit price, closed/full client, intent
    preflight), the WebDAV form sidecars, the destructive "Delete all" scope and

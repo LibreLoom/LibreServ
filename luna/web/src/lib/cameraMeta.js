@@ -14,7 +14,7 @@ export function explainIso(iso) {
     return "Normal daylight sensitivity to light, with very little grain. Higher ISO numbers brighten dim scenes but add more grain.";
   }
   if (iso <= 400) {
-    return "Slightly raised sensitivity to light for shade, cloudy weather, or bright rooms, with very little grain. Normal daylight ISO is 100 to 200.";
+    return "Slightly raised sensitivity to light for shade, offsitey weather, or bright rooms, with very little grain. Normal daylight ISO is 100 to 200.";
   }
   if (iso <= 800) {
     return "Moderate sensitivity to light, common indoors or at dusk, with faint grain in shadows. Normal daylight ISO is 100 to 200.";

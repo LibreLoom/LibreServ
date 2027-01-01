@@ -168,7 +168,7 @@ pub fn for_row(conn: &Connection, row: &db::ProtectionRow) -> anyhow::Result<Acc
     if row.private_owner.is_empty() {
         return for_source(conn, &row.source_drive, &row.source_path);
     }
-    if row.kind == "cloud" {
+    if row.kind == "offsite" {
         return Ok(AccessList {
             users: vec![row.private_owner.clone()],
             admins: false,
@@ -182,7 +182,7 @@ pub fn for_row(conn: &Connection, row: &db::ProtectionRow) -> anyhow::Result<Acc
     for_private(conn, &row.source_drive, &item, &row.private_owner)
 }
 
-/// Why a private row must stop now, or None. Used by drive and cloud repath
+/// Why a private row must stop now, or None. Used by drive and offsite repath
 /// checks. A drive that is not mounted gives no decision.
 pub fn private_stop_reason(conn: &Connection, row: &db::ProtectionRow) -> Option<&'static str> {
     if row.private_owner.is_empty() {
@@ -442,9 +442,9 @@ mod tests {
         let list = for_row(&conn, &drive_row).unwrap();
         assert!(!list.admins, "private drive row has no Admins entry");
 
-        let cloud_row = private_row(&conn, "p2", "cloud", "", "", "u-ann");
-        let list = for_row(&conn, &cloud_row).unwrap();
-        assert!(!list.admins, "private cloud row has no Admins entry");
+        let offsite_row = private_row(&conn, "p2", "offsite", "", "", "u-ann");
+        let list = for_row(&conn, &offsite_row).unwrap();
+        assert!(!list.admins, "private offsite row has no Admins entry");
         assert_eq!(list.users, vec!["u-ann"]);
     }
 
@@ -532,7 +532,7 @@ mod tests {
         let others_inside = private_row(
             &conn,
             "p3b",
-            "cloud",
+            "offsite",
             "drive-a",
             "Family/Vault/Deep",
             "u-bob",

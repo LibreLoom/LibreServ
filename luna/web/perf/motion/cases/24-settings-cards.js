@@ -1,15 +1,14 @@
 // Group 24 — Settings cards.
 //
 // Surfaces: `components/settings/categories/{SystemUpdatesCard,
-// SystemChecksCard,CloudBackupCategory,UpdateSourceCard,UsersCategory,
+// SystemChecksCard,OffsiteBackupCategory,UpdateSourceCard,UsersCategory,
 // EditUserModal,…}.jsx` — the cards in Settings -> About, Settings -> Users
 // and Settings -> Luna Connect that move on their own.
 //
 // Recipes: `m-late` (a check's answer arriving, a status chip replacing
 // another), `m-spin` (a system check that is still running), `m-expand`
 // (the Advanced card's folded sections), `m-menu` (the role picker in Edit
-// user), and `js:flip-list` (the cloud backup list closing the gap after a
-// delete).
+// user).
 //
 // One case per interaction. The update check's own spinner is the shared
 // Button `Spinner` (`m-comet`, group 06's recipe), so the check is measured for
@@ -147,73 +146,6 @@ export default [
     },
     async trigger(page) {
       await page.locator("#edit-user-role").dispatchEvent("click");
-    },
-  },
-
-  // ── js:flip-list: the cloud backup list closing a gap ─────────────────────
-  {
-    // Delete asks first; the confirm is opened in setup so the measured
-    // interaction is the delete itself. When the first row leaves, the two
-    // below it glide up through the shared FLIP hook (group 09). The hook was
-    // wired but the row never carried `data-flip-key`, so nothing moved until
-    // this group fixed the plumbing (see the report).
-    //
-    // No fake scenario has both a saved device token (Luna Connect is hidden
-    // without one) and cloud backups seeded, so the rows are put in the fake's
-    // world in setup, shaped like its own `cloudBackup()`, and the card's 30s
-    // poll brings them in. That poll is why this case's setup takes ~30s.
-    id: "24/cloud-backup-reorder",
-    group: "24",
-    covers: ["js:flip-list"],
-    scenario: { id: "settings/remote-on", url: "/settings#luna_connect" },
-    ready: '[data-slot="cloud-backup-category"]',
-    settle: 1400,
-    ms: 900,
-    async setup(page) {
-      await page.evaluate(() => {
-        const fake = /** @type {any} */ (window).__lunaFake;
-        const now = Math.floor(Date.now() / 1000);
-        const make = (id, name) => ({
-          kind: "cloud",
-          id,
-          source_drive: "d1",
-          source_drive_name: "Family photos",
-          source_path: name,
-          source_name: name,
-          state: "ok",
-          status: "active",
-          last_ok_at: now - 3600,
-          last_checked_at: now - 3600,
-          first_done: true,
-          last_error: "",
-          check_problem: "",
-          created_by: "u1",
-          created_at: now - 86400,
-          size: 1_234_567,
-        });
-        fake.world.cloudBackups = [
-          make("cb1", "Documents"),
-          make("cb2", "Old photos"),
-          make("cb3", "Taxes"),
-        ];
-      });
-      await page.waitForFunction(
-        () =>
-          document.querySelectorAll(
-            '[data-slot="cloud-backup-category"] [data-slot="backup-item"]',
-          ).length === 3,
-        null,
-        { timeout: 45_000 },
-      );
-      await page.waitForTimeout(300);
-      await page.getByRole("button", { name: "Delete", exact: true }).first().dispatchEvent("click");
-      await page
-        .getByRole("button", { name: "Delete cloud backup" })
-        .waitFor({ state: "visible" });
-      await page.waitForTimeout(350);
-    },
-    async trigger(page) {
-      await page.getByRole("button", { name: "Delete cloud backup" }).dispatchEvent("click");
     },
   },
 

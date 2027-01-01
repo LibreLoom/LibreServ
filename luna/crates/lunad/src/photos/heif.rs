@@ -568,7 +568,7 @@ pub fn decode_heif_thumbnail_png(src: &Path, longest: u32, png_out: &Path) -> an
     let bin = which("heif-thumbnailer")
         .ok_or_else(|| anyhow::anyhow!("HEIC thumbnailer is not installed on this Luna."))?;
     let mut io = crate::sandbox::SandboxIo::new()?;
-    io.limit_memory(DECODE_MEMORY);
+    io.limit_memory(crate::budget::child_memory_limit(DECODE_MEMORY));
     let input = io.input_path(src)?;
     let staged = io.out_path("thumb.png")?;
     let mut cmd = Command::new(bin);
@@ -606,7 +606,7 @@ pub fn decode_heif_to_jpeg(src: &Path, jpeg_out: &Path) -> anyhow::Result<()> {
     }
     let dest_tmp = jpeg_out.with_extension("jpg.tmp");
     let mut io = crate::sandbox::SandboxIo::new()?;
-    io.limit_memory(DECODE_MEMORY);
+    io.limit_memory(crate::budget::child_memory_limit(DECODE_MEMORY));
     let input = io.input_path(src)?;
     let staged = io.out_path("decoded.jpg")?;
     let tools = ["heif-dec", "heif-convert"];

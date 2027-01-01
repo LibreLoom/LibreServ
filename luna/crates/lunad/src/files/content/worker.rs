@@ -117,7 +117,8 @@ fn run_worker(path: &Path, format: Format) -> std::io::Result<Outcome> {
 fn run_worker(path: &Path, format: Format) -> std::io::Result<Outcome> {
     let exe = std::env::current_exe()?;
     let mut io = SandboxIo::new()?;
-    io.limit_memory(WORKER_MEMORY).limit_cpu(WORKER_CPU_SECS);
+    io.limit_memory(crate::budget::child_memory_limit(WORKER_MEMORY))
+        .limit_cpu(WORKER_CPU_SECS);
     let input = io.input_path(path)?;
     let out = io.out_path("text.txt")?;
     let mut cmd = std::process::Command::new(&exe);
@@ -146,7 +147,8 @@ fn run_pdftotext(path: &Path) -> std::io::Result<Outcome> {
         return Ok(Outcome::Unavailable);
     };
     let mut io = SandboxIo::new()?;
-    io.limit_memory(PDF_MEMORY).limit_cpu(WORKER_CPU_SECS);
+    io.limit_memory(crate::budget::child_memory_limit(PDF_MEMORY))
+        .limit_cpu(WORKER_CPU_SECS);
     let input = io.input_path(path)?;
     let out = io.out_path("text.txt")?;
     let mut cmd = std::process::Command::new(tool);

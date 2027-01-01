@@ -12,7 +12,7 @@ const SERVICES = [
   { icon: Globe, label: "Domain", desc: "Reach your apps by name instead of a number" },
   { icon: Mail, label: "Email", desc: "Notifications and password resets" },
   { icon: Shield, label: "Remote access", desc: "Use Sol away from home" },
-  { icon: DatabaseBackup, label: "Backup", desc: "Protect your data in the cloud" },
+  { icon: DatabaseBackup, label: "Backup", desc: "Protect your data offsite" },
   { icon: Sparkles, label: "AI support", desc: "A built-in assistant that answers questions and fixes things for you in real time" },
   { icon: LifeBuoy, label: "Human support", desc: "Talk to a real person at LibreLoom when you're stuck" },
 ];

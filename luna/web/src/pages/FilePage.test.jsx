@@ -476,7 +476,7 @@ describe("FilePage", () => {
     expect(screen.getByRole("button", { name: "Back up album" })).toBeInTheDocument();
   });
 
-  it("hides Back up with one drive and no cloud backup", async () => {
+  it("hides Back up with one drive and no offsite backup", async () => {
     stubFilesApi({
       "": [{ name: "album", kind: "dir", size: 0, modified: 0, hidden: false }],
       __drives: [
@@ -490,7 +490,7 @@ describe("FilePage", () => {
     expect(screen.queryByRole("button", { name: "Back up Photos Drive" })).not.toBeInTheDocument();
   });
 
-  it("shows Back up with one drive when cloud backup is connected", async () => {
+  it("shows Back up with one drive when offsite backup is connected", async () => {
     stubFilesApi({
       "": [{ name: "album", kind: "dir", size: 0, modified: 0, hidden: false }],
       __drives: [

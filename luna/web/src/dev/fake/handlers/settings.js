@@ -1,9 +1,9 @@
-// Settings and setup extras: devices, Luna Connect pairing, cloud identity and
+// Settings and setup extras: devices, Luna Connect pairing, offsite identity and
 // recovery phrase.
 import { del, empty, fail, get, post, put } from "../engine.js";
 import { isAdmin } from "../policy.js";
 import { nextId } from "../world.js";
-import { SIG_PUBLIC_LEN } from "@libreloom/ui/lib/cloud/backupCrypto.js";
+import { SIG_PUBLIC_LEN } from "@libreloom/ui/lib/offsite/backupCrypto.js";
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 const b64 = (n) => btoa(String.fromCharCode(...new Uint8Array(n).fill(7)));
@@ -242,28 +242,28 @@ del("/api/v1/connect/device-token", ({ world, user }) => {
   return { ok: true };
 });
 
-// ── Cloud identity and recovery phrase ─────────────────────────────────────
-post("/api/v1/cloud/identity", ({ world }) => {
+// ── Offsite identity and recovery phrase ─────────────────────────────────────
+post("/api/v1/offsite/identity", ({ world }) => {
   world.phrase.luna_id ||= "luna-1";
   world.phrase.signing_public ||= b64(SIG_PUBLIC_LEN);
   return { luna_id: world.phrase.luna_id, signing_public: world.phrase.signing_public };
 });
-post("/api/v1/cloud/phrase/challenge", () => ({ challenge: b64(32) }));
-post("/api/v1/cloud/phrase/check", ({ world }) => {
+post("/api/v1/offsite/phrase/challenge", () => ({ challenge: b64(32) }));
+post("/api/v1/offsite/phrase/check", ({ world }) => {
   if (world.phraseWrong) return fail(403, "That doesn't match the recovery phrase set for your account.");
   world.phrase.check_due = false;
   world.phrase.last_checked_at = nowSec();
   return { ok: true };
 });
 // No private scopes in Photos, so nothing to re-seal and nothing that fails to re-seal.
-get("/api/v1/cloud/phrase/scopes", () => ({ scopes: [] }));
-put("/api/v1/cloud/phrase", ({ world, body }) => {
+get("/api/v1/offsite/phrase/scopes", () => ({ scopes: [] }));
+put("/api/v1/offsite/phrase", ({ world, body }) => {
   if (world.passwordWrong && body?.proof === "password") {
     world.passwordWrong = false; // refused once, so the next try can go through
     return fail(403, "That is not your Luna password");
   }
   if (body?.words !== undefined && body.words !== null && body.words !== 24) return fail(400, "A recovery phrase has 24 words.");
-  // A replacement leaves Luna moving the cloud backups to the new phrase in the background;
+  // A replacement leaves Luna moving offsite backups to the new phrase in the background;
   // the very first save has nothing to move.
   const replacing = Boolean(world.phrase?.set);
   world.phrase = { ...world.phrase, set: true, set_at: nowSec(), phrase_words: body?.words || 0, last_checked_at: 0, ...(replacing ? { resealing: true } : {}) };

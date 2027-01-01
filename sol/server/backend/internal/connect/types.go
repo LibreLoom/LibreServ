@@ -48,7 +48,7 @@ func DefaultServiceStates() map[ServiceID]ServiceStatus {
 	return map[ServiceID]ServiceStatus{
 		ServiceSMTP:    {State: ServiceDisabled, Label: "Email / SMTP"},
 		ServiceDomain:  {State: ServiceDisabled, Label: "Domain & DNS"},
-		ServiceBackup:  {State: ServiceDisabled, Label: "Cloud Backup Storage"},
+		ServiceBackup:  {State: ServiceDisabled, Label: "Offsite Backup Storage"},
 		ServiceTunnel:  {State: ServiceDisabled, Label: "Tunnel"},
 		ServiceAI:      {State: ServiceDisabled, Label: "AI Assistant"},
 		ServiceSupport: {State: ServiceDisabled, Label: "Human Support"},

@@ -59,7 +59,7 @@ answers". These defects explain most of the "harness is broken / mock bug" notes
    `private`/`private_owner`, so `covered` never matches inside private items; `inspect` is missing `unreadable`,
    `mount_point`, `mounted_by_luna`; drive list is missing `writable`/`caps`. Fix: **contract tests**. lunad's API tests
    write the real JSON for every GET they exercise to `luna/web/src/dev/contract/*.json` (the same way the
-   cloud `fixture.json` is made). A vitest calls each fake handler against the base world and compares keys and
+   offsite `fixture.json` is made). A vitest calls each fake handler against the base world and compares keys and
    types against that fixture. A drift fails CI.
 9. **Errors inside a handler reject `fetch`** instead of answering. Fix: a thrown non-`Res` answers 500 and shows
    "fake crashed: <stack>" in the gallery's red banner, so it is never taken for an app bug.
@@ -104,7 +104,7 @@ After phase 1, retest every scenario whose note says "mock bug" / "harness": `ba
 |---|---|
 | `auth/session-dies-mid-use` | "You were signed out" fires twice: one toast per outcome (dedupe in the 401 handler). |
 | `auth/signed-out` | Empty username/password: inline error at each empty field (both when both are empty), shake. Never a dead button. |
-| `home/backup-source-missing` | "Needs another drive." becomes a status pill. The cloud section gets the same detail row as drives. "On" while not linked is wrong: it should say why. |
+| `home/backup-source-missing` | "Needs another drive." becomes a status pill. Offsite section gets the same detail row as drives. "On" while not linked is wrong: it should say why. |
 | `home/drive-unmounted` | An unmounted drive must not read "healthy & ready": give it its own state on Files and in Needs you on Home. |
 | `home/drives-fail` | After 1.1, check that the error and retry are real (a drive list that fails needs a "Try again"). |
 | `home/no-phrase` | **Decision needed:** make the phrase a required setup step so this can't happen, or show a Needs-you row. Also, why is it under Security / Devices? |
@@ -160,9 +160,9 @@ Max: "the file operation card covers any file operation with length and is per-t
 with subagents. The defaults below were taken because the questions were not answered, so Max can overrule them:
 
 1. `home/no-phrase`: the recovery phrase becomes a required setup step, so a Luna can't be without one.
-   **Overruled 2 Nov 2026.** A phrase only opens cloud backups, which are off until someone turns them on,
+   **Overruled 2 Nov 2026.** A phrase only opens offsite backups, which are off until someone turns them on,
    so nothing may block the app on one. The setup step, the app-wide gate and lunad's `needs_phrase` on
-   finishing setup are all gone; the phrase is asked for when someone turns on cloud backup, and the
+   finishing setup are all gone; the phrase is asked for when someone turns on offsite backup, and the
    Settings card shows a `Not set up` state until then. See `recovery-phrase.md` §1, decisions A and B.
 2. Stream order: A (file operation card) -> C -> D -> B. The perf frontend work lands after A, because both touch the file list.
    **Decision 1a, 2 Nov 2026 — `home/system-check-failed`.** The note was "it's not possible for the user to do

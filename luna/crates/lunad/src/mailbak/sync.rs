@@ -633,7 +633,9 @@ fn search_new_uids<T: Transport>(
     let mut start = from;
     while start <= limit {
         let end = start.saturating_add(SEARCH_CHUNK - 1).min(limit);
-        pause_between_batches();
+        if !pause_between_batches() {
+            return Err(MailbakError::OverBudget);
+        }
         uids.extend(
             client
                 .uid_search(&format!("UID {start}:{end}"))?
@@ -671,7 +673,9 @@ fn rebase_by_message_id<T: Transport>(
 ) -> Result<HashSet<u32>, MailbakError> {
     let mut headers: Vec<(u32, String)> = Vec::with_capacity(present.len());
     for batch in present.chunks(BATCH) {
-        pause_between_batches();
+        if !pause_between_batches() {
+            return Err(MailbakError::OverBudget);
+        }
         for fetch in client.uid_fetch_headers(batch, &["MESSAGE-ID"])? {
             headers.push((fetch.uid, mime::parse(&fetch.data).headers.message_id));
         }
@@ -763,7 +767,9 @@ fn fetch_and_store<T: Transport>(
         if ctx.cancelled() {
             return Err(MailbakError::Cancelled);
         }
-        pause_between_batches();
+        if !pause_between_batches() {
+            return Err(MailbakError::OverBudget);
+        }
         let sizes = match client.uid_fetch_sizes(batch) {
             Ok(sizes) => sizes,
             Err(MailbakError::ReplyTooLarge) => {
@@ -790,11 +796,13 @@ fn fetch_and_store<T: Transport>(
             progress.mark_many(missing);
             progress.save_progress(store)?;
         }
-        for group in byte_batches(&sizes, FETCH_BYTES) {
+        for group in byte_batches(&sizes, fetch_bytes()) {
             if ctx.cancelled() {
                 return Err(MailbakError::Cancelled);
             }
-            pause_between_batches();
+            if !pause_between_batches() {
+                return Err(MailbakError::OverBudget);
+            }
             let report = match client.uid_fetch_body_report(&group) {
                 Ok(report) => report,
                 Err(MailbakError::ReplyTooLarge) => {
@@ -901,7 +909,9 @@ fn refresh_flags<T: Transport>(
         if ctx.cancelled() {
             return Err(MailbakError::Cancelled);
         }
-        pause_between_batches();
+        if !pause_between_batches() {
+            return Err(MailbakError::OverBudget);
+        }
         let fetches = client.uid_fetch_flags(batch)?;
         let updates: Vec<(i64, u32, u8)> = fetches
             .iter()
@@ -1066,10 +1076,17 @@ fn report(store: &mut Store, err: MailbakError) -> MailbakError {
 }
 
 /// Pause between batches, and give way while the box is short on memory.
+/// Returns false when memory is still below the floor after waiting: optional
+/// background backup work is deferred to a later run instead of pushing the
+/// box into swap or OOM.
 ///
 /// Tests must not depend on how much RAM the machine has free, so the whole
 /// guard is compiled out there; the batch size and the protocol are unchanged.
-fn pause_between_batches() {
+fn pause_between_batches() -> bool {
+    #[cfg(test)]
+    {
+        true
+    }
     #[cfg(not(test))]
     {
         for _ in 0..MEMORY_TRIES {
@@ -1079,6 +1096,19 @@ fn pause_between_batches() {
             std::thread::sleep(MEMORY_WAIT);
         }
         std::thread::sleep(BATCH_PACE);
+        crate::budget::meminfo().available_bytes >= MIN_FREE_BYTES
+    }
+}
+
+/// Bytes of message bodies to ask for in one FETCH on this box. Smaller boxes
+/// cap it to a quarter of free memory so one reply cannot fill the machine.
+fn fetch_bytes() -> u64 {
+    const MIB: u64 = 1024 * 1024;
+    let m = crate::budget::meminfo();
+    if m.total_bytes >= 1536 * MIB {
+        FETCH_BYTES
+    } else {
+        (m.available_bytes / 4).clamp(8 * MIB, FETCH_BYTES)
     }
 }
 

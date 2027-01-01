@@ -3,7 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildBackupRows } from "../lib/backupRows.js";
-import { PHRASE_QUERY_KEY } from "../lib/cloudPhraseStatus.js";
+import { PHRASE_QUERY_KEY } from "../lib/offsitePhraseStatus.js";
 import useBackupRows from "./useBackupRows.js";
 
 const DAY = 24 * 3600;
@@ -13,8 +13,8 @@ const PHRASE = { set: true, set_at: 0, luna_id: "luna-1", signing_public: "", ch
 
 const ROUTES = {
   backups: "/api/v1/backups",
-  cloud: "/api/v1/cloud/backups",
-  phrase: "/api/v1/cloud/phrase",
+  offsite: "/api/v1/offsite/backups",
+  phrase: "/api/v1/offsite/phrase",
 };
 
 function jsonResponse(body, status = 200) {
@@ -44,10 +44,10 @@ function backup(overrides = {}) {
   };
 }
 
-function cloudBackup(overrides = {}) {
+function offsiteBackup(overrides = {}) {
   return backup({
     id: "c1",
-    kind: "cloud",
+    kind: "offsite",
     source_name: "Documents",
     source_path: "Documents",
     target_drive: undefined,
@@ -61,12 +61,12 @@ function cloudBackup(overrides = {}) {
 
 /**
  * Stubs fetch for the three routes.
- * opts.backups / cloud / phrase: response bodies (defaults: no backups, no cloud rows, phrase not due).
+ * opts.backups / offsite / phrase: response bodies (defaults: no backups, no offsite rows, phrase not due).
  * opts.hang: route names that never answer.
  * opts.fail: route names that answer with HTTP 500.
  */
-function stubApi({ backups = [], cloud = [], phrase = PHRASE, hang = [], fail = [] } = {}) {
-  const bodies = { backups, cloud, phrase };
+function stubApi({ backups = [], offsite = [], phrase = PHRASE, hang = [], fail = [] } = {}) {
+  const bodies = { backups, offsite, phrase };
   const fetchMock = vi.fn((url) => {
     const name = Object.keys(ROUTES).find((key) => String(url).endsWith(ROUTES[key]));
     if (!name) return Promise.resolve(jsonResponse({}, 404));
@@ -92,33 +92,33 @@ describe("useBackupRows", () => {
     vi.unstubAllGlobals();
   });
 
-  it("returns drive and cloud backups as one list, most urgent first", async () => {
+  it("returns drive and offsite backups as one list, most urgent first", async () => {
     const hardDrive = backup({ id: "b1", source_name: "Photos", hard: true, last_ok_at: now() - 3600 });
     const oldDrive = backup({ id: "b2", source_name: "Music", source_path: "Music", last_ok_at: now() - DAY });
-    const cloudRow = cloudBackup({ id: "c1", source_name: "Documents", last_ok_at: now() - 3 * DAY });
-    stubApi({ backups: [oldDrive, hardDrive], cloud: [cloudRow] });
+    const offsiteRow = offsiteBackup({ id: "c1", source_name: "Documents", last_ok_at: now() - 3 * DAY });
+    stubApi({ backups: [oldDrive, hardDrive], offsite: [offsiteRow] });
     const { result } = renderBackupRows();
     await waitFor(() => expect(result.current.isLoading).toBe(false));
-    expect(result.current.rows).toEqual(buildBackupRows([oldDrive, hardDrive], [cloudRow]));
-    // A hard error comes first, then the oldest good copy: cloud (3 days) before drive (1 day).
+    expect(result.current.rows).toEqual(buildBackupRows([oldDrive, hardDrive], [offsiteRow]));
+    // A hard error comes first, then the oldest good copy: offsite (3 days) before drive (1 day).
     expect(result.current.rows.map((r) => [r.id, r.kind])).toEqual([
       ["b1", "drive"],
-      ["c1", "cloud"],
+      ["c1", "offsite"],
       ["b2", "drive"],
     ]);
     expect(result.current.isError).toBe(false);
   });
 
   it("is loading, with no rows, until the backup lists arrive", () => {
-    stubApi({ hang: ["backups", "cloud"] });
+    stubApi({ hang: ["backups", "offsite"] });
     const { result } = renderBackupRows();
     expect(result.current.isLoading).toBe(true);
     expect(result.current.rows).toEqual([]);
     expect(result.current.isError).toBe(false);
   });
 
-  it("keeps rows empty while the cloud list is still loading", async () => {
-    stubApi({ backups: [backup()], hang: ["cloud"] });
+  it("keeps rows empty while offsite list is still loading", async () => {
+    stubApi({ backups: [backup()], hang: ["offsite"] });
     const { result, client } = renderBackupRows();
     await waitFor(() => expect(client.getQueryState(["backups"])?.status).toBe("success"));
     expect(client.getQueryData(["backups"])).toHaveLength(1);
@@ -127,7 +127,7 @@ describe("useBackupRows", () => {
   });
 
   it("returns no rows and no error when there are no backups at all", async () => {
-    stubApi({ backups: [], cloud: [] });
+    stubApi({ backups: [], offsite: [] });
     const { result } = renderBackupRows();
     await waitFor(() => expect(result.current.isLoading).toBe(false));
     expect(result.current.rows).toEqual([]);
@@ -135,16 +135,16 @@ describe("useBackupRows", () => {
   });
 
   it("reports an error and no rows when the drive backup list fails", async () => {
-    stubApi({ backups: [backup()], cloud: [cloudBackup()], fail: ["backups"] });
+    stubApi({ backups: [backup()], offsite: [offsiteBackup()], fail: ["backups"] });
     const { result } = renderBackupRows();
     await waitFor(() => expect(result.current.isLoading).toBe(false));
     expect(result.current.isError).toBe(true);
     expect(result.current.rows).toEqual([]);
   });
 
-  it("still returns drive rows when the cloud list fails (Connect off)", async () => {
+  it("still returns drive rows when offsite list fails (Connect off)", async () => {
     const drive = backup({ state: "failing", last_error: "The backup drive is full." });
-    stubApi({ backups: [drive], fail: ["cloud"] });
+    stubApi({ backups: [drive], fail: ["offsite"] });
     const { result } = renderBackupRows();
     await waitFor(() => expect(result.current.isLoading).toBe(false));
     expect(result.current.rows).toEqual(buildBackupRows([drive], []));
@@ -187,7 +187,7 @@ describe("useBackupRows", () => {
   });
 
   it("keeps the same rows array across re-renders when the data is unchanged", async () => {
-    stubApi({ backups: [backup()], cloud: [cloudBackup()] });
+    stubApi({ backups: [backup()], offsite: [offsiteBackup()] });
     const { result, rerender } = renderBackupRows();
     await waitFor(() => expect(result.current.rows).toHaveLength(2));
     const first = result.current.rows;
@@ -196,12 +196,12 @@ describe("useBackupRows", () => {
   });
 
   it("keeps the same rows array when a refetch returns the same lists", async () => {
-    stubApi({ backups: [backup()], cloud: [cloudBackup()] });
+    stubApi({ backups: [backup()], offsite: [offsiteBackup()] });
     const { result, rerender, client } = renderBackupRows();
     await waitFor(() => expect(result.current.rows).toHaveLength(2));
     const first = result.current.rows;
     await client.refetchQueries({ queryKey: ["backups"] });
-    await client.refetchQueries({ queryKey: ["cloud-backups"] });
+    await client.refetchQueries({ queryKey: ["offsite-backups"] });
     rerender();
     expect(result.current.rows).toBe(first);
   });
@@ -210,8 +210,8 @@ describe("useBackupRows", () => {
     const client = newClient();
     const drive = backup();
     client.setQueryData(["backups"], [drive]);
-    client.setQueryData(["cloud-backups"], []);
-    stubApi({ backups: [drive], cloud: [] });
+    client.setQueryData(["offsite-backups"], []);
+    stubApi({ backups: [drive], offsite: [] });
     const { result } = renderBackupRows(client);
     expect(result.current.isLoading).toBe(false);
     expect(result.current.rows).toEqual(buildBackupRows([drive], []));

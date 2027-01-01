@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { SIG_PUBLIC_LEN } from "@libreloom/ui/lib/cloud/backupCrypto.js";
-import { toBase64 } from "../../lib/cloudPhrase";
+import { SIG_PUBLIC_LEN } from "@libreloom/ui/lib/offsite/backupCrypto.js";
+import { toBase64 } from "../../lib/offsitePhrase";
 import PhraseStep from "./PhraseStep.jsx";
 
 const auth = vi.hoisted(() => ({ value: /** @type {any} */ ({ user: { id: 7 } }) }));
@@ -61,7 +61,7 @@ describe("PhraseStep", () => {
     const user = userEvent.setup();
     const sent = {};
     vi.stubGlobal("fetch", vi.fn(async (path, options = {}) => {
-      if (String(path).endsWith("/cloud/identity")) return reply({ luna_id: "luna-1", signing_public: SIGNING_PUBLIC });
+      if (String(path).endsWith("/offsite/identity")) return reply({ luna_id: "luna-1", signing_public: SIGNING_PUBLIC });
       sent.method = options.method;
       sent.body = JSON.parse(options.body);
       return reply({ set: true, set_at: 1 });

@@ -142,7 +142,7 @@ export default [
     },
   },
   {
-    // The Protect sheet mounts five queries and its cloud section the moment
+    // The Protect sheet mounts five queries and its offsite section the moment
     // the entrance starts; measured from the folder's own Back up action. This
     // scenario has a second drive and Connect, so the sheet is at its fullest.
     id: "files/protect-open",

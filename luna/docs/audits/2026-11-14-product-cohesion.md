@@ -20,7 +20,7 @@ The findings below describe the original audited checkout. Follow-up regression 
 
 ### 1. High — Disconnecting Luna starts a deletion deadline the confirmation does not disclose
 
-**Journey:** In Connect -> Devices, choose **Unbind Luna** with cloud backups stored. The confirmation says: “Cloud backups stay on this account and stay billed until you turn off payment in Cloud backups.” The server instead marks the device's cloud identities for deletion after 30 days. The retention worker enforces that deadline independently of turning payment off.
+**Journey:** In Connect -> Devices, choose **Unbind Luna** with offsite backups stored. The confirmation says: “Offsite backups stay on this account and stay billed until you turn off payment in Offsite backups.” The server instead marks the device's offsite identities for deletion after 30 days. The retention worker enforces that deadline independently of turning payment off.
 
 The Luna-side route is even less explicit: Settings -> About -> Advanced -> **Remove device token** executes immediately. Its only explanation is that it disables Luna Connect. This calls `deactivate`, which calls Connect's unregister endpoint and reaches the same unbind/deletion policy when Connect is reachable. If Connect is unreachable, local removal still succeeds, so remote unlinking and retention state can differ from what the user expects.
 
@@ -32,25 +32,25 @@ The Luna-side route is even less explicit: Settings -> About -> Advanced -> **Re
 - `web/src/components/settings/ConnectDeviceCodeForm.jsx:93,150` — limited explanation and immediate mutation.
 - `crates/lunad/src/net/connect.rs:692-710` — best-effort unregister followed by local token removal.
 
-**Impact:** A person can deliberately leave payment enabled believing that preserves their backups, yet lose them after 30 days. Turning off a local connectivity feature also has an undisclosed cloud-data consequence.
+**Impact:** A person can deliberately leave payment enabled believing that preserves their backups, yet lose them after 30 days. Turning off a local connectivity feature also has an undisclosed offsite-data consequence.
 
-**Recommendation:** Give both entry points the same explicit retention explanation and confirmation: public access stops, uploads stop, stored copies are deleted after 30 days unless relinked, and billing continues while storage remains. Distinguish successful local disablement from confirmed cloud unlinking. The Backups page already displays a deletion date after unlinking (`connect/web/src/pages/BackupsPage.jsx`, `unpairedNote`); the warning belongs before the decision too.
+**Recommendation:** Give both entry points the same explicit retention explanation and confirmation: public access stops, uploads stop, stored copies are deleted after 30 days unless relinked, and billing continues while storage remains. Distinguish successful local disablement from confirmed offsite unlinking. The Backups page already displays a deletion date after unlinking (`connect/web/src/pages/BackupsPage.jsx`, `unpairedNote`); the warning belongs before the decision too.
 
 ### 2. High — Reset does not warn about losing local backup keys or the recovery prerequisites
 
-**Journey:** Reset an existing Luna with cloud backups. The confirmation emphasizes that drive files are not deleted and remote access turns off. It neither prompts users to preserve their recovery phrases nor explains that the backup catalog and keys are removed.
+**Journey:** Reset an existing Luna with offsite backups. The confirmation emphasizes that drive files are not deleted and remote access turns off. It neither prompts users to preserve their recovery phrases nor explains that the backup catalog and keys are removed.
 
 **Evidence:**
 
 - `web/src/components/settings/categories/ResetLunaCard.jsx:42,59` — descriptions shown before reset.
 - `crates/lunad/src/api/search.rs:299-319` — deactivates Connect and resets the database.
-- `crates/lunad/src/db.rs:594-625` — deletes protections, cloud identity, user keys, backup keys and snapshot metadata.
-- `crates/lunad/src/api/cloud_restore.rs:1-6` — restoring the backup catalog requires the browser to open sealed key copies with the recovery phrase.
-- `web/src/components/cloud/CloudRestoreCard.jsx:130-149` — recovery requires the signing identity and phrase; may require reconnecting original drives.
+- `crates/lunad/src/db.rs:594-625` — deletes protections, offsite identity, user keys, backup keys and snapshot metadata.
+- `crates/lunad/src/api/offsite_restore.rs:1-6` — restoring the backup catalog requires the browser to open sealed key copies with the recovery phrase.
+- `web/src/components/offsite/OffsiteRestoreCard.jsx:130-149` — recovery requires the signing identity and phrase; may require reconnecting original drives.
 
-**Impact:** “Files stay” is true of the original drive bytes but is not sufficient to make an informed reset decision. People can discard the only locally available keys before realizing they need their saved phrases to recover cloud copies. Reset also invokes the cloud-unlink policy in finding 1.
+**Impact:** “Files stay” is true of the original drive bytes but is not sufficient to make an informed reset decision. People can discard the only locally available keys before realizing they need their saved phrases to recover offsite copies. Reset also invokes offsite-unlink policy in finding 1.
 
-**Recommendation:** Before reset, explain that backup jobs stop and saved backup keys/catalogs are removed. Prompt every affected person to preserve their recovery phrase, and explain the cloud retention deadline and relinking step. Do not imply reset itself erases original drive files or immediately deletes cloud objects.
+**Recommendation:** Before reset, explain that backup jobs stop and saved backup keys/catalogs are removed. Prompt every affected person to preserve their recovery phrase, and explaoffsite retention deadline and relinking step. Do not imply reset itself erases original drive files or immediately deletes offsite objects.
 
 ### 3. High — Android cannot reliably resume a partially completed photo batch
 
@@ -82,21 +82,21 @@ The worker only saves its progress marker after the entire image/video batch fin
 
 **Recommendation:** Scope upload history to the Luna, drive and folder. On destination change, explicitly offer to copy the existing library or start with new items, with the consequence stated before saving. Handle any in-flight job against the old destination as part of that change.
 
-### 5. Medium — A failed cloud backup listing is displayed as an empty backup collection
+### 5. Medium — A failed offsite backup listing is displayed as an empty backup collection
 
-**Journey:** Open Luna -> Settings -> Luna Connect while the initial `/api/v1/cloud/backups` request fails.
+**Journey:** Open Luna -> Settings -> Luna Connect while the initial `/api/v1/offsite/backups` request fails.
 
-**Evidence:** `web/src/components/settings/categories/CloudBackupCategory.jsx:155-164,276-285` defaults absent query data to `[]`, then displays “Nothing is backed up to the cloud yet.” It does not branch on the listing query's loading or error state. Its separate `error` state covers mutations, not this request.
+**Evidence:** `web/src/components/settings/categories/OffsiteBackupCategory.jsx:155-164,276-285` defaults absent query data to `[]`, then displays “Nothing is backed up offsite yet.” It does not branch on the listing query's loading or error state. Its separate `error` state covers mutations, not this request.
 
 **Impact:** A connectivity/server failure is presented as a statement about whether backups exist. This is especially misleading during recovery or when someone is checking whether files are safe.
 
 **Recommendation:** Show separate loading, failed-with-retry, and successfully-empty states. Never infer absence of backups from absent query data.
 
-### 6. Medium — The cloud recovery entry point disappears when its status check fails
+### 6. Medium — Offsite recovery entry point disappears when its status check fails
 
 **Journey:** After losing the local backup catalog, open Luna Connect settings while the restore-status request fails.
 
-**Evidence:** `web/src/components/cloud/CloudRestoreCard.jsx:116-117` returns nothing on `restore.isError`. The adjacent private-item recovery card already provides an explicit warning and retry on the equivalent failure (`web/src/components/cloud/PrivateRestoreCard.jsx:79-96`).
+**Evidence:** `web/src/components/offsite/OffsiteRestoreCard.jsx:116-117` returns nothing on `restore.isError`. The adjacent private-item recovery card already provides an explicit warning and retry on the equivalent failure (`web/src/components/offsite/PrivateRestoreCard.jsx:79-96`).
 
 **Impact:** The user cannot distinguish “nothing to recover” from “Luna could not check.” The recovery action disappears precisely when connectivity or server problems may require guidance.
 
@@ -130,7 +130,7 @@ Fix the disconnect/reset warnings first because they affect irreversible decisio
 
 Android compiled and all 79 unit tests passed, including interrupted batches with a failed completion acknowledgment, same-date images/videos, repeat runs, destination changes and actual completion timestamps. The MediaStore test fixture now supplies readable streams, and the HTTP fixture preserves overwrite query parameters.
 
-The full run passed the daemon workspace tests (including 1,650 lunad tests) and browser recovery checks. The backup-list tests (20) and cloud recovery card tests (14) passed. Verification also corrected the error button's surface, saved completion timestamps per item for partial batches, and cleared former in-progress unlink purge markers. Connect regression coverage checks both unlink entry points with paid storage a year later.
+The full run passed the daemon workspace tests (including 1,650 lunad tests) and browser recovery checks. The backup-list tests (20) and offsite recovery card tests (14) passed. Verification also corrected the error button's surface, saved completion timestamps per item for partial batches, and cleared former in-progress unlink purge markers. Connect regression coverage checks both unlink entry points with paid storage a year later.
 
 The full Luna run was not green: it reported eight web failures in FilesPage, GalleryPage, FormatDriveFlow and EditorLoadingScreen, outside the files changed for these fixes. Those failures are unresolved and are not classified as flaky. The initial new-test TypeScript error was corrected. No physical Android device or live payment service was used.
 

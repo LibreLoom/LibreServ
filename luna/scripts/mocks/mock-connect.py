@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = Path(os.environ.get("LUNA_DATA_DIR", ROOT / "dev"))
 DEFAULT_HOST = os.environ.get("MOCK_CONNECT_HOST", "127.0.0.1")
 DEFAULT_PORT = int(os.environ.get("MOCK_CONNECT_PORT", "18765"))
-DEFAULT_STORAGE_DIR = Path(os.environ.get("LUNA_MOCK_STORAGE_DIR", DATA_DIR / "mock-cloud-storage"))
+DEFAULT_STORAGE_DIR = Path(os.environ.get("LUNA_MOCK_STORAGE_DIR", DATA_DIR / "mock-offsite-storage"))
 DEFAULT_STATE_FILE = DATA_DIR / "mock-connect-state.json"
 PID_FILE = DATA_DIR / "mock-connect.pid"
 DEVICE_TOKEN_FILE = DATA_DIR / "device-token"
@@ -758,24 +758,24 @@ class MockState:
         with self._lock:
             _, error = self._storage_binding_locked(account_id, luna_id, device_id, claim=False)
             if error:
-                return (409 if error == "limit" else 403), {"error": "Cloud storage belongs to another device or this account has too many Lunas."}
+                return (409 if error == "limit" else 403), {"error": "Offsite storage belongs to another device or this account has too many Lunas."}
             if not self.backup_unlocked:
-                return 402, {"error": "Add a payment card at connect.luna.libreloom.org to store your cloud backup."}
+                return 402, {"error": "Add a payment card at connect.luna.libreloom.org to store your offsite backup."}
             target = self.storage_luna_dir(account_id, luna_id) / "packs" / pack_id
             if target.is_file():
                 return 200, {"ok": True, "id": pack_id, "created": False}
             remaining = self.quota_bytes - self.storage_used(account_id)
             if remaining <= 0:
-                return 507, {"error": "Your cloud storage is full."}
+                return 507, {"error": "Your offsite storage is full."}
             if len(body) > MAX_STORAGE_PACK_BYTES and remaining >= MAX_STORAGE_PACK_BYTES:
-                return 413, {"error": "That data is too large to store in cloud storage. The limit is 64 MB per piece."}
+                return 413, {"error": "That data is too large to store in offsite storage. The limit is 64 MB per piece."}
             if len(body) > remaining:
-                return 507, {"error": "Your cloud storage is full."}
+                return 507, {"error": "Your offsite storage is full."}
             if hashlib.sha256(body).hexdigest() != pack_id:
                 return 400, {"error": "The data did not match its ID. Try the upload again from Luna."}
             _, error = self._storage_binding_locked(account_id, luna_id, device_id, claim=True)
             if error:
-                return (409 if error == "limit" else 403), {"error": "Cloud storage belongs to another device or this account has too many Lunas."}
+                return (409 if error == "limit" else 403), {"error": "Offsite storage belongs to another device or this account has too many Lunas."}
             write_private_atomic(target, body)
             self.save()
             return 200, {"ok": True, "id": pack_id, "size": len(body), "created": True}
@@ -786,30 +786,30 @@ class MockState:
         with self._lock:
             binding, error = self._storage_binding_locked(account_id, luna_id, device_id, claim=False)
             if error:
-                return (409 if error == "limit" else 403), {"error": "Cloud storage belongs to another device or this account has too many Lunas."}
+                return (409 if error == "limit" else 403), {"error": "Offsite storage belongs to another device or this account has too many Lunas."}
             if not self.backup_unlocked:
-                return 402, {"error": "Add a payment card at connect.luna.libreloom.org to store your cloud backup."}
+                return 402, {"error": "Add a payment card at connect.luna.libreloom.org to store your offsite backup."}
             if len(body) > MAX_STORAGE_RECORD_BYTES:
                 return 413, {"error": "That record is too large. The limit is 1 MB."}
             target = self.storage_luna_dir(account_id, luna_id) / "records" / kind / name
             old_size = target.stat().st_size if target.is_file() else 0
             if self.storage_used(account_id) - old_size + len(body) > self.quota_bytes:
-                return 507, {"error": "Your cloud storage is full."}
+                return 507, {"error": "Your offsite storage is full."}
             key = ""
             if kind == "identity" and name == "public":
                 key = body.decode("ascii", errors="ignore").strip().lower()
                 if len(key) != 3968 or any(char not in "0123456789abcdef" for char in key):
                     return 400, {"error": "That signing key is not valid. Update Luna and try again."}
                 if binding is not None and binding.get("signing_public") not in ("", key):
-                    return 409, {"error": "Cloud storage already has a different signing key for this Luna."}
+                    return 409, {"error": "Offsite storage already has a different signing key for this Luna."}
             binding, error = self._storage_binding_locked(account_id, luna_id, device_id, claim=True)
             if error:
-                return (409 if error == "limit" else 403), {"error": "Cloud storage belongs to another device or this account has too many Lunas."}
+                return (409 if error == "limit" else 403), {"error": "Offsite storage belongs to another device or this account has too many Lunas."}
             if key:
                 assert binding is not None
                 error = self._set_signing_public_locked(binding, key)
                 if error:
-                    return 409, {"error": "Cloud storage already has a different signing key for this Luna."}
+                    return 409, {"error": "Offsite storage already has a different signing key for this Luna."}
             write_private_atomic(target, body)
             self._bump_record_version_locked(account_id, luna_id)
             self.save()
@@ -1055,9 +1055,9 @@ class MockConnectHandler(BaseHTTPRequestHandler):
         error = self.state.check_storage_binding(account_id, luna_id, device_id)
         if error:
             if error == "forbidden":
-                self._send_json(403, {"error": "This Luna's cloud storage belongs to another device on your account."})
+                self._send_json(403, {"error": "This Luna's offsite storage belongs to another device on your account."})
             else:
-                self._send_json(409, {"error": "This account already has 25 Lunas with cloud backups."})
+                self._send_json(409, {"error": "This account already has 25 Lunas with offsite backups."})
             return None
         return account_id, device_id, luna_id
 
@@ -1117,10 +1117,10 @@ class MockConnectHandler(BaseHTTPRequestHandler):
         if self._simulation():
             return True
         if self.state.mode == "storage_full":
-            self._send_json(507, {"error": "Your cloud storage is full."})
+            self._send_json(507, {"error": "Your offsite storage is full."})
             return True
         if self.state.mode == "backup_locked" or not self.state.backup_unlocked:
-            self._send_json(402, {"error": "Add a payment card at connect.luna.libreloom.org to store your cloud backup."})
+            self._send_json(402, {"error": "Add a payment card at connect.luna.libreloom.org to store your offsite backup."})
             return True
         return False
 
@@ -1206,7 +1206,7 @@ class MockConnectHandler(BaseHTTPRequestHandler):
                 return
             target = self._safe_object_path(path[len("/api/v1/backup/objects/") :])
             if not target or not target.is_file():
-                self._send_json(404, {"error": "That file is not in cloud backup."})
+                self._send_json(404, {"error": "That file is not in offsite backup."})
                 return
             try:
                 data = target.read_bytes()
@@ -1269,9 +1269,9 @@ class MockConnectHandler(BaseHTTPRequestHandler):
                 status = {"invalid": 400, "forbidden": 403, "conflict": 409, "limit": 409}[error]
                 messages = {
                     "invalid": "That signing key is not valid. Update Luna and try again.",
-                    "forbidden": "This Luna's cloud storage belongs to another device on your account.",
-                    "conflict": "Cloud storage already has a different signing key for this Luna.",
-                    "limit": "This account already has 25 Lunas with cloud backups.",
+                    "forbidden": "This Luna's offsite storage belongs to another device on your account.",
+                    "conflict": "Offsite storage already has a different signing key for this Luna.",
+                    "limit": "This account already has 25 Lunas with offsite backups.",
                 }
                 self._send_json(status, {"error": messages[error]})
                 return
@@ -1443,12 +1443,12 @@ class MockConnectHandler(BaseHTTPRequestHandler):
                 return
             target = self._safe_object_path(path[len("/api/v1/backup/objects/") :])
             if not target:
-                self._send_json(400, {"error": "Cloud backup did not receive a valid file path."})
+                self._send_json(400, {"error": "Offsite backup did not receive a valid file path."})
                 return
             try:
                 body = self._read_body()
             except ValueError:
-                self._send_json(400, {"error": "Cloud backup did not receive a valid upload."})
+                self._send_json(400, {"error": "Offsite backup did not receive a valid upload."})
                 return
             digest = hashlib.sha256(body).hexdigest()
             client_hash = self.headers.get("X-Content-Hash", "").strip().lower()
@@ -1513,22 +1513,22 @@ class MockConnectHandler(BaseHTTPRequestHandler):
         if category == "usage":
             error, usage = self.state.storage_usage(account_id, luna_id, device_id)
             if error:
-                self._send_json(403, {"error": "This Luna's cloud storage belongs to another device on your account."})
+                self._send_json(403, {"error": "This Luna's offsite storage belongs to another device on your account."})
                 return
             self._send_json(200, usage)
             return
         if category == "pack":
             if not STORAGE_PACK_ID_RE.fullmatch(first):
-                self._send_json(404, {"error": "That pack is not in cloud storage."})
+                self._send_json(404, {"error": "That pack is not in offsite storage."})
                 return
             target = self.state.storage_luna_dir(account_id, luna_id) / "packs" / first
             if not target.is_file():
-                self._send_json(404, {"error": "That pack is not in cloud storage."})
+                self._send_json(404, {"error": "That pack is not in offsite storage."})
                 return
             try:
                 data = target.read_bytes()
             except OSError:
-                self._send_json(404, {"error": "That pack is not in cloud storage."})
+                self._send_json(404, {"error": "That pack is not in offsite storage."})
                 return
             self.state.record_storage_egress(account_id, len(data))
             self._send(200, data, "application/octet-stream")
@@ -1544,14 +1544,14 @@ class MockConnectHandler(BaseHTTPRequestHandler):
                 return
             error, names, version = self.state.list_storage_records(account_id, device_id, luna_id, first)
             if error:
-                self._send_json(403, {"error": "This Luna's cloud storage belongs to another device on your account."})
+                self._send_json(403, {"error": "This Luna's offsite storage belongs to another device on your account."})
                 return
             paged = bool({"limit", "after", "prefix", "version", "total"}.intersection(query))
             if not paged:
                 self._send_json(200, {"names": names})
                 return
             if requested_version is not None and requested_version != version:
-                self._send_json(409, {"error": "The cloud backup list changed during restore. Try restoring again."})
+                self._send_json(409, {"error": "Offsite backup list changed during restore. Try restoring again."})
                 return
             matching = [name for name in names if not prefix or name.startswith(prefix)]
             total = len(matching) if requested_total is None else requested_total
@@ -1565,16 +1565,16 @@ class MockConnectHandler(BaseHTTPRequestHandler):
             return
         if category == "record":
             if not valid_storage_name(first) or not valid_storage_name(second):
-                self._send_json(404, {"error": "That record is not in cloud storage."})
+                self._send_json(404, {"error": "That record is not in offsite storage."})
                 return
             target = self.state.storage_luna_dir(account_id, luna_id) / "records" / first / second
             if not target.is_file():
-                self._send_json(404, {"error": "That record is not in cloud storage."})
+                self._send_json(404, {"error": "That record is not in offsite storage."})
                 return
             try:
                 data = target.read_bytes()
             except OSError:
-                self._send_json(404, {"error": "That record is not in cloud storage."})
+                self._send_json(404, {"error": "That record is not in offsite storage."})
                 return
             self.state.record_storage_egress(account_id, len(data))
             self._send(200, data, "application/octet-stream")
@@ -1613,9 +1613,9 @@ class MockConnectHandler(BaseHTTPRequestHandler):
             if category == "record":
                 self._send_json(413, {"error": "That record is too large. The limit is 1 MB."})
             elif self.state.quota_bytes - self.state.storage_used(account_id) < MAX_STORAGE_PACK_BYTES:
-                self._send_json(507, {"error": "Your cloud storage is full."})
+                self._send_json(507, {"error": "Your offsite storage is full."})
             else:
-                self._send_json(413, {"error": "That data is too large to store in cloud storage. The limit is 64 MB per piece."})
+                self._send_json(413, {"error": "That data is too large to store in offsite storage. The limit is 64 MB per piece."})
             return
         except ValueError:
             self._send_json(400, {"error": "Could not read that upload. Try again."})
@@ -1641,7 +1641,7 @@ class MockConnectHandler(BaseHTTPRequestHandler):
         category, first, second = route
         if category == "pack":
             if not STORAGE_PACK_ID_RE.fullmatch(first):
-                self._send_json(404, {"error": "That pack is not in cloud storage."})
+                self._send_json(404, {"error": "That pack is not in offsite storage."})
                 return
             relative = f"packs/{first}"
         else:
@@ -1651,7 +1651,7 @@ class MockConnectHandler(BaseHTTPRequestHandler):
             relative = f"records/{first}/{second}"
         error = self.state.delete_storage_object(account_id, device_id, luna_id, relative)
         if error:
-            self._send_json(403, {"error": "This Luna's cloud storage belongs to another device on your account."})
+            self._send_json(403, {"error": "This Luna's offsite storage belongs to another device on your account."})
             return
         self._send(204, b"", "application/json")
 
@@ -1711,7 +1711,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"  State:           {state.get('state', 'unknown')}")
     print(f"  Device token:    ...{state.get('device_token_hint') or '????'}")
     print(f"  Hostname:        {state.get('hostname') or 'None'}")
-    print(f"  Cloud Backup:    {'UNLOCKED' if state.get('backup_unlocked') else 'LOCKED'}")
+    print(f"  Offsite Backup:    {'UNLOCKED' if state.get('backup_unlocked') else 'LOCKED'}")
     print(f"  Stored Objects:  {storage.get('objects_count', 0)} ({storage.get('total_formatted', '0 B')})")
     print(f"  Storage Dir:     {storage.get('storage_dir', args.storage_dir)}")
     print("=" * 60)
@@ -1750,10 +1750,10 @@ def cmd_backup_unlock(args: argparse.Namespace) -> int:
         if code != 200:
             print(f"Error unlocking backup: {data}", file=sys.stderr)
             return 1
-        print(">> Cloud backup unlocked.")
+        print(">> Offsite backup unlocked.")
         return 0
     MockState(args.state_file, args.storage_dir).set_backup_unlocked(True)
-    print(">> Cloud backup unlocked in the state file.")
+    print(">> Offsite backup unlocked in the state file.")
     return 0
 
 
@@ -1763,10 +1763,10 @@ def cmd_backup_lock(args: argparse.Namespace) -> int:
         if code != 200:
             print(f"Error locking backup: {data}", file=sys.stderr)
             return 1
-        print(">> Cloud backup locked.")
+        print(">> Offsite backup locked.")
         return 0
     MockState(args.state_file, args.storage_dir).set_backup_unlocked(False)
-    print(">> Cloud backup locked in the state file.")
+    print(">> Offsite backup locked in the state file.")
     return 0
 
 

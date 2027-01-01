@@ -1,7 +1,7 @@
 # Group 24 — Settings cards
 
 Owned files: `components/settings/categories/{SystemUpdatesCard,SystemChecksCard,
-CloudBackupCategory,RemoteCategory,DeviceTokenAdvanced,UsersCategory,
+OffsiteBackupCategory,RemoteCategory,DeviceTokenAdvanced,UsersCategory,
 OpenSourceLicenses,DevicesCategory,LunaConnectCategory,AboutCategory,
 UpdateSourceCard,EditUserModal,ResetLunaCard}.jsx`.
 
@@ -25,8 +25,8 @@ cd luna/web && LUNA_MOTION_SOFT=1 LUNA_MOTION_CASES=24/ LUNA_MOTION_REPEAT=3 npm
   `LUNA_MOTION_SOFTWARE` was never set.
 - Runs used below (all 2026-12-07):
   - `06:34Z` — before any of this group's edits, one run per case.
-  - `06:39Z` — after the Users fix and the cloud FLIP plumbing, one run.
-  - `06:49Z` — the cloud case alone, `REPEAT=3`, after the row memo.
+  - `06:39Z` — after the Users fix and offsite FLIP plumbing, one run.
+  - `06:49Z` — offsite case alone, `REPEAT=3`, after the row memo.
   - `06:52Z` — the whole group, `REPEAT=3`, at load 12-14.
   - `07:12Z` — the whole group again, `REPEAT=3`, at load 7-14: **the table
     below**, and the final state of the case file.
@@ -47,7 +47,7 @@ over 24ms (budget 1); `long` is the longest main-thread task (budget 50ms).
 | Pending check disc (`m-spin`) | `24/checks-pending-spin` | 16.7 | 16.7 | **16.8** | **0** | 0ms | 0 / 0ms | 44 / 7.3ms | **pass** |
 | Folded Update section (`m-expand`) | `24/update-source-expand` | 16.7 | 16.8 | 33.3 | 1 | 0ms | 25 / 8.9ms | 39 / 9ms | **pass** |
 | Role picker (`m-menu`) | `24/edit-user-role-menu` | 16.7 | 16.7 | **16.8** | **0** | 0ms | 3 / 1.2ms | 11 / 3.5ms | **pass** |
-| Cloud backup list closing a gap (`js:flip-list`) | `24/cloud-backup-reorder` | 16.7 | 16.8 | 50.0 | 2 | 0ms | 21 / 8ms | 56 / 16.7ms | fail |
+| Offsite backup list closing a gap (`js:flip-list`) | `24/offsite-backup-reorder` | 16.7 | 16.8 | 50.0 | 2 | 0ms | 21 / 8ms | 56 / 16.7ms | fail |
 | Closing Edit user, table behind the dialog | `24/edit-user-close` | 16.7 | 16.7 | **16.8** | **0** | 0ms | 2 / 2ms | 13 / 15ms | **pass** |
 
 Per-run maxima / missed frames (`07:12Z`):
@@ -56,11 +56,11 @@ Per-run maxima / missed frames (`07:12Z`):
 - pending spin: **16.8/0, 16.8/0, 16.8/0**
 - expand: **16.7/0, 16.8/0**, 33.3/1
 - role menu: **16.8/0, 16.8/0, 16.8/0**
-- cloud: 50.0/2, 33.4/2, 50.0/2
+- offsite: 50.0/2, 33.4/2, 50.0/2
 - close dialog: **16.8/0, 16.8/0, 16.8/0**
 
 The same six at load 12-14 (`06:52Z`) were worse in five of six: updates 200/14,
-spin 66.6/3, expand 33.4/3, role menu 33.3/1, cloud 100.1/6, close 16.8/0 (the
+spin 66.6/3, expand 33.4/3, role menu 33.3/1, offsite 100.1/6, close 16.8/0 (the
 same). That
 is the machine, not the code: the recipes record identical animations and
 layout counts in both runs.
@@ -73,7 +73,7 @@ layout counts in both runs.
 | `24/checks-pending-spin` | 16.8, 0 missed, 0 layouts | 16.8, 0 missed (with the toast ring still in the window) | `07:02Z` alone: 16.8/0, 33.3/1, 83.3/1 |
 | `24/update-source-expand` | 16.7, 0 missed | 16.8, 0 missed, 26 layouts / 11.6ms | — |
 | `24/edit-user-role-menu` | 16.8, 0 missed | 16.7, 0 missed | — |
-| `24/cloud-backup-reorder` | 33.4, 2 missed | 100.0, 3 missed, 69ms task (before the row memo) | `06:49Z` alone: 33.4/3, 49.9/2, 50.0/2, **0 long tasks** |
+| `24/offsite-backup-reorder` | 33.4, 2 missed | 100.0, 3 missed, 69ms task (before the row memo) | `06:49Z` alone: 33.4/3, 49.9/2, 50.0/2, **0 long tasks** |
 | `24/edit-user-close` | 16.8, 0 missed | 16.8, 0 missed | 3 of 3 at 16.8 in every run since the fix |
 
 **Reading it:** `m-spin`, `m-expand` and `m-menu` are clean — 16.7/16.8ms with
@@ -89,7 +89,7 @@ the same frame the content changes; they are covered under "Defects" below.
 | `24/checks-pending-spin` | `settings/about-versions`, a check put in `pending` and refreshed through Storage details' cleanup | no-op (the spin is already running) | 700ms | `m-spin` rotate on `svg.lucide-loader-circle` 15x15 — the only animation in the window (the cleanup's toast and its 3s ring are waited out in setup) |
 | `24/update-source-expand` | `settings/update-source` | open the folded "Updates" section | 800ms | `m-expand` grid-template-rows + opacity on `div.m-expand` (743x90); `m-chevron` |
 | `24/edit-user-role-menu` | `settings/edit-user` | open the Role picker inside Edit Sam | 500ms | `m-menu` translate+opacity+scale (684x63) |
-| `24/cloud-backup-reorder` | `settings/remote-on`, three cloud backups seeded into the fake's world | Delete the first backup (confirm clicked) | 900ms | `js:flip-list` `translate` (745x191, the wrapper); `m-dialog`/`m-scrim` exit; `m-toast`; the card's height glide |
+| `24/offsite-backup-reorder` | `settings/remote-on`, three offsite backups seeded into the fake's world | Delete the first backup (confirm clicked) | 900ms | `js:flip-list` `translate` (745x191, the wrapper); `m-dialog`/`m-scrim` exit; `m-toast`; the card's height glide |
 | `24/edit-user-close` | `settings/edit-user` | Escape | 700ms | `m-dialog` + `m-scrim` exit (group 04); what it measures is the absence of a re-render behind them |
 
 ## Defects and fixes
@@ -135,10 +135,10 @@ unchanged; clicking your own row goes to `#security`; Add user opens its
 dialog; Remove Sam shows the private-folder wording and removes the row with
 the "User removed." toast.
 
-### D2 (fixed) — the cloud backup list never ran the FLIP at all
+### D2 (fixed) — offsite backup list never ran the FLIP at all
 
-`CloudBackupCategory` called `useFlipList(listRef, ids)` and passed
-`data-flip-key={backup.id}` to `<CloudBackupRow>`, but `CloudBackupRow`'s
+`OffsiteBackupCategory` called `useFlipList(listRef, ids)` and passed
+`data-flip-key={backup.id}` to `<OffsiteBackupRow>`, but `OffsiteBackupRow`'s
 signature only destructures the props it uses and renders `<BackupItem>`
 without spreading the rest: **the attribute never reached the DOM**, so the
 hook's `container.querySelectorAll("[data-flip-key]")` found no children and
@@ -159,14 +159,14 @@ rows have none. After the fix the same case records the animation:
 :translate  [div. 745x191]
 ```
 
-Fix in `CloudBackupCategory.jsx`: each row is wrapped in
+Fix in `OffsiteBackupCategory.jsx`: each row is wrapped in
 `<div key={backup.id} data-flip-key={backup.id}>` (the hook moves the
 container's children, so the key must sit on a real element), and the row's
 spacing comes from that wrapper.
 
 A second, smaller cost in the same flow: every mutation re-rendered the entire
 category, including all rows and the recovery phrase card above them. Fixed in
-the same file by `memo`-izing `CloudBackupRow` (with `useCallback` run/check/
+the same file by `memo`-izing `OffsiteBackupRow` (with `useCallback` run/check/
 delete handlers) and wrapping `RecoveryPhraseCard` in a local `memo` component.
 Before/after of the delete case, worst of 3:
 
@@ -202,7 +202,7 @@ drop the height glide for this card (`noHeightAnim`), drop the toast for a
 check that already reports its result inline, or defer the update block a
 frame. Each is a design decision outside this group's files.
 
-### Reported (unfixed) — the cloud delete still misses two frames
+### Reported (unfixed) — offsite delete still misses two frames
 
 After the two fixes the delete case is 2 missed frames in all three runs with
 no long task on a quiet machine (`07:12Z`: 50.0/2, 33.4/2, 50.0/2; earlier
@@ -231,15 +231,15 @@ a list delete, or the confirm's exit and the list commit not sharing a frame
 
 ## Findings for other owners and the harness
 
-1. **`settings/cloud-backups` cannot reach its own page.** The seed sets the
+1. **`settings/offsite-backups` cannot reach its own page.** The seed sets the
    Connect state but no `device_token`, and `visibleCategories()` hides Luna
    Connect without one, so `/settings#luna_connect` falls back to Appearance
    (verified in the browser). The scenario's own checklist ("The page holds both
-   the Luna Connect address and cloud backup") cannot run, and any screenshot
+   the Luna Connect address and offsite backup") cannot run, and any screenshot
    of it shows Appearance. It needs `device_token` in the seed.
-2. **No scenario has a device token *and* cloud backups**, so
-   `24/cloud-backup-reorder` uses `settings/remote-on` and puts three rows in
-   the fake's `world.cloudBackups` in `setup`; the card's 30s poll brings them
+2. **No scenario has a device token *and* offsite backups**, so
+   `24/offsite-backup-reorder` uses `settings/remote-on` and puts three rows in
+   the fake's `world.offsiteBackups` in `setup`; the card's 30s poll brings them
    in, which is why that case's setup takes ~30s. A seed with both would remove
    the wait.
 3. **There is no row actions menu in the users table.** Its Actions column is
@@ -263,21 +263,21 @@ a list delete, or the confirm's exit and the list commit not sharing a frame
 - `24/updates-check-arrives` (marginal, shared cost: Card height glide + toast +
   dev build). Also the check's own spinner is `m-comet` (group 06), not `m-spin`,
   because `Button` loading uses `Spinner`.
-- `24/cloud-backup-reorder`: 2 missed frames per run on a quiet machine from
+- `24/offsite-backup-reorder`: 2 missed frames per run on a quiet machine from
   the delete commit + confirm exit + card height glide; the FLIP itself is clean.
 - `24/checks-pending-spin` and `24/update-source-expand` pass 3 of 3 on a quiet
   machine (16.8ms, 0 missed); they tip over only under load (83.3ms / 78ms task
   and 33.4ms / 3 missed in single runs at load 16 and 13), with identical
   recipes and layout counts: one `rotate` on a 15x15 svg, one grid-row glide on
   two pill rows.
-- The `settings/cloud-backups` scenario defect and the missing device-token +
-  cloud-backup seed are not this group's files.
+- The `settings/offsite-backups` scenario defect and the missing device-token +
+  offsite-backup seed are not this group's files.
 
 ## Files
 
 - `luna/web/perf/motion/cases/24-settings-cards.js` — the six cases.
 - `luna/web/src/components/settings/categories/UsersCategory.jsx` — memoized
   people table, stable callbacks, module-level home/recovery links.
-- `luna/web/src/components/settings/categories/CloudBackupCategory.jsx` — FLIP
+- `luna/web/src/components/settings/categories/OffsiteBackupCategory.jsx` — FLIP
   key on a real element, memoized rows and recovery phrase card, stable
   row callbacks.

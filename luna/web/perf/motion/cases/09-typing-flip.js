@@ -1,7 +1,7 @@
 // Group 09 — Typing, counters, search, FLIP lists.
 //
 // The main subject is `shared/ui/motion/useFlip.js`: the hook every reordering
-// list runs (Table, SettingsSidebar, SettingsSearch, CloudBackupCategory,
+// list runs (Table, SettingsSidebar, SettingsSearch, OffsiteBackupCategory,
 // ConversationList, the Photos album grid). A reorder is measured where the
 // list is long and the change is big:
 //

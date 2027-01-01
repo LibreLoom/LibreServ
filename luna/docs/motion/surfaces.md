@@ -125,7 +125,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Settings sidebar | Category inserted / removed | `useFlipList` |
 | Settings cards | Row appears, collapsible | `Card late`, `useSpringExpand` |
 | Appearance palette chips (`AppearanceCategory.jsx`) | Pick a preset | `useSmoothResize` fast spatial chip width spring + `m-check` tick |
-| Cloud backup states | Connected / loading / empty / list | `m-late` per branch, `useFlipList` rows |
+| Offsite backup states | Connected / loading / empty / list | `m-late` per branch, `useFlipList` rows |
 | Device code panel | Created / dismissed | `m-late` |
 | Users private-folder cards | Query resolves | `Card late` |
 | System checks / storage / licenses | Loading to result, results already cached on mount | `m-skeleton`, `m-late`, measured height glide (`useAnimatedHeight`) |

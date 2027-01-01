@@ -112,7 +112,7 @@ export default function FilePickerModal({
     setError("");
   }, [rooted, rootList]);
 
-  const chooseCloudFile = useCallback((fullPath) => {
+  const chooseOffsiteFile = useCallback((fullPath) => {
     setSelected((prev) => (prev === fullPath ? null : fullPath));
     setStaged(null);
     setError("");
@@ -125,7 +125,7 @@ export default function FilePickerModal({
     setError("");
   }, []);
 
-  const handleSelect = useCallback((ctx) => chooseCloudFile(ctx.fullPath), [chooseCloudFile]);
+  const handleSelect = useCallback((ctx) => chooseOffsiteFile(ctx.fullPath), [chooseOffsiteFile]);
 
   function takeDeviceFile(input) {
     const files = filesFromFileList(input.files);

@@ -189,9 +189,9 @@ Severity: P1 (cross-user mailbox access). Confidence: high.
 
 Where (at `efd08d106`):
 - `luna/crates/lunad/src/db.rs:634-673` (`factory_reset`): deletes the table
-  rows and `meta`, then calls `remove_all_cloud_secrets` at `:669-670`.
-- `luna/crates/lunad/src/secrets.rs:281-289` (`remove_all_cloud_secrets`):
-  removes only `cloud-signing-seed` and `backup-keys/`. It never touches
+  rows and `meta`, then calls `remove_all_offsite_secrets` at `:669-670`.
+- `luna/crates/lunad/src/secrets.rs:281-289` (`remove_all_offsite_secrets`):
+  removes only `offsite-signing-seed` and `backup-keys/`. It never touches
   `MAIL_CREDENTIALS_DIR` (`secrets.rs:35`) or `MASTER_FILE`
   (`secrets.rs:28`).
 - `luna/crates/lunad/src/db.rs:869-891` (`delete_user`): deletes
@@ -214,10 +214,10 @@ Where (at `efd08d106`):
   CAP_VIEW/CAP_EDIT on the file path only; `created_by` is never consulted.
 - `created_by` for mail backups is only stored and copied for jobs-list
   display (`registry.rs:41,54-61,199-210`; `scheduler.rs:191-200,246-257,413`).
-  Compare `api/backups.rs:364` and `api/cloud_backups.rs:341`, which do gate
+  Compare `api/backups.rs:364` and `api/offsite_backups.rs:341`, which do gate
   their backup types on `created_by`.
-- Test gap at `efd08d106`: `db.rs:3972-3997` (`factory_reset_clears_cloud_tables`)
-  checks only the cloud tables and files. No test checks credentials, the
+- Test gap at `efd08d106`: `db.rs:3972-3997` (`factory_reset_clears_offsite_tables`)
+  checks only offsite tables and files. No test checks credentials, the
   master key, or a deleted user's backups.
 
 Exact sequence, factory reset (at `efd08d106`):
@@ -226,7 +226,7 @@ Exact sequence, factory reset (at `efd08d106`):
    (`:369-378`), calls `db::factory_reset` (`:379`), then rotates the JWT
    secret (`:393`).
 2. `factory_reset` wipes `users`, `drives`, etc. and calls
-   `remove_all_cloud_secrets`; `{data_dir}/mail-credentials/*` and
+   `remove_all_offsite_secrets`; `{data_dir}/mail-credentials/*` and
    `{data_dir}/master_key` stay.
 3. The new Admin sets up. The old drive is added again; its `.lunamailbak`
    files and their `file_id`s are unchanged.
@@ -275,7 +275,7 @@ is never displayed, but it is used on their behalf.
 
 Fix landed (`9956006dc`, `469a5d0cc`; not run here): `db.rs` calls
 `secrets::remove_all_local_secrets`, which removes `mail-credentials/` and
-`master_key` in addition to the cloud secrets, and `secrets.rs` adds
+`master_key` in addition offsite secrets, and `secrets.rs` adds
 `factory_reset_erases_mail_credentials_and_the_master_key`. `delete_user` now
 calls `registry::remove_credentials_created_by` for the deleted account. That
 closes both paths; an unmounted drive is handled on the next reset (the
@@ -470,7 +470,7 @@ here.
    (`api/access/access_public.rs:1045-1058`,
    `api/access/access_stream.rs:511-537`).
 6. **F2, factory reset**: the report is correct at `efd08d106` (`db.rs:668-671`
-   removes only cloud secrets). `9956006dc` replaces this with
+   removes only offsite secrets). `9956006dc` replaces this with
    `remove_all_local_secrets`, which removes `mail-credentials/` and
    `master_key`; that half of F2 should be marked fixed once the change lands
    and its test runs. The `delete_user` half is not fixed by that change.
@@ -528,7 +528,7 @@ private target (step 6) are still missing from that commit.
 ### F2
 
 1. `factory_reset` unit test: save a mail credential, create `master_key`,
-   save a cloud seed/key, call `db::factory_reset`, assert the credential
+   save an offsite seed/key, call `db::factory_reset`, assert the credential
    directory and `master_key` are gone. (`9956006dc` adds this in
    `secrets.rs`.)
 2. Route test: after `POST /api/v1/system/factory-reset`, re-adopt the same

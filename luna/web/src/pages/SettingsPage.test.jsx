@@ -256,13 +256,13 @@ describe("SettingsPage", () => {
       expect(screen.getByRole("button", { name: /^Security$/i })).toHaveAttribute("aria-current", "page"));
   });
 
-  it("hides admin-only categories from a member, with Luna Connect and cloud backup merged", async () => {
+  it("hides admin-only categories from a member, with Luna Connect and offsite backup merged", async () => {
     stubFetch("user", true);
     renderPage();
     await screen.findByText("max");
     expect(screen.getByText(/You're signed in as a Member\. Some settings are only for an Admin/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Luna Connect$/i })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Cloud backup$/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Offsite backup$/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /^About$/i })).toBeNull();
   });
 
@@ -282,12 +282,12 @@ describe("SettingsPage", () => {
     expect(screen.getByRole("button", { name: /^About$/i })).toBeTruthy();
   });
 
-  it("still shows Luna Connect when Connect is inactive but a token is set, with cloud backup inside", async () => {
+  it("still shows Luna Connect when Connect is inactive but a token is set, with offsite backup inside", async () => {
     stubFetch("admin", false);
     renderPage();
     await screen.findByText("max");
     expect(screen.getByRole("button", { name: /^Luna Connect$/i })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Cloud backup$/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Offsite backup$/i })).toBeNull();
     expect(screen.getByRole("button", { name: /^About$/i })).toBeTruthy();
   });
 

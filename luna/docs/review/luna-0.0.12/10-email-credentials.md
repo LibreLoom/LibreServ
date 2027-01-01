@@ -104,7 +104,7 @@ Where: `luna/crates/lunad/src/db.rs:629-673` (`factory_reset`),
 `luna/crates/lunad/src/secrets.rs:35` and `:379-398` (the credential directory);
 the reset path was never extended by `aea4845e3`/`764a7c7ce`.
 
-What: `factory_reset` deletes the rows of `luna.db`, then removes the cloud signing
+What: `factory_reset` deletes the rows of `luna.db`, then removes offsite signing
 seed and backup keys (`db.rs:668-671`). It never touches
 `{data_dir}/mail-credentials/`, and no other code path removes that directory. The
 reset route ejects the drives but leaves their files, so after a reset every
@@ -124,7 +124,7 @@ box to a friend / sell it / reinstall" case, and it is exactly the class of secr
 reset exists to erase.
 
 Evidence: the table list in `factory_reset` contains no filesystem work except
-`remove_all_cloud_secrets`; `MAIL_CREDENTIALS_DIR` appears only in `secrets.rs`;
+`remove_all_offsite_secrets`; `MAIL_CREDENTIALS_DIR` appears only in `secrets.rs`;
 `rebuild_inner` opens each `.lunamailbak` and registers its `file_id`
 (`registry.rs:290-302`); `read_config` then loads that id's secret without any
 account or owner check (`sync.rs:245-253`).

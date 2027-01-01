@@ -4,7 +4,7 @@ Status: every brief below shipped (spinners `5134a023`, file list `ed629e48`, ga
 
 ## Luna Connect backup downloads (measured 2026-12-14)
 
-The Connect backup viewer decrypted a file by pulling whole packs (8 MiB each, `PACK_FLUSH_BYTES` in `lunad/src/backup/cloud/run.rs`) into the page and running every byte through JavaScript on the main thread. Measured in V8 on this machine, 32 MiB at a time:
+The Connect backup viewer decrypted a file by pulling whole packs (8 MiB each, `PACK_FLUSH_BYTES` in `lunad/src/backup/offsite/run.rs`) into the page and running every byte through JavaScript on the main thread. Measured in V8 on this machine, 32 MiB at a time:
 
 | Step | Then | Now |
 |---|---|---|

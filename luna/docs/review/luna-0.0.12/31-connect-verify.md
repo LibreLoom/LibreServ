@@ -272,7 +272,7 @@ The step-up model added in this range protects reading backups but not this
 destructive action, which is the inconsistency the recon noticed; the
 "revoked requires a password" rule shows the team already reasoned about the
 stolen-session case and stopped one step short. The share-link half is a
-different question: the confirm copy says disconnecting "keeps your cloud
+different question: the confirm copy says disconnecting "keeps your offsite
 backups" (`LunaPage.jsx:665-667`), so a link that still reaches those backups
 is arguably correct, but the copy never says the link the owner sent is still
 live for up to seven days. That is a plain-language gap, not a bug by itself.
@@ -287,7 +287,7 @@ Evidence:
 - `share_links.go:71-73` resolves on the row alone; nothing consults the device
   state.
 - `accounts/storage_purge.go:297` deletes `share_links` only in a purge.
-- `LunaPage.jsx:665-667`: "Disconnecting keeps your cloud backups and your
+- `LunaPage.jsx:665-667`: "Disconnecting keeps your offsite backups and your
   payment going..." - no mention of the link.
 
 Repro / test gap: Sign in, disconnect a bound Luna (`DELETE /api/v1/devices/{id}`
@@ -389,11 +389,11 @@ Verdict: confirmed (pre-existing at `luna/v0.0.12`; not introduced by
 `887ebe9be`)
 Where: `internal/api/handlers/share_links.go:204-232` (`Info`),
 `234-242` (`Records`), `244-265` (`Pack`), `267-306` (the pack-only egress cap),
-`internal/api/handlers/cloud_read.go:243-292` (`writeRecords`, billing at
+`internal/api/handlers/offsite_read.go:243-292` (`writeRecords`, billing at
 288-291), `internal/billing/usage.go:177-190` (`RecordEgress`).
 
 What: `GET /api/v1/share/records/{kind}` resolves the link, loads every record
-of that kind (`loadRecords`, `cloud_read.go:192-232`), base64-encodes the whole
+of that kind (`loadRecords`, `offsite_read.go:192-232`), base64-encodes the whole
 set into one JSON response, and calls `billing.RecordEgress` for the total. It
 never refuses, never applies a budget, and has no rate limit. The only cap on
 the share path is `reserveShareEgress`, and `Pack` is its only caller
@@ -401,7 +401,7 @@ the share path is `reserveShareEgress`, and `Pack` is its only caller
 `share_links.last_opened_at` on every request (`share_links.go:222-225`), so
 the cheapest endpoint in the set is a database write per call. The recon is
 right that `writeRecords` "bills egress but never refuses" (it is
-`cloud_read.go:288-291`).
+`offsite_read.go:288-291`).
 
 Why it matters: Anyone holding a live link can pull the Luna's full record set
 (`snapshots`, `keys`, `recipients`, `self`) in a loop. The records are encrypted
@@ -417,10 +417,10 @@ vector. None of this requires the phrase.
 Evidence:
 - `share_links.go:241` passes straight to `writeRecords`; there is no
   `reserveShareEgress` equivalent.
-- `cloud_read.go:262-291`: load everything, base64 it, `RecordEgress`, respond.
+- `offsite_read.go:262-291`: load everything, base64 it, `RecordEgress`, respond.
 - `share_links.go:284-306`: the cap updates `egress_bytes` only for a pack.
 - `grep` for `allowGuess`/`guessBlocked` in `share_links.go`,
-  `private_open.go` and `cloud_read.go` returns nothing; there is no throttle
+  `private_open.go` and `offsite_read.go` returns nothing; there is no throttle
   on the share routes.
 
 Repro / test gap: With one valid token, loop
@@ -443,12 +443,12 @@ Confidence: high
 Verdict: confirmed behaviour, but the impact is much smaller than the recon
 states; not introduced by `67c123226`
 Where: `internal/api/handlers/private_open.go:160-204` (`loadScopeRecord`; the
-index check is 167-176), `internal/api/handlers/cloud_read.go:338-392`
+index check is 167-176), `internal/api/handlers/offsite_read.go:338-392`
 (`writePack`; the private check is 352-375), `internal/api/handlers/storage.go:511-521`
-(`recordPack`, the scope tag), `crates/lunad/src/backup/cloud/private_run.rs:213-230`
-(`publish_scope` before the copy), `crates/lunad/src/backup/cloud/retention.rs:194-213`
+(`recordPack`, the scope tag), `crates/lunad/src/backup/offsite/private_run.rs:213-230`
+(`publish_scope` before the copy), `crates/lunad/src/backup/offsite/retention.rs:194-213`
 (the scope record is deleted only after the local pack rows are gone),
-`crates/lunad/src/backup/cloud/private_check.rs:41-49` (the Luna re-publishes a
+`crates/lunad/src/backup/offsite/private_check.rs:41-49` (the Luna re-publishes a
 missing record).
 
 What: `loadScopeRecord` returns `(false, nil)` - "not private" - on a missing
@@ -483,9 +483,9 @@ lasts until the next backup or check.
 
 Evidence:
 - `private_open.go:171-173`: index miss -> `scopeRecord{}, false, nil`.
-- `cloud_read.go:352-358`: only `err` blocks the read; `isPrivate == false`
+- `offsite_read.go:352-358`: only `err` blocks the read; `isPrivate == false`
   falls through to the plain stream at 376-387.
-- `cloud_read.go:368-373`: the account owner gets 403 and a share link gets 404
+- `offsite_read.go:368-373`: the account owner gets 403 and a share link gets 404
   only when `isPrivate` is true.
 - `git show luna/v0.0.12:.../private_open.go`: the missing-object path already
   returned `(false, nil)`. `67c123226` added the index check so an *ordinary*
@@ -496,7 +496,7 @@ Evidence:
 
 Repro / test gap: Seed `storage_packs` with a scope S and a matching
 `storage_records` row plus object for `pscopes/S`, delete the record row, then
-call `GET /api/v1/cloud/lunas/{id}/packs/{pack}` as the verified owner with no
+call `GET /api/v1/offsite/lunas/{id}/packs/{pack}` as the verified owner with no
 `X-Private-Token`: it returns 200 and the bytes today; the desired answer is
 403 (account) or 404 (share). No test covers a missing pscope object;
 `private_open_test.go` covers the present-record and signature paths only.
@@ -523,7 +523,7 @@ non-null". At HEAD, `BackupsPage.jsx:168-192` builds `shareCard` once and
 inserts it into **both** branches of the `backups ? ... : ...` ternary: line 171
 is the unlocked branch and line 186 is the not-unlocked branch, directly above
 `<UnlockCard>`. The `backups` variable only chooses between
-`CloudBrowser` and `UnlockCard`; it does not gate the share card.
+`OffsiteBrowser` and `UnlockCard`; it does not gate the share card.
 `ShareLinksCard` lists links on mount (`ShareLinksCard.jsx:41-58`) and its
 "Turn off" action (`98-116`) calls `revokeShareLink`, which needs only the
 step-up the page already required to render `BackupFilesCard`

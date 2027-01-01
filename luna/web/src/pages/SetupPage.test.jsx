@@ -758,7 +758,7 @@ describe("SetupPage", () => {
       fireEvent.click(await screen.findByRole("button", { name: /Finish setup/i }));
       expect(await screen.findByRole("button", { name: /Go to home/i })).toBeTruthy();
       const paths = fetchMock.mock.calls.map(([url]) => String(url));
-      expect(paths.some((u) => u.includes("/cloud/identity") || u.includes("/cloud/phrase"))).toBe(false);
+      expect(paths.some((u) => u.includes("/offsite/identity") || u.includes("/offsite/phrase"))).toBe(false);
     });
 
     it("resuming on the dropped phrase step lands on Name", async () => {

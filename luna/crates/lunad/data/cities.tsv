@@ -10139,7 +10139,7 @@
 48.93564	2.35387	96128	Saint-Denis		Île-de-France	France
 47.4	0.66667	17337	Saint-Cyr-sur-Loire		Centre-Val de Loire	France
 48.79865	2.06814	16365	Saint-Cyr-l'École	Saint-Cyr-l'Ecole	Île-de-France	France
-48.84598	2.20289	28839	Saint-Cloud		Île-de-France	France
+48.84598	2.20289	28839	Saint-Offsite		Île-de-France	France
 45.4759	4.51294	38014	Saint-Chamond		Auvergne-Rhône-Alpes	France
 48.51513	-2.76838	52774	Saint-Brieuc		Brittany	France
 49.10465	6.70402	18281	Saint-Avold		Grand Est	France
@@ -10358,7 +10358,7 @@
 48.92805	2.39627	37287	La Courneuve		Île-de-France	France
 43.17476	5.60449	33113	La Ciotat		Provence-Alpes-Côte d'Azur	France
 47.29964	-1.55239	18481	La Chapelle-sur-Erdre		Pays de la Loire	France
-48.85029	2.14523	21539	La Celle-Saint-Cloud		Île-de-France	France
+48.85029	2.14523	21539	La Celle-Saint-Offsite		Île-de-France	France
 43.56945	7.11309	60000	Juan-les-Pins		Provence-Alpes-Côte d'Azur	France
 49.01068	2.04028	19087	Jouy-le-Moutier		Île-de-France	France
 47.34907	0.66513	37466	Joué-lès-Tours	Joue-les-Tours	Centre-Val de Loire	France
@@ -27747,7 +27747,7 @@
 26.7084	-80.2306	37633	Royal Palm Beach		Florida	United States
 27.72086	-82.43315	17208	Ruskin		Florida	United States
 27.99085	-82.69316	17454	Safety Harbor		Florida	United States
-28.2489	-81.28118	35183	Saint Cloud		Florida	United States
+28.2489	-81.28118	35183	Saint Offsite		Florida	United States
 27.77086	-82.67927	257083	St. Petersburg		Florida	United States
 26.4673	-81.80147	16824	San Carlos Park		Florida	United States
 28.80055	-81.27312	58111	Sanford		Florida	United States
@@ -29212,7 +29212,7 @@
 44.02163	-92.4699	112225	Rochester		Minnesota	United States
 44.73941	-93.12577	23413	Rosemount		Minnesota	United States
 45.00608	-93.15661	35580	Roseville		Minnesota	United States
-45.5608	-94.16249	65842	Saint Cloud		Minnesota	United States
+45.5608	-94.16249	65842	Saint Offsite		Minnesota	United States
 44.9483	-93.34801	45250	Saint Louis Park		Minnesota	United States
 45.20996	-93.66496	16399	Saint Michael		Minnesota	United States
 44.94441	-93.09327	303176	Saint Paul		Minnesota	United States

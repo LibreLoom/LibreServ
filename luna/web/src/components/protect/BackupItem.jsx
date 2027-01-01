@@ -1,5 +1,5 @@
 import PropTypes from "prop-types";
-import { Cloud, HardDrive, Lock } from "lucide-react";
+import { Globe, HardDrive, Lock } from "lucide-react";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
@@ -24,7 +24,7 @@ import { backupKindLabel, backupStatus, backupWaitingReason, lastCopyLine } from
 export default function BackupItem({ backup, surface = "primary", note = null, children = null, className }) {
   const status = backupStatus(backup);
   const waiting = status.label === "Waiting" ? backupWaitingReason(backup) : null;
-  const DestIcon = backup.kind === "cloud" ? Cloud : HardDrive;
+  const DestIcon = backup.kind === "offsite" ? Globe : HardDrive;
   const dot = surface === "primary" ? "surface-secondary" : "surface-primary";
   return (
     <div

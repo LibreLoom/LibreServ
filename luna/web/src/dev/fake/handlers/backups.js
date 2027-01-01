@@ -1,13 +1,13 @@
 // Backups: the folder backups on a drive (api/backups.rs), the Backups folder on the
-// backup drive (api/backup_folder.rs), cloud backups (api/cloud_backups.rs) and the
-// private-item views (api/private_backups.rs). Rows are world.backups / world.cloudBackups
+// backup drive (api/backup_folder.rs), offsite backups (api/offsite_backups.rs) and the
+// private-item views (api/private_backups.rs). Rows are world.backups / world.offsiteBackups
 // and look like lunad's protections: `state` is the health (ok / failing / stale), `status`
 // the lifecycle (active / stopped / source gone / paused: rebuilt from a drive, waits for
 // a Resume), and `private_owner` the person whose
 // private item or folder-inside-one the backup holds ("" for a shared folder).
 import { del, fail, get, post } from "../engine.js";
 import { CAP_EDIT, CAP_VIEW, hasCap, isAdmin, ownerState, pathContains, privateBoundary, privateUnder } from "../policy.js";
-import { backup as makeBackup, cloudBackup as makeCloudBackup } from "../world.js";
+import { backup as makeBackup, offsiteBackup as makeOffsiteBackup } from "../world.js";
 import { base, clean, descendants, driveRow, driveUsable, fsOf, fsOpts, join, nowS, parentOf } from "../fsmodel.js";
 import { bytesFor } from "./files.js";
 import { raw } from "../router.js";
@@ -35,7 +35,7 @@ function coveringBackup(world, row) {
   if (row.private_owner) return null;
   const child = clean(row.source_path);
   if (!child) return null;
-  const list = row.kind === "cloud" ? world.cloudBackups : world.backups;
+  const list = row.kind === "offsite" ? world.offsiteBackups : world.backups;
   const parents = list.filter((p) => p.id !== row.id && p.source_drive === row.source_drive && (p.target_drive || "") === (row.target_drive || "")
     && (p.private_owner || "") === (row.private_owner || "") && (p.status || "active") === "active" && p.first_done !== false
     && clean(p.source_path) !== child && pathContains(clean(p.source_path), child));
@@ -66,7 +66,7 @@ function backupJson(world, row, user, includeResume = false) {
   const storedStatus = row.status ?? "active";
   const covered = Boolean(parent) && storedStatus === "active";
   const active = storedStatus === "active" && !covered;
-  const uploading = active && row.kind === "cloud" && row.state === "in_progress";
+  const uploading = active && row.kind === "offsite" && row.state === "in_progress";
   const error = row.last_error;
   const waiting = active && !uploading
     ? backupWaitingReason({ kind: row.kind, last_error: error })
@@ -83,10 +83,10 @@ function backupJson(world, row, user, includeResume = false) {
     covered_by: covered ? { path: parent.source_path, name: folderName(parent.source_path, srcLabel) } : null,
     source_drive_name: row.source_drive_name ?? srcLabel,
     source_name: row.source_name ?? folderName(row.source_path, srcLabel),
-    ...(row.kind === "cloud" ? { next_check: (row.last_checked_at ? row.last_checked_at + 14 * 86400 : now), size: row.size ?? 0, old_phrase_copies: row.old_phrase_copies ?? null } : { hard: row.hard ?? false, source_missing: Boolean(sourceMissing), target_drive_name: row.target_drive_name ?? label(world, row.target_drive) }),
-    // The combined list carries can_resume for both kinds; the cloud-only
-    // route does not send it at all (api/cloud_backups.rs).
-    ...(row.kind !== "cloud" || includeResume
+    ...(row.kind === "offsite" ? { next_check: (row.last_checked_at ? row.last_checked_at + 14 * 86400 : now), size: row.size ?? 0, old_phrase_copies: row.old_phrase_copies ?? null } : { hard: row.hard ?? false, source_missing: Boolean(sourceMissing), target_drive_name: row.target_drive_name ?? label(world, row.target_drive) }),
+    // The combined list carries can_resume for both kinds; offsite-only
+    // route does not send it at all (api/offsite_backups.rs).
+    ...(row.kind !== "offsite" || includeResume
       ? { can_resume: storedStatus === "paused" && !covered && canDelete(world, row, user) }
       : {}),
     state: waiting ? "waiting" : uploading ? "in_progress" : health,
@@ -117,7 +117,7 @@ get("/api/v1/backups/covered", ({ world, user, query }) => {
   const owner = privateOwnerOf(world, drive, path);
   const out = [];
   const seen = new Set();
-  for (const row of [...world.backups, ...world.cloudBackups]) {
+  for (const row of [...world.backups, ...world.offsiteBackups]) {
     if (row.source_drive !== drive || (row.private_owner || "") !== owner) continue;
     const key = `${row.kind}\0${row.target_drive || ""}`;
     if (seen.has(key)) continue;
@@ -222,50 +222,50 @@ del("/api/v1/backups/:id", ({ world, user, params }) => {
   return { ok: true };
 });
 
-// ── Cloud backups ───────────────────────────────────────────────────────────
-get("/api/v1/cloud/backups", ({ world, user }) => world.cloudBackups.filter((b) => visibleTo(world, b, user)).map((b) => backupJson(world, b, user)));
+// ── Offsite backups ───────────────────────────────────────────────────────────
+get("/api/v1/offsite/backups", ({ world, user }) => world.offsiteBackups.filter((b) => visibleTo(world, b, user)).map((b) => backupJson(world, b, user)));
 
-post("/api/v1/cloud/backups", ({ world, user, body }) => {
+post("/api/v1/offsite/backups", ({ world, user, body }) => {
   const src = body.source_drive_id;
   const norm = clean(body.source_path);
   if (!norm && !isAdmin(user)) throw fail(403, "Only an Admin can back up a whole drive.");
   if (!hasCap(world, user, src, norm, CAP_VIEW)) throw fail(403, "You need Read access to this folder to back it up.");
-  if (!world.phrase?.set) throw fail(409, "Set up your recovery phrase first, then start the cloud backup.", "needs_phrase");
+  if (!world.phrase?.set) throw fail(409, "Set up your recovery phrase first, then start offsite backup.", "needs_phrase");
   const owner = privateOwnerOf(world, src, norm);
   if (owner && owner !== user.id) {
     const who = world.users.find((u) => u.id === owner);
     throw refusal(`Only ${who?.display_name || who?.username || owner} can back up this item.`);
   }
-  const existing = world.cloudBackups.find((b) => b.source_drive === src && clean(b.source_path) === norm);
+  const existing = world.offsiteBackups.find((b) => b.source_drive === src && clean(b.source_path) === norm);
   if (existing) {
-    if (!visibleTo(world, existing, user)) throw fail(403, "Someone already backs this folder up to the cloud.");
+    if (!visibleTo(world, existing, user)) throw fail(403, "Someone already backs this folder up offsite.");
     return backupJson(world, existing, user);
   }
-  if (!world.connect?.enabled && !world.connectActive) throw fail(400, "Luna couldn't set up cloud backup. Try again, or contact your Admin.");
+  if (!world.connect?.enabled && !world.connectActive) throw fail(400, "Luna couldn't set up offsite backup. Try again, or contact your Admin.");
   if ((world.connect?.connect_active ?? world.connectActive) && world.connect?.backup_unlocked !== true) {
-    throw fail(402, "Add a payment card at Luna Connect (connect.luna.libreloom.org), then start the cloud backup.");
+    throw fail(402, "Add a payment card at Luna Connect (connect.luna.libreloom.org), then start offsite backup.");
   }
-  const parent = coveringBackup(world, { id: "probe", kind: "cloud", source_drive: src, source_path: norm, target_drive: "", private_owner: owner });
+  const parent = coveringBackup(world, { id: "probe", kind: "offsite", source_drive: src, source_path: norm, target_drive: "", private_owner: owner });
   if (parent) throw refusal(`Included in the backup of "${folderName(parent.source_path, label(world, src))}".`);
   // An unplugged source drive can be set up now; its run reports the missing source.
-  const row = makeCloudBackup({
+  const row = makeOffsiteBackup({
     source_drive: src, source_drive_name: label(world, src), source_path: norm, source_name: folderName(norm, label(world, src)),
     state: "ok", status: "active", last_ok_at: 0, first_done: false, created_by: user.id, created_at: nowS(), private_owner: owner,
   });
-  world.cloudBackups.push(row);
+  world.offsiteBackups.push(row);
   return backupJson(world, row, user);
 });
 
-post("/api/v1/cloud/backups/:id/check", ({ world, user, params }) => {
-  const b = world.cloudBackups.find((x) => x.id === params.id);
+post("/api/v1/offsite/backups/:id/check", ({ world, user, params }) => {
+  const b = world.offsiteBackups.find((x) => x.id === params.id);
   if (!b || !visibleTo(world, b, user)) throw noBackup();
   b.last_checked_at = nowS();
   b.check_problem = "";
   return {};
 });
 
-post("/api/v1/cloud/backups/:id/run", ({ world, user, params }) => {
-  const b = world.cloudBackups.find((x) => x.id === params.id);
+post("/api/v1/offsite/backups/:id/run", ({ world, user, params }) => {
+  const b = world.offsiteBackups.find((x) => x.id === params.id);
   if (!b || !visibleTo(world, b, user)) throw noBackup();
   if (b.status === "source_gone") {
     return { done: false, problem: b.stop_reason || "Original is gone." };
@@ -275,11 +275,11 @@ post("/api/v1/cloud/backups/:id/run", ({ world, user, params }) => {
   return { done: true };
 });
 
-del("/api/v1/cloud/backups/:id", ({ world, user, params }) => {
-  const b = world.cloudBackups.find((x) => x.id === params.id);
+del("/api/v1/offsite/backups/:id", ({ world, user, params }) => {
+  const b = world.offsiteBackups.find((x) => x.id === params.id);
   if (!b) throw noBackup();
   if (!canDelete(world, b, user)) throw fail(403, "Only an Admin or the person who made this backup can delete it.");
-  world.cloudBackups = world.cloudBackups.filter((x) => x !== b);
+  world.offsiteBackups = world.offsiteBackups.filter((x) => x !== b);
   return { ok: true };
 });
 
@@ -536,8 +536,8 @@ get("/api/v1/private-backups/mine", ({ world, user }) => {
     if (!(d.state === "as_is" || d.state === "readonly") || world.summaries[d.id]?.mounted === false) continue;
     for (const item of privateUnder(world, d.id, "")) {
       if (item.owner !== user.id) continue;
-      const mine = [...world.backups, ...world.cloudBackups].filter((r) => r.private_owner === user.id && r.source_drive === d.id && (r.status || "active") === "active" && pathContains(item.path, clean(r.source_path)));
-      items.push({ drive_id: d.id, path: `/${item.path}`, name: base(item.path), drive_backups: mine.filter((r) => r.kind === "drive").length, cloud_backup: mine.some((r) => r.kind === "cloud") });
+      const mine = [...world.backups, ...world.offsiteBackups].filter((r) => r.private_owner === user.id && r.source_drive === d.id && (r.status || "active") === "active" && pathContains(item.path, clean(r.source_path)));
+      items.push({ drive_id: d.id, path: `/${item.path}`, name: base(item.path), drive_backups: mine.filter((r) => r.kind === "drive").length, offsite_backup: mine.some((r) => r.kind === "offsite") });
     }
   }
   return { items };
@@ -546,7 +546,7 @@ get("/api/v1/private-backups/mine", ({ world, user }) => {
 get("/api/v1/private-backups/summary", ({ world, user }) => {
   const now = nowS();
   const owners = new Map();
-  for (const r of [...world.backups, ...world.cloudBackups].filter((x) => x.private_owner)) {
+  for (const r of [...world.backups, ...world.offsiteBackups].filter((x) => x.private_owner)) {
     if (!isAdmin(user) && r.private_owner !== user.id) continue;
     owners.set(r.private_owner, [...(owners.get(r.private_owner) || []), r]);
   }
@@ -557,7 +557,7 @@ get("/api/v1/private-backups/summary", ({ world, user }) => {
         owner_id: owner, name: deleted ? "" : displayName(world, owner), deleted, backups: list.length,
         needs_look: list.some((r) => {
           if ((r.status || "active") !== "active") return true;
-          const checkProblem = r.kind === "cloud" && r.check_problem;
+          const checkProblem = r.kind === "offsite" && r.check_problem;
           const health = r.state === "in_progress"
             ? (!driveUsable(world, r.source_drive) ? healthOf(r, now) : "ok")
             : r.state ?? healthOf(r, now);
@@ -571,10 +571,10 @@ get("/api/v1/private-backups/summary", ({ world, user }) => {
 del("/api/v1/private-backups/owners/:owner", ({ world, user, params }) => {
   if (!isAdmin(user)) throw fail(403, "Only an Admin can remove these backups.");
   if (ownerState(world, params.owner) === "active") throw fail(409, "This person still has an account. Only they can remove their private backups.");
-  const before = world.backups.length + world.cloudBackups.length;
+  const before = world.backups.length + world.offsiteBackups.length;
   world.backups = world.backups.filter((b) => b.private_owner !== params.owner);
-  world.cloudBackups = world.cloudBackups.filter((b) => b.private_owner !== params.owner);
-  return { removed: before - world.backups.length - world.cloudBackups.length };
+  world.offsiteBackups = world.offsiteBackups.filter((b) => b.private_owner !== params.owner);
+  return { removed: before - world.backups.length - world.offsiteBackups.length };
 });
 del("/api/v1/private-backups/old-copies", () => ({ ok: true }));
 del("/api/v1/private-backups/older-versions", () => ({ ok: true }));

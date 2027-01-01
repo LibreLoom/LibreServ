@@ -1,6 +1,6 @@
 # Group 27: recovery phrase and encryption
 
-`luna/web/src/components/cloud/*` (`RecoveryPhraseCard`, `RecoveryPhraseCheck`,
+`luna/web/src/components/offsite/*` (`RecoveryPhraseCard`, `RecoveryPhraseCheck`,
 `PhraseReplaceFlow`, `PhraseSetupModal`, `PhraseWordsInput`, `PhraseWriteDown`,
 `MovingNote`) and `luna/web/src/components/protect/*` (rows and notes: nothing
 that animates on its own).
@@ -120,11 +120,11 @@ latency), recording each `m-late` block's own `transitionrun` and long tasks:
 
 ```
 t+26    one 26ms frame (the category's lazy chunk loading)
-t+353   m-late 745x24   "Loading cloud backups…"            } the mount,
+t+353   m-late 745x24   "Loading offsite backups…"            } the mount,
 t+354   m-late 785x44   "Loading your recovery phrase…"     } one commit
 t+808   m-late 713x96   "Public address…"      (Connect card's own query)
 t+842   m-late 785x96   "24 words · Not checked yet…"   <- the phrase card body
-t+843   m-late 745x40   "Nothing is backed up…" (cloud backup list's query)
+t+843   m-late 745x40   "Nothing is backed up…" (offsite backup list's query)
         long tasks: none; no frame over 24ms after the mount
 ```
 
@@ -245,7 +245,7 @@ sign()           35ms cold, 21ms warm    (ML-DSA-65)
 ```
 
 `derive` and `ml_dsa65.sign` are synchronous main-thread work inside
-`shared/ui/lib/cloud/backupCrypto.js`, called from
+`shared/ui/lib/offsite/backupCrypto.js`, called from
 `signFreshChallenge`/`checkPhraseWords` on every submit. Nothing in this
 group's files can move it: the fix belongs to that library (do the derive/sign
 in a Worker, or keygen when the dialog opens). The plain check
@@ -292,9 +292,9 @@ tested component (`PhraseReplaceFlow.test.jsx`), so it is reported, not done.
 ## Files
 
 - `luna/web/perf/motion/cases/27-recovery.js` — the nine cases.
-- `luna/web/src/components/cloud/PhraseWriteDown.jsx` — `m-late` on both step
+- `luna/web/src/components/offsite/PhraseWriteDown.jsx` — `m-late` on both step
   roots.
-- `luna/web/src/components/cloud/PhraseWordsInput.jsx` — stable per-box
+- `luna/web/src/components/offsite/PhraseWordsInput.jsx` — stable per-box
   handlers, memoized `WordBox`.
 
 `PhraseWordsInput.test.jsx` and `PhraseWriteDown.test.jsx` cover the behaviour
