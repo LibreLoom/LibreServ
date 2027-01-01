@@ -165,20 +165,21 @@ pub struct DriveManager {
     /// would pin the old partition table and could even resurrect the old
     /// filesystem.
     formatting_devices: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
-    /// Per drive, its write generation ([`crate::drives::ram_cache::drive_write_gen`])
-    /// and the time of the last write probe that passed. See [`Self::health_probe`].
-    write_probes:
-        Arc<std::sync::Mutex<std::collections::HashMap<String, (u64, std::time::Instant)>>>,
+    /// Per drive, the time of the last write probe that passed. See
+    /// [`Self::health_probe`].
+    write_probes: Arc<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>>,
     /// Consecutive polls where an open encrypted drive's mount could not be
     /// checked at all (a stalled link or an unreadable mount table). One bad
     /// check must not disconnect a live drive.
     unclear_encrypted: Arc<std::sync::Mutex<HashMap<String, usize>>>,
 }
 
-/// With nothing written to a drive, its health check writes a probe file only
-/// this often; in between it reads the mount's read-only flag, so an idle USB
-/// disk is not spun up (and lunad not woken for the write) every 15 minutes.
-pub const WRITE_PROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+/// A healthy drive's health check writes a probe file only this often; in
+/// between it reads the mount's read-only flag, so an idle USB disk is not
+/// spun up (and lunad not woken for the write) every 15 minutes. Real writes
+/// already prove writability: a failed write marks the drive read-only, so
+/// writes happening since the last probe do not force an extra probe.
+pub const WRITE_PROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 /// How many consecutive unclear mount checks an open encrypted drive endures
 /// before reconcile records it disconnected. With the 15 s drive poll this is
@@ -1067,12 +1068,11 @@ impl DriveManager {
         let mut changes = Vec::new();
         for drive in self.health_targets(rows) {
             let root = std::path::Path::new(&drive.mount_point);
-            let written = crate::drives::ram_cache::drive_write_gen(&drive.id);
-            let writable = if self.write_probe_due(&drive.id, &drive.state, written) {
+            let writable = if self.write_probe_due(&drive.id, &drive.state) {
                 let ok = self.ensure_writable_mount(root);
                 if let Ok(mut g) = self.write_probes.lock() {
                     if ok {
-                        g.insert(drive.id.clone(), (written, std::time::Instant::now()));
+                        g.insert(drive.id.clone(), std::time::Instant::now());
                     } else {
                         g.remove(&drive.id);
                     }
@@ -1116,17 +1116,16 @@ impl DriveManager {
     /// can skip starting a thread for the probe.
     pub fn health_probe_due(&self, rows: &[db::DriveRow]) -> bool {
         self.health_targets(rows).any(|d| {
-            let written = crate::drives::ram_cache::drive_write_gen(&d.id);
-            self.write_probe_due(&d.id, &d.state, written)
+            self.write_probe_due(&d.id, &d.state)
                 || mount_is_read_only(std::path::Path::new(&d.mount_point))
         })
     }
 
     /// Whether [`Self::health_probe`] writes a probe file to this drive now:
-    /// it is marked read-only (to see it recover), was never probed, was
-    /// written since the last probe (so it is awake anyway), or its last
-    /// probe is [`WRITE_PROBE_EVERY`] old.
-    fn write_probe_due(&self, id: &str, state: &str, written: u64) -> bool {
+    /// it is marked read-only (to see it recover), was never probed, or its
+    /// last probe is [`WRITE_PROBE_EVERY`] old. Real writes prove writability
+    /// on their own, so writes since the last probe do not force another.
+    fn write_probe_due(&self, id: &str, state: &str) -> bool {
         if state == "readonly" {
             return true;
         }
@@ -1134,7 +1133,7 @@ impl DriveManager {
             return true;
         };
         g.get(id)
-            .is_none_or(|&(gen_at, at)| gen_at != written || at.elapsed() >= WRITE_PROBE_EVERY)
+            .is_none_or(|&at| at.elapsed() >= WRITE_PROBE_EVERY)
     }
 
     /// Probe writes; if that fails, remount RW once and probe again.
@@ -2701,7 +2700,7 @@ mod tests {
     }
 
     #[test]
-    fn health_check_writes_a_probe_only_after_writes_or_hourly() {
+    fn health_check_writes_a_probe_only_daily() {
         let mounter = shared_mock();
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
@@ -2710,25 +2709,22 @@ mod tests {
         let row = mgr
             .adopt(&conn, &detected("sdz", None), "Probe Drive")
             .unwrap();
-        let written = || crate::drives::ram_cache::drive_write_gen(&row.id);
-        assert!(mgr.write_probe_due(&row.id, "as_is", written()));
+        assert!(mgr.write_probe_due(&row.id, "as_is"));
         let rows = db::list_drives(&conn).unwrap();
         assert!(mgr.health_probe_due(&rows));
         mgr.health_check(&conn).unwrap();
-        assert!(!mgr.write_probe_due(&row.id, "as_is", written()));
+        assert!(!mgr.write_probe_due(&row.id, "as_is"));
         assert!(!mgr.health_probe_due(&rows));
         // A read-only drive is always probed, to see it recover.
-        assert!(mgr.write_probe_due(&row.id, "readonly", written()));
+        assert!(mgr.write_probe_due(&row.id, "readonly"));
+        // A real write proves writability; it does not schedule a probe.
         crate::drives::ram_cache::note_drive_write(&row.id);
-        assert!(mgr.write_probe_due(&row.id, "as_is", written()));
+        assert!(!mgr.write_probe_due(&row.id, "as_is"));
         mgr.health_check(&conn).unwrap();
-        assert!(!mgr.write_probe_due(&row.id, "as_is", written()));
+        assert!(!mgr.write_probe_due(&row.id, "as_is"));
         let old = std::time::Instant::now() - WRITE_PROBE_EVERY;
-        mgr.write_probes
-            .lock()
-            .unwrap()
-            .insert(row.id.clone(), (written(), old));
-        assert!(mgr.write_probe_due(&row.id, "as_is", written()));
+        mgr.write_probes.lock().unwrap().insert(row.id.clone(), old);
+        assert!(mgr.write_probe_due(&row.id, "as_is"));
         assert!(!mount_is_read_only(Path::new(&row.mount_point)));
     }
 

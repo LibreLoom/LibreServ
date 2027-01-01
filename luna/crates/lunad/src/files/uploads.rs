@@ -4,7 +4,7 @@
 //! drive). Clients PUT byte ranges in any order; completion verifies the file
 //! is exactly the promised size before atomically installing it.
 //!
-//! Progress rows are coalesced (every ~64 MiB or ~2s, and always on
+//! Progress rows are coalesced (every ~64 MiB or ~15s, and always on
 //! complete/cancel) so a multi-gigabyte upload does not issue one SQLite
 //! commit per chunk against the OS eMMC.
 
@@ -101,8 +101,10 @@ fn read_upload_on_drive(
 /// chunk paid one. Losing unflushed progress only means a resumed upload
 /// re-sends those chunks.
 const PROGRESS_FLUSH_BYTES: u64 = 64 * 1024 * 1024;
-/// Flush upload progress to SQLite at least this often (wall clock).
-const PROGRESS_FLUSH_SECS: i64 = 2;
+/// Flush upload progress to SQLite at least this often (wall clock). Losing
+/// unflushed progress only means a resumed upload re-sends those chunks, so
+/// this is infrequent enough not to commit the drive every couple of seconds.
+const PROGRESS_FLUSH_SECS: i64 = 15;
 
 struct PendingProgress {
     received: u64,
@@ -313,7 +315,7 @@ fn temp_for(
 ///
 /// The DB mutex is held only for session lookup and coalesced progress updates
 /// — not during the disk write — so browsing stays responsive while large
-/// uploads land. Progress is flushed every ~64 MiB / ~2s (and on complete).
+/// uploads land. Progress is flushed every ~64 MiB / ~15s (and on complete).
 pub fn write_chunk(
     db: &Arc<crate::Db>,
     id: &str,

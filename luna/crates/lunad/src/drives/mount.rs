@@ -325,10 +325,11 @@ fn timeout_or(err: std::io::Error, on_timeout: impl FnOnce() -> anyhow::Error) -
 }
 
 /// Arguments for `mount`, one per element, never shell-interpreted.
-/// Every lunad-created mount gets noexec/nosuid/nodev — adopted drives
-/// only ever serve files through the daemon.
+/// Every lunad-created mount gets noexec/nosuid/nodev and noatime — adopted
+/// drives only ever serve files through the daemon, and reads must not
+/// generate atime write-back.
 fn mount_args(device: &str, target: &Path, read_only: bool, fs_type: Option<&str>) -> Vec<String> {
-    const HARDEN: &str = "noexec,nosuid,nodev";
+    const HARDEN: &str = "noexec,nosuid,nodev,noatime";
     let mode = if read_only { "ro" } else { "rw" };
     let fs = fs_type.unwrap_or("").trim().to_ascii_lowercase();
     let mut args = Vec::new();
@@ -364,9 +365,9 @@ fn mount_args(device: &str, target: &Path, read_only: bool, fs_type: Option<&str
 
 fn remount_args(target: &Path, read_only: bool) -> Vec<String> {
     let mode = if read_only {
-        "remount,ro,noexec,nosuid,nodev"
+        "remount,ro,noexec,nosuid,nodev,noatime"
     } else {
-        "remount,rw,noexec,nosuid,nodev"
+        "remount,rw,noexec,nosuid,nodev,noatime"
     };
     vec![
         "-o".to_string(),
@@ -569,7 +570,7 @@ mod tests {
             args("/dev/sdb1", false, None),
             [
                 "-o",
-                "rw,noexec,nosuid,nodev",
+                "rw,noexec,nosuid,nodev,noatime",
                 "/dev/sdb1",
                 "/run/luna/mnt/d1"
             ]
@@ -578,7 +579,7 @@ mod tests {
             args("/dev/sdb1", true, Some("")),
             [
                 "-o",
-                "ro,noexec,nosuid,nodev",
+                "ro,noexec,nosuid,nodev,noatime",
                 "/dev/sdb1",
                 "/run/luna/mnt/d1"
             ]
@@ -591,7 +592,7 @@ mod tests {
             args("/dev/sdb1", false, Some("fuseblk")),
             [
                 "-o",
-                "rw,noexec,nosuid,nodev",
+                "rw,noexec,nosuid,nodev,noatime",
                 "/dev/sdb1",
                 "/run/luna/mnt/d1"
             ]
@@ -607,7 +608,7 @@ mod tests {
                     "-t",
                     "vfat",
                     "-o",
-                    "rw,utf8,fmask=0133,dmask=0022,noexec,nosuid,nodev",
+                    "rw,utf8,fmask=0133,dmask=0022,noexec,nosuid,nodev,noatime",
                     "/dev/sdb1",
                     "/run/luna/mnt/d1"
                 ],
@@ -616,7 +617,7 @@ mod tests {
         }
         assert_eq!(
             args("/dev/sdb1", true, Some("vfat"))[3],
-            "ro,utf8,fmask=0133,dmask=0022,noexec,nosuid,nodev"
+            "ro,utf8,fmask=0133,dmask=0022,noexec,nosuid,nodev,noatime"
         );
     }
 
@@ -628,7 +629,7 @@ mod tests {
                 "-t",
                 "ntfs3",
                 "-o",
-                "rw,noexec,nosuid,nodev",
+                "rw,noexec,nosuid,nodev,noatime",
                 "/dev/sdb1",
                 "/run/luna/mnt/d1"
             ]
@@ -643,7 +644,7 @@ mod tests {
                 "-t",
                 "exfat",
                 "-o",
-                "ro,noexec,nosuid,nodev",
+                "ro,noexec,nosuid,nodev,noatime",
                 "/dev/sdb1",
                 "/run/luna/mnt/d1"
             ]
@@ -667,11 +668,11 @@ mod tests {
     fn remount_picks_the_mode() {
         assert_eq!(
             remount_args(Path::new("/m"), true),
-            ["-o", "remount,ro,noexec,nosuid,nodev", "/m"]
+            ["-o", "remount,ro,noexec,nosuid,nodev,noatime", "/m"]
         );
         assert_eq!(
             remount_args(Path::new("/m"), false),
-            ["-o", "remount,rw,noexec,nosuid,nodev", "/m"]
+            ["-o", "remount,rw,noexec,nosuid,nodev,noatime", "/m"]
         );
     }
 
