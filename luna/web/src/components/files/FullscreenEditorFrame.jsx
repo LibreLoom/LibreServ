@@ -4,7 +4,7 @@ import PropTypes from "prop-types";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { M3_TIME, PRESENCE_SLACK_MS } from "@libreloom/ui/motion/index.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
-import { Check, CircleAlert, Download, Ellipsis, LoaderCircle, Pencil, RefreshCw, Save, X } from "lucide-react";
+import { Download, Ellipsis, Pencil, RefreshCw, Save, X } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
@@ -23,8 +23,8 @@ import { EditorLoadingContext } from "./editorLoadingContext.js";
 
 const MD_UP_QUERY = "(min-width: 768px)";
 const editorLayers = [];
-// The frame's own phone-menu actions. An editor's `menuItems` may not take
-// these values: the menu already has them, and a second Save is never wanted.
+// Frame-owned topbar actions. An editor's `menuItems` may not take these
+// values: the topbar already draws Share, Save and Close directly.
 const FRAME_MENU_VALUES = new Set(["save", "share", "close"]);
 
 
@@ -130,9 +130,10 @@ function useIsMdUp() {
 
 /**
  * The standardized fullscreen editor shell: a portaled overlay with a
- * book-spine rail on desktop (filename down the left edge, Save + Close
- * pinned to the bottom) or a thin topbar on mobile (filename and one
- * three-dot menu holding the save status, Save, Share and Close). It owns all
+ * book-spine rail on desktop (filename down the left edge, Share + Save +
+ * Close pinned to the bottom) or a thin topbar on mobile (filename on the
+ * left, Share + Save + Close on the right, plus a three-dot menu only when
+ * the editor registers extra actions). It owns all
  * the editor chrome — save button state machine, the
  * "Document Unsaved" guard modal, save-and-close, `beforeunload`, and
  * capture-phase Escape — so every editor gets identical behavior.
@@ -158,10 +159,10 @@ function useIsMdUp() {
  * the same frame — the save chrome resets so one file's dirty flag can't
  * leak into the next.
  *
- * `menuItems` lets an editor add its own actions to the phone's three-dot
- * menu, between Save and Share. The desktop rail never draws them: there the
- * editor puts its actions in its own chrome. `save`, `share` and `close` stay
- * the frame's, so a menu item may not reuse those values.
+ * `menuItems` lets an editor add its own actions to a three-dot menu in the
+ * mobile topbar (hidden when empty). The desktop rail never draws them: there
+ * the editor puts its actions in its own chrome. `save`, `share` and `close`
+ * stay the frame's own buttons, so a menu item may not reuse those values.
  *
  * @param {{
  *   name: string,
@@ -554,9 +555,8 @@ export default function FullscreenEditorFrame({
 
   // Exactly three save states — the file is either saved or it isn't, so
   // there is no "just now" window and no clock time. A failed save is not a
-  // fourth state: its message takes the pill's place until the next save
-  // clears it, the same way the rail's tooltip shows it. On mobile it is the status row
-  // at the top of the menu.
+  // fourth state: its message takes the tooltip's place until the next save
+  // clears it, on both the desktop rail and the mobile topbar.
   const saveLabel = saving
     ? "Saving…"
     : saveError
@@ -565,46 +565,23 @@ export default function FullscreenEditorFrame({
         ? "Unsaved"
         : "Saved";
 
-  // Mobile document menu: a dropdown under the three-dot button. Status and
-  // Save are one row: it names the state (Saved, Unsaved, Saving…) and, while
-  // there are changes, it is the Save button. A failed save's message shows
-  // under it in place of the state.
   const savePrimary = saveReady && hasUnsaved;
   const saveColorMotion = useStateColorMotion(savePrimary);
-  const canSaveNow = canWrite && saveReady && hasUnsaved && !saving;
-  const saveNote = saving ? "Saving…" : saveError ? "Not saved" : hasUnsaved ? "Unsaved" : "Saved";
-  const SaveIcon = saving ? LoaderCircle : saveError ? CircleAlert : hasUnsaved ? Save : Check;
+  // Extra editor-only actions for the mobile overflow menu (hidden when empty).
   // An editor may pass null while it has no actions yet.
   const extraMenuItems = menuItems ?? [];
-  const menuOptions = [
-    ...(canWrite
-      ? [{
-          value: "save",
-          label: "Save",
-          icon: SaveIcon,
-          note: saveNote,
-          sub: saveError || undefined,
-          disabled: !canSaveNow,
-        }]
-      : []),
-    ...extraMenuItems
-      .filter((item) => !FRAME_MENU_VALUES.has(item.value))
-      .map(({ value, label, icon, note, sub, disabled }) => ({
-        value,
-        label,
-        icon,
-        note,
-        sub,
-        disabled,
-      })),
-    ...(onShare ? [{ value: "share", label: "Share", icon: Share }] : []),
-    { value: "close", label: "Close", icon: X, note: "Esc" },
-  ];
+  const extraMenuOptions = extraMenuItems
+    .filter((item) => !FRAME_MENU_VALUES.has(item.value))
+    .map(({ value, label, icon, note, sub, disabled }) => ({
+      value,
+      label,
+      icon,
+      note,
+      sub,
+      disabled,
+    }));
   const onMenuPick = (choice) => {
-    if (choice === "save") void runSave();
-    else if (choice === "share") onShare?.();
-    else if (choice === "close") requestClose();
-    else extraMenuItems.find((item) => item.value === choice)?.onSelect();
+    extraMenuItems.find((item) => item.value === choice)?.onSelect();
   };
 
   return (
@@ -704,11 +681,10 @@ export default function FullscreenEditorFrame({
                   </div>
                 </div>
               ) : (
-                /* Mobile bar: one thin strip, the filename and a three-dot menu,
-                   so the editor keeps ~95% of the viewport height. Save status,
-                   Save, Share and Close all live in the menu. The button turns
-                   solid while there are unsaved changes, the same cue as the
-                   desktop Save button. */
+                /* Mobile bar: one thin strip with the filename on the left and
+                   direct Share, Save and Close icon buttons on the right in
+                   the same order as the desktop rail. Editors that register
+                   extra actions get a three-dot menu beside them. */
                 <TooltipTargets
                   data-slot="editor-topbar"
                   // Same rule as the rail — a chrome click must not pull
@@ -722,33 +698,77 @@ export default function FullscreenEditorFrame({
                   >
                     {name}
                   </span>
-                  <Dropdown
-                    menu
-                    align="end"
-                    options={menuOptions}
-                    value=""
-                    onChange={onMenuPick}
-                    menuLabel="Document options"
-                    renderTrigger={({ open, toggle, onKeyDown }) => (
+                  <div className="flex shrink-0 items-center gap-1">
+                    {extraMenuOptions.length > 0 ? (
+                      <Dropdown
+                        menu
+                        align="end"
+                        options={extraMenuOptions}
+                        value=""
+                        onChange={onMenuPick}
+                        menuLabel="Document options"
+                        renderTrigger={({ open, toggle, onKeyDown }) => (
+                          <Button
+                            variant="ghost"
+                            surface="secondary"
+                            size="iconSm"
+                            smoothResize={false}
+                            haptic={false}
+                            onClick={toggle}
+                            onKeyDown={onKeyDown}
+                            aria-label="Document options"
+                            aria-haspopup="menu"
+                            aria-expanded={open}
+                          >
+                            <Ellipsis size={ICON_SIZE.lg} aria-hidden="true" />
+                          </Button>
+                        )}
+                      />
+                    ) : null}
+                    {onShare ? (
                       <Button
-                        ref={closeRef}
-                        variant={canWrite && savePrimary ? "primary" : "ghost"}
+                        variant="ghost"
+                        surface="secondary"
+                        size="iconSm"
+                        smoothResize={false}
+                        haptic="light"
+                        onClick={() => onShare()}
+                        aria-label="Share"
+                        tooltip="Share"
+                      >
+                        <Share size={ICON_SIZE.lg} aria-hidden="true" />
+                      </Button>
+                    ) : null}
+                    {canWrite ? (
+                      <Button
+                        variant={savePrimary ? "primary" : "ghost"}
                         surface="secondary"
                         size="iconSm"
                         smoothResize={false}
                         className={cn(saveColorMotion && "m-color")}
-                        haptic={false}
+                        haptic="light"
                         loading={saving}
-                        onClick={toggle}
-                        onKeyDown={onKeyDown}
-                        aria-label={canWrite ? `Document options (${saveLabel})` : "Document options"}
-                        aria-haspopup="menu"
-                        aria-expanded={open}
+                        disabled={!saveReady || !hasUnsaved}
+                        onClick={() => void runSave()}
+                        aria-label="Save"
+                        tooltip={saveLabel}
                       >
-                        <Ellipsis size={ICON_SIZE.lg} aria-hidden="true" />
+                        <Save size={ICON_SIZE.lg} aria-hidden="true" />
                       </Button>
-                    )}
-                  />
+                    ) : null}
+                    <Button
+                      ref={closeRef}
+                      variant="ghost"
+                      surface="secondary"
+                      size="iconSm"
+                      smoothResize={false}
+                      haptic="light"
+                      onClick={requestClose}
+                      aria-label="Close editor"
+                    >
+                      <X size={ICON_SIZE.lg} aria-hidden="true" />
+                    </Button>
+                  </div>
                 </TooltipTargets>
               )}
               <div className="relative flex min-h-0 min-w-0 flex-1 flex-col surface-primary">

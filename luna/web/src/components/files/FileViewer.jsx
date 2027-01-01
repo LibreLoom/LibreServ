@@ -179,7 +179,8 @@ export default function FileViewer({
   const [converting, setConverting] = useState(false);
   const [slideshow, setSlideshow] = useState(false);
   // The email backup's own phone-menu actions (Settings, Sync now). The editor
-  // registers them; the frame draws them beside Save, Share and Close.
+  // registers them; the frame draws them in a three-dot menu beside Share,
+  // Save and Close.
   const [editorMenuItems, setEditorMenuItems] = useState(
     /** @type {Array<{
      *   value: string,

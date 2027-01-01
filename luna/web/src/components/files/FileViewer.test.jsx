@@ -989,7 +989,7 @@ describe("FileViewer fullscreen office overlay", () => {
     expect(document.querySelector('[data-slot="editor-topbar"]')).not.toBeInTheDocument();
   });
 
-  it("uses a compact bar with a save status pill and Close on mobile viewports", async () => {
+  it("uses a compact bar with Share, Save and Close directly accessible on mobile viewports", async () => {
     // Same convention as UsersPage.test.jsx — matchMedia decides the chrome.
     vi.stubGlobal("matchMedia", (query) => ({
       matches: !String(query).includes("min-width: 768px"),
@@ -1002,8 +1002,9 @@ describe("FileViewer fullscreen office overlay", () => {
       dispatchEvent: () => false,
     }));
     const onClose = vi.fn();
+    const onShare = vi.fn();
     render(
-      <FileViewer open driveId="d1" path="docs/report.docx" onClose={onClose} />,
+      <FileViewer open driveId="d1" path="docs/report.docx" onShare={onShare} onClose={onClose} />,
     );
     await findFullscreenOverlay();
 
@@ -1012,23 +1013,27 @@ describe("FileViewer fullscreen office overlay", () => {
     expect(topbar).toBeInTheDocument();
     expect(within(/** @type {HTMLElement} */ (topbar)).getByText("report.docx")).toBeInTheDocument();
 
-    // The bar holds one three-dot menu button — no loose pill or Close.
+    // Share, Save and Close sit directly on the topbar in desktop rail order,
+    // with no three-dot menu when the editor adds no extra items.
     const bar = within(/** @type {HTMLElement} */ (topbar));
-    expect(bar.queryByRole("button", { name: "Close editor" })).not.toBeInTheDocument();
-    const menuButton = bar.getByRole("button", { name: /^Document options/ });
-    expect(menuButton).toHaveAccessibleName("Document options (Saved)");
+    expect(bar.queryByRole("button", { name: "Document options" })).not.toBeInTheDocument();
+    expect(bar.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Share",
+      "Save",
+      "Close editor",
+    ]);
+
+    const saveButton = bar.getByRole("button", { name: "Save" });
+    expect(saveButton).toBeDisabled();
 
     // Once the session registers its save thunk and reports unsaved edits,
-    // the button's label says so, and the menu offers Save.
+    // Save turns solid and becomes enabled.
     act(() => officeMocks.editorProps.onRegisterSave(vi.fn(async () => {})));
     act(() => officeMocks.editorProps.onSaveStateChange(true));
-    expect(menuButton).toHaveAccessibleName("Document options (Unsaved)");
+    expect(saveButton).toBeEnabled();
 
-    // Close, from the menu, still funnels through the unsaved-changes guard.
-    fireEvent.click(menuButton);
-    const menu = await screen.findByRole("menu", { name: "Document options" });
-    expect(within(menu).getByRole("menuitem", { name: /^Save/ })).toBeInTheDocument();
-    fireEvent.click(within(menu).getByRole("menuitem", { name: /^Close/ }));
+    // Close still funnels through the unsaved-changes guard.
+    fireEvent.click(bar.getByRole("button", { name: "Close editor" }));
     expect(onClose).not.toHaveBeenCalled();
     expect(await screen.findByText("Document unsaved")).toBeInTheDocument();
 
