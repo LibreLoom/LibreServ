@@ -229,10 +229,7 @@ pub fn record_in_tx(
         )?;
     }
     conn.execute("DELETE FROM content_vecs WHERE doc_id = ?1", params![id])?;
-    conn.execute(
-        "DELETE FROM content_meaning WHERE doc_id = ?1",
-        params![id],
-    )?;
+    conn.execute("DELETE FROM content_meaning WHERE doc_id = ?1", params![id])?;
     Ok(id)
 }
 

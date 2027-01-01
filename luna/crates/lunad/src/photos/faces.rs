@@ -1031,9 +1031,15 @@ fn scan_photo_tx(
         .as_ref()
         .is_some_and(|cache| cache.generation == generation && cache.entry.key == key);
     if !reusable {
+        // Only the scan path reads this cache, under store_lock, so take it
+        // instead of cloning every group centroid. Invalidation bumps the
+        // generation and prevents a stale batch cache from being put back.
         let cached = {
-            let guard = centroid_cache().lock().unwrap_or_else(|e| e.into_inner());
-            guard.as_ref().filter(|cache| cache.key == key).cloned()
+            let mut guard = centroid_cache().lock().unwrap_or_else(|e| e.into_inner());
+            match guard.as_ref() {
+                Some(cache) if cache.key == key => guard.take(),
+                _ => None,
+            }
         };
         let entry = match cached {
             Some(cache) => cache,
@@ -1245,7 +1251,7 @@ pub fn apply_work(
         match item {
             FaceWork::Failure { photo, error } => {
                 let saved = {
-                    let sp = match tx.savepoint() {
+                    let mut sp = match tx.savepoint() {
                         Ok(sp) => sp,
                         Err(e) => {
                             results.push(Err(anyhow::anyhow!("could not start savepoint: {e}")));
@@ -1269,17 +1275,9 @@ pub fn apply_work(
                     if let Some(house) = house {
                         ensure_house_schema(house)?;
                     }
-                    let sp = tx.savepoint()?;
+                    let mut sp = tx.savepoint()?;
                     match scan_photo_tx(
-                        &sp,
-                        house,
-                        mounts,
-                        drive_id,
-                        root,
-                        photo,
-                        faces,
-                        now,
-                        &mut cache,
+                        &sp, house, mounts, drive_id, root, photo, faces, now, &mut cache,
                     ) {
                         Ok(effects) => {
                             sp.commit()?;

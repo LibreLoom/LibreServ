@@ -583,7 +583,7 @@ fn flush_records(
     let mut tx = conn.unchecked_transaction()?;
     for (file, record) in records.iter() {
         let saved = {
-            let sp = tx.savepoint()?;
+            let mut sp = tx.savepoint()?;
             match store::record_in_tx(
                 &sp,
                 drive_id,
@@ -857,9 +857,7 @@ fn read_virtual(
     match entry.kind {
         container::VirtualKind::Folder => record(State::Skipped, "folder", None),
         container::VirtualKind::Message => read_message(tree, inner, &entry, bodies),
-        container::VirtualKind::Attachment => {
-            read_attachment(root, file, tree, inner, &entry)
-        }
+        container::VirtualKind::Attachment => read_attachment(root, file, tree, inner, &entry),
     }
 }
 

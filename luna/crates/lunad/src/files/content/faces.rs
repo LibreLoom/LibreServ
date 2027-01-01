@@ -89,6 +89,7 @@ pub fn backfill(
     }
     let todo = faces::list_pending(conn, limit)?;
     let mut processed = 0usize;
+    let mut work: Vec<FaceWork> = Vec::with_capacity(todo.len());
     for photo in todo {
         if !mounted() || !faces::runtime_enabled() {
             break;
@@ -104,7 +105,7 @@ pub fn backfill(
                 } else {
                     format!("could not read thumbnail: {e}")
                 };
-                faces::record_failure(conn, &photo, &why)?;
+                work.push(FaceWork::Failure { photo, error: why });
                 processed += 1;
                 std::thread::sleep(PACE);
                 continue;
@@ -113,7 +114,10 @@ pub fn backfill(
         let rgb = match decode_thumbnail(&bytes) {
             Ok(img) => img,
             Err(e) => {
-                faces::record_failure(conn, &photo, &format!("could not decode thumbnail: {e}"))?;
+                work.push(FaceWork::Failure {
+                    photo,
+                    error: format!("could not decode thumbnail: {e}"),
+                });
                 processed += 1;
                 std::thread::sleep(PACE);
                 continue;
@@ -130,7 +134,10 @@ pub fn backfill(
                     error = %e,
                     "face scan failed"
                 );
-                faces::record_failure(conn, &photo, &e.to_string())?;
+                work.push(FaceWork::Failure {
+                    photo,
+                    error: e.to_string(),
+                });
                 processed += 1;
                 std::thread::sleep(PACE);
                 continue;
@@ -140,32 +147,38 @@ pub fn backfill(
             break;
         }
         detected.truncate(MAX_FACES);
-        let stored = {
+        work.push(FaceWork::Scan {
+            photo,
+            faces: detected,
+        });
+        processed += 1;
+        std::thread::sleep(PACE);
+    }
+    if !work.is_empty() {
+        let results = {
             let house_guard = house_db.and_then(|db| db.lock().ok());
-            faces::store_scan(
-                conn,
-                house_guard.as_deref(),
-                mounts,
-                drive_id,
-                root,
-                &photo,
-                &detected,
-            )
+            faces::apply_work(conn, house_guard.as_deref(), mounts, drive_id, root, &work)
         };
-        match stored {
-            Ok(()) => processed += 1,
-            Err(e) => {
-                tracing::debug!(
-                    drive_id,
-                    path = %photo.path,
-                    error = %e,
-                    "could not store face scan"
-                );
-                let _ = faces::record_failure(conn, &photo, &format!("could not save faces: {e}"));
-                processed += 1;
+        for (item, result) in work.iter().zip(results) {
+            match item {
+                FaceWork::Failure { .. } => result?,
+                FaceWork::Scan { photo, .. } => {
+                    if let Err(e) = result {
+                        tracing::debug!(
+                            drive_id,
+                            path = %photo.path,
+                            error = %e,
+                            "could not store face scan"
+                        );
+                        let _ = faces::record_failure(
+                            conn,
+                            photo,
+                            &format!("could not save faces: {e}"),
+                        );
+                    }
+                }
             }
         }
-        std::thread::sleep(PACE);
     }
     Ok(processed)
 }
