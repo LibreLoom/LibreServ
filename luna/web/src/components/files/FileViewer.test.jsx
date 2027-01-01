@@ -99,7 +99,7 @@ describe("FileViewer photo and video lightbox", () => {
     vi.restoreAllMocks();
   });
 
-  it("opens images directly in PhotoLightbox without an Open folder action", () => {
+  it("opens images directly in PhotoLightbox without an Open folder action", async () => {
     render(
       <FileViewer
         open
@@ -109,7 +109,7 @@ describe("FileViewer photo and video lightbox", () => {
       />,
     );
 
-    const dialog = screen.getByRole("dialog", { name: "vacation.jpg" });
+    const dialog = await screen.findByRole("dialog", { name: "vacation.jpg" });
     expect(dialog).toHaveAttribute("data-slot", "photo-lightbox");
     const img = screen.getByRole("img", { name: "vacation.jpg" });
     expect(img).toHaveAttribute("src", "/api/v1/drives/drive-1/files/content?path=Photos%2Fvacation.jpg");
@@ -120,7 +120,7 @@ describe("FileViewer photo and video lightbox", () => {
     );
   });
 
-  it("opens videos directly in PhotoLightbox", () => {
+  it("opens videos directly in PhotoLightbox", async () => {
     render(
       <FileViewer
         open
@@ -130,13 +130,13 @@ describe("FileViewer photo and video lightbox", () => {
       />,
     );
 
-    const dialog = screen.getByRole("dialog", { name: "clip.mp4" });
+    const dialog = await screen.findByRole("dialog", { name: "clip.mp4" });
     expect(dialog).toHaveAttribute("data-slot", "photo-lightbox");
     const video = document.querySelector('video[src="/api/v1/drives/drive-1/files/content?path=Videos%2Fclip.mp4"]');
     expect(video).toBeInTheDocument();
   });
 
-  it("navigates across folder media items inside PhotoLightbox", () => {
+  it("navigates across folder media items inside PhotoLightbox", async () => {
     const onNavigateMedia = vi.fn();
     render(
       <FileViewer
@@ -152,7 +152,7 @@ describe("FileViewer photo and video lightbox", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Next" }));
     expect(onNavigateMedia).toHaveBeenCalledWith("Trip/two.mp4");
   });
 
@@ -167,13 +167,14 @@ describe("FileViewer photo and video lightbox", () => {
       />,
     );
 
+    await screen.findByRole("dialog", { name: "vacation.jpg" });
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
       expect(onClose).toHaveBeenCalledTimes(1);
     });
   });
 
-  it("shows the lightbox error notice when an image fails to load", () => {
+  it("shows the lightbox error notice when an image fails to load", async () => {
     render(
       <FileViewer
         open
@@ -183,7 +184,7 @@ describe("FileViewer photo and video lightbox", () => {
       />,
     );
 
-    const img = screen.getByRole("img", { name: "broken.jpg" });
+    const img = await screen.findByRole("img", { name: "broken.jpg" });
     fireEvent.error(img);
 
     expect(screen.getByRole("alert")).toHaveTextContent(/This photo could not open here/i);

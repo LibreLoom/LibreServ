@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { ShortcutsProvider } from "@libreloom/ui/context/ShortcutsContext.jsx";
+import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import PhotoLightbox, { computeMaxZoom } from "./PhotoLightbox.jsx";
 import { __resetBodyScrollLockForTests } from "../../utils/bodyScrollLock.js";
 
@@ -1305,5 +1306,73 @@ describe("PhotoLightbox video playback", () => {
     fireEvent.touchEnd(scrubber, { changedTouches: [{ identifier: 1, clientX: 100, clientY: 200 }] });
 
     expect(onIndexChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("PhotoLightbox inline editor", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("lazy-loads PhotoEditorInline on Edit and guards dirty edits on Escape", async () => {
+    const onClose = vi.fn();
+    const realCreateObjectURL = URL.createObjectURL;
+    const realRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:photo-lightbox-inline-editor");
+    URL.revokeObjectURL = vi.fn();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(new Blob(["fake"], { type: "image/jpeg" }), { status: 200 })),
+    );
+    class MockImage {
+      constructor() {
+        this.naturalWidth = 800;
+        this.naturalHeight = 600;
+        this.width = 800;
+        this.height = 600;
+        this.onload = null;
+        this.onerror = null;
+      }
+      set src(_value) {
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    vi.stubGlobal("Image", MockImage);
+
+    try {
+      render(
+        <MemoryRouter>
+          <ShortcutsProvider>
+            <ToastProvider>
+              <PhotoLightbox
+                photos={photos}
+                index={0}
+                canEdit
+                onClose={onClose}
+                onIndexChange={vi.fn()}
+              />
+            </ToastProvider>
+          </ShortcutsProvider>
+        </MemoryRouter>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Edit photo" }));
+
+      expect(await screen.findByText("800 x 600")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+
+      fireEvent.click(await screen.findByRole("radio", { name: "Crop" }));
+      fireEvent.click(screen.getByRole("button", { name: "Rotate right" }));
+      expect(screen.getByText("600 x 800")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(await screen.findByText("Discard your edits?")).toBeInTheDocument();
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      URL.createObjectURL = realCreateObjectURL;
+      URL.revokeObjectURL = realRevokeObjectURL;
+    }
   });
 });

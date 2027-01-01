@@ -159,7 +159,7 @@ describe("PublicSharePage", () => {
     // The file opens in the same viewer the drive UI uses — not a card.
     expect((await screen.findAllByText("report.pdf")).length).toBeGreaterThan(0);
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("meta=1"))).toBe(true);
-    expect(screen.getByRole("dialog", { name: /report\.pdf/i })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: /report\.pdf/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /^Download$/i }))
       .toHaveAttribute("href", "/s/abc/file?download=1");
     // Upload on a file link replaces the shared file server-side.

@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { startTransition, Suspense, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
@@ -125,7 +125,16 @@ import FileSearchStatus from "./FileSearchStatus.jsx";
 import { warmFormBuilder, warmTextEditor } from "./editorWarm.js";
 import { canOpenRow, displayNameOf, forwardRowClick, useIsSmUp } from "./fileRowUtils.js";
 import PrivateBadge from "../private/PrivateBadge.jsx";
-import PropertiesSheet, { PropertiesButton } from "./PropertiesSheet.jsx";
+import { PropertiesButton } from "./PropertiesButton.jsx";
+import lazyWithPreload from "../../lib/lazyWithPreload.js";
+
+const PropertiesSheet = lazyWithPreload(() => import("./PropertiesSheet.jsx"));
+
+const sheetFallback = (
+  <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center">
+    <Spinner decorative />
+  </div>
+);
 import {
   fileHref as defaultFileHref,
   folderHref as defaultFolderHref,
@@ -767,6 +776,8 @@ export default function FileBrowser({
   const [dropTarget, setDropTarget] = useState(/** @type {string|null} */ (null));
   const [lastClicked, setLastClicked] = useState(/** @type {string|null} */ (null));
   const [propertiesCtx, setPropertiesCtx] = useState(/** @type {FileBrowserRowContext|null} */ (null));
+  const [propertiesMounted, setPropertiesMounted] = useState(false);
+  if (propertiesCtx != null && !propertiesMounted) setPropertiesMounted(true);
   const dragPathsRef = useRef(/** @type {string[]} */ ([]));
   const springLoadTimerRef = useRef(/** @type {number|null} */ (null));
   const springLoadTargetRef = useRef(/** @type {string|null} */ (null));
@@ -3047,16 +3058,20 @@ export default function FileBrowser({
       )}
       </Card>
 
-      <PropertiesSheet
-        open={propertiesCtx != null}
-        driveId={driveId}
-        driveLabel={driveLabel}
-        path={propertiesCtx?.fullPath || ""}
-        parent={propertiesCtx?.path || ""}
-        entry={propertiesCtx ? { ...propertiesCtx.entry, name: propertiesCtx.displayName } : null}
-        inTrash={isTrashPath(propertiesCtx?.fullPath || "")}
-        onClose={() => setPropertiesCtx(null)}
-      />
+      {propertiesMounted && (
+        <Suspense fallback={sheetFallback}>
+          <PropertiesSheet
+            open={propertiesCtx != null}
+            driveId={driveId}
+            driveLabel={driveLabel}
+            path={propertiesCtx?.fullPath || ""}
+            parent={propertiesCtx?.path || ""}
+            entry={propertiesCtx ? { ...propertiesCtx.entry, name: propertiesCtx.displayName } : null}
+            inTrash={isTrashPath(propertiesCtx?.fullPath || "")}
+            onClose={() => setPropertiesCtx(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

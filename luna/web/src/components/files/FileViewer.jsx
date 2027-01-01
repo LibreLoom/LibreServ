@@ -8,7 +8,6 @@ import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import { EditorMountedSignal } from "./EditorLoadingScreen.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import FullscreenEditorFrame from "./FullscreenEditorFrame.jsx";
-import PhotoLightbox from "../photos/PhotoLightbox.jsx";
 import { ApiError, apiErrorMessage, postForm } from "../../lib/api.js";
 import { fileExtension, openableKind } from "../../lib/fileKinds.js";
 import { officeConversionFor } from "../../lib/officeConvert.js";
@@ -32,6 +31,13 @@ const DiagramEditor = lazyWithPreload(() => import("./diagram/DiagramEditor.jsx"
 const WhiteboardEditor = lazyWithPreload(() => import("./whiteboard/WhiteboardEditor.jsx"));
 const SqliteFileEditor = lazyWithPreload(() => import("./SqliteFileEditor.jsx"));
 const MailbakEditor = lazyWithPreload(() => import("./mailbak/MailbakEditor.jsx"));
+const PhotoLightbox = lazyWithPreload(() => import("../photos/PhotoLightbox.jsx"));
+
+const lightboxFallback = (
+  <div className="pointer-events-none fixed inset-0 z-[80] grid place-items-center">
+    <Spinner decorative />
+  </div>
+);
 
 // The frame holds back the editor until its opening fade is over, so the
 // editor's code is fetched the moment a file is opened instead of when the
@@ -534,34 +540,36 @@ export default function FileViewer({
   if (isMedia) {
     if (!open || dismissed || lightboxPhotos.length === 0) return null;
     return (
-      <PhotoLightbox
-        photos={lightboxPhotos}
-        index={lightboxIndex}
-        mode={guest ? "guest" : "owner"}
-        srcFor={lightboxSrcFor}
-        showOpenFolder={false}
-        slideshow={slideshow}
-        onSlideshowChange={lightboxPhotos.length > 1 ? setSlideshow : undefined}
-        onClose={() => {
-          setSlideshow(false);
-          handleClose();
-        }}
-        onIndexChange={(nextIndex) => {
-          const next = lightboxPhotos[nextIndex];
-          if (next && next.path !== path) {
-            (onNavigateMedia || onOpenPath)?.(next.path);
-          }
-        }}
-        canEdit={!guest && canWrite}
-        onPhotoSaved={(saved) => {
-          onSaved?.();
-          if (saved.mode === "copy" && onOpenPath) {
-            onOpenPath(saved.path);
-          }
-        }}
-        onShare={onShare ? (p) => onShare(p.path) : undefined}
-        onTrash={onTrash ? (p) => onTrash(p.path) : undefined}
-      />
+      <Suspense fallback={lightboxFallback}>
+        <PhotoLightbox
+          photos={lightboxPhotos}
+          index={lightboxIndex}
+          mode={guest ? "guest" : "owner"}
+          srcFor={lightboxSrcFor}
+          showOpenFolder={false}
+          slideshow={slideshow}
+          onSlideshowChange={lightboxPhotos.length > 1 ? setSlideshow : undefined}
+          onClose={() => {
+            setSlideshow(false);
+            handleClose();
+          }}
+          onIndexChange={(nextIndex) => {
+            const next = lightboxPhotos[nextIndex];
+            if (next && next.path !== path) {
+              (onNavigateMedia || onOpenPath)?.(next.path);
+            }
+          }}
+          canEdit={!guest && canWrite}
+          onPhotoSaved={(saved) => {
+            onSaved?.();
+            if (saved.mode === "copy" && onOpenPath) {
+              onOpenPath(saved.path);
+            }
+          }}
+          onShare={onShare ? (p) => onShare(p.path) : undefined}
+          onTrash={onTrash ? (p) => onTrash(p.path) : undefined}
+        />
+      </Suspense>
     );
   }
 

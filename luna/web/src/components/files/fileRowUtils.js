@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { canViewerOpen } from "../../lib/officeConvert.js";
+import { canViewerOpen } from "../../lib/viewerKinds.js";
 import { viewerNeedsSession } from "../../lib/fileKinds.js";
 
 /** What the user sees for this row — trash entries carry `original_name`. */

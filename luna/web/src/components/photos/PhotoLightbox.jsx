@@ -24,25 +24,23 @@ import { ActionTooltipGroup, Tooltip } from "@libreloom/ui/components/ui/Tooltip
 import LightboxMedia from "./LightboxMedia.jsx";
 import FaceOverlay from "./FaceOverlay.jsx";
 import NamePersonModal from "./NamePersonModal.jsx";
-import {
-  PhotoEditorDesktopPanel,
-  PhotoEditorDiscardModal,
-  PhotoEditorHeaderActions,
-  PhotoEditorMobilePanel,
-  PhotoEditorStage,
-  usePhotoEditorSession,
-} from "./PhotoEditor.jsx";
 import { isEditablePhoto } from "./photoEditorMath.js";
+import {
+  ABOVE_LIGHTBOX_OVERLAY_CLASS,
+  LIGHTBOX_Z_CLASS,
+  resolveDisplaySrc,
+  resolveDownloadSrc,
+} from "./lightboxConstants.js";
 import { usePhotoRevision, withPhotoRevision } from "./photoRevisionStore.js";
 import { fitPhotoSize, fittedPhotoRect, mediaNaturalSize, photoIntrinsicSize } from "./photoFit.js";
-import { contentHref, downloadHref, folderHref } from "../../lib/paths.js";
+import { folderHref } from "../../lib/paths.js";
 import { apiErrorMessage } from "../../lib/api.js";
 import {
   invalidatePeopleQueries,
   peopleApi,
   photosFacesQuery,
 } from "../../lib/photosPeople.js";
-import { needsPhotoPreview } from "../../lib/fileKinds.js";
+import lazyWithPreload from "../../lib/lazyWithPreload.js";
 import { Link } from "react-router-dom";
 import { lockBodyScroll } from "../../utils/bodyScrollLock.js";
 import { whenIdleAndStill } from "../../lib/whenStill.js";
@@ -56,6 +54,7 @@ import { M3_SPRING, M3_TIME, springStateAt } from "@libreloom/ui/motion/index.js
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const PhotoInfoPanel = lazy(() => import("./PhotoInfoPanel.jsx"));
+const PhotoEditorInline = lazyWithPreload(() => import("./PhotoEditorInline.jsx"));
 
 /** @typedef {import("./PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
@@ -429,38 +428,12 @@ function resolveZoom(z, base, pane, soft, maxZoom = MIN_MAX_ZOOM, anchor = null)
   return { scale, x, y };
 }
 
-/** Full-screen photos lightbox layer. Modals opened from it must stack higher. */
-export const LIGHTBOX_Z_CLASS = "z-[80]";
-/** Use on ModalCard `overlayClassName` when the dialog opens over PhotoLightbox. */
-export const ABOVE_LIGHTBOX_OVERLAY_CLASS = "z-[90]";
-
-
-
-/**
- * Prefer photos preview for HEIC, TIFF and RAW when available; otherwise drive content URL.
- * @param {PhotosPhoto} photo
- * @param {{ contentSrc?: string }} [opts]
- */
-export function resolveDisplaySrc(photo, opts = {}) {
-  if (opts.contentSrc) return opts.contentSrc;
-  if (photo?.content) return photo.content;
-  if (needsPhotoPreview(photo?.name) && photo?.drive_id && photo?.path) {
-    return `/api/v1/photos/preview?drive_id=${encodeURIComponent(photo.drive_id)}&path=${encodeURIComponent(photo.path)}`;
-  }
-  if (photo?.drive_id && photo?.path) return contentHref(photo.drive_id, photo.path);
-  return photo?.thumb || "";
-}
-
-/**
- * @param {PhotosPhoto} photo
- * @param {{ downloadSrc?: string }} [opts]
- */
-export function resolveDownloadSrc(photo, opts = {}) {
-  if (opts.downloadSrc) return opts.downloadSrc;
-  if (photo?.download) return photo.download;
-  if (photo?.drive_id && photo?.path) return downloadHref(photo.drive_id, photo.path);
-  return photo?.thumb || "";
-}
+export {
+  ABOVE_LIGHTBOX_OVERLAY_CLASS,
+  LIGHTBOX_Z_CLASS,
+  resolveDisplaySrc,
+  resolveDownloadSrc,
+};
 
 function useIsDesktop() {
   const read = () =>
@@ -589,11 +562,20 @@ export default function PhotoLightbox({
   const [favoriteSlow, setFavoriteSlow] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [editorMounted, setEditorMounted] = useState(false);
+  const [editorLoadState, setEditorLoadState] = useState(
+    /** @type {"idle"|"loading"|"ready"|"error"} */ ("idle"),
+  );
+  const [editorHeaderSlot, setEditorHeaderSlot] = useState(/** @type {HTMLDivElement|null} */ (null));
+  const [editorStageSlot, setEditorStageSlot] = useState(/** @type {HTMLDivElement|null} */ (null));
+  const [editorMobileSlot, setEditorMobileSlot] = useState(/** @type {HTMLDivElement|null} */ (null));
+  const [editorDesktopSlot, setEditorDesktopSlot] = useState(/** @type {HTMLDivElement|null} */ (null));
   const currentPhotoKey = photo ? photoSelectionKey(photo) : "";
   const [editingKey, setEditingKey] = useState(currentPhotoKey);
   if (editingKey !== currentPhotoKey) {
     setEditingKey(currentPhotoKey);
     if (editing) setEditing(false);
+    if (editorLoadState !== "idle") setEditorLoadState("idle");
   }
   // The details panel (and its Leaflet map chunk) is heavy; mount it only
   // after the viewer settles or when someone asks for details, never during
@@ -1387,17 +1369,10 @@ export default function PhotoLightbox({
   });
   const favoriteLabel = favoriteAction.displayFavorited ? "Remove from favorites" : "Favorite";
   const currentSrcForEditor = photo ? (contentSrc || srcFor(photo)) : "";
-  const editor = usePhotoEditorSession({
-    active: editing && !isClosing,
-    photo,
-    src: currentSrcForEditor,
-    onExit: () => setEditing(false),
-    onSaved: onPhotoSaved,
-  });
   const editingRef = useRef(editing);
   editingRef.current = editing;
-  const editorRequestCloseRef = useRef(editor.requestClose);
-  editorRequestCloseRef.current = editor.requestClose;
+  const editorRequestCloseRef = useRef(/** @type {(() => void)|null} */ (null));
+  const exitEditor = useCallback(() => setEditing(false), []);
   const canEditPhoto = Boolean(!guest && (canEdit || onEdit) && isEditablePhoto(photo));
   const openEditor = useCallback(() => {
     if (!photo || !isEditablePhoto(photo)) return;
@@ -1408,6 +1383,7 @@ export default function PhotoLightbox({
     setInfoOpen(false);
     resetZoom();
     onSlideshowChange?.(false);
+    setEditorMounted(true);
     setEditing(true);
   }, [photo, onEdit, resetZoom, onSlideshowChange]);
 
@@ -1428,7 +1404,8 @@ export default function PhotoLightbox({
       if (modals.length > 0 && modals.at(-1) !== dialogRef.current) return;
       if (editingRef.current) {
         haptic("light");
-        editorRequestCloseRef.current?.();
+        if (editorRequestCloseRef.current) editorRequestCloseRef.current();
+        else setEditing(false);
       } else if (detailsShowing.current) {
         haptic("light");
         setInfoOpen(false);
@@ -2236,9 +2213,8 @@ export default function PhotoLightbox({
             );
           })}
         </div>
-        {editing ? (
-          <PhotoEditorHeaderActions session={editor} />
-        ) : (
+        <div ref={setEditorHeaderSlot} className="contents" />
+        {editing ? null : (
         <ActionTooltipGroup className="flex items-center gap-1 shrink-0">
           {!guest && onSlideshowChange && (
             <Tooltip
@@ -2349,7 +2325,7 @@ export default function PhotoLightbox({
             <div
               ref={trackElRef}
               data-slot="photo-lightbox-track"
-              className={`flex h-full w-full ${editing && editor.loadState === "ready" ? "pointer-events-none opacity-0" : ""}`}
+              className={`flex h-full w-full ${editing && editorLoadState === "ready" ? "pointer-events-none opacity-0" : ""}`}
               // transform is owned entirely by the imperative path (drag writes,
               // spring ticks, and the window-shift compensation effect) — React
               // must never write it, or a mid-flight prop write teleports the track.
@@ -2399,12 +2375,7 @@ export default function PhotoLightbox({
                 );
               })}
             </div>
-            {editing && (
-              <PhotoEditorStage
-                session={editor}
-                className="absolute inset-0 z-10"
-              />
-            )}
+            <div ref={setEditorStageSlot} className="contents" />
             {!editing && index < photos.length - 1 && (
               <Tooltip content="Next photo" popupClassName="z-[100]" className="absolute right-2 z-10">
                 <Button
@@ -2558,9 +2529,9 @@ export default function PhotoLightbox({
             </ActionTooltipGroup>
           </div>
           </div>
-          {canEditPhoto && <PhotoEditorMobilePanel session={editor} open={editing} />}
+          <div ref={setEditorMobileSlot} className="contents" />
         </div>
-        {canEditPhoto && <PhotoEditorDesktopPanel session={editor} open={editing} />}
+        <div ref={setEditorDesktopSlot} className="contents" />
         {infoPanelMounted ? (
           <Suspense fallback={null}>
             <PhotoInfoPanel
@@ -2577,7 +2548,45 @@ export default function PhotoLightbox({
           </Suspense>
         ) : null}
       </div>
-      <PhotoEditorDiscardModal session={editor} />
+      {editorMounted ? (
+        <Suspense
+          fallback={
+            editing && editorHeaderSlot
+              ? createPortal(
+                <div className="flex items-center gap-2 shrink-0">
+                  <Spinner size="sm" decorative />
+                  <Button
+                    variant="outline"
+                    surface="primary"
+                    size="sm"
+                    onClick={exitEditor}
+                  >
+                    <X size={ICON_SIZE.sm} aria-hidden="true" />
+                    Cancel
+                  </Button>
+                </div>,
+                editorHeaderSlot,
+              )
+              : null
+          }
+        >
+          <PhotoEditorInline
+            active={editing && !isClosing}
+            open={editing}
+            canEditPhoto={canEditPhoto}
+            photo={photo}
+            src={currentSrcForEditor}
+            onExit={exitEditor}
+            onSaved={onPhotoSaved}
+            requestCloseRef={editorRequestCloseRef}
+            onLoadStateChange={setEditorLoadState}
+            headerSlot={editorHeaderSlot}
+            stageSlot={editorStageSlot}
+            mobileSlot={editorMobileSlot}
+            desktopSlot={editorDesktopSlot}
+          />
+        </Suspense>
+      ) : null}
       <NamePersonModal
         open={Boolean(nameFaceTarget)}
         mode="name"

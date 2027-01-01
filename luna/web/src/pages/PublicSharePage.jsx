@@ -20,10 +20,11 @@ import useFileNavigation from "../hooks/useFileNavigation.js";
 import { useFileOps, useFileOpsState } from "../context/FileOpsContext.jsx";
 import DocumentLoadingScreen from "../components/files/DocumentLoadingScreen.jsx";
 import PhotoThumb from "../components/photos/PhotoThumb.jsx";
-import PhotoLightbox, {
+import {
   resolveDisplaySrc,
   resolveDownloadSrc,
-} from "../components/photos/PhotoLightbox.jsx";
+} from "../components/photos/lightboxConstants.js";
+import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import useMultiSelect, { photoSelectionKey } from "../hooks/useMultiSelect.js";
 import { resetSelectMode, setSelectMode } from "../components/photos/selectModeStore.js";
 import usePageTitle from "../hooks/usePageTitle.js";
@@ -34,6 +35,13 @@ const FormResponder = lazyWithPreload(() => import("../components/files/forms/Fo
 // The file task card brings in the animation library; keep it out of the share
 // link's first download (W15) and mount it only when a guest starts an action.
 const FileOpsDock = lazyWithPreload(() => import("../components/files/fileOps/FileOpsDock.jsx"));
+const PhotoLightbox = lazyWithPreload(() => import("../components/photos/PhotoLightbox.jsx"));
+
+const lightboxFallback = (
+  <div className="pointer-events-none fixed inset-0 z-[80] grid place-items-center">
+    <Spinner decorative />
+  </div>
+);
 const hasVisibleOps = (/** @type {import("../lib/fileOps/store.js").FileOpsState} */ state) => state.ops.some((op) => op.shown);
 
 /** @typedef {import("../components/photos/PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
@@ -499,28 +507,30 @@ function PublicShareSession() {
             </>
           )}
           {lightbox && lightboxPhoto && (
-            <PhotoLightbox
-              mode="guest"
-              photos={albumItems}
-              index={lightboxIndex}
-              originEl={lightbox.originEl || null}
-              contentSrc={resolveDisplaySrc(lightboxPhoto, {
-                contentSrc: albumContentSrc(lightboxPhoto),
-              })}
-              srcFor={albumContentSrc}
-              downloadSrc={resolveDownloadSrc(lightboxPhoto, {
-                downloadSrc: albumDownloadSrc(lightboxPhoto),
-              })}
-              onClose={() => setLightbox(null)}
-              onIndexChange={(i) => {
-                const next = albumItems[i];
-                if (next) {
-                  setLightbox((prev) => (
-                    prev ? { ...prev, key: photoSelectionKey(next) } : { key: photoSelectionKey(next) }
-                  ));
-                }
-              }}
-            />
+            <Suspense fallback={lightboxFallback}>
+              <PhotoLightbox
+                mode="guest"
+                photos={albumItems}
+                index={lightboxIndex}
+                originEl={lightbox.originEl || null}
+                contentSrc={resolveDisplaySrc(lightboxPhoto, {
+                  contentSrc: albumContentSrc(lightboxPhoto),
+                })}
+                srcFor={albumContentSrc}
+                downloadSrc={resolveDownloadSrc(lightboxPhoto, {
+                  downloadSrc: albumDownloadSrc(lightboxPhoto),
+                })}
+                onClose={() => setLightbox(null)}
+                onIndexChange={(i) => {
+                  const next = albumItems[i];
+                  if (next) {
+                    setLightbox((prev) => (
+                      prev ? { ...prev, key: photoSelectionKey(next) } : { key: photoSelectionKey(next) }
+                    ));
+                  }
+                }}
+              />
+            </Suspense>
           )}
         </Page>
       </div>

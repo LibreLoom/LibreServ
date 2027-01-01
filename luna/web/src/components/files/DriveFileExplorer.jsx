@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { memo, Suspense, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Check, Copy, Download, FolderInput, HardDrive, Lock, Pencil, RotateCcw, Shield, Trash2, X } from "lucide-react";
@@ -7,12 +7,8 @@ import PropTypes from "prop-types";
 import FileBrowser from "./FileBrowser.jsx";
 import { BackupRowActions, VersionsModal } from "./backupsView.jsx";
 import { backupSegmentLabel, backupSource } from "./backupsSource.js";
-import FileViewer from "./FileViewer.jsx";
-import FolderPickerModal from "./FolderPickerModal.jsx";
-import CreateNameModal from "./CreateNameModal.jsx";
 import NewItemMenu from "./NewItemMenu.jsx";
-import ShareSheet from "../share/ShareSheet.jsx";
-import ProtectSheet from "./ProtectSheet.jsx";
+import lazyWithPreload from "../../lib/lazyWithPreload.js";
 import useCanProtect from "../../hooks/useCanProtect.js";
 import useDriveMove from "../../hooks/useDriveMove.js";
 import useStrandedErrorToast from "../../hooks/useStrandedErrorToast.js";
@@ -39,7 +35,6 @@ import {
 } from "../../lib/api.js";
 import { FileSourceProvider, fileListKey, fileSourceScope, useFileSource } from "../../lib/fileSource.jsx";
 import { useIsSmUp } from "./fileRowUtils.js";
-import UploadFilesPanel from "./UploadFilesPanel.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { useToneColor } from "@libreloom/ui/lib/iconImage.js";
 import {
@@ -55,7 +50,6 @@ import { useFileOps } from "../../context/FileOpsContext.jsx";
 import { parseCreateName } from "../../lib/createName.js";
 import { recordCreateUse } from "../../lib/createUsage.js";
 import { renameExtensionWarning } from "../../lib/renameExtension.js";
-import { blankOfficeStub } from "../../lib/officeStubs.js";
 import { isLightboxMedia, openableKind } from "../../lib/fileKinds.js";
 import {
   fileHref as defaultFileHref,
@@ -84,6 +78,27 @@ const NO_MEDIA_ITEMS = [];
 const EMPTY_PATHS = [];
 /** Shared no-op for a closed overlay's handlers. */
 const noop = () => {};
+
+// Heavy overlays, sheets, and editors stay out of the initial folder bundle.
+// Each mounts once it is first opened so ModalCard and fullscreen close
+// animations still play smoothly.
+const FileViewer = lazyWithPreload(() => import("./FileViewer.jsx"));
+const FolderPickerModal = lazyWithPreload(() => import("./FolderPickerModal.jsx"));
+const CreateNameModal = lazyWithPreload(() => import("./CreateNameModal.jsx"));
+const ShareSheet = lazyWithPreload(() => import("../share/ShareSheet.jsx"));
+const ProtectSheet = lazyWithPreload(() => import("./ProtectSheet.jsx"));
+const UploadFilesPanel = lazyWithPreload(() => import("./UploadFilesPanel.jsx"));
+
+const sheetFallback = (
+  <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center">
+    <Spinner decorative />
+  </div>
+);
+const nestedSheetFallback = (
+  <div className={`pointer-events-none fixed inset-0 ${NESTED_OVERLAY_CLASS} grid place-items-center`}>
+    <Spinner decorative />
+  </div>
+);
 
 /**
  * Full file explorer used by the Files page.
@@ -174,6 +189,18 @@ export default function DriveFileExplorer({
   const [protectTarget, setProtectTarget] = useState(/** @type {null|{ path: string }} */ (null));
   const [createKind, setCreateKind] = useState(/** @type {import("../../lib/createKinds.js").CreateKind|null} */ (null));
   const [createName, setCreateName] = useState("");
+  const [viewerMounted, setViewerMounted] = useState(false);
+  const [folderPickerMounted, setFolderPickerMounted] = useState(false);
+  const [createModalMounted, setCreateModalMounted] = useState(false);
+  const [renameModalMounted, setRenameModalMounted] = useState(false);
+  const [shareSheetMounted, setShareSheetMounted] = useState(false);
+  const [protectSheetMounted, setProtectSheetMounted] = useState(false);
+  if (viewerPath != null && !viewerMounted) setViewerMounted(true);
+  if (transfer != null && !folderPickerMounted) setFolderPickerMounted(true);
+  if (createKind != null && !createModalMounted) setCreateModalMounted(true);
+  if (renameTarget != null && !renameModalMounted) setRenameModalMounted(true);
+  if (accessTarget != null && !shareSheetMounted) setShareSheetMounted(true);
+  if (protectTarget != null && !protectSheetMounted) setProtectSheetMounted(true);
   const isSmUp = useIsSmUp();
   const selectedRef = useRef(/** @type {string[]} */ ([]));
   const [restoreTarget, setRestoreTarget] = useState(/** @type {null|{ fullPath: string, displayName: string, originalPath: string, isDir?: boolean }} */ (null));
@@ -450,13 +477,17 @@ export default function DriveFileExplorer({
           ? fullPath.slice(0, fullPath.lastIndexOf("/"))
           : "";
         const name = fullPath.split("/").pop() || fullPath;
-        const blob = kind.initialBytes
-          ? new Blob([new Uint8Array(kind.initialBytes())], {
-              type: "application/vnd.sqlite3",
-            })
-          : kind.initialContent
-            ? new Blob([kind.initialContent()], { type: "application/json" })
-            : blankOfficeStub(kind.stub);
+        let blob;
+        if (kind.initialBytes) {
+          blob = new Blob([new Uint8Array(kind.initialBytes())], {
+            type: "application/vnd.sqlite3",
+          });
+        } else if (kind.initialContent) {
+          blob = new Blob([kind.initialContent()], { type: "application/json" });
+        } else {
+          const { blankOfficeStub } = await import("../../lib/officeStubs.js");
+          blob = blankOfficeStub(kind.stub);
+        }
         const file = new File([blob], name, { type: blob.type || "application/octet-stream" });
         await source.uploadFile(driveId, file, folder, name);
         return fullPath;
@@ -1233,10 +1264,11 @@ export default function DriveFileExplorer({
     <>
       {!guest && !isAdmin && access.isPending ? (
         <div className="m-late flex justify-center py-16">
-          <Spinner size="sm" decorative className="text-primary" />
+          <Spinner size="sm" decorative />
         </div>
       ) : !canView && folderCanUpload ? (
         <div className="m-late">
+        <Suspense fallback={<div className="flex justify-center py-16"><Spinner size="sm" decorative /></div>}>
         <UploadFilesPanel
           onUploadFiles={(input) => uploadFiles(input, path)}
           onMovePaths={
@@ -1265,6 +1297,7 @@ export default function DriveFileExplorer({
           }
           error={actionError}
         />
+        </Suspense>
         </div>
       ) : (
       <FileSourceProvider source={inBackups ? bSource : source}>
@@ -1319,46 +1352,54 @@ export default function DriveFileExplorer({
         />
       )}
 
-      {fileViewer}
+      {viewerMounted && (
+        <Suspense fallback={sheetFallback}>
+          {fileViewer}
+        </Suspense>
+      )}
 
-      {transfer != null ? (
-        <FolderPickerModal
-          open
-          title={(() => {
-            // The modal names what is being moved — trash paths show the
-            // display name, never the `{nonce}-` storage name.
-            const one = transfer.paths.length === 1
-              ? (transfer.label
-                  || (isTrashPath(transfer.paths[0])
-                    ? trashDisplayName(transfer.paths[0])
-                    : pathBasename(transfer.paths[0])))
-              : `${transfer.paths.length} items`;
-            return transfer.kind === "move" ? `Move ${one}` : `Copy ${one}`;
-          })()}
-          drives={pickerDrives}
-          initialDriveId={driveId}
-          initialPath={inTrash ? "" : path}
-          movingPaths={transfer.kind === "move" ? transfer.paths : EMPTY_PATHS}
-          confirmLabel={transfer.kind === "move" ? "Start moving" : "Start copying"}
-          busy={guestTransferMutation.isPending}
-          error={actionError}
-          onClose={() => {
-            setActionError(null);
-            setTransfer(null);
-          }}
-          onConfirm={(dest, close) => {
-            if (guest) {
-              guestTransferMutation.mutateAsync({ paths: transfer.paths || [], dest: dest.path })
-                .then(() => close())
-                .catch(() => {});
-              return;
-            }
-            // The file task card owns the copy or move from here, so the picker closes.
-            startTransfer(dest);
-            close();
-          }}
-        />
-      ) : closedFolderPicker}
+      {folderPickerMounted && (
+        <Suspense fallback={sheetFallback}>
+          {transfer != null ? (
+            <FolderPickerModal
+              open
+              title={(() => {
+                // The modal names what is being moved — trash paths show the
+                // display name, never the `{nonce}-` storage name.
+                const one = transfer.paths.length === 1
+                  ? (transfer.label
+                      || (isTrashPath(transfer.paths[0])
+                        ? trashDisplayName(transfer.paths[0])
+                        : pathBasename(transfer.paths[0])))
+                  : `${transfer.paths.length} items`;
+                return transfer.kind === "move" ? `Move ${one}` : `Copy ${one}`;
+              })()}
+              drives={pickerDrives}
+              initialDriveId={driveId}
+              initialPath={inTrash ? "" : path}
+              movingPaths={transfer.kind === "move" ? transfer.paths : EMPTY_PATHS}
+              confirmLabel={transfer.kind === "move" ? "Start moving" : "Start copying"}
+              busy={guestTransferMutation.isPending}
+              error={actionError}
+              onClose={() => {
+                setActionError(null);
+                setTransfer(null);
+              }}
+              onConfirm={(dest, close) => {
+                if (guest) {
+                  guestTransferMutation.mutateAsync({ paths: transfer.paths || [], dest: dest.path })
+                    .then(() => close())
+                    .catch(() => {});
+                  return;
+                }
+                // The file task card owns the copy or move from here, so the picker closes.
+                startTransfer(dest);
+                close();
+              }}
+            />
+          ) : closedFolderPicker}
+        </Suspense>
+      )}
 
       {broadenRetry != null ? (
         <ConfirmModal
@@ -1573,74 +1614,82 @@ export default function DriveFileExplorer({
         </ModalCard>
       ) : closedEmptyTrashModal}
 
-      {createKind != null ? (
-        <CreateNameModal
-          open
-          title={createKind.title || "New"}
-          label={createKind.nameLabel || "Name"}
-          placeholder={createKind.placeholder}
-          hint={createKind.private ? (
-            <>
-              A private folder is only visible to you and the people you share it with, no matter who can open the folder it&apos;s in.
-              <InfoHint
-                label="About private folders"
-                content="With physical access to a drive, somebody could read the files inside a private folder."
-              />
-            </>
-          ) : "Luna will put it in the folder you are in now."}
-          value={createName}
-          onChange={(value) => {
-            setCreateName(value);
-            setNameErrorText(null);
-          }}
-          confirmLabel={createKind.confirmLabel || "Create"}
-          busy={mkdirMutation.isPending || createFileMutation.isPending}
-          error={nameError}
-          onSubmit={submitCreate}
-          onClose={() => {
-            setActionError(null);
-            setNameErrorText(null);
-            setCreateKind(null);
-          }}
-        />
-      ) : closedCreateModal}
+      {createModalMounted && (
+        <Suspense fallback={sheetFallback}>
+          {createKind != null ? (
+            <CreateNameModal
+              open
+              title={createKind.title || "New"}
+              label={createKind.nameLabel || "Name"}
+              placeholder={createKind.placeholder}
+              hint={createKind.private ? (
+                <>
+                  A private folder is only visible to you and the people you share it with, no matter who can open the folder it&apos;s in.
+                  <InfoHint
+                    label="About private folders"
+                    content="With physical access to a drive, somebody could read the files inside a private folder."
+                  />
+                </>
+              ) : "Luna will put it in the folder you are in now."}
+              value={createName}
+              onChange={(value) => {
+                setCreateName(value);
+                setNameErrorText(null);
+              }}
+              confirmLabel={createKind.confirmLabel || "Create"}
+              busy={mkdirMutation.isPending || createFileMutation.isPending}
+              error={nameError}
+              onSubmit={submitCreate}
+              onClose={() => {
+                setActionError(null);
+                setNameErrorText(null);
+                setCreateKind(null);
+              }}
+            />
+          ) : closedCreateModal}
+        </Suspense>
+      )}
 
-      {renameTarget != null ? (
-        <CreateNameModal
-          open
-          title={`Rename ${shownRename?.name || ""}`}
-          label="New name"
-          value={renameValue}
-          onChange={(value) => {
-            setRenameValue(value);
-            setNameErrorText(null);
-          }}
-          keepExtension={!shownRename?.isDir}
-          confirmLabel="Rename"
-          busy={renameMutation.isPending}
-          error={nameError}
-          onSubmit={() => {
-            setNameErrorText(null);
-            if (!renameTarget) return Promise.reject(new Error("Nothing to rename."));
-            const warning = renameExtensionWarning(renameTarget.name, renameValue, renameTarget.isDir);
-            if (warning) {
-              // Keep the name dialog open behind the confirm; Cancel returns to it.
-              setRenameWarning(warning);
-              return Promise.reject(new Error("Confirm the new ending first."));
-            }
-            return renameMutation.mutateAsync({
-              fullPath: renameTarget.fullPath,
-              newName: renameValue,
-            }).then(() => undefined);
-          }}
-          onClose={() => {
-            setActionError(null);
-            setNameErrorText(null);
-            setRenameTarget(null);
-            setRenameWarning(null);
-          }}
-        />
-      ) : closedRenameModal}
+      {renameModalMounted && (
+        <Suspense fallback={sheetFallback}>
+          {renameTarget != null ? (
+            <CreateNameModal
+              open
+              title={`Rename ${shownRename?.name || ""}`}
+              label="New name"
+              value={renameValue}
+              onChange={(value) => {
+                setRenameValue(value);
+                setNameErrorText(null);
+              }}
+              keepExtension={!shownRename?.isDir}
+              confirmLabel="Rename"
+              busy={renameMutation.isPending}
+              error={nameError}
+              onSubmit={() => {
+                setNameErrorText(null);
+                if (!renameTarget) return Promise.reject(new Error("Nothing to rename."));
+                const warning = renameExtensionWarning(renameTarget.name, renameValue, renameTarget.isDir);
+                if (warning) {
+                  // Keep the name dialog open behind the confirm; Cancel returns to it.
+                  setRenameWarning(warning);
+                  return Promise.reject(new Error("Confirm the new ending first."));
+                }
+                return renameMutation.mutateAsync({
+                  fullPath: renameTarget.fullPath,
+                  newName: renameValue,
+                }).then(() => undefined);
+              }}
+              onClose={() => {
+                setActionError(null);
+                setNameErrorText(null);
+                setRenameTarget(null);
+                setRenameWarning(null);
+              }}
+            />
+          ) : closedRenameModal}
+        </Suspense>
+      )}
 
       {renameWarning != null ? (
         <ConfirmModal
@@ -1667,15 +1716,23 @@ export default function DriveFileExplorer({
 
       {!guest && (
         <>
-          {accessTarget != null ? (
-            <ShareSheet
-              open
-              overlayClassName={NESTED_OVERLAY_CLASS}
-              subject={{ kind: "path", driveId, path: accessTarget.path || "" }}
-              onClose={() => setAccessTarget(null)}
-            />
-          ) : closedShareSheet}
-          {protectSheet}
+          {shareSheetMounted && (
+            <Suspense fallback={nestedSheetFallback}>
+              {accessTarget != null ? (
+                <ShareSheet
+                  open
+                  overlayClassName={NESTED_OVERLAY_CLASS}
+                  subject={{ kind: "path", driveId, path: accessTarget.path || "" }}
+                  onClose={() => setAccessTarget(null)}
+                />
+              ) : closedShareSheet}
+            </Suspense>
+          )}
+          {protectSheetMounted && (
+            <Suspense fallback={sheetFallback}>
+              {protectSheet}
+            </Suspense>
+          )}
         </>
       )}
     </>

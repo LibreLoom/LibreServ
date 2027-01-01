@@ -22,7 +22,6 @@ import {
   HardDrive,
   Image,
   Images,
-  Info,
   Link2,
   Mail,
   Map,
@@ -45,7 +44,6 @@ import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import Toggle from "@libreloom/ui/components/common/Toggle.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
-import IconActions from "@libreloom/ui/components/ui/IconActions.jsx";
 import { InfoHint, TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import PrivateBadge from "../private/PrivateBadge.jsx";
 import { apiErrorMessage, getJson, putJson } from "../../lib/api.js";
@@ -457,23 +455,7 @@ TrashDetails.propTypes = {
   totals: PropTypes.object,
 };
 
-/** @param {{ label: string, onClick: () => void, surface?: "primary" | "secondary" }} props */
-export function PropertiesButton({ label, onClick, surface = "secondary" }) {
-  // Every file row carries one, so it is the light icon button (W4/W6).
-  return (
-    <IconActions
-      surface={surface}
-      iconSize={ICON_SIZE.sm}
-      actions={[{ key: "properties", label: "Properties", aria: `Properties for ${label}`, icon: Info, run: onClick }]}
-    />
-  );
-}
-
-PropertiesButton.propTypes = {
-  label: PropTypes.string.isRequired,
-  onClick: PropTypes.func.isRequired,
-  surface: PropTypes.oneOf(["primary", "secondary"]),
-};
+export { PropertiesButton } from "./PropertiesButton.jsx";
 
 /**
  * Details for one file or folder, fetched fresh each time it opens.

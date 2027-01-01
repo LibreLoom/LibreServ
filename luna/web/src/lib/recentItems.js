@@ -7,7 +7,7 @@
  * drive, so a drive root adds no useful way back.
  */
 
-import { canViewerOpen } from "./officeConvert.js";
+import { canViewerOpen } from "./viewerKinds.js";
 import {
   fileHref,
   folderHref,

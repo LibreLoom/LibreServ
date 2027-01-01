@@ -17,7 +17,7 @@ import PrivateBadge from "../private/PrivateBadge.jsx";
 import { photoThumbUrl } from "../photos/thumbSrc.js";
 import { usePhotoRevision, withPhotoRevision } from "../photos/photoRevisionStore.js";
 import { emailMatchReason, highlightParts, locationParts, searchWhen } from "../../lib/fileSearch.js";
-import { canViewerOpen } from "../../lib/officeConvert.js";
+import { canViewerOpen } from "../../lib/viewerKinds.js";
 import { downloadHref, fileHref, fmtSize, parentPath, searchResultHref } from "../../lib/paths";
 import { capsOnPath, memberFileHref, memberSearchHref } from "../../lib/shareTree.js";
 import { CAP, canSeeLinks } from "../../lib/access.js";

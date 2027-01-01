@@ -8,8 +8,11 @@
 
 import { blankDocx, xlsxFromRows } from "./officeStubs.js";
 import { parseDelimited } from "./delimited.js";
-import { fileExtension, openableKind } from "./fileKinds.js";
+import { fileExtension } from "./fileKinds.js";
 import { listZipEntries, readZipEntry } from "./archiveReader.js";
+import { HINT_BY_EXT, TARGET_LABEL, canViewerOpen } from "./viewerKinds.js";
+
+export { canViewerOpen };
 
 /** @param {ArrayBuffer | Uint8Array} bytes */
 function decodeText(bytes) {
@@ -190,26 +193,6 @@ const BY_KIND = {
 };
 
 /**
- * Office-adjacent formats with no Luna preview at all — reachable only
- * through the viewer's cannot-open card (stale deep links, embeds). The hint
- * names the editable equivalent; none are convertible in the browser.
- * @type {Record<string, string>}
- */
-const HINT_BY_EXT = {
-  doc: "docx", dot: "docx", pages: "docx", wps: "docx", hwp: "docx",
-  hwpx: "docx", fb2: "docx", mht: "docx", mhtml: "docx", sxw: "docx",
-  stw: "docx",
-  numbers: "xlsx", et: "xlsx", ett: "xlsx", sxc: "xlsx",
-  key: "pptx", dps: "pptx", dpt: "pptx", pot: "pptx", sxi: "pptx",
-};
-
-const TARGET_LABEL = {
-  docx: "document",
-  xlsx: "spreadsheet",
-  pptx: "presentation",
-};
-
-/**
  * Conversion descriptor for a file, or null when no office-adjacent format
  * exists. `convert` absent means the conversion is real but can't run in the
  * browser — show the hint without the button.
@@ -227,16 +210,4 @@ export function officeConversionFor(name, kind) {
     }
   }
   return null;
-}
-
-/**
- * Can the file viewer open this name at all? True for real previews plus
- * office-adjacent formats that only get the conversion hint card — clicking
- * a .doc should explain the path forward, not silently do nothing.
- *
- * @param {string} name file basename
- * @returns {boolean}
- */
-export function canViewerOpen(name) {
-  return Boolean(openableKind(name)) || Boolean(officeConversionFor(name, null));
 }

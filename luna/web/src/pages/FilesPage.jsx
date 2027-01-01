@@ -17,7 +17,6 @@ import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import ModalErrorNotice from "@libreloom/ui/components/common/ModalErrorNotice.jsx";
 import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSection.jsx";
 import ValueDisplay from "@libreloom/ui/components/common/ValueDisplay.jsx";
-import InspectModal from "../components/files/InspectModal.jsx";
 import UnlockPrompt from "../components/drives/UnlockPrompt.jsx";
 import DriveCard from "../components/drives/DriveCard.jsx";
 import DriveStorageBar from "../components/drives/DriveStorageBar.jsx";
@@ -54,9 +53,10 @@ const ShareSheet = lazyWithPreload(() => import("../components/share/ShareSheet.
 const ProtectSheet = lazyWithPreload(() => import("../components/files/ProtectSheet.jsx"));
 const FormatDriveFlow = lazyWithPreload(() => import("../components/drives/FormatDriveFlow.jsx"));
 const DriveEncryptionSheet = lazyWithPreload(() => import("../components/drives/DriveEncryptionSheet.jsx"));
+const InspectModal = lazyWithPreload(() => import("../components/files/InspectModal.jsx"));
 
 const sheetFallback = (
-  <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center"><Spinner /></div>
+  <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center"><Spinner decorative /></div>
 );
 
 /** The Share action on a member's shared-item card, without the sheet's code. */
@@ -697,6 +697,7 @@ export default function FilesPage() {
   });
   const detected = useQuery(detectedDrivesQueryOptions(isAdmin));
   const [inspectFor, setInspectFor] = useState(null);
+  const [inspectModalMounted, setInspectModalMounted] = useState(false);
   const [ejectTarget, setEjectTarget] = useState(null);
   const [removeTarget, setRemoveTarget] = useState(null);
   const [actionError, setActionError] = useState(null);
@@ -788,6 +789,7 @@ export default function FilesPage() {
   const openDetectedDrive = useCallback((drive) => {
     resetInspect();
     resetAdopt();
+    setInspectModalMounted(true);
     setInspectFor(drive);
     inspectDrive(drive);
   }, [resetInspect, resetAdopt, inspectDrive]);
@@ -1198,21 +1200,25 @@ export default function FilesPage() {
           />
         </Suspense>
       )}
-      <InspectModal
-        open={inspectFor != null}
-        drive={inspectFor}
-        result={inspect.data}
-        error={inspect.isError ? apiErrorMessage(inspect.error, "Luna couldn't look at this drive safely. Make sure it's plugged in and try again.") : null}
-        onClose={() => { releaseInspectedDrive(inspectFor).catch(() => {}); setInspectFor(null); inspect.reset(); adopt.reset(); }}
-        onAdopt={(label) => adopt.mutateAsync({ drive: inspectFor, label })}
-        // The dev review drive isn't a real disk, so there is nothing to erase.
-        onErase={isMockUnknownDrive(inspectFor?.name) ? undefined : (d) => startEraseHandoff(d, undefined)}
-        // "Erase & Encrypt" collects the password before opening the erase window.
-        onProtect={isMockUnknownDrive(inspectFor?.name) ? undefined : (d, password) => startEraseHandoff(d, password)}
-        onBeforeUnlock={() => releaseInspectedDrive(inspectFor)}
-        adoptError={adoptError}
-        adopting={adopt.isPending}
-      />
+      {inspectModalMounted && (
+        <Suspense fallback={sheetFallback}>
+          <InspectModal
+            open={inspectFor != null}
+            drive={inspectFor}
+            result={inspect.data}
+            error={inspect.isError ? apiErrorMessage(inspect.error, "Luna couldn't look at this drive safely. Make sure it's plugged in and try again.") : null}
+            onClose={() => { releaseInspectedDrive(inspectFor).catch(() => {}); setInspectFor(null); inspect.reset(); adopt.reset(); }}
+            onAdopt={(label) => adopt.mutateAsync({ drive: inspectFor, label })}
+            // The dev review drive isn't a real disk, so there is nothing to erase.
+            onErase={isMockUnknownDrive(inspectFor?.name) ? undefined : (d) => startEraseHandoff(d, undefined)}
+            // "Erase & Encrypt" collects the password before opening the erase window.
+            onProtect={isMockUnknownDrive(inspectFor?.name) ? undefined : (d, password) => startEraseHandoff(d, password)}
+            onBeforeUnlock={() => releaseInspectedDrive(inspectFor)}
+            adoptError={adoptError}
+            adopting={adopt.isPending}
+          />
+        </Suspense>
+      )}
     </Page>
   );
 }

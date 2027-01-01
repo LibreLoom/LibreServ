@@ -43,20 +43,17 @@ import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import PhotosToolbar from "../components/photos/PhotosToolbar.jsx";
 import PlacesMapShell from "../components/photos/PlacesMapShell.jsx";
-import PhotosFilterSheet, {
+import {
   EMPTY_FILTERS,
   clearFilterChip,
   countActiveFilters,
   filterChipList,
   monthDayLabel,
   readSavedFilters,
-} from "../components/photos/PhotosFilterSheet.jsx";
+} from "../components/photos/photosFilters.js";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
-import ShareSheet from "../components/share/ShareSheet.jsx";
 import PhotoTimeline, { dayKey } from "../components/photos/PhotoTimeline.jsx";
-import PhotoLightbox, {
-  ABOVE_LIGHTBOX_OVERLAY_CLASS,
-} from "../components/photos/PhotoLightbox.jsx";
+import { ABOVE_LIGHTBOX_OVERLAY_CLASS } from "../components/photos/lightboxConstants.js";
 import AddToAlbumModal from "../components/photos/AddToAlbumModal.jsx";
 import FaceCrop from "../components/photos/FaceCrop.jsx";
 import PeopleRow from "../components/photos/PeopleRow.jsx";
@@ -328,6 +325,25 @@ export function extendPhotoList(pages, prev) {
 }
 
 const PlacesMap = lazyWithPreload(() => import("../components/photos/PlacesMap.jsx"));
+const PhotoLightbox = lazyWithPreload(() => import("../components/photos/PhotoLightbox.jsx"));
+const ShareSheet = lazyWithPreload(() => import("../components/share/ShareSheet.jsx"));
+const PhotosFilterSheet = lazyWithPreload(() => import("../components/photos/PhotosFilterSheet.jsx"));
+
+const sheetFallback = (
+  <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center">
+    <Spinner decorative />
+  </div>
+);
+const aboveLightboxSheetFallback = (
+  <div className={`pointer-events-none fixed inset-0 ${ABOVE_LIGHTBOX_OVERLAY_CLASS} grid place-items-center`}>
+    <Spinner decorative />
+  </div>
+);
+const lightboxFallback = (
+  <div className="pointer-events-none fixed inset-0 z-[80] grid place-items-center">
+    <Spinner decorative />
+  </div>
+);
 const albumsQuery = {
   queryKey: ["photos-albums"],
   queryFn: () => getJson("/api/v1/photos/albums"),
@@ -616,12 +632,14 @@ export default function PhotosPage() {
   }, [search]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filterSheetMounted, setFilterSheetMounted] = useState(false);
+  if (filtersOpen && !filterSheetMounted) setFilterSheetMounted(true);
   const [filterFocus, setFilterFocus] = useState("");
   const shortcutsSheet = useShortcutsSheet();
   const [duplicatesView, setDuplicatesView] = useState(false);
   const [filters, setFilters] = useState(() => {
     const init =
-      /** @type {import("../components/photos/PhotosFilterSheet.jsx").PhotosFilters} */ ({
+      /** @type {import("../components/photos/photosFilters.js").PhotosFilters} */ ({
         ...EMPTY_FILTERS,
         monthDay: initialHash.onThisDay ? "today" : "",
         personIds: initialHash.personId ? [initialHash.personId] : [],
@@ -668,10 +686,14 @@ export default function PhotosPage() {
   const [lightbox, setLightbox] = useState(/** @type {{ key: string, originEl?: HTMLElement|null }|null} */ (null));
   const [slideshow, setSlideshow] = useState(false);
   const [sharePhoto, setSharePhoto] = useState(null);
+  const [sharePhotoMounted, setSharePhotoMounted] = useState(false);
+  if (sharePhoto != null && !sharePhotoMounted) setSharePhotoMounted(true);
   const [trashPhoto, setTrashPhoto] = useState(null);
   const [trashBulk, setTrashBulk] = useState(/** @type {object[]|null} */ (null));
   const [trashAlbum, setTrashAlbum] = useState(null);
   const [shareAlbum, setShareAlbum] = useState(null);
+  const [shareAlbumMounted, setShareAlbumMounted] = useState(false);
+  if (shareAlbum != null && !shareAlbumMounted) setShareAlbumMounted(true);
   const [albumPick, setAlbumPick] = useState(/** @type {object[]|null} */ (null));
   const pendingCreateAlbumRef = useRef(/** @type {object[]|null} */ (null));
   const [newAlbumOpen, setNewAlbumOpen] = useState(false);
@@ -710,7 +732,7 @@ export default function PhotosPage() {
       : null,
   );
   const hashStateRef = useRef(
-    /** @type {{ activeSegment: string, albumView: PhotosAlbum|null, viewLabel: string|null, filters: import("../components/photos/PhotosFilterSheet.jsx").PhotosFilters, duplicatesView: boolean, lightbox: { key: string }|null, peopleView: "people"|null, personViewEntry: import("../components/photos/PeopleRow.jsx").PersonEntry|null }|null} */ (null),
+    /** @type {{ activeSegment: string, albumView: PhotosAlbum|null, viewLabel: string|null, filters: import("../components/photos/photosFilters.js").PhotosFilters, duplicatesView: boolean, lightbox: { key: string }|null, peopleView: "people"|null, personViewEntry: import("../components/photos/PeopleRow.jsx").PersonEntry|null }|null} */ (null),
   );
   hashStateRef.current = {
     activeSegment,
@@ -3447,47 +3469,49 @@ export default function PhotosPage() {
       />
 
       {lightbox && (
-        <PhotoLightbox
-          photos={lightboxPhotos}
-          photoKey={lightboxKey}
-          originEl={lightbox.originEl || null}
-          onClose={() => {
-            // A pushed `?p=` entry pops — Forward can reopen the photo.
-            if (window.history.state?.lunaPhotosDetail) {
-              window.history.back();
-            } else {
-              setLightbox(null);
-            }
-            setSlideshow(false);
-          }}
-          onIndexChange={(i) => {
-            const next = lightboxPhotos[i];
-            // Low priority: the page behind re-renders after the slide's first
-            // frames instead of competing with them.
-            if (next) {
-              startTransition(() => setLightbox((prev) => (
-                prev ? { ...prev, key: photoSelectionKey(next) } : { key: photoSelectionKey(next) }
-              )));
-            }
-          }}
-          onFavorite={(p) => favorite.mutateAsync(p)}
-          canEdit
-          onPhotoSaved={(saved) => {
-            queryClient.invalidateQueries({ queryKey: ["photos"] });
-            queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
-            queryClient.invalidateQueries({ queryKey: ["photos-places"] });
-            queryClient.invalidateQueries({ queryKey: ["photos-status"] });
-            invalidateFilesFor([{ drive_id: saved.driveId }]);
-          }}
-          onShare={setSharePhoto}
-          onAlbum={(p) => setAlbumPick([p])}
-          onTrash={setTrashPhoto}
-          onSetCover={albumView ? (p) => setAlbumCover.mutate(p) : undefined}
-          slideshow={slideshow}
-          onSlideshowChange={setSlideshow}
-          onOpenPerson={openPersonFromFace}
-          onPeopleChanged={() => invalidatePeopleQueries(queryClient)}
-        />
+        <Suspense fallback={lightboxFallback}>
+          <PhotoLightbox
+            photos={lightboxPhotos}
+            photoKey={lightboxKey}
+            originEl={lightbox.originEl || null}
+            onClose={() => {
+              // A pushed `?p=` entry pops — Forward can reopen the photo.
+              if (window.history.state?.lunaPhotosDetail) {
+                window.history.back();
+              } else {
+                setLightbox(null);
+              }
+              setSlideshow(false);
+            }}
+            onIndexChange={(i) => {
+              const next = lightboxPhotos[i];
+              // Low priority: the page behind re-renders after the slide's first
+              // frames instead of competing with them.
+              if (next) {
+                startTransition(() => setLightbox((prev) => (
+                  prev ? { ...prev, key: photoSelectionKey(next) } : { key: photoSelectionKey(next) }
+                )));
+              }
+            }}
+            onFavorite={(p) => favorite.mutateAsync(p)}
+            canEdit
+            onPhotoSaved={(saved) => {
+              queryClient.invalidateQueries({ queryKey: ["photos"] });
+              queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
+              queryClient.invalidateQueries({ queryKey: ["photos-places"] });
+              queryClient.invalidateQueries({ queryKey: ["photos-status"] });
+              invalidateFilesFor([{ drive_id: saved.driveId }]);
+            }}
+            onShare={setSharePhoto}
+            onAlbum={(p) => setAlbumPick([p])}
+            onTrash={setTrashPhoto}
+            onSetCover={albumView ? (p) => setAlbumCover.mutate(p) : undefined}
+            slideshow={slideshow}
+            onSlideshowChange={setSlideshow}
+            onOpenPerson={openPersonFromFace}
+            onPeopleChanged={() => invalidatePeopleQueries(queryClient)}
+          />
+        </Suspense>
       )}
 
       <NamePersonModal
@@ -3580,12 +3604,19 @@ export default function PhotosPage() {
         onConfirm={() => deletePeopleData.mutate()}
       />
 
-      {sharePhoto && (
-        <ShareSheet
-          subject={{ kind: "path", driveId: sharePhoto.drive_id, path: sharePhoto.path }}
-          onClose={() => setSharePhoto(null)}
-          overlayClassName={ABOVE_LIGHTBOX_OVERLAY_CLASS}
-        />
+      {sharePhotoMounted && (
+        <Suspense fallback={aboveLightboxSheetFallback}>
+          <ShareSheet
+            open={!!sharePhoto}
+            subject={
+              sharePhoto
+                ? { kind: "path", driveId: sharePhoto.drive_id, path: sharePhoto.path }
+                : null
+            }
+            onClose={() => setSharePhoto(null)}
+            overlayClassName={ABOVE_LIGHTBOX_OVERLAY_CLASS}
+          />
+        </Suspense>
       )}
 
       <ConfirmModal
@@ -3754,16 +3785,20 @@ export default function PhotosPage() {
         onApply={handleAlbumPickApply}
       />
 
-      <ShareSheet
-        open={!!shareAlbum}
-        subject={
-          shareAlbum
-            ? { kind: "album", driveId: shareAlbum.home_drive_id, albumId: shareAlbum.id }
-            : null
-        }
-        overlayClassName={ABOVE_LIGHTBOX_OVERLAY_CLASS}
-        onClose={() => setShareAlbum(null)}
-      />
+      {shareAlbumMounted && (
+        <Suspense fallback={aboveLightboxSheetFallback}>
+          <ShareSheet
+            open={!!shareAlbum}
+            subject={
+              shareAlbum
+                ? { kind: "album", driveId: shareAlbum.home_drive_id, albumId: shareAlbum.id }
+                : null
+            }
+            overlayClassName={ABOVE_LIGHTBOX_OVERLAY_CLASS}
+            onClose={() => setShareAlbum(null)}
+          />
+        </Suspense>
+      )}
 
       <DayJumpModal
         open={jumpOpen}
@@ -3803,15 +3838,19 @@ export default function PhotosPage() {
         </div>
       )}
 
-      <PhotosFilterSheet
-        open={filtersOpen}
-        value={filters}
-        placesUrl={placesUrl}
-        focusSection={filterFocus}
-        onClose={handleCloseFilters}
-        onOpenDates={handleFiltersToDates}
-        onApply={handleApplyFilters}
-      />
+      {filterSheetMounted && (
+        <Suspense fallback={sheetFallback}>
+          <PhotosFilterSheet
+            open={filtersOpen}
+            value={filters}
+            placesUrl={placesUrl}
+            focusSection={filterFocus}
+            onClose={handleCloseFilters}
+            onOpenDates={handleFiltersToDates}
+            onApply={handleApplyFilters}
+          />
+        </Suspense>
+      )}
 
       </div>
     </Page>
