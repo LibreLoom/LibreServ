@@ -369,7 +369,7 @@ fn scrub_drive_slice_walk(drive_id: &str, root: &Path) -> anyhow::Result<ScrubRe
         conn.query_row(
             "SELECT COUNT(*) FROM file_hashes WHERE drive_id = ?1",
             params![drive_id],
-            |row| row.get(0),
+            |row| row.get::<_, i64>(0).map(|v| v as u64),
         )?
     };
     let limit = periodic_verify_limit(total);
