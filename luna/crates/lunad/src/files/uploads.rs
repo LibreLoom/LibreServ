@@ -18,7 +18,10 @@ use uuid::Uuid;
 use crate::db::{self, UploadRow};
 use crate::files::{self, FileEntry, FilesError};
 
-fn drive_db_for(central: &Connection, drive_id: &str) -> Result<Connection, UploadError> {
+fn drive_db_for(
+    central: &Connection,
+    drive_id: &str,
+) -> Result<crate::drives::drive_db::DriveConn, UploadError> {
     let drive = db::get_drive(central, drive_id)
         .map_err(UploadError::Db)?
         .ok_or(FilesError::UnknownDrive)?;
@@ -59,7 +62,10 @@ fn forget_drive(id: &str) {
 
 /// Locate an upload session by scanning mounted drive microdbs, the drive
 /// that held it last time first.
-fn find_upload(central: &Connection, id: &str) -> Result<(UploadRow, Connection), UploadError> {
+fn find_upload(
+    central: &Connection,
+    id: &str,
+) -> Result<(UploadRow, crate::drives::drive_db::DriveConn), UploadError> {
     let hint = drive_hints().lock().ok().and_then(|m| m.get(id).cloned());
     if let Some(hint) = hint.as_deref()
         && let Ok(Some(drive)) = db::get_drive(central, hint)
@@ -80,7 +86,7 @@ fn read_upload_on_drive(
     central: &Connection,
     drive: &db::DriveRow,
     id: &str,
-) -> Option<(UploadRow, Connection)> {
+) -> Option<(UploadRow, crate::drives::drive_db::DriveConn)> {
     // A full drive is marked read-only until space is freed. Its sessions
     // stay findable so callers can still report the drive's actual state.
     if drive.mount_point.is_empty()

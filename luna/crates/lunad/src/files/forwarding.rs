@@ -199,7 +199,7 @@ mod tests {
             }
         }
 
-        fn conn(&self, id: &str) -> Connection {
+        fn conn(&self, id: &str) -> crate::drives::drive_db::DriveConn {
             crate::files::drive_db_for(&self.central, id).unwrap()
         }
     }

@@ -792,8 +792,10 @@ fn timeline_page(
         .iter()
         .map(|(id, root)| (id.as_str(), root))
         .collect();
-    let mut drive_dbs: std::collections::HashMap<String, Option<rusqlite::Connection>> =
-        std::collections::HashMap::new();
+    let mut drive_dbs: std::collections::HashMap<
+        String,
+        Option<crate::drives::drive_db::DriveConn>,
+    > = std::collections::HashMap::new();
     let items_json: Vec<Value> = items
         .iter()
         .map(|p| {
@@ -826,7 +828,7 @@ fn timeline_page(
 /// A short, access-checked snippet for an OCR or meaning match. The caller
 /// has already checked the photo is visible.
 fn photo_match_snippet(
-    drive_dbs: &mut std::collections::HashMap<String, Option<rusqlite::Connection>>,
+    drive_dbs: &mut std::collections::HashMap<String, Option<crate::drives::drive_db::DriveConn>>,
     roots: &std::collections::HashMap<&str, &PathBuf>,
     photo: &photos::Photo,
     m: &photos::PhotoSearchMatch,

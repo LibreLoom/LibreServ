@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::db;
 
@@ -34,13 +34,18 @@ pub fn dir_stamp(meta: &std::fs::Metadata) -> i64 {
 /// the mtime check alone misses writes inside the filesystem's timestamp
 /// granularity.
 pub fn forget_dir(conn: &Connection, drive_id: &str, rel: &str) -> anyhow::Result<()> {
+    delete_indexed_dir(conn, drive_id, rel)?;
+    // Search reads the same rows, so have the background indexer re-read this
+    // folder instead of waiting for someone to open it.
+    crate::files::search_indexer::nudge_dir(drive_id, rel);
+    Ok(())
+}
+
+fn delete_indexed_dir(conn: &Connection, drive_id: &str, rel: &str) -> anyhow::Result<()> {
     conn.execute(
         "DELETE FROM indexed_dirs WHERE drive_id = ?1 AND path = ?2",
         params![drive_id, rel],
     )?;
-    // Search reads the same rows, so have the background indexer re-read this
-    // folder instead of waiting for someone to open it.
-    crate::files::search_indexer::nudge_dir(drive_id, rel);
     Ok(())
 }
 
@@ -53,6 +58,39 @@ pub fn forget_dir(conn: &Connection, drive_id: &str, rel: &str) -> anyhow::Resul
 /// differently-cased sibling.
 pub(crate) fn subtree_bounds(rel: &str) -> (String, String) {
     (format!("{rel}/"), format!("{rel}0"))
+}
+
+/// Forget the parent directory and the whole subtree under `rel` in a single
+/// transaction, so a write costs one commit instead of two. Nudges the search
+/// indexer for the parent like [`forget_dir`] does.
+pub fn forget_write_paths(conn: &Connection, drive_id: &str, rel: &str) -> anyhow::Result<()> {
+    let parent = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+    let (begin, commit, rollback) = if conn.is_autocommit() {
+        ("BEGIN IMMEDIATE", "COMMIT", "ROLLBACK")
+    } else {
+        (
+            "SAVEPOINT forget_write_paths",
+            "RELEASE forget_write_paths",
+            "ROLLBACK TO forget_write_paths; RELEASE forget_write_paths",
+        )
+    };
+    conn.execute_batch(begin)?;
+    let result = delete_indexed_dir(conn, drive_id, parent)
+        .and_then(|()| forget_dir_tree(conn, drive_id, rel));
+    match result {
+        Ok(()) => {
+            if let Err(e) = conn.execute_batch(commit) {
+                let _ = conn.execute_batch(rollback);
+                return Err(e.into());
+            }
+            crate::files::search_indexer::nudge_dir(drive_id, parent);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = conn.execute_batch(rollback);
+            Err(e)
+        }
+    }
 }
 
 pub fn forget_dir_tree(conn: &Connection, drive_id: &str, rel: &str) -> anyhow::Result<()> {
@@ -240,11 +278,17 @@ fn replace_dir_rows(
             ])?;
         }
     }
-    conn.prepare_cached(
-        "INSERT OR REPLACE INTO indexed_dirs (drive_id, path, dir_mtime, indexed_at)
-         VALUES (?1, ?2, ?3, ?4)",
-    )?
-    .execute(params![drive_id, parent, dir_mtime, db::now_unix()])?;
+    let stored_mtime: Option<i64> = conn
+        .prepare_cached("SELECT dir_mtime FROM indexed_dirs WHERE drive_id = ?1 AND path = ?2")?
+        .query_row(params![drive_id, parent], |row| row.get(0))
+        .optional()?;
+    if stored_mtime != Some(dir_mtime) {
+        conn.prepare_cached(
+            "INSERT OR REPLACE INTO indexed_dirs (drive_id, path, dir_mtime, indexed_at)
+             VALUES (?1, ?2, ?3, ?4)",
+        )?
+        .execute(params![drive_id, parent, dir_mtime, db::now_unix()])?;
+    }
     let upserted = entries
         .iter()
         .zip(changed)

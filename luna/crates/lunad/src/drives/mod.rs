@@ -670,6 +670,7 @@ impl DriveManager {
             }
         }
 
+        crate::drives::drive_db::close_drive(&mount_point);
         if let Err(e) = db::upsert_drive(
             conn,
             &id,
@@ -745,6 +746,7 @@ impl DriveManager {
         current: &Path,
         mounted_by_luna: bool,
     ) -> anyhow::Result<(PathBuf, bool)> {
+        crate::drives::drive_db::close_drive(current);
         let _ = self.mounter.unmount(current);
         if mounted_by_luna {
             let _ = std::fs::remove_dir(current);
@@ -772,6 +774,7 @@ impl DriveManager {
     }
 
     fn cleanup_adopt_mount(&self, mount_point: &Path, mounted_by_luna: bool) {
+        crate::drives::drive_db::close_drive(mount_point);
         if mounted_by_luna {
             let _ = self.mounter.unmount(mount_point);
             let _ = std::fs::remove_dir(mount_point);
@@ -822,6 +825,7 @@ impl DriveManager {
         self.forget_marker_memo();
         if !drive.mount_point.is_empty() {
             let target = Path::new(&drive.mount_point);
+            crate::drives::drive_db::close_drive(target);
             if self.is_ours(target) {
                 self.mounter.unmount(target).map_err(|e| {
                     if mount::is_busy(&e) {
@@ -870,6 +874,9 @@ impl DriveManager {
             anyhow::bail!("Luna doesn't know this drive.");
         };
         if drive.state == "missing" || drive.state == "ejected" {
+            if !drive.mount_point.is_empty() {
+                crate::drives::drive_db::close_drive(Path::new(&drive.mount_point));
+            }
             // A missing or ejected encrypted drive can still have a mapper left
             // open by a crash or a stale row; don't orphan the key on removal.
             if drive.encrypted {
@@ -906,6 +913,7 @@ impl DriveManager {
     fn remove_encrypted(&self, conn: &Connection, drive: &db::DriveRow) -> anyhow::Result<()> {
         if !drive.mount_point.is_empty() {
             let root = Path::new(&drive.mount_point);
+            crate::drives::drive_db::close_drive(root);
             if self.mounter.is_mounted(root) {
                 // Kept so a failed unmount can put the marker back: without
                 // it the still-registered drive could never be unlocked again.
@@ -942,6 +950,7 @@ impl DriveManager {
     /// Best-effort delete of the marker before unregistering a plugged-in drive.
     fn clear_marker_for_remove(&self, drive: &db::DriveRow) -> anyhow::Result<()> {
         let (root, remounted) = self.mount_for_remove(drive)?;
+        crate::drives::drive_db::close_drive(&root);
         match remove_marker(&root, &drive.id) {
             Ok(_) => {
                 if remounted || self.is_ours(&root) {

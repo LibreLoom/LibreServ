@@ -601,7 +601,7 @@ fn get_recents_sync(
 
     // Open each ready drive's microdb outside the central lock and read its
     // rows for this user.
-    let mut drive_dbs: std::collections::HashMap<String, rusqlite::Connection> =
+    let mut drive_dbs: std::collections::HashMap<String, crate::drives::drive_db::DriveConn> =
         std::collections::HashMap::new();
     let mut rows: Vec<(String, String, String, i64)> = Vec::new();
     for drive in drives.iter().filter(|d| ready_drives.contains(&d.id)) {

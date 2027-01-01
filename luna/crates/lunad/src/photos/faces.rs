@@ -2362,7 +2362,7 @@ mod tests {
     use luna_core::marker::Marker;
     use tempfile::tempdir;
 
-    fn drive_conn(dir: &Path, id: &str) -> Connection {
+    fn drive_conn(dir: &Path, id: &str) -> crate::drives::drive_db::DriveConn {
         let marker = Marker::new(id, "D");
         let prefix = luna_core::marker::pick_prefix(dir).unwrap();
         crate::drives::drive_db::create(dir, &marker, &prefix).unwrap()

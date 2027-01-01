@@ -3,8 +3,12 @@
 //! Holds drive identity plus drive-scoped metadata that must not wear the OS
 //! eMMC: file index, scrub hashes, photos, trash paths, upload sessions,
 //! per-user recents, and forwarding addresses for moved files.
-//! Uses DELETE journal mode so adopt never leaves `.sqlite3-wal` /
-//! `.sqlite3-shm` sidecars next to the root marker.
+//! While a connection is held or pooled the database uses WAL with a bounded
+//! auto-checkpoint, so commits do not create, fsync and unlink a rollback
+//! journal on the drive for every write. When a connection is evicted or a
+//! drive is ejected the WAL is checkpointed and the journal mode returns to
+//! DELETE, so at rest the drive carries only the single `.sqlite3` marker and
+//! no `-wal`/`-shm`/`-journal` sidecars.
 //!
 //! The marker file name carries the drive's unique `.luna-<uuid>` prefix —
 //! every other Luna-owned name on the drive (trash, thumbs, protected copies,
@@ -14,8 +18,10 @@
 //! Central `luna.db` still owns users, access members/links, albums,
 //! protection *rules*, jobs, and the thin drives registry.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use luna_core::marker::{self, Marker};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -53,7 +59,7 @@ pub fn is_no_marker(err: &anyhow::Error) -> bool {
 ///
 /// Fails when the drive has no marker — a foreign drive must never gain
 /// Luna files as a side effect of opening.
-pub fn open(root: &Path) -> anyhow::Result<Connection> {
+pub fn open(root: &Path) -> anyhow::Result<DriveConn> {
     let path = find_db_file(root).ok_or_else(|| anyhow::Error::new(NoMarker))?;
     open_file(&path)
 }
@@ -75,7 +81,281 @@ pub fn verify_id(root: &Path, expected: &str) -> anyhow::Result<()> {
     }
 }
 
-fn open_file(path: &Path) -> anyhow::Result<Connection> {
+/// A drive microdb connection that goes back to the per-drive pool when
+/// dropped. Derefs to `rusqlite::Connection`, so callers use it like one.
+#[derive(Debug)]
+pub struct DriveConn {
+    conn: Option<Connection>,
+    key: Option<Key>,
+    epoch: u64,
+}
+
+impl std::ops::Deref for DriveConn {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.conn
+            .as_ref()
+            .expect("connection is present until drop")
+    }
+}
+
+impl std::ops::DerefMut for DriveConn {
+    fn deref_mut(&mut self) -> &mut Connection {
+        self.conn
+            .as_mut()
+            .expect("connection is present until drop")
+    }
+}
+
+impl Drop for DriveConn {
+    fn drop(&mut self) {
+        let (Some(conn), Some(key)) = (self.conn.take(), self.key.take()) else {
+            return;
+        };
+        let conn = conn;
+        // Never return a connection left inside a transaction.
+        let in_transaction = !conn.is_autocommit();
+        if in_transaction {
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+        if in_transaction || !conn.is_autocommit() {
+            retire(conn);
+            return;
+        }
+        // A replaced or removed file must not get this stale connection back.
+        if file_key(&key.0).as_ref() != Some(&key) {
+            retire(conn);
+            return;
+        }
+        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let state = guard.get_or_insert_with(State::default);
+        let epoch = state.epochs.get(&key.0).copied().unwrap_or(0);
+        if epoch != self.epoch {
+            drop(guard);
+            retire(conn);
+            return;
+        }
+        let key_idle = state.idle.get(&key).map_or(0, Vec::len);
+        let total: usize = state.idle.values().map(Vec::len).sum();
+        if key_idle >= MAX_IDLE_PER_KEY || total >= MAX_IDLE_TOTAL {
+            drop(guard);
+            retire(conn);
+            return;
+        }
+        state
+            .idle
+            .entry(key)
+            .or_default()
+            .push((conn, Instant::now()));
+        ensure_reaper(state);
+    }
+}
+
+type Key = (PathBuf, u64, u64);
+
+struct State {
+    idle: HashMap<Key, Vec<(Connection, Instant)>>,
+    epochs: HashMap<PathBuf, u64>,
+    reaper: bool,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            idle: HashMap::new(),
+            epochs: HashMap::new(),
+            reaper: false,
+        }
+    }
+}
+
+/// Idle connections kept open per drive database.
+const MAX_IDLE_PER_KEY: usize = 2;
+/// Total idle connections kept across all drives (x 2 MiB page cache each).
+const MAX_IDLE_TOTAL: usize = 16;
+/// How long an idle connection stays open before the reaper closes it and
+/// checkpoints the WAL back to a single DELETE-mode file.
+const IDLE_KEEP: Duration = Duration::from_secs(120);
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+/// The database file and its identity: a reformatted or swapped drive at the
+/// same mount point is another file. Falls back to path + mtime where dev/ino
+/// is unavailable.
+fn file_key(path: &Path) -> Option<Key> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(path).ok()?;
+        Some((path.to_path_buf(), meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let meta = std::fs::metadata(path).ok()?;
+        let mtime = meta
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos() as u64;
+        Some((path.to_path_buf(), 0, mtime))
+    }
+}
+
+fn ensure_reaper(state: &mut State) {
+    if state.reaper {
+        return;
+    }
+    state.reaper = true;
+    let spawned = std::thread::Builder::new()
+        .name("drive-db-pool".into())
+        .spawn(reap);
+    if spawned.is_err() {
+        state.reaper = false;
+    }
+}
+
+/// Close idle connections once they pass [`IDLE_KEEP`]; ends when none are
+/// left.
+fn reap() {
+    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let Some(state) = guard.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        let mut closing = Vec::new();
+        let mut next: Option<Instant> = None;
+        for list in state.idle.values_mut() {
+            let mut i = 0;
+            while i < list.len() {
+                let due = list[i].1 + IDLE_KEEP;
+                if due <= now {
+                    closing.push(list.swap_remove(i).0);
+                } else {
+                    next = Some(next.map_or(due, |n| n.min(due)));
+                    i += 1;
+                }
+            }
+        }
+        state.idle.retain(|_, list| !list.is_empty());
+        let Some(next) = next else {
+            state.reaper = false;
+            drop(guard);
+            for conn in closing {
+                retire(conn);
+            }
+            return;
+        };
+        drop(guard);
+        for conn in closing {
+            retire(conn);
+        }
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+/// Checkpoint the WAL and switch back to DELETE so the drive at rest carries
+/// only the single `.sqlite3` marker file.
+fn clean_close(conn: &Connection) {
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    let _ = conn.pragma_update(None, "journal_mode", "DELETE");
+}
+
+/// Close a connection that will not go back into the pool.
+fn retire(conn: Connection) {
+    if conn.is_autocommit() {
+        clean_close(&conn);
+    }
+}
+
+/// Close and evict every idle pooled connection for the drive at `root`, and
+/// stop checked-out connections from returning to the pool when dropped.
+/// Call before unmounting, removing or reformatting a drive.
+pub fn close_drive(root: &Path) {
+    let mut closing = Vec::new();
+    {
+        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(state) = guard.as_mut() else {
+            return;
+        };
+        let mut affected: std::collections::HashSet<PathBuf> = state
+            .idle
+            .keys()
+            .filter(|k| k.0.parent() == Some(root))
+            .map(|k| k.0.clone())
+            .collect();
+        affected.extend(
+            state
+                .epochs
+                .keys()
+                .filter(|p| p.parent() == Some(root))
+                .cloned(),
+        );
+        if let Some(path) = find_db_file(root) {
+            affected.insert(path);
+        }
+        for path in &affected {
+            let epoch = state.epochs.entry(path.clone()).or_insert(0);
+            *epoch = epoch.wrapping_add(1);
+        }
+        state.idle.retain(|k, list| {
+            if affected.contains(&k.0) {
+                closing.append(list);
+                false
+            } else {
+                true
+            }
+        });
+    }
+    for (conn, _) in closing {
+        retire(conn);
+    }
+}
+
+fn open_file(path: &Path) -> anyhow::Result<DriveConn> {
+    let key = file_key(path)
+        .ok_or_else(|| anyhow::anyhow!("drive database is missing: {}", path.display()))?;
+    let mut stale = Vec::new();
+    let mut found = None;
+    let epoch;
+    {
+        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let state = guard.get_or_insert_with(State::default);
+        // Connections to a file that was replaced at the same path go now.
+        state.idle.retain(|k, list| {
+            if k.0 == key.0 && (k.1, k.2) != (key.1, key.2) {
+                stale.append(list);
+                false
+            } else {
+                true
+            }
+        });
+        epoch = state.epochs.get(&key.0).copied().unwrap_or(0);
+        if let Some(list) = state.idle.get_mut(&key) {
+            if let Some((conn, _)) = list.pop() {
+                found = Some(conn);
+            }
+            if list.is_empty() {
+                state.idle.remove(&key);
+            }
+        }
+        if found.is_some() {
+            // Keep the reaper running if other connections remain idle.
+            ensure_reaper(state);
+        }
+    }
+    for (conn, _) in stale {
+        retire(conn);
+    }
+    if let Some(conn) = found {
+        return Ok(DriveConn {
+            conn: Some(conn),
+            key: Some(key),
+            epoch,
+        });
+    }
     let conn = Connection::open(path)?;
     configure(&conn)?;
     // Request paths open the microdb many times a second (listings, search,
@@ -87,13 +367,16 @@ fn open_file(path: &Path) -> anyhow::Result<Connection> {
     let current: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap_or(0);
-    if current == stamp {
-        return Ok(conn);
+    if current != stamp {
+        migrate_schema(&conn)?;
+        // A read-only drive can't take the stamp; it just migrates on each open.
+        let _ = conn.pragma_update(None, "user_version", stamp);
     }
-    migrate_schema(&conn)?;
-    // A read-only drive can't take the stamp; it just migrates on each open.
-    let _ = conn.pragma_update(None, "user_version", stamp);
-    Ok(conn)
+    Ok(DriveConn {
+        conn: Some(conn),
+        key: Some(key),
+        epoch,
+    })
 }
 
 /// A random non-zero value fixed for this process: written to a microdb's
@@ -159,7 +442,7 @@ fn rebuild_lock() -> &'static std::sync::Mutex<()> {
 /// [`is_no_marker`] first, so a corrupt microdb is never replaced. A second
 /// caller that raced the first finds the marker already there and claims it
 /// in place (see [`create`]), which changes nothing.
-pub fn rebuild(root: &Path, marker: &Marker) -> anyhow::Result<Connection> {
+pub fn rebuild(root: &Path, marker: &Marker) -> anyhow::Result<DriveConn> {
     let _guard = rebuild_lock().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(path) = find_db_file(root) {
         return open_file(&path);
@@ -178,7 +461,7 @@ pub fn rebuild(root: &Path, marker: &Marker) -> anyhow::Result<Connection> {
 /// updated in place and other tables (index, photos, hashes, uploads,
 /// trash) are preserved. When the drive id changes, `drive_id` columns are
 /// rewritten to match.
-pub fn create(root: &Path, marker: &Marker, prefix: &str) -> anyhow::Result<Connection> {
+pub fn create(root: &Path, marker: &Marker, prefix: &str) -> anyhow::Result<DriveConn> {
     let path = root.join(marker::marker_file_name(prefix));
     if path.is_file() {
         // Claim identity in place so index/photos/hash/upload tables survive.
@@ -432,7 +715,7 @@ pub fn open_migrating(
     root: &Path,
     central: &Connection,
     drive_id: &str,
-) -> anyhow::Result<Connection> {
+) -> anyhow::Result<DriveConn> {
     let conn = open(root)?;
     migrate_from_central(central, drive_id, &conn)?;
     Ok(conn)
@@ -440,8 +723,19 @@ pub fn open_migrating(
 
 fn configure(conn: &Connection) -> anyhow::Result<()> {
     conn.busy_timeout(Duration::from_secs(5))?;
-    // Root-file hygiene: never leave -wal/-shm siblings beside the marker.
-    conn.pragma_update(None, "journal_mode", "DELETE")?;
+    // While a connection is open the microdb runs in WAL so each write does
+    // not create, fsync and unlink a rollback journal on the drive. Closing
+    // an evicted connection checkpoints and switches back to DELETE, so the
+    // drive at rest stays a single file. A read-only filesystem cannot switch;
+    // it keeps DELETE and stays readable.
+    match conn.pragma_update(None, "journal_mode", "WAL") {
+        Ok(()) => {
+            let _ = conn.pragma_update(None, "wal_autocheckpoint", 1000i64);
+        }
+        Err(err) => {
+            tracing::debug!(%err, "drive database kept DELETE journal mode");
+        }
+    }
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
@@ -874,10 +1168,16 @@ mod tests {
         assert_eq!(id.id, "drive-1");
         assert_eq!(id.label, "Photos");
         drop(conn);
+        close_drive(dir.path());
         let db_file = find_db_file(dir.path()).unwrap();
         assert_eq!(db_file, dir.path().join(format!("{prefix}.sqlite3")));
         assert!(!dir.path().join(format!("{prefix}.sqlite3-wal")).exists());
         assert!(!dir.path().join(format!("{prefix}.sqlite3-shm")).exists());
+        assert!(
+            !dir.path()
+                .join(format!("{prefix}.sqlite3-journal"))
+                .exists()
+        );
         assert_eq!(prefix_for(dir.path()).as_deref(), Some(prefix.as_str()));
     }
 
@@ -978,7 +1278,10 @@ mod tests {
             .unwrap();
         assert_eq!(meta, 0);
         assert!(trash.join("1710000000-photo.jpg").is_file());
+        drop(conn);
+        close_drive(dir.path());
         assert!(!dir.path().join(format!("{prefix}.sqlite3-wal")).exists());
+        assert!(!dir.path().join(format!("{prefix}.sqlite3-shm")).exists());
     }
 
     #[test]
@@ -1169,5 +1472,111 @@ mod tests {
             table_exists(&central, "index_entries"),
             "legacy tables remain until every drive is migrated"
         );
+    }
+    #[test]
+    fn pooled_connection_reuses_and_clean_close_leaves_single_file() {
+        let dir = tempdir().unwrap();
+        let marker = Marker::new("drive-pool", "Pool");
+        let prefix = marker::pick_prefix(dir.path()).unwrap();
+        {
+            let conn = create(dir.path(), &marker, &prefix).unwrap();
+            conn.execute_batch("CREATE TEMP TABLE pool_mark (x); CREATE TABLE kept (v TEXT); INSERT INTO kept VALUES ('ok');")
+                .unwrap();
+            assert_eq!(
+                conn.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))
+                    .unwrap(),
+                "wal"
+            );
+        }
+        // Dropping returns the connection to the pool; another checkout reuses it.
+        let again = open(dir.path()).unwrap();
+        let marked: i64 = again
+            .query_row(
+                "SELECT COUNT(*) FROM temp.sqlite_master WHERE name = 'pool_mark'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(marked, 1, "the pooled connection is reused");
+        let kept: String = again
+            .query_row("SELECT v FROM kept", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, "ok");
+        drop(again);
+        // An eviction checkpoints and switches back to DELETE: no sidecars.
+        close_drive(dir.path());
+        let base = dir.path().join(format!("{prefix}.sqlite3"));
+        assert!(base.is_file());
+        assert!(!dir.path().join(format!("{prefix}.sqlite3-wal")).exists());
+        assert!(!dir.path().join(format!("{prefix}.sqlite3-shm")).exists());
+        // Reopening reads the committed row from the single file.
+        let reopened = open(dir.path()).unwrap();
+        let kept: String = reopened
+            .query_row("SELECT v FROM kept", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, "ok");
+    }
+
+    #[test]
+    fn a_connection_left_in_a_transaction_is_not_reused() {
+        let dir = tempdir().unwrap();
+        let marker = Marker::new("drive-txn", "Txn");
+        let prefix = marker::pick_prefix(dir.path()).unwrap();
+        {
+            let conn = create(dir.path(), &marker, &prefix).unwrap();
+            conn.execute_batch("CREATE TEMP TABLE txn_mark (x); BEGIN IMMEDIATE;")
+                .unwrap();
+        }
+        let fresh = open(dir.path()).unwrap();
+        let marked: i64 = fresh
+            .query_row(
+                "SELECT COUNT(*) FROM temp.sqlite_master WHERE name = 'txn_mark'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            marked, 0,
+            "a connection dropped inside a transaction is discarded"
+        );
+        drop(fresh);
+        close_drive(dir.path());
+    }
+
+    #[test]
+    fn open_recovers_orphaned_wal_sidecars() {
+        let src = tempdir().unwrap();
+        let marker = Marker::new("drive-wal", "WAL");
+        let prefix = marker::pick_prefix(src.path()).unwrap();
+        let conn = create(src.path(), &marker, &prefix).unwrap();
+        drop(conn);
+        close_drive(src.path());
+        let db_name = format!("{prefix}.sqlite3");
+        let src_db = src.path().join(&db_name);
+        // A live writer in WAL mode leaves sidecars that need recovery.
+        let writer = Connection::open(&src_db).unwrap();
+        writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+        writer
+            .execute_batch("CREATE TABLE recovered (v TEXT); INSERT INTO recovered VALUES ('yes');")
+            .unwrap();
+        let dst = tempdir().unwrap();
+        for suffix in ["", "-wal", "-shm"] {
+            let from = src.path().join(format!("{db_name}{suffix}"));
+            if from.exists() {
+                std::fs::copy(&from, dst.path().join(format!("{db_name}{suffix}"))).unwrap();
+            }
+        }
+        drop(writer);
+        assert!(dst.path().join(format!("{db_name}-wal")).exists());
+        // Opening read-write recovers the WAL and the committed row.
+        let recovered = open(dst.path()).unwrap();
+        let value: String = recovered
+            .query_row("SELECT v FROM recovered", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(value, "yes");
+        drop(recovered);
+        close_drive(dst.path());
+        assert!(!dst.path().join(format!("{db_name}-wal")).exists());
+        assert!(!dst.path().join(format!("{db_name}-shm")).exists());
     }
 }

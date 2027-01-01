@@ -583,7 +583,7 @@ mod tests {
         (id, root)
     }
 
-    fn open_registry(root: &Path) -> Connection {
+    fn open_registry(root: &Path) -> crate::drives::drive_db::DriveConn {
         drive_db::open(root).unwrap()
     }
 

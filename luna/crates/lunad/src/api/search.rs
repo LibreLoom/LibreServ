@@ -326,7 +326,7 @@ fn visible_hits(
     limit: usize,
     expr: Option<&str>,
 ) -> (Vec<Value>, bool) {
-    let mut drive_dbs: HashMap<String, Option<rusqlite::Connection>> = HashMap::new();
+    let mut drive_dbs: HashMap<String, Option<crate::drives::drive_db::DriveConn>> = HashMap::new();
     let mut visibility = Visibility::new(conn, user);
     let mut roots: HashMap<String, Option<PathBuf>> = HashMap::new();
     let mut out = Vec::new();
@@ -409,7 +409,7 @@ fn full_path(hit: &crate::files::search::SearchHit) -> String {
 /// access check: the text comes straight from the file.
 fn snippet_value(
     conn: &rusqlite::Connection,
-    drive_dbs: &mut HashMap<String, Option<rusqlite::Connection>>,
+    drive_dbs: &mut HashMap<String, Option<crate::drives::drive_db::DriveConn>>,
     drive_id: &str,
     doc: Option<i64>,
     passage: Option<(i64, i64)>,
@@ -552,7 +552,7 @@ fn folder_hits(
 ) -> Vec<Value> {
     let mut visibility = Visibility::new(conn, user);
     let mut roots: HashMap<String, Option<PathBuf>> = HashMap::new();
-    let mut drive_dbs: HashMap<String, Option<rusqlite::Connection>> = HashMap::new();
+    let mut drive_dbs: HashMap<String, Option<crate::drives::drive_db::DriveConn>> = HashMap::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
     let scope_prefix = if scope.is_empty() {

@@ -1110,158 +1110,18 @@ fn like_prefix(query: &Query) -> String {
     format!("{escaped}%")
 }
 
-/// Drive databases kept open for a few seconds between searches. Search as
-/// you type asks once per keystroke (W10); a fresh connection each time
-/// re-reads the schema, re-prepares the statements and starts with an empty
-/// page cache. An idle connection is closed after [`pool::KEEP`], well
-/// inside the time eject and erase keep retrying a busy unmount.
+/// Drive databases share the process-wide per-drive connection pool in
+/// `drives::drive_db`. Search used to keep its own short-lived pool; now a
+/// search checkout reuses the same configured connection as every other drive
+/// reader and never opens a second cache size beside the pool's.
 mod pool {
-    use std::collections::HashMap;
-    use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
-    use std::time::{Duration, Instant};
+    use std::path::Path;
 
-    use rusqlite::Connection;
+    pub(super) type Pooled = crate::drives::drive_db::DriveConn;
 
-    pub(super) const KEEP: Duration = Duration::from_secs(3);
-    /// Idle connections kept per drive database.
-    const MAX_IDLE: usize = 1;
-    /// Page cache of a search connection, KiB. A common word's rows are
-    /// spread over the names table: for 7.4k matches in 150k names, 16 MiB
-    /// read them about a fifth faster than the 4 MiB drive default.
-    const CACHE_KIB: i64 = 16 * 1024;
-
-    /// The database file and its identity: a reformatted or swapped drive
-    /// at the same mount point is another file.
-    type Key = (PathBuf, u64, u64);
-
-    #[derive(Default)]
-    struct State {
-        idle: HashMap<Key, Vec<(Connection, Instant)>>,
-        reaper: bool,
-    }
-
-    static STATE: Mutex<Option<State>> = Mutex::new(None);
-
-    fn key_of(path: &Path) -> Option<Key> {
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(path).ok()?;
-        Some((path.to_path_buf(), meta.dev(), meta.ino()))
-    }
-
-    /// A drive database connection that goes back to the pool when dropped.
-    pub(super) struct Pooled {
-        conn: Option<Connection>,
-        key: Option<Key>,
-    }
-
-    impl std::ops::Deref for Pooled {
-        type Target = Connection;
-        fn deref(&self) -> &Connection {
-            self.conn
-                .as_ref()
-                .expect("connection is present until drop")
-        }
-    }
-
-    impl std::ops::DerefMut for Pooled {
-        fn deref_mut(&mut self) -> &mut Connection {
-            self.conn
-                .as_mut()
-                .expect("connection is present until drop")
-        }
-    }
-
-    impl Drop for Pooled {
-        fn drop(&mut self) {
-            let (Some(mut conn), Some(key)) = (self.conn.take(), self.key.take()) else {
-                return;
-            };
-            super::set_deadline(&mut conn, None);
-            // A connection left inside a transaction is not reused.
-            if !conn.is_autocommit() {
-                return;
-            }
-            let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
-            let state = guard.get_or_insert_with(State::default);
-            let list = state.idle.entry(key).or_default();
-            if list.len() >= MAX_IDLE {
-                return;
-            }
-            list.push((conn, Instant::now()));
-            if !state.reaper {
-                state.reaper = true;
-                let spawned = std::thread::Builder::new()
-                    .name("search-db-pool".into())
-                    .spawn(reap);
-                if spawned.is_err() {
-                    state.reaper = false;
-                    state.idle.clear();
-                }
-            }
-        }
-    }
-
-    /// Open (or reuse) the search connection to the drive mounted at `root`.
+    /// Check out (or open) the drive connection for the drive mounted at `root`.
     pub(super) fn open(root: &Path) -> anyhow::Result<Pooled> {
-        if let Some(key) = crate::drives::drive_db::find_db_file(root).and_then(|p| key_of(&p)) {
-            let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(state) = guard.as_mut() {
-                // Connections to a file that is no longer there go now.
-                state
-                    .idle
-                    .retain(|k, _| k.0 != key.0 || (k.1, k.2) == (key.1, key.2));
-                if let Some((conn, _)) = state.idle.get_mut(&key).and_then(Vec::pop) {
-                    return Ok(Pooled {
-                        conn: Some(conn),
-                        key: Some(key),
-                    });
-                }
-            }
-        }
-        let conn = crate::drives::drive_db::open(root)?;
-        conn.pragma_update(None, "cache_size", -CACHE_KIB)?;
-        let key = conn.path().and_then(|p| key_of(Path::new(p)));
-        Ok(Pooled {
-            conn: Some(conn),
-            key,
-        })
-    }
-
-    /// Close idle connections once they pass [`KEEP`]; ends when none are left.
-    fn reap() {
-        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            let Some(state) = guard.as_mut() else {
-                return;
-            };
-            let now = Instant::now();
-            let mut closing = Vec::new();
-            let mut next: Option<Instant> = None;
-            for list in state.idle.values_mut() {
-                let mut i = 0;
-                while i < list.len() {
-                    let due = list[i].1 + KEEP;
-                    if due <= now {
-                        closing.push(list.swap_remove(i));
-                    } else {
-                        next = Some(next.map_or(due, |n| n.min(due)));
-                        i += 1;
-                    }
-                }
-            }
-            state.idle.retain(|_, list| !list.is_empty());
-            let Some(next) = next else {
-                state.reaper = false;
-                drop(guard);
-                drop(closing);
-                return;
-            };
-            drop(guard);
-            drop(closing);
-            std::thread::sleep(next.saturating_duration_since(Instant::now()));
-            guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        }
+        crate::drives::drive_db::open(root)
     }
 }
 
@@ -1290,7 +1150,7 @@ mod tests {
         }
     }
 
-    fn drive_conn(dir: &std::path::Path) -> Connection {
+    fn drive_conn(dir: &std::path::Path) -> crate::drives::drive_db::DriveConn {
         let marker = luna_core::marker::Marker::new("d1", "D");
         crate::drives::drive_db::create(dir, &marker, &luna_core::marker::pick_prefix(dir).unwrap())
             .unwrap()

@@ -782,7 +782,9 @@ fn set_marker(
 
 /// Open the on-drive `.luna-<uuid>.sqlite3` microdb (photos tables included).
 /// Never under OS data_dir.
-pub fn open_drive_db(drive_root: &Path) -> anyhow::Result<Connection> {
+pub fn open_drive_db(
+    drive_root: &Path,
+) -> anyhow::Result<crate::drives::drive_db::DriveConn> {
     crate::drives::drive_db::open(drive_root)
 }
 

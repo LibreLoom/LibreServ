@@ -905,9 +905,7 @@ impl RamCache {
         // Forget the row outright so the next listing re-reads the dir.
         if let Ok(dconn) = crate::drives::drive_db::open(mount) {
             let real = crate::files::real_rel(mount, rel);
-            let parent = real.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-            let _ = crate::files::index::forget_dir(&dconn, drive_id, parent);
-            let _ = crate::files::index::forget_dir_tree(&dconn, drive_id, &real);
+            let _ = crate::files::index::forget_write_paths(&dconn, drive_id, &real);
         }
         Ok(true)
     }

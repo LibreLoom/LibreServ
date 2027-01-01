@@ -476,7 +476,7 @@ fn remove_mailbak_photos_with(
 
 /// One pass over the email backups of a drive, sharing the photos table.
 struct Pass {
-    conn: rusqlite::Connection,
+    conn: crate::drives::drive_db::DriveConn,
     thumb_dir: PathBuf,
     drive_id: String,
     report: MailbakPhotos,

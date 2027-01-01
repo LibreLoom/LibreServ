@@ -3,8 +3,10 @@
 //! Adopting a drive picks a unique `.luna-<uuid>` prefix that never collides
 //! with files already on the drive, then writes one file named
 //! `.luna-<uuid>.sqlite3`. That file is a SQLite database (DELETE journal
-//! mode) whose `identity` row holds the drive id and label. Lunad opens the
-//! same file for index, hashes, photos, trash metadata, and upload sessions.
+//! mode at rest; lunad keeps it in WAL while open and checkpoints back to
+//! DELETE on close) whose `identity` row holds the drive id and label. Lunad
+//! opens the same file for index, hashes, photos, trash metadata, and upload
+//! sessions.
 //! Every other name Luna creates on the drive — trash, thumbnails, backups,
 //! upload temps — starts with the same `.luna-<uuid>` prefix, so a
 //! drive full of existing files can never clash with Luna's own bookkeeping.
@@ -145,22 +147,7 @@ pub fn read_markers(root: &Path) -> Result<Vec<(String, Marker)>, MarkerError> {
     markers.sort_by(|a, b| a.0.cmp(&b.0));
     let mut out = Vec::new();
     for (prefix, path) in markers {
-        let conn = open_db_read_only(&path)?;
-        let marker = conn
-            .query_row(
-                "SELECT id, label, format_version FROM identity LIMIT 1",
-                [],
-                |row| {
-                    Ok(Marker {
-                        id: row.get(0)?,
-                        label: row.get(1)?,
-                        v: row.get::<_, i64>(2)? as u32,
-                    })
-                },
-            )
-            .optional()
-            .map_err(MarkerError::Db)?;
-        if let Some(m) = marker {
+        if let Some(m) = read_identity_at(&path)? {
             out.push((prefix, m));
         }
     }
@@ -210,15 +197,9 @@ pub fn remove_marker(root: &Path, drive_id: &str) -> Result<bool, MarkerError> {
     }
     let mut removed = false;
     for (prefix, path) in find_markers(root) {
-        let mine = match open_db_read_only(&path) {
-            Ok(conn) => conn
-                .query_row("SELECT id FROM identity LIMIT 1", [], |r| {
-                    r.get::<_, String>(0)
-                })
-                .optional()
-                .map_err(MarkerError::Db)?
-                .is_some_and(|id| id == drive_id),
-            Err(_) => false,
+        let mine = match read_identity_at(&path) {
+            Ok(Some(m)) => m.id == drive_id,
+            _ => false,
         };
         if !mine {
             continue;
@@ -327,6 +308,64 @@ fn open_db(path: &Path) -> Result<Connection, MarkerError> {
     conn.pragma_update(None, "journal_mode", "DELETE")
         .map_err(MarkerError::Db)?;
     Ok(conn)
+}
+
+/// Read a marker identity from `path`, read-only when possible. A clean
+/// marker is opened read-only and never written. If a microdb was left in WAL
+/// mode with sidecars by an unclean stop, a read-only connection cannot
+/// recover it; only then open read-write so SQLite recovers and checkpoints
+/// back to DELETE (the single-file at-rest shape), then read it again.
+pub fn read_identity_at(path: &Path) -> Result<Option<Marker>, MarkerError> {
+    fn query(conn: &Connection) -> Result<Option<Marker>, MarkerError> {
+        conn.query_row(
+            "SELECT id, label, format_version FROM identity LIMIT 1",
+            [],
+            |row| {
+                Ok(Marker {
+                    id: row.get(0)?,
+                    label: row.get(1)?,
+                    v: row.get::<_, i64>(2)? as u32,
+                })
+            },
+        )
+        .optional()
+        .map_err(MarkerError::Db)
+    }
+    let err = match open_db_read_only(path).and_then(|conn| query(&conn)) {
+        Ok(marker) => return Ok(marker),
+        Err(err) => err,
+    };
+    if !has_wal_state(path) {
+        return Err(err);
+    }
+    let Ok(conn) = Connection::open(path) else {
+        return Err(err);
+    };
+    let _ = conn.busy_timeout(Duration::from_secs(5));
+    let marker = query(&conn);
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    let _ = conn.pragma_update(None, "journal_mode", "DELETE");
+    match marker {
+        Ok(marker) => Ok(marker),
+        Err(_) => Err(err),
+    }
+}
+
+/// True when a marker carries WAL sidecars or a WAL database header.
+fn has_wal_state(path: &Path) -> bool {
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        if Path::new(&sidecar).exists() {
+            return true;
+        }
+    }
+    use std::io::Read;
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 20];
+    file.read_exact(&mut header).is_ok() && header[18] == 2 && header[19] == 2
 }
 
 /// Open an existing marker microdb read-only, with a short busy timeout.
@@ -516,6 +555,37 @@ mod tests {
         let _ = fs::set_permissions(&root, fs::Permissions::from_mode(0o755));
         let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o644));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn read_marker_recovers_orphaned_wal_sidecars() {
+        let src = temp_dir();
+        let prefix = pick_prefix(&src).unwrap();
+        write_marker(&src, &Marker::new("id-wal", "WAL"), &prefix).unwrap();
+        let name = marker_file_name(&prefix);
+        // A writer left the marker in WAL mode with sidecars and never
+        // checkpointed (the daemon died, or the drive was pulled).
+        let writer = Connection::open(src.join(&name)).unwrap();
+        writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+        writer
+            .execute("UPDATE identity SET label = 'Recovered'", [])
+            .unwrap();
+        let dst = temp_dir();
+        for suffix in ["", "-wal", "-shm"] {
+            let from = src.join(format!("{name}{suffix}"));
+            if from.exists() {
+                fs::copy(&from, dst.join(format!("{name}{suffix}"))).unwrap();
+            }
+        }
+        drop(writer);
+        assert!(dst.join(format!("{name}-wal")).exists());
+        let got = read_marker(&dst).unwrap().expect("marker readable");
+        assert_eq!(got.id, "id-wal");
+        assert_eq!(got.label, "Recovered");
+        assert!(!dst.join(format!("{name}-wal")).exists());
+        assert!(!dst.join(format!("{name}-shm")).exists());
+        fs::remove_dir_all(&src).unwrap();
+        fs::remove_dir_all(&dst).unwrap();
     }
 
     #[test]

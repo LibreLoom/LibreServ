@@ -297,7 +297,7 @@ fn drive_marker(drive: &DriveRow) -> luna_core::marker::Marker {
 /// cannot be read is never replaced. A rebuild that fails (read-only drive, no
 /// space) is [`FilesError::MissingDriveDb`]: the drive is here, Luna just
 /// cannot write its own bookkeeping back onto it.
-fn heal_drive_db(drive: &DriveRow) -> Result<rusqlite::Connection, FilesError> {
+fn heal_drive_db(drive: &DriveRow) -> Result<crate::drives::drive_db::DriveConn, FilesError> {
     match crate::drives::drive_db::rebuild(Path::new(&drive.mount_point), &drive_marker(drive)) {
         Ok(conn) => Ok(conn),
         Err(e) => {
@@ -313,12 +313,12 @@ fn heal_drive_db(drive: &DriveRow) -> Result<rusqlite::Connection, FilesError> {
 pub(crate) fn drive_db_for(
     conn: &rusqlite::Connection,
     drive_id: &str,
-) -> Option<rusqlite::Connection> {
+) -> Option<crate::drives::drive_db::DriveConn> {
     let drive = drive_root(conn, drive_id).ok()?;
     open_drive_db(&drive).ok()
 }
 
-pub(crate) fn open_drive_db(drive: &DriveRow) -> Result<rusqlite::Connection, FilesError> {
+pub(crate) fn open_drive_db(drive: &DriveRow) -> Result<crate::drives::drive_db::DriveConn, FilesError> {
     match crate::drives::drive_db::open(Path::new(&drive.mount_point)) {
         Ok(conn) => Ok(conn),
         // The microdb file is gone, but Luna still knows this drive: rebuild it
@@ -589,9 +589,7 @@ pub fn note_write_at(drive: &DriveRow, drive_id: &str, api_rel: &str) {
     let root = PathBuf::from(&drive.mount_point);
     let api_rel = canonical_rel(api_rel).unwrap_or_else(|_| api_rel.to_string());
     let rel = real_rel(&root, &api_rel);
-    let parent = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-    let _ = index::forget_dir(&dconn, drive_id, parent);
-    let _ = index::forget_dir_tree(&dconn, drive_id, &rel);
+    let _ = index::forget_write_paths(&dconn, drive_id, &rel);
 }
 
 /// If a write failed because the drive is read-only, transition the drive to

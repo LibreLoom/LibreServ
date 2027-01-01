@@ -311,7 +311,7 @@ pub(crate) mod tests {
     use crate::files::FileEntry;
     use crate::files::index::replace_dir;
 
-    pub(crate) fn drive_conn(dir: &std::path::Path) -> Connection {
+    pub(crate) fn drive_conn(dir: &std::path::Path) -> crate::drives::drive_db::DriveConn {
         let marker = luna_core::marker::Marker::new("d1", "D");
         crate::drives::drive_db::create(dir, &marker, &luna_core::marker::pick_prefix(dir).unwrap())
             .unwrap()

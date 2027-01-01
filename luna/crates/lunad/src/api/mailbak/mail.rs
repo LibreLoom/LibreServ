@@ -637,7 +637,7 @@ fn utc_year(unix: i64) -> i64 {
 
 /// The drive's own database, which holds the file index and the content index.
 /// A drive whose index cannot be opened simply contributes no extra matches.
-fn drive_index(state: &AppState, drive_id: &str) -> Option<Connection> {
+fn drive_index(state: &AppState, drive_id: &str) -> Option<crate::drives::drive_db::DriveConn> {
     let conn = state.db.lock().ok()?;
     let drive = crate::files::drive_root(&conn, drive_id).ok()?;
     crate::files::open_drive_db(&drive).ok()

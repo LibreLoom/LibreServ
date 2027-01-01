@@ -455,6 +455,8 @@ fn commit(
     let prefix = marker::pick_prefix(target)?;
     let identity = Marker::new(id, req.label.as_str());
     drop(drive_db::create(target, &identity, &prefix)?);
+    // Keep the fresh drive a single file until the next open.
+    drive_db::close_drive(target);
     // From this line on the drive has a valid marker.
     let remove_marker = || {
         let _ = marker::remove_marker(target, id);
@@ -726,6 +728,7 @@ pub fn quiesce(
     state.photos.unwatch_mount(id);
     if !drive.mount_point.is_empty() {
         let target = Path::new(&drive.mount_point);
+        drive_db::close_drive(target);
         if state.drive_manager.mounter().is_mounted(target) {
             unmount_with_retry(&state.drive_manager, target, pacing).map_err(|e| {
                 if crate::drives::mount::is_unresponsive(&e) {
