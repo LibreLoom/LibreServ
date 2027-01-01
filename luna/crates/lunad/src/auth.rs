@@ -1202,7 +1202,7 @@ pub fn pre_setup_route_allowed(method: &axum::http::Method, path: &str) -> bool 
         | "/api/v1/auth/login"
         | "/api/v1/auth/logout"
         | "/api/v1/auth/password-check" => post,
-        "/api/v1/auth/status" | "/api/v1/auth/me" => get,
+        "/api/v1/auth/status" | "/api/v1/auth/me" | "/api/v1/auth/bootstrap" => get,
         "/api/v1/network/status" | "/api/v1/network/addresses" | "/api/v1/connect/status" => get,
         "/api/v1/connect/device-token" => put,
         path if public_invite_route(method, path) => true,

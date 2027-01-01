@@ -52,6 +52,7 @@ const precompressAssets = () => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
+        if (entry.name === ".vite") continue;
         compress(full);
         continue;
       }
@@ -193,6 +194,7 @@ export default defineConfig({
     include: ["mermaid"],
   },
   build: {
+    manifest: true,
     outDir: "../crates/lunad/web/dist",
     emptyOutDir: true,
     rollupOptions: {

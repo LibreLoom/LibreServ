@@ -23,6 +23,27 @@
         } catch (e) {}
       })();
     </script>
+    <script>
+      // Start the auth bootstrap (and drives on app routes) while the entry
+      // script downloads. Skipped in Vite dev (fake Luna installs after scripts
+      // load) and on guest share, invite, and state gallery routes.
+      (function () {
+        try {
+          if (typeof fetch !== "function") return;
+          if (document.querySelector('script[src="/@vite/client"]')) return;
+          var p = location.pathname || "/";
+          if (p.length > 1) p = p.replace(/\/+$/, "");
+          if (p === "/s" || p.indexOf("/s/") === 0 || p === "/invite" || p.indexOf("/invite/") === 0 || p.indexOf("/__states") === 0) return;
+          var opts = { credentials: "include", headers: { Accept: "application/json" } };
+          var auth = fetch("/api/v1/auth/bootstrap", opts);
+          auth.catch(function () {});
+          var isApp = p === "/" || p === "/files" || p.indexOf("/files/") === 0 || p === "/photos" || p === "/gallery" || p === "/shared" || p === "/settings";
+          var drives = isApp ? fetch("/api/v1/drives?include=summary,health", opts) : null;
+          if (drives) drives.catch(function () {});
+          window.__lunaEarlyBootstrap = { auth: auth, drives: drives };
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

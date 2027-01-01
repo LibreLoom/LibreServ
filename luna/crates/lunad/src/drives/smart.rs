@@ -320,6 +320,27 @@ pub fn read(device: &str) -> DriveHealth {
     health
 }
 
+/// Fast health lookup that never spawns `smartctl`.
+///
+/// Returns `Some(health)` immediately when the device is not a rotational hard
+/// drive or when a fresh cached SMART report is already in memory. Returns
+/// `None` on a cache miss for a spinning drive so callers like
+/// `GET /api/v1/drives?include=health` never stall on a slow SMART probe.
+pub fn read_cached(device: &str) -> Option<DriveHealth> {
+    if !applicable(device) {
+        let mut health = empty(Some("not_a_hard_drive"));
+        judge(&mut health);
+        return Some(health);
+    }
+    let key = device.trim().trim_start_matches("/dev/").to_string();
+    let (read_at, mut health) = cached(&key)?;
+    if read_at.elapsed() < CACHE_TTL {
+        judge(&mut health);
+        return Some(health);
+    }
+    None
+}
+
 fn read_or_cached(device: &str) -> DriveHealth {
     if !applicable(device) {
         return empty(Some("not_a_hard_drive"));

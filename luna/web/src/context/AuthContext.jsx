@@ -1,7 +1,17 @@
 /* eslint-disable react-refresh/only-export-components */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { STARTUP_TIMEOUT_MS, UNAUTHORIZED_EVENT, getJson, postJson } from "../lib/api";
+import {
+  ApiError,
+  STARTUP_TIMEOUT_MS,
+  UNAUTHORIZED_EVENT,
+  apiFetch,
+  clearEarlyBootstrapAuth,
+  clearEarlyBootstrapDrives,
+  getJson,
+  postJson,
+  readEarlyBootstrapAuth,
+} from "../lib/api";
 import { drivesQuery, prefetchHome } from "../lib/homeData";
 import { resetPredictiveCache } from "../lib/predictiveFileCache.js";
 
@@ -83,6 +93,81 @@ function AuthRouteBootstrap({ ensureBootstrap }) {
   return null;
 }
 
+/**
+ * Wait for a pre-started promise with a bounded startup timeout so a
+ * half-open connection cannot hang the page indefinitely.
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {number} timeoutMs
+ * @returns {Promise<T>}
+ */
+function raceWithTimeout(promise, timeoutMs) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new DOMException("Timed out", "TimeoutError")), timeoutMs);
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
+
+function isBootstrapPayload(data) {
+  return Boolean(data && typeof data === "object" && !Array.isArray(data) && ("auth_status" in data || "user" in data));
+}
+
+function isTimeoutError(err) {
+  const name = /** @type {any} */ (err)?.name;
+  return name === "AbortError" || name === "TimeoutError" || (err instanceof ApiError && err.code === "timeout");
+}
+
+/**
+ * Try the combined `/api/v1/auth/bootstrap` endpoint (reusing any early
+ * fetch started by `index.html` when `useEarly` is true). Returns
+ * `{ supported: false }` when the endpoint is absent or unmocked so callers
+ * fall back to the 3 legacy routes.
+ * @param {boolean} useEarly
+ */
+async function tryAuthBootstrap(useEarly) {
+  const early = useEarly ? readEarlyBootstrapAuth() : null;
+  if (early) {
+    try {
+      const result = await raceWithTimeout(early, STARTUP_TIMEOUT_MS);
+      if (result.ok && isBootstrapPayload(result.data)) {
+        return { supported: true, unreachable: false, data: result.data };
+      }
+      if (isTimeoutError(result.error)) {
+        return { supported: true, unreachable: true, data: null };
+      }
+      return { supported: false, unreachable: false, data: null };
+    } catch (err) {
+      if (isTimeoutError(err)) {
+        return { supported: true, unreachable: true, data: null };
+      }
+      return { supported: false, unreachable: false, data: null };
+    }
+  }
+  let res;
+  try {
+    res = await apiFetch("/api/v1/auth/bootstrap", {
+      timeoutMs: STARTUP_TIMEOUT_MS,
+      headers: { Accept: "application/json" },
+    });
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      return { supported: true, unreachable: true, data: null };
+    }
+    return { supported: false, unreachable: false, data: null };
+  }
+  if (!res.ok) return { supported: false, unreachable: false, data: null };
+  try {
+    const data = await res.json();
+    if (isBootstrapPayload(data)) {
+      return { supported: true, unreachable: false, data };
+    }
+  } catch {
+    // Non-JSON or unexpected payload: fall back to the 3 legacy endpoints.
+  }
+  return { supported: false, unreachable: false, data: null };
+}
+
 export function AuthProvider({ children, queryClient = null, deferredBootstrapDelayMs = DEFERRED_BOOTSTRAP_DELAY_MS }) {
   const [user, setUser] = useState(null);
   const [setup, setSetup] = useState(null);
@@ -127,33 +212,72 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
     queryClient.clear();
   }, [queryClient]);
 
-  const refresh = useCallback(async () => {
-    // All three startup reads are independent; run them together so the boot
-    // waits for one round trip instead of two. Each keeps its own failure
-    // flag so an unreachable read is still told apart from an empty answer.
-    const [meResult, setupResult, statusResult] = await Promise.all([
-      getJson("/api/v1/auth/me", { timeoutMs: STARTUP_TIMEOUT_MS }).then(
-        (value) => ({ ok: true, value }),
-        () => ({ ok: false, value: null }),
-      ),
-      getJson("/api/v1/setup", { timeoutMs: STARTUP_TIMEOUT_MS }).then(
-        (value) => ({ ok: true, value }),
-        () => ({ ok: false, value: null }),
-      ),
-      getJson("/api/v1/auth/status", { timeoutMs: STARTUP_TIMEOUT_MS }).then(
-        (value) => ({ ok: true, value }),
-        () => ({ ok: false, value: null }),
-      ),
-    ]);
-    const me = meResult.value;
-    const meFailed = !meResult.ok;
-    const setupState = setupResult.value;
-    const setupFailed = !setupResult.ok;
-    const authStatus = statusResult.value;
-    const statusFailed = !statusResult.ok;
+  const runRefresh = useCallback(async (pathArg, { useEarly = false, isCurrent = null } = {}) => {
+    const targetPath = typeof pathArg === "string"
+      ? pathArg
+      : (typeof window !== "undefined" ? window.location.pathname : "");
+    if (!useEarly) clearEarlyBootstrapAuth();
+
+    let me = null;
+    let meFailed = false;
+    let setupState = null;
+    let setupFailed = false;
+    let authStatus = null;
+    let statusFailed = false;
+    /** @type {boolean | null} */
+    let connectActive = null;
+
+    const boot = await tryAuthBootstrap(useEarly);
+    if (isCurrent && !isCurrent()) {
+      return { me: null, setup: null, hasAdmin: null, unreachable: false };
+    }
+    if (boot.supported) {
+      if (useEarly) clearEarlyBootstrapAuth();
+      if (boot.unreachable) {
+        return { me: null, setup: null, hasAdmin: null, unreachable: true };
+      }
+      me = boot.data?.user ?? null;
+      setupState = boot.data?.setup ?? null;
+      authStatus = boot.data?.auth_status ?? null;
+      if (typeof boot.data?.connect_active === "boolean") {
+        connectActive = boot.data.connect_active;
+      } else if (typeof authStatus?.connect_active === "boolean") {
+        connectActive = authStatus.connect_active;
+      }
+    } else {
+      if (useEarly) clearEarlyBootstrapAuth();
+      // Fall back to the three individual startup reads when /auth/bootstrap
+      // is unavailable (older daemons or unit tests mocking the three routes).
+      const [meResult, setupResult, statusResult] = await Promise.all([
+        getJson("/api/v1/auth/me", { timeoutMs: STARTUP_TIMEOUT_MS }).then(
+          (value) => ({ ok: true, value }),
+          () => ({ ok: false, value: null }),
+        ),
+        getJson("/api/v1/setup", { timeoutMs: STARTUP_TIMEOUT_MS }).then(
+          (value) => ({ ok: true, value }),
+          () => ({ ok: false, value: null }),
+        ),
+        getJson("/api/v1/auth/status", { timeoutMs: STARTUP_TIMEOUT_MS }).then(
+          (value) => ({ ok: true, value }),
+          () => ({ ok: false, value: null }),
+        ),
+      ]);
+      if (isCurrent && !isCurrent()) {
+        return { me: null, setup: null, hasAdmin: null, unreachable: false };
+      }
+      me = meResult.value;
+      meFailed = !meResult.ok;
+      setupState = setupResult.value;
+      setupFailed = !setupResult.ok;
+      authStatus = statusResult.value;
+      statusFailed = !statusResult.ok;
+      if (typeof authStatus?.connect_active === "boolean") {
+        connectActive = authStatus.connect_active;
+      }
+    }
 
     // Luna unreachable: every request failed, which is what a restart after an
-    // update looks like. That is NOT a fresh Luna — reading it as one would
+    // update looks like. That is NOT a fresh Luna, so reading it as one would
     // send the user to the setup wizard and make a restart look like lost
     // setup. Keep the state we already have and say nothing was learned.
     if (meFailed && setupFailed && statusFailed) {
@@ -166,13 +290,28 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
       clearSessionCache();
     }
 
+    // Discard any unconsumed early drives response when signed out so a
+    // pre-login 401 is never replayed after an in-place sign-in.
+    if (!meFailed && !me) clearEarlyBootstrapDrives();
+
     if (queryClient) {
-      // Share the bootstrap answer with useConnectActive's query so the
-      // Home and Settings do not ask /auth/status a second time.
+      // Share the bootstrap answer with useConnectActive's query so Home and
+      // Settings do not ask /auth/status a second time.
       if (authStatus != null) queryClient.setQueryData(["auth-status"], authStatus);
-      // Known signed-in user: ask for Home's data while its page
-      // renders instead of after it (W1/W2), as sign-in already does for W3.
-      if (!meFailed && me?.username) prefetchHome(queryClient, me);
+      // Store connect_active under its own key only while signed in, and clear
+      // it when signed out so a stale signed-out false never leaks across login.
+      if (!meFailed) {
+        if (me?.username && connectActive !== null) {
+          queryClient.setQueryData(["connect-active"], connectActive);
+        } else {
+          queryClient.removeQueries({ queryKey: ["connect-active"] });
+        }
+      }
+      // Known signed-in user on Home: ask for Home's data while its page
+      // renders instead of after it (W1). Non-Home routes skip Home-only data.
+      if (!meFailed && me?.username && cleanPath(targetPath) === "/") {
+        prefetchHome(queryClient, me);
+      }
     }
 
     if (!meFailed) setUser(me || null);
@@ -190,6 +329,11 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
     return { me: me || null, setup: effectiveSetup, hasAdmin: adminExists, unreachable: false };
   }, [queryClient, clearSessionCache]);
 
+  const refresh = useCallback(
+    () => runRefresh(typeof window !== "undefined" ? window.location.pathname : "", { useEarly: false }),
+    [runRefresh],
+  );
+
   // One startup bootstrap per mount, keyed by epoch so a StrictMode double
   // mount never applies a discarded run's redirects or state.
   const bootstrapEpochRef = useRef(0);
@@ -203,7 +347,10 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
     // The drive list needs no username: ask for it alongside the auth reads so
     // Home does not wait on it after sign-in state arrives (W1/W2).
     if (queryClient && isAppPath(path)) queryClient.prefetchQuery(drivesQuery);
-    const { me, setup: setupState, hasAdmin: adminExists, unreachable } = await refresh();
+    const { me, setup: setupState, hasAdmin: adminExists, unreachable } = await runRefresh(path, {
+      useEarly: true,
+      isCurrent: () => epoch === bootstrapEpochRef.current,
+    });
     if (epoch !== bootstrapEpochRef.current) return;
     // On a guest share link, restore the signed-in state quietly. Never bounce
     // a guest to the setup wizard while they are opening someone else's link.
@@ -223,7 +370,7 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
       }
     }
     setLoading(false);
-  }, [refresh, queryClient]);
+  }, [runRefresh, queryClient]);
 
   const ensureBootstrap = useCallback((path) => {
     cancelDeferredRef.current?.();
@@ -285,12 +432,15 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
 
   const login = useCallback(async (username, password) => {
     // Cookie session only — login JSON has no JWT. fetch uses credentials: include.
+    clearEarlyBootstrapAuth();
+    clearEarlyBootstrapDrives();
+    queryClient?.removeQueries({ queryKey: ["connect-active"] });
     const me = await postJson("/api/v1/auth/login", { username, password });
     clearSessionCache();
     setSessionEnded(false);
     setUser(me);
     return me;
-  }, [clearSessionCache]);
+  }, [clearSessionCache, queryClient]);
 
   const register = useCallback(async (username, displayName, password, deviceToken) => {
     const body = {
@@ -304,10 +454,13 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
   }, []);
 
   const logout = useCallback(async () => {
+    clearEarlyBootstrapAuth();
+    clearEarlyBootstrapDrives();
+    queryClient?.removeQueries({ queryKey: ["connect-active"] });
     try { await postJson("/api/v1/auth/logout", {}); } catch { /* session already gone */ }
     clearSessionCache();
     setUser(null);
-  }, [clearSessionCache]);
+  }, [clearSessionCache, queryClient]);
 
   // Drop the session in this tab without touching the URL, so RequireAuth
   // shows the sign-in form in place of the page you were on. Flows that end

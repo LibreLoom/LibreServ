@@ -1,8 +1,111 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+
 use axum::body::Body;
-use axum::http::{Response, StatusCode, header};
+use axum::http::{HeaderValue, Response, StatusCode, header};
 use include_dir::{Dir, include_dir};
+use serde::Deserialize;
 
 static DIST: Dir = include_dir!("$CARGO_MANIFEST_DIR/web/dist");
+
+#[derive(Deserialize)]
+struct ManifestEntry {
+    file: String,
+    #[serde(default)]
+    imports: Vec<String>,
+}
+
+/// Source paths of SPA pages that can be modulepreloaded from HTTP `Link`.
+const ROUTE_PAGE_SOURCES: &[&str] = &[
+    "src/pages/HomePage.jsx",
+    "src/pages/FilesPage.jsx",
+    "src/pages/FilePage.jsx",
+    "src/pages/PhotosPage.jsx",
+    "src/pages/SharedPage.jsx",
+    "src/pages/SettingsPage.jsx",
+    "src/pages/LoginPage.jsx",
+    "src/pages/SetupPage.jsx",
+    "src/pages/RecoveryWizardPage.jsx",
+    "src/pages/PublicSharePage.jsx",
+    "src/pages/InvitePage.jsx",
+];
+
+/// Map an SPA route path to its Vite manifest source key.
+fn route_page_source(path: &str) -> Option<&'static str> {
+    let clean = path.trim_matches('/');
+    match clean {
+        "" => Some("src/pages/HomePage.jsx"),
+        "files" => Some("src/pages/FilesPage.jsx"),
+        "photos" | "gallery" => Some("src/pages/PhotosPage.jsx"),
+        "shared" => Some("src/pages/SharedPage.jsx"),
+        "settings" => Some("src/pages/SettingsPage.jsx"),
+        "login" => Some("src/pages/LoginPage.jsx"),
+        "setup" => Some("src/pages/SetupPage.jsx"),
+        "recover" => Some("src/pages/RecoveryWizardPage.jsx"),
+        p if p.starts_with("files/") => Some("src/pages/FilePage.jsx"),
+        p if p.starts_with("s/") => Some("src/pages/PublicSharePage.jsx"),
+        p if p.starts_with("invite/") => Some("src/pages/InvitePage.jsx"),
+        _ => None,
+    }
+}
+
+/// True when a manifest asset path is safe to embed inside `<...>` of a `Link` header.
+fn is_safe_asset_path(file: &str) -> bool {
+    !file.is_empty()
+        && !file.bytes().any(|b| {
+            b <= 0x20 || b >= 0x7f || matches!(b, b'<' | b'>' | b',' | b';' | b'"' | b'\\')
+        })
+}
+
+/// Parse a Vite `.vite/manifest.json` into prebuilt `Link` header values keyed
+/// by page source path. Each entry includes the page chunk and its direct
+/// `imports`, deduplicated in order.
+fn parse_route_preloads(raw: &[u8]) -> HashMap<&'static str, HeaderValue> {
+    let Ok(manifest) = serde_json::from_slice::<HashMap<String, ManifestEntry>>(raw) else {
+        return HashMap::new();
+    };
+    let mut out = HashMap::new();
+    for &source in ROUTE_PAGE_SOURCES {
+        let Some(entry) = manifest.get(source) else {
+            continue;
+        };
+        let mut seen = HashSet::new();
+        let mut parts = Vec::new();
+        let mut push_file = |file: &str| {
+            let trimmed = file.trim_start_matches('/');
+            if !is_safe_asset_path(trimmed) || !seen.insert(trimmed.to_string()) {
+                return;
+            }
+            parts.push(format!("</{trimmed}>; rel=modulepreload; crossorigin"));
+        };
+        push_file(&entry.file);
+        for import_key in &entry.imports {
+            if let Some(imported) = manifest.get(import_key) {
+                push_file(&imported.file);
+            }
+        }
+        if !parts.is_empty()
+            && let Ok(val) = HeaderValue::from_str(&parts.join(", "))
+        {
+            out.insert(source, val);
+        }
+    }
+    out
+}
+
+fn route_preloads() -> &'static HashMap<&'static str, HeaderValue> {
+    static PRELOADS: OnceLock<HashMap<&'static str, HeaderValue>> = OnceLock::new();
+    PRELOADS.get_or_init(|| {
+        DIST.get_file(".vite/manifest.json")
+            .map(|file| parse_route_preloads(file.contents()))
+            .unwrap_or_default()
+    })
+}
+
+fn preload_link_for(path: &str) -> Option<&'static HeaderValue> {
+    let source = route_page_source(path)?;
+    route_preloads().get(source)
+}
 
 /// The embedded SPA's content policy. `'unsafe-inline'` script/style covers
 /// the favicon theme script in index.html and Vite's injected styles;
@@ -77,10 +180,10 @@ pub fn handle_encoded(path: &str, accept_br: bool, accept_gz: bool) -> Response<
 }
 
 /// The page every public share link (`/s/{token}`) opens. The router matches
-/// the link before it knows what the link is, so it passes no path and the
-/// page must carry the respond policy itself: a form link may embed Stripe.
+/// the link before it knows what the link is, so it passes a synthetic `/s/`
+/// route path so both the respond CSP and `PublicSharePage` preloads apply.
 pub fn handle_share_page(accept_br: bool, accept_gz: bool) -> Response<Body> {
-    serve("", Some(CSP_RESPOND), accept_br, accept_gz)
+    serve("s/share", Some(CSP_RESPOND), accept_br, accept_gz)
 }
 
 /// True when an `Accept-Encoding` value accepts `token`. An explicit entry
@@ -133,9 +236,12 @@ fn serve(
     let policy = policy.unwrap_or_else(|| csp_for(path));
     let asset = if path.is_empty() {
         DIST.get_file("index.html")
+    } else if path == ".vite" || path.starts_with(".vite/") {
+        None
     } else {
         DIST.get_file(path)
     };
+    let is_spa_html = path.is_empty() || path == "index.html" || asset.is_none();
     let mut response = if let Some(file) = asset {
         let mime = if path.is_empty() {
             "text/html; charset=utf-8".to_string()
@@ -162,6 +268,12 @@ fn serve(
         };
         encoded(index, "index.html", policy, accept_br, accept_gz)
     };
+    if is_spa_html {
+        let route_path = if path == "index.html" { "" } else { path };
+        if let Some(link) = preload_link_for(route_path) {
+            response.headers_mut().insert(header::LINK, link.clone());
+        }
+    }
     if is_invite_path(path) {
         response.headers_mut().insert(
             header::REFERRER_POLICY,
@@ -400,5 +512,104 @@ mod tests {
             .to_str()
             .unwrap();
         assert!(!app_csp.contains("stripe"));
+    }
+
+    #[test]
+    fn route_page_source_maps_all_spa_routes() {
+        use super::route_page_source;
+        assert_eq!(route_page_source(""), Some("src/pages/HomePage.jsx"));
+        assert_eq!(route_page_source("/"), Some("src/pages/HomePage.jsx"));
+        assert_eq!(route_page_source("/files"), Some("src/pages/FilesPage.jsx"));
+        assert_eq!(
+            route_page_source("/files/"),
+            Some("src/pages/FilesPage.jsx")
+        );
+        assert_eq!(
+            route_page_source("/files/d1"),
+            Some("src/pages/FilePage.jsx")
+        );
+        assert_eq!(
+            route_page_source("/files/d1/extra"),
+            Some("src/pages/FilePage.jsx")
+        );
+        assert_eq!(
+            route_page_source("/photos"),
+            Some("src/pages/PhotosPage.jsx")
+        );
+        assert_eq!(
+            route_page_source("/gallery"),
+            Some("src/pages/PhotosPage.jsx")
+        );
+        assert_eq!(
+            route_page_source("/shared"),
+            Some("src/pages/SharedPage.jsx")
+        );
+        assert_eq!(
+            route_page_source("/settings"),
+            Some("src/pages/SettingsPage.jsx")
+        );
+        assert_eq!(route_page_source("/login"), Some("src/pages/LoginPage.jsx"));
+        assert_eq!(route_page_source("/setup"), Some("src/pages/SetupPage.jsx"));
+        assert_eq!(
+            route_page_source("/recover"),
+            Some("src/pages/RecoveryWizardPage.jsx")
+        );
+        assert_eq!(
+            route_page_source("/s/abc123"),
+            Some("src/pages/PublicSharePage.jsx")
+        );
+        assert_eq!(
+            route_page_source("/invite/tok1"),
+            Some("src/pages/InvitePage.jsx")
+        );
+        assert_eq!(route_page_source("/unknown-page"), None);
+    }
+
+    #[test]
+    fn parse_route_preloads_builds_deduplicated_link_headers() {
+        let manifest = br#"{
+            "index.html": { "file": "assets/index-111.js", "imports": ["_vendor-222.js"] },
+            "_vendor-222.js": { "file": "assets/vendor-222.js" },
+            "_shared-333.js": { "file": "assets/shared-333.js" },
+            "src/pages/HomePage.jsx": {
+                "file": "assets/HomePage-aaa.js",
+                "imports": ["_vendor-222.js", "_shared-333.js", "_vendor-222.js", "missing.js"]
+            },
+            "src/pages/FilesPage.jsx": {
+                "file": "assets/FilesPage-bbb.js",
+                "imports": ["index.html"]
+            },
+            "src/pages/PublicSharePage.jsx": {
+                "file": "assets/PublicSharePage-ccc.js",
+                "imports": []
+            }
+        }"#;
+        let map = super::parse_route_preloads(manifest);
+        assert_eq!(
+            map.get("src/pages/HomePage.jsx").unwrap().to_str().unwrap(),
+            "</assets/HomePage-aaa.js>; rel=modulepreload; crossorigin, </assets/vendor-222.js>; rel=modulepreload; crossorigin, </assets/shared-333.js>; rel=modulepreload; crossorigin"
+        );
+        assert_eq!(
+            map.get("src/pages/FilesPage.jsx")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "</assets/FilesPage-bbb.js>; rel=modulepreload; crossorigin, </assets/index-111.js>; rel=modulepreload; crossorigin"
+        );
+        assert_eq!(
+            map.get("src/pages/PublicSharePage.jsx")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "</assets/PublicSharePage-ccc.js>; rel=modulepreload; crossorigin"
+        );
+        assert!(!map.contains_key("src/pages/SettingsPage.jsx"));
+    }
+
+    #[test]
+    fn parse_route_preloads_handles_invalid_or_empty_manifest() {
+        assert!(super::parse_route_preloads(b"").is_empty());
+        assert!(super::parse_route_preloads(b"not json").is_empty());
+        assert!(super::parse_route_preloads(b"{}").is_empty());
     }
 }

@@ -282,6 +282,15 @@ describe("apiFetch cancel", () => {
     expect(res.status).toBe(200);
     expect(typeof fetchSpy.mock.calls[0][1].signal?.addEventListener).toBe("function");
   });
+
+  it("marks a TimeoutError as a timeout ApiError with status 0", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new DOMException("Timed out", "TimeoutError"));
+    await expect(apiFetch("/api/v1/auth/bootstrap", { timeoutMs: 20 })).rejects.toMatchObject({
+      name: "ApiError",
+      status: 0,
+      code: "timeout",
+    });
+  });
 });
 
 describe("getDrives", () => {
@@ -309,6 +318,38 @@ describe("getDrives", () => {
       headers: { Accept: "application/json" },
     }));
     expect(/** @type {any} */ (fetchSpy.mock.calls[0][1]).queryKey).toBeUndefined();
+  });
+
+  it("consumes an early bootstrap drives promise once and seeds summary and health", async () => {
+    const summary = { id: "d1", mounted: true, total_bytes: 100, free_bytes: 50, used_bytes: 50, shortcuts: [] };
+    const health = { available: false, reason: "not_a_hard_drive", verdict: "unknown" };
+    const payload = [{ id: "d1", label: "Photos", state: "as_is", summary, health }];
+    const seeded = new Map();
+    const fakeClient = /** @type {any} */ ({
+      setQueryData: (key, value) => seeded.set(JSON.stringify(key), value),
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      /** @type {any} */ (new Response("[]", { status: 200 })),
+    );
+    /** @type {any} */ (window).__lunaEarlyBootstrap = {
+      drives: Promise.resolve(new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })),
+    };
+    try {
+      const first = await getDrives({ client: fakeClient });
+      expect(first).toEqual(payload);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(seeded.get(JSON.stringify(["drive-summary", "d1"]))).toEqual(summary);
+      expect(seeded.get(JSON.stringify(["drive-health", "d1"]))).toEqual(health);
+      // Second call fetches normally because the early promise was consumed once.
+      const second = await getDrives({ client: fakeClient });
+      expect(second).toEqual([]);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      delete /** @type {any} */ (window).__lunaEarlyBootstrap;
+    }
   });
 });
 

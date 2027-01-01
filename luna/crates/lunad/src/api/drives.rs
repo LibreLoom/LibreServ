@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -34,6 +34,18 @@ struct DriveJson {
     /// The erase in progress, for an Admin whose page was refreshed mid-run.
     #[serde(skip_serializing_if = "Option::is_none")]
     format_id: Option<String>,
+    /// Optional inline summary requested via `?include=summary`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<DriveSummaryJson>,
+    /// Optional inline cached health requested via `?include=health` (Admin only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    health: Option<crate::drives::smart::DriveHealth>,
+}
+
+#[derive(Deserialize, Default)]
+struct ListDrivesQuery {
+    #[serde(default)]
+    include: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -146,10 +158,70 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/drives/{id}/summary", get(drive_summary))
 }
 
+/// Compute per-drive summary access rules (`can_list_root`, `grant_shortcuts`,
+/// `can_see_space`) from the caller's access rows.
+fn summary_access_for_drive(
+    user: &crate::auth::CurrentUser,
+    conn: &rusqlite::Connection,
+    access_rows: &[crate::db::AccessMemberRow],
+    id: &str,
+) -> (bool, Vec<String>, bool) {
+    let can_list_root = crate::auth::has_cap(user, conn, id, "", crate::access::CAP_VIEW);
+    let grant_shortcuts = if can_list_root {
+        Vec::new()
+    } else {
+        access_rows
+            .iter()
+            .filter(|r| {
+                r.subject_kind == crate::access::KIND_PATH
+                    && r.drive_id == id
+                    && !r.path.is_empty()
+                    && r.caps & crate::access::CAP_VIEW != 0
+            })
+            .map(|r| r.path.clone())
+            .take(6)
+            .collect()
+    };
+    // Space stats are a drive-level read: any view-bearing grant on this
+    // drive (whole drive, a folder, or a file) earns the readout. Upload-only
+    // members get nothing (capacity is drive metadata, not something their
+    // write access needs).
+    let can_see_space = user.role == "admin"
+        || can_list_root
+        || access_rows.iter().any(|r| {
+            r.subject_kind == crate::access::KIND_PATH
+                && r.drive_id == id
+                && r.caps & crate::access::CAP_VIEW != 0
+        });
+    (can_list_root, grant_shortcuts, can_see_space)
+}
+
+struct DriveIncludePlan {
+    index: usize,
+    id: String,
+    mount_point: String,
+    device: String,
+    can_list_root: bool,
+    grant_shortcuts: Vec<String>,
+    can_see_space: bool,
+}
+
 async fn list(
     State(state): State<AppState>,
     Extension(user): Extension<crate::auth::CurrentUser>,
+    Query(query): Query<ListDrivesQuery>,
 ) -> Result<Json<Vec<DriveJson>>, (StatusCode, Json<serde_json::Value>)> {
+    let mut include_summary = false;
+    let mut include_health = false;
+    if let Some(raw) = query.include.as_deref() {
+        for part in raw.split(',') {
+            match part.trim() {
+                "summary" => include_summary = true,
+                "health" => include_health = true,
+                _ => {}
+            }
+        }
+    }
     let rows = crate::db::with_db(
         &state.db,
         || anyhow::anyhow!("db lock poisoned"),
@@ -162,39 +234,127 @@ async fn list(
         )
     })?;
     let admin = user.role == "admin";
-    let conn = state.db.lock().map_err(|_| {
-        json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Luna couldn't reach your drives right now. Try again.",
-        )
-    })?;
-    Ok(Json(
-        rows.into_iter()
+    let want_health = include_health && admin;
+    let (mut drives, include_plans) = {
+        let conn = state.db.lock().map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna couldn't reach your drives right now. Try again.",
+            )
+        })?;
+        let access_rows = if include_summary {
+            crate::db::list_access_members_for_user(&conn, &user.id).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut out = Vec::new();
+        let mut plans = Vec::new();
+        for d in rows
+            .into_iter()
             .filter(|d| admin || crate::auth::has_drive_access(&user, &conn, &d.id))
-            .map(|d| {
-                let id = d.id.clone();
-                let mut json: DriveJson = d.into();
-                // A disconnected drive has no live mount: its files and free
-                // space aren't available.
-                json.mounted =
-                    state.drive_manager.mount_is_live(&json.mount_point) && json.state != "missing";
-                let run = state.format.running_on_device(&json.device);
-                json.formatting = run.is_some() || crate::drives::format::drive_is_formatting(&id);
-                if admin {
-                    json.format_id = run.map(|r| r.id);
-                }
-                json.writable = admin || crate::auth::has_write_on_drive(&user, &conn, &id);
-                json.caps =
-                    crate::access::caps_to_str(crate::auth::caps_on_path(&user, &conn, &id, ""));
-                // Device node and OS mount path are server plumbing.
-                if !admin {
-                    json.mount_point = String::new();
-                    json.device = String::new();
-                }
-                json
-            })
-            .collect(),
-    ))
+        {
+            let id = d.id.clone();
+            let raw_mount_point = d.mount_point.clone();
+            let raw_device = d.device.clone();
+            let mut json: DriveJson = d.into();
+            // A disconnected drive has no live mount: its files and free
+            // space aren't available.
+            json.mounted =
+                state.drive_manager.mount_is_live(&json.mount_point) && json.state != "missing";
+            let ready_mounted = (json.state == "as_is" || json.state == "readonly")
+                && json.mounted
+                && !raw_mount_point.is_empty();
+            let run = state.format.running_on_device(&json.device);
+            json.formatting = run.is_some() || crate::drives::format::drive_is_formatting(&id);
+            if admin {
+                json.format_id = run.map(|r| r.id);
+            }
+            json.writable = admin || crate::auth::has_write_on_drive(&user, &conn, &id);
+            json.caps =
+                crate::access::caps_to_str(crate::auth::caps_on_path(&user, &conn, &id, ""));
+            // Device node and OS mount path are server plumbing.
+            if !admin {
+                json.mount_point = String::new();
+                json.device = String::new();
+            }
+            let index = out.len();
+            if ready_mounted && (include_summary || want_health) {
+                let (can_list_root, grant_shortcuts, can_see_space) = if include_summary {
+                    summary_access_for_drive(&user, &conn, &access_rows, &id)
+                } else {
+                    (false, Vec::new(), false)
+                };
+                plans.push(DriveIncludePlan {
+                    index,
+                    id,
+                    mount_point: raw_mount_point,
+                    device: raw_device,
+                    can_list_root,
+                    grant_shortcuts,
+                    can_see_space,
+                });
+            }
+            out.push(json);
+        }
+        (out, plans)
+    };
+
+    if !include_plans.is_empty() {
+        let st = state.clone();
+        let u = user.clone();
+        let computed = tokio::task::spawn_blocking(move || {
+            include_plans
+                .into_iter()
+                .map(|plan| {
+                    let summary = if include_summary {
+                        let root = PathBuf::from(&plan.mount_point);
+                        let space = if plan.can_see_space {
+                            crate::drives::summary::disk_space(&root)
+                        } else {
+                            None
+                        };
+                        let root_info = if plan.can_list_root {
+                            crate::api::files::root_summary(&st, &u, &plan.id).ok().map(
+                                |(folders, files, shortcuts)| {
+                                    (Some(folders), Some(files), shortcuts)
+                                },
+                            )
+                        } else {
+                            Some((None, None, plan.grant_shortcuts))
+                        };
+                        root_info.map(|(folders, files, shortcuts)| DriveSummaryJson {
+                            id: plan.id.clone(),
+                            mounted: true,
+                            total_bytes: space.as_ref().map(|s| s.total_bytes),
+                            free_bytes: space.as_ref().map(|s| s.free_bytes),
+                            used_bytes: space.as_ref().map(|s| s.used_bytes),
+                            folders,
+                            files,
+                            shortcuts,
+                        })
+                    } else {
+                        None
+                    };
+                    let health = if want_health {
+                        crate::drives::smart::read_cached(&plan.device)
+                    } else {
+                        None
+                    };
+                    (plan.index, summary, health)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        for (index, summary, health) in computed {
+            if let Some(drive) = drives.get_mut(index) {
+                drive.summary = summary;
+                drive.health = health;
+            }
+        }
+    }
+
+    Ok(Json(drives))
 }
 
 async fn detected(
@@ -873,34 +1033,9 @@ async fn drive_summary(
         // container is closed) has no mount point and nothing to read.
         let disconnected =
             drive.state == "missing" || drive.state == "ejected" || drive.mount_point.is_empty();
-        let can_list_root = crate::auth::has_cap(&user, &conn, &id, "", crate::access::CAP_VIEW);
         let rows = crate::db::list_access_members_for_user(&conn, &user.id).unwrap_or_default();
-        let grant_shortcuts = if can_list_root {
-            Vec::new()
-        } else {
-            let shortcuts: Vec<String> = rows
-                .iter()
-                .filter(|r| {
-                    r.subject_kind == crate::access::KIND_PATH
-                        && r.drive_id == id
-                        && !r.path.is_empty()
-                        && r.caps & crate::access::CAP_VIEW != 0
-                })
-                .map(|r| r.path.clone())
-                .take(6)
-                .collect();
-            shortcuts
-        };
-        // Space stats are a drive-level read: any view-bearing grant on this
-        // drive — whole drive, a folder, or a file — earns the readout. Upload-only members get nothing (capacity is
-        // drive metadata, not something their write access needs).
-        let can_see_space = user.role == "admin"
-            || can_list_root
-            || rows.iter().any(|r| {
-                r.subject_kind == crate::access::KIND_PATH
-                    && r.drive_id == id
-                    && r.caps & crate::access::CAP_VIEW != 0
-            });
+        let (can_list_root, grant_shortcuts, can_see_space) =
+            summary_access_for_drive(&user, &conn, &rows, &id);
         (
             drive.mount_point,
             disconnected,
@@ -1101,6 +1236,8 @@ impl From<crate::db::DriveRow> for DriveJson {
             encrypted: d.encrypted,
             formatting: false,
             format_id: None,
+            summary: None,
+            health: None,
         }
     }
 }
@@ -1466,6 +1603,54 @@ mod tests {
         assert_eq!(member_view[0]["mount_point"], "");
         assert_eq!(member_view[0]["device"], "");
         assert_eq!(member_view[0]["writable"], false);
+        assert!(member_view[0].get("summary").is_none());
+        assert!(member_view[0].get("health").is_none());
+    }
+
+    #[tokio::test]
+    async fn list_include_summary_and_health_respects_role_and_mount_state() {
+        let (_dir, state, admin_token, member_token, _member_id) = app_with_drive_and_member();
+        // Plain request omits inline fields completely.
+        let plain = get_json(&state, &admin_token, "/api/v1/drives").await;
+        assert!(plain[0].get("summary").is_none());
+        assert!(plain[0].get("health").is_none());
+
+        // Admin with include=summary,health gets both on a ready mounted drive.
+        let admin_inc = get_json(
+            &state,
+            &admin_token,
+            "/api/v1/drives?include=summary,health",
+        )
+        .await;
+        assert_eq!(admin_inc[0]["summary"]["id"], "d1");
+        assert_eq!(admin_inc[0]["summary"]["mounted"], true);
+        assert_eq!(admin_inc[0]["health"]["available"], false);
+        assert_eq!(admin_inc[0]["health"]["reason"], "not_a_hard_drive");
+
+        // Member with include=summary,health gets summary but never health.
+        let member_inc = get_json(
+            &state,
+            &member_token,
+            "/api/v1/drives?include=summary,health",
+        )
+        .await;
+        assert_eq!(member_inc[0]["summary"]["id"], "d1");
+        assert_eq!(member_inc[0]["summary"]["mounted"], true);
+        assert!(member_inc[0].get("health").is_none());
+
+        // Disconnected drive omits inline summary and health.
+        {
+            let conn = state.db.lock().unwrap();
+            db::set_drive_state(&conn, "d1", "missing").unwrap();
+        }
+        let missing = get_json(
+            &state,
+            &admin_token,
+            "/api/v1/drives?include=summary,health",
+        )
+        .await;
+        assert!(missing[0].get("summary").is_none());
+        assert!(missing[0].get("health").is_none());
     }
 
     #[test]

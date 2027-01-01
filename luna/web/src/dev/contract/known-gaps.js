@@ -39,6 +39,8 @@ const MAILBAK_ROUTES = [
 
 /** @type {{ key: string, path: string, reason: string }[]} */
 export const KNOWN_GAPS = [
+  // Combined startup bootstrap endpoint is new; a full ./ci run -p luna records its shape.
+  { key: "GET /api/v1/auth/bootstrap", path: "*", reason: "New combined startup bootstrap route; recorded by the next full luna run." },
   // People in Photos endpoints are new; a full ./ci run -p luna records their shapes.
   { key: "GET /api/v1/photos/people", path: "*", reason: "New People in Photos route; recorded by the next full luna run." },
   { key: "GET /api/v1/photos/people/settings", path: "*", reason: "New People in Photos route; recorded by the next full luna run." },

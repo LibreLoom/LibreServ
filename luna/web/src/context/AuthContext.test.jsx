@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { StrictMode, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { QueryClient } from "@tanstack/react-query";
 import { AuthProvider, useAuth } from "./AuthContext";
 import { getJson } from "../lib/api";
 
@@ -472,5 +473,198 @@ describe("AuthProvider on public share links", () => {
     expect(await screen.findByText("USER ada")).toBeInTheDocument();
     expect(screen.getByText("READY")).toBeInTheDocument();
     expect(screen.queryByText("SETUP WIZARD")).not.toBeInTheDocument();
+  });
+});
+
+describe("AuthProvider combined bootstrap and route-scoped prefetch", () => {
+  const json = (body, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete /** @type {any} */ (window).__lunaEarlyBootstrap;
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("consumes early /api/v1/auth/bootstrap, seeds auth-status and connect-active, and skips Home prefetch on /files", async () => {
+    window.history.replaceState(null, "", "/files");
+    const fetchMock = vi.fn(async (url) => {
+      const u = String(url);
+      if (u.endsWith("/api/v1/drives")) return json([]);
+      return json({}, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    /** @type {any} */ (window).__lunaEarlyBootstrap = {
+      auth: Promise.resolve(json({
+        user: { id: "u1", username: "ada", role: "admin" },
+        setup: { name: "Luna", setup_completed: true },
+        auth_status: { has_admin: true, connect_active: true, connect_state: "bound" },
+        connect_active: true,
+      })),
+      drives: null,
+    };
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    function Probe() {
+      const { user, loading } = useAuth();
+      return <span>{loading ? "LOADING" : `USER ${user?.username}`}</span>;
+    }
+
+    render(
+      <MemoryRouter initialEntries={["/files"]}>
+        <AuthProvider queryClient={queryClient}>
+          <Probe />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("USER ada")).toBeInTheDocument();
+    expect(queryClient.getQueryData(["auth-status"])).toEqual({
+      has_admin: true,
+      connect_active: true,
+      connect_state: "bound",
+    });
+    expect(queryClient.getQueryData(["connect-active"])).toBe(true);
+    expect(queryClient.getQueryData(["connect-status"])).toBeUndefined();
+    const called = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(called.some((u) => u.includes("/api/v1/me/recents"))).toBe(false);
+    expect(called.some((u) => u.includes("/api/v1/auth/me"))).toBe(false);
+  });
+
+  it("still prefetches Home recents when starting on /", async () => {
+    window.history.replaceState(null, "", "/");
+    const fetchMock = vi.fn(async (url) => {
+      const u = String(url);
+      if (u.endsWith("/api/v1/auth/bootstrap")) {
+        return json({
+          user: { id: "u1", username: "ada", role: "admin" },
+          setup: { name: "Luna", setup_completed: true },
+          auth_status: { has_admin: true, connect_active: false },
+          connect_active: false,
+        });
+      }
+      if (u.endsWith("/api/v1/drives")) return json([]);
+      if (u.endsWith("/api/v1/me/recents")) return json([]);
+      return json({}, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    function Probe() {
+      const { user, loading } = useAuth();
+      return <span>{loading ? "LOADING" : `USER ${user?.username}`}</span>;
+    }
+
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <AuthProvider queryClient={queryClient}>
+          <Probe />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("USER ada")).toBeInTheDocument();
+    const called = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(called.some((u) => u.endsWith("/api/v1/me/recents"))).toBe(true);
+    expect(queryClient.getQueryData(["connect-active"])).toBe(false);
+  });
+
+  it("reuses early bootstrap across StrictMode double-mount without firing a second request", async () => {
+    window.history.replaceState(null, "", "/files");
+    const fetchMock = vi.fn(async (url) => {
+      const u = String(url);
+      if (u.endsWith("/api/v1/drives")) return json([]);
+      return json({}, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    /** @type {any} */ (window).__lunaEarlyBootstrap = {
+      auth: Promise.resolve(json({
+        user: { id: "u1", username: "ada", role: "admin" },
+        setup: { name: "Luna", setup_completed: true },
+        auth_status: { has_admin: true, connect_active: true, connect_state: "bound" },
+        connect_active: true,
+      })),
+      drives: null,
+    };
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    function Probe() {
+      const { user, loading } = useAuth();
+      return <span>{loading ? "LOADING" : `USER ${user?.username}`}</span>;
+    }
+
+    render(
+      <StrictMode>
+        <MemoryRouter initialEntries={["/files"]}>
+          <AuthProvider queryClient={queryClient}>
+            <Probe />
+          </AuthProvider>
+        </MemoryRouter>
+      </StrictMode>,
+    );
+
+    expect(await screen.findByText("USER ada")).toBeInTheDocument();
+    const called = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(called.some((u) => u.includes("/api/v1/auth/bootstrap"))).toBe(false);
+    expect(called.some((u) => u.includes("/api/v1/auth/me"))).toBe(false);
+    expect(queryClient.getQueryData(["connect-active"])).toBe(true);
+  });
+
+  it("does not seed connect-active when signed out and clears it on endSession", async () => {
+    window.history.replaceState(null, "", "/login");
+    vi.stubGlobal("fetch", vi.fn(async (url) => {
+      if (String(url).endsWith("/api/v1/auth/bootstrap")) {
+        return json({
+          user: null,
+          setup: null,
+          auth_status: { has_admin: true, connect_active: true },
+          connect_active: false,
+        });
+      }
+      return json({}, 404);
+    }));
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(["connect-active"], true);
+
+    function Probe() {
+      const { loading, user } = useAuth();
+      return <span>{loading ? "LOADING" : (user ? user.username : "SIGNED OUT")}</span>;
+    }
+
+    render(
+      <MemoryRouter initialEntries={["/login"]}>
+        <AuthProvider queryClient={queryClient}>
+          <Probe />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("SIGNED OUT")).toBeInTheDocument();
+    expect(queryClient.getQueryData(["connect-active"])).toBeUndefined();
+  });
+
+  it("treats a bootstrap TimeoutError as unreachable without falling back to the 3 legacy routes", async () => {
+    window.history.replaceState(null, "", "/login");
+    const fetchMock = vi.fn(async (_url) => {
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    function Probe() {
+      const { loading } = useAuth();
+      return <span>{loading ? "LOADING" : "READY"}</span>;
+    }
+
+    render(
+      <MemoryRouter initialEntries={["/login"]}>
+        <AuthProvider>
+          <Probe />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("READY")).toBeInTheDocument();
+    const called = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(called).toEqual(["/api/v1/auth/bootstrap"]);
   });
 });

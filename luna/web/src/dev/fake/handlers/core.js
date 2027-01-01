@@ -74,16 +74,43 @@ function removeUserDeviceTokens(world, userId) {
 }
 
 // ── Auth ────────────────────────────────────────────────────────────────────
+function fakeAuthStatus(world) {
+  return {
+    has_admin: world.users.length > 0 && world.hasAdmin,
+    connect_active: fakeConnectActive(world),
+    connect_managed: fakeConnectManaged(world),
+    // The same state /api/v1/connect/status reports, from the same helper.
+    connect_state: fakeConnectState(world),
+    device_token_set: Boolean(world.connect?.device_token),
+    setup_off_lan: Boolean(world.setupOffLan) && !(world.users.length > 0 && world.hasAdmin),
+  };
+}
+
+function fakeSetupBody(world, user) {
+  const sd = world.setup?.step_data ?? {};
+  const isAdminUser = Boolean(user) && isAdmin(user);
+  const hasUsers = world.users.length > 0;
+  const setupCompleted = Boolean(world.setup?.setup_completed);
+  return {
+    ...world.setup,
+    current_step: hasUsers && !isAdminUser ? (setupCompleted ? "done" : "welcome") : (world.setup?.current_step ?? "welcome"),
+    step_data: hasUsers && !isAdminUser
+      ? {}
+      : { network_connected: sd.network_connected ?? true, ...(sd.preflight_passed !== undefined ? { preflight_passed: sd.preflight_passed } : {}) },
+  };
+}
+
 get("/api/v1/auth/me", ({ user, world }) => (user ? { ...userJson(user), phrase_set: Boolean(world.phrase?.set) } : null), { public: true });
-get("/api/v1/auth/status", ({ world }) => ({
-  has_admin: world.users.length > 0 && world.hasAdmin,
-  connect_active: fakeConnectActive(world),
-  connect_managed: fakeConnectManaged(world),
-  // The same state /api/v1/connect/status reports, from the same helper.
-  connect_state: fakeConnectState(world),
-  device_token_set: Boolean(world.connect?.device_token),
-  setup_off_lan: Boolean(world.setupOffLan) && !(world.users.length > 0 && world.hasAdmin),
-}), { public: true });
+get("/api/v1/auth/status", ({ world }) => fakeAuthStatus(world), { public: true });
+get("/api/v1/auth/bootstrap", ({ user, world }) => {
+  const hasUsers = world.users.length > 0;
+  return {
+    user: user ? { ...userJson(user), phrase_set: Boolean(world.phrase?.set) } : null,
+    setup: hasUsers && !user ? null : fakeSetupBody(world, user),
+    auth_status: fakeAuthStatus(world),
+    connect_active: user ? fakeConnectActive(world) : false,
+  };
+}, { public: true });
 
 post("/api/v1/auth/login", ({ world, body }) => {
   const u = world.users.find((x) => x.username === String(body.username ?? "").trim().toLowerCase());
@@ -173,8 +200,7 @@ post("/api/v1/auth/revoke-devices", ({ world, user }) => {
 // ── Setup ───────────────────────────────────────────────────────────────────
 get("/api/v1/setup", ({ world, user }) => {
   if (world.users.length > 0 && !user) return fail(401, "Sign in to Luna first.");
-  const sd = world.setup?.step_data ?? {};
-  return { ...world.setup, step_data: { network_connected: sd.network_connected ?? true, ...(sd.preflight_passed !== undefined ? { preflight_passed: sd.preflight_passed } : {}) } };
+  return fakeSetupBody(world, user);
 }, { public: true });
 post("/api/v1/setup", ({ world, user, body }) => {
   if (world.users.length > 0) {
@@ -499,23 +525,57 @@ const driveGate = (user) => requireAdmin(user, DRIVES_ONLY);
 /** fsprobe::is_luks_type, plus the scenario's encrypted flag. */
 const detectedEncrypted = (d) => Boolean(d.encrypted) || String(d.fs_type ?? "").toLowerCase() === "crypto_luks";
 
-get("/api/v1/drives", ({ world, user }) => world.drives
-  .filter((d) => isAdmin(user) || hasDriveAccess(world, user, d.id))
-  .map((d) => {
-    const admin = isAdmin(user);
-    const mounted = (d.state === "as_is" || d.state === "readonly") && d.mounted !== false && world.summaries[d.id]?.mounted !== false;
-    return {
-      id: d.id, label: d.label, state: d.state, fs_type: d.fs_type,
-      // Device node and OS mount path are server plumbing.
-      device: admin ? d.device : "", mount_point: admin ? (mounted ? (d.mount_point || `/mnt/${d.id}`) : "") : "",
-      mounted,
-      writable: admin || hasWriteOnDrive(world, user, d.id),
-      caps: capsToStr(capsOnPath(world, user, d.id, "")),
-      encrypted: Boolean(d.encrypted),
-      // Only while an erase is running, like lunad: a missing key means false.
-      ...formatFields(world, user, d.device),
-    };
-  }));
+function fakeDriveHealth(world, id) {
+  return Object.hasOwn(world.health, id) ? world.health[id] : healthy();
+}
+
+function fakeDriveSummary(world, user, id) {
+  const s = world.summaries[id] || unmounted(id);
+  const canList = hasCap(world, user, id, "", CAP_VIEW);
+  const d = world.drives.find((x) => x.id === id);
+  if (s.mounted === false || d?.mounted === false || d?.state === "missing" || d?.state === "ejected") {
+    return { ...unmounted(id), id, shortcuts: canList ? [] : s.shortcuts ?? [] };
+  }
+  const seesSpace = isAdmin(user) || canList || grantRows(world, user).some((r) => r.drive_id === id && r.caps & CAP_VIEW) || ownedPrivatePaths(world, user, id).length > 0;
+  return {
+    ...s,
+    total_bytes: seesSpace ? s.total_bytes : null,
+    free_bytes: seesSpace ? s.free_bytes : null,
+    used_bytes: seesSpace ? s.used_bytes : null,
+    ...(canList ? {} : { folders: null, files: null, shortcuts: s.shortcuts ?? [] }),
+  };
+}
+
+get("/api/v1/drives", ({ world, user, query }) => {
+  const includes = new Set(
+    String(query?.include || "")
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean),
+  );
+  const includeSummary = includes.has("summary");
+  const includeHealth = includes.has("health");
+  return world.drives
+    .filter((d) => isAdmin(user) || hasDriveAccess(world, user, d.id))
+    .map((d) => {
+      const admin = isAdmin(user);
+      const mounted = (d.state === "as_is" || d.state === "readonly") && d.mounted !== false && world.summaries[d.id]?.mounted !== false;
+      const ready = (d.state === "as_is" || d.state === "readonly") && mounted;
+      return {
+        id: d.id, label: d.label, state: d.state, fs_type: d.fs_type,
+        // Device node and OS mount path are server plumbing.
+        device: admin ? d.device : "", mount_point: admin ? (mounted ? (d.mount_point || `/mnt/${d.id}`) : "") : "",
+        mounted,
+        writable: admin || hasWriteOnDrive(world, user, d.id),
+        caps: capsToStr(capsOnPath(world, user, d.id, "")),
+        encrypted: Boolean(d.encrypted),
+        // Only while an erase is running, like lunad: a missing key means false.
+        ...formatFields(world, user, d.device),
+        ...(includeSummary && ready ? { summary: fakeDriveSummary(world, user, d.id) } : {}),
+        ...(includeHealth && admin && ready ? { health: fakeDriveHealth(world, d.id) } : {}),
+      };
+    });
+});
 
 get("/api/v1/drives/detected", ({ world, user }) => {
   driveGate(user);
@@ -638,24 +698,13 @@ post("/api/v1/drives/:id/rescan", ({ world, user, params }) => {
 get("/api/v1/drives/:id/health", ({ world, user, params }) => {
   driveGate(user);
   if (!world.drives.some((d) => d.id === params.id)) return fail(404, "Luna doesn't know this drive.");
-  return Object.hasOwn(world.health, params.id) ? world.health[params.id] : healthy();
+  return fakeDriveHealth(world, params.id);
 });
 get("/api/v1/drives/:id/summary", ({ world, user, params }) => {
   const id = params.id;
   if (!world.drives.some((d) => d.id === id)) return fail(404, "Luna doesn't know this drive.");
   if (!hasDriveAccess(world, user, id)) return fail(403, "You don't have permission to view this drive.");
-  const s = world.summaries[id] || unmounted(id);
-  const canList = hasCap(world, user, id, "", CAP_VIEW);
-  const d = world.drives.find((x) => x.id === id);
-  if (s.mounted === false || d?.mounted === false || d?.state === "missing" || d?.state === "ejected") return { ...unmounted(id), id, shortcuts: canList ? [] : s.shortcuts ?? [] };
-  const seesSpace = isAdmin(user) || canList || grantRows(world, user).some((r) => r.drive_id === id && r.caps & CAP_VIEW) || ownedPrivatePaths(world, user, id).length > 0;
-  return {
-    ...s,
-    total_bytes: seesSpace ? s.total_bytes : null,
-    free_bytes: seesSpace ? s.free_bytes : null,
-    used_bytes: seesSpace ? s.used_bytes : null,
-    ...(canList ? {} : { folders: null, files: null, shortcuts: s.shortcuts ?? [] }),
-  };
+  return fakeDriveSummary(world, user, id);
 });
 
 // ── System, network, connect ────────────────────────────────────────────────

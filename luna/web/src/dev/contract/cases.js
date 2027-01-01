@@ -53,6 +53,7 @@ export const CASES = {
   // Sign-in and setup
   "GET /api/v1/auth/me": plain("/api/v1/auth/me"),
   "GET /api/v1/auth/status": plain("/api/v1/auth/status"),
+  "GET /api/v1/auth/bootstrap": plain("/api/v1/auth/bootstrap"),
   "GET /api/v1/setup": plain("/api/v1/setup"),
   "GET /api/v1/setup/preflight": plain("/api/v1/setup/preflight"),
   "GET /api/v1/users": plain("/api/v1/users"),

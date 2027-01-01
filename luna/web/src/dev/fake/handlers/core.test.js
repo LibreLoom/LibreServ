@@ -336,3 +336,63 @@ describe("fake device revocation on auth changes", () => {
     expect(world.tokenUsage.t2).toBeUndefined();
   });
 });
+
+describe("fake GET /api/v1/auth/bootstrap and /api/v1/drives?include", () => {
+  it("combines user, setup, auth_status, and connect_active without 401 when signed out", async () => {
+    startFake((w) => {
+      w.connectActive = true;
+      w.connect = { state: "bound", paired: true, enabled: true, device_token: "7K4M2Q9XR8N36T5W1PZH" };
+    });
+
+    const authedRes = await window.fetch("/api/v1/auth/bootstrap");
+    expect(authedRes.status).toBe(200);
+    const authed = await authedRes.json();
+    expect(authed.user?.username).toBe("max");
+    expect(authed.setup?.setup_completed).toBe(true);
+    expect(authed.auth_status?.has_admin).toBe(true);
+    expect(authed.connect_active).toBe(true);
+
+    startFake((w) => {
+      w.sessionUserId = null;
+      w.connectActive = true;
+      w.connect = { state: "bound", paired: true, enabled: true, device_token: "7K4M2Q9XR8N36T5W1PZH" };
+    });
+    const guestRes = await window.fetch("/api/v1/auth/bootstrap");
+    expect(guestRes.status).toBe(200);
+    const guest = await guestRes.json();
+    expect(guest.user).toBeNull();
+    expect(guest.setup).toBeNull();
+    expect(guest.auth_status?.has_admin).toBe(true);
+    expect(guest.connect_active).toBe(false);
+  });
+
+  it("includes summary and admin-only health on /api/v1/drives only when requested", async () => {
+    startFake();
+    const plain = await (await window.fetch("/api/v1/drives")).json();
+    expect(plain[0]).not.toHaveProperty("summary");
+    expect(plain[0]).not.toHaveProperty("health");
+
+    const included = await (await window.fetch("/api/v1/drives?include=summary,health")).json();
+    expect(included[0].summary?.id).toBe(included[0].id);
+    expect(included[0].summary?.mounted).toBe(true);
+    expect(included[0].health).toBeDefined();
+
+    startFake((w) => {
+      w.users.push(makeUser({ id: "u2", username: "sam", display_name: "Sam", role: "user" }));
+      w.sessionUserId = "u2";
+      w.access.push({
+        id: "m1",
+        subject_kind: "path",
+        drive_id: w.drives[0].id,
+        path: "",
+        album_id: "",
+        user_id: "u2",
+        caps: 1,
+        created_by: "u1",
+      });
+    });
+    const memberIncluded = await (await window.fetch("/api/v1/drives?include=summary,health")).json();
+    expect(memberIncluded[0].summary?.mounted).toBe(true);
+    expect(memberIncluded[0]).not.toHaveProperty("health");
+  });
+});

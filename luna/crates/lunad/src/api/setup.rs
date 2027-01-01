@@ -213,6 +213,57 @@ fn enrich_setup(
     setup.setup_origin = setup_origin(addr, headers).into();
 }
 
+fn load_setup_state(
+    conn: &rusqlite::Connection,
+    state: &AppState,
+    addr: &std::net::SocketAddr,
+    headers: &HeaderMap,
+    has_users: bool,
+    current: Option<&crate::auth::CurrentUser>,
+) -> anyhow::Result<SetupState> {
+    let mut setup = crate::db::get_meta(conn, SETUP_KEY)?
+        .and_then(|raw| serde_json::from_str::<SetupState>(&raw).ok())
+        .unwrap_or_default();
+    enrich_setup(&mut setup, state, addr, headers);
+    // Members may learn the Luna name and whether setup finished; wizard
+    // draft steps stay Admin-only once accounts exist.
+    let is_admin = current.is_some_and(|u| u.role == "admin");
+    if has_users && !is_admin {
+        setup.current_step = if setup.setup_completed {
+            "done".into()
+        } else {
+            default_step()
+        };
+        setup.step_data = Map::new();
+    }
+    Ok(setup)
+}
+
+/// Load setup state for `GET /api/v1/auth/bootstrap` using the same access
+/// rules as `GET /api/v1/setup`. Returns `None` when the caller may not read
+/// setup (signed out on a configured Luna, or disallowed Host before setup).
+pub(crate) async fn read_setup_for_bootstrap(
+    state: &AppState,
+    addr: &std::net::SocketAddr,
+    headers: &HeaderMap,
+    current: Option<&crate::auth::CurrentUser>,
+) -> Option<Value> {
+    let has_users = state.auth.count_users().unwrap_or(0) > 0;
+    if has_users && current.is_none() {
+        return None;
+    }
+    if current.is_none() && !crate::auth::setup_origin_allowed(state, headers) {
+        return None;
+    }
+    if !has_users && !state.connect.has_device_token() {
+        let st = state.clone();
+        let _ = tokio::task::spawn_blocking(move || maybe_fetch_mag(&st)).await;
+    }
+    let conn = state.db.lock().ok()?;
+    let setup = load_setup_state(&conn, state, addr, headers, has_users, current).ok()?;
+    serde_json::to_value(&setup).ok()
+}
+
 async fn get_setup(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
@@ -239,29 +290,14 @@ async fn get_setup(
             "Luna couldn't load setup progress. Try again.",
         )
     })?;
-    let mut setup = crate::db::get_meta(&conn, SETUP_KEY)
-        .map_err(|_| {
+    let user = current.as_ref().map(|Extension(u)| u);
+    let setup =
+        load_setup_state(&conn, &state, &addr, &headers, has_users, user).map_err(|_| {
             json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Luna couldn't load setup progress. Try again.",
             )
-        })?
-        .and_then(|raw| serde_json::from_str::<SetupState>(&raw).ok())
-        .unwrap_or_default();
-    enrich_setup(&mut setup, &state, &addr, &headers);
-    // Members may learn the Luna name and whether setup finished; wizard
-    // draft steps stay Admin-only once accounts exist.
-    let is_admin = current
-        .as_ref()
-        .is_some_and(|Extension(u)| u.role == "admin");
-    if has_users && !is_admin {
-        setup.current_step = if setup.setup_completed {
-            "done".into()
-        } else {
-            default_step()
-        };
-        setup.step_data = Map::new();
-    }
+        })?;
     Ok(Json(setup))
 }
 

@@ -109,26 +109,30 @@ function notifyUnauthorized(path) {
  * as "couldn't reach Luna"; a caller abort stays an AbortError.
  * @param {AbortSignal} [signal]
  * @param {number} [timeoutMs]
- * @returns {{ signal: AbortSignal | undefined, clear: () => void }}
+ * @returns {{ signal: AbortSignal | undefined, clear: () => void, isTimedOut: () => boolean }}
  */
 function signalWithTimeout(signal, timeoutMs) {
-  if (!timeoutMs) return { signal, clear: () => {} };
+  if (!timeoutMs) return { signal, clear: () => {}, isTimedOut: () => false };
   const AbortSignalCtor = /** @type {any} */ (globalThis).AbortSignal;
   if (AbortSignalCtor?.timeout && AbortSignalCtor?.any) {
-    const combined = signal
-      ? AbortSignalCtor.any([signal, AbortSignalCtor.timeout(timeoutMs)])
-      : AbortSignalCtor.timeout(timeoutMs);
-    return { signal: combined, clear: () => {} };
+    const deadline = AbortSignalCtor.timeout(timeoutMs);
+    const combined = signal ? AbortSignalCtor.any([signal, deadline]) : deadline;
+    return { signal: combined, clear: () => {}, isTimedOut: () => Boolean(deadline.aborted) };
   }
   const controller = new AbortController();
+  let timedOut = false;
   const onAbort = () => controller.abort();
   if (signal) {
     if (signal.aborted) controller.abort();
     else signal.addEventListener("abort", onAbort, { once: true });
   }
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   return {
     signal: controller.signal,
+    isTimedOut: () => timedOut,
     clear: () => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
@@ -160,8 +164,12 @@ export async function apiFetch(path, options = {}) {
       headers,
     });
   } catch (err) {
+    const errName = /** @type {any} */ (err)?.name;
     // The caller cancelled: keep the AbortError so it is not shown as a lost connection.
-    if (/** @type {any} */ (err)?.name === "AbortError") throw err;
+    if (errName === "AbortError") throw err;
+    if (errName === "TimeoutError" || timed.isTimedOut()) {
+      throw new ApiError(0, UNREACHABLE, "timeout");
+    }
     throw new ApiError(0, UNREACHABLE);
   } finally {
     timed.clear();
@@ -434,9 +442,7 @@ export function apiErrorMessage(err, fallback) {
   return raw || plainFallback;
 }
 
-async function request(path, options = {}) {
-  const headers = { Accept: "application/json", ...(options.headers || {}) };
-  const res = await apiFetch(path, { ...options, headers });
+async function parseJsonResponse(res) {
   if (!res.ok) {
     let message = "";
     let code = null;
@@ -460,17 +466,159 @@ async function request(path, options = {}) {
   }
 }
 
+async function request(path, options = {}) {
+  const headers = { Accept: "application/json", ...(options.headers || {}) };
+  const res = await apiFetch(path, { ...options, headers });
+  return parseJsonResponse(res);
+}
+
 /**
- * @param {{ signal?: AbortSignal, timeoutMs?: number } | import("@tanstack/react-query").QueryFunctionContext} [options]
- *   React Query passes its context directly to `queryFn`, so reading only
- *   `signal` and `timeoutMs` keeps every `queryFn: getDrives` cancellable.
+ * Read the early `/api/v1/auth/bootstrap` fetch started by `index.html`,
+ * parsing its JSON body once into a shared promise so a React StrictMode
+ * double-mount reuses the same result without firing a second request.
+ * Call `clearEarlyBootstrapAuth()` once the active startup finishes or on
+ * explicit refresh, login, or logout.
+ * @returns {Promise<{ ok: boolean, data: any, error: unknown }> | null}
  */
-export function getDrives(options = {}) {
-  const { signal, timeoutMs } = /** @type {{ signal?: AbortSignal, timeoutMs?: number }} */ (options || {});
-  return getJson("/api/v1/drives", {
+export function readEarlyBootstrapAuth() {
+  if (typeof window === "undefined") return null;
+  const early = /** @type {{
+    auth?: Promise<Response> | null,
+    authParsed?: Promise<{ ok: boolean, data: any, error: unknown }> | null,
+  }} */ (/** @type {any} */ (window).__lunaEarlyBootstrap);
+  if (!early) return null;
+  if (!early.authParsed && early.auth) {
+    early.authParsed = early.auth.then(
+      async (res) => {
+        if (!res.ok) return { ok: false, data: null, error: null };
+        try {
+          return { ok: true, data: await res.json(), error: null };
+        } catch {
+          return { ok: false, data: null, error: null };
+        }
+      },
+      (error) => ({ ok: false, data: null, error }),
+    );
+  }
+  return early.authParsed ?? null;
+}
+
+/** Discard any cached early auth bootstrap promise once startup settles or on explicit refresh/login/logout. */
+export function clearEarlyBootstrapAuth() {
+  if (typeof window === "undefined") return;
+  const early = /** @type {{ auth?: unknown, authParsed?: unknown }} */ (
+    /** @type {any} */ (window).__lunaEarlyBootstrap
+  );
+  if (!early) return;
+  early.auth = null;
+  early.authParsed = null;
+}
+
+/**
+ * Consume the early `/api/v1/drives?include=summary,health` fetch started by `index.html`, once.
+ * @returns {Promise<Response> | null}
+ */
+export function takeEarlyBootstrapDrives() {
+  if (typeof window === "undefined") return null;
+  const early = /** @type {{ drives?: Promise<Response> | null }} */ (
+    /** @type {any} */ (window).__lunaEarlyBootstrap
+  );
+  if (!early?.drives) return null;
+  const promise = early.drives;
+  early.drives = null;
+  return promise;
+}
+
+/** Discard any unconsumed early drives promise (for example after sign-out or sign-in). */
+export function clearEarlyBootstrapDrives() {
+  if (typeof window === "undefined") return;
+  const early = /** @type {{ drives?: Promise<Response> | null }} */ (
+    /** @type {any} */ (window).__lunaEarlyBootstrap
+  );
+  if (early) early.drives = null;
+}
+
+/**
+ * Await a pre-started fetch promise while respecting a caller's AbortSignal.
+ * @param {Promise<Response>} promise
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<Response>}
+ */
+function awaitEarlyResponse(promise, signal) {
+  const handled = promise.catch((err) => {
+    if (/** @type {any} */ (err)?.name === "AbortError") throw err;
+    throw new ApiError(0, UNREACHABLE);
+  });
+  if (!signal) return handled;
+  if (signal.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    handled.then(
+      (res) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(res);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+/**
+ * Seed per-drive summary and health queries whenever a `/api/v1/drives`
+ * response includes inline `summary` or `health` fields.
+ * @param {import("@tanstack/react-query").QueryClient | undefined} client
+ * @param {unknown} drives
+ */
+export function seedDriveSubqueries(client, drives) {
+  if (!client || !Array.isArray(drives)) return;
+  for (const drive of drives) {
+    if (!drive?.id) continue;
+    if (drive.summary != null) {
+      client.setQueryData(["drive-summary", drive.id], drive.summary);
+    }
+    if (drive.health != null) {
+      client.setQueryData(["drive-health", drive.id], drive.health);
+    }
+  }
+}
+
+/**
+ * @param {{
+ *   signal?: AbortSignal,
+ *   timeoutMs?: number,
+ *   include?: string,
+ *   client?: import("@tanstack/react-query").QueryClient,
+ * } | import("@tanstack/react-query").QueryFunctionContext} [options]
+ *   React Query passes its context directly to `queryFn`, so reading only
+ *   `signal`, `timeoutMs`, `include`, and `client` keeps every `queryFn: getDrives`
+ *   cancellable and seeds inline drive summaries and health into the cache.
+ */
+export async function getDrives(options = {}) {
+  const { signal, timeoutMs, include, client } = /** @type {{
+    signal?: AbortSignal,
+    timeoutMs?: number,
+    include?: string,
+    client?: import("@tanstack/react-query").QueryClient,
+  }} */ (options || {});
+  const early = takeEarlyBootstrapDrives();
+  if (early) {
+    const res = await awaitEarlyResponse(early, signal);
+    if (res.status === 401) notifyUnauthorized("/api/v1/drives");
+    const data = await parseJsonResponse(res);
+    seedDriveSubqueries(client, data);
+    return data;
+  }
+  const url = include ? `/api/v1/drives?include=${encodeURIComponent(include)}` : "/api/v1/drives";
+  const data = await getJson(url, {
     ...(signal ? { signal } : {}),
     ...(timeoutMs ? { timeoutMs } : {}),
   });
+  seedDriveSubqueries(client, data);
+  return data;
 }
 
 export function getRecents() {

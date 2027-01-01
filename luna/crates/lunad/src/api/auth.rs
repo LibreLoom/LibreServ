@@ -34,6 +34,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/auth/revoke-devices", post(revoke_devices))
         .route("/api/v1/auth/me", get(me).patch(update_me))
         .route("/api/v1/auth/status", get(status))
+        .route("/api/v1/auth/bootstrap", get(bootstrap))
         .route("/api/v1/auth/password-check", post(password_check))
 }
 
@@ -474,17 +475,17 @@ async fn revoke_devices(
     })))
 }
 
-async fn me(State(state): State<AppState>, req: Request) -> Json<Value> {
-    match auth::current_user(&req) {
+fn me_value(state: &AppState, user: Option<&CurrentUser>) -> Value {
+    match user {
         Some(user) => {
             let conn = match state.db.lock() {
                 Ok(c) => c,
                 Err(_) => {
-                    return Json(json!({
+                    return json!({
                         "id": user.id,
                         "username": user.username,
                         "role": user.role,
-                    }));
+                    });
                 }
             };
             let row = crate::db::get_user(&conn, &user.id).ok().flatten();
@@ -497,28 +498,24 @@ async fn me(State(state): State<AppState>, req: Request) -> Json<Value> {
                 .ok()
                 .flatten()
                 .is_some();
-            Json(json!({
+            json!({
                 "id": user.id,
                 "username": user.username,
                 "display_name": display_name,
                 "role": user.role,
                 "phrase_set": phrase_set,
-            }))
+            })
         }
-        None => Json(Value::Null),
+        None => Value::Null,
     }
 }
 
-async fn status(
-    State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
-    headers: HeaderMap,
-) -> Json<Value> {
+fn status_value(state: &AppState, addr: &std::net::SocketAddr, headers: &HeaderMap) -> Value {
     let has_admin = state.auth.count_users().map(|n| n > 0).unwrap_or(false);
     // The derived Connect state, for the Home notice. No secrets: only
     // the label, never the device token or the rolling credential.
     let connect_state = state.connect.status_for(false).state;
-    Json(json!({
+    json!({
         "has_admin": has_admin,
         "connect_active": state.connect.is_connect_active(),
         // Without a device token, off-LAN setup cannot work at all.
@@ -528,8 +525,55 @@ async fn status(
         // "unbound", "pairing", "bound", or "revoked".
         "connect_state": connect_state,
         // First registration from off the LAN needs the device token.
-        "setup_off_lan": !has_admin && !is_lan_request(&addr, &headers),
+        "setup_off_lan": !has_admin && !is_lan_request(addr, headers),
+    })
+}
+
+async fn me(State(state): State<AppState>, req: Request) -> Json<Value> {
+    Json(me_value(&state, auth::current_user(&req)))
+}
+
+async fn status(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+) -> Json<Value> {
+    Json(status_value(&state, &addr, &headers))
+}
+
+/// Combined startup read: user (same shape as `/api/v1/auth/me`, `null` when
+/// signed out), setup (same shape as `/api/v1/setup`), auth_status (same shape
+/// as `/api/v1/auth/status`), and `connect_active` (only when signed in, else
+/// `false`). Never returns 401 when signed out.
+async fn bootstrap(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    current: Option<Extension<CurrentUser>>,
+) -> Response {
+    let user = current.as_ref().map(|Extension(u)| u);
+    let user_json = me_value(&state, user);
+    let setup_json = crate::api::setup::read_setup_for_bootstrap(&state, &addr, &headers, user)
+        .await
+        .unwrap_or(Value::Null);
+    let auth_status = status_value(&state, &addr, &headers);
+    let connect_active = if user.is_some() {
+        state.connect.is_connect_active()
+    } else {
+        false
+    };
+    let mut response = Json(json!({
+        "user": user_json,
+        "setup": setup_json,
+        "auth_status": auth_status,
+        "connect_active": connect_active,
     }))
+    .into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response
 }
 
 /// The client IP security decisions key on. `CF-Connecting-IP`,
@@ -1348,5 +1392,91 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         assert!(state.auth.login("max", "hunter22hunter2").is_ok());
         assert!(state.auth.login("max", "hunter22hunter1").is_err());
+    }
+
+    #[tokio::test]
+    async fn bootstrap_returns_combined_state_without_401_when_signed_out() {
+        let (_dir, state) = state();
+        let router = axum::Router::new()
+            .merge(super::router())
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                crate::auth::guard,
+            ))
+            .with_state(state.clone());
+
+        let call = |token: Option<&str>| {
+            let router = router.clone();
+            let token = token.map(str::to_string);
+            async move {
+                let mut req = axum::http::Request::builder()
+                    .method(axum::http::Method::GET)
+                    .uri("/api/v1/auth/bootstrap");
+                if let Some(t) = token {
+                    req = req.header("Authorization", format!("Bearer {t}"));
+                }
+                let mut http = req.body(axum::body::Body::empty()).unwrap();
+                http.extensions_mut()
+                    .insert(ConnectInfo(addr("192.168.1.20")));
+                let res = router.oneshot(http).await.unwrap();
+                let status = res.status();
+                let cache = res
+                    .headers()
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let bytes = axum::body::to_bytes(res.into_body(), 64 * 1024)
+                    .await
+                    .unwrap();
+                (
+                    status,
+                    cache,
+                    serde_json::from_slice::<Value>(&bytes).unwrap(),
+                )
+            }
+        };
+
+        // Fresh Luna (no users yet): returns setup progress and has_admin = false.
+        let (status, cache, body) = call(None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(cache.as_deref(), Some("no-store"));
+        assert!(body["user"].is_null());
+        assert_eq!(body["setup"]["setup_completed"], false);
+        assert_eq!(body["auth_status"]["has_admin"], false);
+        assert_eq!(body["connect_active"], false);
+
+        // Configured Luna, signed out: still 200, user = null, setup = null, connect_active = false.
+        let admin = state
+            .auth
+            .register("max", "Max", "hunter22hunter1", "admin")
+            .unwrap();
+        let admin_token = state.auth.issue_device_token(&admin).unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            crate::db::set_meta(
+                &conn,
+                "setup",
+                r#"{"name":"Kitchen","setup_completed":true}"#,
+            )
+            .unwrap();
+        }
+        let (status, cache, body) = call(None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(cache.as_deref(), Some("no-store"));
+        assert!(body["user"].is_null());
+        assert!(body["setup"].is_null());
+        assert_eq!(body["auth_status"]["has_admin"], true);
+        assert_eq!(body["connect_active"], false);
+
+        // Signed in as Admin: returns user, setup, auth_status, and connect_active.
+        let (status, cache, body) = call(Some(&admin_token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(cache.as_deref(), Some("no-store"));
+        assert_eq!(body["user"]["username"], "max");
+        assert_eq!(body["user"]["role"], "admin");
+        assert_eq!(body["setup"]["name"], "Kitchen");
+        assert_eq!(body["setup"]["setup_completed"], true);
+        assert_eq!(body["auth_status"]["has_admin"], true);
+        assert_eq!(body["connect_active"], false);
     }
 }

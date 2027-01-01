@@ -6,8 +6,8 @@ import { getDrives, getJson, getRecents } from "./api.js";
 
 export const drivesQuery = {
   queryKey: ["drives"],
-  /** @param {{ signal?: AbortSignal }} context */
-  queryFn: ({ signal }) => getDrives({ signal }),
+  /** @param {{ signal?: AbortSignal, client?: import("@tanstack/react-query").QueryClient }} context */
+  queryFn: ({ signal, client }) => getDrives({ signal, client }),
 };
 
 /** @param {string | undefined} username */
