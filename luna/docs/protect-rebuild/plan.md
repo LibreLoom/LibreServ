@@ -155,7 +155,7 @@ Account, device, pack ids and sizes, upload times, how many sealed copies of eac
   - There is one live link per Luna. The Admin makes it and sends it to the person who holds a phrase.
   - The link reaches the Luna's encrypted records and packs. The holder enters the phrase there, in their own browser, and downloads what that phrase opens, including the owner's private backups. The phrase never reaches the Admin or Connect.
   - Expires after 7 days; the Admin can revoke it any time; Connect lists the active link and when it was last opened. Making a new link turns the old one off.
-  - Making, listing or revoking a link requires the account password plus an emailed confirmation bound to the same browser session; the step-up lasts 30 minutes. Pack downloads already under way stay open.
+  - Making, listing or revoking a link requires an emailed confirmation bound to the same browser session; there is no account password. The step-up lasts 30 minutes. Pack downloads already under way stay open.
   - The link alone opens nothing: it reaches encrypted data, and the phrase is still required. The phrase opens only what its own key has copies for.
   - Against phishing: the link page shows the Luna's name and who sent it, and phrase prompts everywhere say "Only type your recovery phrase on <Connect domain>." Honest limit: Connect serves the page that reads the phrase, so "not us" depends on that page doing what it says. The code is open and the page is built reproducibly.
 - Removes: today's `backup_objects` / `backup_bindings` path model, `BackupBrowser.jsx`, `backupTree.js`. Unlinking no longer starts a 30-day purge: paid cloud copies stay while payment is on.

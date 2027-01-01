@@ -59,7 +59,7 @@ stream one pack. `browserKinds` (`offsite_read.go:35`) is exactly
 ### 1.2 What is opaque and what Connect can parse
 
 **Packs are opaque.** A pack is a version byte, the wrapped pack key, a sealed index and a sealed
-body (`crates/lunad/src/backup/offsite/format.rs:88-113`). The pack key is generated fresh for every
+body (`crates/lunad/src/backup/cloud/format.rs:88-113`). The pack key is generated fresh for every
 pack (`format.rs:90-92`) and wrapped under the backup key or the private scope key, so Connect can
 neither open one nor recognise two packs with the same plain content. Its only check is
 `sha256(body) == id` on upload.
@@ -85,7 +85,7 @@ in `api/server.go:164`).
 
 Record names are trusted for shape only: `snapshots/<snapshot id>`, or
 `psnapshots/<scope>.<snapshot id>`. Luna writes those names (`run.rs:222-229`,
-`backup/offsite/private.rs:164-176`); Connect checks the alphabet and rejects dot segments
+`backup/cloud/private.rs:164-176`); Connect checks the alphabet and rejects dot segments
 (`storage.go:145-149`).
 
 ### 1.3 Luna's index
@@ -94,21 +94,21 @@ Luna is the only side with a backup index (`crates/lunad/src/db.rs:188-262`):
 
 | Table | Meaning |
 |---|---|
-| `offsite_packs(id, scope, state, run_id, size, marked_at, created_at)` | Every uploaded pack. `state` is `pending`, `live`, `marked` or `deleting`. |
-| `offsite_chunks(scope, chunk_id, pack_id, offset, len)`, PK `(scope, chunk_id)` | The dedup map: within one scope a chunk lives in exactly one pack. |
-| `offsite_snapshots(id, protection_id, created_at, key_version, tree_pack_id, record)` | One row per committed version, with the signed record bytes. |
-| `offsite_snapshot_packs(snapshot_id, pack_id)` | **The reference map Connect does not have.** |
-| `offsite_publish_outbox(snapshot_id, protection_id, scope, kind, name, bytes, created_at)` | A record committed locally but not yet acknowledged by Connect. |
-| `offsite_runs(id, protection_id, scope, started_at, ended_at)` | One run, and the scope it used; `scopes_of` reads this to find every scope a backup has touched (`backup/offsite/ops.rs:839-848`). |
-| `offsite_private_scopes(...)`, `offsite_private_kept(...)`, `offsite_private_trees(snapshot_id, scope, tree)` | Private scopes, kept old-phrase secrets, and the plain private trees cached locally. |
+| `cloud_packs(id, scope, state, run_id, size, marked_at, created_at)` | Every uploaded pack. `state` is `pending`, `live`, `marked` or `deleting`. |
+| `cloud_chunks(scope, chunk_id, pack_id, offset, len)`, PK `(scope, chunk_id)` | The dedup map: within one scope a chunk lives in exactly one pack. |
+| `cloud_snapshots(id, protection_id, created_at, key_version, tree_pack_id, record)` | One row per committed version, with the signed record bytes. |
+| `cloud_snapshot_packs(snapshot_id, pack_id)` | **The reference map Connect does not have.** |
+| `cloud_publish_outbox(snapshot_id, protection_id, scope, kind, name, bytes, created_at)` | A record committed locally but not yet acknowledged by Connect. |
+| `cloud_runs(id, protection_id, scope, started_at, ended_at)` | One run, and the scope it used; `scopes_of` reads this to find every scope a backup has touched (`backup/cloud/ops.rs:839-848`). |
+| `cloud_private_scopes(...)`, `cloud_private_kept(...)`, `cloud_private_trees(snapshot_id, scope, tree)` | Private scopes, kept old-phrase secrets, and the plain private trees cached locally. |
 
-One run (`backup/offsite/run.rs:85-148`, `555-743`):
+One run (`backup/cloud/run.rs:85-148`, `555-743`):
 
 1. Publish any earlier queued record, then repair key copies (`run.rs:97-117`).
-2. Walk the source, dedup each chunk against `offsite_chunks` for this scope, flush packs at 8 MiB
+2. Walk the source, dedup each chunk against `cloud_chunks` for this scope, flush packs at 8 MiB
    (`run.rs:32`, `467-527`).
 3. Build the tree, seal it, upload it as its own pack (`run.rs:651-680`).
-4. In one transaction, insert the snapshot row, link every pack in `offsite_snapshot_packs`, mark
+4. In one transaction, insert the snapshot row, link every pack in `cloud_snapshot_packs`, mark
    those packs `live`, and queue the signed record in the outbox (`run.rs:698-728`,
    `db.rs:2022-2055`, `2100-2116`).
 5. `PUT` the record, then clear the outbox row (`run.rs:730-733`). A crash between 4 and 5 is
@@ -158,8 +158,8 @@ It is not a deletion, and the UI could not honestly call it one:
 - **The tree pack leaks forever.** It is exclusive to that snapshot, but Connect cannot prove that
   and has no record of the relation once the record row is gone.
 - **A live Luna reports a problem it cannot fix.** `check` fetches every snapshot record its index
-  names and marks a missing one as a bad record (`backup/offsite/check.rs:83-88`), which the person
-  sees as "A record of this offsite backup is missing or damaged" (`check.rs:362-367`); private
+  names and marks a missing one as a bad record (`backup/cloud/check.rs:83-88`), which the person
+  sees as "A record of this cloud backup is missing or damaged" (`check.rs:362-367`); private
   backups have their own message (`private_check.rs:53-72`).
 - **The outbox resurrects it.** A record committed locally but not acknowledged is republished by
   `publish_outbox` at the start of the next run and every sweep (`run.rs:97-101`, `763-785`;
@@ -168,7 +168,7 @@ It is not a deletion, and the UI could not honestly call it one:
 A real deletion needs three things Connect does not have: which packs belong to the snapshot (the
 tree is sealed), which of those packs other snapshots still use (no reference counts), and a way to
 tell Luna to drop its local rows (no tombstone channel). Without the third, a live or later
-re-linked Luna keeps `offsite_chunks` rows for packs that no longer exist, and its next run can
+re-linked Luna keeps `cloud_chunks` rows for packs that no longer exist, and its next run can
 reuse a chunk whose pack is gone, producing a snapshot that cannot be restored.
 
 ### 2.2 (b) Which objects belong to one backup, and which are shared?
@@ -178,7 +178,7 @@ reuse a chunk whose pack is gone, producing a snapshot that cannot be restored.
 | Snapshot record (`snapshots/<id>`, `psnapshots/<scope>.<id>`) | One snapshot | Nothing |
 | Tree pack | One snapshot (fresh random pack key each time) | Nothing in practice |
 | Data pack | A set of chunks in one scope | Every snapshot in the same scope that references those chunks |
-| Chunk index | Luna only (`offsite_chunks`, keyed `(scope, chunk_id)`) | Within the scope |
+| Chunk index | Luna only (`cloud_chunks`, keyed `(scope, chunk_id)`) | Within the scope |
 | `keys` record | One backup, one key version, one reader | Every snapshot whose `key_version` matches |
 | `recipients` record | One backup, one key version | Same |
 | `self` record | One person on one identity | Every backup on that identity that person can read |
@@ -212,7 +212,7 @@ reference count per pack within the identity (or better, within the scope). It h
 
 Luna already knows the pack set at commit: the `copy.pack_ids` list (which already includes the
 tree pack, pushed at `run.rs:680`) is passed to `commit_snapshot_in` (`run.rs:701-728`), and it is
-the same list that lands in `offsite_snapshot_packs`. Publishing it alongside the record is a small
+the same list that lands in `cloud_snapshot_packs`. Publishing it alongside the record is a small
 change:
 
 ```
@@ -229,7 +229,7 @@ Design points:
   `luna_ids.signing_public` (`private_open.go:69-81`).
 - Publish the manifest **before** the record. Then a record visible in the browser always has a
   manifest, and an identity can never look complete when it is not.
-- `offsite_publish_outbox` is keyed by `snapshot_id` alone (`db.rs:224-232`), so carrying two records
+- `cloud_publish_outbox` is keyed by `snapshot_id` alone (`db.rs:224-232`), so carrying two records
   per snapshot needs either a `(snapshot_id, kind)` key or a second write that tolerates the
   existing primary key. This is the only schema change on the Luna side.
 - The 1 MB record cap (`storage.go:30`) allows roughly 14,000 pack ids. A first backup of 100 GB at
@@ -273,13 +273,13 @@ offsite_deletions(id, account_id, luna_id, snapshot_id, protection_id, scope,
 Luna needs `GET /storage/deletions` (device-authenticated, `X-Luna-Id`) and
 `POST /storage/deletions/{id}/ack`. For each tombstone Luna must:
 
-- delete the `offsite_publish_outbox` row for that snapshot (`db.rs:2138-2145`), so a queued record
+- delete the `cloud_publish_outbox` row for that snapshot (`db.rs:2138-2145`), so a queued record
   cannot come back;
-- delete `offsite_snapshot_packs` rows and the `offsite_snapshots` row, plus any
-  `offsite_private_trees` row: `db::delete_offsite_snapshot` already does all three
+- delete `cloud_snapshot_packs` rows and the `cloud_snapshots` row, plus any
+  `cloud_private_trees` row: `db::delete_cloud_snapshot` already does all three
   (`db.rs:1958-1973`);
-- delete the `offsite_packs` row and its `offsite_chunks` rows for every pack Connect removed
-  (`db.rs:1862-1863` does both), but only when no remaining `offsite_snapshot_packs` row names that
+- delete the `cloud_packs` row and its `cloud_chunks` rows for every pack Connect removed
+  (`db.rs:1862-1863` does both), but only when no remaining `cloud_snapshot_packs` row names that
   pack. This is what prevents a later run from reusing a chunk whose pack is gone;
 - leave the protection row, `backup_keys`, `self` and `pscopes` records alone. Deleting one version
   does not end a backup.
@@ -353,7 +353,7 @@ Now the account-initiated delete, and where it can race:
   `storage_purge.go:91-93`), but not with Luna's local timing. The same 409/410 refusal is the only
   reliable answer; Luna must treat it as a completed delete of its own commit.
 - **Race 3, a stale pack index.** If Connect deletes pack rows and Luna has not applied the
-  tombstone, `offsite_chunks` still points at them. The next run reuses those chunks, records the new
+  tombstone, `cloud_chunks` still points at them. The next run reuses those chunks, records the new
   snapshot, and the snapshot references missing packs, so a restore fails for that version, and
   `check` reports missing packs (`check.rs:112-137`, `368-375`). Deleting the pack and chunk rows
   in the tombstone path, before `prepare` reads keys and before any reuse, is what prevents this.
@@ -379,7 +379,7 @@ Required means "cannot be safe without it"; optional means "useful, can wait".
 Add a `SnapshotManifest` record with the fields in 2.3, signed under
 `snapshot-manifest`, written into the outbox in the same transaction as the snapshot, published
 before the record, and cleared only when Connect acknowledges it. The pack list is exactly
-`offsite_snapshot_packs` for that snapshot, which the run already computes. No new local table is
+`cloud_snapshot_packs` for that snapshot, which the run already computes. No new local table is
 needed, and the outbox needs the key change described above.
 
 ### 3.2 Connect: verify, index, count (required)
@@ -425,7 +425,7 @@ offline Luna applies it on return.
 - Server-driven: the delete action for a version appears only when the identity reports
   `versions_deletable` true. No client-side guessing from a record count.
 - The action belongs beside the version picker (`connect/web/src/components/offsite/OffsiteBrowser.jsx:127-147`),
-  which already knows the protection and the snapshot, and uses the same password step-up pattern
+  which already knows the protection and the snapshot, and uses the same email step-up pattern
   as `BackupIdentityGroup` (`connect/web/src/components/BackupIdentityGroup.jsx:92-105`).
 - A whole-backup delete (all versions of one protection) can be offered next to the backup row
   once every scope that backup has touched is complete. It must also remove the backup's key and
@@ -539,18 +539,18 @@ Connect (Go):
 
 Luna (`lunad`):
 
-- `luna/crates/lunad/src/backup/offsite/run.rs`
-- `luna/crates/lunad/src/backup/offsite/private_run.rs`
-- `luna/crates/lunad/src/backup/offsite/private.rs`
-- `luna/crates/lunad/src/backup/offsite/keys.rs`
-- `luna/crates/lunad/src/backup/offsite/check.rs`
-- `luna/crates/lunad/src/backup/offsite/private_check.rs` (record and pack failure messages)
-- `luna/crates/lunad/src/backup/offsite/retention.rs`
-- `luna/crates/lunad/src/backup/offsite/ops.rs`
-- `luna/crates/lunad/src/backup/offsite/store.rs` (trait, HTTP record and pack calls)
-- `luna/crates/lunad/src/backup/offsite/format.rs` (pack layout, snapshot record, signing)
-- `luna/crates/lunad/src/backup/offsite/identity.rs` (signing-key registration)
-- `luna/crates/lunad/src/db.rs` (offsite tables 188-262, snapshot and pack helpers 1900-2193,
+- `luna/crates/lunad/src/backup/cloud/run.rs`
+- `luna/crates/lunad/src/backup/cloud/private_run.rs`
+- `luna/crates/lunad/src/backup/cloud/private.rs`
+- `luna/crates/lunad/src/backup/cloud/keys.rs`
+- `luna/crates/lunad/src/backup/cloud/check.rs`
+- `luna/crates/lunad/src/backup/cloud/private_check.rs` (record and pack failure messages)
+- `luna/crates/lunad/src/backup/cloud/retention.rs`
+- `luna/crates/lunad/src/backup/cloud/ops.rs`
+- `luna/crates/lunad/src/backup/cloud/store.rs` (trait, HTTP record and pack calls)
+- `luna/crates/lunad/src/backup/cloud/format.rs` (pack layout, snapshot record, signing)
+- `luna/crates/lunad/src/backup/cloud/identity.rs` (signing-key registration)
+- `luna/crates/lunad/src/db.rs` (cloud tables 188-262, snapshot and pack helpers 1900-2193,
   private scope helpers 2395-2491)
 
 Context documents:

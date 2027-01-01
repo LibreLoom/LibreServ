@@ -118,11 +118,11 @@ The leak closes over days instead of never, and no backup waits on it.
 
 **Right away.** The save marks the backup, and the run it queues starts key version N+1 with the dedup key of version N (§4.5). That run, and every one after it, works as it does today: every chunk is looked up in the backup's dedup scope (`run.rs` `CopyState::chunk` -> `db::find_chunk`), which hasn't changed. Unchanged chunks stay in their version-N packs, and new and changed chunks go into new packs under N+1. The new snapshot is sealed under N+1 and points at packs from both versions.
 
-**Readers open each pack with the version that sealed it.** Today every reader opens all of a snapshot's packs with that snapshot's key version: Connect's `readerFor` (`connect/web/src/lib/cloudDownload.js`) passes one key to `makePackReader`, and Luna's run, check and restore do the same. Change them to try each version key they hold, newest first, until the wrapped pack key opens. AEAD fails fast on a wrong key, and a backup has only a few versions.
+**Readers open each pack with the version that sealed it.** Connect's download path (`connect/web/src/lib/offsiteDownload.js`) and Luna's check try each version key they hold, newest first, until the wrapped pack key opens; Luna's run reads each snapshot's tree with the key version that snapshot names. AEAD fails fast on a wrong key, and a backup has only a few versions.
 - `shared/ui/lib/cloud/cloudFormat.js`: a `makePackReaderForVersions(getPack, keysByVersion)` built on the existing `makePackReaderWith`.
 - Luna: the same in `format::open_pack`'s callers (the `unwrap_key` closure), fed by `db::list_backup_keys`.
 - No format change: `PACK_VERSION` stays 1.
-- Connect's unlock (`cloudUnlock.js`) already collects `keysByVersion` for every version the phrase opens. Share links with `requireLatest` keep working: the latest version's copy is there.
+- Connect's unlock (`offsiteUnlock.js`) already collects `keysByVersion` for every version the phrase opens. Share links with `requireLatest` keep working: the latest version's copy is there.
 
 **In the background, on the idle trickle,** Luna moves every version-N pack that a retained snapshot still points at:
 1. Download it (Luna holds no pack bytes locally) and open it with the version-N key.

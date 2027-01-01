@@ -14,7 +14,7 @@ luna/
 │   │                     #   api/ HTTP handlers; drives/ detect->mount->health;
 │   │                     #   files/ index+WebDAV+uploads; gallery/ photos;
 │   │                     #   office/ EuroOffice; net/ network+connect client;
-│   │                     #   backup/ offsite+drive; system/ updates+recovery;
+│   │                     #   backup/ cloud+drive; system/ updates+recovery;
 │   │                     #   top-level: auth, db, jobs, config plumbing
 │   └── luna-core/        # shared lib (drive/path/scan/marker)
 ├── web/                  # Luna web UI — React/Vite (dev port 3001)

@@ -41,7 +41,7 @@ Backups to local drives don't use it.
 `known_luna_id` only gets the old Luna id back from key copies on drives that are already added (`connected_roots` reads the `drives` table). There are no drives during setup ("Now plug in a USB drive" comes after Done). So a phrase step during setup makes a new id every time:
 - "Bring back cloud backups" (`CloudRestoreCard`) can't open the old records any more.
 - The person also writes down a new phrase they don't need, when the restore needs their old one.
-- No files are lost: Connect's web unlock (`connect/web/src/lib/cloudUnlock.js`) works from the account's list of Luna ids, so the old phrase still opens old backups there.
+- No files are lost: Connect's web unlock (`connect/web/src/lib/offsiteUnlock.js`) works from the account's list of Luna ids, so the old phrase still opens old backups there.
 - **Recommended:** ship the setup step now, then a follow-up lunad change. When a drive is added that holds exactly one other Luna id, and this Luna's id has never been used (no cloud backups, snapshots or private scopes), Luna switches to the drive's id and clears every account's keys. The forced phrase screen then asks for "the recovery phrase you used before" and runs the restore. That follow-up is not in the briefs below; it waits for your yes.
 - **Resolved 2 Nov 2026: the setup step was dropped, so this cost is gone.** Luna makes its id the first time someone turns on cloud backup, which is after drives are added, so `known_luna_id` can find the old id on a drive. The unbuilt follow-up above is no longer needed.
 

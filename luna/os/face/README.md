@@ -5,7 +5,7 @@ It runs as `nobody` with an address-space cap, like `luna-clip`, and is started 
 lunad over pipes. Model selection and licence clearance are Phase 0 of
 `docs/photo-people-tags/plan.md`; until cleared pretrained weights pass licence
 review and both the models and a matching worker binary ship in the OS image,
-People scanning stays off and the system check reports the missing model.
+People scanning stays off and the People in photos settings card says Luna can't find people until its face models are installed.
 
 ## Command line
 
