@@ -167,9 +167,73 @@ describe("prefetchDriveRoot", () => {
     await qc.invalidateQueries({ queryKey: fileListKey(driveSource, "d1") });
     expect(readFreshPreview(qc, previewKey)).toBeUndefined();
 
-    // Subsequent prefetch re-fetches even inside the 10s window once invalidated.
+    // Subsequent prefetch immediately after invalidation (same millisecond)
+    // re-fetches and repopulates a fresh preview.
     await prefetchDriveRoot(qc, "d1", "");
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(readFreshPreview(qc, previewKey)).toEqual(preview);
+  });
+
+  it("drops a cold-root prefetch if invalidateQueries fires while it is in flight", async () => {
+    const gate = deferred();
+    const fetchMock = vi.fn(() => gate.promise);
+    vi.stubGlobal("fetch", fetchMock);
+
+    const qc = new QueryClient();
+    const run = prefetchDriveRoot(qc, "d1", "");
+    await qc.invalidateQueries({ queryKey: fileListKey(driveSource, "d1") });
+
+    gate.resolve(new Response(JSON.stringify([{ name: "stale.txt", kind: "file" }]), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }));
+    await run;
+
+    expect(qc.getQueryData(fileListKey(driveSource, "d1", ""))).toBeUndefined();
+  });
+
+  it("drops a prefetch on an already-invalidated root if invalidated again while in flight", async () => {
+    const gate = deferred();
+    const fetchMock = vi.fn(() => gate.promise);
+    vi.stubGlobal("fetch", fetchMock);
+
+    const qc = new QueryClient();
+    const listKey = fileListKey(driveSource, "d1", "");
+    const original = [{ name: "v1.txt", kind: "file" }];
+    qc.setQueryData(listKey, original);
+    await qc.invalidateQueries({ queryKey: fileListKey(driveSource, "d1") });
+
+    const run = prefetchDriveRoot(qc, "d1", "");
+    // Second invalidation while the refetch is in flight must discard v2.
+    await qc.invalidateQueries({ queryKey: fileListKey(driveSource, "d1") });
+
+    gate.resolve(new Response(JSON.stringify([{ name: "v2-stale.txt", kind: "file" }]), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }));
+    await run;
+
+    expect(qc.getQueryData(listKey)).toEqual(original);
+    expect(qc.getQueryState(listKey)?.isInvalidated).toBe(true);
+  });
+
+  it("repopulates a full listing immediately after same-millisecond invalidation", async () => {
+    const updated = [{ name: "after-mutation.txt", kind: "file" }];
+    const fetchMock = vi.fn(async (/** @type {any} */ _url) => new Response(JSON.stringify(updated), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const qc = new QueryClient();
+    const listKey = fileListKey(driveSource, "d1", "");
+    qc.setQueryData(listKey, [{ name: "before.txt", kind: "file" }]);
+    await qc.invalidateQueries({ queryKey: fileListKey(driveSource, "d1") });
+
+    await prefetchDriveRoot(qc, "d1", "");
+
+    expect(qc.getQueryData(listKey)).toEqual(updated);
+    expect(qc.getQueryState(listKey)?.isInvalidated).toBe(false);
   });
 
   it("keeps a coalesced intent prefetch alive when an idle caller aborts", async () => {

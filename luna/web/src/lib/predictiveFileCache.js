@@ -36,7 +36,6 @@ const RECENT_DRIVES_PREFIX = "luna.recentDrives.";
  * @typedef {{
  *   controller: AbortController,
  *   epoch: number,
- *   startedAt: number,
  *   unabortable: boolean,
  *   abortableCount: number,
  *   cleanups: Set<() => void>,
@@ -46,8 +45,6 @@ const RECENT_DRIVES_PREFIX = "luna.recentDrives.";
  * @typedef {{
  *   epoch: number,
  *   inflight: Map<string, InflightEntry>,
- *   invalidatedAt: Map<string, number>,
- *   subscribed: boolean,
  * }} ClientCacheState
  */
 
@@ -55,11 +52,10 @@ const RECENT_DRIVES_PREFIX = "luna.recentDrives.";
 const clientStates = new WeakMap();
 
 let globalEpoch = 0;
+let sentinelSeq = 0;
 
 /**
- * Get (or initialize) per-QueryClient predictive cache state, including a
- * lightweight cache listener that records `["files", ...]` invalidation
- * timestamps so an in-flight prefetch never writes over a concurrent mutation.
+ * Get (or initialize) per-QueryClient predictive cache state.
  * @param {import("@tanstack/react-query").QueryClient} queryClient
  * @returns {ClientCacheState}
  */
@@ -69,47 +65,10 @@ function getClientState(queryClient) {
     state = {
       epoch: globalEpoch,
       inflight: new Map(),
-      invalidatedAt: new Map(),
-      subscribed: false,
     };
     clientStates.set(queryClient, state);
   }
-  if (!state.subscribed && typeof queryClient.getQueryCache === "function") {
-    state.subscribed = true;
-    const cache = queryClient.getQueryCache();
-    if (cache && typeof cache.subscribe === "function") {
-      cache.subscribe((event) => {
-        if (event?.type !== "updated") return;
-        const actionType = event?.action?.type;
-        if (actionType !== "invalidate" && actionType !== "success") return;
-        const key = event?.query?.queryKey;
-        if (!Array.isArray(key) || key[0] !== "files" || typeof key[1] !== "string") return;
-        if (actionType === "invalidate") {
-          const ts = Date.now();
-          const scope = key[1];
-          const path = typeof key[2] === "string" ? key[2] : undefined;
-          if (path !== undefined) {
-            state.invalidatedAt.set(`${scope}|${path}`, ts);
-          } else {
-            state.invalidatedAt.set(`${scope}|*`, ts);
-          }
-        }
-      });
-    }
-  }
   return state;
-}
-
-/**
- * @param {ClientCacheState} state
- * @param {string} driveId
- * @param {string} path
- * @returns {number}
- */
-function latestInvalidation(state, driveId, path) {
-  const exact = state.invalidatedAt.get(`${driveId}|${path}`) ?? 0;
-  const driveWide = state.invalidatedAt.get(`${driveId}|*`) ?? 0;
-  return Math.max(exact, driveWide);
 }
 
 /**
@@ -129,7 +88,6 @@ export function resetPredictiveCache(queryClient) {
     entry.controller.abort();
   }
   state.inflight.clear();
-  state.invalidatedAt.clear();
 }
 
 /** @param {string | undefined} username */
@@ -424,14 +382,23 @@ export async function prefetchDriveRoot(
 
   const controller = new AbortController();
   const epoch = state.epoch;
-  const startedAt = now;
+  const prevDataUpdatedAt = listState?.dataUpdatedAt ?? 0;
+  const prevData = listState?.data;
+  const cache = typeof queryClient.getQueryCache === "function" ? queryClient.getQueryCache() : null;
+  // Temporary per-request sentinel under ["files", driveId, path, ...]: any
+  // invalidateQueries on ["files"], ["files", driveId], or ["files", driveId, path]
+  // while this request is in flight marks the sentinel invalidated (even for
+  // cold or already-invalidated roots, and without wall-clock races).
+  const sentinelKey = [...listKey, "prefetch-guard", ++sentinelSeq];
+  const sentinel = cache && typeof cache.build === "function"
+    ? cache.build(queryClient, { queryKey: sentinelKey, gcTime: Infinity })
+    : null;
   const url = `/api/v1/drives/${encodeURIComponent(driveId)}/files?path=${encodeURIComponent(path)}&limit=${PREDICTIVE_LIST_LIMIT}`;
 
   /** @type {InflightEntry} */
   const entry = {
     controller,
     epoch,
-    startedAt,
     unabortable: false,
     abortableCount: 0,
     cleanups: new Set(),
@@ -453,9 +420,17 @@ export async function prefetchDriveRoot(
       // Guard against concurrent invalidations or a fresher full listing that
       // landed while this speculative request was in flight.
       const current = queryClient.getQueryState(listKey);
-      const invalidatedSinceStart = latestInvalidation(state, driveId, path) >= startedAt;
-      const newerListingLanded = Boolean(current && current.dataUpdatedAt >= startedAt);
-      if (invalidatedSinceStart || newerListingLanded) {
+      const invalidatedDuringFetch = Boolean(
+        sentinel
+        && cache
+        && (sentinel.state.isInvalidated || cache.get(sentinel.queryHash) !== sentinel),
+      );
+      const newerListingLanded = Boolean(
+        current
+        && (current.dataUpdatedAt > prevDataUpdatedAt
+          || (current.data !== undefined && current.data !== prevData)),
+      );
+      if (invalidatedDuringFetch || newerListingLanded) {
         return { status: "stale" };
       }
 
@@ -477,6 +452,9 @@ export async function prefetchDriveRoot(
       // Speculative prefetches stay quiet on abort, offline, or transient errors.
       return { status: "failed" };
     } finally {
+      if (sentinel && cache) {
+        cache.remove(sentinel);
+      }
       for (const cleanup of entry.cleanups) cleanup();
       entry.cleanups.clear();
       if (state.inflight.get(dedupeKey) === entry) {
