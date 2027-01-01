@@ -26,15 +26,17 @@ const THUMB_JPEG_QUALITY: u8 = 85;
 /// HEIF decodes are serialized in `budget`, so one child's peak stays bounded.
 const DECODE_MEMORY: u64 = 768 * 1024 * 1024;
 /// Thumb recipe version, baked into the filename. Bump when size, filter,
-/// or quality changes — scans regenerate, stale names get swept.
+/// or quality changes — the scan sweeps stale names and missing thumbnails
+/// rebuild on demand.
 /// 3: thumbnails follow EXIF orientation (2 left phone portraits sideways).
 const THUMB_GEN: u32 = 3;
-/// `photos.has_thumb`: no thumbnail yet.
+/// `photos.has_thumb`: no thumbnail file yet. The thumbnail is built on the
+/// first request for it.
 pub const THUMB_NONE: i64 = 0;
 /// `photos.has_thumb`: the full-quality thumbnail.
 pub const THUMB_FULL: i64 = 1;
-/// `photos.has_thumb`: made from the picture embedded in the file (D5 stage
-/// one); [`upgrade_thumbs`] replaces it with the full-quality one.
+/// `photos.has_thumb`: made from the picture embedded in the file; a full
+/// view upgrades it with [`ensure_full_thumb`].
 pub const THUMB_PREVIEW: i64 = 2;
 const VIDEO_EXTS: &[&str] = &["mp4", "mov", "m4v", "webm", "mkv", "3gp", "3g2"];
 const BATCH_UPSERT: usize = 64;
@@ -176,8 +178,10 @@ impl Serialize for Photo {
 #[derive(Debug, Default)]
 pub struct ScanReport {
     pub found: u64,
+    /// Always 0: scanning records metadata only; thumbnails are built on
+    /// demand. Kept for callers that still read the report.
     pub thumbnailed: u64,
-    /// Thumbnails made from an embedded preview, waiting for an upgrade.
+    /// Always 0: scanning no longer writes embedded-preview thumbnails.
     pub previews: u64,
     pub failed: u64,
     pub pruned: u64,
@@ -503,13 +507,11 @@ pub fn invalidate_thumb_files(root: &Path, drive_id: &str, rel: &str) {
     crate::drives::ram_cache::thumb_replaced(drive_id, rel);
 }
 
-/// The thumbnail URL for a photo row, or "" without one. A preview's URL
+/// The thumbnail URL for a photo row. Every indexed photo gets one: the
+/// thumbnail endpoint builds a missing file on demand. A preview's URL
 /// differs from the full one's: browsers keep a thumbnail for an hour
 /// (`THUMB_CACHE_CONTROL`), and the upgrade must not hide behind that.
 fn thumb_url_for(drive_id: &str, rel: &str, has_thumb: i64) -> String {
-    if has_thumb == THUMB_NONE {
-        return String::new();
-    }
     let suffix = if has_thumb == THUMB_PREVIEW {
         "&q=preview"
     } else {
@@ -520,6 +522,31 @@ fn thumb_url_for(drive_id: &str, rel: &str, has_thumb: i64) -> String {
 
 pub fn thumb_url(drive_id: &str, rel: &str) -> String {
     build_thumb_url(drive_id, rel, "")
+}
+
+/// Record that `rel` now has a thumbnail of `quality`, filling in the photo's
+/// width and height when the index did not know them yet (a zero leaves the
+/// stored size alone).
+pub fn record_thumb(
+    root: &Path,
+    rel: &str,
+    width: u32,
+    height: u32,
+    quality: i64,
+) -> anyhow::Result<()> {
+    if photos_db_path(root).is_none() {
+        return Ok(());
+    }
+    let conn = open_drive_db(root)?;
+    conn.execute(
+        "UPDATE photos SET
+            width = CASE WHEN width > 0 THEN width ELSE ?1 END,
+            height = CASE WHEN height > 0 THEN height ELSE ?2 END,
+            has_thumb = ?3
+         WHERE path = ?4",
+        params![width as i64, height as i64, quality, rel],
+    )?;
+    Ok(())
 }
 
 fn build_thumb_url(drive_id: &str, rel: &str, suffix: &str) -> String {
@@ -921,15 +948,16 @@ pub fn scan_drive(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
-            let dest = thumb_path_in(&thumb_dir, drive_id, &rel);
-            if let Ok(Some((old_size, old_mtime, old_has_thumb))) = photo_cache_row(&conn, &rel)
-                && old_size == size
-                && old_mtime == mtime
-                && old_has_thumb
-                && dest.exists()
-            {
-                report.found += 1;
-                continue;
+            match photo_cache_row(&conn, &rel) {
+                Ok(Some((old_size, old_mtime))) if old_size == size && old_mtime == mtime => {
+                    report.found += 1;
+                    continue;
+                }
+                Ok(Some(_)) => {
+                    // The file changed: its cached thumbnail is stale.
+                    remove_preview_in(&thumb_dir, drive_id, &rel);
+                }
+                _ => {}
             }
 
             let path_buf = entry.path();
@@ -946,16 +974,13 @@ pub fn scan_drive(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
                 size,
                 mtime,
                 kind,
-                dest,
             });
         }
     }
 
-    // Thumbnails are the slow part (a 12 MP decode is ~1.8 s on one Wyse
-    // 3040 core), so they run on a few workers while this thread writes the
-    // results. One core stays free for the web UI. A photo with a big enough
-    // embedded preview gets that first; `upgrade_thumbs` does the full
-    // decode later.
+    // Metadata (EXIF, dimensions, video probe) is recorded on a few workers
+    // while this thread writes the results. Thumbnails are never decoded here:
+    // the thumb endpoint builds one when someone actually views the photo.
     run_scan_work(&mut conn, todo, &mut report, &|| true)?;
 
     // Prune vanished paths only after a complete, still-current walk.
@@ -1102,29 +1127,28 @@ pub fn reconcile_drive(
     }
     mailbaks.sort();
 
-    let mut existing: HashMap<String, (i64, i64, i64)> = HashMap::new();
+    let mut existing: HashMap<String, (i64, i64)> = HashMap::new();
     {
-        let mut stmt = conn.prepare("SELECT path, size, mtime, has_thumb FROM photos")?;
+        let mut stmt = conn.prepare("SELECT path, size, mtime FROM photos")?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let Ok(path) = row.get::<_, String>(0) else {
                 continue;
             };
-            existing.insert(path, (row.get(1)?, row.get(2)?, row.get(3)?));
+            existing.insert(path, (row.get(1)?, row.get(2)?));
         }
     }
 
     let mut todo: Vec<ScanWork> = Vec::new();
     let mut cached = 0usize;
     for (rel, (size, mtime)) in &current {
-        if let Some((old_size, old_mtime, old_thumb)) = existing.get(rel)
-            && *old_size == *size
-            && *old_mtime == *mtime
-            && *old_thumb != THUMB_NONE
-            && thumb_path_in(&thumb_dir, drive_id, rel).exists()
-        {
-            cached += 1;
-            continue;
+        match existing.get(rel) {
+            Some((old_size, old_mtime)) if *old_size == *size && *old_mtime == *mtime => {
+                cached += 1;
+                continue;
+            }
+            Some(_) => remove_preview_in(&thumb_dir, drive_id, rel),
+            None => {}
         }
         let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
         let kind = if is_video(Path::new(&name)) {
@@ -1139,7 +1163,6 @@ pub fn reconcile_drive(
             size: *size,
             mtime: *mtime,
             kind,
-            dest: thumb_path_in(&thumb_dir, drive_id, rel),
         });
     }
     report.found = cached as u64;
@@ -1348,8 +1371,6 @@ fn run_scan_work(
                     }
                     report.found += 1;
                     report.failed += u64::from(outcome.failed);
-                    report.thumbnailed += u64::from(outcome.thumbnailed);
-                    report.previews += u64::from(row.has_thumb == THUMB_PREVIEW);
                     pending.push(row);
                     if let Err(e) = flush_if_full(conn, &mut pending) {
                         write_err = Some(e);
@@ -1386,25 +1407,68 @@ pub(crate) struct ScanWork {
     size: i64,
     mtime: i64,
     kind: &'static str,
-    dest: PathBuf,
 }
 
 #[derive(Default)]
 struct ScanOutcome {
     failed: bool,
-    thumbnailed: bool,
 }
 
-/// Thumbnail workers for a scan: all cores but one (the web UI keeps one),
-/// at most 3, and fewer when free memory is short (each 12 MP decode holds
-/// ~50 MB).
+/// Metadata workers for a scan: all cores but one (the web UI keeps one),
+/// at most 3, and fewer when free memory is short.
 pub(crate) fn scan_workers() -> usize {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let by_memory = (crate::budget::limits().available_bytes / (256 * 1024 * 1024)) as usize;
     cores.saturating_sub(1).min(3).min(by_memory).max(1)
 }
 
-/// EXIF, place and thumbnail for one file. Runs on a scan worker thread.
+/// Cheap header-only dimensions for a still image (EXIF-orientation aware).
+/// Never decodes pixels; a format whose size cannot be read from its header
+/// is left at 0.
+fn probe_image_dimensions(src: &Path) -> (u32, u32) {
+    let Some(format) = formats::for_path(src) else {
+        return (0, 0);
+    };
+    match format.decode {
+        formats::Decode::Jpeg | formats::Decode::Image => {
+            let limits = crate::budget::limits();
+            let mut img_limits = image::Limits::default();
+            img_limits.max_image_width = Some(limits.max_image_dim);
+            img_limits.max_image_height = Some(limits.max_image_dim);
+            img_limits.max_alloc = Some(limits.decode_max_bytes);
+            let Ok(reader) = ImageReader::open(src) else {
+                return (0, 0);
+            };
+            let Ok(mut reader) = reader.with_guessed_format() else {
+                return (0, 0);
+            };
+            reader.limits(img_limits);
+            let Ok(mut decoder) = reader.into_decoder() else {
+                return (0, 0);
+            };
+            let orientation = image::ImageDecoder::orientation(&mut decoder)
+                .unwrap_or(image::metadata::Orientation::NoTransforms);
+            let (w, h) = image::ImageDecoder::dimensions(&decoder);
+            if w == 0 || h == 0 {
+                return (0, 0);
+            }
+            displayed_size(w, h, orientation)
+        }
+        formats::Decode::Heif => {
+            let Some(head) = raw::head(src, 4 * 1024 * 1024) else {
+                return (0, 0);
+            };
+            let Some(layout) = heif::layout(&head) else {
+                return (0, 0);
+            };
+            (layout.width, layout.height)
+        }
+        formats::Decode::Raw => (0, 0),
+    }
+}
+
+/// EXIF, place and dimensions for one file. Runs on a scan worker thread.
+/// Thumbnails are generated on demand, never here.
 fn index_scanned_file(work: ScanWork) -> (PendingUpsert, ScanOutcome) {
     let ScanWork {
         path_buf,
@@ -1413,7 +1477,6 @@ fn index_scanned_file(work: ScanWork) -> (PendingUpsert, ScanOutcome) {
         size,
         mtime,
         kind,
-        dest,
     } = work;
     let limits = crate::budget::limits();
     if (size as u64) > limits.source_max_bytes {
@@ -1441,13 +1504,7 @@ fn index_scanned_file(work: ScanWork) -> (PendingUpsert, ScanOutcome) {
             duration_secs: 0,
             has_thumb: THUMB_NONE,
         };
-        return (
-            row,
-            ScanOutcome {
-                failed: true,
-                thumbnailed: false,
-            },
-        );
+        return (row, ScanOutcome { failed: true });
     }
 
     let mut meta = crate::photos::exif::capture_meta(&path_buf).unwrap_or_default();
@@ -1472,27 +1529,11 @@ fn index_scanned_file(work: ScanWork) -> (PendingUpsert, ScanOutcome) {
         _ => crate::photos::places::PlaceInfo::default(),
     };
 
-    let mut width = 0;
-    let mut height = 0;
-    let mut has_thumb = THUMB_NONE;
-    let mut outcome = ScanOutcome::default();
-    match ensure_thumb_first(&path_buf, &dest, kind) {
-        Ok((w, h, made, quality)) => {
-            width = w;
-            height = h;
-            if dest.exists() {
-                has_thumb = quality;
-            }
-            outcome.thumbnailed = made;
-        }
-        Err(_) => outcome.failed = true,
-    }
-
-    // A video's own size beats the (shrunken) preview frame's.
-    if video.width > 0 && video.height > 0 {
-        width = video.width;
-        height = video.height;
-    }
+    let (width, height) = if kind == "video" {
+        (video.width, video.height)
+    } else {
+        probe_image_dimensions(&path_buf)
+    };
     let duration_secs = video.duration_secs;
 
     let row = PendingUpsert {
@@ -1517,9 +1558,9 @@ fn index_scanned_file(work: ScanWork) -> (PendingUpsert, ScanOutcome) {
         focal_mm,
         flash,
         duration_secs,
-        has_thumb,
+        has_thumb: THUMB_NONE,
     };
-    (row, outcome)
+    (row, ScanOutcome::default())
 }
 
 fn flush_if_full(conn: &mut Connection, pending: &mut Vec<PendingUpsert>) -> anyhow::Result<()> {
@@ -1592,20 +1633,18 @@ fn flush_batch(conn: &mut Connection, pending: &mut Vec<PendingUpsert>) -> anyho
     Ok(())
 }
 
-fn photo_cache_row(conn: &Connection, rel: &str) -> anyhow::Result<Option<(i64, i64, bool)>> {
-    let mut stmt =
-        conn.prepare_cached("SELECT size, mtime, has_thumb FROM photos WHERE path = ?1")?;
+fn photo_cache_row(conn: &Connection, rel: &str) -> anyhow::Result<Option<(i64, i64)>> {
+    let mut stmt = conn.prepare_cached("SELECT size, mtime FROM photos WHERE path = ?1")?;
     let mut rows = stmt.query(params![rel])?;
     if let Some(row) = rows.next()? {
-        let has: i64 = row.get(2)?;
-        Ok(Some((row.get(0)?, row.get(1)?, has != 0)))
+        Ok(Some((row.get(0)?, row.get(1)?)))
     } else {
         Ok(None)
     }
 }
 
-/// Fast path: EXIF + DB row so the photo shows in the timeline immediately.
-/// Thumbnails are filled in by [`finish_thumb`].
+/// Fast path: EXIF and dimensions into a DB row so the photo shows in the
+/// timeline immediately. Thumbnails are built on demand by the thumb endpoint.
 pub fn index_one_meta(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<Option<()>> {
     let path_buf = root.join(crate::private::disk_rel(root, rel));
     if !path_buf.is_file() || !is_media(&path_buf) || rel_excluded(root, rel) {
@@ -1626,17 +1665,16 @@ pub fn index_one_meta(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<
         "image"
     };
     let mut conn = open_drive_db(root)?;
-    if let Ok(Some((old_size, old_mtime, old_has_thumb))) = photo_cache_row(&conn, rel) {
-        if let Some(dest) = thumb_path(root, drive_id, rel)
-            && old_size == size
-            && old_mtime == mtime
-            && old_has_thumb
-            && dest.exists()
-        {
+    match photo_cache_row(&conn, rel) {
+        Ok(Some((old_size, old_mtime))) if old_size == size && old_mtime == mtime => {
             return Ok(Some(()));
         }
-        // The file changed on disk; drop the stale thumbnail so finish_thumb rebuilds it.
-        invalidate_thumb_files(root, drive_id, rel);
+        Ok(Some(_)) => {
+            // The file changed on disk; drop the stale thumbnail so the next
+            // thumb request rebuilds it.
+            invalidate_thumb_files(root, drive_id, rel);
+        }
+        _ => {}
     }
     let mut meta = crate::photos::exif::capture_meta(&path_buf).unwrap_or_default();
     let video = if kind == "video" {
@@ -1659,6 +1697,11 @@ pub fn index_one_meta(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<
         _ => crate::photos::places::PlaceInfo::default(),
     };
     let duration_secs = video.duration_secs;
+    let (width, height) = if kind == "video" {
+        (video.width, video.height)
+    } else {
+        probe_image_dimensions(&path_buf)
+    };
     let mut pending = vec![PendingUpsert {
         path: rel.to_string(),
         name,
@@ -1666,8 +1709,8 @@ pub fn index_one_meta(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<
         mtime,
         taken_at,
         kind: kind.to_string(),
-        width: video.width,
-        height: video.height,
+        width,
+        height,
         lat,
         lon,
         place_label: place.label,
@@ -1685,55 +1728,6 @@ pub fn index_one_meta(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<
     }];
     flush_batch(&mut conn, &mut pending)?;
     Ok(Some(()))
-}
-
-/// Build (or refresh) the thumbnail for an already-indexed photo: from its
-/// embedded preview when it has a big enough one ([`upgrade_thumbs`] makes
-/// the full one later), else the full-quality one.
-pub fn finish_thumb(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<()> {
-    finish_thumb_with(drive_id, root, rel, true)
-}
-
-fn finish_thumb_with(
-    drive_id: &str,
-    root: &Path,
-    rel: &str,
-    preview_first: bool,
-) -> anyhow::Result<()> {
-    let path_buf = root.join(crate::private::disk_rel(root, rel));
-    if !path_buf.is_file() || !is_media(&path_buf) {
-        return Ok(());
-    }
-    let kind = if is_video(&path_buf) {
-        "video"
-    } else {
-        "image"
-    };
-    let Some(dest) = thumb_path(root, drive_id, rel) else {
-        return Ok(());
-    };
-    if let Some(dir) = thumbs_dir(root) {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let built = if preview_first {
-        ensure_thumb_first(&path_buf, &dest, kind)
-    } else {
-        ensure_thumb(&path_buf, &dest, kind).map(|(w, h, made)| (w, h, made, THUMB_FULL))
-    };
-    let (width, height, has_thumb) = match built {
-        Ok((w, h, _, quality)) if dest.exists() => (w, h, quality),
-        _ => (0, 0, THUMB_NONE),
-    };
-    let conn = open_drive_db(root)?;
-    conn.execute(
-        "UPDATE photos SET
-            width = CASE WHEN kind = 'video' AND width > 0 THEN width ELSE ?1 END,
-            height = CASE WHEN kind = 'video' AND height > 0 THEN height ELSE ?2 END,
-            has_thumb = ?3
-         WHERE path = ?4",
-        params![width as i64, height as i64, has_thumb, rel],
-    )?;
-    Ok(())
 }
 
 /// Magic-byte check that a file really is the media its extension claims.
@@ -1806,9 +1800,6 @@ pub fn index_one(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<Optio
     if index_one_meta(drive_id, root, rel)?.is_none() {
         return Ok(None);
     }
-    // Shared-album uploads show their thumbnail right away and nothing
-    // queues an upgrade for them, so build the full one now.
-    let _ = finish_thumb_with(drive_id, root, rel, false);
     let conn = open_drive_db(root)?;
     let mut stmt = conn.prepare(
         "SELECT path, name, size, COALESCE(NULLIF(taken_at, 0), mtime), kind, width, height, lat, lon, place_label,
@@ -1952,10 +1943,11 @@ fn check_thumb_source(src: &Path) -> anyhow::Result<u64> {
     Ok(meta.len())
 }
 
-/// Stage one of a thumbnail (D5): from the picture embedded in the file when
-/// it is big enough for the grid, else the full-quality one. Returns
-/// (width, height, was_created, `THUMB_FULL` or `THUMB_PREVIEW`); the size is
-/// the photo's own, the same the full path reports.
+/// Stage one helper (used by benchmarks/tests, not by scans): from the picture
+/// embedded in the file when it is big enough for the grid, else the full
+/// decode. Returns (width, height, was_created, `THUMB_FULL` or
+/// `THUMB_PREVIEW`); the size is the photo's own, the same the full path
+/// reports.
 pub fn ensure_thumb_first(
     src: &Path,
     dest: &Path,
@@ -2026,7 +2018,8 @@ fn embedded_preview(src: &Path, dest: &Path) -> Option<preview::Embedded> {
 }
 
 /// Encode `img` as the thumbnail at `dest`, shrunk to fit THUMB_MAX (never
-/// enlarged), through a temp file so readers never see half a JPEG.
+/// enlarged), through a unique temp file so readers never see half a JPEG and
+/// two writers never share a temp.
 fn save_thumb_image(img: &image::DynamicImage, dest: &Path) -> anyhow::Result<()> {
     let fits = img.width() <= THUMB_MAX && img.height() <= THUMB_MAX;
     let resized;
@@ -2039,8 +2032,18 @@ fn save_thumb_image(img: &image::DynamicImage, dest: &Path) -> anyhow::Result<()
     write_thumb_jpeg(thumb, dest)
 }
 
+static THUMB_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Unique sibling temp path: `{name}.{tag}.{pid}.{seq}.{ext}`. Leftovers do
+/// not end in the recipe's `.jpg`/`.webp` name, so a scan sweeps them.
+fn thumb_tmp_path(dest: &Path, tag: &str, ext: &str) -> PathBuf {
+    let seq = THUMB_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("thumb");
+    dest.with_file_name(format!("{name}.{tag}.{}.{seq}.{ext}", std::process::id()))
+}
+
 fn write_thumb_jpeg(thumb: &image::DynamicImage, dest: &Path) -> anyhow::Result<()> {
-    let tmp = dest.with_extension("jpg.tmp");
+    let tmp = thumb_tmp_path(dest, "enc", "tmp");
     if let Some(parent) = tmp.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -2061,24 +2064,17 @@ fn write_thumb_jpeg(thumb: &image::DynamicImage, dest: &Path) -> anyhow::Result<
         ))?;
         std::io::Write::flush(&mut out)?;
     }
-    std::fs::rename(&tmp, dest)?;
+    if let Err(e) = std::fs::rename(&tmp, dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
 }
 
-/// Up to `limit` photos on this drive whose thumbnail is still a preview.
-pub fn pending_thumb_upgrades(root: &Path, limit: usize) -> anyhow::Result<Vec<String>> {
-    let conn = open_drive_db(root)?;
-    let mut stmt = conn.prepare_cached(
-        "SELECT path FROM photos WHERE has_thumb = ?1 ORDER BY taken_at DESC LIMIT ?2",
-    )?;
-    let rows = stmt.query_map(params![THUMB_PREVIEW, limit as i64], |r| r.get(0))?;
-    Ok(rows.filter_map(Result::ok).collect())
-}
-
-/// Stage two (D5): replace preview thumbnails with full-quality ones, on up
-/// to `workers` threads; in the `background` at idle CPU priority, so the web
-/// UI, scans and on-demand thumbnails always go first. Every RAM cache drops
-/// the old thumbnail. Returns how many were upgraded.
+/// Stage two (D5), run only when the full photo is opened: replace a preview
+/// thumbnail with a full-quality one, on up to `workers` threads; in the
+/// `background` at idle CPU priority. Every RAM cache drops the old
+/// thumbnail. Returns how many were upgraded.
 pub fn upgrade_thumbs(
     drive_id: &str,
     root: &Path,
@@ -2161,9 +2157,9 @@ pub fn ensure_full_thumb(drive_id: &str, root: &Path, rel: &str) -> anyhow::Resu
 /// Build the full-quality thumbnail beside `dest` and swap it in.
 fn rebuild_full_thumb(src: &Path, dest: &Path) -> anyhow::Result<(u32, u32)> {
     let kind = if is_video(src) { "video" } else { "image" };
-    // Ends in `.jpg` but not `.v{THUMB_GEN}.jpg`, so a scan sweeps leftovers.
-    let fresh = dest.with_extension("full.jpg");
-    let _ = std::fs::remove_file(&fresh);
+    // A unique `.jpg` sibling, so concurrent upgrades never share a temp and a
+    // scan sweeps a leftover.
+    let fresh = thumb_tmp_path(dest, "full", "jpg");
     let (w, h, _) = ensure_thumb(src, &fresh, kind)?;
     std::fs::rename(&fresh, dest)?;
     Ok((w, h))
@@ -2239,10 +2235,9 @@ fn ensure_video_thumb(src: &Path, dest: &Path) -> anyhow::Result<(u32, u32, bool
         anyhow::bail!("ffmpeg not available");
     };
     let _permit = crate::budget::acquire_heif_slot_blocking();
-    // Must end in `.jpg` so ffmpeg can pick an image muxer. A `.tmp` suffix
-    // (e.g. `hash.vid.jpg.tmp`) makes ffmpeg fail with "Unable to choose an
-    // output format" and photos video thumbs stay empty forever.
-    let tmp = dest.with_extension("vidtmp.jpg");
+    // Must end in `.jpg` so ffmpeg can pick an image muxer. A unique name
+    // keeps concurrent builds from sharing one output file.
+    let tmp = thumb_tmp_path(dest, "vid", "jpg");
     if let Some(parent) = tmp.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -2334,7 +2329,7 @@ fn ensure_heif_thumb(src: &Path, dest: &Path) -> anyhow::Result<(u32, u32, bool)
     let limits = crate::budget::limits();
     let bytes = read_capped(src, limits.source_max_bytes)?;
     if let Some(jpeg) = crate::photos::heif::jpeg_item_from_heif(&bytes) {
-        let work = dest.with_extension("src.jpg");
+        let work = thumb_tmp_path(dest, "src", "jpg");
         std::fs::write(&work, jpeg)?;
         let result = decode_and_save_thumb(&work, dest);
         let _ = std::fs::remove_file(&work);
@@ -2342,13 +2337,12 @@ fn ensure_heif_thumb(src: &Path, dest: &Path) -> anyhow::Result<(u32, u32, bool)
     }
     drop(bytes);
     let _permit = crate::budget::acquire_heif_slot_blocking();
-    let decoded = dest.with_extension("heic-src.jpg");
+    let decoded = thumb_tmp_path(dest, "heic-src", "jpg");
     let result = (|| {
         crate::photos::heif::decode_heif_to_jpeg(src, &decoded)?;
         decode_and_save_thumb(&decoded, dest)
     })();
     let _ = std::fs::remove_file(&decoded);
-    let _ = std::fs::remove_file(decoded.with_extension("jpg.tmp"));
     result
 }
 
@@ -3848,7 +3842,7 @@ pub fn list_places(mounts: &[(String, PathBuf)]) -> anyhow::Result<Vec<PlaceClus
             if !label.is_empty() && entry.label == "Photos from this place" {
                 entry.label = label;
             }
-            if entry.cover_thumb.is_empty() && has_thumb != 0 {
+            if entry.cover_thumb.is_empty() {
                 entry.cover_thumb = thumb_url_for(drive_id, &path, has_thumb);
             }
         }

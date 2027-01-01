@@ -1194,42 +1194,64 @@ async fn thumb(
         ));
     };
     if !thumb_path.exists() {
-        // A full-size decode can take tens of MiB; a screen of missing
-        // thumbnails must not run one per blocking thread at once.
-        let permit = thumb_build_slot().await;
-        let (drive_id, path) = (query.drive_id.clone(), query.path.clone());
-        let root2 = root.clone();
-        tokio::task::spawn_blocking(move || -> Result<(), ()> {
-            // Held until the decode ends, even if the client went away.
-            let _permit = permit;
-            let dest = photos::thumb_path(&root2, &drive_id, &path).ok_or(())?;
-            // Another request for the same photo may have built it while
-            // this one waited for a slot.
-            if dest.exists() {
-                return Ok(());
-            }
-            let src = luna_core::path::resolve_child_nofollow(&root2, &path).map_err(|_| ())?;
-            let kind = if photos::is_video(&src) {
-                "video"
-            } else {
-                "image"
-            };
-            photos::ensure_thumb(&src, &dest, kind).map_err(|_| ())?;
-            Ok(())
-        })
-        .await
-        .map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't build the thumbnail.",
-            )
-        })?
-        .map_err(|_| {
-            json_error(
-                StatusCode::NOT_FOUND,
-                "Luna couldn't make a thumbnail for this file.",
-            )
-        })?;
+        // One builder per photo at a time: a grid of the same tile (or the
+        // big and small variants at once) waits here and then finds the file.
+        let flight = thumb_flight(format!("{}\0{}", query.drive_id, query.path));
+        let _flight_guard = flight.lock_owned().await;
+        if !thumb_path.exists() {
+            // A full-size decode can take tens of MiB; a screen of missing
+            // thumbnails must not run one per blocking thread at once.
+            let permit = thumb_build_slot().await;
+            let (drive_id, path) = (query.drive_id.clone(), query.path.clone());
+            let root2 = root.clone();
+            tokio::task::spawn_blocking(move || -> Result<(), ()> {
+                // Held until the decode ends, even if the client went away.
+                let _permit = permit;
+                let dest = photos::thumb_path(&root2, &drive_id, &path).ok_or(())?;
+                // Another route may have built it while this one waited.
+                if dest.exists() {
+                    let _ = photos::record_thumb(&root2, &path, 0, 0, photos::THUMB_FULL);
+                    return Ok(());
+                }
+                let (width, height) = if let Some((_, inner)) =
+                    crate::files::mailbak_virtual_at(&root2, &path)
+                {
+                    if inner.is_empty() {
+                        return Err(());
+                    }
+                    crate::photos::photos_indexer::build_attachment_thumb(&root2, &drive_id, &path)
+                        .map_err(|_| ())?
+                } else {
+                    let src =
+                        luna_core::path::resolve_child_nofollow(&root2, &path).map_err(|_| ())?;
+                    let kind = if photos::is_video(&src) {
+                        "video"
+                    } else {
+                        "image"
+                    };
+                    let (w, h, _) = photos::ensure_thumb(&src, &dest, kind).map_err(|_| ())?;
+                    (w, h)
+                };
+                if dest.exists() {
+                    let _ = photos::record_thumb(&root2, &path, width, height, photos::THUMB_FULL);
+                    crate::drives::ram_cache::thumb_replaced(&drive_id, &path);
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|_| {
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Luna couldn't build the thumbnail.",
+                )
+            })?
+            .map_err(|_| {
+                json_error(
+                    StatusCode::NOT_FOUND,
+                    "Luna couldn't make a thumbnail for this file.",
+                )
+            })?;
+        }
     }
     if small && let Some(resp) = small_thumb::serve_if_built(thumb_path.clone(), &headers).await? {
         return Ok(resp);
@@ -1322,6 +1344,27 @@ fn not_modified_response(etag: axum::http::HeaderValue) -> Response {
         .body(axum::body::Body::empty())
         .unwrap()
         .into_response()
+}
+
+/// Per-photo single-flight lock for on-demand thumbnail builds. Entries only
+/// live while a build is in progress or waiting: a dead weak reference is
+/// dropped as soon as any other build asks for its lock.
+fn thumb_flight(key: String) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    type Flights = std::sync::Mutex<
+        std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>,
+    >;
+    static FLIGHTS: std::sync::OnceLock<Flights> = std::sync::OnceLock::new();
+    let mut map = FLIGHTS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, weak| weak.strong_count() > 0);
+    if let Some(lock) = map.get(&key).and_then(std::sync::Weak::upgrade) {
+        return lock;
+    }
+    let lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+    map.insert(key, std::sync::Arc::downgrade(&lock));
+    lock
 }
 
 /// One slot per on-demand thumbnail build, two at most: sized like the HEIF
@@ -1570,10 +1613,11 @@ pub(crate) async fn resolve_browser_safe_file(
         let thumb2 = thumb.clone();
         let (mount2, drive2, rel2) = (mount.to_path_buf(), drive_id.to_string(), rel.to_string());
         let jpeg = tokio::task::spawn_blocking(move || {
-            // A first scan's thumbnail may still be the small embedded
-            // preview: the viewer needs the full-quality one.
+            // A thumbnail cached as a small embedded preview is upgraded now
+            // that the full photo is open.
             let _ = photos::ensure_full_thumb(&drive2, &mount2, &rel2);
             photos::ensure_browser_preview_jpeg(&src2, &thumb2).map_err(|_| ())?;
+            let _ = photos::record_thumb(&mount2, &rel2, 0, 0, photos::THUMB_FULL);
             Ok::<PathBuf, ()>(thumb2)
         })
         .await
@@ -1884,6 +1928,15 @@ async fn preview(
         .await?;
         return crate::api::files::serve_virtual_bytes(entry, bytes, None, headers);
     }
+    // Opening the full photo is the one place a preview thumbnail gets
+    // upgraded to full quality (browser-native files serve the original, so
+    // only non-native formats pass through `resolve_browser_safe_file`).
+    let (upgrade_drive, upgrade_root, upgrade_rel) =
+        (query.drive_id.clone(), root.clone(), query.path.clone());
+    let _ = tokio::task::spawn_blocking(move || {
+        photos::ensure_full_thumb(&upgrade_drive, &upgrade_root, &upgrade_rel)
+    })
+    .await;
     let (abs, content_type, filename) =
         resolve_browser_safe_file(&root, &query.drive_id, &query.path).await?;
     serve_media_path(abs, &content_type, &filename, "inline", &headers).await
@@ -2562,7 +2615,8 @@ async fn cover(
             } else {
                 "image"
             };
-            photos::ensure_thumb(&src, &dest, kind).map_err(|_| ())?;
+            let (w, h, _) = photos::ensure_thumb(&src, &dest, kind).map_err(|_| ())?;
+            let _ = photos::record_thumb(&mount2, &cpath, w, h, photos::THUMB_FULL);
             Ok(())
         })
         .await

@@ -548,7 +548,7 @@ impl Pass {
         let store = crate::mailbak::store::Store::open_readonly(tree.path())
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         for (inner, entry) in attachments {
-            if let Err(e) = self.attachment(&tree, &store, container_rel, &inner, &entry) {
+            if let Err(e) = self.attachment(&store, container_rel, &inner, &entry) {
                 if matches!(
                     e.downcast_ref::<crate::mailbak::errors::MailbakError>(),
                     Some(crate::mailbak::errors::MailbakError::OverBudget)
@@ -572,7 +572,6 @@ impl Pass {
 
     fn attachment(
         &mut self,
-        tree: &container::Container,
         store: &crate::mailbak::store::Store,
         container_rel: &str,
         inner: &str,
@@ -595,18 +594,14 @@ impl Pass {
             self.seen.insert(rel);
             return Ok(());
         }
+        // The attachment bytes are not decoded here: the thumbnail is built
+        // from them on demand when the photo is first requested.
         let dest = super::thumb_path_in(&self.thumb_dir, &self.drive_id, &rel);
-        let (width, height) = if dest.exists() {
-            // The ordinary drive scan prunes rows it cannot see on disk, so a
-            // thumbnail can outlive its row; rebuild the row from the cached
-            // picture instead of decoding the attachment again.
-            image::image_dimensions(&dest).unwrap_or((0, 0))
+        let (width, height, has_thumb) = if dest.exists() {
+            let (w, h) = image::image_dimensions(&dest).unwrap_or((0, 0));
+            (w, h, super::THUMB_FULL)
         } else {
-            if entry.size > crate::budget::limits().source_max_bytes {
-                anyhow::bail!("the attachment is too large to preview");
-            }
-            let bytes = tree.read(inner)?;
-            write_attachment_thumb(&bytes, &entry.name, &dest)?
+            (0, 0, super::THUMB_NONE)
         };
         self.pending.push(super::PendingUpsert {
             path: rel.clone(),
@@ -630,37 +625,28 @@ impl Pass {
             focal_mm: 0.0,
             flash: -1,
             duration_secs: 0,
-            has_thumb: super::THUMB_FULL,
+            has_thumb,
         });
         self.seen.insert(rel);
         self.report.added += 1;
         self.flush_if_full()
     }
 
-    /// Is this attachment already rowed, with its thumbnail on disk and the
-    /// same size and message date? Then it needs no read or decode.
+    /// Is this attachment already rowed for the same size and message date?
+    /// Then it needs no catalog row update; the thumbnail builds on demand.
     fn cached(&self, rel: &str, entry: &container::VirtualEntry) -> anyhow::Result<bool> {
         let row = self
             .conn
             .query_row(
-                "SELECT size, mtime, has_thumb FROM photos WHERE path = ?1",
+                "SELECT size, mtime FROM photos WHERE path = ?1",
                 rusqlite::params![rel],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                    ))
-                },
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
             )
             .optional()?;
-        let Some((size, mtime, has_thumb)) = row else {
+        let Some((size, mtime)) = row else {
             return Ok(false);
         };
-        Ok(size == entry.size as i64
-            && mtime == entry.modified
-            && has_thumb == super::THUMB_FULL
-            && super::thumb_path_in(&self.thumb_dir, &self.drive_id, rel).exists())
+        Ok(size == entry.size as i64 && mtime == entry.modified)
     }
 
     /// Drop virtual photo rows whose backup or attachment went away. A backup
@@ -810,6 +796,37 @@ fn delete_photo_rows(
     Ok(())
 }
 
+/// A thumbnail decoded from attachment bytes on demand: no file exists to
+/// hand to the ordinary path-based decoder. Returns the photo's displayed
+/// size and leaves the file at the drive's thumbnail path.
+pub(crate) fn build_attachment_thumb(
+    root: &Path,
+    drive_id: &str,
+    rel: &str,
+) -> anyhow::Result<(u32, u32)> {
+    let (container_rel, inner) =
+        container::split_ref(rel).ok_or_else(|| anyhow::anyhow!("not an attachment photo"))?;
+    if inner.is_empty() {
+        anyhow::bail!("not an attachment photo");
+    }
+    let tree = container::Container::open_in_drive(root, container_rel)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let entry = tree
+        .stat(inner)
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .ok_or_else(|| anyhow::anyhow!("the attachment is missing"))?;
+    if entry.size > crate::budget::limits().source_max_bytes {
+        anyhow::bail!("the attachment is too large to preview");
+    }
+    let dest = super::thumb_path(root, drive_id, rel)
+        .ok_or_else(|| anyhow::anyhow!("the drive's thumbnail folder is unavailable"))?;
+    if let Some(dir) = super::thumbs_dir(root) {
+        super::prepare_thumbs_dir(root, &dir)?;
+    }
+    let bytes = tree.read(inner).map_err(|e| anyhow::anyhow!("{e}"))?;
+    write_attachment_thumb(&bytes, &entry.name, &dest)
+}
+
 /// A thumbnail decoded from attachment bytes: no file exists to hand to the
 /// ordinary path-based decoder. Returns the photo's displayed size.
 fn write_attachment_thumb(bytes: &[u8], name: &str, dest: &Path) -> anyhow::Result<(u32, u32)> {
@@ -863,7 +880,6 @@ fn reconcile_one(
     _force: bool,
     found_count: &AtomicU64,
     scan_error: &Mutex<Option<ScanError>>,
-    upgrades: &mut HashMap<String, Option<(crate::perf::Timer, usize)>>,
     house_db: Option<Arc<crate::Db>>,
 ) -> bool {
     let Some(root) = catalog.mounted(drive_id) else {
@@ -896,7 +912,6 @@ fn reconcile_one(
         .map(|n| n.max(0) as u64)
         .unwrap_or(report.found);
     found_count.store(total, Ordering::Relaxed);
-    upgrades.entry(drive_id.to_string()).or_insert(None);
     *scan_error.lock().unwrap() = None;
     crate::files::content::indexer::nudge_drive(drive_id);
     true
@@ -924,9 +939,6 @@ fn worker_loop(
     let mut mailbaks: HashMap<(String, String), Instant> = HashMap::new();
     let mut mailbak_removes: HashSet<(String, String)> = HashSet::new();
     let mut last_upsert_at = Instant::now();
-    // Drives that may hold preview thumbnails (D5 stage one), with the timer
-    // and count of their upgrade pass.
-    let mut upgrades: HashMap<String, Option<(crate::perf::Timer, usize)>> = HashMap::new();
 
     loop {
         let quiet = upserts.is_empty()
@@ -937,30 +949,6 @@ fn worker_loop(
             && folder_policies.is_empty()
             && mailbaks.is_empty()
             && mailbak_removes.is_empty();
-        if quiet && !upgrades.is_empty() {
-            // Upgrades run between events: take what arrived, else do one batch.
-            match rx.try_recv() {
-                Ok(event) => {
-                    take_event(
-                        event,
-                        &pending,
-                        &mut upserts,
-                        &mut removes,
-                        &mut renames,
-                        &mut reconciles,
-                        &mut folder_policies,
-                        &mut mailbaks,
-                        &mut mailbak_removes,
-                        &mut last_upsert_at,
-                    );
-                    continue;
-                }
-                Err(mpsc::TryRecvError::Disconnected) => return,
-                Err(mpsc::TryRecvError::Empty) => {}
-            }
-            upgrade_batch(&catalog, &mut upgrades);
-            continue;
-        }
         let timeout = if !upserts.is_empty() && last_upsert_at.elapsed() < WATCH_SETTLE {
             WATCH_SETTLE.saturating_sub(last_upsert_at.elapsed())
         } else if !reconciles.is_empty() {
@@ -1030,12 +1018,8 @@ fn worker_loop(
         // Apply settled upserts.
         if last_upsert_at.elapsed() >= WATCH_SETTLE && !upserts.is_empty() {
             let batch: Vec<_> = upserts.drain().collect();
-            for (drive_id, _) in &batch {
-                upgrades.entry(drive_id.clone()).or_insert(None);
-            }
-            // New photos arriving while Luna runs: index plus thumbnail (D5).
-            let mut perf = crate::perf::Timer::new("D5", "photos.new");
-            perf.field("count", batch.len());
+            // New photos arriving while Luna runs: index metadata only;
+            // thumbnails are built on demand.
             for (drive_id, rel) in batch {
                 pending.fetch_sub(1.min(pending.load(Ordering::Relaxed)), Ordering::Relaxed);
                 let Some(root) = catalog.mounted(&drive_id) else {
@@ -1050,9 +1034,6 @@ fn worker_loop(
                     }
                 }
                 found_count.fetch_add(1, Ordering::Relaxed);
-                if let Err(e) = photos::finish_thumb(&drive_id, &root, &rel) {
-                    tracing::debug!(drive_id, rel, error = %e, "photos thumb deferred");
-                }
             }
         }
 
@@ -1078,7 +1059,6 @@ fn worker_loop(
                 rename_album_refs(&current_house_db(), &drive_id, &from, &to);
                 if should_index_rel(&to) {
                     let _ = photos::index_one_meta(&drive_id, &root, &to);
-                    let _ = photos::finish_thumb(&drive_id, &root, &to);
                 }
             }
         }
@@ -1130,7 +1110,6 @@ fn worker_loop(
                 force,
                 &found_count,
                 &scan_error,
-                &mut upgrades,
                 current_house_db(),
             ) {
                 *scan_error.lock().unwrap() = None;
@@ -1160,7 +1139,6 @@ fn worker_loop(
                 false,
                 &found_count,
                 &scan_error,
-                &mut upgrades,
                 current_house_db(),
             ) {
                 *scan_error.lock().unwrap() = None;
@@ -1282,45 +1260,6 @@ fn take_event(
             if !mailbak_removes.insert(key) {
                 settle();
             }
-        }
-    }
-}
-
-/// One batch of D5 stage two: swap a few preview thumbnails on one drive for
-/// full-quality ones. Small batches keep new events waiting a few seconds
-/// at most. A drive with none left is dropped from `upgrades`.
-fn upgrade_batch(
-    catalog: &SearchIndexer,
-    upgrades: &mut HashMap<String, Option<(crate::perf::Timer, usize)>>,
-) {
-    let Some(drive_id) = upgrades.keys().next().cloned() else {
-        return;
-    };
-    let root = catalog.mounted(&drive_id);
-    let workers = photos::scan_workers();
-    let rels = root
-        .as_deref()
-        .and_then(|root| photos::pending_thumb_upgrades(root, workers * 2).ok())
-        .unwrap_or_default();
-    let (Some(root), false) = (root, rels.is_empty()) else {
-        // Done (or the drive went away): log the pass and let search see
-        // the full-quality thumbnails.
-        if let Some((mut perf, done)) = upgrades.remove(&drive_id).flatten() {
-            perf.field("drive", &drive_id);
-            perf.field("upgraded", done);
-            crate::files::content::indexer::nudge_drive(&drive_id);
-        }
-        return;
-    };
-    let slot = upgrades.get_mut(&drive_id).expect("drive is in upgrades");
-    // Full-quality thumbnails after a first scan's previews (D5).
-    let (_, done) =
-        slot.get_or_insert_with(|| (crate::perf::Timer::new("D5", "photos.upgrade"), 0));
-    match photos::upgrade_thumbs(&drive_id, &root, &rels, workers, true) {
-        Ok(n) => *done += n,
-        Err(e) => {
-            tracing::debug!(drive_id, error = %e, "photo thumbnail upgrade stopped");
-            upgrades.remove(&drive_id);
         }
     }
 }
@@ -1693,20 +1632,40 @@ mod tests {
         assert_eq!(report.failed, 0, "{report:?}");
 
         let conn = photos::open_drive_db(root.path()).unwrap();
-        let row: (String, String, i64, i64) = conn
-            .query_row("SELECT path, name, width, height FROM photos", [], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })
+        let row: (String, String, i64, i64, i64) = conn
+            .query_row(
+                "SELECT path, name, width, height, has_thumb FROM photos",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
             .unwrap();
         assert_eq!(row.1, "kitchen.jpg");
-        assert_eq!((row.2, row.3), (8, 8));
+        assert_eq!((row.2, row.3), (0, 0));
+        assert_eq!(row.4, photos::THUMB_NONE);
         assert!(row.0.starts_with("Fastmail.lunamailbak/Inbox/"));
         let thumb = photos::thumb_path(root.path(), "d1", &row.0).unwrap();
         assert!(
-            thumb.exists(),
-            "the thumbnail is written from the attachment bytes"
+            !thumb.exists(),
+            "indexing does not decode attachments into thumbnails"
         );
+        drop(conn);
+
+        // The thumbnail is decoded from the attachment bytes on demand.
+        let (w, h) =
+            photos::photos_indexer::build_attachment_thumb(root.path(), "d1", &row.0).unwrap();
+        assert_eq!((w, h), (8, 8));
+        photos::record_thumb(root.path(), &row.0, w, h, photos::THUMB_FULL).unwrap();
+        assert!(thumb.exists());
         assert!(fs::metadata(&thumb).unwrap().len() > 0);
+        let conn = photos::open_drive_db(root.path()).unwrap();
+        let (rw, rh, has_thumb): (i64, i64, i64) = conn
+            .query_row(
+                "SELECT width, height, has_thumb FROM photos WHERE path = ?1",
+                [&row.0],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((rw, rh, has_thumb), (8, 8, photos::THUMB_FULL));
         drop(conn);
 
         // A second pass reads nothing new and does not add the duplicate.
@@ -1735,6 +1694,9 @@ mod tests {
             .query_row("SELECT path FROM photos", [], |r| r.get(0))
             .unwrap();
         let thumb = photos::thumb_path(root.path(), "d1", &rel).unwrap();
+        let (w, h) =
+            photos::photos_indexer::build_attachment_thumb(root.path(), "d1", &rel).unwrap();
+        photos::record_thumb(root.path(), &rel, w, h, photos::THUMB_FULL).unwrap();
         assert!(thumb.exists());
 
         fs::remove_file(root.path().join("Fastmail.lunamailbak")).unwrap();

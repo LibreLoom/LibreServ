@@ -256,21 +256,36 @@ fn scan_writes_index_on_drive_not_emmc() {
 
     let first = scan("d1", &photos_dir).unwrap();
     assert_eq!(first.found, 1);
-    assert_eq!(first.thumbnailed, 1);
+    assert_eq!(first.thumbnailed, 0, "scanning never decodes thumbnails");
     assert!(photos_db_path(&photos_dir).is_some());
+    let thumb = thumb_path(&photos_dir, "d1", "same.png").unwrap();
+    assert!(
+        !thumb.exists(),
+        "no thumbnail file is written until it is requested"
+    );
     assert!(
         thumbs_dir(&photos_dir)
             .unwrap()
             .read_dir()
             .unwrap()
             .next()
-            .is_some(),
-        "thumbs must land under the photo drive's .luna-<uuid>-thumbs"
+            .is_none(),
+        "thumbs folder stays empty after a metadata-only scan"
     );
     assert!(
         std::fs::read_dir(&os_data).unwrap().next().is_none(),
         "photos DB must not land under OS data dir"
     );
+    let conn = open_drive_db(&photos_dir).unwrap();
+    let (w, h, has_thumb): (i64, i64, i64) = conn
+        .query_row(
+            "SELECT width, height, has_thumb FROM photos WHERE path = 'same.png'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((w, h), (16, 16), "dimensions come from the header");
+    assert_eq!(has_thumb, THUMB_NONE);
 
     let second = scan("d1", &photos_dir).unwrap();
     assert_eq!(second.found, 1);
@@ -280,6 +295,10 @@ fn scan_writes_index_on_drive_not_emmc() {
     let page = list_photos(&mounts, None, &ListFilter::default(), 10, 0).unwrap();
     assert_eq!(page.items.len(), 1);
     assert!(!page.has_more);
+    assert!(
+        !page.items[0].thumb.is_empty(),
+        "a photo without a thumbnail still gets an on-demand thumb URL"
+    );
 }
 
 #[test]
@@ -321,6 +340,7 @@ fn prune_removes_deleted_files() {
     png.save(&b).unwrap();
     scan("d1", &photos_dir).unwrap();
     let b_thumb = thumb_path(&photos_dir, "d1", "b.png").unwrap();
+    ensure_thumb(&b, &b_thumb, "image").unwrap();
     assert!(b_thumb.exists());
     std::fs::remove_file(&b).unwrap();
     let report = scan("d1", &photos_dir).unwrap();
@@ -378,9 +398,15 @@ fn deleting_a_folder_drops_the_previews_under_it() {
     scan("d1", &photos_dir).unwrap();
     let inside: Vec<_> = ["Trip/a.png", "Trip/b.png"]
         .iter()
-        .map(|rel| thumb_path(&photos_dir, "d1", rel).unwrap())
+        .map(|rel| {
+            let src = photos_dir.join(rel);
+            let dest = thumb_path(&photos_dir, "d1", rel).unwrap();
+            ensure_thumb(&src, &dest, "image").unwrap();
+            dest
+        })
         .collect();
     let keep = thumb_path(&photos_dir, "d1", "keep.png").unwrap();
+    ensure_thumb(&photos_dir.join("keep.png"), &keep, "image").unwrap();
     assert!(inside.iter().all(|p| p.exists()) && keep.exists());
 
     remove_previews_under(&photos_dir, "d1", "Trip");
@@ -1380,19 +1406,17 @@ fn update_album_sets_cover() {
 }
 
 #[test]
-fn a_first_scan_shows_the_embedded_preview_then_upgrades_it() {
+fn scan_writes_no_thumbnails_and_a_full_view_upgrades_a_preview() {
     use super::preview::tests::{jpeg, photo};
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("photos");
     std::fs::create_dir_all(&root).unwrap();
-    // A sideways phone-style shot with a 480×360 preview: big enough for the
-    // grid, smaller than the 640 px thumbnail, so it waits for an upgrade.
+    // A sideways phone-style shot with a 480×360 embedded preview.
     std::fs::write(
         root.join("side.jpg"),
         photo(&jpeg(1600, 1200), 6, None, Some(&jpeg(480, 360))),
     )
     .unwrap();
-    // A camera shot whose preview already fills the thumbnail: done at once.
     std::fs::write(
         root.join("camera.jpg"),
         photo(&jpeg(1600, 1200), 1, None, Some(&jpeg(800, 600))),
@@ -1400,28 +1424,33 @@ fn a_first_scan_shows_the_embedded_preview_then_upgrades_it() {
     .unwrap();
 
     let report = scan("d1", &root).unwrap();
-    assert_eq!((report.found, report.previews), (2, 1));
+    assert_eq!((report.found, report.thumbnailed), (2, 0));
     let mounts = vec![("d1".into(), root.clone())];
     let page = list_photos(&mounts, None, &ListFilter::default(), 10, 0).unwrap();
     let side = page.items.iter().find(|p| p.path == "side.jpg").unwrap();
     assert_eq!(
         (side.width, side.height),
         (1200, 1600),
-        "the size as it shows"
+        "the size as it shows comes from the header"
     );
-    assert!(side.thumb.ends_with("&q=preview"), "{}", side.thumb);
+    assert!(!side.thumb.is_empty() && !side.thumb.contains("q=preview"));
     let camera = page.items.iter().find(|p| p.path == "camera.jpg").unwrap();
-    assert!(!camera.thumb.contains("q=preview"));
+    assert!(!camera.thumb.is_empty() && !camera.thumb.contains("q=preview"));
     let dest = thumb_path(&root, "d1", "side.jpg").unwrap();
+    assert!(!dest.exists(), "the scan must not decode a thumbnail");
+
+    // An older cached preview thumbnail: the URL changes and a full view
+    // upgrades it to full quality.
+    let side_src = root.join("side.jpg");
+    let (_, _, made, quality) = ensure_thumb_first(&side_src, &dest, "image").unwrap();
+    assert!(made && quality == THUMB_PREVIEW);
+    record_thumb(&root, "side.jpg", 1200, 1600, THUMB_PREVIEW).unwrap();
     assert_eq!(image::image_dimensions(&dest).unwrap(), (360, 480));
+    let page = list_photos(&mounts, None, &ListFilter::default(), 10, 0).unwrap();
+    let side = page.items.iter().find(|p| p.path == "side.jpg").unwrap();
+    assert!(side.thumb.ends_with("&q=preview"), "{}", side.thumb);
 
-    // A rescan keeps the preview waiting rather than calling it full.
-    scan("d1", &root).unwrap();
-    let pending = pending_thumb_upgrades(&root, 10).unwrap();
-    assert_eq!(pending, vec!["side.jpg".to_string()]);
-
-    assert_eq!(upgrade_thumbs("d1", &root, &pending, 1, false).unwrap(), 1);
-    assert!(pending_thumb_upgrades(&root, 10).unwrap().is_empty());
+    ensure_full_thumb("d1", &root, "side.jpg").unwrap();
     assert_eq!(image::image_dimensions(&dest).unwrap(), (480, 640));
     let page = list_photos(&mounts, None, &ListFilter::default(), 10, 0).unwrap();
     let side = page.items.iter().find(|p| p.path == "side.jpg").unwrap();

@@ -1,8 +1,8 @@
-//! Stage one of a photo's thumbnail: the smaller picture a camera or phone
-//! already stores inside the file. Decoding it takes milliseconds where the
-//! full photo takes seconds on a Wyse 3040 (D5), so a first scan fills the
-//! timeline from these and a background pass swaps in full-quality
-//! thumbnails afterwards (see `upgrade_pending_thumbs`).
+//! The smaller picture a camera or phone already stores inside a file. Decoding
+//! it takes milliseconds where the full photo takes seconds on a Wyse 3040
+//! (D5). Scans no longer build preview thumbnails; this stays available to
+//! [`crate::photos::ensure_thumb_first`] for benchmarks and older cached
+//! previews, which [`crate::photos::ensure_full_thumb`] upgrades when opened.
 //!
 //! Sources, best first:
 //! - JPEG: a Multi-Picture (MPF, APP2) "large thumbnail", which many

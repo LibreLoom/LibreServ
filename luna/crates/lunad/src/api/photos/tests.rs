@@ -1311,6 +1311,159 @@ async fn deleting_a_photo_removes_its_cached_previews() {
     );
 }
 
+#[tokio::test]
+async fn a_missing_thumbnail_is_built_on_demand_and_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = db::open(&dir.path().join("luna.db")).unwrap();
+    let mount = dir.path().join("photos-vol");
+    std::fs::create_dir_all(&mount).unwrap();
+    let img = image::RgbImage::from_pixel(64, 48, image::Rgb([20, 30, 40]));
+    img.save(mount.join("pic.jpg")).unwrap();
+    crate::drives::drive_db::create(
+        &mount,
+        &luna_core::marker::Marker::new("d-photos", "Family Photos"),
+        &luna_core::marker::pick_prefix(&mount).unwrap(),
+    )
+    .unwrap();
+    db::upsert_drive(
+        &conn,
+        "d-photos",
+        "Family Photos",
+        "as_is",
+        "ext4",
+        "sdz",
+        mount.to_str().unwrap(),
+    )
+    .unwrap();
+    crate::photos::scan_drive("d-photos", &mount).unwrap();
+    let big = photos::thumb_path(&mount, "d-photos", "pic.jpg").unwrap();
+    assert!(!big.exists(), "the scan leaves no thumbnail on disk");
+    let has_thumb = |m: &std::path::Path| -> i64 {
+        photos::open_drive_db(m)
+            .unwrap()
+            .query_row(
+                "SELECT has_thumb FROM photos WHERE path = 'pic.jpg'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(has_thumb(&mount), photos::THUMB_NONE);
+
+    let drive_manager = std::sync::Arc::new(DriveManager::new(shared_mock(), dir.path()));
+    let state = AppState::new(conn, drive_manager, dir.path());
+    let auth = state.auth.clone();
+    let admin = auth
+        .register("Admin", "Admin", "hunter22hunter1", "admin")
+        .unwrap();
+    let token = auth.issue_device_token(&admin).unwrap();
+    let router = axum::Router::new()
+        .merge(super::router())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::guard,
+        ))
+        .with_state(state);
+
+    let uri = "/api/v1/photos/thumb?drive_id=d-photos&path=pic.jpg";
+    let (a, b) = tokio::join!(
+        call(&router, json_req("GET", uri, &token, "")),
+        call(&router, json_req("GET", uri, &token, "")),
+    );
+    for res in [a, b] {
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers().get(axum::http::header::CONTENT_TYPE).unwrap(),
+            "image/jpeg"
+        );
+        let bytes = axum::body::to_bytes(res.into_body(), 4 << 20)
+            .await
+            .unwrap();
+        assert!(bytes.starts_with(&[0xFF, 0xD8]), "a JPEG thumbnail");
+    }
+    assert!(big.exists());
+    assert_eq!(
+        image::image_dimensions(&big).unwrap(),
+        (64, 48),
+        "both concurrent requests yield one valid thumbnail"
+    );
+    assert_eq!(has_thumb(&mount), photos::THUMB_FULL);
+}
+
+#[tokio::test]
+async fn opening_the_full_photo_upgrades_a_preview_thumbnail() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = db::open(&dir.path().join("luna.db")).unwrap();
+    let mount = dir.path().join("photos-vol");
+    std::fs::create_dir_all(&mount).unwrap();
+    let img = image::RgbImage::from_pixel(1200, 800, image::Rgb([20, 30, 40]));
+    img.save(mount.join("pic.png")).unwrap();
+    crate::drives::drive_db::create(
+        &mount,
+        &luna_core::marker::Marker::new("d-photos", "Family Photos"),
+        &luna_core::marker::pick_prefix(&mount).unwrap(),
+    )
+    .unwrap();
+    db::upsert_drive(
+        &conn,
+        "d-photos",
+        "Family Photos",
+        "as_is",
+        "ext4",
+        "sdz",
+        mount.to_str().unwrap(),
+    )
+    .unwrap();
+    crate::photos::scan_drive("d-photos", &mount).unwrap();
+    // A cached preview smaller than the 640 px box, as an earlier scan left.
+    let big = photos::thumb_path(&mount, "d-photos", "pic.png").unwrap();
+    image::RgbImage::from_pixel(150, 100, image::Rgb([20, 30, 40]))
+        .save(&big)
+        .unwrap();
+    photos::record_thumb(&mount, "pic.png", 1200, 800, photos::THUMB_PREVIEW).unwrap();
+
+    let drive_manager = std::sync::Arc::new(DriveManager::new(shared_mock(), dir.path()));
+    let state = AppState::new(conn, drive_manager, dir.path());
+    let auth = state.auth.clone();
+    let admin = auth
+        .register("Admin", "Admin", "hunter22hunter1", "admin")
+        .unwrap();
+    let token = auth.issue_device_token(&admin).unwrap();
+    let router = axum::Router::new()
+        .merge(super::router())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::guard,
+        ))
+        .with_state(state);
+
+    let res = call(
+        &router,
+        json_req(
+            "GET",
+            "/api/v1/photos/preview?drive_id=d-photos&path=pic.png",
+            &token,
+            "",
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        image::image_dimensions(&big).unwrap(),
+        (640, 427),
+        "opening the full photo upgrades the preview to full quality"
+    );
+    let has_thumb: i64 = photos::open_drive_db(&mount)
+        .unwrap()
+        .query_row(
+            "SELECT has_thumb FROM photos WHERE path = 'pic.png'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(has_thumb, photos::THUMB_FULL);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_thumb_serves_dont_stall_workers() {
     // Mirrors the production runtime (2 workers): 16 concurrent
