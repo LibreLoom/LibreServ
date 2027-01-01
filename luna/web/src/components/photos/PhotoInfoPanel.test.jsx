@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
 import PhotoInfoPanel from "./PhotoInfoPanel.jsx";
 import { explainFocalMm, explainIso } from "../../lib/cameraMeta.js";
 
@@ -109,6 +111,97 @@ describe("PhotoInfoPanel", () => {
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
       /phones or small sensors.*1x or ultra-wide/,
     );
+  });
+});
+
+describe("PhotoInfoPanel people section", () => {
+  it("lists named and unnamed faces with the caller's edit controls", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          can_edit: true,
+          faces: [
+            {
+              id: "f1",
+              box: { x1: 0.1, y1: 0.1, x2: 0.4, y2: 0.4 },
+              person: { id: "p:1", name: "Emma" },
+              can_edit: true,
+            },
+            {
+              id: "f2",
+              box: { x1: 0.5, y1: 0.5, x2: 0.8, y2: 0.8 },
+              person: null,
+              can_edit: true,
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const onOpenPerson = vi.fn();
+    const onNameFace = vi.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <PhotoInfoPanel
+            open
+            photo={{ ...photo, drive_id: "d1", path: "print.jpg", thumb: "/thumb" }}
+            onClose={() => {}}
+            onOpenPerson={onOpenPerson}
+            onNameFace={onNameFace}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    const emma = await screen.findByRole("button", { name: "Emma" });
+    fireEvent.click(emma);
+    expect(onOpenPerson).toHaveBeenCalledWith({ id: "p:1", name: "Emma" });
+    fireEvent.click(screen.getByRole("button", { name: "Add name" }));
+    expect(onNameFace).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "f2", can_edit: true }),
+    );
+    expect(screen.getByRole("button", { name: "Not Emma" })).toBeInTheDocument();
+    vi.unstubAllGlobals();
+  });
+
+  it("stays hidden for guests and videos", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ faces: [], can_edit: false }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <PhotoInfoPanel
+            open
+            allowPeople={false}
+            photo={{ ...photo, drive_id: "d1", path: "print.jpg" }}
+            onClose={() => {}}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole("heading", { name: "People" })).not.toBeInTheDocument();
+    rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <PhotoInfoPanel
+            open
+            photo={{ ...photo, drive_id: "d1", path: "video.mp4", kind: "video" }}
+            onClose={() => {}}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole("heading", { name: "People" })).not.toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 });
 

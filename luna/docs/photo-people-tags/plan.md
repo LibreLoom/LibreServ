@@ -1,9 +1,10 @@
 # People and things in Photos: plan
 
-Status: proposed; nothing implemented. This covers automatic person tagging first,
+Status: People in Photos implemented (YuNet detector, AuraFace-v1 embedder,
+`luna-face` worker and models pack). This covers automatic person tagging first,
 the shared tag plumbing, and object tags after it. The face pipeline is described
-in enough detail to build against; numbers marked "measure" need calibration with
-the chosen models before they become constants.
+in enough detail to build against; numbers marked "measure" use conservative
+starting values and still want calibration with a household photo set.
 
 ## Goal
 

@@ -5,7 +5,8 @@ set -eu
 ROOTFS="${1:?rootfs directory required}"
 fail() { echo "incomplete Luna image: $*" >&2; exit 1; }
 for f in boot/vmlinuz-lts \
-    usr/local/bin/lunad usr/local/bin/luna-console usr/local/bin/cloudflared usr/local/bin/luna-clip \
+    usr/local/bin/lunad usr/local/bin/luna-console usr/local/bin/cloudflared \
+    usr/local/bin/luna-clip usr/local/bin/luna-face \
     usr/share/luna/geoip/city.mmdb usr/share/luna/geoip/ATTRIBUTION.txt \
     usr/share/luna/eurooffice/pack-inputs.sha256 \
     usr/share/luna/eurooffice/web-apps/apps/api/documents/api.js \
@@ -26,7 +27,9 @@ for f in boot/vmlinuz-lts \
     usr/share/luna/models/potion-base-8M/model.safetensors \
     usr/share/luna/models/potion-base-8M/tokenizer.json \
     usr/share/luna/models/tinyclip/image.onnx usr/share/luna/models/tinyclip/text.onnx \
-    usr/share/luna/models/tinyclip/tokenizer.json; do
+    usr/share/luna/models/tinyclip/tokenizer.json \
+    usr/share/luna/models/face/detector.onnx usr/share/luna/models/face/embedder.onnx \
+    usr/share/luna/models/face/LICENSE-YuNet usr/share/luna/models/face/LICENSE-AuraFace; do
     [ -s "$ROOTFS/$f" ] || fail "missing $f"
 done
 [ -d "$ROOTFS/usr/share/luna/eurooffice/fonts" ] || fail 'missing office fonts'
@@ -83,6 +86,10 @@ for mode in image text; do
         || fail "photo search $mode encoder cannot load"
     [ "$ready" = R ] || fail "photo search $mode encoder did not become ready"
 done
+ready="$(chroot "$ROOTFS" /usr/bin/timeout 60 /usr/local/bin/luna-face \
+    /usr/share/luna/models/face </dev/null)" \
+    || fail "face worker cannot load its models"
+[ "$ready" = R ] || fail "face worker did not become ready"
 # The mounted data partition starts empty; software must never be seeded here.
 for name in bin eurooffice drawio models; do
     [ ! -e "$ROOTFS/var/lib/luna/$name" ] || fail "software on data partition: $name"

@@ -182,3 +182,37 @@ pub fn backfill(
     }
     Ok(processed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn jpeg_bytes(width: u32, height: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(width, height, image::Rgb([20, 40, 60]));
+        let mut bytes = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut bytes, image::ImageFormat::Jpeg)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn decode_thumbnail_fits_the_face_input_cap_without_upscaling() {
+        let large = decode_thumbnail(&jpeg_bytes(1280, 960)).unwrap();
+        assert_eq!(large.dimensions(), (FACE_INPUT_MAX, 480));
+        let raw = image::RgbImage::from_pixel(320, 240, image::Rgb([1, 2, 3]));
+        let mut bytes = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(raw)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let small = decode_thumbnail(&bytes.into_inner()).unwrap();
+        assert_eq!(small.dimensions(), (320, 240));
+    }
+
+    #[test]
+    fn decode_thumbnail_rejects_bytes_that_are_not_an_image() {
+        assert!(decode_thumbnail(b"not an image").is_err());
+        assert!(decode_thumbnail(&vec![0u8; MAX_THUMB_BYTES]).is_err());
+    }
+}

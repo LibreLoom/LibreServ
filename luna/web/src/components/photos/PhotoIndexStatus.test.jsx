@@ -54,6 +54,35 @@ describe("PhotoIndexStatus", () => {
     expect(chip).toHaveTextContent("Indexing photos");
   });
 
+  it("names the people pass with its remaining count", () => {
+    renderStatus({
+      finding: false,
+      reading: false,
+      peopleReading: true,
+      peopleLeft: 42,
+      foundCount: 0,
+      driveLabel: null,
+      left: null,
+    });
+    const chip = screen.getByRole("status", { name: /Finding people, 42 left/i });
+    expect(chip).toHaveTextContent("Finding people");
+    expect(chip).toHaveTextContent("42 left");
+  });
+
+  it("lets the toolbar show a people-only pass", () => {
+    renderStatus({
+      finding: false,
+      reading: false,
+      peopleReading: true,
+      peopleOnly: true,
+      peopleLeft: 7,
+      foundCount: 0,
+      driveLabel: null,
+      left: null,
+    });
+    expect(screen.getByRole("status", { name: /Finding people, 7 left/i })).toBeInTheDocument();
+  });
+
   it("renders nothing when the background work is finished", () => {
     const { container } = renderStatus({
       finding: false,

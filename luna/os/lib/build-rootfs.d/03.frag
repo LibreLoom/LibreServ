@@ -154,6 +154,15 @@ g++ -O2 -std=c++17 -Wall -Werror -I/usr/include/onnxruntime \
     || { echo "luna-clip did not build" >&2; exit 1; }
 install -m 0755 "$_clip_tmp/luna-clip" "$ROOTFS/usr/local/bin/luna-clip"
 rm -rf "$_clip_tmp"
+
+# People in Photos' face detector and embedder (os/face/luna-face.cpp), built
+# against the same Alpine onnxruntime.
+_face_tmp="$(mktemp -d)"
+g++ -O2 -std=c++17 -Wall -Werror -I/usr/include/onnxruntime \
+    "$ROOT/os/face/luna-face.cpp" -lonnxruntime -o "$_face_tmp/luna-face" \
+    || { echo "luna-face did not build" >&2; exit 1; }
+install -m 0755 "$_face_tmp/luna-face" "$ROOTFS/usr/local/bin/luna-face"
+rm -rf "$_face_tmp"
 mkdir -p "$ROOTFS/var/lib/luna"
 
 

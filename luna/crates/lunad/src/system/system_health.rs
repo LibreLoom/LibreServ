@@ -167,6 +167,36 @@ pub struct Probes {
     pub meaning_search: SmartSearch,
     /// Finding photos by what they show (TinyCLIP).
     pub photo_search: SmartSearch,
+    /// People in Photos (YuNet + AuraFace).
+    pub people_photos: PeopleScan,
+}
+
+/// Whether People in Photos can scan on this Luna, and if not, why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PeopleScan {
+    On,
+    /// An Admin turned the feature off.
+    Off,
+    /// The worker or its models aren't in this image.
+    NotInstalled,
+    /// Off by design: the box has too little memory.
+    LowMemory,
+    /// Paused after repeated worker failures; the last error is diagnostics.
+    Resting(Option<String>),
+}
+
+impl PeopleScan {
+    fn detect(enabled: bool) -> Self {
+        if !enabled {
+            return Self::Off;
+        }
+        match crate::files::content::face_worker::off_reason() {
+            None => Self::On,
+            Some("low_memory") => Self::LowMemory,
+            Some("failing") => Self::Resting(crate::files::content::face_worker::last_error()),
+            Some(_) => Self::NotInstalled,
+        }
+    }
 }
 
 /// Whether one of search's model-based parts is on, and if not, why.
@@ -230,11 +260,18 @@ impl Probes {
             whiteboard_fonts: crate::system::staticweb::has_files_under("excalidraw/fonts"),
             meaning_search: SmartSearch::meaning(),
             photo_search: SmartSearch::photos(),
+            people_photos: PeopleScan::Off,
         }
     }
 
     pub fn from_state(state: &crate::AppState) -> Self {
-        Self::gather(&state.connect, &state.updates)
+        let enabled = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            crate::photos::faces::enabled_in_db(&conn)
+        };
+        let mut probes = Self::gather(&state.connect, &state.updates);
+        probes.people_photos = PeopleScan::detect(enabled);
+        probes
     }
 
     fn has_program(&self, name: &str) -> bool {
@@ -1019,6 +1056,72 @@ fn add_search_checks(checks: &mut Checks, probes: &Probes) {
                 "It failed several times in a row, so Luna paused it for half an hour and will try again. {PHOTOS_STILL}"
             )),
     }
+
+    const PEOPLE_STILL: &str =
+        "Photos still work and can still be searched by name, date, place, and text.";
+    match &probes.people_photos {
+        PeopleScan::On => {
+            checks.add(
+                "people_photos",
+                "features",
+                PASSED,
+                "Luna can find people in photos.",
+                None,
+            );
+        }
+        PeopleScan::Off => {
+            checks
+                .add(
+                    "people_photos",
+                    "features",
+                    PASSED,
+                    "Finding people in photos is off.",
+                    None,
+                )
+                .more(format!(
+                    "An Admin turned it off in Settings -> Security; existing faces and names are kept. {PEOPLE_STILL}"
+                ));
+        }
+        PeopleScan::LowMemory => {
+            checks
+                .add(
+                    "people_photos",
+                    "features",
+                    PASSED,
+                    "Finding people in photos is off, so this Luna stays fast.",
+                    None,
+                )
+                .more(format!(
+                    "Finding people in photos needs at least 1 GB of memory, and this Luna has less. {PEOPLE_STILL}"
+                ));
+        }
+        PeopleScan::NotInstalled => {
+            checks
+                .add(
+                    "people_photos",
+                    "features",
+                    WARNING,
+                    "Luna can't find people in photos.",
+                    None,
+                )
+                .more(format!(
+                    "The face models aren't installed on this Luna. {PEOPLE_STILL}"
+                ));
+        }
+        PeopleScan::Resting(error) => {
+            checks
+                .add(
+                    "people_photos",
+                    "features",
+                    WARNING,
+                    "Finding people in photos is paused after errors.",
+                    error.as_ref().map(|e| json!({ "last_error": e })),
+                )
+                .more(format!(
+                    "It failed several times in a row, so Luna paused it for half an hour and will try again. {PEOPLE_STILL}"
+                ));
+        }
+    }
 }
 
 fn add_drive_tool_checks(checks: &mut Checks, probes: &Probes) {
@@ -1313,7 +1416,8 @@ pub fn backup_checks(
                     Some(details),
                 )
                 .more(format!("Luna tries again every 6 hours. {last_copy}"));
-        } else if let Some(problem) = crate::backup::offsite::ops::last_check_problem(conn, &row.id) {
+        } else if let Some(problem) = crate::backup::offsite::ops::last_check_problem(conn, &row.id)
+        {
             checks
                 .add(
                     &name,
@@ -2067,6 +2171,7 @@ mod tests {
             whiteboard_fonts: true,
             meaning_search: SmartSearch::On,
             photo_search: SmartSearch::On,
+            people_photos: PeopleScan::On,
         }
     }
 
@@ -2109,6 +2214,7 @@ mod tests {
         probes.kernel_ntfs = false;
         probes.meaning_search = SmartSearch::NotInstalled;
         probes.photo_search = SmartSearch::NotInstalled;
+        probes.people_photos = PeopleScan::NotInstalled;
         let resp = run_preflight(dir.path(), &conn, &probes);
         assert!(resp.healthy, "warnings must not block setup");
         for name in [
@@ -2125,6 +2231,7 @@ mod tests {
             "search_inside",
             "meaning_search",
             "photo_search",
+            "people_photos",
         ] {
             assert_eq!(resp.checks[name].status, WARNING, "{name}");
         }
@@ -2152,6 +2259,51 @@ mod tests {
         assert_eq!(photos.status, PASSED);
         assert!(photos.more.as_deref().unwrap().contains("1.5 GB"));
         assert_eq!(resp.checks["meaning_search"].status, PASSED);
+    }
+
+    #[test]
+    fn people_photos_row_reports_each_state() {
+        let (dir, conn) = setup();
+        install_packs(dir.path());
+        let mut probes = healthy_probes(fake_bin(dir.path(), &[]));
+
+        let on = run_preflight(dir.path(), &conn, &probes).checks["people_photos"].clone();
+        assert_eq!(on.status, PASSED);
+        assert_eq!(on.message, "Luna can find people in photos.");
+        assert!(on.more.is_none());
+        assert!(on.details.is_none());
+
+        probes.people_photos = PeopleScan::Off;
+        let off = run_preflight(dir.path(), &conn, &probes).checks["people_photos"].clone();
+        assert_eq!(off.status, PASSED);
+        assert_eq!(off.message, "Finding people in photos is off.");
+        assert!(
+            off.more
+                .as_deref()
+                .unwrap()
+                .contains("Settings -> Security")
+        );
+
+        probes.people_photos = PeopleScan::LowMemory;
+        let low = run_preflight(dir.path(), &conn, &probes).checks["people_photos"].clone();
+        assert_eq!(low.status, PASSED);
+        assert!(low.more.as_deref().unwrap().contains("1 GB"));
+
+        probes.people_photos = PeopleScan::NotInstalled;
+        let missing = run_preflight(dir.path(), &conn, &probes).checks["people_photos"].clone();
+        assert_eq!(missing.status, WARNING);
+        assert_eq!(missing.message, "Luna can't find people in photos.");
+        assert!(missing.more.as_deref().unwrap().contains("face models"));
+
+        probes.people_photos = PeopleScan::Resting(Some("worker failed".into()));
+        let rest = run_preflight(dir.path(), &conn, &probes).checks["people_photos"].clone();
+        assert_eq!(rest.status, WARNING);
+        assert_eq!(
+            rest.message,
+            "Finding people in photos is paused after errors."
+        );
+        assert_eq!(rest.details.unwrap()["last_error"], "worker failed");
+        assert!(rest.more.as_deref().unwrap().contains("half an hour"));
     }
 
     /// A mounted drive with one email backup per `(name, search, ocr)` switch.

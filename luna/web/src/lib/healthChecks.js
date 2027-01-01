@@ -23,6 +23,7 @@ export const CHECK_LABELS = {
   search_inside: "Searching inside files",
   meaning_search: "Search by meaning",
   photo_search: "Photo search",
+  people_photos: "People in photos",
   drive_tools: "Adding and ejecting drives",
   ntfs_support: "NTFS drives",
   erase_tools: "Erasing drives",

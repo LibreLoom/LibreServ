@@ -9,6 +9,8 @@
 #                           text encoder), tokenizer.json. The text encoder must
 #                           stay float32: int8 costs this model 15 points of
 #                           recall, while the int8 image encoder loses under 1.
+#   models/face/            People in Photos: YuNet detector (MIT) and AuraFace-v1
+#                           embedder (Apache-2.0), plus their licence texts.
 #
 # Every download is pinned by revision and sha256. The two TinyCLIP encoders
 # are cut out of the community ONNX export with onnx.utils.extract_model
@@ -31,6 +33,8 @@ HF="https://huggingface.co"
 M2V_REV="bf8b056651a2c21b8d2565580b8569da283cab23"
 CLIP_REV="737108a175dc6c043d9e64cf738baa91a272f7cb"
 CLIP_REPO="onnx-community/TinyCLIP-ViT-40M-32-Text-19M-LAION400M-ONNX"
+YUNET_REV="47534e27c9851bb1128ccc0102f1145e27f23f98"
+AURAFACE_REV="af6d057c9b0ec4071d4c49c80e3539258798b609"
 ONNX_VERSION="1.23.2"
 PYTHON_IMAGE="docker.io/library/python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b"
 
@@ -41,6 +45,10 @@ potion-base-8M/tokenizer.json|$HF/minishlab/potion-base-8M/resolve/$M2V_REV/toke
 src/model.onnx|$HF/$CLIP_REPO/resolve/$CLIP_REV/onnx/model.onnx|893cc6ae59654fb23d22747d3af35442bab5ed995a493834f65a58fc4af4cf84
 src/model_int8.onnx|$HF/$CLIP_REPO/resolve/$CLIP_REV/onnx/model_int8.onnx|0843578fa3e1c386a3be5250ccb13cc8836d062876a34756f380a2e371e86a75
 tinyclip/tokenizer.json|$HF/$CLIP_REPO/resolve/$CLIP_REV/tokenizer.json|6d9109cc838977f3ca94a379eec36aecc7c807e1785cd729660ca2fc0171fb35
+face/detector.onnx|https://media.githubusercontent.com/media/opencv/opencv_zoo/$YUNET_REV/models/face_detection_yunet/face_detection_yunet_2026may.onnx|ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0
+face/embedder.onnx|$HF/fal/AuraFace-v1/resolve/$AURAFACE_REV/glintr100.onnx|a7933ea5330113b01c9b60351d8f4c33003f145d8470ac5f0e52ee2effe25c60
+face/LICENSE-YuNet|https://raw.githubusercontent.com/opencv/opencv_zoo/$YUNET_REV/models/face_detection_yunet/LICENSE|c83b8120c50ccbd4c4f96edf53141bdd566ebb8f8e9227e415326aa1b1aba958
+face/LICENSE-AuraFace|$HF/fal/AuraFace-v1/resolve/$AURAFACE_REV/LICENSE.md|609e2cb599f84aaa41d8ef29d8fdb04d164fab22e8d9292ca34a599d0f56a338
 "
 # Extracted encoders: name|sha256
 EXTRACTED="
@@ -134,17 +142,27 @@ echo "$EXTRACTED" | while IFS='|' read -r name sum; do
 done
 
 cat > "$STAGE/SOURCES.txt" <<EOF
-Search models in this folder (both MIT licensed by their authors):
+Models in this folder:
 
-potion-base-8M — Model2Vec static embeddings by Minish Lab
+potion-base-8M — Model2Vec static embeddings by Minish Lab (MIT)
   $HF/minishlab/potion-base-8M (revision $M2V_REV)
 
-tinyclip — TinyCLIP-ViT-40M-32-Text-19M-LAION400M by the TinyCLIP authors
+tinyclip — TinyCLIP-ViT-40M-32-Text-19M-LAION400M by the TinyCLIP authors (MIT)
   $HF/wkcn/TinyCLIP-ViT-40M-32-Text-19M-LAION400M
   ONNX export: $HF/$CLIP_REPO (revision $CLIP_REV)
   image.onnx is the image encoder cut out of onnx/model_int8.onnx and
   text.onnx the text encoder cut out of onnx/model.onnx (float32), both
   with onnx $ONNX_VERSION.
+
+face/detector.onnx — YuNet face detector by Shiqi Yu (MIT)
+  https://github.com/opencv/opencv_zoo/tree/$YUNET_REV/models/face_detection_yunet
+  face_detection_yunet_2026may.onnx, licence in face/LICENSE-YuNet.
+
+face/embedder.onnx — AuraFace-v1 by fal (Apache-2.0)
+  $HF/fal/AuraFace-v1 (revision $AURAFACE_REV)
+  glintr100.onnx, ResNet100 ArcFace embedder; licence in face/LICENSE-AuraFace.
+  Only the recognition graph is shipped; the other files in that repository
+  are InsightFace models under non-commercial terms and are not included.
 EOF
 
 mkdir -p "$OUT"

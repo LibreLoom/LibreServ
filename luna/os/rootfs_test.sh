@@ -242,6 +242,26 @@ assert_file_lacks "$BUILD" 'fs/f2fs' \
 	"runtime modules must keep F2FS support"
 assert_file_has "$ROOT/os/build/validate-rootfs.sh" 'for _driver in aacraid hpsa megaraid_sas mpt3sas vmw_pvscsi smartpqi mtip32xx firewire-sbp2' \
 	"image validation must prove the initramfs carries broad root-storage drivers"
+assert_file_has "$BUILD" 'os/face/luna-face.cpp' \
+	"rootfs build must compile the People in Photos face worker"
+assert_file_has "$BUILD" 'install -m 0755 "$_face_tmp/luna-face" "$ROOTFS/usr/local/bin/luna-face"' \
+	"rootfs build must install luna-face next to lunad"
+assert_file_has "$ROOT/os/build/validate-rootfs.sh" 'usr/local/bin/luna-face' \
+	"image validation must require the face worker"
+assert_file_has "$ROOT/os/build/validate-rootfs.sh" 'usr/share/luna/models/face/embedder.onnx' \
+	"image validation must require the face models"
+assert_file_has "$ROOT/os/build/validate-rootfs.sh" 'luna-face \\' \
+	"image validation must load the face models in the target filesystem"
+assert_file_has "$ROOT/os/build/input-hash.sh" 'face/luna-face.cpp' \
+	"OS input hash must include the face worker source"
+assert_file_has "$ROOT/scripts/build-models-pack.sh" 'face/detector.onnx|' \
+	"models pack must fetch the YuNet detector"
+assert_file_has "$ROOT/scripts/build-models-pack.sh" 'face/embedder.onnx|' \
+	"models pack must fetch the AuraFace embedder"
+assert_file_has "$ROOT/scripts/build-models-pack.sh" 'ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0' \
+	"models pack must pin YuNet by sha256"
+assert_file_has "$ROOT/scripts/build-models-pack.sh" 'a7933ea5330113b01c9b60351d8f4c33003f145d8470ac5f0e52ee2effe25c60' \
+	"models pack must pin AuraFace by sha256"
 assert_file_has "$ROOT/os/lib/host-podman.sh" 'refresh=%s' \
 	"a requested package refresh must also invalidate the cached kernel image"
 # The kernel build skips the trees the image throws away, and must never skip a

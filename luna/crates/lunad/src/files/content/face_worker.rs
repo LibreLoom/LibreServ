@@ -6,8 +6,8 @@
 //! photo in Rust and sends an oriented RGB8 image; the worker answers with
 //! normalised face boxes, confidence scores and embeddings.
 //!
-//! Until the Phase 0 model licence gate clears and a real worker plus both
-//! models ship, [`installed`] is false and people scanning stays off.
+//! The worker and both models ship in the Luna OS image and models pack. When
+//! either is missing, [`installed`] is false and people scanning stays off.
 
 #[cfg(not(unix))]
 use std::io::Write;
@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::photos::faces::DetectedFace;
+use crate::photos::faces::{DetectedFace, MIN_FACE_PX};
 use crate::sandbox::{self, SandboxIo};
 
 /// Model folder under `<pack root>/models/`.
@@ -36,9 +36,8 @@ const MAX_EMBEDDING_DIM: u32 = 2048;
 /// library and stacks on top of the models' resident size). Sized to fit a
 /// 1 GB box.
 const WORKER_MEMORY: u64 = 768 * 1024 * 1024;
-/// Free memory needed before starting the worker. Placeholder until the face
-/// models are calibrated on 1 GB and 512 MB hardware (Phase 0 of the People
-/// plan); 128 MiB was far too little headroom for a model worker.
+/// Free memory needed before starting the worker on a 1 GB box. 512 MB boxes
+/// defer scanning at `memory_supports_scan()` before reaching this check.
 const START_FREE_BYTES: u64 = 256 * 1024 * 1024;
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -305,7 +304,10 @@ impl Worker {
 
 fn start() -> Result<Running, Unavailable> {
     let bin = worker_bin().ok_or(Unavailable::NotInstalled)?;
-    let dir = model_dir();
+    start_with(bin, model_dir())
+}
+
+fn start_with(bin: PathBuf, dir: PathBuf) -> Result<Running, Unavailable> {
     if !dir.join(DETECTOR_MODEL).is_file() || !dir.join(EMBEDDER_MODEL).is_file() {
         return Err(Unavailable::NotInstalled);
     }
@@ -367,7 +369,13 @@ pub fn detect_and_embed(
     payload.extend_from_slice(&width.to_le_bytes());
     payload.extend_from_slice(&height.to_le_bytes());
     payload.extend_from_slice(rgb);
-    workers().request(&payload)
+    let faces = workers().request(&payload)?;
+    let min_w = MIN_FACE_PX / width as f32;
+    let min_h = MIN_FACE_PX / height as f32;
+    Ok(faces
+        .into_iter()
+        .filter(|face| face.x2 - face.x1 >= min_w && face.y2 - face.y1 >= min_h)
+        .collect())
 }
 
 fn exchange(child: &mut Child, payload: &[u8]) -> io::Result<Vec<DetectedFace>> {
@@ -393,6 +401,16 @@ fn exchange(child: &mut Child, payload: &[u8]) -> io::Result<Vec<DetectedFace>> 
         if ![x1, y1, x2, y2, score].iter().all(|v| v.is_finite()) {
             return Err(invalid_response(
                 "worker returned a non-finite face box or score",
+            ));
+        }
+        if x1 < 0.0 || y1 < 0.0 || x2 > 1.0 || y2 > 1.0 || x2 <= x1 || y2 <= y1 {
+            return Err(invalid_response(
+                "worker returned a face box outside the image",
+            ));
+        }
+        if !(0.0..=1.0).contains(&score) {
+            return Err(invalid_response(
+                "worker returned a face score outside 0..=1",
             ));
         }
         let mut dim_raw = [0u8; 4];
@@ -545,11 +563,11 @@ fn read_exact_deadline(child: &mut Child, buf: &mut [u8], deadline: Instant) -> 
 
 /// Why people scanning is off right now, or `None` when it can run.
 pub fn off_reason() -> Option<&'static str> {
-    if !installed() {
-        return Some("not_installed");
-    }
     if !crate::photos::faces::memory_supports_scan() {
         return Some("low_memory");
+    }
+    if !installed() {
+        return Some("not_installed");
     }
     if workers().status().0 {
         return Some("failing");
@@ -560,4 +578,205 @@ pub fn off_reason() -> Option<&'static str> {
 /// The last worker failure, for diagnostics.
 pub fn last_error() -> Option<String> {
     workers().status().1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    fn response_bytes(faces: &[(f32, f32, f32, f32, f32, &[f32])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&(faces.len() as u32).to_le_bytes());
+        for (x1, y1, x2, y2, score, embedding) in faces {
+            for v in [x1, y1, x2, y2, score] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            out.extend_from_slice(&(embedding.len() as u32).to_le_bytes());
+            for v in *embedding {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        out
+    }
+
+    fn response_child(bytes: &[u8]) -> (tempfile::TempDir, Child) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("response.bin");
+        std::fs::write(&path, bytes).unwrap();
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exec cat \"$1\"", "sh"])
+            .arg(&path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        (dir, child)
+    }
+
+    #[test]
+    fn worker_error_carries_the_captured_stderr() {
+        assert_eq!(
+            worker_error("worker did not start", "model missing".into()),
+            Unavailable::Failed("worker did not start: model missing".into())
+        );
+        assert_eq!(
+            worker_error("worker did not start", String::new()),
+            Unavailable::Failed("worker did not start".into())
+        );
+    }
+
+    #[test]
+    fn exchange_reads_faces_and_embeddings_in_order() {
+        let (_dir, mut child) = response_child(&response_bytes(&[
+            (0.1, 0.2, 0.3, 0.4, 0.5, &[0.25, -0.5, 1.0]),
+            (0.0, 0.0, 1.0, 1.0, 0.9, &[1.0; 4]),
+        ]));
+        let faces = exchange(&mut child, &[]).unwrap();
+        assert_eq!(faces.len(), 2);
+        assert_eq!(
+            (
+                faces[0].x1,
+                faces[0].y1,
+                faces[0].x2,
+                faces[0].y2,
+                faces[0].score
+            ),
+            (0.1, 0.2, 0.3, 0.4, 0.5)
+        );
+        assert_eq!(faces[0].embedding, vec![0.25, -0.5, 1.0]);
+        assert_eq!(faces[1].embedding, vec![1.0; 4]);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn exchange_rejects_malformed_worker_answers() {
+        for (label, bytes) in [
+            (
+                "too many faces",
+                (MAX_WORKER_FACES + 1).to_le_bytes().to_vec(),
+            ),
+            (
+                "non-finite box",
+                response_bytes(&[(f32::NAN, 0.1, 0.2, 0.3, 0.9, &[1.0])]),
+            ),
+            (
+                "box outside image",
+                response_bytes(&[(-0.1, 0.1, 0.2, 0.3, 0.9, &[1.0])]),
+            ),
+            (
+                "score outside range",
+                response_bytes(&[(0.1, 0.1, 0.2, 0.2, 1.5, &[1.0])]),
+            ),
+            (
+                "dimension zero",
+                response_bytes(&[(0.1, 0.1, 0.2, 0.2, 0.9, &[])]),
+            ),
+            (
+                "dimension too large",
+                response_bytes(&[(0.1, 0.1, 0.2, 0.2, 0.9, &vec![0.0; 2049])]),
+            ),
+            (
+                "non-finite embedding",
+                response_bytes(&[(0.1, 0.1, 0.2, 0.2, 0.9, &[f32::INFINITY])]),
+            ),
+            (
+                "truncated answer",
+                response_bytes(&[(0.1, 0.1, 0.2, 0.2, 0.9, &[1.0, 2.0])])
+                    .into_iter()
+                    .take(24)
+                    .collect(),
+            ),
+        ] {
+            let (_dir, mut child) = response_child(&bytes);
+            let err = exchange(&mut child, &[]).unwrap_err();
+            assert!(
+                matches!(
+                    err.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+                ),
+                "{label}: {err}"
+            );
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    #[test]
+    fn detect_and_embed_validates_its_input_before_starting_a_worker() {
+        assert!(matches!(
+            detect_and_embed(&[], 0, 0),
+            Err(Unavailable::InvalidInput(_))
+        ));
+        assert!(matches!(
+            detect_and_embed(&[0u8; 4], 2, 2),
+            Err(Unavailable::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn start_with_waits_for_ready_and_exchanges_one_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models").join("face");
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::write(models.join("detector.onnx"), b"x").unwrap();
+        std::fs::write(models.join("embedder.onnx"), b"x").unwrap();
+        let response = dir.path().join("response.bin");
+        std::fs::write(
+            &response,
+            response_bytes(&[(0.1, 0.1, 0.5, 0.5, 0.9, &[0.5, 0.25])]),
+        )
+        .unwrap();
+        let script = dir.path().join("stub-luna-face.sh");
+        // One 64x64 RGB request is 8 + 64*64*3 = 12296 bytes.
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf R\nhead -c 12296 >/dev/null\ncat '{}'\n",
+                response.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut running = start_with(script, models).unwrap();
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&64u32.to_le_bytes());
+        payload.extend_from_slice(&64u32.to_le_bytes());
+        payload.extend_from_slice(&vec![0u8; 64 * 64 * 3]);
+        let faces = exchange(&mut running.child, &payload).unwrap();
+        let _ = running.child.kill();
+        let _ = running.child.wait();
+        assert_eq!(faces.len(), 1);
+        assert_eq!(faces[0].embedding, vec![0.5, 0.25]);
+        assert!((faces[0].x2 - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn start_with_reports_a_missing_ready_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models").join("face");
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::write(models.join("detector.onnx"), b"x").unwrap();
+        std::fs::write(models.join("embedder.onnx"), b"x").unwrap();
+        let script = dir.path().join("bad-luna-face.sh");
+        std::fs::write(&script, "#!/bin/sh\necho bad >&2\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let err = match start_with(script, models) {
+            Ok(_) => panic!("worker without a ready byte must fail to start"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(err, Unavailable::Failed(_)) && err.to_string().contains("bad"),
+            "{err}"
+        );
+    }
 }

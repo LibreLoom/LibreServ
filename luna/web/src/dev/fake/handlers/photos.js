@@ -14,8 +14,31 @@ const state = (w) => {
   if (!w.photos) w.photos = makePhotos(60, { videoEvery: 12, favEvery: 9, undatedEvery: 25 });
   if (!w.albumItems) w.albumItems = {};
   if (!w.photoScan) w.photoScan = { busy: false, found_count: 0, drive_label: "", issues: [] };
+  if (!w.photoPeople) {
+    w.photoPeople = {
+      enabled: true,
+      memory_ok: true,
+      scanning: false,
+      left: 0,
+      has_data: false,
+      pending_drives: [],
+      paused: null,
+      people: [],
+      hidden_people: [],
+      faces: {},
+      suggestions: {},
+      person_faces: {},
+    };
+  }
   return w.photoScan;
 };
+
+const peopleState = (w) => {
+  state(w);
+  return w.photoPeople;
+};
+
+const faceKeyOf = (driveId, path) => `${driveId}\0${path}`;
 
 /** Lets a scenario make an action fail after N successful calls ("fails partway"). */
 function mayFail(g) {
@@ -338,24 +361,170 @@ get("/api/v1/photos/status", ({ world }) => {
   return { busy: Boolean(g.busy), scanning: Boolean(g.busy), phase: g.phase ?? (g.busy ? "scanning" : "idle"), pending: g.pending ?? 0, search_reading: Boolean(g.searchReading), photos_unread: g.searchReading ? (g.photosUnread ?? 120) : 0, files_unread: g.searchReading ? (g.filesUnread ?? 140) : 0, people_reading: peopleReading, people_left: peopleReading ? (g.peopleLeft ?? 0) : null, drive_id: null, drive_label: g.drive_label || null, found_count: g.found_count || 0, issues: g.issues || [] };
 });
 
-get("/api/v1/photos/people", () => ({
-  enabled: true,
-  memory_ok: true,
-  scanning: false,
-  left: 0,
-  people: [],
-  hidden_people: [],
+get("/api/v1/photos/people", ({ world, query }) => {
+  const p = peopleState(world);
+  const all = query?.all === "1" || query?.all === "true";
+  const hidden = query?.hidden === "1" || query?.hidden === "true";
+  return {
+    enabled: p.enabled,
+    memory_ok: p.memory_ok,
+    scanning: p.scanning,
+    left: p.left ?? 0,
+    people: (p.people ?? []).filter((entry) => all || entry?.kind !== "face"),
+    hidden_people: hidden ? p.hidden_people ?? [] : [],
+  };
+});
+
+get("/api/v1/photos/people/settings", ({ world }) => {
+  const p = peopleState(world);
+  return {
+    enabled: p.enabled,
+    memory_ok: p.memory_ok,
+    has_data: p.has_data,
+    pending_drives: p.pending_drives ?? [],
+    scan: { left: p.left ?? 0, paused: p.paused ?? null },
+  };
+});
+
+put("/api/v1/photos/people/settings", ({ world, body }) => {
+  const p = peopleState(world);
+  p.enabled = Boolean(body?.enabled);
+  p.paused = p.enabled ? null : "People are off";
+  return { ok: true, enabled: p.enabled };
+});
+
+del("/api/v1/photos/people", ({ world }) => {
+  const p = peopleState(world);
+  p.people = [];
+  p.hidden_people = [];
+  p.has_data = false;
+  p.enabled = false;
+  p.paused = "People are off";
+  p.faces = {};
+  p.person_faces = {};
+  p.suggestions = {};
+  const pending = p.pending_drives || [];
+  p.pending_drives = [];
+  return { pending_drives: pending };
+});
+
+get("/api/v1/photos/people/:id/suggestions", ({ world, params }) => ({
+  suggestions: peopleState(world).suggestions?.[params.id] || [],
 }));
 
-get("/api/v1/photos/people/settings", () => ({
-  enabled: true,
-  memory_ok: true,
-  has_data: false,
-  pending_drives: [],
-  scan: { left: 0, paused: null },
+get("/api/v1/photos/people/:id/faces", ({ world, params }) => ({
+  faces: peopleState(world).person_faces?.[params.id] || [],
 }));
 
-get("/api/v1/photos/faces", () => ({ faces: [], can_edit: true }));
+put("/api/v1/photos/people/:id/name", ({ world, params, body }) => {
+  const p = peopleState(world);
+  const entry = [...(p.people || []), ...(p.hidden_people || [])].find((e) => e.id === params.id);
+  if (!entry) return fail(404, "Luna can't find that person.");
+  entry.name = String(body?.name || "").trim();
+  entry.kind = "person";
+  p.has_data = true;
+  return { ok: true };
+});
+
+put("/api/v1/photos/people/:id/hidden", ({ world, params, body }) => {
+  const p = peopleState(world);
+  const hidden = Boolean(body?.hidden);
+  const from = hidden ? p.people : p.hidden_people;
+  const to = hidden ? p.hidden_people : p.people;
+  const at = (from || []).findIndex((e) => e.id === params.id);
+  if (at < 0) return fail(404, "Luna can't find that person.");
+  const [entry] = from.splice(at, 1);
+  entry.hidden = hidden ? true : undefined;
+  if (!entry.name) delete entry.name;
+  to.push(entry);
+  return { ok: true };
+});
+
+post("/api/v1/photos/people/merge", ({ world, body }) => {
+  const p = peopleState(world);
+  const sourceId = body?.source_id;
+  const targetId = body?.target_id;
+  if (sourceId === targetId) return { ok: true };
+  const findEntry = (id) => [...(p.people || []), ...(p.hidden_people || [])].find((e) => e.id === id);
+  const source = findEntry(sourceId);
+  if (!source) return fail(404, "Luna can't find the person to merge.");
+  const target = findEntry(targetId);
+  if (!target) {
+    // Merging an unnamed group into a person token the fake has no row for
+    // yet: keep one row under the target id so the next refresh is usable.
+    source.id = targetId;
+    source.kind = targetId.startsWith("p:") ? "person" : "group";
+    if (!source.name) source.name = null;
+    p.has_data = true;
+    return { ok: true };
+  }
+  target.count = (target.count || 0) + (source.count || 0);
+  p.people = (p.people || []).filter((e) => e.id !== sourceId);
+  p.hidden_people = (p.hidden_people || []).filter((e) => e.id !== sourceId);
+  p.has_data = true;
+  return { ok: true };
+});
+
+post("/api/v1/photos/people/:id/split", ({ world, params, body }) => {
+  const p = peopleState(world);
+  const entry = [...(p.people || []), ...(p.hidden_people || [])].find((e) => e.id === params.id);
+  if (!entry) return fail(404, "Luna can't find that person.");
+  const picked = new Set(Array.isArray(body?.faces) ? body.faces : []);
+  const faces = p.person_faces?.[params.id];
+  if (Array.isArray(faces)) {
+    p.person_faces[params.id] = faces.filter((face) => !picked.has(face.id));
+  }
+  const moved = Math.max(0, Math.min(entry.count || 0, picked.size));
+  if (moved > 0) {
+    entry.count = Math.max(0, (entry.count || 0) - moved);
+    const newId = `g:d1:${nextId("split")}`;
+    const group = {
+      id: newId,
+      kind: moved >= 2 ? "group" : "face",
+      name: null,
+      count: moved,
+      can_edit: true,
+      cover: null,
+    };
+    p.people = p.people || [];
+    p.people.push(group);
+    const movedFaces = Array.isArray(faces) ? faces.filter((face) => picked.has(face.id)) : [];
+    if (movedFaces.length) {
+      p.person_faces = p.person_faces || {};
+      p.person_faces[newId] = movedFaces;
+    }
+  }
+  return { ok: true };
+});
+
+get("/api/v1/photos/faces", ({ world, query }) => {
+  const p = peopleState(world);
+  const faces = query?.drive_id && query?.path
+    ? p.faces?.[faceKeyOf(query.drive_id, query.path)] || []
+    : [];
+  return { faces, can_edit: true };
+});
+
+post("/api/v1/photos/faces/:face/not-person", ({ world, params, body }) => {
+  const p = peopleState(world);
+  for (const faces of Object.values(p.faces || {})) {
+    const list = Array.isArray(faces) ? faces : [];
+    const at = list.findIndex((f) => f.id === params.face);
+    if (at >= 0) {
+      list.splice(at, 1);
+      break;
+    }
+  }
+  if (body?.person_id) {
+    p.person_faces = p.person_faces || {};
+    for (const faces of Object.values(p.person_faces)) {
+      if (!Array.isArray(faces)) continue;
+      const at = faces.findIndex((f) => f.id === params.face);
+      if (at >= 0) faces.splice(at, 1);
+    }
+  }
+  return { ok: true };
+});
 
 get("/api/v1/photos/cameras", ({ world }) => {
   const g = state(world);

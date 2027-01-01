@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# Dev copy of the helper programs and search models Luna's System check looks
-# for, so a dev lunad reports them as working. Everything lands in
-# $LUNA_DATA_DIR/tools and $LUNA_DATA_DIR/models (gitignored), no root needed:
+# Dev copy of the helper programs and models Luna's System check looks for, so
+# a dev lunad reports them as working. Everything lands in $LUNA_DATA_DIR/tools
+# and $LUNA_DATA_DIR/models (gitignored), no root needed:
 #
 #   smartctl, heif-convert   already installed ones are used; missing ones are unpacked
 #                            from the distro's package (apt, dnf or pacman) without root
-#   luna-clip                os/clip/luna-clip.cpp built against ONNX Runtime
-#                            (header + library from the Microsoft.ML.OnnxRuntime NuGet package)
-#   models/                  the search models pack (make models-pack output)
+#   luna-clip, luna-face     os/clip/luna-clip.cpp and os/face/luna-face.cpp built
+#                            against ONNX Runtime (header + library from the
+#                            Microsoft.ML.OnnxRuntime NuGet package)
+#   models/                  the models pack (make models-pack output)
 #
-# Then run lunad with PATH and LUNA_CLIP_BIN from `make dev` / `make dev-daemon`.
+# Then run lunad with PATH, LUNA_CLIP_BIN and LUNA_FACE_BIN from `make dev` /
+# `make dev-daemon`.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -88,28 +90,48 @@ if [ ! -x "$TOOLS/bin/luna-clip" ] \
   || [ "$ROOT/os/clip/luna-clip.cpp" -nt "$TOOLS/bin/luna-clip" ]; then
   need_clip=1
 fi
-if [ "$need_clip" = 1 ]; then
+need_face=0
+if [ ! -x "$TOOLS/bin/luna-face" ] \
+  || [ "$(cat "$TOOLS/ort/VERSION" 2>/dev/null || true)" != "$ORT_VERSION" ] \
+  || [ "$ROOT/os/face/luna-face.cpp" -nt "$TOOLS/bin/luna-face" ]; then
+  need_face=1
+fi
+if [ "$need_clip" = 1 ] || [ "$need_face" = 1 ]; then
   case "$(uname -m)" in
     x86_64) ort_rid=linux-x64 ;;
     aarch64) ort_rid=linux-arm64 ;;
-    *) echo "luna-clip requires ONNX Runtime for x86-64 or ARM64 Linux" >&2; exit 1 ;;
+    *) echo "luna-clip and luna-face require ONNX Runtime for x86-64 or ARM64 Linux" >&2; exit 1 ;;
   esac
-  echo "==> luna-clip (ONNX Runtime $ORT_VERSION)"
-  curl -fsSL -o "$WORK/ort.nupkg" "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/$ORT_VERSION"
-  rm -rf "$TOOLS/ort/include" "$TOOLS/ort/lib"
-  mkdir -p "$TOOLS/ort/include" "$TOOLS/ort/lib"
-  unzip -o -j -q "$WORK/ort.nupkg" "build/native/include/*" -d "$TOOLS/ort/include"
-  unzip -o -j -q "$WORK/ort.nupkg" "runtimes/$ort_rid/native/libonnxruntime.so" -d "$TOOLS/ort/lib"
-  ln -sf libonnxruntime.so "$TOOLS/ort/lib/libonnxruntime.so.1"
-  g++ -O2 -std=c++17 -Wall -Werror -I"$TOOLS/ort/include" "$ROOT/os/clip/luna-clip.cpp" \
-    -Wl,-rpath,'$ORIGIN/../ort/lib' -L"$TOOLS/ort/lib" -l:libonnxruntime.so -o "$TOOLS/bin/luna-clip.new"
-  mv "$TOOLS/bin/luna-clip.new" "$TOOLS/bin/luna-clip"
+  echo "==> ONNX Runtime helpers (version $ORT_VERSION)"
+  if [ "$need_clip" = 1 ] \
+    || [ "$(cat "$TOOLS/ort/VERSION" 2>/dev/null || true)" != "$ORT_VERSION" ] \
+    || [ ! -f "$TOOLS/ort/include/onnxruntime_c_api.h" ]; then
+    curl -fsSL -o "$WORK/ort.nupkg" "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/$ORT_VERSION"
+    rm -rf "$TOOLS/ort/include" "$TOOLS/ort/lib"
+    mkdir -p "$TOOLS/ort/include" "$TOOLS/ort/lib"
+    unzip -o -j -q "$WORK/ort.nupkg" "build/native/include/*" -d "$TOOLS/ort/include"
+    unzip -o -j -q "$WORK/ort.nupkg" "runtimes/$ort_rid/native/libonnxruntime.so" -d "$TOOLS/ort/lib"
+    ln -sf libonnxruntime.so "$TOOLS/ort/lib/libonnxruntime.so.1"
+  fi
+  if [ "$need_clip" = 1 ]; then
+    g++ -O2 -std=c++17 -Wall -Werror -I"$TOOLS/ort/include" "$ROOT/os/clip/luna-clip.cpp" \
+      -Wl,-rpath,'$ORIGIN/../ort/lib' -L"$TOOLS/ort/lib" -l:libonnxruntime.so -o "$TOOLS/bin/luna-clip.new"
+    mv "$TOOLS/bin/luna-clip.new" "$TOOLS/bin/luna-clip"
+  fi
+  if [ "$need_face" = 1 ]; then
+    g++ -O2 -std=c++17 -Wall -Werror -I"$TOOLS/ort/include" "$ROOT/os/face/luna-face.cpp" \
+      -Wl,-rpath,'$ORIGIN/../ort/lib' -L"$TOOLS/ort/lib" -l:libonnxruntime.so -o "$TOOLS/bin/luna-face.new"
+    mv "$TOOLS/bin/luna-face.new" "$TOOLS/bin/luna-face"
+  fi
   printf '%s\n' "$ORT_VERSION" > "$TOOLS/ort/VERSION"
 fi
 
-if [ ! -f "$DATA_DIR/models/tinyclip/image.onnx" ]; then
-  echo "==> search models"
-  [ -f "$ROOT/os/dist/models-pack.tar.zst" ] || sh "$ROOT/scripts/build-models-pack.sh"
+if [ ! -f "$DATA_DIR/models/tinyclip/image.onnx" ] || [ ! -f "$DATA_DIR/models/face/embedder.onnx" ]; then
+  echo "==> models"
+  if [ ! -f "$ROOT/os/dist/models-pack.tar.zst" ] \
+    || ! zstd -dc "$ROOT/os/dist/models-pack.tar.zst" | tar -t 2>/dev/null | grep -Fx 'models/face/embedder.onnx' >/dev/null; then
+    sh "$ROOT/scripts/build-models-pack.sh"
+  fi
   zstd -dc "$ROOT/os/dist/models-pack.tar.zst" | tar -x -C "$DATA_DIR"
 fi
 

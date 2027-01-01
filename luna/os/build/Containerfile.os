@@ -43,8 +43,9 @@ COPY kernel-build.sh /kernel-build.sh
 RUN echo "kernel recipe $KERNEL_RECIPE" && sh /kernel-build.sh
 
 FROM ${ALPINE_IMAGE}
-# g++ and onnxruntime-dev build luna-clip (os/clip), photo search's model
-# runner, against the same Alpine ONNX Runtime the image ships.
+# g++ and onnxruntime-dev build luna-clip (os/clip) and luna-face (os/face),
+# photo search's and People in Photos' model runners, against the same Alpine
+# ONNX Runtime the image ships.
 # kmod trims the rootfs (lib/build-rootfs.d/06.frag): depmod rewrites the module
 # index after the pruned drivers are gone.
 RUN apk add --no-cache e2fsprogs xz tar curl ca-certificates zstd g++ onnxruntime-dev \

@@ -8,6 +8,7 @@ describe("healthChecks", () => {
     expect(labelFor("database")).toBe("Accounts and settings");
     expect(labelFor("office_pack")).toBe("Documents, spreadsheets, and presentations");
     expect(labelFor("os_update_record")).toBe("Installed system version");
+    expect(labelFor("people_photos")).toBe("People in photos");
   });
 
   it("ranks failures before warnings before passes", () => {

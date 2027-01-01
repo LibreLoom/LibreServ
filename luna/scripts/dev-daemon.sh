@@ -33,6 +33,7 @@ export LUNA_CONNECT_URL="${LUNA_CONNECT_URL:-http://127.0.0.1:18765}"
 # Dev tools from `make dev-tools` (drive health, iPhone photos, smart search).
 export PATH="$DATA_DIR/tools/bin:$PATH"
 [ -x "$DATA_DIR/tools/bin/luna-clip" ] && export LUNA_CLIP_BIN="$DATA_DIR/tools/bin/luna-clip"
+[ -x "$DATA_DIR/tools/bin/luna-face" ] && export LUNA_FACE_BIN="$DATA_DIR/tools/bin/luna-face"
 # No --clear: cargo-watch's clearscreen fails in headless/CI terminals (no terminfo).
 exec cargo watch \
   -w crates \

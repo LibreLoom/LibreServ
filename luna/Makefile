@@ -57,14 +57,14 @@ run: build
 # Dev builds default to the local Connect mock so a mock device token never polls
 # production. Override LUNA_CONNECT_URL to point at another Connect host.
 LUNA_CONNECT_URL ?= http://127.0.0.1:18765
-DEV_ENV = PATH="$(DATA_DIR)/tools/bin:$$PATH:/usr/local/sbin:/usr/sbin:/sbin" LUNA_CLIP_BIN="$(DATA_DIR)/tools/bin/luna-clip" LUNA_DATA_DIR="$(DATA_DIR)" LUNA_CONNECT_URL="$(LUNA_CONNECT_URL)"
+DEV_ENV = PATH="$(DATA_DIR)/tools/bin:$$PATH:/usr/local/sbin:/usr/sbin:/sbin" LUNA_CLIP_BIN="$(DATA_DIR)/tools/bin/luna-clip" LUNA_FACE_BIN="$(DATA_DIR)/tools/bin/luna-face" LUNA_DATA_DIR="$(DATA_DIR)" LUNA_CONNECT_URL="$(LUNA_CONNECT_URL)"
 
 dev: build-daemon
 	@echo "==> luna dev — daemon http://localhost:$(PORT) + UI http://localhost:$${VITE_DEV_PORT:-3001}"
 	@echo "    Tip: spawn test drives with: make mock-drive ARGS=\"spawn <name> <preset>\""
 	@echo "    Tip: dev lists only mock drives. LUNA_MOCK_DRIVES=1 adds real hardware, =0 turns mocks off"
-	@[ -x "$(DATA_DIR)/tools/bin/luna-clip" ] || \
-	  echo "    Tip: drive health, iPhone photos and smart search need: make dev-tools"
+	@[ -x "$(DATA_DIR)/tools/bin/luna-clip" ] && [ -x "$(DATA_DIR)/tools/bin/luna-face" ] || \
+	  echo "    Tip: drive health, iPhone photos, smart search and people in photos need: make dev-tools"
 	@[ -d "$(DATA_DIR)/eurooffice" ] || \
 	  echo "    Tip: office editing needs the EuroOffice pack: make eurooffice"
 	@[ -d "$(DATA_DIR)/drawio" ] || \
@@ -139,21 +139,23 @@ drawio:
 drawio-pack:
 	LUNA_DATA_DIR="$(DATA_DIR)" sh scripts/build-drawio-pack.sh
 
-# Search models pack (MIT, never committed): Model2Vec for meaning search and
-# TinyCLIP for photo search, pinned by sha256 -> os/dist/models-pack.tar.zst,
-# unpacked into the OS image at /usr/share/luna/models (05.frag).
+# Models pack (never committed): Model2Vec for meaning search, TinyCLIP for
+# photo search, and YuNet plus AuraFace for People in Photos, pinned by sha256
+# -> os/dist/models-pack.tar.zst, unpacked into the OS image at
+# /usr/share/luna/models (05.frag).
 models-pack:
 	sh scripts/build-models-pack.sh
 
 # Dev copy of the models in $(DATA_DIR)/models, where a dev lunad looks when
 # the image copy is missing. Photo search also needs a luna-clip binary
-# (os/clip/luna-clip.cpp) built against your system's ONNX Runtime, passed as
-# LUNA_CLIP_BIN; without it photo search is simply off.
+# (os/clip/luna-clip.cpp) and People in Photos needs a luna-face binary
+# (os/face/luna-face.cpp), built against your system's ONNX Runtime and passed
+# as LUNA_CLIP_BIN and LUNA_FACE_BIN; without them those features are simply off.
 models: models-pack
 	mkdir -p "$(DATA_DIR)"
 	zstd -dc os/dist/models-pack.tar.zst | tar -x -C "$(DATA_DIR)"
 
-# smartctl, heif-convert, luna-clip and the search models, no root needed.
+# smartctl, heif-convert, luna-clip, luna-face and the models, no root needed.
 dev-tools:
 	LUNA_DATA_DIR="$(DATA_DIR)" bash scripts/install-dev-tools.sh
 

@@ -37,7 +37,9 @@ OCR reads PNG/TIFF/BMP/WebP images, JPEGs without camera details, and PDF pages 
 
 ## Health check
 
-Three rows in the system check: `search_inside` (the PDF and OCR tools), `meaning_search`, and `photo_search`. A missing model or tool is a warning that says what still works. Photo search being off because the box has too little memory is reported as a pass with that explanation. A paused photo search is a warning that includes its last error.
+Four rows in the system check: `search_inside` (the PDF and OCR tools), `meaning_search`, `photo_search`, and `people_photos` for People in photos. A missing model or tool is a warning that says what still works. Photo search and People in photos being off because the box has too little memory are reported as a pass with that explanation; People in photos being turned off by an Admin is also a pass and keeps existing faces and names. A paused photo search or People in photos is a warning that includes its last error.
+
+The 512 MB / 1 GB core baseline keeps meaning search and OCR on 1 GB; photo content search (TinyCLIP) remains deliberately off below 1.5 GB total RAM because the float32 text encoder needs about 295 MiB resident. It is the one model-backed search feature deferred at the 1 GB tier.
 
 ## Not yet measured
 
