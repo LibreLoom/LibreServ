@@ -2,7 +2,7 @@
 // handler in crates/lunad/src/api/files.rs (and uploads.rs, search.rs) — its checks,
 // status codes, messages and JSON shape — and asks policy.js who may do what.
 // Copy/move jobs are in ../jobs.js; backups in backups.js.
-import { del, fail, get, post, put, raw } from "../engine.js";
+import { Res, del, fail, get, post, put, raw } from "../engine.js";
 import {
   CAP_EDIT, CAP_UPLOAD, CAP_VIEW, TRASH, canInspectPath, capsOnPath, capsToStr, checkAccess, checkInspect, hasCap,
   hasWriteOnDrive, holdsPrivateFailure, holdsUnreachablePrivate, isAdmin, isTrashPath, privateBoundary, privateHeld,
@@ -160,6 +160,16 @@ get("/api/v1/drives/:id/files", ({ world, user, params, query }) => {
       if (!canInspectPath(world, user, driveId, p)) continue;
     }
     out.push(entryOf(world, user, driveId, p, n));
+  }
+  const limit = Number(query.limit);
+  if (Number.isInteger(limit) && limit > 0 && out.length > limit) {
+    out.sort((a, b) => {
+      const dirDiff = (b.kind === "dir" ? 1 : 0) - (a.kind === "dir" ? 1 : 0);
+      if (dirDiff !== 0) return dirDiff;
+      const cmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+      return cmp !== 0 ? cmp : a.name.localeCompare(b.name);
+    });
+    return new Res(200, out.slice(0, limit), { "X-Luna-Truncated": "1" });
   }
   return out;
 });

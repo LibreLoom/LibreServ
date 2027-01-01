@@ -47,7 +47,8 @@ import SlideCollapse from "@libreloom/ui/components/common/SlideCollapse.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
 import ToastContext from "@libreloom/ui/context/ToastContext.jsx";
-import { fileListKey, fileSourceScope, useFileSource } from "../../lib/fileSource.jsx";
+import { fileListKey, fileListPreviewKey, fileSourceScope, useFileSource } from "../../lib/fileSource.jsx";
+import { PREDICTIVE_CACHE_STALE_MS, readFreshPreview } from "../../lib/predictiveFileCache.js";
 import { BUSY_DRIVE_MESSAGE, isBusyDriveError } from "../../lib/drives.js";
 import { canSeeLinks } from "../../lib/access.js";
 import { MIN_SEARCH_LENGTH, openFileSearch } from "../../lib/fileSearch.js";
@@ -813,6 +814,7 @@ export default function FileBrowser({
   }
 
   const listingKey = fileListKey(source, driveId, path);
+  const previewKey = fileListPreviewKey(source, driveId, path);
   const listingScope = fileSourceScope(source, driveId);
   // The first folder is part of the page, so it stays still. A folder opened
   // later fades in as one surface; the rows themselves never animate.
@@ -834,9 +836,15 @@ export default function FileBrowser({
     queryKey: listingKey,
     queryFn: fetchListing,
     enabled: !!driveId,
+    staleTime: PREDICTIVE_CACHE_STALE_MS,
     // Keep the previous folder visible while the next listing loads so the list
-    // card does not collapse empty and pop back in.
-    placeholderData: (previous, query) => query?.queryKey[1] === listingScope ? previous : undefined,
+    // card does not collapse empty and pop back in. When opening a drive whose
+    // root exceeded the 100-item predictive cap, show its fresh preview while
+    // the full listing loads.
+    placeholderData: (previous, query) => {
+      if (query?.queryKey[1] === listingScope && previous !== undefined) return previous;
+      return /** @type {FileEntry[] | undefined} */ (readFreshPreview(queryClient, previewKey));
+    },
     // A busy drive is usually free again within a moment, so retry quietly
     // before showing an error people would have to dismiss by hand.
     retry: (failureCount, error) =>

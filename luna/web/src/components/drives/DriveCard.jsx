@@ -16,12 +16,30 @@ import LayeredCard from "@libreloom/ui/components/cards/LayeredCard.jsx";
  *   title: React.ReactNode,
  *   status?: React.ReactNode,
  *   children?: React.ReactNode,
- *   action?: { label: string, to?: string, onClick?: () => void, disabled?: boolean } | null,
+ *   action?: {
+ *     label: string,
+ *     to?: string,
+ *     onClick?: () => void,
+ *     disabled?: boolean,
+ *     onMouseEnter?: () => void,
+ *     onMouseLeave?: () => void,
+ *     onFocus?: () => void,
+ *     onPointerDown?: () => void,
+ *   } | null,
  *   className?: string,
  * }} props
  */
 export default function DriveCard({ icon, title, status, children, action, className }) {
   const asLink = Boolean(action?.to);
+  const actionProps = action
+    ? {
+      ...(asLink ? { to: action.to } : {}),
+      ...(action.onMouseEnter ? { onMouseEnter: action.onMouseEnter } : {}),
+      ...(action.onMouseLeave ? { onMouseLeave: action.onMouseLeave } : {}),
+      ...(action.onFocus ? { onFocus: action.onFocus } : {}),
+      ...(action.onPointerDown ? { onPointerDown: action.onPointerDown } : {}),
+    }
+    : undefined;
   return (
     <LayeredCard
       className={className}
@@ -32,7 +50,7 @@ export default function DriveCard({ icon, title, status, children, action, class
       onAction={action?.onClick}
       actionDisabled={action?.disabled}
       actionAs={asLink ? Link : undefined}
-      actionProps={asLink ? { to: action.to } : undefined}
+      actionProps={actionProps && Object.keys(actionProps).length > 0 ? actionProps : undefined}
     >
       {children}
     </LayeredCard>
