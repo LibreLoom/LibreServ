@@ -45,7 +45,6 @@ export const KNOWN_GAPS = [
   { key: "GET /api/v1/photos/faces", path: "*", reason: "New People in Photos route; recorded by the next full luna run." },
   { key: "GET /api/v1/photos/status", path: "$.people_reading", reason: "New People in Photos scanning flag; recorded by the next full luna run." },
   { key: "GET /api/v1/photos/status", path: "$.people_left", reason: "New People in Photos scanning count; recorded by the next full luna run." },
-  { key: "GET /api/v1/photos/filter-facets", path: "$.people", reason: "New People in Photos filter list; recorded by the next full luna run." },
   // Devices moved from access tokens to bearer-token codes with rotation,
   // reconnect state, and coarse activity. The fixture is rewritten by a full
   // ./ci run -p luna.
