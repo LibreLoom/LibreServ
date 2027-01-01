@@ -31,6 +31,9 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
     // Flash-friendly: never auto-relocate pages; checkpoint less often.
     let _ = conn.pragma_update(None, "auto_vacuum", "NONE");
     conn.pragma_update(None, "wal_autocheckpoint", 4000i64)?;
+    // Cap the WAL sidecar so a busy period cannot leave it huge after the
+    // next checkpoint truncates it.
+    conn.pragma_update(None, "journal_size_limit", 16i64 * 1024 * 1024)?;
     // Small appliance OS disks: keep the page cache warm without ballooning RAM.
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.pragma_update(None, "cache_size", -4096i64)?; // 4 MiB
@@ -438,9 +441,35 @@ pub(crate) fn ensure_album_schema(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
-/// Compact the OS-disk DB during idle maintenance (not autovacuum).
+/// SQLite's default page size; luna.db never overrides it.
+const DB_PAGE_BYTES: u64 = 4096;
+/// Only VACUUM once free pages are at least a quarter of the file: rewriting
+/// the whole DB costs flash wear and stalls writers briefly.
+const VACUUM_MIN_FREE_FRACTION_DENOM: i64 = 4;
+/// Skip VACUUM under 8 MiB even when mostly free — too little to reclaim to
+/// justify rewriting the file.
+const VACUUM_MIN_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Should the monthly maintenance VACUUM rewrite luna.db? True only when the
+/// file is large enough and at least a quarter of its pages are free.
+fn should_vacuum(page_count: i64, freelist_count: i64) -> bool {
+    if page_count <= 0 || freelist_count <= 0 {
+        return false;
+    }
+    if (page_count as u64).saturating_mul(DB_PAGE_BYTES) < VACUUM_MIN_FILE_BYTES {
+        return false;
+    }
+    freelist_count.saturating_mul(VACUUM_MIN_FREE_FRACTION_DENOM) >= page_count
+}
+
+/// Compact the OS-disk DB during idle maintenance (not autovacuum), but only
+/// when the freelist has enough reclaimable space to be worth a full rewrite.
 pub fn vacuum_if_possible(conn: &Connection) -> anyhow::Result<()> {
-    conn.execute_batch("VACUUM")?;
+    let page_count: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+    let freelist_count: i64 = conn.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
+    if should_vacuum(page_count, freelist_count) {
+        conn.execute_batch("VACUUM")?;
+    }
     Ok(())
 }
 
@@ -3904,6 +3933,23 @@ mod tests {
             0,
             "nothing left to end"
         );
+    }
+
+    #[test]
+    fn vacuum_decision_needs_enough_free_pages_and_size() {
+        let min_pages = (VACUUM_MIN_FILE_BYTES / DB_PAGE_BYTES) as i64; // 2048 pages
+        // Under 8 MiB: skip even when completely empty.
+        assert!(!should_vacuum(min_pages - 1, min_pages - 1));
+        // Over 8 MiB but under a quarter free: skip.
+        assert!(!should_vacuum(min_pages, min_pages / 4 - 1));
+        // Exactly a quarter free on an 8 MiB file: vacuum.
+        assert!(should_vacuum(min_pages, min_pages / 4));
+        // Plenty of free pages on a large file: vacuum.
+        assert!(should_vacuum(10_000, 9_000));
+        // No free pages or invalid counts: skip.
+        assert!(!should_vacuum(min_pages, 0));
+        assert!(!should_vacuum(0, 0));
+        assert!(!should_vacuum(-1, -1));
     }
 
     #[test]

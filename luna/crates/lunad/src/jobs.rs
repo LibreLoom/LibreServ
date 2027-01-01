@@ -26,8 +26,9 @@ use crate::photos::photos_indexer::PhotosIndexer;
 const COPY_BUF: usize = 1024 * 1024;
 /// Minimum gap between progress writes to luna.db during a copy. Each write
 /// takes the global DB lock and commits on eMMC, so per-buffer writes would
-/// mean one commit per MiB copied.
-const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+/// mean one commit per MiB copied. Finish/error/cancel always write the final
+/// byte count regardless of this interval.
+const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Copy/move work is disk-bound — a couple of jobs already saturate a USB
 /// drive, and every extra one just thrashes it. At most this many run at
@@ -1351,7 +1352,10 @@ fn copy_node(
         }
     }
     output.flush().map_err(JobError::Io)?;
-    output.sync_all().map_err(JobError::Io)?;
+    // Bulk copies only need the file's data (and the size needed to read it)
+    // durable before the rename; fdatasync avoids forcing a full metadata
+    // fsync per file.
+    output.sync_data().map_err(JobError::Io)?;
     drop(output);
     files::install_temp(&tmp, dest, false)?;
     // We own this leaf now; only our cleanup may ever remove it.
@@ -1444,7 +1448,7 @@ fn copy_plain_tree(
             let bytes = std::fs::copy(entry.path(), &target).map_err(JobError::Io)?;
             // No journal on exFAT: the copied file must be on the drive.
             if let Ok(f) = std::fs::File::open(&target) {
-                let _ = f.sync_all();
+                let _ = f.sync_data();
             }
             if count_bytes {
                 st.done += bytes;
