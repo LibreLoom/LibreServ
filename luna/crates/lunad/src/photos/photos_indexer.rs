@@ -109,6 +109,7 @@ pub struct PhotosIndexer {
     working: Arc<AtomicBool>,
     found_count: Arc<AtomicU64>,
     scan_error: Arc<Mutex<Option<ScanError>>>,
+    house_db: Arc<Mutex<Option<Arc<crate::Db>>>>,
     catalog: Arc<SearchIndexer>,
 }
 
@@ -130,6 +131,8 @@ impl PhotosIndexer {
         let worker_working = working.clone();
         let worker_found = found_count.clone();
         let worker_error = scan_error.clone();
+        let house_db: Arc<Mutex<Option<Arc<crate::Db>>>> = Arc::new(Mutex::new(None));
+        let worker_house_db = house_db.clone();
         thread::Builder::new()
             .name("luna-photos-indexer".into())
             .spawn(move || {
@@ -140,6 +143,7 @@ impl PhotosIndexer {
                     worker_working,
                     worker_found,
                     worker_error,
+                    worker_house_db,
                 )
             })
             .expect("spawn photos indexer");
@@ -149,10 +153,16 @@ impl PhotosIndexer {
             working,
             found_count,
             scan_error,
+            house_db,
             catalog,
         });
         indexer.catalog.attach_photos(Arc::downgrade(&indexer));
         indexer
+    }
+
+    /// Give the photo worker the house database for album cleanup/renames.
+    pub fn set_house_db(&self, db: Arc<crate::Db>) {
+        *self.house_db.lock().unwrap_or_else(|e| e.into_inner()) = Some(db);
     }
 
     pub fn pending(&self) -> bool {
@@ -327,6 +337,32 @@ impl PhotosIndexer {
     }
 }
 
+fn purge_album_refs(house_db: &Option<Arc<crate::Db>>, drive_id: &str, paths: &[String]) {
+    let Some(db) = house_db else {
+        return;
+    };
+    let Ok(conn) = db.lock() else {
+        return;
+    };
+    for path in paths {
+        if let Err(e) = photos::remove_album_items_for_path(&conn, drive_id, path) {
+            tracing::debug!(drive_id, path, error = %e, "could not remove album refs");
+        }
+    }
+}
+
+fn rename_album_refs(house_db: &Option<Arc<crate::Db>>, drive_id: &str, from: &str, to: &str) {
+    let Some(db) = house_db else {
+        return;
+    };
+    let Ok(conn) = db.lock() else {
+        return;
+    };
+    if let Err(e) = photos::rename_album_items_for_path(&conn, drive_id, from, to) {
+        tracing::debug!(drive_id, from, to, error = %e, "could not retarget album refs");
+    }
+}
+
 /// What one pass over the email backups found.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct MailbakPhotos {
@@ -349,7 +385,7 @@ pub struct MailbakPhotos {
 /// through the container reader instead, and every thumbnail is decoded from
 /// the attachment bytes, never from a path.
 pub fn index_mailbak_photos(drive_id: &str, root: &Path) -> anyhow::Result<MailbakPhotos> {
-    index_mailbak_photos_with(drive_id, root, &find_mailbak_containers(root))
+    index_mailbak_photos_with(drive_id, root, &find_mailbak_containers(root), None)
 }
 
 /// Reconcile attachment photos for the backups the shared catalog found. One
@@ -359,8 +395,9 @@ pub(crate) fn index_mailbak_photos_with(
     drive_id: &str,
     root: &Path,
     containers: &[String],
+    house_db: Option<Arc<crate::Db>>,
 ) -> anyhow::Result<MailbakPhotos> {
-    let Some(mut pass) = Pass::open(drive_id, root)? else {
+    let Some(mut pass) = Pass::open(drive_id, root, house_db)? else {
         return Ok(MailbakPhotos::default());
     };
     let mut live = HashSet::new();
@@ -382,7 +419,16 @@ pub fn index_mailbak_backup(
     root: &Path,
     container_rel: &str,
 ) -> anyhow::Result<MailbakPhotos> {
-    let Some(mut pass) = Pass::open(drive_id, root)? else {
+    index_mailbak_backup_with(drive_id, root, container_rel, None)
+}
+
+fn index_mailbak_backup_with(
+    drive_id: &str,
+    root: &Path,
+    container_rel: &str,
+    house_db: Option<Arc<crate::Db>>,
+) -> anyhow::Result<MailbakPhotos> {
+    let Some(mut pass) = Pass::open(drive_id, root, house_db)? else {
         return Ok(MailbakPhotos::default());
     };
     pass.walk_backup(root, container_rel)?;
@@ -400,6 +446,15 @@ pub fn remove_mailbak_photos(
     root: &Path,
     container_rel: &str,
 ) -> anyhow::Result<u64> {
+    remove_mailbak_photos_with(drive_id, root, container_rel, None)
+}
+
+fn remove_mailbak_photos_with(
+    drive_id: &str,
+    root: &Path,
+    container_rel: &str,
+    house_db: Option<Arc<crate::Db>>,
+) -> anyhow::Result<u64> {
     let Some(thumb_dir) = super::thumbs_dir(root) else {
         return Ok(0);
     };
@@ -412,6 +467,7 @@ pub fn remove_mailbak_photos(
         walked: HashSet::new(),
         hashes: HashSet::new(),
         pending: Vec::new(),
+        house_db,
     };
     let stale = container_rows(&pass.conn, container_rel)?;
     pass.delete_rows(&stale)?;
@@ -431,10 +487,15 @@ struct Pass {
     /// Attachment hashes already rowed in this pass, to dedupe by hash.
     hashes: HashSet<String>,
     pending: Vec<super::PendingUpsert>,
+    house_db: Option<Arc<crate::Db>>,
 }
 
 impl Pass {
-    fn open(drive_id: &str, root: &Path) -> anyhow::Result<Option<Self>> {
+    fn open(
+        drive_id: &str,
+        root: &Path,
+        house_db: Option<Arc<crate::Db>>,
+    ) -> anyhow::Result<Option<Self>> {
         let Some(thumb_dir) = super::thumbs_dir(root) else {
             return Ok(None);
         };
@@ -448,6 +509,7 @@ impl Pass {
             walked: HashSet::new(),
             hashes: HashSet::new(),
             pending: Vec::new(),
+            house_db,
         }))
     }
 
@@ -637,6 +699,7 @@ impl Pass {
             return Ok(());
         }
         delete_photo_rows(&self.conn, &self.drive_id, &self.thumb_dir, paths)?;
+        purge_album_refs(&self.house_db, &self.drive_id, paths);
         self.report.pruned += paths.len() as u64;
         Ok(())
     }
@@ -734,17 +797,16 @@ fn delete_photo_rows(
     {
         let mut photos = tx.prepare("DELETE FROM photos WHERE path = ?1")?;
         let mut favorites = tx.prepare("DELETE FROM favorites WHERE path = ?1")?;
-        let mut albums = tx.prepare("DELETE FROM album_items WHERE drive_id = ?1 AND path = ?2")?;
         for path in paths {
             photos.execute(rusqlite::params![path])?;
             favorites.execute(rusqlite::params![path])?;
-            albums.execute(rusqlite::params![drive_id, path])?;
         }
     }
     tx.commit()?;
     for path in paths {
         super::remove_preview_in(thumb_dir, drive_id, path);
     }
+    let _ = drive_id;
     Ok(())
 }
 
@@ -802,6 +864,7 @@ fn reconcile_one(
     found_count: &AtomicU64,
     scan_error: &Mutex<Option<ScanError>>,
     upgrades: &mut HashMap<String, Option<(crate::perf::Timer, usize)>>,
+    house_db: Option<Arc<crate::Db>>,
 ) -> bool {
     let Some(root) = catalog.mounted(drive_id) else {
         return true;
@@ -819,16 +882,9 @@ fn reconcile_one(
         }
     };
     if !pruned.is_empty() {
-        let mounts_snapshot: Vec<(String, PathBuf)> = catalog
-            .watched_drives()
-            .into_iter()
-            .filter_map(|id| catalog.mounted(&id).map(|root| (id, root)))
-            .collect();
-        for path in &pruned {
-            photos::purge_album_item_refs_on_mounts(&mounts_snapshot, drive_id, path);
-        }
+        purge_album_refs(&house_db, drive_id, &pruned);
     }
-    if let Err(e) = index_mailbak_photos_with(drive_id, &root, &mailbaks) {
+    if let Err(e) = index_mailbak_photos_with(drive_id, &root, &mailbaks, house_db.clone()) {
         tracing::debug!(drive_id, error = %e, "email backup photos skipped");
     }
     let total = photos::open_drive_db(&root)
@@ -853,7 +909,10 @@ fn worker_loop(
     working: Arc<AtomicBool>,
     found_count: Arc<AtomicU64>,
     scan_error: Arc<Mutex<Option<ScanError>>>,
+    house_db: Arc<Mutex<Option<Arc<crate::Db>>>>,
 ) {
+    let current_house_db =
+        || -> Option<Arc<crate::Db>> { house_db.lock().unwrap_or_else(|e| e.into_inner()).clone() };
     let mut upserts: HashSet<(String, String)> = HashSet::new();
     let mut removes: HashSet<(String, String)> = HashSet::new();
     let mut renames: Vec<(String, String, String)> = Vec::new();
@@ -999,19 +1058,13 @@ fn worker_loop(
 
         if !removes.is_empty() {
             let batch: Vec<_> = removes.drain().collect();
-            let mounts_snapshot: Vec<(String, PathBuf)> = catalog
-                .watched_drives()
-                .into_iter()
-                .filter_map(|id| catalog.mounted(&id).map(|root| (id, root)))
-                .collect();
             for (drive_id, rel) in batch {
                 pending.fetch_sub(1.min(pending.load(Ordering::Relaxed)), Ordering::Relaxed);
                 let Some(root) = catalog.mounted(&drive_id) else {
                     continue;
                 };
                 let _ = photos::remove_indexed_path(&root, &drive_id, &rel);
-                // Album homes may live on other mounts — purge cross-drive refs.
-                photos::purge_album_item_refs_on_mounts(&mounts_snapshot, &drive_id, &rel);
+                purge_album_refs(&current_house_db(), &drive_id, &[rel]);
             }
         }
 
@@ -1022,6 +1075,7 @@ fn worker_loop(
                     continue;
                 };
                 let _ = photos::rename_indexed_path(&root, &drive_id, &from, &to);
+                rename_album_refs(&current_house_db(), &drive_id, &from, &to);
                 if should_index_rel(&to) {
                     let _ = photos::index_one_meta(&drive_id, &root, &to);
                     let _ = photos::finish_thumb(&drive_id, &root, &to);
@@ -1035,7 +1089,9 @@ fn worker_loop(
                 let Some(root) = catalog.mounted(&drive_id) else {
                     continue;
                 };
-                if let Err(e) = remove_mailbak_photos(&drive_id, &root, &rel) {
+                if let Err(e) =
+                    remove_mailbak_photos_with(&drive_id, &root, &rel, current_house_db())
+                {
                     tracing::debug!(drive_id, rel, error = %e, "email backup photos not dropped");
                 }
             }
@@ -1055,14 +1111,7 @@ fn worker_loop(
             let mounted = || catalog.mounted(&drive_id).as_deref() == Some(root.as_path());
             match photos::apply_folder_policy(&drive_id, &root, &rel, &mounted) {
                 Ok(pruned) if !pruned.is_empty() => {
-                    let mounts_snapshot: Vec<(String, PathBuf)> = catalog
-                        .watched_drives()
-                        .into_iter()
-                        .filter_map(|id| catalog.mounted(&id).map(|root| (id, root)))
-                        .collect();
-                    for path in &pruned {
-                        photos::purge_album_item_refs_on_mounts(&mounts_snapshot, &drive_id, path);
-                    }
+                    purge_album_refs(&current_house_db(), &drive_id, &pruned);
                 }
                 Ok(_) => {}
                 Err(e) => {
@@ -1082,6 +1131,7 @@ fn worker_loop(
                 &found_count,
                 &scan_error,
                 &mut upgrades,
+                current_house_db(),
             ) {
                 *scan_error.lock().unwrap() = None;
             } else {
@@ -1111,6 +1161,7 @@ fn worker_loop(
                 &found_count,
                 &scan_error,
                 &mut upgrades,
+                current_house_db(),
             ) {
                 *scan_error.lock().unwrap() = None;
             } else {
@@ -1131,7 +1182,7 @@ fn worker_loop(
             let Some(root) = catalog.mounted(&drive_id) else {
                 continue;
             };
-            match index_mailbak_backup(&drive_id, &root, &rel) {
+            match index_mailbak_backup_with(&drive_id, &root, &rel, current_house_db()) {
                 Ok(report) => {
                     if report.added > 0 {
                         found_count.fetch_add(report.added, Ordering::Relaxed);

@@ -138,7 +138,7 @@ pub(crate) fn can_view_photos_path(
                 return false;
             }
             let root = PathBuf::from(&drive.mount_point);
-            let Ok(Some(album)) = photos::get_album(&root, home, album_id) else {
+            let Ok(Some(album)) = photos::get_album(&conn, home, album_id) else {
                 return false;
             };
             // Album membership grants the album, not another person's
@@ -148,7 +148,7 @@ pub(crate) fn can_view_photos_path(
             if album_item_is_private(&conn, drive_id, path) {
                 return false;
             }
-            if !album_item_allowed(home, &root, &album, drive_id, path) {
+            if !album_item_allowed(&conn, home, Some(&root), &album, drive_id, path) {
                 return false;
             }
             // Items stored on a different drive than the album home can't
@@ -626,8 +626,13 @@ async fn timeline(
     let viewing_album = match (album_id, album_home) {
         (None, None) => false,
         (Some(album_id), Some(home)) => {
-            let root = resolve_mount(&state, home)?;
-            let album = photos::get_album(&root, home, album_id)
+            let conn = state.db.lock().map_err(|_| {
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Luna's index is busy. Try again.",
+                )
+            })?;
+            let album = photos::get_album(&conn, home, album_id)
                 .map_err(|_| {
                     json_error(
                         StatusCode::INTERNAL_SERVER_ERROR,
@@ -635,6 +640,7 @@ async fn timeline(
                     )
                 })?
                 .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Luna can't find that album."))?;
+            drop(conn);
             if !can_view_album(&state, &user, home, &album) {
                 return Err(json_error(
                     StatusCode::FORBIDDEN,
@@ -708,18 +714,36 @@ fn timeline_page(
     limit: u32,
     offset: u32,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    // Load album data from the central DB once, then release the lock before
+    // opening any drive microdb.
+    let album_query = {
+        let conn = state.db.lock().map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna's index is busy. Try again.",
+            )
+        })?;
+        photos::load_album_query(&conn, filter).map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna couldn't open Photos.",
+            )
+        })?
+    };
     // Keep fetching until we fill `limit` ACL-visible items or run out of pages.
     let mut items = Vec::new();
     let mut has_more = false;
     let mut next_offset = offset;
     let mut cur = offset;
     for _ in 0..5 {
-        let page = photos::list_photos(mounts, drive_filter, filter, limit, cur).map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't open Photos.",
-            )
-        })?;
+        let page =
+            photos::list_photos_with_albums(mounts, drive_filter, filter, limit, cur, &album_query)
+                .map_err(|_| {
+                    json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Luna couldn't open Photos.",
+                    )
+                })?;
         let conn = state.db.lock().map_err(|_| {
             json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -856,7 +880,20 @@ fn places_sync(
             has_gps: Some(true),
             ..filter
         };
-        photos::list_photos(&mounts, None, &filter, u32::MAX, 0).map(|page| {
+        let conn = state.db.lock().map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna's index is busy. Try again.",
+            )
+        })?;
+        let albums = photos::load_album_query(&conn, &filter).map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna couldn't open Places.",
+            )
+        })?;
+        drop(conn);
+        photos::list_photos_with_albums(&mounts, None, &filter, u32::MAX, 0, &albums).map(|page| {
             page.items
                 .into_iter()
                 .filter_map(|p| {
@@ -1089,10 +1126,7 @@ async fn status(
                 )
             })
             .unwrap_or((false, false));
-        if enabled_and_ok.0
-            && enabled_and_ok.1
-            && crate::files::content::face_worker::installed()
-        {
+        if enabled_and_ok.0 && enabled_and_ok.1 && crate::files::content::face_worker::installed() {
             let drives: Vec<PathBuf> = state
                 .db
                 .lock()
@@ -1407,8 +1441,9 @@ pub(crate) fn album_item_is_private(
 
 /// Guest may see this file when it is in album_items or under the contrib folder.
 pub(crate) fn album_item_allowed(
+    central: &rusqlite::Connection,
     home: &str,
-    root: &FsPath,
+    root: Option<&FsPath>,
     album: &photos::Album,
     drive_id: &str,
     path: &str,
@@ -1427,10 +1462,7 @@ pub(crate) fn album_item_allowed(
         return false;
     }
     let in_album = {
-        let Ok(conn) = photos::open_drive_db(root) else {
-            return false;
-        };
-        let n: i64 = conn
+        let n: i64 = central
             .query_row(
                 "SELECT COUNT(*) FROM album_items WHERE album_id = ?1 AND drive_id = ?2 AND path = ?3",
                 rusqlite::params![album.id, drive_id, path],
@@ -1444,14 +1476,25 @@ pub(crate) fn album_item_allowed(
         // the file: a symlinked component anywhere in it aliases bytes Luna
         // never indexed (a path outside the drive). Home
         // items are verified here; items on other mounts are re-checked by
-        // the serving paths themselves.
-        drive_id != home || luna_core::path::resolve_child_nofollow(root, path).is_ok()
+        // the serving paths themselves. An unmounted home drive cannot verify
+        // its own items, so they stay hidden while other drives' items load.
+        match (drive_id != home, root) {
+            (true, _) => true,
+            (false, Some(root)) => luna_core::path::resolve_child_nofollow(root, path).is_ok(),
+            (false, None) => false,
+        }
     };
-    let under_contrib = !album.contrib_path.is_empty()
-        && drive_id == home
-        && (path == album.contrib_path || path.starts_with(&format!("{}/", album.contrib_path)))
-        && contrib_stays_inside(root, &album.contrib_path, path)
-        && contrib_file_is_media(root, path);
+    let under_contrib = match root {
+        Some(root) => {
+            !album.contrib_path.is_empty()
+                && drive_id == home
+                && (path == album.contrib_path
+                    || path.starts_with(&format!("{}/", album.contrib_path)))
+                && contrib_stays_inside(root, &album.contrib_path, path)
+                && contrib_file_is_media(root, path)
+        }
+        None => false,
+    };
     item_ok || under_contrib
 }
 
@@ -2010,43 +2053,64 @@ fn album_json(user: &crate::auth::CurrentUser, album: &photos::Album) -> Value {
     }
 }
 
+fn fetch_album(
+    state: &AppState,
+    home: &str,
+    id: &str,
+) -> Result<photos::Album, (StatusCode, Json<Value>)> {
+    let conn = state.db.lock().map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna's index is busy. Try again.",
+        )
+    })?;
+    photos::get_album(&conn, home, id)
+        .map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna couldn't open that album.",
+            )
+        })?
+        .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Luna can't find that album."))
+}
+
+fn optional_mount(state: &AppState, drive_id: &str) -> Option<PathBuf> {
+    let conn = state.db.lock().ok()?;
+    let drive = crate::db::get_drive(&conn, drive_id).ok().flatten()?;
+    (!drive.mount_point.is_empty()).then(|| PathBuf::from(drive.mount_point))
+}
+
 async fn list_albums(
     State(state): State<AppState>,
     Extension(user): Extension<crate::auth::CurrentUser>,
 ) -> Result<Json<Vec<Value>>, (StatusCode, Json<Value>)> {
-    // Scan every mounted drive so Members still see albums they own or joined
-    // even without a folder grant on that drive. SQL still filters by membership.
-    let mounts = all_mounted(&state)?;
-    let member_ids = {
-        let conn = state.db.lock().map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna's index is busy. Try again.",
-            )
-        })?;
-        let rows = crate::db::list_access_members_for_user(&conn, &user.id).map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't check your album access.",
-            )
-        })?;
-        let mut map: std::collections::HashMap<String, std::collections::HashSet<String>> =
-            std::collections::HashMap::new();
-        for r in rows {
-            if r.subject_kind == crate::access::KIND_ALBUM && r.caps & crate::access::CAP_VIEW != 0
-            {
-                map.entry(r.drive_id).or_default().insert(r.album_id);
-            }
+    let conn = state.db.lock().map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna's index is busy. Try again.",
+        )
+    })?;
+    let rows = crate::db::list_access_members_for_user(&conn, &user.id).map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't check your album access.",
+        )
+    })?;
+    let mut member_ids: std::collections::HashMap<String, std::collections::HashSet<String>> =
+        std::collections::HashMap::new();
+    for r in rows {
+        if r.subject_kind == crate::access::KIND_ALBUM && r.caps & crate::access::CAP_VIEW != 0 {
+            member_ids.entry(r.drive_id).or_default().insert(r.album_id);
         }
-        map
-    };
+    }
     let albums =
-        photos::list_albums(&mounts, &user.id, &member_ids, is_admin(&user)).map_err(|_| {
+        photos::list_albums(&conn, &user.id, &member_ids, is_admin(&user)).map_err(|_| {
             json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Luna couldn't list albums.",
             )
         })?;
+    drop(conn);
     Ok(Json(albums.iter().map(|a| album_json(&user, a)).collect()))
 }
 
@@ -2069,7 +2133,7 @@ async fn create_album(
             "To create an album, you need a plugged-in drive with Write access.",
         ));
     }
-    let (drive_id, root) = if let Some(id) = body.home_drive_id.as_deref() {
+    let (drive_id, _root) = if let Some(id) = body.home_drive_id.as_deref() {
         mounts.into_iter().find(|(d, _)| d == id).ok_or_else(|| {
             json_error(
                 StatusCode::FORBIDDEN,
@@ -2084,7 +2148,13 @@ async fn create_album(
             )
         })?
     };
-    let album = photos::create_album(&root, &drive_id, &user.id, name).map_err(|_| {
+    let conn = state.db.lock().map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna's index is busy. Try again.",
+        )
+    })?;
+    let album = photos::create_album(&conn, &drive_id, &user.id, name).map_err(|_| {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Luna couldn't create that album.",
@@ -2098,15 +2168,7 @@ async fn get_album(
     Extension(user): Extension<crate::auth::CurrentUser>,
     Path((home, id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let root = resolve_mount(&state, &home)?;
-    let album = photos::get_album(&root, &home, &id)
-        .map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't open that album.",
-            )
-        })?
-        .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Luna can't find that album."))?;
+    let album = fetch_album(&state, &home, &id)?;
     if !can_view_album(&state, &user, &home, &album) {
         return Err(json_error(
             StatusCode::FORBIDDEN,
@@ -2122,15 +2184,7 @@ async fn patch_album(
     Path((home, id)): Path<(String, String)>,
     Json(body): Json<PatchAlbumBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let root = resolve_mount(&state, &home)?;
-    let album = photos::get_album(&root, &home, &id)
-        .map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't open that album.",
-            )
-        })?
-        .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Luna can't find that album."))?;
+    let album = fetch_album(&state, &home, &id)?;
     if !can_manage_album(&user, &album) {
         return Err(json_error(
             StatusCode::FORBIDDEN,
@@ -2169,21 +2223,29 @@ async fn patch_album(
             "You can only use a photo you can see as this album's cover.",
         ));
     }
-    photos::update_album(
-        &root,
-        &id,
-        body.name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-        cover,
-    )
-    .map_err(|_| {
-        json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Luna couldn't update that album.",
+    {
+        let conn = state.db.lock().map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna's index is busy. Try again.",
+            )
+        })?;
+        photos::update_album(
+            &conn,
+            &id,
+            body.name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            cover,
         )
-    })?;
+        .map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna couldn't update that album.",
+            )
+        })?;
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -2192,29 +2254,27 @@ async fn delete_album(
     Extension(user): Extension<crate::auth::CurrentUser>,
     Path((home, id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let root = resolve_mount(&state, &home)?;
-    let album = photos::get_album(&root, &home, &id)
-        .map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't open that album.",
-            )
-        })?
-        .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Luna can't find that album."))?;
+    let album = fetch_album(&state, &home, &id)?;
     if !can_manage_album(&user, &album) {
         return Err(json_error(
             StatusCode::FORBIDDEN,
             "Only the album owner or an Admin can delete this album.",
         ));
     }
-    photos::delete_album(&root, &id).map_err(|_| {
-        json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Luna couldn't delete that album.",
-        )
-    })?;
-    // Members and links on this album die with it.
-    if let Ok(conn) = state.db.lock() {
+    {
+        let conn = state.db.lock().map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna's index is busy. Try again.",
+            )
+        })?;
+        photos::delete_album(&conn, &id).map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna couldn't delete that album.",
+            )
+        })?;
+        // Members and links on this album die with it.
         let _ =
             crate::db::delete_access_for_subject(&conn, crate::access::KIND_ALBUM, &home, "", &id);
     }
@@ -2227,15 +2287,7 @@ async fn add_items(
     Path((home, id)): Path<(String, String)>,
     Json(body): Json<AlbumItemsBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let root = resolve_mount(&state, &home)?;
-    let album = photos::get_album(&root, &home, &id)
-        .map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't open that album.",
-            )
-        })?
-        .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Luna can't find that album."))?;
+    let album = fetch_album(&state, &home, &id)?;
     let can_add = can_contribute_album(&state, &user, &home, &album);
     if !can_add {
         return Err(json_error(
@@ -2325,12 +2377,20 @@ async fn add_items(
             "None of those photos can be added. You can only add photos you are allowed to share.",
         ));
     }
-    photos::add_album_items(&root, &id, &allowed).map_err(|_| {
-        json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Luna couldn't add those photos to the album.",
-        )
-    })?;
+    {
+        let conn = state.db.lock().map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna's index is busy. Try again.",
+            )
+        })?;
+        photos::add_album_items(&conn, &id, &allowed).map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna couldn't add those photos to the album.",
+            )
+        })?;
+    }
     Ok(Json(json!({
         "ok": true,
         "added": allowed.len(),
@@ -2345,15 +2405,7 @@ async fn remove_item(
     Path((home, id)): Path<(String, String)>,
     Json(body): Json<AlbumItemRef>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let root = resolve_mount(&state, &home)?;
-    let album = photos::get_album(&root, &home, &id)
-        .map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't open that album.",
-            )
-        })?
-        .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Luna can't find that album."))?;
+    let album = fetch_album(&state, &home, &id)?;
     // album_items carries no added_by, so own-vs-others can't be told apart —
     // removing is a manage act (owner/Admin), not a contributor one.
     if !can_manage_album(&user, &album) {
@@ -2362,12 +2414,20 @@ async fn remove_item(
             "Only the album owner or an Admin can remove photos from this album.",
         ));
     }
-    photos::remove_album_item(&root, &id, &body.drive_id, &body.path).map_err(|_| {
-        json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Luna couldn't remove that photo from the album.",
-        )
-    })?;
+    {
+        let conn = state.db.lock().map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna's index is busy. Try again.",
+            )
+        })?;
+        photos::remove_album_item(&conn, &id, &body.drive_id, &body.path).map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna couldn't remove that photo from the album.",
+            )
+        })?;
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -2378,47 +2438,32 @@ async fn list_items(
     Extension(user): Extension<crate::auth::CurrentUser>,
     Path((home, id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let root = resolve_mount(&state, &home)?;
-    let album = photos::get_album(&root, &home, &id)
-        .map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't open that album.",
-            )
-        })?
-        .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Luna can't find that album."))?;
+    let root = optional_mount(&state, &home);
+    let album = fetch_album(&state, &home, &id)?;
     if !can_view_album(&state, &user, &home, &album) {
         return Err(json_error(
             StatusCode::FORBIDDEN,
             "You don't have permission to view this album.",
         ));
     }
-    let items = photos::list_album_item_refs(&root, &id).map_err(|_| {
-        json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Luna couldn't list that album's photos.",
-        )
-    })?;
-    let mounts: std::collections::HashMap<String, PathBuf> = {
-        let conn = state.db.lock().map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna's index is busy. Try again.",
-            )
-        })?;
-        crate::db::list_drives(&conn)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|d| !d.mount_point.is_empty())
-            .map(|d| (d.id, PathBuf::from(d.mount_point)))
-            .collect()
-    };
     let conn = state.db.lock().map_err(|_| {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Luna's index is busy. Try again.",
         )
     })?;
+    let items = photos::list_album_item_refs(&conn, &id).map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't list that album's photos.",
+        )
+    })?;
+    let mounts: std::collections::HashMap<String, PathBuf> = crate::db::list_drives(&conn)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| !d.mount_point.is_empty())
+        .map(|d| (d.id, PathBuf::from(d.mount_point)))
+        .collect();
     // Rows that could never serve — stale paths, symlinked files, anything
     // inside Luna's own namespace — are dropped rather than advertised.
     // `drive_id`/`path` stay in the projection for album viewers: the
@@ -2432,7 +2477,7 @@ async fn list_items(
             if album_item_is_private(&conn, drive_id, path) {
                 return false;
             }
-            if !album_item_allowed(&home, &root, &album, drive_id, path) {
+            if !album_item_allowed(&conn, &home, root.as_deref(), &album, drive_id, path) {
                 return false;
             }
             // Home-drive items were nofollow-verified by album_item_allowed;
@@ -2472,15 +2517,7 @@ async fn cover(
     Path((home, id)): Path<(String, String)>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
-    let root = resolve_mount(&state, &home)?;
-    let album = photos::get_album(&root, &home, &id)
-        .map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't open that album.",
-            )
-        })?
-        .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Luna can't find that album."))?;
+    let album = fetch_album(&state, &home, &id)?;
     if !can_view_album(&state, &user, &home, &album) {
         return Err(json_error(
             StatusCode::FORBIDDEN,
@@ -2507,11 +2544,7 @@ async fn cover(
             "This album has no cover photo.",
         ));
     }
-    let mount = if cover_drive == home {
-        root.clone()
-    } else {
-        resolve_mount(&state, &cover_drive)?
-    };
+    let mount = resolve_mount(&state, &cover_drive)?;
     let Some(thumb_path) = photos::thumb_path(&mount, &cover_drive, &album.cover_path) else {
         return Err(json_error(
             StatusCode::NOT_FOUND,

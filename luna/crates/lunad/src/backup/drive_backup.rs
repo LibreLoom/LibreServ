@@ -12,7 +12,6 @@ use rusqlite::Connection;
 
 use super::{access_list, albums_export, drive_store, scope, status};
 use crate::db::{self, ProtectionRow};
-use crate::drives::drive_db;
 use crate::drives::layout::Layout;
 use crate::files;
 
@@ -897,27 +896,14 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// The source drive's albums that belong in a backup. The drive's own
-/// database is attached for the read, since albums live there and not in
-/// luna.db.
+/// The source drive's albums that belong in a backup. Albums live in the
+/// central database, so the caller's connection is all the read needs.
 fn source_albums(
     conn: &Connection,
     row: &ProtectionRow,
-    source_root: &Path,
+    _source_root: &Path,
 ) -> anyhow::Result<Vec<albums_export::AlbumExport>> {
-    let Some(db_file) = drive_db::find_db_file(source_root) else {
-        anyhow::bail!("the source drive has no Luna database");
-    };
-    conn.execute(
-        "ATTACH DATABASE ?1 AS src_drive",
-        [db_file.to_string_lossy().as_ref()],
-    )?;
-    let list = albums_export::export(conn, &row.source_drive, &row.source_path);
-    // Detach even when the read failed, so the next run can attach again.
-    let detached = conn.execute_batch("DETACH DATABASE src_drive");
-    let list = list?;
-    detached?;
-    Ok(list)
+    albums_export::export(conn, &row.source_drive, &row.source_path)
 }
 
 /// Write the album list next to the backup's manifest. It goes to a temp file
@@ -2435,10 +2421,10 @@ mod tests {
         let s = setup();
         write(&docs(&s).join("a.txt"), "one");
         {
-            let conn = drive_db::open(&s.src_root).unwrap();
+            let conn = s.db.lock().unwrap();
             conn.execute(
-                "INSERT INTO albums (id, owner_user_id, name, created_at) VALUES ('trip', 'admin', 'Trip', 100)",
-                [],
+                "INSERT INTO albums (id, home_drive_id, owner_user_id, name, created_at) VALUES ('trip', ?1, 'admin', 'Trip', 100)",
+                [&s.src],
             )
             .unwrap();
             conn.execute(

@@ -155,6 +155,7 @@ impl JobManager {
             let _ = conn.execute(
                 "UPDATE jobs SET state = 'interrupted', \
                  error = CASE WHEN kind = ?2 THEN ?3 ELSE ?1 END, \
+                 from_path = '', to_path = '', from_private = 0, to_private = 0, \
                  updated_at = CAST(strftime('%s', 'now') AS INTEGER) \
                  WHERE state = 'running'",
                 rusqlite::params![

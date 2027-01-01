@@ -613,13 +613,21 @@ pub(super) fn upload_dest(
 ) -> Result<(String, String, Option<String>), ApiError> {
     if link.subject_kind == KIND_ALBUM {
         let (root, album) = album_for_link(conn, link)?;
+        let root = root.ok_or_else(|| {
+            json_error(
+                StatusCode::NOT_FOUND,
+                "This album's drive isn't plugged in right now.",
+            )
+        })?;
         let contrib = if album.contrib_path.trim().is_empty() {
-            crate::photos::allocate_contrib_dir(&root, &album.id, &album.name).map_err(|_| {
-                json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Luna couldn't prepare the upload folder.",
-                )
-            })?
+            crate::photos::allocate_contrib_dir(&root, conn, &album.id, &album.name).map_err(
+                |_| {
+                    json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Luna couldn't prepare the upload folder.",
+                    )
+                },
+            )?
         } else {
             album.contrib_path.clone()
         };
@@ -962,13 +970,21 @@ pub(super) async fn public_upload_complete(
                 let conn = state.db.lock().map_err(|_| busy())?;
                 album_for_link(&conn, &link)?
             };
+            let Some(root) = root else {
+                return Err(json_error(
+                    StatusCode::NOT_FOUND,
+                    "This album's drive isn't plugged in right now.",
+                ));
+            };
             match crate::photos::index_one(&link.drive_id, &root, &rel) {
                 Ok(Some(_)) => {
-                    let _ = crate::photos::add_album_items(
-                        &root,
-                        &album.id,
-                        &[(link.drive_id.clone(), rel.clone())],
-                    );
+                    if let Ok(conn) = state.db.lock() {
+                        let _ = crate::photos::add_album_items(
+                            &conn,
+                            &album.id,
+                            &[(link.drive_id.clone(), rel.clone())],
+                        );
+                    }
                 }
                 _ => {
                     let _ = std::fs::remove_file(root.join(crate::private::disk_rel(&root, &rel)));
@@ -1468,15 +1484,8 @@ pub(super) async fn public_delete(
         drop(drive_guard);
         state.photos.remove(&link.drive_id, &rel);
         // Eagerly drop album refs so shared albums update without the indexer.
-        if let Ok(conn) = state.db.lock()
-            && let Ok(drives) = db::list_drives(&conn)
-        {
-            let mounts: Vec<(String, PathBuf)> = drives
-                .into_iter()
-                .filter(|d| d.state == "as_is" && !d.mount_point.is_empty())
-                .map(|d| (d.id, PathBuf::from(d.mount_point)))
-                .collect();
-            crate::photos::purge_album_item_refs_on_mounts(&mounts, &link.drive_id, &rel);
+        if let Ok(conn) = state.db.lock() {
+            let _ = crate::photos::remove_album_items_for_path(&conn, &link.drive_id, &rel);
         }
         invalidate_guest_listing(&state, &link.drive_id, &rel);
         state.ram_cache.invalidate_thumb(&link.drive_id, &rel);

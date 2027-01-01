@@ -1,8 +1,8 @@
 //! Photos: index tables live in the per-drive `.luna-<uuid>.sqlite3`
-//! microdb.
+//! microdb; albums and album items live in the central `luna.db`.
 //!
-//! Thumbnails live in `{drive}/.luna-<uuid>-thumbs/`. Photos SQLite never
-//! touches the OS eMMC / `luna.db`. JPEG/PNG/GIF use the `image` crate; HEIC
+//! Thumbnails live in `{drive}/.luna-<uuid>-thumbs/`. JPEG/PNG/GIF use the
+//! `image` crate; HEIC
 //! uses embedded JPEG or Alpine `heif-dec`; video thumbs use optional
 //! `ffmpeg`. Originals are never rewritten.
 
@@ -989,12 +989,9 @@ pub fn scan_drive(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
         {
             let mut photos = tx.prepare("DELETE FROM photos WHERE path = ?1")?;
             let mut favorites = tx.prepare("DELETE FROM favorites WHERE path = ?1")?;
-            let mut albums =
-                tx.prepare("DELETE FROM album_items WHERE drive_id = ?1 AND path = ?2")?;
             for path in &stale {
                 photos.execute(params![path])?;
                 favorites.execute(params![path])?;
-                albums.execute(params![drive_id, path])?;
                 report.pruned += 1;
             }
         }
@@ -1254,7 +1251,6 @@ fn delete_photo_paths(
     {
         let mut photos = tx.prepare("DELETE FROM photos WHERE path = ?1")?;
         let mut favorites = tx.prepare("DELETE FROM favorites WHERE path = ?1")?;
-        let mut albums = tx.prepare("DELETE FROM album_items WHERE drive_id = ?1 AND path = ?2")?;
         for path in paths {
             if !still_valid() {
                 valid = false;
@@ -1262,7 +1258,6 @@ fn delete_photo_paths(
             }
             photos.execute(params![path])?;
             favorites.execute(params![path])?;
-            albums.execute(params![drive_id, path])?;
         }
     }
     if !valid || !still_valid() {
@@ -1886,17 +1881,8 @@ pub fn remove_indexed_path(root: &Path, drive_id: &str, rel: &str) -> anyhow::Re
         tracing::warn!(error = %e, path = rel, "could not remove face data for deleted photo");
     }
     drop(conn);
-    // Refresh album covers when this path was a cover on this drive's albums.
-    let _ = remove_album_items_for_path(root, drive_id, rel);
     remove_previews(root, drive_id, rel);
     Ok(())
-}
-
-/// Purge album_item refs for a deleted photo from every mounted album home.
-pub fn purge_album_item_refs_on_mounts(mounts: &[(String, PathBuf)], drive_id: &str, path: &str) {
-    for (_, root) in mounts {
-        let _ = purge_album_item_refs_on_home(root, drive_id, path);
-    }
 }
 
 /// Move an indexed path (same drive). Falls back to remove+reindex if the
@@ -1922,10 +1908,6 @@ pub fn rename_indexed_path(
     conn.execute(
         "UPDATE favorites SET path = ?1 WHERE path = ?2",
         params![to, from],
-    )?;
-    conn.execute(
-        "UPDATE album_items SET path = ?1 WHERE drive_id = ?2 AND path = ?3",
-        params![to, drive_id, from],
     )?;
     if let Err(e) = faces::rename_photo(&conn, from, to) {
         tracing::warn!(error = %e, from, to, "could not rename face data for moved photo");
@@ -2685,15 +2667,30 @@ pub fn query_is_ranked(q: Option<&str>) -> bool {
 }
 
 /// Merge timeline across mounted drives. `mounts` is `(drive_id, root)`.
+/// Album lookups use the central database; [`list_photos_with_albums`] lets a
+/// caller load that context under its own lock and release it before any
+/// drive microdb is opened.
 pub fn list_photos(
+    central: &Connection,
     mounts: &[(String, PathBuf)],
     drive_id: Option<&str>,
     filter: &ListFilter,
     limit: u32,
     offset: u32,
 ) -> anyhow::Result<PhotosPage> {
+    let albums = load_album_query(central, filter)?;
+    list_photos_with_albums(mounts, drive_id, filter, limit, offset, &albums)
+}
+
+pub fn list_photos_with_albums(
+    mounts: &[(String, PathBuf)],
+    drive_id: Option<&str>,
+    filter: &ListFilter,
+    limit: u32,
+    offset: u32,
+    albums: &AlbumQuery,
+) -> anyhow::Result<PhotosPage> {
     let plan = SearchPlan::new(filter, now_unix());
-    let album_paths = load_album_paths(mounts, filter)?;
     let mut all = Vec::new();
     let cap = i64::from(offset) + i64::from(limit) + 1;
     for (id, root) in mounts {
@@ -2702,18 +2699,16 @@ pub fn list_photos(
         {
             continue;
         }
-        let album_on_drive = match &album_paths {
-            Some(paths) => match paths.get(id) {
-                Some(paths) => Some(paths),
-                None => continue,
-            },
-            None => None,
-        };
+        if let Some(paths) = &albums.album_paths
+            && !paths.contains_key(id)
+        {
+            continue;
+        }
         let conn = match open_drive_db(root) {
             Ok(c) => c,
             Err(_) => continue,
         };
-        let rows = query_drive_photos(&conn, id, filter, &plan, album_on_drive, cap)?;
+        let rows = query_drive_photos(&conn, id, filter, &plan, albums, cap)?;
         all.extend(rows);
     }
     let total = all.len();
@@ -2843,10 +2838,26 @@ pub fn list_duplicates(
 
 type AlbumPaths = HashMap<String, HashSet<String>>;
 
-fn load_album_paths(
-    mounts: &[(String, PathBuf)],
-    filter: &ListFilter,
-) -> anyhow::Result<Option<AlbumPaths>> {
+/// Album data needed by a photo listing, loaded from the central database
+/// before any drive microdb is opened so the central lock is held only for
+/// these queries.
+pub struct AlbumQuery {
+    album_paths: Option<AlbumPaths>,
+    membership: HashMap<String, HashSet<String>>,
+    names: HashMap<String, HashMap<String, Vec<String>>>,
+}
+
+impl AlbumQuery {
+    pub fn empty() -> Self {
+        Self {
+            album_paths: None,
+            membership: HashMap::new(),
+            names: HashMap::new(),
+        }
+    }
+}
+
+pub fn load_album_query(central: &Connection, filter: &ListFilter) -> anyhow::Result<AlbumQuery> {
     let album_id = filter
         .album_id
         .as_deref()
@@ -2857,23 +2868,13 @@ fn load_album_paths(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    match (album_id, home) {
-        (None, None) => Ok(None),
+    let album_paths = match (album_id, home) {
+        (None, None) => None,
         // Incomplete album filter must not fall through to an unfiltered library list.
-        (None, Some(_)) | (Some(_), None) => Ok(Some(AlbumPaths::new())),
-        (Some(album_id), Some(home)) => {
-            let Some((_, root)) = mounts.iter().find(|(id, _)| id == home) else {
-                return Ok(Some(AlbumPaths::new()));
-            };
-            let conn = match open_drive_db(root) {
-                Ok(conn) => conn,
-                Err(err) if crate::drives::drive_db::is_no_marker(&err) => {
-                    return Ok(Some(AlbumPaths::new()));
-                }
-                Err(err) => return Err(err),
-            };
+        (None, Some(_)) | (Some(_), None) => Some(AlbumPaths::new()),
+        (Some(album_id), Some(_)) => {
             let mut stmt =
-                conn.prepare("SELECT drive_id, path FROM album_items WHERE album_id = ?1")?;
+                central.prepare("SELECT drive_id, path FROM album_items WHERE album_id = ?1")?;
             let rows = stmt.query_map(params![album_id], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?;
@@ -2881,17 +2882,71 @@ fn load_album_paths(
             for (drive, path) in rows.flatten() {
                 paths.entry(drive).or_default().insert(path);
             }
-            Ok(Some(paths))
+            Some(paths)
+        }
+    };
+    let membership_filter = filter
+        .album_membership
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .filter(|s| s == "none" || s == "any")
+        .is_some();
+    let mut membership: HashMap<String, HashSet<String>> = HashMap::new();
+    if membership_filter {
+        let mut stmt = central.prepare("SELECT drive_id, path FROM album_items")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for (drive, path) in rows.flatten() {
+            membership.entry(drive).or_default().insert(path);
         }
     }
+    let mut names: HashMap<String, HashMap<String, Vec<String>>> = HashMap::new();
+    let wants_names = filter
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .is_some_and(|q| {
+            let parsed = crate::search_query::parse(q, now_unix());
+            !parsed.is_empty() && !parsed.like_terms.is_empty()
+        });
+    if wants_names {
+        let mut stmt = central.prepare(
+            "SELECT ai.drive_id, ai.path, al.name
+             FROM album_items ai JOIN albums al ON al.id = ai.album_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        for (drive, path, name) in rows.flatten() {
+            names
+                .entry(drive)
+                .or_default()
+                .entry(path)
+                .or_default()
+                .push(name);
+        }
+    }
+    Ok(AlbumQuery {
+        album_paths,
+        membership,
+        names,
+    })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn query_drive_photos(
     conn: &Connection,
     drive_id: &str,
     filter: &ListFilter,
     plan: &SearchPlan,
-    album_paths: Option<&HashSet<String>>,
+    albums: &AlbumQuery,
     cap: i64,
 ) -> anyhow::Result<Vec<Photo>> {
     let uid = filter
@@ -2989,8 +3044,8 @@ fn query_drive_photos(
         Some(false) => 0i64,
         None => -1i64,
     };
-    // Same-drive album_items only — albums whose home is another mount are not
-    // consulted (cross-drive membership scan is expensive).
+    // Album membership comes from the central album_items table; the set for
+    // this drive is loaded once with the rest of the album query context.
     let album_membership = filter
         .album_membership
         .as_deref()
@@ -2998,6 +3053,11 @@ fn query_drive_photos(
         .map(str::to_ascii_lowercase)
         .filter(|s| s == "none" || s == "any")
         .unwrap_or_default();
+    let membership_paths = albums.membership.get(drive_id);
+    let album_paths = albums
+        .album_paths
+        .as_ref()
+        .and_then(|paths| paths.get(drive_id));
     let month_day = filter
         .month_day
         .as_deref()
@@ -3140,16 +3200,8 @@ fn query_drive_photos(
                 (?28 = 1 AND p.taken_at = 0) OR
                 (?28 = 0 AND p.taken_at != 0)
            ))
-           AND (?29 = '' OR (
-                (?29 = 'any' AND EXISTS (
-                    SELECT 1 FROM album_items ai
-                    WHERE ai.path = p.path AND ai.drive_id = ?30
-                )) OR
-                (?29 = 'none' AND NOT EXISTS (
-                    SELECT 1 FROM album_items ai
-                    WHERE ai.path = p.path AND ai.drive_id = ?30
-                ))
-           ))
+           -- Album membership is filtered in Rust from the central DB.
+           AND (?29 = '' OR ?29 = 'any' OR ?29 = 'none')
            AND (?31 = '' OR strftime('%m-%d', COALESCE(NULLIF(p.taken_at, 0), p.mtime), 'unixepoch') = ?31)"
     );
     let mut binds: Vec<Value> = vec![
@@ -3181,7 +3233,9 @@ fn query_drive_photos(
         min_duration.into(),
         max_duration.into(),
         undated.into(),
-        album_membership.into(),
+        album_membership.clone().into(),
+        // Keep ?30 present for the query's bind numbering even though the
+        // drive id is only used by content helpers now.
         drive_id.to_string().into(),
         month_day.to_string().into(),
         widened.into(),
@@ -3197,12 +3251,15 @@ fn query_drive_photos(
             None => base.to_string(),
         }
     });
+    let album_names: HashMap<String, Vec<String>> =
+        albums.names.get(drive_id).cloned().unwrap_or_default();
     let name_cond = if let Some(pq) = parsed_q {
         append_query_clauses(
             &mut sql,
             &mut binds,
             pq,
             &term_paths,
+            &album_names,
             q_person_match_sql.as_deref(),
         )
     } else {
@@ -3264,24 +3321,9 @@ fn query_drive_photos(
     } else {
         sql.push_str(" ORDER BY COALESCE(NULLIF(p.taken_at, 0), p.mtime) DESC, p.path");
     }
-    if album_paths.is_none() && allowed.is_empty() {
+    if album_paths.is_none() && album_membership.is_empty() && allowed.is_empty() {
         sql.push_str(" LIMIT ?");
         binds.push(cap.into());
-    }
-    let mut album_names: HashMap<String, Vec<String>> = HashMap::new();
-    if !plan.like_terms.is_empty()
-        && let Ok(mut stmt) = conn.prepare_cached(
-            "SELECT ai.path, al.name FROM album_items ai
-             JOIN albums al ON al.id = ai.album_id
-             WHERE ai.drive_id = ?1",
-        )
-        && let Ok(rows) = stmt.query_map(params![drive_id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-    {
-        for (path, name) in rows.flatten() {
-            album_names.entry(path).or_default().push(name);
-        }
     }
     let mut stmt = conn.prepare_cached(&sql)?;
     let mut rows = stmt.query(params_from_iter(binds))?;
@@ -3294,6 +3336,13 @@ fn query_drive_photos(
             || (!allowed.is_empty() && !allowed.contains(path_format(path).as_ref()))
         {
             continue;
+        }
+        if !album_membership.is_empty() {
+            let in_album = membership_paths.is_some_and(|paths| paths.contains(path));
+            if (album_membership == "any" && !in_album) || (album_membership == "none" && in_album)
+            {
+                continue;
+            }
         }
         let has_thumb: i64 = row.get(10)?;
         let favorited: i64 = row.get(11)?;
@@ -3493,6 +3542,7 @@ fn append_query_clauses(
     binds: &mut Vec<Value>,
     pq: &crate::search_query::ParsedQuery,
     term_paths: &[String],
+    album_names: &HashMap<String, Vec<String>>,
     person_match_sql: Option<&str>,
 ) -> Option<String> {
     const EFF: &str = "COALESCE(NULLIF(p.taken_at, 0), p.mtime)";
@@ -3501,18 +3551,30 @@ fn append_query_clauses(
         Value::Text(format!("%{t}%"))
     };
     // One shared text-match predicate for LIKE params: file/camera text,
-    // every place column, and same-drive album names.
-    let text_match = |p: &str| -> String {
+    // every place column, and album names (precomputed from the central DB).
+    let text_match = |p: &str, album_ph: &str| -> String {
         format!(
             "p.name LIKE {p} COLLATE NOCASE OR p.path LIKE {p} COLLATE NOCASE \
              OR p.camera_make LIKE {p} COLLATE NOCASE OR p.camera_model LIKE {p} COLLATE NOCASE \
              OR p.lens LIKE {p} COLLATE NOCASE OR p.place_label LIKE {p} COLLATE NOCASE \
              OR p.place_city LIKE {p} COLLATE NOCASE OR p.place_region LIKE {p} COLLATE NOCASE \
              OR p.place_country LIKE {p} COLLATE NOCASE \
-             OR EXISTS (SELECT 1 FROM album_items ai JOIN albums al ON al.id = ai.album_id \
-                        AND al.name LIKE {p} COLLATE NOCASE \
-                        WHERE ai.drive_id = ?30 AND ai.path = p.path)"
+             OR p.path IN (SELECT value FROM json_each({album_ph}))"
         )
+    };
+    let album_paths_matching = |needle: &str| -> Value {
+        let t: String = needle
+            .chars()
+            .filter(|c| *c != '%' && *c != '_')
+            .collect::<String>()
+            .to_lowercase();
+        let mut hits: Vec<String> = album_names
+            .iter()
+            .filter(|(_, names)| names.iter().any(|n| n.to_lowercase().contains(&t)))
+            .map(|(path, _)| path.clone())
+            .collect();
+        hits.sort();
+        Value::Text(serde_json::to_string(&hits).unwrap_or_else(|_| "[]".into()))
     };
     let mut n = binds.len();
     let person_or = person_match_sql
@@ -3522,9 +3584,12 @@ fn append_query_clauses(
     for (i, term) in pq.like_terms.iter().enumerate() {
         n += 1;
         let text_placeholder = format!("?{n}");
-        let text = text_match(&text_placeholder);
-        name_parts.push(format!("({text})"));
         binds.push(like(term));
+        n += 1;
+        let album_placeholder = format!("?{n}");
+        binds.push(album_paths_matching(term));
+        let text = text_match(&text_placeholder, &album_placeholder);
+        name_parts.push(format!("({text})"));
         n += 1;
         sql.push_str(&format!(
             " AND (({text}) OR p.path IN (SELECT value FROM json_each(?{n})){person_or})"
@@ -3546,8 +3611,12 @@ fn append_query_clauses(
         let mut alts = Vec::new();
         for place in &pq.places {
             n += 1;
-            alts.push(text_match(&format!("?{n}")));
+            let place_ph = format!("?{n}");
             binds.push(like(&place.raw));
+            n += 1;
+            let album_ph = format!("?{n}");
+            binds.push(album_paths_matching(&place.raw));
+            alts.push(text_match(&place_ph, &album_ph));
             for name in &place.names {
                 n += 1;
                 alts.push(format!(
@@ -4112,72 +4181,67 @@ fn album_cover_thumb(home_drive_id: &str, cover_drive_id: &str, cover_path: &str
     thumb_url(drive, cover_path)
 }
 
-/// List albums across mounted drives. `member_ids` maps each home drive id to
-/// the album ids the user is an access-member of (universal access model); an
-/// admin (`include_all`) sees every album regardless.
+/// List albums from the central database. `member_ids` maps each home drive id
+/// to the album ids the user is an access-member of (universal access model);
+/// an admin (`include_all`) sees every album regardless.
 pub fn list_albums(
-    mounts: &[(String, PathBuf)],
+    conn: &Connection,
     user_id: &str,
     member_ids: &std::collections::HashMap<String, std::collections::HashSet<String>>,
     include_all: bool,
 ) -> anyhow::Result<Vec<Album>> {
+    let mut stmt = conn.prepare(
+        "SELECT a.id, a.home_drive_id, a.owner_user_id, a.name, a.created_at,
+                a.cover_path, a.cover_drive_id, a.contrib_path,
+                (SELECT COUNT(*) FROM album_items i WHERE i.album_id = a.id)
+         FROM albums a
+         ORDER BY a.created_at DESC",
+    )?;
+    let rows = stmt.query_map([], |row: &rusqlite::Row<'_>| {
+        let home_drive_id: String = row.get(1)?;
+        let cover_path: String = row.get(5)?;
+        let cover_drive_id: String = row.get(6)?;
+        Ok(Album {
+            id: row.get(0)?,
+            cover_thumb: album_cover_thumb(&home_drive_id, &cover_drive_id, &cover_path),
+            home_drive_id,
+            owner_user_id: row.get(2)?,
+            name: row.get(3)?,
+            created_at: row.get(4)?,
+            cover_path,
+            cover_drive_id,
+            contrib_path: row.get(7)?,
+            item_count: row.get::<_, i64>(8)? as u64,
+        })
+    })?;
     let mut out = Vec::new();
-    for (drive_id, root) in mounts {
-        let conn = match open_drive_db(root) {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-        let mut stmt = conn.prepare(
-            "SELECT a.id, a.owner_user_id, a.name, a.created_at, a.cover_path, a.cover_drive_id,
-                    a.contrib_path,
-                    (SELECT COUNT(*) FROM album_items i WHERE i.album_id = a.id)
-             FROM albums a
-             ORDER BY a.created_at DESC",
-        )?;
-        let rows = stmt.query_map([], |row: &rusqlite::Row<'_>| {
-            let cover_path: String = row.get(4)?;
-            let cover_drive_id: String = row.get(5)?;
-            Ok(Album {
-                id: row.get(0)?,
-                home_drive_id: drive_id.clone(),
-                owner_user_id: row.get(1)?,
-                name: row.get(2)?,
-                created_at: row.get(3)?,
-                cover_thumb: album_cover_thumb(drive_id, &cover_drive_id, &cover_path),
-                cover_path,
-                cover_drive_id,
-                contrib_path: row.get(6)?,
-                item_count: row.get::<_, i64>(7)? as u64,
-            })
-        })?;
-        for row in rows {
-            let album = row?;
-            let member = member_ids
-                .get(drive_id)
-                .is_some_and(|ids| ids.contains(&album.id));
-            if !include_all && album.owner_user_id != user_id && !member {
-                continue;
-            }
-            out.push(album);
+    for row in rows {
+        let album = row?;
+        let member = member_ids
+            .get(&album.home_drive_id)
+            .is_some_and(|ids| ids.contains(&album.id));
+        if !include_all && album.owner_user_id != user_id && !member {
+            continue;
         }
+        out.push(album);
     }
     out.sort_by_key(|b| std::cmp::Reverse(b.created_at));
     Ok(out)
 }
 
 pub fn create_album(
-    root: &Path,
+    conn: &Connection,
     home_drive_id: &str,
     owner_user_id: &str,
     name: &str,
 ) -> anyhow::Result<Album> {
-    let conn = open_drive_db(root)?;
     let id = uuid_v4();
     let now = now_unix();
     conn.execute(
-        "INSERT INTO albums (id, owner_user_id, name, created_at, contrib_path, cover_drive_id)
-         VALUES (?1, ?2, ?3, ?4, '', '')",
-        params![id, owner_user_id, name, now],
+        "INSERT INTO albums
+         (id, home_drive_id, owner_user_id, name, created_at, contrib_path, cover_drive_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, '', '')",
+        params![id, home_drive_id, owner_user_id, name, now],
     )?;
     Ok(Album {
         id,
@@ -4201,14 +4265,14 @@ pub fn create_album(
 ///   2. "Shared Photos/{Album Name} (2)" .. "(50)"
 ///   3. "Shared Photos/{Album Name} - {uuid}" (loop until free)
 ///
-/// Persists the selected path in SQLite (`albums.contrib_path`) and creates
-/// the directory on disk.
+/// Persists the selected path in SQLite (`albums.contrib_path` in luna.db) and
+/// creates the directory on disk.
 pub fn allocate_contrib_dir(
     root: &Path,
+    conn: &Connection,
     album_id: &str,
     album_name: &str,
 ) -> anyhow::Result<String> {
-    let conn = open_drive_db(root)?;
     // If already allocated for this album, verify it exists and return it.
     let existing: Option<String> = conn
         .query_row(
@@ -4343,17 +4407,16 @@ fn create_dir_all_locked(root: &Path, rel: &str) -> anyhow::Result<PathBuf> {
 }
 
 pub fn get_album(
-    root: &Path,
+    conn: &Connection,
     home_drive_id: &str,
     album_id: &str,
 ) -> anyhow::Result<Option<Album>> {
-    let conn = open_drive_db(root)?;
     conn.query_row(
         "SELECT id, owner_user_id, name, created_at, cover_path, cover_drive_id,
                 contrib_path,
                 (SELECT COUNT(*) FROM album_items i WHERE i.album_id = albums.id)
-         FROM albums WHERE id = ?1",
-        params![album_id],
+         FROM albums WHERE id = ?1 AND home_drive_id = ?2",
+        params![album_id, home_drive_id],
         |row| {
             let cover_path: String = row.get(4)?;
             let cover_drive_id: String = row.get(5)?;
@@ -4394,12 +4457,11 @@ pub fn delete_access_for_album(
 }
 
 pub fn update_album(
-    root: &Path,
+    conn: &Connection,
     album_id: &str,
     name: Option<&str>,
     cover: Option<(String, String)>,
 ) -> anyhow::Result<()> {
-    let conn = open_drive_db(root)?;
     if let Some(name) = name {
         conn.execute(
             "UPDATE albums SET name = ?1 WHERE id = ?2",
@@ -4415,8 +4477,7 @@ pub fn update_album(
     Ok(())
 }
 
-pub fn delete_album(root: &Path, album_id: &str) -> anyhow::Result<()> {
-    let conn = open_drive_db(root)?;
+pub fn delete_album(conn: &Connection, album_id: &str) -> anyhow::Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "DELETE FROM album_items WHERE album_id = ?1",
@@ -4428,11 +4489,10 @@ pub fn delete_album(root: &Path, album_id: &str) -> anyhow::Result<()> {
 }
 
 pub fn add_album_items(
-    root: &Path,
+    conn: &Connection,
     album_id: &str,
     items: &[(String, String)],
 ) -> anyhow::Result<()> {
-    let conn = open_drive_db(root)?;
     let now = now_unix();
     let tx = conn.unchecked_transaction()?;
     for (drive_id, path) in items {
@@ -4464,12 +4524,11 @@ pub fn add_album_items(
 }
 
 pub fn remove_album_item(
-    root: &Path,
+    conn: &Connection,
     album_id: &str,
     drive_id: &str,
     path: &str,
 ) -> anyhow::Result<()> {
-    let conn = open_drive_db(root)?;
     let (cover_path, cover_drive_id): (String, String) = conn
         .query_row(
             "SELECT cover_path, cover_drive_id FROM albums WHERE id = ?1",
@@ -4511,10 +4570,13 @@ pub fn remove_album_item(
     Ok(())
 }
 
-/// Delete album_items on this drive that reference a path (local drive_id match).
-pub fn remove_album_items_for_path(root: &Path, drive_id: &str, path: &str) -> anyhow::Result<()> {
-    let conn = open_drive_db(root)?;
-    // Refresh covers for albums that used this path as cover before deleting.
+/// Delete album_items that reference `path` on `drive_id` in the central
+/// database, refreshing any album covers that pointed at it.
+pub fn remove_album_items_for_path(
+    conn: &Connection,
+    drive_id: &str,
+    path: &str,
+) -> anyhow::Result<()> {
     let albums: Vec<String> = {
         let mut stmt = conn.prepare(
             "SELECT id FROM albums
@@ -4556,23 +4618,28 @@ pub fn remove_album_items_for_path(root: &Path, drive_id: &str, path: &str) -> a
     Ok(())
 }
 
-/// Purge album_item refs for a path from the album home drive (cross-drive cleanup).
-pub fn purge_album_item_refs_on_home(
-    home_root: &Path,
+/// Retarget album items after a same-drive rename or move in the central DB.
+pub fn rename_album_items_for_path(
+    conn: &Connection,
     drive_id: &str,
-    path: &str,
+    from: &str,
+    to: &str,
 ) -> anyhow::Result<()> {
-    remove_album_items_for_path(home_root, drive_id, path)
+    conn.execute(
+        "UPDATE album_items SET path = ?1 WHERE drive_id = ?2 AND path = ?3",
+        params![to, drive_id, from],
+    )?;
+    Ok(())
 }
 
-/// List `(drive_id, path)` rows for an album (home drive SQLite).
+/// List `(drive_id, path)` rows for an album in the central database.
 pub fn list_album_item_refs(
-    home_root: &Path,
+    conn: &Connection,
     album_id: &str,
 ) -> anyhow::Result<Vec<(String, String)>> {
-    let conn = open_drive_db(home_root)?;
-    let mut stmt =
-        conn.prepare("SELECT drive_id, path FROM album_items WHERE album_id = ?1 ORDER BY added_at ASC, path ASC")?;
+    let mut stmt = conn.prepare(
+        "SELECT drive_id, path FROM album_items WHERE album_id = ?1 ORDER BY added_at ASC, path ASC",
+    )?;
     let rows = stmt.query_map(params![album_id], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;

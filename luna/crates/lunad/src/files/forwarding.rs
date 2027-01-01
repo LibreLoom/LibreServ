@@ -243,13 +243,7 @@ mod tests {
         let f = Fixture::new(&["a", "b"]);
         record(&f.central, "a", "x.txt", "a", "y.txt").unwrap();
         record(&f.central, "a", "y.txt", "b", "inbox/y.txt").unwrap();
-        let hit = resolve(
-            &f.central,
-            "a",
-            "x.txt",
-            at(&[("b", "inbox/y.txt")]),
-        )
-        .unwrap();
+        let hit = resolve(&f.central, "a", "x.txt", at(&[("b", "inbox/y.txt")])).unwrap();
         assert_eq!(hit, Some(("b".into(), "inbox/y.txt".into())));
     }
 
@@ -258,13 +252,7 @@ mod tests {
         let f = Fixture::new(&["d"]);
         record(&f.central, "d", "a", "d", "moved-a").unwrap();
         record(&f.central, "d", "a/b", "d", "moved-b").unwrap();
-        let hit = resolve(
-            &f.central,
-            "d",
-            "a/b/c.txt",
-            at(&[("d", "moved-b/c.txt")]),
-        )
-        .unwrap();
+        let hit = resolve(&f.central, "d", "a/b/c.txt", at(&[("d", "moved-b/c.txt")])).unwrap();
         assert_eq!(hit, Some(("d".into(), "moved-b/c.txt".into())));
     }
 
@@ -309,7 +297,10 @@ mod tests {
         )
         .unwrap();
         record(&f.central, "d", "x", "d", "y").unwrap();
-        assert_eq!(resolve(&f.central, "d", "old", at(&[("d", "new")])).unwrap(), None);
+        assert_eq!(
+            resolve(&f.central, "d", "old", at(&[("d", "new")])).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -317,7 +308,10 @@ mod tests {
         let f = Fixture::new(&["d"]);
         record(&f.central, "d", "a", "d", "b").unwrap();
         crate::db::set_drive_disconnected(&f.central, "d").unwrap();
-        assert_eq!(resolve(&f.central, "d", "a", at(&[("d", "b")])).unwrap(), None);
+        assert_eq!(
+            resolve(&f.central, "d", "a", at(&[("d", "b")])).unwrap(),
+            None
+        );
     }
 
     #[test]

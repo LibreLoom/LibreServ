@@ -2697,17 +2697,20 @@ mod tests {
         let g0 = group_of("a.jpg", 0);
         let g1 = group_of("c.jpg", 0);
         let mounts = vec![("d1".to_string(), root.clone())];
+        let central = Connection::open_in_memory().unwrap();
+        crate::db::ensure_album_schema(&central).unwrap();
         let ids = |groups: Vec<Vec<(String, String)>>| -> Vec<String> {
             let filter = crate::photos::ListFilter {
                 person_groups: groups,
                 ..Default::default()
             };
-            let mut paths: Vec<String> = crate::photos::list_photos(&mounts, None, &filter, 50, 0)
-                .unwrap()
-                .items
-                .into_iter()
-                .map(|p| p.path)
-                .collect();
+            let mut paths: Vec<String> =
+                crate::photos::list_photos(&central, &mounts, None, &filter, 50, 0)
+                    .unwrap()
+                    .items
+                    .into_iter()
+                    .map(|p| p.path)
+                    .collect();
             paths.sort();
             paths
         };
@@ -2727,7 +2730,7 @@ mod tests {
             person_groups: vec![vec![("d1".into(), g0)]],
             ..Default::default()
         };
-        let page = crate::photos::list_photos(&mounts, None, &filter, 50, 0).unwrap();
+        let page = crate::photos::list_photos(&central, &mounts, None, &filter, 50, 0).unwrap();
         assert!(page.items.iter().all(|p| {
             p.search_match.as_ref().map(|m| m.kind) == Some(crate::photos::PhotoMatchKind::Filter)
         }));

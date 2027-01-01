@@ -330,29 +330,15 @@ pub fn repath_subjects_move(
     // in-app links get their forwarding address and recents update.
     if let Some(old_conn) = crate::files::drive_db_for(conn, old_drive) {
         crate::files::forwarding::record_on_drive(
-            &old_conn,
-            old_drive,
-            &old_path,
-            new_drive,
-            &new_path,
+            &old_conn, old_drive, &old_path, new_drive, &new_path,
         )?;
         if old_drive == new_drive {
             let _ = crate::files::recents::repath(
-                &old_conn,
-                old_drive,
-                &old_path,
-                &old_conn,
-                new_drive,
-                &new_path,
+                &old_conn, old_drive, &old_path, &old_conn, new_drive, &new_path,
             );
         } else if let Some(new_conn) = crate::files::drive_db_for(conn, new_drive) {
             let _ = crate::files::recents::repath(
-                &old_conn,
-                old_drive,
-                &old_path,
-                &new_conn,
-                new_drive,
-                &new_path,
+                &old_conn, old_drive, &old_path, &new_conn, new_drive, &new_path,
             );
         }
     }

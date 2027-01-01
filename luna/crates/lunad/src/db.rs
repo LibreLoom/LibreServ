@@ -334,6 +334,16 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
     ensure_column(&conn, "jobs", "user_id", "TEXT NOT NULL DEFAULT ''")?;
     ensure_column(&conn, "jobs", "from_private", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(&conn, "jobs", "to_private", "INTEGER NOT NULL DEFAULT 0")?;
+    // Finished jobs keep only their outcome, never the paths they touched:
+    // filenames must not linger on the OS disk once a job is over. Clear any
+    // paths left on rows from before this rule (and from a crash mid-finish).
+    conn.execute(
+        "UPDATE jobs
+         SET from_path = '', to_path = '', from_private = 0, to_private = 0
+         WHERE state != 'running'
+           AND (from_path != '' OR to_path != '' OR from_private != 0 OR to_private != 0)",
+        [],
+    )?;
     ensure_column(
         &conn,
         "deleted_users",
@@ -399,6 +409,33 @@ fn table_has_column(conn: &Connection, table: &str, column: &str) -> anyhow::Res
         }
     }
     Ok(false)
+}
+
+/// Create the central album tables when a caller has a bare connection (tests
+/// and in-memory databases). `open` already creates them for luna.db.
+#[cfg(test)]
+pub(crate) fn ensure_album_schema(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS albums (
+            id TEXT PRIMARY KEY,
+            home_drive_id TEXT NOT NULL,
+            owner_user_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            cover_path TEXT NOT NULL DEFAULT '',
+            cover_drive_id TEXT NOT NULL DEFAULT '',
+            contrib_path TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS album_items (
+            album_id TEXT NOT NULL,
+            drive_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            added_at INTEGER NOT NULL,
+            PRIMARY KEY (album_id, drive_id, path)
+        );
+        CREATE INDEX IF NOT EXISTS album_items_drive_path
+            ON album_items(drive_id, path);",
+    )
 }
 
 /// Compact the OS-disk DB during idle maintenance (not autovacuum).
@@ -486,16 +523,6 @@ fn trim_housekeeping(conn: &Connection) -> rusqlite::Result<()> {
                     WHERE rank > ?2
                 ))",
         params![now - JOBS_MAX_AGE_SECS, JOBS_KEPT_PER_USER],
-    )?;
-    // Finished jobs keep only their outcome, never the paths they touched:
-    // filenames must not linger on the OS disk once a job is over. Clear any
-    // paths left on rows from before this rule (and from a crash mid-finish).
-    conn.execute(
-        "UPDATE jobs
-         SET from_path = '', to_path = '', from_private = 0, to_private = 0
-         WHERE state != 'running'
-           AND (from_path != '' OR to_path != '' OR from_private != 0 OR to_private != 0)",
-        [],
     )?;
     // Rate-limit buckets only mean anything while their window or lock is
     // live. Expired ones are dead weight keyed per client.

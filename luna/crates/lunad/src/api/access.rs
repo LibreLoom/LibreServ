@@ -205,27 +205,31 @@ fn busy() -> ApiError {
     )
 }
 
+/// Look up an album in the central database. Returns the home drive's root
+/// when that drive is mounted and the album when it exists; the album stays
+/// readable while its original home drive is unplugged.
 fn resolve_album(
     conn: &rusqlite::Connection,
     drive_id: &str,
     album_id: &str,
-) -> Result<(PathBuf, Option<crate::photos::Album>), ApiError> {
-    let drive = db::get_drive(conn, drive_id)
-        .map_err(|_| busy())?
-        .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Luna doesn't know this drive."))?;
-    if drive.mount_point.is_empty() {
-        return Err(json_error(
-            StatusCode::NOT_FOUND,
-            "This album's drive isn't plugged in right now.",
-        ));
-    }
-    let root = PathBuf::from(&drive.mount_point);
-    let album = crate::photos::get_album(&root, drive_id, album_id).map_err(|_| {
+) -> Result<(Option<PathBuf>, Option<crate::photos::Album>), ApiError> {
+    let drive = db::get_drive(conn, drive_id).map_err(|_| busy())?;
+    let album = crate::photos::get_album(conn, drive_id, album_id).map_err(|_| {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Luna couldn't read this album.",
         )
     })?;
+    let Some(drive) = drive else {
+        if album.is_some() {
+            return Ok((None, album));
+        }
+        return Err(json_error(
+            StatusCode::NOT_FOUND,
+            "Luna doesn't know this drive.",
+        ));
+    };
+    let root = (!drive.mount_point.is_empty()).then(|| PathBuf::from(drive.mount_point));
     Ok((root, album))
 }
 

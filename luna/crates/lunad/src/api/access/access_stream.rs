@@ -88,11 +88,11 @@ pub(super) fn urlencoding_lite(input: &str) -> String {
     out
 }
 
-/// Resolve the album a link points at: (home drive root, album).
+/// Resolve the album a link points at: (home drive root when mounted, album).
 pub(super) fn album_for_link(
     conn: &rusqlite::Connection,
     link: &AccessLinkRow,
-) -> Result<(PathBuf, crate::photos::Album), ApiError> {
+) -> Result<(Option<PathBuf>, crate::photos::Album), ApiError> {
     let (root, album) = resolve_album(conn, &link.drive_id, &link.album_id)?;
     album.map(|a| (root, a)).ok_or_else(gone)
 }
@@ -117,26 +117,33 @@ pub(super) async fn public_items(
         if link.subject_kind != KIND_ALBUM || link.caps & CAP_VIEW == 0 {
             return Err(gone());
         }
-        let (mounts, album) = {
-            let conn = state.db.lock().map_err(|_| busy())?;
-            let (_root, album) = album_for_link(&conn, &link)?;
-            let mounts = mounted_drives(&conn);
-            (mounts, album)
-        };
         let limit = query.limit.unwrap_or(80).clamp(1, 200);
         let offset = query.offset.unwrap_or(0);
         let filter = crate::photos::ListFilter {
-            album_id: Some(album.id.clone()),
+            album_id: Some(link.album_id.clone()),
             album_home_drive: Some(link.drive_id.clone()),
             ..Default::default()
         };
-        let page =
-            crate::photos::list_photos(&mounts, None, &filter, limit, offset).map_err(|_| {
+        let (mounts, album, albums) = {
+            let conn = state.db.lock().map_err(|_| busy())?;
+            let (_root, album) = album_for_link(&conn, &link)?;
+            let mounts = mounted_drives(&conn);
+            let albums = crate::photos::load_album_query(&conn, &filter).map_err(|_| {
                 json_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Luna couldn't load photos for this album.",
                 )
             })?;
+            (mounts, album, albums)
+        };
+        let page =
+            crate::photos::list_photos_with_albums(&mounts, None, &filter, limit, offset, &albums)
+                .map_err(|_| {
+                    json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Luna couldn't load photos for this album.",
+                    )
+                })?;
         let conn = state.db.lock().map_err(|_| busy())?;
         let items: Vec<Value> = page
             .items
@@ -189,22 +196,22 @@ pub(super) async fn public_media(
         if link.subject_kind != KIND_ALBUM || link.caps & CAP_VIEW == 0 {
             return Err(gone());
         }
-        let (home_root, album) = {
+        let allowed = {
             let conn = state.db.lock().map_err(|_| busy())?;
-            album_for_link(&conn, &link)?
+            let (home_root, album) = album_for_link(&conn, &link)?;
+            let private =
+                crate::api::photos::album_item_is_private(&conn, &query.drive_id, &query.path);
+            !private
+                && crate::api::photos::album_item_allowed(
+                    &conn,
+                    &link.drive_id,
+                    home_root.as_deref(),
+                    &album,
+                    &query.drive_id,
+                    &query.path,
+                )
         };
-        let private = {
-            let conn = state.db.lock().map_err(|_| busy())?;
-            crate::api::photos::album_item_is_private(&conn, &query.drive_id, &query.path)
-        };
-        if !crate::api::photos::album_item_allowed(
-            &link.drive_id,
-            &home_root,
-            &album,
-            &query.drive_id,
-            &query.path,
-        ) || private
-        {
+        if !allowed {
             return Err(json_error(
                 StatusCode::FORBIDDEN,
                 "That photo is not part of this shared album.",
@@ -406,16 +413,17 @@ pub(super) async fn album_zip_response(
     state: &AppState,
     link: &AccessLinkRow,
 ) -> Result<Response, ApiError> {
-    let (home_root, album) = {
+    let (home_root, album, refs) = {
         let conn = state.db.lock().map_err(|_| busy())?;
-        album_for_link(&conn, link)?
+        let (home_root, album) = album_for_link(&conn, link)?;
+        let refs = crate::photos::list_album_item_refs(&conn, &album.id).map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna couldn't open that album.",
+            )
+        })?;
+        (home_root, album, refs)
     };
-    let refs = crate::photos::list_album_item_refs(&home_root, &album.id).map_err(|_| {
-        json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Luna couldn't open that album.",
-        )
-    })?;
     if refs.is_empty() {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
@@ -438,8 +446,9 @@ pub(super) async fn album_zip_response(
                 continue;
             }
             if !crate::api::photos::album_item_allowed(
+                &conn,
                 &link.drive_id,
-                &home_root,
+                home_root.as_deref(),
                 &album,
                 &drive_id,
                 &path,

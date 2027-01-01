@@ -242,6 +242,7 @@ impl AppState {
         search_index.set_house_db(db.clone());
         let photos =
             crate::photos::photos_indexer::PhotosIndexer::start_with_catalog(search_index.clone());
+        photos.set_house_db(db.clone());
         let job_manager = Arc::new(crate::jobs::JobManager::new(db.clone(), photos.clone()));
         let updates = Arc::new(crate::system::updates::UpdateService::from_db(
             &db.lock().unwrap(),

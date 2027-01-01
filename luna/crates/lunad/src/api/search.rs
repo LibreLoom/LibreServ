@@ -728,16 +728,7 @@ fn shared_hits(
     let mut album_by_item: HashMap<(String, String), Vec<usize>> = HashMap::new();
     for (i, target) in targets.iter().enumerate() {
         if target.kind == crate::access::KIND_ALBUM {
-            let Some(drive) = crate::db::get_drive(conn, &target.drive_id).ok().flatten() else {
-                continue;
-            };
-            if drive.mount_point.is_empty() {
-                continue;
-            }
-            let Ok(refs) = crate::photos::list_album_item_refs(
-                std::path::Path::new(&drive.mount_point),
-                &target.album_id,
-            ) else {
+            let Ok(refs) = crate::photos::list_album_item_refs(conn, &target.album_id) else {
                 continue;
             };
             for (drive_id, path) in refs {

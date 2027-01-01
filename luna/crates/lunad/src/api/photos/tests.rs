@@ -4,6 +4,7 @@ use crate::drives::mount::shared_mock;
 use crate::{AppState, db, photos};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use rusqlite::Connection;
 use serde_json::Value;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
@@ -197,6 +198,8 @@ async fn status_reports_a_structured_issue_only_for_visible_drives() {
 #[test]
 fn album_item_allowed_matches_items_and_contrib() {
     let dir = tempfile::tempdir().unwrap();
+    let central = Connection::open_in_memory().unwrap();
+    crate::db::ensure_album_schema(&central).unwrap();
     let root = dir.path();
     crate::drives::drive_db::create(
         root,
@@ -210,32 +213,40 @@ fn album_item_allowed_matches_items_and_contrib() {
     let contrib = root.join("Shared Photos/Shared");
     std::fs::create_dir_all(&contrib).unwrap();
     std::fs::write(contrib.join("guest.jpg"), [0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
-    let album = crate::photos::create_album(root, "home", "u1", "Shared").unwrap();
-    crate::photos::add_album_items(root, &album.id, &[("d1".into(), "a.jpg".into())]).unwrap();
-    let mut album = crate::photos::get_album(root, "home", &album.id)
+    let album = crate::photos::create_album(&central, "home", "u1", "Shared").unwrap();
+    crate::photos::add_album_items(&central, &album.id, &[("d1".into(), "a.jpg".into())]).unwrap();
+    let mut album = crate::photos::get_album(&central, "home", &album.id)
         .unwrap()
         .unwrap();
     album.contrib_path = "Shared Photos/Shared".into();
     assert!(super::album_item_allowed(
-        "home", root, &album, "d1", "a.jpg"
+        &central,
+        "home",
+        Some(root),
+        &album,
+        "d1",
+        "a.jpg"
     ));
     assert!(!super::album_item_allowed(
+        &central,
         "home",
-        root,
+        Some(root),
         &album,
         "d1",
         "other.jpg"
     ));
     assert!(super::album_item_allowed(
+        &central,
         "home",
-        root,
+        Some(root),
         &album,
         "home",
         "Shared Photos/Shared/guest.jpg"
     ));
     assert!(!super::album_item_allowed(
+        &central,
         "home",
-        root,
+        Some(root),
         &album,
         "other",
         "Shared Photos/Shared/guest.jpg"
@@ -245,6 +256,8 @@ fn album_item_allowed_matches_items_and_contrib() {
 #[test]
 fn album_item_allowed_denies_non_media_and_contrib_symlinks() {
     let dir = tempfile::tempdir().unwrap();
+    let central = Connection::open_in_memory().unwrap();
+    crate::db::ensure_album_schema(&central).unwrap();
     let root = dir.path();
     crate::drives::drive_db::create(
         root,
@@ -257,19 +270,20 @@ fn album_item_allowed_denies_non_media_and_contrib_symlinks() {
     std::fs::write(contrib.join("guest.jpg"), [0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
     // A real media file outside the contrib folder on the same drive.
     std::fs::write(root.join("outside.jpg"), [0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
-    let album = crate::photos::create_album(root, "home", "u1", "Shared").unwrap();
+    let album = crate::photos::create_album(&central, "home", "u1", "Shared").unwrap();
     // A pre-existing bad row: a non-media file already in album_items.
-    crate::photos::add_album_items(root, &album.id, &[("home".into(), "evil.html".into())])
+    crate::photos::add_album_items(&central, &album.id, &[("home".into(), "evil.html".into())])
         .unwrap();
-    let mut album = crate::photos::get_album(root, "home", &album.id)
+    let mut album = crate::photos::get_album(&central, "home", &album.id)
         .unwrap()
         .unwrap();
     album.contrib_path = "Shared Photos/Shared".into();
 
     // The media gate covers rows added before the add-time check existed.
     assert!(!super::album_item_allowed(
+        &central,
         "home",
-        root,
+        Some(root),
         &album,
         "home",
         "evil.html"
@@ -277,8 +291,9 @@ fn album_item_allowed_denies_non_media_and_contrib_symlinks() {
     // A non-media file sitting inside the contrib folder is denied too.
     std::fs::write(contrib.join("page.html"), b"<html>").unwrap();
     assert!(!super::album_item_allowed(
+        &central,
         "home",
-        root,
+        Some(root),
         &album,
         "home",
         "Shared Photos/Shared/page.html"
@@ -288,8 +303,9 @@ fn album_item_allowed_denies_non_media_and_contrib_symlinks() {
     // widen the album's scope — the canonical target leaves the folder.
     std::os::unix::fs::symlink(root.join("outside.jpg"), contrib.join("escape.jpg")).unwrap();
     assert!(!super::album_item_allowed(
+        &central,
         "home",
-        root,
+        Some(root),
         &album,
         "home",
         "Shared Photos/Shared/escape.jpg"
@@ -301,8 +317,9 @@ fn album_item_allowed_denies_non_media_and_contrib_symlinks() {
     std::fs::remove_dir_all(&contrib).unwrap();
     std::os::unix::fs::symlink(&real, &contrib).unwrap();
     assert!(!super::album_item_allowed(
+        &central,
         "home",
-        root,
+        Some(root),
         &album,
         "home",
         "Shared Photos/Shared/shot.jpg"
@@ -312,6 +329,8 @@ fn album_item_allowed_denies_non_media_and_contrib_symlinks() {
 #[test]
 fn album_item_allowed_denies_markup_named_as_media() {
     let dir = tempfile::tempdir().unwrap();
+    let central = Connection::open_in_memory().unwrap();
+    crate::db::ensure_album_schema(&central).unwrap();
     let root = dir.path();
     crate::drives::drive_db::create(
         root,
@@ -328,14 +347,15 @@ fn album_item_allowed_denies_markup_named_as_media() {
         b"<html><body>not a photo</body></html>",
     )
     .unwrap();
-    let album = crate::photos::create_album(root, "home", "u1", "Shared").unwrap();
-    let mut album = crate::photos::get_album(root, "home", &album.id)
+    let album = crate::photos::create_album(&central, "home", "u1", "Shared").unwrap();
+    let mut album = crate::photos::get_album(&central, "home", &album.id)
         .unwrap()
         .unwrap();
     album.contrib_path = "Shared Photos/Shared".into();
     assert!(!super::album_item_allowed(
+        &central,
         "home",
-        root,
+        Some(root),
         &album,
         "home",
         "Shared Photos/Shared/party.jpg"
@@ -345,6 +365,8 @@ fn album_item_allowed_denies_markup_named_as_media() {
 #[test]
 fn album_item_allowed_denies_symlinked_and_internal_items() {
     let dir = tempfile::tempdir().unwrap();
+    let central = Connection::open_in_memory().unwrap();
+    crate::db::ensure_album_schema(&central).unwrap();
     let root = dir.path();
     let prefix = luna_core::marker::pick_prefix(root).unwrap();
     crate::drives::drive_db::create(
@@ -365,9 +387,9 @@ fn album_item_allowed_denies_symlinked_and_internal_items() {
     std::os::unix::fs::symlink("/etc/passwd", root.join("escape.jpg")).unwrap();
     // The real photo, as a control.
     std::fs::write(root.join("real.jpg"), [0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
-    let album = crate::photos::create_album(root, "home", "u1", "Trip").unwrap();
+    let album = crate::photos::create_album(&central, "home", "u1", "Trip").unwrap();
     crate::photos::add_album_items(
-        root,
+        &central,
         &album.id,
         &[
             ("home".into(), internal_rel.clone()),
@@ -377,24 +399,24 @@ fn album_item_allowed_denies_symlinked_and_internal_items() {
         ],
     )
     .unwrap();
-    let album = crate::photos::get_album(root, "home", &album.id)
+    let album = crate::photos::get_album(&central, "home", &album.id)
         .unwrap()
         .unwrap();
 
     assert!(
-        !super::album_item_allowed("home", root, &album, "home", &internal_rel),
+        !super::album_item_allowed(&central, "home", Some(root), &album, "home", &internal_rel),
         "Luna-internal paths must never be album content"
     );
     assert!(
-        !super::album_item_allowed("home", root, &album, "home", "link.jpg"),
+        !super::album_item_allowed(&central, "home", Some(root), &album, "home", "link.jpg"),
         "a symlinked item aliasing Luna's namespace must not serve"
     );
     assert!(
-        !super::album_item_allowed("home", root, &album, "home", "escape.jpg"),
+        !super::album_item_allowed(&central, "home", Some(root), &album, "home", "escape.jpg"),
         "a symlinked item escaping the drive must not serve"
     );
     assert!(
-        super::album_item_allowed("home", root, &album, "home", "real.jpg"),
+        super::album_item_allowed(&central, "home", Some(root), &album, "home", "real.jpg"),
         "a genuine photo row must still serve"
     );
 }
@@ -466,9 +488,9 @@ async fn member_album_id_without_home_is_rejected() {
     )
     .unwrap();
     crate::photos::scan_drive("d-photos", &mount).unwrap();
-    let album = crate::photos::create_album(&mount, "d-photos", "owner", "Private").unwrap();
+    let album = crate::photos::create_album(&conn, "d-photos", "owner", "Private").unwrap();
     crate::photos::add_album_items(
-        &mount,
+        &conn,
         &album.id,
         &[("d-photos".into(), "secret.png".into())],
     )
@@ -594,7 +616,10 @@ async fn album_fixture() -> AlbumFixture {
     let member = auth
         .register("Member", "Member", "hunter22hunter1", "user")
         .unwrap();
-    let album = photos::create_album(&mount, "d-photos", &admin.id, "Trip").unwrap();
+    let album = {
+        let db = state.db.lock().unwrap();
+        photos::create_album(&db, "d-photos", &admin.id, "Trip").unwrap()
+    };
     {
         let conn = state.db.lock().unwrap();
         // Contributor on the album…
@@ -711,7 +736,7 @@ async fn add_items_rejects_non_media() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["added"], 2);
     assert_eq!(v["skipped_not_media"], 1);
-    let refs = photos::list_album_item_refs(&f.mount, &f.album.id).unwrap();
+    let refs = photos::list_album_item_refs(&f.state.db.lock().unwrap(), &f.album.id).unwrap();
     assert_eq!(refs.len(), 2);
     assert!(refs.iter().all(|(_, p)| p != "evil.html"));
 }
@@ -791,7 +816,7 @@ async fn add_items_rejects_fake_media_and_needs_share() {
         "a view-only member must not republish photos into the album"
     );
     assert!(
-        photos::list_album_item_refs(&f.mount, &f.album.id)
+        photos::list_album_item_refs(&f.state.db.lock().unwrap(), &f.album.id)
             .unwrap()
             .is_empty()
     );
@@ -857,13 +882,13 @@ async fn status_hides_global_count_from_members() {
 async fn member_view_gets_opaque_cover_url_and_item_ids() {
     let f = album_fixture().await;
     photos::add_album_items(
-        &f.mount,
+        &f.state.db.lock().unwrap(),
         &f.album.id,
         &[("d-photos".into(), "pic.jpg".into())],
     )
     .unwrap();
     photos::update_album(
-        &f.mount,
+        &f.state.db.lock().unwrap(),
         &f.album.id,
         None,
         Some(("d-photos".into(), "pic.jpg".into())),
@@ -946,7 +971,13 @@ async fn album_cover_cannot_name_another_owners_private_photo() {
 
     // An album the member owns. Managing an album is not a right to name any
     // path as its cover: the cover is served to every album viewer.
-    let mine = photos::create_album(&f.mount, "d-photos", &f.member_id, "Mine").unwrap();
+    let mine = photos::create_album(
+        &f.state.db.lock().unwrap(),
+        "d-photos",
+        &f.member_id,
+        "Mine",
+    )
+    .unwrap();
     let uri = format!("/api/v1/photos/albums/d-photos/{}", mine.id);
     let (status, _) = call_json(
         &f.router,
@@ -963,7 +994,7 @@ async fn album_cover_cannot_name_another_owners_private_photo() {
         StatusCode::FORBIDDEN,
         "another person's private photo is not a cover the member may set"
     );
-    let stored = photos::get_album(&f.mount, "d-photos", &mine.id)
+    let stored = photos::get_album(&f.state.db.lock().unwrap(), "d-photos", &mine.id)
         .unwrap()
         .unwrap();
     assert_eq!(stored.cover_path, "", "a refused cover must not be stored");
@@ -1027,7 +1058,7 @@ async fn cover_route_404s_once_the_caller_loses_the_photo() {
         .unwrap();
     }
     photos::update_album(
-        &f.mount,
+        &f.state.db.lock().unwrap(),
         &f.album.id,
         None,
         Some(("d-photos".into(), "Shared/cover.jpg".into())),
@@ -1058,7 +1089,7 @@ async fn cover_route_never_serves_a_private_photo_to_album_viewers() {
     img.save(f.mount.join("Vault/secret.jpg")).unwrap();
     crate::private::privatize(&f.mount, "Vault", &f.admin_id).unwrap();
     photos::update_album(
-        &f.mount,
+        &f.state.db.lock().unwrap(),
         &f.album.id,
         None,
         Some(("d-photos".into(), "Vault/secret.jpg".into())),
@@ -1080,7 +1111,7 @@ async fn list_items_drops_symlinked_rows() {
     // not be advertised to album members either.
     std::os::unix::fs::symlink("/etc/passwd", f.mount.join("escape.jpg")).unwrap();
     photos::add_album_items(
-        &f.mount,
+        &f.state.db.lock().unwrap(),
         &f.album.id,
         &[
             ("d-photos".into(), "pic.jpg".into()),
@@ -1108,7 +1139,7 @@ async fn list_items_drops_symlinked_rows() {
 async fn remove_item_needs_a_manager() {
     let f = album_fixture().await;
     photos::add_album_items(
-        &f.mount,
+        &f.state.db.lock().unwrap(),
         &f.album.id,
         &[("d-photos".into(), "pic.jpg".into())],
     )
@@ -1128,7 +1159,7 @@ async fn remove_item_needs_a_manager() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(
-        photos::list_album_item_refs(&f.mount, &f.album.id)
+        photos::list_album_item_refs(&f.state.db.lock().unwrap(), &f.album.id)
             .unwrap()
             .len(),
         1
@@ -1147,7 +1178,7 @@ async fn remove_item_needs_a_manager() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(
-        photos::list_album_item_refs(&f.mount, &f.album.id)
+        photos::list_album_item_refs(&f.state.db.lock().unwrap(), &f.album.id)
             .unwrap()
             .is_empty()
     );
@@ -1157,9 +1188,15 @@ async fn remove_item_needs_a_manager() {
 async fn album_json_hides_layout_from_non_managers() {
     let f = album_fixture().await;
     // Give the album the internals a viewer must never see.
-    photos::allocate_contrib_dir(&f.mount, &f.album.id, &f.album.name).unwrap();
-    photos::update_album(
+    photos::allocate_contrib_dir(
         &f.mount,
+        &f.state.db.lock().unwrap(),
+        &f.album.id,
+        &f.album.name,
+    )
+    .unwrap();
+    photos::update_album(
+        &f.state.db.lock().unwrap(),
         &f.album.id,
         None,
         Some(("d-photos".into(), "pic.jpg".into())),

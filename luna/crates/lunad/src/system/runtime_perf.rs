@@ -51,12 +51,23 @@ fn nest_dirs(root: &Path, depth: usize, width: usize) {
 }
 
 /// Sample `list_photos` latency until `done` flips; return (samples, max_ms, p50_ms).
-fn sample_list_waits(mounts: &[(String, PathBuf)], done: &AtomicBool) -> (usize, u128, u128) {
+fn sample_list_waits(
+    central: &rusqlite::Connection,
+    mounts: &[(String, PathBuf)],
+    done: &AtomicBool,
+) -> (usize, u128, u128) {
     let mut samples = Vec::new();
     while !done.load(Ordering::SeqCst) {
         let start = Instant::now();
-        let _ =
-            photos::list_photos(mounts, Some("d1"), &photos::ListFilter::default(), 20, 0).unwrap();
+        let _ = photos::list_photos(
+            central,
+            mounts,
+            Some("d1"),
+            &photos::ListFilter::default(),
+            20,
+            0,
+        )
+        .unwrap();
         samples.push(start.elapsed().as_millis());
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -73,6 +84,7 @@ fn sample_list_waits(mounts: &[(String, PathBuf)], done: &AtomicBool) -> (usize,
 /// Holding `luna.db` must not stall on-drive photos list.
 fn list_latency_while_luna_locked(
     db: &Arc<crate::Db>,
+    central: &rusqlite::Connection,
     mounts: &[(String, PathBuf)],
     hold_ms: u64,
 ) -> u128 {
@@ -85,7 +97,15 @@ fn list_latency_while_luna_locked(
     });
     rx.recv().unwrap();
     let start = Instant::now();
-    let _ = photos::list_photos(mounts, Some("d1"), &photos::ListFilter::default(), 20, 0).unwrap();
+    let _ = photos::list_photos(
+        central,
+        mounts,
+        Some("d1"),
+        &photos::ListFilter::default(),
+        20,
+        0,
+    )
+    .unwrap();
     let waited = start.elapsed().as_millis();
     handle.join().unwrap();
     waited
@@ -105,6 +125,9 @@ fn runtime_perf_numbers() {
     let db = Arc::new(crate::Db::new(
         db::open(&dir.path().join("luna.db")).unwrap(),
     ));
+    // A separate connection to luna.db, so the photo listing can read album
+    // data without waiting on the `db` mutex held by the index job below.
+    let central = db::open(&dir.path().join("luna.db")).unwrap();
     {
         let conn = db.lock().unwrap();
         for (id, label, mount) in [
@@ -164,7 +187,8 @@ fn runtime_perf_numbers() {
         let done = Arc::new(AtomicBool::new(false));
         let mounts = photo_mounts.clone();
         let done_s = done.clone();
-        let sampler = std::thread::spawn(move || sample_list_waits(&mounts, &done_s));
+        let central_j = db::open(&dir.path().join("luna.db")).unwrap();
+        let sampler = std::thread::spawn(move || sample_list_waits(&central_j, &mounts, &done_s));
         let db_j = db.clone();
         let tree_j = tree.clone();
         let job = std::thread::spawn(move || {
@@ -187,7 +211,8 @@ fn runtime_perf_numbers() {
         let done = Arc::new(AtomicBool::new(false));
         let mounts = photo_mounts.clone();
         let done_s = done.clone();
-        let sampler = std::thread::spawn(move || sample_list_waits(&mounts, &done_s));
+        let central_j = db::open(&dir.path().join("luna.db")).unwrap();
+        let sampler = std::thread::spawn(move || sample_list_waits(&central_j, &mounts, &done_s));
         let db_j = db.clone();
         let tree_j = tree.clone();
         let job = std::thread::spawn(move || {
@@ -203,7 +228,8 @@ fn runtime_perf_numbers() {
         let done = Arc::new(AtomicBool::new(false));
         let mounts = photo_mounts.clone();
         let done_s = done.clone();
-        let sampler = std::thread::spawn(move || sample_list_waits(&mounts, &done_s));
+        let central_j = db::open(&dir.path().join("luna.db")).unwrap();
+        let sampler = std::thread::spawn(move || sample_list_waits(&central_j, &mounts, &done_s));
         let db_j = db.clone();
         let files_j = files.clone();
         let start = Instant::now();
@@ -227,7 +253,8 @@ fn runtime_perf_numbers() {
         let done = Arc::new(AtomicBool::new(false));
         let mounts = photo_mounts.clone();
         let done_s = done.clone();
-        let sampler = std::thread::spawn(move || sample_list_waits(&mounts, &done_s));
+        let central_j = db::open(&dir.path().join("luna.db")).unwrap();
+        let sampler = std::thread::spawn(move || sample_list_waits(&central_j, &mounts, &done_s));
         let db_j = db.clone();
         let files_j = files.clone();
         let start = Instant::now();
@@ -256,7 +283,8 @@ fn runtime_perf_numbers() {
         let done = Arc::new(AtomicBool::new(false));
         let mounts = photo_mounts.clone();
         let done_s = done.clone();
-        let sampler = std::thread::spawn(move || sample_list_waits(&mounts, &done_s));
+        let central_j = db::open(&dir.path().join("luna.db")).unwrap();
+        let sampler = std::thread::spawn(move || sample_list_waits(&central_j, &mounts, &done_s));
         let db_j = db.clone();
         let job = std::thread::spawn(move || {
             // Model the old write_chunk: hold mutex across a disk-sized sleep.
@@ -272,7 +300,8 @@ fn runtime_perf_numbers() {
         let done = Arc::new(AtomicBool::new(false));
         let mounts = photo_mounts.clone();
         let done_s = done.clone();
-        let sampler = std::thread::spawn(move || sample_list_waits(&mounts, &done_s));
+        let central_j = db::open(&dir.path().join("luna.db")).unwrap();
+        let sampler = std::thread::spawn(move || sample_list_waits(&central_j, &mounts, &done_s));
         let db_j = db.clone();
         let id = upload_id.clone();
         let start = Instant::now();
@@ -288,7 +317,7 @@ fn runtime_perf_numbers() {
         (n, max, p50, wall)
     };
 
-    let synthetic = list_latency_while_luna_locked(&db, &photo_mounts, 200);
+    let synthetic = list_latency_while_luna_locked(&db, &central, &photo_mounts, 200);
 
     eprintln!(
         "PERF photos_first_scan_ms={first_ms} photos={}",

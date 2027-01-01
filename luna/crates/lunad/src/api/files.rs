@@ -715,16 +715,14 @@ fn get_recents_sync(
     for (drive_id, deletes) in deletes_by_drive {
         if let Some(dconn) = drive_dbs.get(&drive_id) {
             let upserts = upserts_by_drive.remove(&drive_id).unwrap_or_default();
-            if let Err(error) = files::recents::apply_changes(dconn, &user.id, &deletes, &upserts)
-            {
+            if let Err(error) = files::recents::apply_changes(dconn, &user.id, &deletes, &upserts) {
                 tracing::debug!(drive = %drive_id, error = %error, "could not prune recents");
             }
         }
     }
     for (drive_id, upserts) in upserts_by_drive {
         if let Some(dconn) = drive_dbs.get(&drive_id)
-            && let Err(error) =
-                files::recents::apply_changes(dconn, &user.id, &[], &upserts)
+            && let Err(error) = files::recents::apply_changes(dconn, &user.id, &[], &upserts)
         {
             tracing::debug!(drive = %drive_id, error = %error, "could not update recents");
         }
@@ -777,15 +775,8 @@ async fn record_recent(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    files::recents::record(
-        &drive_conn,
-        &user.id,
-        &body.drive_id,
-        &path,
-        kind,
-        now_ms,
-    )
-    .map_err(|_| save_failed())?;
+    files::recents::record(&drive_conn, &user.id, &body.drive_id, &path, kind, now_ms)
+        .map_err(|_| save_failed())?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -833,8 +824,7 @@ async fn delete_recent(
             })?
         };
         for drive in drives {
-            if !matches!(drive.state.as_str(), "as_is" | "readonly")
-                || drive.mount_point.is_empty()
+            if !matches!(drive.state.as_str(), "as_is" | "readonly") || drive.mount_point.is_empty()
             {
                 continue;
             }
@@ -1621,15 +1611,8 @@ async fn delete_entry(
     }
     state.photos.remove(&id, &rel);
     // Eagerly drop album refs so shared albums update without waiting on the indexer.
-    if let Ok(conn) = state.db.lock()
-        && let Ok(drives) = crate::db::list_drives(&conn)
-    {
-        let mounts: Vec<(String, std::path::PathBuf)> = drives
-            .into_iter()
-            .filter(|d| d.state == "as_is" && !d.mount_point.is_empty())
-            .map(|d| (d.id, std::path::PathBuf::from(d.mount_point)))
-            .collect();
-        crate::photos::purge_album_item_refs_on_mounts(&mounts, &id, &rel);
+    if let Ok(conn) = state.db.lock() {
+        let _ = crate::photos::remove_album_items_for_path(&conn, &id, &rel);
     }
     invalidate_parent_listing(&state, &id, &rel);
     state.ram_cache.invalidate_thumb(&id, &rel);

@@ -1,4 +1,4 @@
-//! Albums in a backup (plan §2). Albums live in the drive's database and
+//! Albums in a backup (plan §2). Albums live in the central database and
 //! can't be rebuilt from files, so a backup saves them as data. Private items
 //! are left out, and favorites are not backed up.
 

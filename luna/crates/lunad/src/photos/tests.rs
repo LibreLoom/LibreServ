@@ -10,6 +10,28 @@ fn adopt(root: &Path, id: &str) {
     }
 }
 
+/// Central DB with the album tables for tests that do not create albums.
+fn test_central() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    crate::db::ensure_album_schema(&conn).unwrap();
+    conn
+}
+
+/// Compatibility wrapper: most photo tests exercise no albums, so they get a
+/// fresh empty central database. Album tests call `super::list_photos`
+/// directly with their shared connection.
+#[allow(dead_code)]
+fn list_photos(
+    mounts: &[(String, PathBuf)],
+    drive_id: Option<&str>,
+    filter: &ListFilter,
+    limit: u32,
+    offset: u32,
+) -> anyhow::Result<PhotosPage> {
+    let central = test_central();
+    super::list_photos(&central, mounts, drive_id, filter, limit, offset)
+}
+
 /// Adopt-then-scan shorthand for tests.
 fn scan(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
     adopt(root, drive_id);
@@ -377,6 +399,7 @@ fn favorites_and_albums_live_on_drive() {
 
     set_favorite(&photos_dir, "u1", "x.png", true).unwrap();
     let mounts = vec![("d1".into(), photos_dir.clone())];
+    let central = test_central();
     let filter = ListFilter {
         favorites_user: Some("u1".into()),
         user_id: Some("u1".into()),
@@ -386,14 +409,15 @@ fn favorites_and_albums_live_on_drive() {
     assert_eq!(page.items.len(), 1);
     assert!(page.items[0].favorited);
 
-    let album = create_album(&photos_dir, "d1", "u1", "Trip").unwrap();
-    add_album_items(&photos_dir, &album.id, &[("d1".into(), "x.png".into())]).unwrap();
+    let album = create_album(&central, "d1", "u1", "Trip").unwrap();
+    add_album_items(&central, &album.id, &[("d1".into(), "x.png".into())]).unwrap();
     let empty_members = std::collections::HashMap::new();
-    let albums = list_albums(&mounts, "u1", &empty_members, false).unwrap();
+    let albums = list_albums(&central, "u1", &empty_members, false).unwrap();
     assert_eq!(albums.len(), 1);
     assert_eq!(albums[0].item_count, 1);
 
-    let in_album = list_photos(
+    let in_album = super::list_photos(
+        &central,
         &mounts,
         None,
         &ListFilter {
@@ -407,7 +431,8 @@ fn favorites_and_albums_live_on_drive() {
     assert_eq!(in_album.items.len(), 1);
     assert_eq!(in_album.items[0].path, "x.png");
 
-    let not_in_album = list_photos(
+    let not_in_album = super::list_photos(
+        &central,
         &mounts,
         None,
         &ListFilter {
@@ -677,14 +702,14 @@ fn list_albums_include_all_returns_every_album() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     adopt(root, "home");
-    let a = create_album(root, "home", "u1", "Mine").unwrap();
-    let b = create_album(root, "home", "u2", "Theirs").unwrap();
-    let mounts = vec![("home".into(), root.to_path_buf())];
+    let central = test_central();
+    let a = create_album(&central, "home", "u1", "Mine").unwrap();
+    let b = create_album(&central, "home", "u2", "Theirs").unwrap();
     let empty = std::collections::HashMap::new();
-    let member_view = list_albums(&mounts, "u1", &empty, false).unwrap();
+    let member_view = list_albums(&central, "u1", &empty, false).unwrap();
     assert_eq!(member_view.len(), 1);
     assert_eq!(member_view[0].id, a.id);
-    let admin_view = list_albums(&mounts, "u1", &empty, true).unwrap();
+    let admin_view = list_albums(&central, "u1", &empty, true).unwrap();
     assert_eq!(admin_view.len(), 2);
     assert!(admin_view.iter().any(|x| x.id == a.id));
     assert!(admin_view.iter().any(|x| x.id == b.id));
@@ -695,7 +720,7 @@ fn list_albums_include_all_returns_every_album() {
         "home".to_string(),
         std::collections::HashSet::from([b.id.clone()]),
     );
-    let joined = list_albums(&mounts, "u1", &member_ids, false).unwrap();
+    let joined = list_albums(&central, "u1", &member_ids, false).unwrap();
     assert_eq!(joined.len(), 2);
 }
 
@@ -708,16 +733,13 @@ fn list_photos_album_id_without_home_does_not_list_library() {
     png.save(photos_dir.join("private.png")).unwrap();
     png.save(photos_dir.join("shared.png")).unwrap();
     scan("d1", &photos_dir).unwrap();
-    let album = create_album(&photos_dir, "d1", "owner", "Shared").unwrap();
-    add_album_items(
-        &photos_dir,
-        &album.id,
-        &[("d1".into(), "shared.png".into())],
-    )
-    .unwrap();
+    let central = test_central();
+    let album = create_album(&central, "d1", "owner", "Shared").unwrap();
+    add_album_items(&central, &album.id, &[("d1".into(), "shared.png".into())]).unwrap();
     let mounts = vec![("d1".into(), photos_dir)];
 
-    let leaked = list_photos(
+    let leaked = super::list_photos(
+        &central,
         &mounts,
         None,
         &ListFilter {
@@ -734,7 +756,8 @@ fn list_photos_album_id_without_home_does_not_list_library() {
         "album_id without album home must not return the unfiltered library"
     );
 
-    let scoped = list_photos(
+    let scoped = super::list_photos(
+        &central,
         &mounts,
         None,
         &ListFilter {
@@ -923,22 +946,23 @@ fn allocate_contrib_dir_avoids_collisions_and_persists() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     adopt(root, "d1");
-    let album1 = create_album(root, "d1", "user1", "Trip to Paris").unwrap();
+    let central = test_central();
+    let album1 = create_album(&central, "d1", "user1", "Trip to Paris").unwrap();
     assert!(album1.contrib_path.is_empty(), "starts empty");
 
     // 1. Initial allocation creates "Shared Photos/Trip to Paris"
-    let p1 = allocate_contrib_dir(root, &album1.id, &album1.name).unwrap();
+    let p1 = allocate_contrib_dir(root, &central, &album1.id, &album1.name).unwrap();
     assert_eq!(p1, "Shared Photos/Trip to Paris");
     assert!(root.join(&p1).is_dir());
 
     // Calling again reuses the existing path
-    let p1_again = allocate_contrib_dir(root, &album1.id, &album1.name).unwrap();
+    let p1_again = allocate_contrib_dir(root, &central, &album1.id, &album1.name).unwrap();
     assert_eq!(p1_again, p1);
 
     // 2. Pre-create a folder "Shared Photos/Summer Fun" by a user before album2 allocates it
     std::fs::create_dir_all(root.join("Shared Photos/Summer Fun")).unwrap();
-    let album2 = create_album(root, "d1", "user1", "Summer Fun").unwrap();
-    let p2 = allocate_contrib_dir(root, &album2.id, &album2.name).unwrap();
+    let album2 = create_album(&central, "d1", "user1", "Summer Fun").unwrap();
+    let p2 = allocate_contrib_dir(root, &central, &album2.id, &album2.name).unwrap();
     assert_eq!(
         p2, "Shared Photos/Summer Fun (2)",
         "must not hijack pre-existing user folder"
@@ -947,8 +971,8 @@ fn allocate_contrib_dir_avoids_collisions_and_persists() {
 
     // 3. Pre-create modifier (3), so album3 jumps to (4)
     std::fs::create_dir_all(root.join("Shared Photos/Summer Fun (3)")).unwrap();
-    let album3 = create_album(root, "d1", "user1", "Summer Fun").unwrap();
-    let p3 = allocate_contrib_dir(root, &album3.id, &album3.name).unwrap();
+    let album3 = create_album(&central, "d1", "user1", "Summer Fun").unwrap();
+    let p3 = allocate_contrib_dir(root, &central, &album3.id, &album3.name).unwrap();
     assert_eq!(p3, "Shared Photos/Summer Fun (4)");
     assert!(root.join(&p3).is_dir());
 }
@@ -959,7 +983,8 @@ fn allocate_contrib_dir_never_writes_through_symlinks() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     adopt(root, "d1");
-    let album = create_album(root, "d1", "user1", "Trip").unwrap();
+    let central = test_central();
+    let album = create_album(&central, "d1", "user1", "Trip").unwrap();
 
     // A planted symlink where a path component should be: "Shared
     // Photos" points outside the contrib namespace. Allocation must
@@ -967,7 +992,7 @@ fn allocate_contrib_dir_never_writes_through_symlinks() {
     let outside = dir.path().join("elsewhere");
     std::fs::create_dir_all(&outside).unwrap();
     std::os::unix::fs::symlink(&outside, root.join("Shared Photos")).unwrap();
-    let err = allocate_contrib_dir(root, &album.id, &album.name)
+    let err = allocate_contrib_dir(root, &central, &album.id, &album.name)
         .expect_err("symlinked contrib parent must not be followed");
     let _ = err; // any refusal is correct — the target must stay empty
     assert!(
@@ -977,14 +1002,14 @@ fn allocate_contrib_dir_never_writes_through_symlinks() {
 
     // A stored contrib path later replaced by a symlink is refused too.
     std::fs::remove_file(root.join("Shared Photos")).unwrap();
-    let path = allocate_contrib_dir(root, &album.id, &album.name).unwrap();
+    let path = allocate_contrib_dir(root, &central, &album.id, &album.name).unwrap();
     let legit = root.join(&path);
     std::fs::remove_dir_all(&legit).unwrap();
     let hijack = dir.path().join("hijack");
     std::fs::create_dir_all(&hijack).unwrap();
     std::os::unix::fs::symlink(&hijack, &legit).unwrap();
     assert!(
-        allocate_contrib_dir(root, &album.id, &album.name).is_err(),
+        allocate_contrib_dir(root, &central, &album.id, &album.name).is_err(),
         "contrib dir swapped for a symlink must not be reused"
     );
 }
@@ -1154,12 +1179,14 @@ fn q_resolves_places_dates_kinds_and_albums() {
             .unwrap();
         }
     }
-    let album = create_album(root, "d1", "u1", "Camping Trip").unwrap();
-    add_album_items(root, &album.id, &[("d1".into(), "seattle.jpg".into())]).unwrap();
+    let central = test_central();
+    let album = create_album(&central, "d1", "u1", "Camping Trip").unwrap();
+    add_album_items(&central, &album.id, &[("d1".into(), "seattle.jpg".into())]).unwrap();
 
     let mounts = vec![("d1".into(), root.to_path_buf())];
     let names = |q: &str| -> Vec<String> {
-        list_photos(
+        super::list_photos(
+            &central,
             &mounts,
             None,
             &ListFilter {
@@ -1316,14 +1343,15 @@ fn add_album_items_sets_cover_drive_id() {
     let png = image::RgbaImage::from_pixel(4, 4, image::Rgba([2, 2, 2, 255]));
     png.save(photos_dir.join("x.png")).unwrap();
     scan("d1", &photos_dir).unwrap();
-    let album = create_album(&photos_dir, "d1", "u1", "Trip").unwrap();
-    add_album_items(&photos_dir, &album.id, &[("d1".into(), "x.png".into())]).unwrap();
-    let got = get_album(&photos_dir, "d1", &album.id).unwrap().unwrap();
+    let central = test_central();
+    let album = create_album(&central, "d1", "u1", "Trip").unwrap();
+    add_album_items(&central, &album.id, &[("d1".into(), "x.png".into())]).unwrap();
+    let got = get_album(&central, "d1", &album.id).unwrap().unwrap();
     assert_eq!(got.cover_path, "x.png");
     assert_eq!(got.cover_drive_id, "d1");
     assert!(!got.cover_thumb.is_empty());
-    remove_album_item(&photos_dir, &album.id, "d1", "x.png").unwrap();
-    let cleared = get_album(&photos_dir, "d1", &album.id).unwrap().unwrap();
+    remove_album_item(&central, &album.id, "d1", "x.png").unwrap();
+    let cleared = get_album(&central, "d1", &album.id).unwrap().unwrap();
     assert!(cleared.cover_path.is_empty());
     assert!(cleared.cover_drive_id.is_empty());
 }
@@ -1336,16 +1364,17 @@ fn update_album_sets_cover() {
     let png = image::RgbaImage::from_pixel(4, 4, image::Rgba([3, 3, 3, 255]));
     png.save(photos_dir.join("cover.png")).unwrap();
     scan("d1", &photos_dir).unwrap();
-    let album = create_album(&photos_dir, "d1", "u1", "Trip").unwrap();
-    add_album_items(&photos_dir, &album.id, &[("d1".into(), "cover.png".into())]).unwrap();
+    let central = test_central();
+    let album = create_album(&central, "d1", "u1", "Trip").unwrap();
+    add_album_items(&central, &album.id, &[("d1".into(), "cover.png".into())]).unwrap();
     update_album(
-        &photos_dir,
+        &central,
         &album.id,
         None,
         Some(("d1".into(), "cover.png".into())),
     )
     .unwrap();
-    let got = get_album(&photos_dir, "d1", &album.id).unwrap().unwrap();
+    let got = get_album(&central, "d1", &album.id).unwrap().unwrap();
     assert_eq!(got.cover_path, "cover.png");
     assert_eq!(got.cover_drive_id, "d1");
 }
