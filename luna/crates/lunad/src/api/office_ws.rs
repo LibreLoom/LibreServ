@@ -385,9 +385,10 @@ pub async fn fonts_dispatch(
     // synthesized path. Other methods fall through to ServeDir, which answers
     // 405 as it did before this route existed.
     let is_read = is_head || req.method() == axum::http::Method::GET;
-    let if_none_match = req
+    let if_none_match = crate::system::staticweb::if_none_match_header(req.headers());
+    let accept_encoding = req
         .headers()
-        .get(axum::http::header::IF_NONE_MATCH)
+        .get(axum::http::header::ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     let range_header = req
@@ -439,16 +440,18 @@ pub async fn fonts_dispatch(
     match ServeDir::new(dir).oneshot(req).await {
         Ok(res) if res.status() != StatusCode::NOT_FOUND => res.into_response(),
         Ok(_) => {
-            let res = crate::system::staticweb::handle(&orig_path);
-            let is_spa_index = res
-                .headers()
-                .get(axum::http::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|ct| ct.starts_with("text/html"));
-            if is_spa_index {
-                StatusCode::NOT_FOUND.into_response()
-            } else {
-                res.into_response()
+            let accept_br =
+                crate::system::staticweb::accepts_coding(accept_encoding.as_deref(), "br");
+            let accept_gz =
+                crate::system::staticweb::accepts_coding(accept_encoding.as_deref(), "gzip");
+            match crate::system::staticweb::handle_exact_conditional(
+                &orig_path,
+                accept_br,
+                accept_gz,
+                if_none_match.as_deref(),
+            ) {
+                Some(res) => res.into_response(),
+                None => StatusCode::NOT_FOUND.into_response(),
             }
         }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),

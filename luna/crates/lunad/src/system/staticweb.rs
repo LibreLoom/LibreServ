@@ -1,8 +1,17 @@
+use std::collections::HashMap;
+use std::sync::{OnceLock, RwLock};
+
 use axum::body::Body;
-use axum::http::{Response, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, header};
 use include_dir::{Dir, include_dir};
+use sha2::{Digest, Sha256};
 
 static DIST: Dir = include_dir!("$CARGO_MANIFEST_DIR/web/dist");
+
+const CACHE_IMMUTABLE: &str = "public, max-age=31536000, immutable";
+const CACHE_FONT: &str = "public, max-age=604800, stale-while-revalidate=2592000";
+const CACHE_FAVICON: &str = "public, max-age=86400";
+const CACHE_NO_CACHE: &str = "no-cache";
 
 /// The embedded SPA's content policy. `'unsafe-inline'` script/style covers
 /// the favicon theme script in index.html and Vite's injected styles;
@@ -61,26 +70,173 @@ pub fn has_asset_named(prefix: &str, suffix: &str) -> bool {
     })
 }
 
+fn is_favicon_svg(path: &str) -> bool {
+    !path.contains('/') && path.starts_with("favicon") && path.ends_with(".svg")
+}
+
+/// Cache policy for a normalized embedded path (no leading slash).
+fn cache_control_for(path: &str) -> &'static str {
+    if path.starts_with("assets/") {
+        CACHE_IMMUTABLE
+    } else if path.starts_with("fonts/") || path.starts_with("excalidraw/fonts/") {
+        CACHE_FONT
+    } else if is_favicon_svg(path) {
+        CACHE_FAVICON
+    } else {
+        CACHE_NO_CACHE
+    }
+}
+
+/// Strong quoted ETag for an embedded file, distinct per content coding as
+/// required by RFC 9110. Truncated SHA-256 of the raw embedded bytes is
+/// computed once per file and cached for the lifetime of the process.
+fn etag_for(raw_bytes: &'static [u8], coding: Option<&'static str>) -> HeaderValue {
+    static HASH_CACHE: OnceLock<RwLock<HashMap<(usize, usize), String>>> = OnceLock::new();
+    let cache = HASH_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let key = (raw_bytes.as_ptr() as usize, raw_bytes.len());
+    let hex = {
+        let guard = cache.read().unwrap_or_else(|e| e.into_inner());
+        guard.get(&key).cloned()
+    }
+    .unwrap_or_else(|| {
+        let digest = Sha256::digest(raw_bytes);
+        let mut hex = String::with_capacity(16);
+        for byte in &digest[..8] {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
+        guard.entry(key).or_insert(hex).clone()
+    });
+    let tag = match coding {
+        Some("br") => format!("\"{hex}-br\""),
+        Some("gzip") => format!("\"{hex}-gz\""),
+        _ => format!("\"{hex}\""),
+    };
+    HeaderValue::from_str(&tag).expect("ASCII hex ETag")
+}
+
+/// Combine all `If-None-Match` header values into one comma-separated string,
+/// matching RFC 9110 multi-header folding.
+pub fn if_none_match_header(headers: &HeaderMap) -> Option<String> {
+    let mut joined = String::new();
+    for value in headers.get_all(header::IF_NONE_MATCH) {
+        let Ok(s) = value.to_str() else { continue };
+        let s = s.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if !joined.is_empty() {
+            joined.push_str(", ");
+        }
+        joined.push_str(s);
+    }
+    (!joined.is_empty()).then_some(joined)
+}
+
+/// True for `If-None-Match: *`, a comma-separated list containing the ETag,
+/// or its weak form (`W/"..."`).
+fn if_none_match_matches(header: Option<&str>, etag: &str) -> bool {
+    let Some(list) = header else {
+        return false;
+    };
+    list.split(',').any(|candidate| {
+        let candidate = candidate.trim();
+        candidate == "*" || candidate == etag || candidate.strip_prefix("W/") == Some(etag)
+    })
+}
+
 /// Serve the embedded Vite build with SPA fallback.
 ///
 /// `/assets/*` files are immutable (hashed filenames) and cached for a year.
-/// `index.html` and everything else is no-cache so updates are visible.
+/// `/fonts/*` and `/excalidraw/fonts/*` are cached for a week with stale
+/// revalidation, `/favicon*.svg` for a day, and `index.html` stays `no-cache`
+/// with ETag revalidation so updates appear right away.
 pub fn handle(path: &str) -> Response<Body> {
-    serve(path, None, false, false)
+    serve(path, None, false, false, None)
 }
 
 /// [`handle`] with the client's accepted content codings: when the build
 /// carries a precompressed `.br` (or `.gz`) sibling for a file and the
 /// client accepts it, that sibling is served instead of the raw file.
 pub fn handle_encoded(path: &str, accept_br: bool, accept_gz: bool) -> Response<Body> {
-    serve(path, None, accept_br, accept_gz)
+    serve(path, None, accept_br, accept_gz, None)
+}
+
+/// [`handle_encoded`] with `If-None-Match` validation returning `304 Not
+/// Modified` when the client already holds the current embedded bytes.
+pub fn handle_conditional(
+    path: &str,
+    accept_br: bool,
+    accept_gz: bool,
+    if_none_match: Option<&str>,
+) -> Response<Body> {
+    serve(path, None, accept_br, accept_gz, if_none_match)
+}
+
+/// Serve an exact embedded file without SPA fallback. Returns `None` when
+/// `path` is not present in `DIST`, so callers such as EuroOffice font
+/// dispatch can return `404` even when `If-None-Match: *` is sent.
+pub fn handle_exact_conditional(
+    path: &str,
+    accept_br: bool,
+    accept_gz: bool,
+    if_none_match: Option<&str>,
+) -> Option<Response<Body>> {
+    let path = path.trim_start_matches('/');
+    if path.is_empty() {
+        return None;
+    }
+    let file = DIST.get_file(path)?;
+    let policy = csp_for(path);
+    let invite = is_invite_path(path);
+    let mime = mime_guess::from_path(path)
+        .first_or_octet_stream()
+        .to_string();
+    let cache = if invite {
+        "no-store"
+    } else {
+        cache_control_for(path)
+    };
+    let mut response = encoded_with(
+        file,
+        path,
+        ServeOptions {
+            mime,
+            cache,
+            policy,
+            accept_br,
+            accept_gz,
+            allow_etag: !invite,
+            if_none_match: if invite { None } else { if_none_match },
+        },
+    );
+    if invite {
+        response.headers_mut().insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        );
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    Some(response)
 }
 
 /// The page every public share link (`/s/{token}`) opens. The router matches
 /// the link before it knows what the link is, so it passes no path and the
 /// page must carry the respond policy itself: a form link may embed Stripe.
 pub fn handle_share_page(accept_br: bool, accept_gz: bool) -> Response<Body> {
-    serve("", Some(CSP_RESPOND), accept_br, accept_gz)
+    serve("", Some(CSP_RESPOND), accept_br, accept_gz, None)
+}
+
+/// [`handle_share_page`] with `If-None-Match` validation.
+pub fn handle_share_page_conditional(
+    accept_br: bool,
+    accept_gz: bool,
+    if_none_match: Option<&str>,
+) -> Response<Body> {
+    serve("", Some(CSP_RESPOND), accept_br, accept_gz, if_none_match)
 }
 
 /// True when an `Accept-Encoding` value accepts `token`. An explicit entry
@@ -122,15 +278,27 @@ pub fn accepts_coding(value: Option<&str>, token: &str) -> bool {
     })
 }
 
+struct ServeOptions<'a> {
+    mime: String,
+    cache: &'static str,
+    policy: &'static str,
+    accept_br: bool,
+    accept_gz: bool,
+    allow_etag: bool,
+    if_none_match: Option<&'a str>,
+}
+
 /// `policy` overrides the path-based choice of content policy.
 fn serve(
     path: &str,
     policy: Option<&'static str>,
     accept_br: bool,
     accept_gz: bool,
+    if_none_match: Option<&str>,
 ) -> Response<Body> {
     let path = path.trim_start_matches('/');
     let policy = policy.unwrap_or_else(|| csp_for(path));
+    let invite = is_invite_path(path);
     let asset = if path.is_empty() {
         DIST.get_file("index.html")
     } else {
@@ -144,13 +312,25 @@ fn serve(
                 .first_or_octet_stream()
                 .to_string()
         };
-        let cache = if path.starts_with("assets/") {
-            "public, max-age=31536000, immutable"
+        let cache = if invite {
+            "no-store"
         } else {
-            "no-cache"
+            cache_control_for(path)
         };
         let dist_path = if path.is_empty() { "index.html" } else { path };
-        encoded_with(file, dist_path, mime, cache, policy, accept_br, accept_gz)
+        encoded_with(
+            file,
+            dist_path,
+            ServeOptions {
+                mime,
+                cache,
+                policy,
+                accept_br,
+                accept_gz,
+                allow_etag: !invite,
+                if_none_match: if invite { None } else { if_none_match },
+            },
+        )
     } else {
         let Some(index) = DIST.get_file("index.html") else {
             return Response::builder()
@@ -160,17 +340,28 @@ fn serve(
                 .body(Body::from("Luna web app not built"))
                 .unwrap();
         };
-        encoded(index, "index.html", policy, accept_br, accept_gz)
+        encoded_with(
+            index,
+            "index.html",
+            ServeOptions {
+                mime: "text/html; charset=utf-8".to_string(),
+                cache: if invite { "no-store" } else { CACHE_NO_CACHE },
+                policy,
+                accept_br,
+                accept_gz,
+                allow_etag: !invite,
+                if_none_match: if invite { None } else { if_none_match },
+            },
+        )
     };
-    if is_invite_path(path) {
+    if invite {
         response.headers_mut().insert(
             header::REFERRER_POLICY,
-            header::HeaderValue::from_static("no-referrer"),
+            HeaderValue::from_static("no-referrer"),
         );
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            header::HeaderValue::from_static("no-store"),
-        );
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     response
 }
@@ -179,50 +370,53 @@ fn serve(
 /// precompressed `.br` sibling, then `.gz`, when the client accepts them.
 /// `Vary: Accept-Encoding` goes out whenever a sibling exists, accepted or
 /// not, so caches never mix the variants.
-fn encoded(
-    file: &'static include_dir::File<'static>,
-    dist_path: &str,
-    policy: &'static str,
-    accept_br: bool,
-    accept_gz: bool,
-) -> Response<Body> {
-    encoded_with(
-        file,
-        dist_path,
-        "text/html; charset=utf-8".to_string(),
-        "no-cache",
-        policy,
-        accept_br,
-        accept_gz,
-    )
-}
-
 fn encoded_with(
     file: &'static include_dir::File<'static>,
     dist_path: &str,
-    mime: String,
-    cache: &str,
-    policy: &'static str,
-    accept_br: bool,
-    accept_gz: bool,
+    opts: ServeOptions<'_>,
 ) -> Response<Body> {
     let br = DIST.get_file(format!("{dist_path}.br"));
     let gz = DIST.get_file(format!("{dist_path}.gz"));
-    let (body, coding): (&'static [u8], Option<&'static str>) = if accept_br && let Some(f) = br {
+    let (body, coding): (&'static [u8], Option<&'static str>) = if opts.accept_br
+        && let Some(f) = br
+    {
         (f.contents(), Some("br"))
-    } else if accept_gz && let Some(f) = gz {
+    } else if opts.accept_gz
+        && let Some(f) = gz
+    {
         (f.contents(), Some("gzip"))
     } else {
         (file.contents(), None)
     };
+    let etag = opts.allow_etag.then(|| etag_for(file.contents(), coding));
+    if let Some(ref etag_val) = etag
+        && let Ok(etag_str) = etag_val.to_str()
+        && if_none_match_matches(opts.if_none_match, etag_str)
+    {
+        let mut builder = Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, etag_val)
+            .header(header::CACHE_CONTROL, opts.cache)
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .header(header::X_FRAME_OPTIONS, "DENY")
+            .header(header::CONTENT_SECURITY_POLICY, opts.policy)
+            .header(header::REFERRER_POLICY, "strict-origin-when-cross-origin");
+        if br.is_some() || gz.is_some() {
+            builder = builder.header(header::VARY, "Accept-Encoding");
+        }
+        return builder.body(Body::empty()).unwrap();
+    }
     let mut builder = Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, mime)
-        .header(header::CACHE_CONTROL, cache)
+        .header(header::CONTENT_TYPE, opts.mime)
+        .header(header::CACHE_CONTROL, opts.cache)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::X_FRAME_OPTIONS, "DENY")
-        .header(header::CONTENT_SECURITY_POLICY, policy)
+        .header(header::CONTENT_SECURITY_POLICY, opts.policy)
         .header(header::REFERRER_POLICY, "strict-origin-when-cross-origin");
+    if let Some(etag_val) = etag {
+        builder = builder.header(header::ETAG, etag_val);
+    }
     if br.is_some() || gz.is_some() {
         builder = builder.header(header::VARY, "Accept-Encoding");
     }
@@ -400,5 +594,197 @@ mod tests {
             .to_str()
             .unwrap();
         assert!(!app_csp.contains("stripe"));
+    }
+
+    #[test]
+    fn cache_control_caches_fonts_and_favicons_but_not_index() {
+        assert_eq!(
+            super::cache_control_for("fonts/FreeMono.woff2"),
+            "public, max-age=604800, stale-while-revalidate=2592000"
+        );
+        assert_eq!(
+            super::cache_control_for("excalidraw/fonts/Assistant-Regular.woff2"),
+            "public, max-age=604800, stale-while-revalidate=2592000"
+        );
+        assert_eq!(
+            super::cache_control_for("favicon.svg"),
+            "public, max-age=86400"
+        );
+        assert_eq!(
+            super::cache_control_for("favicon-dark.svg"),
+            "public, max-age=86400"
+        );
+        assert_eq!(
+            super::cache_control_for("assets/app-abc123.js"),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(super::cache_control_for("index.html"), "no-cache");
+        assert_eq!(super::cache_control_for(""), "no-cache");
+        assert_eq!(super::cache_control_for("sub/favicon.svg"), "no-cache");
+
+        // When the web build is embedded, verify the live font response carries
+        // the long max-age header and an ETag.
+        if let Some(fonts_dir) = super::DIST.get_dir("fonts")
+            && let Some(font) = fonts_dir.files().next()
+        {
+            let path = format!("/{}", font.path().display());
+            let res = super::handle_conditional(&path, false, false, None);
+            assert_eq!(res.status(), axum::http::StatusCode::OK);
+            assert_eq!(
+                res.headers().get("cache-control").unwrap(),
+                "public, max-age=604800, stale-while-revalidate=2592000"
+            );
+            assert!(res.headers().get("etag").is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn conditional_if_none_match_returns_304_with_empty_body() {
+        use axum::body::to_bytes;
+
+        let initial = super::handle_conditional("", false, false, None);
+        assert_eq!(initial.status(), axum::http::StatusCode::OK);
+        assert_eq!(initial.headers().get("cache-control").unwrap(), "no-cache");
+        let etag = initial
+            .headers()
+            .get("etag")
+            .expect("index.html must carry an ETag")
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(etag.starts_with('"') && etag.ends_with('"'));
+        let initial_vary = initial.headers().get("vary").cloned();
+        let initial_body = to_bytes(initial.into_body(), usize::MAX).await.unwrap();
+        assert!(!initial_body.is_empty());
+
+        // Matching ETag returns 304 Not Modified with an empty body and
+        // preserves ETag, Cache-Control, Vary, and security headers.
+        let not_modified = super::handle_conditional("", false, false, Some(&etag));
+        assert_eq!(not_modified.status(), axum::http::StatusCode::NOT_MODIFIED);
+        assert_eq!(not_modified.headers().get("etag").unwrap(), &etag);
+        assert_eq!(
+            not_modified.headers().get("cache-control").unwrap(),
+            "no-cache"
+        );
+        assert_eq!(not_modified.headers().get("vary"), initial_vary.as_ref());
+        assert_eq!(
+            not_modified
+                .headers()
+                .get("x-content-type-options")
+                .unwrap(),
+            "nosniff"
+        );
+        assert_eq!(
+            not_modified.headers().get("x-frame-options").unwrap(),
+            "DENY"
+        );
+        assert!(
+            not_modified
+                .headers()
+                .get("content-security-policy")
+                .is_some()
+        );
+        assert_eq!(
+            not_modified.headers().get("referrer-policy").unwrap(),
+            "strict-origin-when-cross-origin"
+        );
+        let empty = to_bytes(not_modified.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(empty.is_empty());
+
+        // Weak and list forms match per RFC 9110.
+        let weak = format!("W/{etag}");
+        assert_eq!(
+            super::handle_conditional("", false, false, Some(&weak)).status(),
+            axum::http::StatusCode::NOT_MODIFIED
+        );
+        let list = format!("\"other\", {etag}");
+        assert_eq!(
+            super::handle_conditional("", false, false, Some(&list)).status(),
+            axum::http::StatusCode::NOT_MODIFIED
+        );
+
+        // Mismatched ETag returns 200 OK with the full body.
+        let mismatch = super::handle_conditional("", false, false, Some("\"0000000000000000\""));
+        assert_eq!(mismatch.status(), axum::http::StatusCode::OK);
+        assert_eq!(mismatch.headers().get("etag").unwrap(), &etag);
+        let mismatch_body = to_bytes(mismatch.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(mismatch_body, initial_body);
+    }
+
+    #[test]
+    fn invite_pages_never_emit_etag_or_return_304() {
+        let index_etag = super::handle("")
+            .headers()
+            .get("etag")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        for path in ["/invite/abc123", "/invite/"] {
+            for inm in [None, Some("*"), Some(index_etag.as_str())] {
+                let res = super::handle_conditional(path, false, false, inm);
+                assert_eq!(res.status(), axum::http::StatusCode::OK);
+                assert_eq!(res.headers().get("cache-control").unwrap(), "no-store");
+                assert_eq!(res.headers().get("referrer-policy").unwrap(), "no-referrer");
+                assert!(
+                    res.headers().get("etag").is_none(),
+                    "invite path {path} must not emit an ETag"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn exact_conditional_serves_existing_asset_and_returns_none_when_missing() {
+        use axum::body::to_bytes;
+
+        // Missing paths must return None even when If-None-Match: * is set.
+        assert!(
+            super::handle_exact_conditional("/fonts/does-not-exist.woff2", true, true, None)
+                .is_none()
+        );
+        assert!(
+            super::handle_exact_conditional("/fonts/does-not-exist.woff2", true, true, Some("*"))
+                .is_none()
+        );
+        assert!(super::handle_exact_conditional("", false, false, None).is_none());
+
+        // Existing embedded file returns 200 with ETag, and 304 with empty body on match.
+        let initial = super::handle_exact_conditional("/index.html", false, false, None)
+            .expect("index.html is always embedded");
+        assert_eq!(initial.status(), axum::http::StatusCode::OK);
+        let etag = initial
+            .headers()
+            .get("etag")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+
+        let not_modified =
+            super::handle_exact_conditional("/index.html", false, false, Some(&etag))
+                .expect("index.html exists");
+        assert_eq!(not_modified.status(), axum::http::StatusCode::NOT_MODIFIED);
+        let body = to_bytes(not_modified.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(body.is_empty());
+    }
+
+    #[test]
+    fn if_none_match_header_joins_multiple_headers() {
+        use axum::http::{HeaderMap, HeaderValue, header};
+
+        let mut headers = HeaderMap::new();
+        assert_eq!(super::if_none_match_header(&headers), None);
+
+        headers.append(header::IF_NONE_MATCH, HeaderValue::from_static("\"aaa\""));
+        headers.append(header::IF_NONE_MATCH, HeaderValue::from_static("\"bbb\""));
+        let joined = super::if_none_match_header(&headers).unwrap();
+        assert_eq!(joined, "\"aaa\", \"bbb\"");
+        assert!(super::if_none_match_matches(Some(&joined), "\"bbb\""));
+        assert!(!super::if_none_match_matches(Some(&joined), "\"ccc\""));
     }
 }

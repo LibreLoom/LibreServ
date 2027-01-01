@@ -892,6 +892,7 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
     }
 
     let protected_api = api::router()
+        .layer(api::compression_layer())
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             lunad::auth::guard,
@@ -991,10 +992,12 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
                 let accept_encoding = headers
                     .get(axum::http::header::ACCEPT_ENCODING)
                     .and_then(|v| v.to_str().ok());
-                lunad::system::staticweb::handle_encoded(
+                let if_none_match = lunad::system::staticweb::if_none_match_header(&headers);
+                lunad::system::staticweb::handle_conditional(
                     uri.path(),
                     lunad::system::staticweb::accepts_coding(accept_encoding, "br"),
                     lunad::system::staticweb::accepts_coding(accept_encoding, "gzip"),
+                    if_none_match.as_deref(),
                 )
             },
         ))

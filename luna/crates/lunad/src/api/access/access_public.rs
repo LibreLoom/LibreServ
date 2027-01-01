@@ -292,9 +292,11 @@ pub(super) async fn public_root(
         let accept_encoding = headers
             .get(axum::http::header::ACCEPT_ENCODING)
             .and_then(|v| v.to_str().ok());
-        return crate::system::staticweb::handle_share_page(
+        let if_none_match = crate::system::staticweb::if_none_match_header(&headers);
+        return crate::system::staticweb::handle_share_page_conditional(
             crate::system::staticweb::accepts_coding(accept_encoding, "br"),
             crate::system::staticweb::accepts_coding(accept_encoding, "gzip"),
+            if_none_match.as_deref(),
         );
     }
     let ip = crate::api::auth::client_ip(&addr, &headers).to_string();
