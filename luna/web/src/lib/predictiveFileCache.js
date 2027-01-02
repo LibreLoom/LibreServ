@@ -45,6 +45,7 @@ const RECENT_DRIVES_PREFIX = "luna.recentDrives.";
  * @typedef {{
  *   epoch: number,
  *   inflight: Map<string, InflightEntry>,
+ *   predictiveKeys: Set<string>,
  * }} ClientCacheState
  */
 
@@ -65,6 +66,7 @@ function getClientState(queryClient) {
     state = {
       epoch: globalEpoch,
       inflight: new Map(),
+      predictiveKeys: new Set(),
     };
     clientStates.set(queryClient, state);
   }
@@ -82,6 +84,7 @@ export function resetPredictiveCache(queryClient) {
   const state = clientStates.get(queryClient);
   if (!state) return;
   state.epoch = globalEpoch;
+  state.predictiveKeys.clear();
   for (const entry of state.inflight.values()) {
     for (const cleanup of entry.cleanups) cleanup();
     entry.cleanups.clear();
@@ -329,6 +332,20 @@ function attachCallerSignal(entry, signal) {
 }
 
 /**
+ * Whether `(driveId, path)` is a root the predictive cache was asked to warm.
+ * FileBrowser uses this to keep its 10 second staleTime scoped to those roots;
+ * ordinary folders and hover prefetches stay at the default staleTime.
+ * @param {import("@tanstack/react-query").QueryClient} queryClient
+ * @param {string | null | undefined} driveId
+ * @param {string} [path]
+ */
+export function isPredictiveRoot(queryClient, driveId, path = "") {
+  if (!driveId) return false;
+  const state = clientStates.get(queryClient);
+  return Boolean(state && state.predictiveKeys.has(`${driveId}|${path}`));
+}
+
+/**
  * Prefetch a drive's root (or a Member's granted folder root) with a 100-entry
  * cap and a 10 second freshness window.
  *
@@ -351,6 +368,8 @@ export async function prefetchDriveRoot(
   if (!driveId || signal?.aborted) return;
 
   const state = getClientState(queryClient);
+  const dedupeKey = `${driveId}|${path}`;
+  state.predictiveKeys.add(dedupeKey);
   const listKey = fileListKey(driveSource, driveId, path);
   const listState = queryClient.getQueryState(listKey);
   if (listState) {
@@ -372,7 +391,6 @@ export async function prefetchDriveRoot(
     return;
   }
 
-  const dedupeKey = `${driveId}|${path}`;
   const existing = state.inflight.get(dedupeKey);
   if (existing && existing.epoch === state.epoch) {
     attachCallerSignal(existing, signal);

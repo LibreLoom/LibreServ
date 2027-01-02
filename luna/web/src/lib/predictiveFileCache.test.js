@@ -4,6 +4,7 @@ import {
   PREDICTIVE_CACHE_STALE_MS,
   PREDICTIVE_LIST_LIMIT,
   awaitInflightPrefetch,
+  isPredictiveRoot,
   prefetchDriveRoot,
   rankDrivesForPrefetch,
   rankGrantsForPrefetch,
@@ -136,6 +137,9 @@ describe("prefetchDriveRoot", () => {
     );
     expect(qc.getQueryData(fileListKey(driveSource, "d1", ""))).toEqual(entries);
     expect(qc.getQueryData(fileListPreviewKey(driveSource, "d1", ""))).toBeUndefined();
+
+    expect(isPredictiveRoot(qc, "d1", "")).toBe(true);
+    expect(isPredictiveRoot(qc, "d1", "Docs")).toBe(false);
 
     const updatedAt = qc.getQueryState(fileListKey(driveSource, "d1", ""))?.dataUpdatedAt || 0;
     await prefetchDriveRoot(qc, "d1", "", { now: updatedAt + PREDICTIVE_CACHE_STALE_MS - 1 });
@@ -300,7 +304,9 @@ describe("prefetchDriveRoot", () => {
 
     const qc = new QueryClient();
     const run = prefetchDriveRoot(qc, "d1", "");
+    expect(isPredictiveRoot(qc, "d1", "")).toBe(true);
     resetPredictiveCache(qc);
+    expect(isPredictiveRoot(qc, "d1", "")).toBe(false);
     expect(observedSignal?.aborted).toBe(true);
 
     gate.resolve(new Response(JSON.stringify([{ name: "secret.txt", kind: "file" }]), {

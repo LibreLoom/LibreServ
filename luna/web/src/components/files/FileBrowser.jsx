@@ -51,6 +51,7 @@ import { fileListKey, fileListPreviewKey, fileSourceScope, useFileSource } from 
 import {
   PREDICTIVE_CACHE_STALE_MS,
   awaitInflightPrefetch,
+  isPredictiveRoot,
   readFreshPreview,
 } from "../../lib/predictiveFileCache.js";
 import { BUSY_DRIVE_MESSAGE, isBusyDriveError } from "../../lib/drives.js";
@@ -820,6 +821,8 @@ export default function FileBrowser({
   const listingKey = fileListKey(source, driveId, path);
   const previewKey = fileListPreviewKey(source, driveId, path);
   const listingScope = fileSourceScope(source, driveId);
+  const predictiveRoot = source.kind === "drive" && isPredictiveRoot(queryClient, driveId, path);
+  const listingStaleTime = predictiveRoot ? PREDICTIVE_CACHE_STALE_MS : 0;
   // The first folder is part of the page, so it stays still. A folder opened
   // later fades in as one surface; the rows themselves never animate.
   const firstListingScope = useRef(listingScope);
@@ -840,13 +843,13 @@ export default function FileBrowser({
   // an error, or a request in flight all leave it alone.
   const listingState = driveId ? queryClient.getQueryState(listingKey) : null;
   if (driveId && (!listingState || (listingState.status === "pending" && listingState.fetchStatus === "idle"))) {
-    queryClient.prefetchQuery({ queryKey: listingKey, queryFn: fetchListing, staleTime: PREDICTIVE_CACHE_STALE_MS });
+    queryClient.prefetchQuery({ queryKey: listingKey, queryFn: fetchListing, staleTime: listingStaleTime });
   }
   const listing = useQuery({
     queryKey: listingKey,
     queryFn: fetchListing,
     enabled: !!driveId,
-    staleTime: PREDICTIVE_CACHE_STALE_MS,
+    staleTime: listingStaleTime,
     // When opening a folder whose root exceeded the 100-item predictive cap,
     // show its fresh preview first; otherwise keep the previous folder visible
     // while the next listing loads so the list card does not collapse empty.
@@ -1761,7 +1764,6 @@ export default function FileBrowser({
       const run = () => qc.prefetchQuery({
         queryKey: fileListKey(src, drive, folderPath),
         queryFn: ({ signal }) => src.listDir(drive, folderPath, signal),
-        staleTime: PREDICTIVE_CACHE_STALE_MS,
       });
       if (immediate) run();
       else prefetchTimer = window.setTimeout(run, 60);
