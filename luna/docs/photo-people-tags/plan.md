@@ -53,7 +53,7 @@ birthday cake), if that still seems worth building after people ship.
 | --- | --- | --- |
 | ONNX worker pattern | `luna/os/clip/luna-clip.cpp`, `crates/lunad/src/files/content/clip.rs` | New `luna-face` worker, same sandbox, memory cap, readiness byte, failure rest, `LUNA_FACE_BIN` test override |
 | Models pack | `luna/scripts/build-models-pack.sh`, `crates/lunad/src/packs.rs` | Pin the two face models by revision and sha256; ship in the OS image |
-| Drive database | `crates/lunad/src/drives/drive_db.rs` | `photos`, `favorites`, `albums` live here; add `faces`, `face_scans`, `face_groups` |
+| Drive database | `crates/lunad/src/drives/drive_db.rs` | `photos`, `favorites`, `faces`, `face_scans`, `face_groups` live here; albums live in `luna.db` |
 | Photo pipeline | `crates/lunad/src/photos/photos_indexer.rs`, `photos/mod.rs` | Change detection, renames, removals, excluded folders, read-only drives, progress pill |
 | Background reader | `crates/lunad/src/files/content/indexer.rs` | Follow the same queue/pacing shape for the face pass |
 | Memory budgeting | `crates/lunad/src/budget.rs` | Same free-memory checks that pace content reading, tuned for 1 GB boxes |
@@ -74,19 +74,18 @@ vector -> compare with local groups and named people on mounted drives
 
 One program, same shape as `luna-clip`, linked against Alpine's ONNX Runtime and
 started by lunad as `nobody` under an address-space cap sized for a 1 GB box.
-It loads a detector (SCRFD/RetinaFace-class, int8) and an embedder
-(ArcFace/MobileFaceNet-class, int8) once and serves one request at a time. Unlike
-`luna-clip`, the reply is variable length, so the protocol needs a count.
+It loads YuNet 2026may (detector, MIT) and AuraFace-v1 ResNet100 (512-dimensional
+embedder, Apache-2.0) once and serves one request at a time. Unlike `luna-clip`,
+the reply is variable length, so the protocol needs a count. Model details and
+licences are in `os/face/README.md` and `THIRD_PARTY_FACES.md`.
 
-- Request from lunad: width, height, then RGB8 pixels, no alpha (or the
-  preprocessed float tensor, whichever calibration prefers). lunad does file
-  decoding and resizing with the code it already has, and sends only pixels.
+- Request from lunad: width, height, then RGB8 pixels, no alpha. lunad decodes
+  and resizes the thumbnail and sends only pixels.
 - Worker: detect, non-maximum suppression, cap at 32 faces, align each face to
-  112x112 using its landmarks, embed, L2-normalise.
+  112x112 using the five YuNet landmarks, embed with AuraFace, L2-normalise.
 - Reply: face count, then per face: normalised box `x1 y1 x2 y2` (0..1 of the
-  sent image), confidence, and the embedding. The embedding encoding is explicit:
-  dimension, element type, and scale when int8, so Rust grouping and the worker
-  agree without guessing; int8 is the default after calibration.
+  sent image), confidence, embedding dimension, and `f32` embeddings (unit
+  length).
 - Failures follow `clip.rs`: non-zero exit on a bad request, lunad restarts the
   worker, three failed starts in a row pause people indexing for 30 minutes and
   surface it in the system check. A request timeout caps one heavy photo and the
@@ -113,18 +112,14 @@ headroom and 512 MB never exhausts memory.
 
 The scan input is deliberately smaller than a camera original; faces in wide and
 group shots may be missed. That trade is accepted so the feature works on every
-supported box. Detection runs on the original decoded at the scan input size, not
-on the 640 px gallery thumb, unless measurement says the thumb is free and
-sufficient. When the photos indexer is already decoding an original for a
-thumbnail, it stages the resized face input from the same decode instead of
-decoding a HEIC/RAW a second time. A photo that already has a thumbnail but no
-face scan is decoded once by the face pass, within the existing `budget::limits`
-decode caps and image dimension limits. The face pass uses the same EXIF
-orientation and rotation treatment as thumbnail generation, so normalised face
-boxes line up with the stored 640 px preview for rotated phone photos, HEIC and
-RAW files; this needs tests with rotated fixtures. Faces under the minimum face
-size at the scan size, or below the detector's confidence floor, count as
-"looked, no usable faces" and are not embedded.
+supported box. The face pass decodes the stored 640 px photo thumbnail, building
+the thumbnail on demand when it is missing, and resizes it to at most 640 px on
+its longest side. It never decodes a full camera original itself; thumbnail
+builds use the normal photo pipeline with its decode and dimension limits.
+Stored thumbnails are already EXIF-oriented, so normalised face boxes line up
+with the preview for rotated phone photos, HEIC and RAW files. Faces under the
+minimum face size at the scan size, or below the detector's confidence floor,
+count as "looked, no usable faces" and are not embedded.
 
 ### Models and licence gate
 

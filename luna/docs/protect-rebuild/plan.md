@@ -34,7 +34,7 @@ What's included:
   - Skipped: trash (also needed for privacy: private-folder deletions land there under real names), thumbs, upload `.part` files, marker temp files, the drive DB file itself (live, carries the drive's identity).
   - **Carried with their form:** each form's `{p}-form-<hash>` files folder (attachments to answers) and SQLite answers sidecar, as `jobs.rs` does for copies (snapshot, not a raw open file). A private form's companions sit *beside* the private item, so they go only into the owner's backup, never a shared one.
   - Private items are identified by the `private_items` table, not by name shape.
-  - Albums (drive DB, not rebuildable) are exported as data in the backup, not copied as the raw database file. Favorites are not backed up.
+  - Albums (central `luna.db`, not rebuildable) are exported as data in the backup, not copied as the raw database file. Favorites are not backed up.
   - The walker (`backup/scope.rs`) uses its own segment rule below the source root; the file browser's `is_internal_temp` is unchanged.
   - The drive marker *is* the drive DB file `.luna-<uuid>.sqlite3` (`marker.rs:69`): "marker present" (§2 missing-drive guard) and "skip the drive DB" refer to the same file.
 - A file moved **into** a private folder: its earlier versions stay in the shared backup; from the move on, only the private folder's backup covers it. A file moved **out of** one joins the shared backup on the next run.
