@@ -105,8 +105,9 @@ export default function MailbakEditor({
     enabled: ready,
   });
 
-  // The frame's phone menu already has Save, Share and Close; the backup adds
-  // its two actions beside them. Settings is there for Read-only people too.
+  // The frame's topbar already has Share, Save and Close; the backup puts its
+  // two actions in the three-dot menu beside them. Settings is there for
+  // Read-only people too.
   const menuItems = useMemo(() => {
     if (!ready) return [];
     return [
