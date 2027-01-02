@@ -1217,19 +1217,26 @@ export default function PhotosPage() {
   const photoQuery = useFullSearch ? fullQuery : quickQuery;
   const activeQuick = quickSearch && !useFullSearch;
 
-  // Get album names and Places code (Leaflet) only after the Library listing
-  // has loaded, painted, settled its queries, and stopped scrolling, so map
-  // chunks never compete with the first screen of thumbnails or data.
+  // Get album names and Places code (Leaflet) once per Library visit, only
+  // after the initial listing has loaded, painted, settled its queries, and
+  // stopped scrolling, so map chunks never compete with the first screen of
+  // thumbnails or data.
+  const libraryWarmedRef = useRef(false);
   const photoListingReady = !photoQuery.isPending && !photoQuery.isFetching;
   useEffect(() => {
+    if (activeSegment !== "library") {
+      libraryWarmedRef.current = false;
+      return undefined;
+    }
     if (
-      activeSegment !== "library"
+      libraryWarmedRef.current
       || !photoListingReady
       || (typeof navigator !== "undefined" && /** @type {any} */ (navigator).connection?.saveData)
     ) {
       return undefined;
     }
     return afterPageReady(queryClient, () => {
+      libraryWarmedRef.current = true;
       queryClient.prefetchQuery(albumsQuery);
       PlacesMap.preload().catch(() => {});
     });

@@ -203,9 +203,9 @@ function PageOutlet() {
   // First paint is still: the first route never fades in. Every route after
   // it fades through, so a page change reads as a change.
   const [animateRoutes, setAnimateRoutes] = useState(false);
-  const [routeCommitted, setRouteCommitted] = useState(false);
-  const markRouteCommitted = useCallback(() => {
-    setRouteCommitted(true);
+  const [committedPath, setCommittedPath] = useState(/** @type {string | null} */ (null));
+  const markRouteCommitted = useCallback((/** @type {string} */ path) => {
+    setCommittedPath(path);
   }, []);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- enable after the first paint
@@ -218,13 +218,14 @@ function PageOutlet() {
     firstPath.current = null;
     perfStart("W16", { fromInput: true, keep: true });
   }, [location.pathname]);
+  const routeReady = committedPath === location.pathname && normalizePath(location.pathname) !== "/gallery";
   return (
     <>
-      <PreloadPages ready={routeCommitted} activePath={location.pathname} />
+      <PreloadPages ready={routeReady} activePath={location.pathname} />
       <div key={location.pathname} className={animateRoutes ? "m-page-enter grow w-full" : "grow w-full"}>
         <Suspense fallback={<div className="grid min-h-[50dvh] place-items-center"><Spinner /></div>}>
           <Outlet />
-          <PageRendered onCommit={markRouteCommitted} />
+          <PageRendered path={location.pathname} onCommit={markRouteCommitted} />
         </Suspense>
       </div>
     </>
@@ -235,43 +236,52 @@ function PageOutlet() {
  * Mounts in the same Suspense boundary as the page, so its effect runs once
  * the (lazy) page has committed: the end of W16, and the gate before
  * background route preloading may begin.
- * @param {{ onCommit?: () => void }} props
+ * @param {{ path: string, onCommit?: (path: string) => void }} props
  */
-function PageRendered({ onCommit }) {
+function PageRendered({ path, onCommit }) {
   useEffect(() => {
     perfEndAfterPaint("W16");
-    onCommit?.();
-  }, [onCommit]);
+    onCommit?.(path);
+  }, [path, onCommit]);
   return null;
 }
 
 /**
- * Once the first page has committed, painted, and finished its initial queries,
- * fetch the other pages' code while the browser is idle so a tap in the navbar
- * opens them without a blank wait. Skipped on Data Saver.
+ * Once the active page has committed, painted, and finished its queries, fetch
+ * the other pages' code while the browser is idle so a tap in the navbar opens
+ * them without a blank wait. Pauses whenever navigation suspends on an
+ * un-preloaded route, and skips Data Saver.
  * @param {{ ready: boolean, activePath: string }} props
  */
 function PreloadPages({ ready, activePath }) {
   const activePathRef = useRef(activePath);
   activePathRef.current = activePath;
+  const preloadedRef = useRef(/** @type {Set<string>} */ (new Set()));
   useEffect(() => {
     if (!ready || savesData()) return undefined;
-    const initialPath = normalizePath(activePathRef.current);
-    const entries = Object.entries(NAV_PAGES).filter(([path]) => path !== initialPath);
+    const active = normalizePath(activePathRef.current);
+    if (active in NAV_PAGES) preloadedRef.current.add(active);
+    const remaining = Object.entries(NAV_PAGES).filter(([path]) => !preloadedRef.current.has(path));
+    if (remaining.length === 0) return undefined;
     let index = 0;
     let stopped = false;
     let cancel = () => {};
     const next = () => {
       if (stopped || savesData()) return;
       const currentPath = normalizePath(activePathRef.current);
-      while (index < entries.length && entries[index][0] === currentPath) {
+      if (currentPath in NAV_PAGES) preloadedRef.current.add(currentPath);
+      while (index < remaining.length && preloadedRef.current.has(remaining[index][0])) {
         index += 1;
       }
-      if (index >= entries.length) return;
-      entries[index++][1].preload()
+      if (index >= remaining.length) return;
+      const [path, page] = remaining[index++];
+      page.preload()
+        .then(() => {
+          preloadedRef.current.add(path);
+        })
         .catch(() => {})
         .then(() => {
-          if (!stopped && index < entries.length) cancel = afterPageReady(queryClient, next);
+          if (!stopped && index < remaining.length) cancel = afterPageReady(queryClient, next);
         });
     };
     cancel = afterPageReady(queryClient, next);

@@ -110,17 +110,27 @@ export default function SettingsPage() {
   const activeLabel = categories.find((c) => c.id === activeCategory)?.label;
   usePageTitle(activeLabel ? `${activeLabel} settings` : "Settings");
 
-  // Warm the other category chunks after the active category has painted and
-  // settled its queries, so the first tap on Devices, Users, Security, or
-  // About does not suspend behind a spinner.
+  const [committedCategory, setCommittedCategory] = useState(/** @type {string | null} */ (null));
+  const handleCategoryCommit = useCallback((/** @type {string} */ category) => {
+    setCommittedCategory(category);
+  }, []);
+
+  // Warm the other category chunks after the active category has committed,
+  // painted, and settled its queries, so the first tap on Devices, Users,
+  // Security, or About does not suspend behind a spinner.
   useEffect(() => {
-    if (typeof navigator !== "undefined" && /** @type {any} */ (navigator).connection?.saveData) return undefined;
+    if (
+      committedCategory !== activeCategory
+      || (typeof navigator !== "undefined" && /** @type {any} */ (navigator).connection?.saveData)
+    ) {
+      return undefined;
+    }
     return afterPageReady(
       queryClient,
       () => preloadCategoryComponents(allowedCategoryIds, activeCategory),
       { quietMs: 800, timeout: 2500 },
     );
-  }, [allowedCategoryIds, activeCategory, queryClient]);
+  }, [allowedCategoryIds, activeCategory, committedCategory, queryClient]);
 
   const selectCategory = useCallback((category) => {
     setPendingHit(null);
@@ -302,7 +312,7 @@ export default function SettingsPage() {
           </div>
           <div ref={scrollRef} className="flex-1 overflow-y-auto min-h-0 pl-10 pr-4 settings-scroll-clearance">
             <div ref={categoryRef} hidden={searching}>
-              <SettingsContent category={activeCategory} />
+              <SettingsContent category={activeCategory} onCategoryCommit={handleCategoryCommit} />
             </div>
             {searchResults}
           </div>
@@ -345,6 +355,7 @@ export default function SettingsPage() {
                 <SettingsContent
                   category={activeCategory}
                   leading={mobileBackButton}
+                  onCategoryCommit={handleCategoryCommit}
                 />
               </div>
             </div>

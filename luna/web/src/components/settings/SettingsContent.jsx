@@ -1,4 +1,4 @@
-import { memo, Suspense, useState } from "react";
+import { memo, Suspense, useEffect, useState } from "react";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { CATEGORY_COMPONENTS } from "./categoryComponents.js";
 
@@ -12,8 +12,20 @@ const CATEGORY_TITLES = {
   about: "About",
 };
 
-/** @param {{ category: string, leading?: import("react").ReactNode }} props */
-function SettingsContent({ category, leading }) {
+/**
+ * Mounts inside the category's Suspense boundary so its effect runs only after
+ * the lazy category chunk has committed.
+ * @param {{ category: string, onCommit?: (category: string) => void }} props
+ */
+function CategoryRendered({ category, onCommit }) {
+  useEffect(() => {
+    onCommit?.(category);
+  }, [category, onCommit]);
+  return null;
+}
+
+/** @param {{ category: string, leading?: import("react").ReactNode, onCategoryCommit?: (category: string) => void }} props */
+function SettingsContent({ category, leading, onCategoryCommit }) {
   const CategoryComponent = CATEGORY_COMPONENTS[category] || CATEGORY_COMPONENTS.appearance;
   const title = CATEGORY_TITLES[category] || "Settings";
   // A category picked from the rail is a content change, not a page slide:
@@ -40,6 +52,7 @@ function SettingsContent({ category, leading }) {
         <div className={`${enter} pb-16 md:pb-20`}>
           <CategoryComponent />
         </div>
+        <CategoryRendered category={category} onCommit={onCategoryCommit} />
       </Suspense>
     </div>
   );

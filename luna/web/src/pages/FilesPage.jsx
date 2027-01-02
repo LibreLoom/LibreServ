@@ -46,7 +46,7 @@ import { KIND_ALBUM, canSeeLinks, capsHint, capsLabel, sharedItemAction, sharedI
 import { memberAccessRoots } from "../lib/shareTree.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
-import { whenIdleAndStill } from "../lib/whenStill.js";
+import { afterPageReady } from "../lib/afterPageReady.js";
 import { preloadFilePage } from "../lib/filePageLazy.js";
 import { driveSource, fileListKey } from "../lib/fileSource.jsx";
 import { recentsQuery } from "../lib/homeData.js";
@@ -929,7 +929,8 @@ export default function FilesPage() {
     /** @type {Array<{ driveId: string, path: string }>} */
     const targets = JSON.parse(topPrefetchKey);
     const controller = new AbortController();
-    const cancelIdle = whenIdleAndStill(
+    const cancelIdle = afterPageReady(
+      queryClient,
       () => {
         void prefetchTargetsSequentially(queryClient, targets, { signal: controller.signal });
       },
