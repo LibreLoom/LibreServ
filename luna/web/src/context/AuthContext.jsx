@@ -30,14 +30,14 @@ function cleanPath(path) {
   return path.length > 1 ? path.replace(/\/+$/, "") : path;
 }
 
-/** Public/onboarding routes that never show Home's drive list. */
-function isAppPath(path) {
+/** Routes that read the drive list on mount (matches index.html). */
+function isDrivesPath(path) {
   const clean = cleanPath(path);
-  return clean !== "/login"
-    && clean !== "/setup"
-    && clean !== "/recover"
-    && !clean.startsWith("/s/")
-    && !clean.startsWith("/invite/");
+  return clean === "/"
+    || clean === "/files"
+    || clean.startsWith("/files/")
+    || clean === "/photos"
+    || clean === "/gallery";
 }
 
 /** Guest share links: their own requests own the network during first paint (W15). */
@@ -341,9 +341,9 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
     if (bootstrapStartedRef.current) return;
     bootstrapStartedRef.current = true;
     const epoch = bootstrapEpochRef.current;
-    // The drive list needs no username: ask for it alongside the auth reads so
-    // Home does not wait on it after sign-in state arrives (W1/W2).
-    if (queryClient && isAppPath(path)) queryClient.prefetchQuery(drivesQuery);
+    // The drive list needs no username: ask for it alongside the auth reads on
+    // routes that read drives so they do not wait after sign-in arrives (W1/W2).
+    if (queryClient && isDrivesPath(path)) queryClient.prefetchQuery(drivesQuery);
     const { me, setup: setupState, hasAdmin: adminExists, unreachable } = await runRefresh(path, {
       useEarly: true,
       isCurrent: () => epoch === bootstrapEpochRef.current,

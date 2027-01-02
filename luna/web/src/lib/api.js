@@ -165,11 +165,12 @@ export async function apiFetch(path, options = {}) {
     });
   } catch (err) {
     const errName = /** @type {any} */ (err)?.name;
-    // The caller cancelled: keep the AbortError so it is not shown as a lost connection.
-    if (errName === "AbortError") throw err;
+    // Check timeout before AbortError: the AbortController fallback aborts with AbortError.
     if (errName === "TimeoutError" || timed.isTimedOut()) {
       throw new ApiError(0, UNREACHABLE, "timeout");
     }
+    // The caller cancelled: keep the AbortError so it is not shown as a lost connection.
+    if (errName === "AbortError") throw err;
     throw new ApiError(0, UNREACHABLE);
   } finally {
     timed.clear();
